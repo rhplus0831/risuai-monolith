@@ -106,7 +106,8 @@
   error message lets the count route return `null` for just that text, and the tab rejects that entry alone.
 - Tokenization does not follow a per-call `profileId`: a request's tokenizer scope is the main model's (the tab's
   `context.tokenizer`, a job's `tokenScopeFor`), so token biases and bans of a per-call request use the main model's
-  tokenizer (translation sends none).
+  tokenizer (translation sends none). Google supplies only counts. With `googleCloud` selected, `encode` uses the local
+  `gemmaSentencePiece` fallback for token ids, including biases and strong bans.
 
 ## Recipes
 

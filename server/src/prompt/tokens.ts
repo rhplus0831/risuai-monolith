@@ -83,7 +83,7 @@ export function isTokenizerTextRefusal(error: unknown): error is Error {
 }
 
 type Encoded = ArrayLike<number>;
-type GoogleCount = { ids: Encoded; fallback?: true };
+type GoogleCount = { count: number; fallback?: true };
 
 type PendingGoogleCount = {
     controller: AbortController;
@@ -140,8 +140,6 @@ export function createTokenCounter(options: {
     const googleQueue = new Set<() => void>();
     let googleActive = 0;
 
-    // Google counts are represented as `totalTokens` zeros, or the Gemma
-    // SentencePiece ids when the endpoint answers anything but 200.
     async function requestGoogleCount(
         text: string,
         scope: TokenCountScope,
@@ -169,15 +167,15 @@ export function createTokenCounter(options: {
                 if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
                     throw new Error("Invalid Google token count");
                 }
-                const encoded = new Uint32Array(count);
                 googleCache.set(cacheKey, count);
-                return { ids: encoded };
+                return { count };
             }
         } finally {
             clearTimeout(timer);
         }
         controller.signal.throwIfAborted();
-        return { ids: await tokenizers.encode("gemmaSentencePiece", text, controller.signal), fallback: true };
+        const ids = await tokenizers.encode("gemmaSentencePiece", text, controller.signal);
+        return { count: ids.length, fallback: true };
     }
 
     function pumpGoogleQueue(): void {
@@ -223,7 +221,7 @@ export function createTokenCounter(options: {
         const cacheKey = tokenCountCacheKey(JSON.stringify([text, scope.model.internalID ?? null])).toString("hex");
         const cached = googleCache.get(cacheKey);
         if (cached !== undefined) {
-            return { ids: new Uint32Array(cached) };
+            return { count: cached };
         }
         let pending = googleInFlight.get(cacheKey);
         if (!pending) {
@@ -325,20 +323,16 @@ export function createTokenCounter(options: {
     async function encode(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<Encoded> {
         signal?.throwIfAborted();
         const choice = tokenizerForScope(scope);
-        if (choice.kind === "googleCloud") {
-            const result = await countWithGoogle(text, scope, signal);
-            signal?.throwIfAborted();
-            return result.ids;
-        }
-
+        // Google's countTokens has no token ids. Biases and bans need the local fallback's actual ids.
+        const family = choice.kind === "googleCloud" ? "gemmaSentencePiece" : choice.family;
         const idKey = encodeCacheKey(text, scope);
         const cached = getCachedIds(idKey);
-        const ids = cached ?? (await encodeFamily(choice.family, text, signal));
+        const ids = cached ?? (await encodeFamily(family, text, signal));
         signal?.throwIfAborted();
         if (idKey !== undefined && cached === undefined) {
             cacheIds(idKey, ids);
         }
-        localCountCache.set(tokenCountCacheKey(tokenCountKey(choice.family, text)).toString("hex"), ids.length);
+        localCountCache.set(tokenCountCacheKey(tokenCountKey(family, text)).toString("hex"), ids.length);
         return ids;
     }
 
@@ -368,7 +362,7 @@ export function createTokenCounter(options: {
             const result = await countWithGoogle(text, scope, signal);
             signal?.throwIfAborted();
             if (result.fallback) onFallback?.();
-            return result.ids.length;
+            return result.count;
         }
         const key = tokenCountKey(choice.family, text);
         const digest = tokenCountCacheKey(key).toString("hex");

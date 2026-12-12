@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
+import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import type { LlmRequestBody } from "../../../shared/llm/request.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { createLlmRequests, IDLE_COMMENT_MS, MAX_REQUESTS_PER_CLIENT } from "../llm/requests.ts";
@@ -986,9 +986,15 @@ describe("OOC answer attempts", () => {
 describe("strong-ban cache isolation", () => {
     // Deterministic encoders at the tokenizer boundary: punctuation has id 1, and each
     // family's cat token has a distinct id. The real counter still resolves the scope.
-    function banTokens() {
-        const catIds: Record<string, number> = { o200k_base: 101, cl100k_base: 202, claude: 303 };
+    function banTokens(fetchImpl?: typeof fetch) {
+        const catIds: Record<string, number> = {
+            o200k_base: 101,
+            cl100k_base: 202,
+            claude: 303,
+            gemmaSentencePiece: 404,
+        };
         return createTokenCounter({
+            fetchImpl,
             tokenizers: {
                 encode: async (family: string, text: string) => {
                     if (!(family in catIds)) throw new Error(`Unexpected tokenizer: ${family}`);
@@ -997,6 +1003,56 @@ describe("strong-ban cache isolation", () => {
             } as unknown as Tokenizers,
         });
     }
+
+    it("skips an empty strong ban without losing a bias or a valid ban", async () => {
+        const records = makeRecords({ preset: { aiModel: "gpt4o" } });
+        const { registry, calls } = harness(records, () => chat("ok"), { tokens: banTokens() });
+        try {
+            const { spec } = jobSpec(records);
+            spec.arg.biasString = [
+                ["dog", 2],
+                ["", -101],
+                ["cat", -101],
+            ];
+            expect(await registry.runInJob(spec)).toMatchObject({ type: "success" });
+            expect(JSON.parse(calls[0].body).logit_bias).toEqual({ 111: 2, 101: -100 });
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it("encodes biases and strong bans locally when Google supplies only counts", async () => {
+        const records = makeRecords({
+            preset: { aiModel: "xcustom:::model", credentialId: "proxy" },
+            secrets: { google: { accessToken: "count-key" } },
+        });
+        records.customModels = [
+            {
+                id: "xcustom:::model",
+                name: "Custom",
+                internalId: "model",
+                url: PROVIDER,
+                format: LLMFormat.OpenAICompatible,
+                flags: [],
+                tokenizer: LLMTokenizer.GoogleCloud,
+            },
+        ];
+        records.providers = normalizeProviders({ googleClaudeTokenizing: true });
+        const google = vi.fn<typeof fetch>(async () => json({ totalTokens: 7 }));
+        const { registry, calls } = harness(records, () => chat("ok"), { tokens: banTokens(google) });
+        try {
+            const { spec } = jobSpec(records);
+            spec.arg.biasString = [
+                ["dog", 2],
+                ["cat", -101],
+            ];
+            expect(await registry.runInJob(spec)).toMatchObject({ type: "success" });
+            expect(JSON.parse(calls[0].body).logit_bias).toEqual({ 414: 2, 404: -100 });
+            expect(google).not.toHaveBeenCalled();
+        } finally {
+            await registry.dispose();
+        }
+    });
 
     it("merges cached ban ids into the current request without restoring an earlier request's biases", async () => {
         const records = makeRecords({ preset: { aiModel: "gpt4o" } });

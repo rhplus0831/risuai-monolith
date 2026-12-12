@@ -695,9 +695,7 @@ describe("createTokenCounter", () => {
             const { tokenizers, calls } = stubTokenizers();
             const fetchImpl = vi.fn(async () => ok(7));
             const counter = createTokenCounter({ tokenizers, fetchImpl: fetchImpl as unknown as typeof fetch });
-            const ids = await counter.encode("count me", google());
-            expect(ids).toBeInstanceOf(Uint32Array);
-            expect(ids).toHaveLength(7);
+            expect(await counter.count("count me", google())).toBe(7);
             expect(calls).toEqual([]);
             expect(fetchImpl).toHaveBeenCalledTimes(1);
             const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];

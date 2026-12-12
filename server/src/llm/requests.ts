@@ -240,6 +240,7 @@ function createStrongBan(cache: Map<string, readonly number[]>) {
         tokenizeNum: (text: string) => Promise<ArrayLike<number>>,
         tokenizerKey: string,
     ): Promise<{ [key: number]: number }> => {
+        if (!data) return bias;
         const cacheKey = JSON.stringify([data, tokenizerKey]);
         const cached = cache.get(cacheKey);
         if (cached !== undefined) {
