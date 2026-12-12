@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { ContextReport } from "../../../../../shared/contextReport.ts";
 import type { Chat, Message } from "../../../../../shared/database.ts";
 import { language } from "src/lang";
-import { findChat, selectChat } from "src/ts/storage/chatStore.svelte";
+import { findChat, forgetCharacter, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
@@ -570,6 +570,8 @@ async function cleanUpPanel() {
     await unmountPanel();
     for (const release of releases.splice(0)) release();
     await settle();
+    // Reinstalling the chat data leaves queued edits that can block hydration in the next test.
+    forgetCharacter(ref.chaId);
     resetMemoryTasks();
     resetGenerationProgress();
     resetChatStatusForTests();
