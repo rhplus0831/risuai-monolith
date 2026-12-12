@@ -19,7 +19,8 @@ import { isJournalEligible } from "./journalEligibility";
  * `createdAt` while the row is live; a write after expiry starts a new entry. A landed send deletes
  * only a hand-off still carrying its id and drops that id from the draft, keeping the draft's text.
  * A new hand-off records the sending tab. Other tabs leave it alone during automatic restore until
- * the attempt settles or its owner lock becomes available. Older hand-offs have no owner.
+ * the attempt settles or its owner lock becomes available. A page reclaiming a tab id releases
+ * that tab's old send markers during startup. Older hand-offs have no owner.
  * A displaced hand-off moves unchanged to a recovery draft key, where draft eviction and expiry apply.
  * `listComposerValues` reads all unexpired editable, hand-off, and displaced composer values without
  * mutating rows or writer fences, and includes this page's fallback hand-offs and recovery drafts.
@@ -69,7 +70,7 @@ import { isJournalEligible } from "./journalEligibility";
  *   the id) mints a new id. Rows of a tab whose owner lock can be taken under `risu-journal-recover`
  *   are a closed tab's: `adoptOrphans` re-keys them to this tab in one transaction while holding that
  *   lock. Without IndexedDB, Web Locks or usable `sessionStorage`, only page-local hand-offs and
- *   displaced sends remain. Startup's seed read and orphan transactions use the open deadline; expiry
+ *   displaced sends remain. Startup's seed and orphan transactions use the open deadline; expiry
  *   aborts the transaction and reports `journalFailed` `timeout`. A failed start releases ownership.
  *   Closing drains calls within the same bound, aborts remaining transactions, closes the connection,
  *   and releases ownership. A hand-off the journal could not write can still be offered as a recovery
@@ -220,7 +221,8 @@ export type ComposerEntry = Omit<RowBase, "format"> & {
     type: "composer";
     chatKey: string;
     updatedAt: number;
-    sendOwner?: string;
+    /** Indexed with mutation owners so startup can release this tab's previous page's sends. */
+    tabId?: string;
     value: ComposerValue;
 };
 
@@ -376,7 +378,7 @@ export function checkJournalRow(value: unknown): JournalRow | null {
         case "composer":
             return isString(value.chatKey) &&
                 isTime(value.updatedAt) &&
-                (value.sendOwner === undefined || isString(value.sendOwner)) &&
+                (value.tabId === undefined || isString(value.tabId)) &&
                 checkComposerValue(value.value)
                 ? (value as JournalRow)
                 : null;
@@ -947,10 +949,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
     }
 
-    async function seed(): Promise<void> {
+    async function seed(reclaimed: boolean): Promise<void> {
         const own = tabId!;
         const { highest, unknown } = await withDatabase(
-            "readonly",
+            reclaimed ? "readwrite" : "readonly",
             async (store) => {
                 const total = await requestValue(store.count());
                 let current = await requestValue(store.index(INDEXES.format).count(JOURNAL_FORMAT));
@@ -973,6 +975,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     if (row?.type === "mutation") {
                         highest = Math.max(highest, row.version);
                         reserved.add(String(cursor.primaryKey));
+                    } else if (reclaimed && row?.type === "composer" && row.value.state === "sending") {
+                        // This page holds the tab lock and has not admitted writes yet. The old
+                        // page's attempt ended even if the reloaded page opens a different chat.
+                        delete row.tabId;
+                        row.size = sizeOf(row);
+                        cursor.update(row);
                     } else if (isPlainObject(cursor.value) && cursor.value.format === JOURNAL_FORMAT) {
                         malformed++;
                     }
@@ -989,11 +997,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
 
     async function start(): Promise<boolean> {
         let store: Storage | null;
+        let savedId: string | null = null;
         try {
             store = storage();
             // Touch it: a storage that throws on access (a blocked one) counts as missing.
             if (store) {
-                readTabId(store);
+                savedId = readTabId(store);
             }
         } catch {
             store = null;
@@ -1004,7 +1013,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         }
         let claimed: { release: () => void; held: Promise<unknown> } | null = null;
         try {
-            let id = readTabId(store);
+            let id = savedId;
             for (let attempt = 0; attempt < MAX_CLAIM_ATTEMPTS && !claimed; attempt++) {
                 if (!id || attempt > 0) {
                     id = mintId();
@@ -1030,7 +1039,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             return false;
         }
         try {
-            await seed();
+            await seed(tabId === savedId);
         } catch (error) {
             reportFailure(error, "readFailed");
             releaseOwner?.();
@@ -2086,7 +2095,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             if (row) {
                 // Removing the sending marker makes this move smaller than its source, even at the budget limit.
                 const editable = { ...row, updatedAt: now(), value };
-                delete editable.sendOwner;
+                delete editable.tabId;
                 editable.size = sizeOf(editable);
                 store.put(editable, composerKey(chatKey));
                 store.delete(key);
@@ -2108,14 +2117,14 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         return row?.type === "composer" && !isExpired(row.createdAt, now()) ? row : null;
                     });
                 const row = await read();
-                const owner = row?.sendOwner;
+                const owner = row?.tabId;
                 if (!owner || owner === tabId) return row?.value ?? null;
                 // Only probe outside IndexedDB. The owner may have settled or another send may have
                 // replaced this row between our read and the lock grant.
                 return await locks!.request(ownerLockName(owner), { ifAvailable: true }, async (lock) => {
                     if (!lock) return null;
                     const current = await read();
-                    return current?.sendOwner === owner ? current.value : null;
+                    return current?.tabId === owner ? current.value : null;
                 });
             } catch (error) {
                 reportFailure(error, "readFailed");
@@ -2278,11 +2287,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         }
         const update: ComposerUpdate = (row, time) => {
             if (!row || isExpired(row.createdAt, time) || row.value.userMessageId !== userMessageId) return;
-            if (row.sendOwner && row.sendOwner !== tabId) return;
+            if (row.tabId && row.tabId !== tabId) return;
             if (row.value.requestId !== undefined && row.value.requestId !== requestId) return;
             if (identity && row.value.requestId === undefined) return { ...row.value, ...identity };
             // Even a retained request or a send without a request id has now stopped running.
-            if (identity || row.value.requestId === undefined) return row.sendOwner ? row.value : undefined;
+            if (identity || row.value.requestId === undefined) return row.tabId ? row.value : undefined;
             const { requestId: previousId, requestEpoch: previousEpoch, ...value } = row.value;
             return value;
         };
@@ -2359,7 +2368,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             chatKey,
             createdAt,
             updatedAt,
-            ...(sendOwner ? { sendOwner } : {}),
+            ...(sendOwner ? { tabId: sendOwner } : {}),
             value: { ...ordinary, ...(draft ? { draft } : {}), ...(sent ? { sent } : {}) },
             size: 0,
         };

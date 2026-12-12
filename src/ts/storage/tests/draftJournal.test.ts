@@ -1899,6 +1899,36 @@ describe("partial recovery hand-over", () => {
 });
 
 describe("draft box journal compatibility", () => {
+    it("releases only the previous page's sends when a tab reclaims its id on another chat", async () => {
+        const h = harness();
+        const original = await started(h);
+        const other = await started(h);
+        const x = "c\0x";
+        const y = "c\0y";
+        const pending = {
+            input: "unsettled",
+            translate: "",
+            files: ["attachment"],
+            state: "sending" as const,
+            userMessageId: "user",
+            requestId: "request",
+            requestEpoch: EPOCH,
+        };
+        await original.journal.putComposerSend(x, pending);
+        await other.journal.putComposerSend(y, { ...pending, userMessageId: "other" });
+        expect(await other.journal.readComposerSend(x)).toBeNull();
+        await original.journal.close();
+        h.clock.now += HOUR;
+        const reloaded = await started(h, { storage: () => original.storage });
+        expect(reloaded.journal.tabId).toBe(original.journal.tabId);
+        expect(await reloaded.journal.readComposerSend(y)).toBeNull();
+        expect(await other.journal.readComposerSend(x)).toEqual(pending);
+        expect(reloaded.events).toEqual([]);
+        h.clock.now = T0 + JOURNAL_ENTRY_TTL_MS;
+        expect(await other.journal.readComposerSend(x)).toBeNull();
+        await Promise.all([other.journal.close(), reloaded.journal.close()]);
+    });
+
     it("round-trips draft text and the draft-send marker in format 2 without reporting its own rows as unknown", async () => {
         const h = harness();
         const tab = await started(h);
@@ -1944,7 +1974,7 @@ describe("draft box journal compatibility", () => {
                 format: 1,
                 type: "composer",
                 chatKey: key,
-                ...(sending ? { sendOwner: journal.tabId } : {}),
+                ...(sending ? { tabId: journal.tabId } : {}),
                 createdAt: T0,
                 updatedAt: T0,
                 value,
