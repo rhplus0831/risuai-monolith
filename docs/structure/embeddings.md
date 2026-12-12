@@ -35,9 +35,10 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
   define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
   to loopback without redirects for the send probe.
-- `createTransformers` `evictModelCache` keeps model weights under `RISU_TRANSFORMERS_MAX_CACHE_BYTES` (2 GiB) by
-  removing the least recently used model directories. It runs after each task and in storage maintenance
-  (`server/src/app.ts`) and skips loaded, running and queued models.
+- `createTransformers` `evictModelCache` runs after each task and in storage maintenance (`server/src/app.ts`). It skips
+  loaded, running and queued models. Model directories that individually fit the LRU budget
+  (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`, default 2 GiB) compete for that space. For larger models it keeps only the most
+  recent one used successfully since service start, outside the budget, to avoid downloading it after every send.
 
 ### UI
 

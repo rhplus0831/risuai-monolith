@@ -292,8 +292,8 @@ for its independent directory override. `assets/` is the only storage namespace.
   the [token count cache](tokenizers.md#state), and the [chat history](chat-history.md#state)
   (`data/chat-history.sqlite`). `data/asset-lifecycle.sqlite` is the ledger for the [asset mark](assets.md#asset-mark).
 - `models/transformers/`: the server's local model files, used by `createTransformers` in
-  `server/src/prompt/transformers.ts`. Their LRU budget is 2 GiB (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`); loaded and
-  in-flight models are never evicted.
+  `server/src/prompt/transformers.ts`. The [model cache](embeddings.md#embedding-processors) has a 2 GiB LRU budget
+  (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`) plus room for one oversized model. Loaded and in-flight models are protected.
 
 ### Auth and push files
 

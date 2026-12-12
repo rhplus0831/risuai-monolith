@@ -25,6 +25,8 @@ import { fileURLToPath } from "node:url";
  * - The process ends after `idleMs` without a task, which releases its models' memory.
  * - Model files come from the package's default host (`huggingface.co`) and are kept under
  *   `cacheDir` (`save/models/transformers`); the browser's mirror and its Cache Storage are not used.
+ *   The disk LRU budget is 2 GiB by default. If a single model exceeds the budget, the most recent
+ *   one used successfully by this service stays outside it, even after its pipeline is disposed.
  *
  * It is not a memory bound: nothing limits what a model allocates in the child process, and under
  * memory pressure the system may end the server instead of it.
@@ -313,38 +315,58 @@ export function createTransformers(options: {
         }
         return { bytes: models.reduce((sum, model) => sum + model.bytes, 0), models };
     }
-    function evictModelCache() {
-        cacheWork ??= (async () => {
-            const stats = await cacheStats();
-            let bytes = stats.bytes;
-            const evicted: string[] = [];
-            for (const entry of stats.models.sort((a, b) => a.lastUsed - b.lastUsed)) {
-                if (bytes <= maxCacheBytes || disposed || broken || stopping) break;
-                if (
-                    [...loadedModels].some(
-                        (model) =>
-                            model === entry.model ||
-                            model.startsWith(`${entry.model}/`) ||
-                            entry.model.startsWith(`${model}/`),
-                    ) ||
-                    (active && modelOf(active.pending.task) === entry.model) ||
-                    queue.some((pending) => modelOf(pending.task) === entry.model)
-                )
-                    continue;
-                // Dispatch waits for this pass; a newly queued model cannot start loading during rm.
-                cacheDeleting = true;
-                try {
-                    await fs.rm(path.join(options.cacheDir, entry.model), { recursive: true, force: true });
-                } finally {
-                    cacheDeleting = false;
-                    pump();
-                }
-                lastUsed.delete(entry.model);
-                bytes -= entry.bytes;
-                evicted.push(entry.model);
+    async function trimModelCache(evicted: string[]): Promise<{ bytes: number; evicted: string[] }> {
+        const stats = await cacheStats();
+        if (stats.bytes <= maxCacheBytes) return { bytes: stats.bytes, evicted };
+        // An oversized model can never fit by evicting smaller ones. Budget the smaller models
+        // separately and keep only the last successfully used oversized one for the next task.
+        const oversized = new Set<string>();
+        let budgetedBytes = 0;
+        for (const entry of stats.models) {
+            if (entry.bytes > maxCacheBytes) oversized.add(entry.model);
+            else budgetedBytes += entry.bytes;
+        }
+        let retained: string | undefined;
+        for (const model of lastUsed.keys()) {
+            if (oversized.has(model)) retained = model;
+        }
+        let bytes = stats.bytes;
+        for (const entry of stats.models.sort((a, b) => a.lastUsed - b.lastUsed)) {
+            if (disposed || broken || stopping) break;
+            const over = oversized.has(entry.model);
+            if (over ? entry.model === retained : budgetedBytes <= maxCacheBytes) continue;
+            if (
+                [...loadedModels].some(
+                    (model) =>
+                        model === entry.model ||
+                        model.startsWith(`${entry.model}/`) ||
+                        entry.model.startsWith(`${model}/`),
+                ) ||
+                (active && modelOf(active.pending.task) === entry.model) ||
+                queue.some((pending) => modelOf(pending.task) === entry.model)
+            )
+                continue;
+            // Dispatch waits for this pass; a newly queued model cannot start loading during rm.
+            const running = active;
+            cacheDeleting = true;
+            try {
+                await fs.rm(path.join(options.cacheDir, entry.model), { recursive: true, force: true });
+            } finally {
+                cacheDeleting = false;
+                pump();
             }
-            return { bytes, evicted };
-        })().finally(() => {
+            lastUsed.delete(entry.model);
+            bytes -= entry.bytes;
+            if (!over) budgetedBytes -= entry.bytes;
+            evicted.push(entry.model);
+            // A running task can finish during rm. Its completion joins this sweep, so
+            // refresh the sizes and protections before deciding on any more deletions.
+            if (running && running !== active) return trimModelCache(evicted);
+        }
+        return { bytes, evicted };
+    }
+    function evictModelCache() {
+        cacheWork ??= trimModelCache([]).finally(() => {
             cacheWork = undefined;
             pump();
         });
@@ -461,9 +483,13 @@ export function createTransformers(options: {
                 return;
             }
             const used = modelOf(active.pending.task);
-            lastUsed.set(used, Date.now());
-            if (used.split("/").every((part) => /^[A-Za-z0-9_.-]+$/.test(part) && part !== "." && part !== "..")) {
-                void fs.utimes(path.join(options.cacheDir, used), new Date(), new Date()).catch(() => {});
+            if (message.ok) {
+                // Keep successful uses in insertion order even if two complete in the same millisecond.
+                lastUsed.delete(used);
+                lastUsed.set(used, Date.now());
+                if (used.split("/").every((part) => /^[A-Za-z0-9_.-]+$/.test(part) && part !== "." && part !== "..")) {
+                    void fs.utimes(path.join(options.cacheDir, used), new Date(), new Date()).catch(() => {});
+                }
             }
             if (message.loadedModels) {
                 loadedModels.clear();

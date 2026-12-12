@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { fork } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,7 @@ type FakeWorker = TransformersWorkerLike & {
 };
 
 type SpawnOptions = {
+    cacheDir?: string;
     /** How `kill()` behaves: gone at once, gone when `finishKill()` is called, or refused. */
     kill?: "immediate" | "deferred" | "reject";
     /** Spawn attempts (1-based) that throw synchronously. */
@@ -122,7 +124,8 @@ function harness(options: SpawnOptions & Omit<Parameters<typeof createTransforme
         return worker;
     };
     const service = createTransformers({
-        cacheDir: "/unused",
+        cacheDir: options.cacheDir ?? "/unused",
+        maxCacheBytes: options.maxCacheBytes,
         spawn,
         idleMs: options.idleMs ?? 60_000,
         taskTimeoutMs: options.taskTimeoutMs ?? 60_000,
@@ -170,6 +173,85 @@ afterEach(async () => {
         worker.finishKill();
     }
     await disposing;
+});
+
+it("reuses one oversized generation model alongside the ordinary cache and replaces it on a successful switch", async () => {
+    const cacheDir = mkdtempSync(path.join(tmpdir(), "risu-model-cache-"));
+    const { service, workers } = harness({ cacheDir, maxCacheBytes: 20 });
+    const seed = (model: string, bytes: number) => {
+        const dir = path.join(cacheDir, model, "onnx");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, "model.onnx"), Buffer.alloc(bytes));
+    };
+    const downloads: string[] = [];
+    async function generate(model: string, ok = true) {
+        const result = service.runTextGeneration("prompt", model, {});
+        if (!existsSync(path.join(cacheDir, model, "onnx", "model.onnx"))) {
+            downloads.push(model);
+            seed(model, 30);
+        }
+        const worker = workers[0];
+        const id = worker.sent.at(-1)!.id;
+        // The generation pipeline is disposed before the worker replies.
+        worker.listeners.message!(
+            ok
+                ? { id, ok: true, text: "answer", loadedModels: [] }
+                : { id, ok: false, error: "load failed", loadedModels: [] },
+        );
+        if (ok) await expect(result).resolves.toBe("answer");
+        else await expect(result).rejects.toThrow("load failed");
+        await service.evictModelCache();
+    }
+    try {
+        seed("Org/small", 15);
+        await generate("Org/first");
+        await service.evictModelCache();
+        await generate("Org/first");
+        expect(downloads).toEqual(["Org/first"]);
+        await generate("Org/failed", false);
+        await expect(service.cacheStats()).resolves.toMatchObject({ bytes: 45 });
+        await generate("Org/first");
+        expect(downloads).toEqual(["Org/first", "Org/failed"]);
+        await generate("Org/second");
+        const stats = await service.cacheStats();
+        expect(stats.models.map(({ model }) => model).sort()).toEqual(["Org/second", "Org/small"]);
+        expect(stats.bytes).toBe(45);
+    } finally {
+        await service.dispose();
+        rmSync(cacheDir, { recursive: true, force: true });
+    }
+});
+
+it("keeps a model that finished generating while maintenance was removing older files", async () => {
+    const cacheDir = mkdtempSync(path.join(tmpdir(), "risu-model-cache-"));
+    const { service, workers } = harness({ cacheDir, maxCacheBytes: 20 });
+    const rm = fs.rm;
+    const remove = vi.spyOn(fs, "rm");
+    try {
+        for (const [name, time] of [
+            ["old", 100],
+            ["used", 200],
+        ] as const) {
+            const dir = path.join(cacheDir, "Org", name);
+            await fs.mkdir(path.join(dir, "onnx"), { recursive: true });
+            await fs.writeFile(path.join(dir, "onnx", "model.onnx"), Buffer.alloc(30));
+            await fs.utimes(dir, time, time);
+        }
+        const result = service.runTextGeneration("prompt", "Org/used", {});
+        remove.mockImplementationOnce(async (dir, options) => {
+            const worker = workers[0];
+            worker.listeners.message!({ id: worker.sent[0].id, ok: true, text: "answer", loadedModels: [] });
+            await rm(dir, options);
+        });
+        const maintenance = await service.evictModelCache();
+        await expect(result).resolves.toBe("answer");
+        expect(maintenance.evicted).toEqual(["Org/old"]);
+        await expect(service.cacheStats()).resolves.toMatchObject({ bytes: 30 });
+    } finally {
+        remove.mockRestore();
+        await service.dispose();
+        rmSync(cacheDir, { recursive: true, force: true });
+    }
 });
 
 describe("the queue", () => {
