@@ -16,6 +16,8 @@ import type { RegexOp, RegexOpResult } from "../scripts/worker.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 import { runHypaV3Fixture } from "./hypaV3Fixture.ts";
+import { createWorld } from "./fixtures/memory/scenarios.ts";
+import { flatScenario, hostOf } from "./hypaV3PartsHarness.ts";
 
 // A HypaV3 preset cannot hang or stall the server. The shared constructor (and through it the
 // server normalizer) defaults invalid batch sizes, query counts, request limits,
@@ -220,7 +222,7 @@ describe("summary chunk separator", () => {
     }
 
     async function run(
-        probe: Probe,
+        { host }: Pick<Probe, "host">,
         experimental: boolean,
         separator: string,
         summaries: string[] = [SUMMARY],
@@ -232,13 +234,13 @@ describe("summary chunk separator", () => {
             summaryChunkSeparator: separator,
             useExperimentalImpl: experimental,
         });
-        Object.assign(probe.host.db, { maxResponse: 1, hypaV3Presets: [preset], hypaV3PresetId: preset.id });
+        Object.assign(host.db, { maxResponse: 1, hypaV3Presets: [preset], hypaV3PresetId: preset.id });
         const chats: OpenAIChat[] = [{ role: "user", content: "Recent message", memo: "recent" }];
         const room = {
             message: [],
             hypaV3Data: { summaries: summaries.map((text) => ({ text, chatMemos: ["orphan"], isImportant: false })) },
         };
-        return runHypaV3Fixture(probe.host, chats, 100, 1000, room, {
+        return runHypaV3Fixture(host, chats, 100, 1000, room, {
             tokenizeChat: async () => 1,
         });
     }
@@ -283,10 +285,21 @@ describe("summary chunk separator", () => {
         });
 
         it("keeps the double-newline fallback for an invalid pattern without a worker call", async () => {
-            const p = probe(unexpected);
-            await expect(run(p, experimental, "/(/")).rejects.toThrow("no embeddings in this test");
-            expect(p.ops).toEqual([]);
-            expect(p.embeddingsTouched()).toBe(true);
+            const scenario = flatScenario("invalid-separator", 100, { settings: { hypaModel: "voyageContext3" } });
+            const world = createWorld(scenario);
+            const host = hostOf(scenario, world);
+            host.regex = vi.fn(unexpected);
+
+            const result = await run({ host }, experimental, "/(/");
+
+            expect(host.regex).not.toHaveBeenCalled();
+            expect(result.error).toBeUndefined();
+            expect(result.memory?.metrics?.lastSimilarSummaries).toEqual([0]);
+            expect(result.chats[0].content).toContain(SUMMARY);
+            const documents = world.log.http
+                .map(({ body }) => body as { input_type: string; inputs: string[][] })
+                .filter(({ input_type }) => input_type === "document");
+            expect(documents.flatMap(({ inputs }) => inputs)).toEqual([["first part", "second part"]]);
         });
 
         it("returns the worker's timeout as the memory error, keeps the summaries, and opens no overlay", async () => {
