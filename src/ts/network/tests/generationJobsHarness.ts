@@ -84,7 +84,7 @@ export const startFollow: Transport["followGenerationJob"] = (jobId, onEvent, op
 };
 
 export function setupGenerationJobsTests(stubs: GenerationJobsTransportStubs) {
-    let removeListeners: () => void;
+    let removeListeners: (() => void) | undefined;
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         vi.resetModules();
@@ -103,23 +103,28 @@ export function setupGenerationJobsTests(stubs: GenerationJobsTransportStubs) {
     });
 
     afterEach(() => {
-        for (const follow of startedFollows.splice(0)) {
-            follow.close();
+        try {
+            try {
+                for (const follow of startedFollows.splice(0)) follow.close();
+            } finally {
+                removeListeners?.();
+            }
+        } finally {
+            removeListeners = undefined;
+            vi.useRealTimers();
+            vi.restoreAllMocks();
+            vi.clearAllMocks();
+            for (const [name, descriptor] of originalFollowGlobals) {
+                if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+                else Reflect.deleteProperty(globalThis, name);
+            }
+            stubs.isChatStale.mockReset().mockReturnValue(false);
+            stubs.chatHydrationHold.mockReset().mockReturnValue("none");
+            stubs.flushResources.mockReset().mockResolvedValue({ discarded: [], refused: [] });
+            stubs.applyWindowHydration.mockReset().mockReturnValue("applied");
+            stubs.applyPatchHydration.mockReset().mockReturnValue("applied");
+            stubs.applyHydration.mockReset().mockReturnValue(true);
+            stubs.applyServerGenerationChunk.mockReset().mockReturnValue(true);
         }
-        removeListeners();
-        vi.useRealTimers();
-        vi.restoreAllMocks();
-        vi.clearAllMocks();
-        for (const [name, descriptor] of originalFollowGlobals) {
-            if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-            else Reflect.deleteProperty(globalThis, name);
-        }
-        stubs.isChatStale.mockReset().mockReturnValue(false);
-        stubs.chatHydrationHold.mockReset().mockReturnValue("none");
-        stubs.flushResources.mockReset().mockResolvedValue({ discarded: [], refused: [] });
-        stubs.applyWindowHydration.mockReset().mockReturnValue("applied");
-        stubs.applyPatchHydration.mockReset().mockReturnValue("applied");
-        stubs.applyHydration.mockReset().mockReturnValue(true);
-        stubs.applyServerGenerationChunk.mockReset().mockReturnValue(true);
     });
 }
