@@ -59,6 +59,7 @@ vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globa
 
 import { language } from "src/lang";
 import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../../../shared/presets.ts";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
 import { ParseMarkdown } from "src/ts/parser/parser.svelte";
@@ -356,8 +357,8 @@ describe("Suggestion's requests follow the local sends per chat", () => {
         expect(buttons()).toBe(5);
     });
 
-    it.each(["revision", "tail"] as const)(
-        "discards suggestions when the transcript %s changes during the request",
+    it.each(["stored list", "transcript tail"] as const)(
+        "discards suggestions when the %s changes during the request",
         async (changed) => {
             const revision = (n: number) => `00000000-0000-4000-8000-000000000001:1:${n}`;
             chatStore.seedChats(
@@ -374,7 +375,7 @@ describe("Suggestion's requests follow the local sends per chat", () => {
             const saves = vi.spyOn(chatStore, "setChatMeta");
             open();
             expect(requested()).toEqual(["k"]);
-            if (changed === "revision") {
+            if (changed === "stored list") {
                 const held = findChat(chatK)!;
                 expect(
                     chatStore.hydrateChat({
@@ -392,7 +393,7 @@ describe("Suggestion's requests follow the local sends per chat", () => {
 
             await answer(0, "- Stale suggestion");
 
-            expect.soft(stored(chatK)).toEqual(changed === "revision" ? ["Fresh suggestion"] : undefined);
+            expect.soft(stored(chatK)).toEqual(changed === "stored list" ? ["Fresh suggestion"] : undefined);
             expect.soft(target.textContent).not.toContain("Stale suggestion");
             expect(saves).not.toHaveBeenCalledWith(
                 chatK,
@@ -594,6 +595,103 @@ describe("suggestions across reservations with complete chat bindings", () => {
         return () => writes.mock.calls.filter(([, patch]) => Object.hasOwn(patch, "suggestMessages"));
     };
 
+    function requestAfterReply() {
+        open();
+        const end = send(chatK);
+        chatStore.appendMessage(chatK, message("k2", "char", "The bridge opens."));
+        end();
+        ack(chatStore.takeChatWork(new Set()), 2);
+        expect(requested()).toEqual(["k"]);
+        expect(creating()).toBe(true);
+    }
+
+    it("keeps the answer when a stored translation advances the chat revision during the request", async () => {
+        requestAfterReply();
+        const data = JSON.parse(JSON.stringify(findChat(chatK)));
+        data.message[1].translation = {
+            text: "Le pont s'ouvre.",
+            sourceHash: translationSourceHash("The bridge opens."),
+            targetLanguage: "fr",
+            translatedAt: 1,
+        };
+        expect(chatStore.hydrateChat({ characterId: "c", id: "k", revision: revision(3), data })).toBe(true);
+        flushSync();
+        await answer(0, "- Cross the bridge");
+
+        expect(stored(chatK)).toEqual(["Cross the bridge"]);
+        expect(target.textContent).toContain("Cross the bridge");
+        expect(findChat(chatK)?.message[1].translation).toEqual(data.message[1].translation);
+        expect(requested()).toEqual(["k"]);
+    });
+
+    it.each(["earlier row", "prompt", "stored list"])(
+        "drops an answer when the %s changes without moving the revision or tail id",
+        async (change) => {
+            requestAfterReply();
+            if (change === "earlier row") chatStore.setMessageText(chatK, "k1", "Stay here.");
+            else if (change === "prompt") activePreset.autoSuggestPrompt = "Suggest a cautious reply.";
+            else setChatMeta(chatK, { suggestMessages: ["A newer suggestion"] });
+            flushSync();
+            await answer(0, "- Stale suggestion");
+            expect(stored(chatK)).toEqual(change === "stored list" ? ["A newer suggestion"] : []);
+            expect(target.textContent).not.toContain("Stale suggestion");
+            expect(requested()).toEqual(["k"]);
+        },
+    );
+
+    it("drops an answer that settles during a switch and stops after one empty replacement", async () => {
+        requestAfterReply();
+        mocks.requests[0].answer("- Cancelled");
+        selectChat("c", "n");
+        await settle();
+        expect(stored(chatN)).toEqual(["N's suggestion"]);
+        expect(stored(chatK)).toEqual([]);
+        select(chatK);
+        expect(requested()).toEqual(["k", "k"]);
+        await answer(1, "No suggestions");
+        select(chatN);
+        select(chatK);
+        expect(requested()).toEqual(["k", "k"]);
+    });
+
+    it.each(["stays mounted", "remounts in the other chat"])(
+        "resumes a cancelled request once on return when the strip %s",
+        async (lifecycle) => {
+            requestAfterReply();
+            select(chatN);
+            if (lifecycle === "remounts in the other chat") {
+                await unmount(mounted.pop()!);
+                open();
+            }
+            expect(mocks.requests[0].signal?.aborted).toBe(true);
+            expect(requested()).toEqual(["k"]);
+            select(chatK);
+            expect(requested()).toEqual(["k", "k"]);
+            await answer(0, "- Cancelled");
+            expect(creating()).toBe(true);
+            expect(stored(chatK)).toEqual([]);
+            await answer(1, "- Cross the bridge");
+            expect(target.textContent).toContain("Cross the bridge");
+            expect(stored(chatK)).toEqual(["Cross the bridge"]);
+            expect(stored(chatN)).toEqual(["N's suggestion"]);
+            select(chatN);
+            select(chatK);
+            expect(requested()).toEqual(["k", "k"]);
+        },
+    );
+
+    it("consumes a queued request without asking when another answer arrived while away", async () => {
+        requestAfterReply();
+        select(chatN);
+        setChatMeta(chatK, { suggestMessages: ["Already answered"] });
+        await answer(0, "- Cancelled");
+        expect(stored(chatN)).toEqual(["N's suggestion"]);
+        select(chatK);
+        await settle();
+        expect(target.textContent).toContain("Already answered");
+        expect(requested()).toEqual(["k"]);
+    });
+
     it.each(["stays selected", "switches chats", "remounts while reserved", "ends while unmounted"] as const)(
         "keeps suggestions without writes or requests when an unchanged reservation %s",
         async (lifecycle) => {
@@ -672,7 +770,7 @@ describe("suggestions across reservations with complete chat bindings", () => {
 
             const clear = chatStore.takeChatWork(new Set());
             await settle();
-            // Sending the save is not its acknowledgement; a request here would fence the old revision.
+            // The clear must settle before the next request starts.
             expect(requested()).toEqual([]);
             ack(clear, 2);
             expect(requested()).toEqual(["k"]);
@@ -875,6 +973,26 @@ describe("suggestions from a window", () => {
         expect(stored(chatK)).toEqual(["Follow the latest reply"]);
         expect(h.release).toHaveBeenCalledTimes(1);
     });
+
+    it.each(["unchanged", "edited"])(
+        "checks an %s detached tail after a refresh without asking the model again",
+        async (change) => {
+            const h = await historicalSuggestions();
+            open();
+            await settleRead();
+            const refreshed = `${h.epoch}:1:3`;
+            const rows = structuredClone(h.full.message);
+            if (change === "edited") rows[2].data = "Revised reply";
+            expect(h.chat.hydrateChatWindow(h.page(1, 2, refreshed, rows).chatWindows[0])).toBe("applied");
+            h.read.mockResolvedValue(h.page(0, 3, refreshed, rows));
+            await answer(0, "- Follow the latest reply");
+            await settleRead();
+            expect(stored(chatK)).toEqual(change === "edited" ? undefined : ["Follow the latest reply"]);
+            expect(h.read).toHaveBeenCalledTimes(2);
+            expect(requested()).toEqual(["k"]);
+            expect(h.release).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it.each(["ten held rows", "index zero"])("uses the true tail without a read with %s", async (reason) => {
         const rows = Array.from({ length: reason === "index zero" ? 3 : 14 }, (_, i) => ({

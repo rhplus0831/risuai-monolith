@@ -1,4 +1,5 @@
 <script module lang="ts">
+    import { SvelteMap } from "svelte/reactivity";
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { chatBinding, chatContextIds } from "src/ts/storage/chatBinding.svelte";
     import {
@@ -37,15 +38,28 @@
     const inputSnapshots = new Map<string, InputSnapshot>();
 
     /**
-     * The chats (by key) whose stored suggestions `settleInputSnapshot` cleared and whose write may
-     * still be queued. The save's acknowledgement moves the chat's held revision, which a request
-     * fences its answer on, so the answer of a request started before it would be dropped. A request
-     * that follows such a clear waits for the acknowledgement (`awaitsClearSave`). Module state: the
-     * instance that wrote the clear may be destroyed before it is saved.
+     * The chats whose clear of stored suggestions still waits for its save. Settle that write before
+     * reading the next prompt (detached reads require an idle chat). The instance that wrote the
+     * clear may be destroyed before it is saved.
      */
     const unsavedClears = new Set<string>();
 
     const chatKeyOf = (ref: ChatRef) => `${ref.chaId}\u0000${ref.chatId}`;
+
+    // A switch through a loading chat remounts the strip. Keep one deferred request per chat across
+    // mounts and discard it if its owner is replaced, even when the ids are reused.
+    const pendingChatOwners = new SvelteMap<string, string>();
+
+    type SuggestionRows = NonNullable<ReturnType<typeof findChat>>["message"];
+
+    /** The last ten rows when the held slice covers them. */
+    function heldTail(ref: ChatRef): SuggestionRows | undefined {
+        const messages = findChat(ref)?.message;
+        if (!messages) return;
+        const window = chatWindow(ref);
+        if (window && (window.hasNewer || (messages.length < 10 && window.startIndex > 0))) return;
+        return messages.slice(-10);
+    }
 
     /**
      * Whether a clear of `ref`'s stored suggestions still waits for its save, with the chat's other
@@ -60,21 +74,11 @@
     }
 
     /**
-     * The inputs of `ref`'s suggestion prompt as one string, or null when they cannot be read without
-     * a request: the chat is not loaded, its held rows are not the transcript's last ten, its card
-     * or its binding does not resolve, or a preset is gone. Everything is resolved for `ref`, never
-     * for the selected chat. It holds the last ten held rows (id, role, text), the effective
-     * character's name, the persona's name, the bound ids, the bound prompt preset's suggestion
-     * prompt, and the model a `submodel` request of the bound model preset runs on (the slot's
-     * resolution with its whole profile, which carries the provider's request model, and the
-     * descriptor's id). Read untracked by its callers.
+     * Resolve the prompt context for `ref`, including its submodel profile and descriptor. A
+     * reservation can prove its inputs unchanged only with a complete binding and a known card.
      */
-    function suggestionInputs(ref: ChatRef): string | null {
+    function promptContext(ref: ChatRef) {
         try {
-            const chat = findChat(ref);
-            if (!chat) return null;
-            const window = chatWindow(ref);
-            if (window && (window.hasNewer || (chat.message.length < 10 && window.startIndex > 0))) return null;
             const character = resolvedEffectiveCharacterNow(ref).character;
             if (!character) return null;
             const binding = chatBinding(ref);
@@ -82,18 +86,26 @@
             const ids = chatContextIds(binding.ids);
             const prompt = readPresetFieldOf(ids, "autoSuggestPrompt");
             if (typeof prompt !== "string") return null;
-            return JSON.stringify({
-                messages: chat.message.slice(-10).map(({ chatId, role, data }) => ({ chatId, role, data })),
+            return {
                 character: character.name,
                 user: getUserName(ref),
                 ids,
                 prompt,
                 slot: resolveModelSlot("submodel", ids),
                 model: getModelInfoForMode("submodel", ids).id,
-            });
+            };
         } catch {
             return null;
         }
+    }
+
+    /** A reservation requires a resolved context. A request also records the actual rows it used. */
+    function suggestionInputs(ref: ChatRef, requestedRows?: SuggestionRows): string | null {
+        const rows = requestedRows ?? heldTail(ref);
+        if (!rows) return null;
+        const context = promptContext(ref);
+        if (!context && !requestedRows) return null;
+        return JSON.stringify({ messages: rows.map(({ chatId, role, data }) => ({ chatId, role, data })), context });
     }
 
     /**
@@ -124,11 +136,7 @@
 </script>
 
 <script lang="ts">
-    import {
-        selectedCharacter,
-        type AnyClientCharacter,
-        type ClientCharacter,
-    } from "src/ts/storage/characterStore.svelte";
+    import { selectedCharacter, type ClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { requestChatData } from "src/ts/process/request/request";
     import { type OpenAIChat } from "../../ts/process/index.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
@@ -138,7 +146,6 @@
     import { alertConfirm } from "src/ts/alert";
     import { language } from "src/lang";
     import { onDestroy, untrack } from "svelte";
-    import { SvelteSet } from "svelte/reactivity";
     import {
         heldChatRevision,
         isChatStreamedHere,
@@ -169,15 +176,13 @@
     /** The chat and flag `toggleTranslate` was last started from: a change of either starts it again. */
     let toggleSource: string | null = null;
     let progress: boolean = $state();
-    /** The chat a running request is for (by id), or null. */
-    let progressChatRef: ChatRef | null = null;
+    /** The chat and owner a running request is for, or null. */
+    let progressChatRef: (ChatRef & { owner: string }) | null = null;
     let abortController: AbortController | undefined;
     let suggestionRequestId = 0;
     let chatId: string | null = $state(null);
     /** This tab's sends (`localSends`), as the subscription below last saw them. */
     let sends: ReadonlyMap<string, ChatRef | null> = $state.raw(new Map());
-    /** The chats whose request waits: for the chat's selection, or for the save of a clear (`awaitsClearSave`). */
-    const pendingChatKeys = new SvelteSet<string>();
     /** The chat whose last suggestion request was refused for a withheld plugin, or null. */
     let refusedChatRef: ChatRef | null = $state.raw(null);
     /** Bumped when the withheld plugins change: `auxRequestRefusal` reads module state Svelte does not track. */
@@ -201,21 +206,22 @@
         return selected !== null && isLocalSend(selected, sends);
     });
 
-    const cancelSuggestionRequest = () => {
-        suggestionRequestId += 1;
+    const finishSuggestionRequest = () => {
+        // A switch may unmount the strip or the answer may settle before the selection effect.
+        // A new send owns its own request when it ends.
+        if (progressChatRef && !isSelectedChat(progressChatRef) && !isLocalSend(progressChatRef, sends)) {
+            pendingChatOwners.set(chatKeyOf(progressChatRef), progressChatRef.owner);
+        }
         progress = false;
         progressChatRef = null;
-        abortController?.abort();
         abortController = undefined;
     };
 
-    const updateSuggestions = () => {
-        if (currentCharacter !== undefined) {
-            if (progressChatRef !== null && !isSelectedChat(progressChatRef)) {
-                cancelSuggestionRequest();
-            }
-            suggestMessages = selectedChat()?.suggestMessages;
-        }
+    const cancelSuggestionRequest = () => {
+        const controller = abortController;
+        suggestionRequestId += 1;
+        finishSuggestionRequest();
+        controller?.abort();
     };
 
     const requestSuggestions = async () => {
@@ -228,95 +234,80 @@
             return;
         }
 
-        const requestCharId = currentCharacter.chaId;
-        const currentChar: AnyClientCharacter = currentCharacter;
-        if (!currentChar) {
-            return;
-        }
-        const requestChatId = selectedChatId(currentChar.chaId);
-        const currentChat =
-            requestChatId === null ? undefined : findChat({ chaId: currentChar.chaId, chatId: requestChatId });
-        if (!currentChat) {
-            return;
-        }
-        // The chat the suggestions are for, captured before the request.
-        const requestChatRef = { chaId: currentChar.chaId, chatId: currentChat.id };
+        const requestChatRef = currentChatRef();
+        if (!requestChatRef) return;
+        const currentChat = findChat(requestChatRef);
+        if (!currentChat) return;
         // Refused while a plugin these requests need is withheld here: show why instead of requesting.
         refusedChatRef = null;
         if (auxRequestRefusal() !== null) {
             refusedChatRef = requestChatRef;
             return;
         }
-        const owner = chatOwnerToken(requestCharId);
+        const owner = chatOwnerToken(requestChatRef.chaId);
         const requestId = ++suggestionRequestId;
         const requestController = new AbortController();
         abortController = requestController;
         progress = true;
-        progressChatRef = requestChatRef;
+        progressChatRef = { ...requestChatRef, owner };
         const release = pinChat(requestChatRef);
         const stillCurrentRequest = () =>
             !requestController.signal.aborted &&
             suggestionRequestId === requestId &&
-            chatOwnerToken(requestCharId) === owner &&
-            selectedCharacter()?.chaId === requestCharId &&
-            selectedChatId(requestCharId) === requestChatId;
-        try {
-            let messages = findChat(requestChatRef)?.message;
-            if (!messages) return;
-            let transcriptRevision = heldChatRevision(requestChatRef);
-            let transcriptTail = messages.at(-1)?.chatId;
-            const window = chatWindow(requestChatRef);
-            const localWork = () => chatHasUnackedWork(requestChatRef) || isChatStreamedHere(requestChatRef);
-            if (window && (window.hasNewer || (messages.length < 10 && window.startIndex > 0))) {
-                let detached: typeof messages | undefined;
-                if (!localWork()) {
-                    attempts: for (let attempt = 0; attempt < 3; attempt++) {
-                        let revision: string | undefined;
-                        let beforeIndex: number | undefined;
-                        let rows: typeof messages = [];
-                        while (true) {
-                            const page = await readDetachedChatRows(
-                                requestChatRef,
-                                { limit: 10 - rows.length, beforeIndex },
-                                requestController.signal,
-                            );
-                            if (!stillCurrentRequest() || sendingSelectedChat) return;
-                            if (page.status === "gone" || page.status === "cancelled") return;
-                            if (page.status !== "ok" || localWork()) break attempts;
-                            if (revision !== undefined && page.revision !== revision) continue attempts;
-                            revision = page.revision;
-                            rows = [...page.messages, ...rows];
-                            if (rows.length >= 10 || page.startIndex === 0) {
-                                detached = rows;
-                                break attempts;
-                            }
-                            if (!page.messages.length || (beforeIndex !== undefined && page.startIndex >= beforeIndex))
-                                break attempts;
-                            beforeIndex = page.startIndex;
-                        }
-                    }
-                }
-                if (detached) messages = detached;
-                else {
-                    const loaded = await ensureFullChatLoaded(requestChatRef);
-                    if (!stillCurrentRequest() || sendingSelectedChat || !loaded) return;
-                    messages = loaded.message;
-                    transcriptRevision = heldChatRevision(requestChatRef);
-                    transcriptTail = messages.at(-1)?.chatId;
+            chatOwnerToken(requestChatRef.chaId) === owner &&
+            isSelectedChat(requestChatRef);
+        const stored = JSON.stringify(currentChat.suggestMessages ?? []);
+        const canApply = () =>
+            stillCurrentRequest() &&
+            !sendingSelectedChat &&
+            JSON.stringify(findChat(requestChatRef)?.suggestMessages ?? []) === stored;
+        const localWork = () => chatHasUnackedWork(requestChatRef) || isChatStreamedHere(requestChatRef);
+        // A missing or cancelled chat ends the request. Unavailable pages can fall back to a full
+        // read before asking the model, but never force a full load just to verify an answer.
+        const readTail = async (): Promise<SuggestionRows | null | undefined> => {
+            if (localWork()) return;
+            attempts: for (let attempt = 0; attempt < 3; attempt++) {
+                let revision: string | undefined;
+                let beforeIndex: number | undefined;
+                let rows: SuggestionRows = [];
+                while (true) {
+                    const page = await readDetachedChatRows(
+                        requestChatRef,
+                        { limit: 10 - rows.length, beforeIndex },
+                        requestController.signal,
+                    );
+                    if (!canApply() || page.status === "gone" || page.status === "cancelled") return null;
+                    if (page.status !== "ok" || localWork()) return;
+                    if (revision !== undefined && page.revision !== revision) continue attempts;
+                    revision = page.revision;
+                    rows = [...page.messages, ...rows];
+                    if (rows.length >= 10 || page.startIndex === 0) return rows.slice(-10);
+                    if (!page.messages.length || (beforeIndex !== undefined && page.startIndex >= beforeIndex)) return;
+                    beforeIndex = page.startIndex;
                 }
             }
-            const sameTranscript = () =>
-                heldChatRevision(requestChatRef) === transcriptRevision &&
-                findChat(requestChatRef)?.message.at(-1)?.chatId === transcriptTail;
+        };
+        try {
+            const revision = heldChatRevision(requestChatRef);
+            let detached: SuggestionRows | null | undefined;
+            if (!heldTail(requestChatRef)) {
+                detached = await readTail();
+                if (detached === null || !canApply()) return;
+                if (!detached) {
+                    const loaded = await ensureFullChatLoaded(requestChatRef);
+                    if (!canApply() || !loaded) return;
+                }
+            }
             // The prompt names the character of the card this chat uses: a chat pinned to a character
             // version has its snapshot's name. A snapshot that is gone or unreadable asks nothing.
             // Only a pinned chat whose snapshot is not loaded waits here.
             const soon = resolveEffectiveCharacterSoon(requestChatRef);
             const requestChar = (soon instanceof Promise ? await soon.catch(() => null) : soon)?.character;
-            if (!requestChar) return;
-            if (!stillCurrentRequest() || sendingSelectedChat || !sameTranscript()) return;
-            const lastMessages = messages.slice(Math.max(messages.length - 10, 0));
-            if (lastMessages.length === 0) return;
+            if (!requestChar || !canApply()) return;
+            const detachedStillCurrent = () => !localWork() && heldChatRevision(requestChatRef) === revision;
+            const lastMessages = heldTail(requestChatRef) ?? (detachedStillCurrent() ? detached : undefined);
+            if (!lastMessages?.length) return;
+            const inputs = suggestionInputs(requestChatRef, lastMessages);
             const prompt =
                 activePreset.autoSuggestPrompt && activePreset.autoSuggestPrompt.length > 0
                     ? activePreset.autoSuggestPrompt
@@ -358,16 +349,20 @@
                 "submodel",
                 requestController.signal,
             );
-            const currentTargetChat = findChat(requestChatRef);
-            if (
-                rq2.type !== "fail" &&
-                rq2.type !== "streaming" &&
-                rq2.type !== "multiline" &&
-                progress &&
-                stillCurrentRequest() &&
-                sameTranscript() &&
-                currentTargetChat
-            ) {
+            if (rq2.type !== "fail" && rq2.type !== "streaming" && rq2.type !== "multiline" && canApply()) {
+                // A translation or memory save can move the revision without changing the prompt.
+                // Compare the actual inputs, rereading only a detached tail whose revision moved.
+                const answerRevision = heldChatRevision(requestChatRef);
+                const rows = heldTail(requestChatRef) ?? (detachedStillCurrent() ? lastMessages : await readTail());
+                const currentTargetChat = findChat(requestChatRef);
+                if (
+                    !rows ||
+                    !canApply() ||
+                    !currentTargetChat ||
+                    answerRevision !== heldChatRevision(requestChatRef) ||
+                    suggestionInputs(requestChatRef, rows) !== inputs
+                )
+                    return;
                 const suggestMessagesNew = rq2.result
                     .split("\n")
                     .filter((msg) => msg.startsWith("-"))
@@ -383,11 +378,7 @@
             if (stillCurrentRequest()) console.error(error);
         } finally {
             release();
-            if (suggestionRequestId === requestId) {
-                progress = false;
-                progressChatRef = null;
-                abortController = undefined;
-            }
+            if (suggestionRequestId === requestId) finishSuggestionRequest();
         }
     };
 
@@ -423,7 +414,7 @@
      * costs no chat write and no request. Without that proof the suggestions are cleared here.
      */
     const sendStarted = (ref: ChatRef, owned: boolean) => {
-        pendingChatKeys.delete(chatKeyOf(ref));
+        pendingChatOwners.delete(chatKeyOf(ref));
         if (progressChatRef?.chaId === ref.chaId && progressChatRef?.chatId === ref.chatId) {
             cancelSuggestionRequest();
         }
@@ -437,15 +428,14 @@
     };
 
     /**
-     * Requests suggestions for the selected chat. While a clear of its stored suggestions waits for
-     * its save, the chat is queued instead, and the selection effect requests once the save is
-     * acknowledged: the answer of a request started before would be dropped (`unsavedClears`).
+     * Requests suggestions for the selected chat after any clear of its stored list is saved.
      */
     const requestForSelectedChat = () => {
         const ref = currentChatRef();
         if (ref && awaitsClearSave(ref)) {
-            pendingChatKeys.add(chatKeyOf(ref));
+            pendingChatOwners.set(chatKeyOf(ref), chatOwnerToken(ref.chaId));
         } else {
+            if (ref) pendingChatOwners.delete(chatKeyOf(ref));
             requestSuggestions();
         }
     };
@@ -466,7 +456,7 @@
         if (ref === null || isSelectedChat(ref)) {
             requestForSelectedChat();
         } else if (chatEntry(ref)) {
-            pendingChatKeys.add(chatKeyOf(ref));
+            pendingChatOwners.set(chatKeyOf(ref), chatOwnerToken(ref.chaId));
         }
     };
 
@@ -556,10 +546,10 @@
         }
     });
     $effect.pre(() => {
-        for (const key of pendingChatKeys) {
+        for (const [key, owner] of pendingChatOwners) {
             const [chaId, chatId] = key.split("\u0000");
-            if (!chatEntry({ chaId, chatId })) {
-                pendingChatKeys.delete(key);
+            if (!chatEntry({ chaId, chatId }) || chatOwnerToken(chaId) !== owner) {
+                pendingChatOwners.delete(key);
             }
         }
     });
@@ -575,12 +565,17 @@
             )
                 refusedChatRef = null;
         });
-        updateSuggestions();
+        if (progressChatRef && !isSelectedChat(progressChatRef)) cancelSuggestionRequest();
+        suggestMessages = selectedChat()?.suggestMessages;
         // Wait for the selected chat to load, and for the save of a clear of its stored suggestions,
         // before consuming its deferred request.
-        if (ref && selectedChat() && pendingChatKeys.has(chatKeyOf(ref)) && !awaitsClearSave(ref)) {
-            pendingChatKeys.delete(chatKeyOf(ref));
-            untrack(requestSuggestions);
+        if (
+            ref &&
+            selectedChat() &&
+            pendingChatOwners.get(chatKeyOf(ref)) === chatOwnerToken(ref.chaId) &&
+            !awaitsClearSave(ref)
+        ) {
+            untrack(requestForSelectedChat);
         }
     });
     $effect.pre(() => {
