@@ -595,6 +595,24 @@ describe("opening staged mounting", () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it("a jump waits for its deferred target while a capture waits for every row", async () => {
+        const ui = staged();
+        expect(mountedIds()).not.toContain("m2");
+        const completed: string[] = [];
+        const jump = ui.instance.whenRendered(2).then(() => completed.push("jump"));
+        await flushWaits();
+        expect(completed).toEqual([]);
+
+        const capture = ui.instance.whenRendered().then(() => completed.push("capture"));
+        latest("m2").settle();
+        await flushWaits();
+        expect(completed).toEqual(["jump"]);
+
+        for (const row of state.rows) row.settle();
+        await Promise.all([jump, capture]);
+        expect(completed).toEqual(["jump", "capture"]);
+    });
+
     it.each([false, true])(
         "whenRendered arms every row before waiting (pending opening diff: %s)",
         async (pendingDiff) => {
