@@ -47,9 +47,12 @@ describe("the built-in templates", () => {
         expect(render(conversation.slice(1), "vicuna")).toContain(
             "A chat between a curious user and an artificial intelligence assistant.",
         );
+        const alpacaTurns =
+            "### Instruction:\nHello\n\n### Response:\nHi there\n\n### Instruction:\nHow are you?\n\n### Response:\n";
+        expect(render(conversation, "alpaca")).toBe("Be brief.\n\n" + alpacaTurns);
         expect(render(conversation.slice(1), "alpaca")).toBe(
             "Below is an instruction that describes a task. Write a response that appropriately completes the request.\n\n" +
-                "### Instruction:\nHello\n\n### Response:\nHi there\n\n### Instruction:\nHow are you?\n\n### Response:\n",
+                alpacaTurns,
         );
     });
 

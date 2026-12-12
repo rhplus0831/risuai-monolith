@@ -1036,7 +1036,7 @@ describe("recursion", () => {
         ]);
     });
 
-    it("shares normalized rows across scan depths and queries, testing only new rows on each regex pass", async () => {
+    it("matches recursive entries in order and tests only new rows on each regex pass", async () => {
         const text = "Open Gate {{//hidden}}";
         const tested: string[] = [];
         const host = makeHost({
