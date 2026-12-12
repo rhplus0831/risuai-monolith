@@ -1,5 +1,6 @@
 // @vitest-environment node
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, ChatLoreOverride } from "../../../shared/database.ts";
 import type { CharacterVersionMergeAnswer } from "../../../shared/characterVersions.ts";
@@ -376,6 +377,37 @@ describe("character version lifecycle routes", () => {
         expect(JSON.stringify(record(after, "b"))).toBe(JSON.stringify(record(before, "b")));
         expect(JSON.stringify(collection(after, "b"))).toBe(JSON.stringify(collection(before, "b")));
         expect(await body(await f.client.request(memoryPath))).toEqual(memoryBefore);
+        expectFrame(f, after, answer.version.id, ["main", "trash"]);
+    });
+
+    it("rolls back the displaced card, head and pins when pinning the trashed chat fails", async () => {
+        const f = await setup();
+        const before = await readAll(f.client);
+        const cursor = async () => (await body(await f.client.readKinds("characters"))).cursor;
+        const previousCursor = await cursor();
+        expect(previousCursor).toEqual(expect.any(Number));
+        const merge = () => f.client.json("/api/character-versions/merge", f.merge);
+
+        // Surface the injected SQLite error on this test app so an unrelated 500 cannot pass.
+        f.client.app.onError((error, c) => c.text(error.message, 500));
+        using db = new DatabaseSync(path.join(f.client.savePath, "data", "resources.sqlite"));
+        db.exec(`CREATE TRIGGER fail_pin BEFORE UPDATE ON chatMetadata
+            WHEN OLD.chatSeq = (SELECT seq FROM chats WHERE characterId = 'a' AND id = 'trash')
+            BEGIN SELECT RAISE(ABORT, 'failed to pin trashed chat'); END`);
+        try {
+            const failed = await merge();
+            expect(failed.status).toBe(500);
+            expect(await failed.text()).toContain("failed to pin trashed chat");
+        } finally {
+            db.exec("DROP TRIGGER fail_pin");
+        }
+
+        expect(await readAll(f.client)).toEqual(before);
+        expect(await cursor()).toBe(previousCursor);
+        expect(f.events).toEqual([]);
+        const answer = await body<CharacterVersionMergeAnswer>(await merge());
+        const after = await readAll(f.client);
+        expectArchive(before, after, answer, "Before merge");
         expectFrame(f, after, answer.version.id, ["main", "trash"]);
     });
 
@@ -759,7 +791,7 @@ describe("character version lifecycle routes", () => {
         await body(await f.client.json("/api/character-versions/merge", f.merge));
     });
 
-    it("refuses activation of an unlisted, missing or foreign snapshot without archiving anything", async () => {
+    it("refuses activation of unlisted, missing or foreign snapshots and unlists a foreign snapshot without deleting it", async () => {
         const f = await setup();
         await f.client.create("characterVersions", "unlisted", {
             id: "unlisted",
@@ -791,5 +823,27 @@ describe("character version lifecycle routes", () => {
             card: sourceCard,
         });
         await refuse(f, "activate", f.activate, { error: "characterVersionGone", versionId: "old" });
+
+        await editChat(f.client, "pinned", {}, ["characterVersionId"]);
+        const before = await readAll(f.client);
+        expect(data(before, "old", "characterVersions").characterId).toBe("b");
+        f.events.length = 0;
+        const answer = await body(await f.client.json("/api/character-versions/delete", f.remove));
+        const after = await readAll(f.client);
+        expect(data(after, "a")).toEqual({ ...data(before, "a"), versions: [] });
+        expect(answer).toEqual({ characterId: "a", revision: record(after, "a").revision });
+        expect(answer.revision).not.toBe(f.a);
+        expect(record(after, "old", "characterVersions")).toEqual(record(before, "old", "characterVersions"));
+        expect(record(after, "b")).toEqual(record(before, "b"));
+        expect(f.events).toMatchObject([
+            {
+                type: "change",
+                changes: {
+                    resources: [{ kind: "characters", id: "a", revision: answer.revision }],
+                    chats: [],
+                    chatOrders: [],
+                },
+            },
+        ]);
     });
 });

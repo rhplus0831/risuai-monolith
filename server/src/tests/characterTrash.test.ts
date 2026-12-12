@@ -118,8 +118,11 @@ describe("character trash routes", () => {
         const response = await change("restore");
         expect(response.headers.get("vary")).toContain("Accept-Encoding");
         const restored = await body<CharacterTrashAnswer>(response);
-        expect(restored.trashTime).toBeNull();
-        expect("data" in restored && restored.data).not.toHaveProperty("trashTime");
+        const stored = await body(await client.get("characters", "c"));
+        expect(stored).toMatchObject({ revision: expect.any(String), data: { chaId: "c", name: "Keep me" } });
+        expect(stored.data).not.toHaveProperty("trashTime");
+        expect(restored).toEqual({ characterId: "c", revision: stored.revision, trashTime: null, data: stored.data });
+        expect(restored.revision).not.toBe(marked.revision);
         expect(await body(await change("restore"))).toEqual(restored);
         expect(await body(await change("trash", restored.revision), 409)).toMatchObject({ error: "generating" });
     });
