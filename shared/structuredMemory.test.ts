@@ -403,11 +403,15 @@ it("keeps the 600-character scene minimum, longer stored lengths, and the 4000-c
     expect(memorySectionOverBudget("scene", "x".repeat(4001))).toBe(true);
 });
 
-it("applies section budgets by page type", () => {
+it("applies section budgets by page type and character identity", () => {
     expect(memorySectionBudget("character")).toBe(1600);
+    expect(memorySectionBudget("character", 0, "currentState")).toBe(1600);
+    expect(memorySectionBudget("character", 0, "identity")).toBe(600);
     expect(memorySectionBudget("location")).toBe(1200);
     expect(memorySectionOverBudget("character", "x".repeat(1600))).toBe(false);
     expect(memorySectionOverBudget("character", "x".repeat(1601))).toBe(true);
+    expect(memorySectionOverBudget("character", "x".repeat(600), "identity")).toBe(false);
+    expect(memorySectionOverBudget("character", "x".repeat(601), "identity")).toBe(true);
 });
 
 it("splits prose and entry slots by page type", () => {

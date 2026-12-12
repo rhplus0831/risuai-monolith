@@ -934,6 +934,44 @@ it("tells the compaction model to preserve named dates and avoid day-relative wo
     expect(section.content).toContain("The crossing resumed on 2025-04-03.");
 });
 
+it("aims character identity compaction at 510 characters in single and batch prompts", () => {
+    const identityTarget: CompactionTarget = {
+        page: { id: "ada", type: "character", title: "Ada" },
+        heading: "identity",
+        body: "i".repeat(601),
+    };
+    const stateTarget: CompactionTarget = {
+        page: { id: "ada", type: "character", title: "Ada" },
+        heading: "currentState",
+        body: "c".repeat(1601),
+    };
+    expect(compactSlots({ language: "English", target: identityTarget }).rules).toContain(
+        "Aim for at most 510 characters.",
+    );
+    expect(compactSlots({ language: "English", target: stateTarget }).rules).toContain(
+        "Aim for at most 1360 characters.",
+    );
+    const batch = batchCompactSlots({ language: "English", targets: [identityTarget, stateTarget] });
+    expect(batch.sections.split("\n").map((line) => JSON.parse(line))).toEqual([
+        {
+            pageId: "ada",
+            type: "character",
+            title: "Ada",
+            heading: "identity",
+            targetChars: 510,
+            body: identityTarget.body,
+        },
+        {
+            pageId: "ada",
+            type: "character",
+            title: "Ada",
+            heading: "currentState",
+            targetChars: 1360,
+            body: stateTarget.body,
+        },
+    ]);
+});
+
 it("reserves patch space for taken-back text before bodies and tells the writer how to treat corrections", () => {
     const records = memoryRecords(["full"]);
     const page = records.pages[0];

@@ -234,7 +234,8 @@ share `pageNamedInTexts`, which strips single-line and multiline CBS comments be
 `aliasSeeds` supplies lore keys only when creating a page whose title matches a lore comment. Held candidates match
 stored titles and aliases of the same type. The analysis cast marks the section or entry supplying the latest state with
 `lastState: true` and keeps the longer of its two excerpt limits. Only a state outside the displayed rows gets a
-separate `lastState` string.
+separate `lastState` string. Character `identity` uses `promptIdentitySummaryChars` (600, matching its budget), and
+omitted non-empty entries past 12 list labels by slot in `moreEntries`.
 
 `prompts.ts` lists frames with `keyLineGuidance` and `withOwnerInstructions`. The default-prompts endpoint returns
 frames with slots. Custom frames get these rules through `{{slot::rules}}`. Slot filling follows ChatML and CBS.

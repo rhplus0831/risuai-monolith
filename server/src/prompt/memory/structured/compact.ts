@@ -73,7 +73,7 @@ export function compactionTargets(
             if (
                 !section ||
                 section.locked ||
-                !memorySectionOverBudget(type, section.body) ||
+                !memorySectionOverBudget(type, section.body, heading) ||
                 (options?.minChars !== undefined && section.body.length <= options.minChars)
             ) {
                 continue;
@@ -100,7 +100,7 @@ export function stagedCompactionTargets(pages: readonly MemoryPage[]): {
         const { id, type, title } = page;
         for (const section of page.sections) {
             const { heading, body } = section;
-            if (section.locked || !memorySectionOverBudget(type, body)) continue;
+            if (section.locked || !memorySectionOverBudget(type, body, heading)) continue;
             if (mayCompact(section)) {
                 targets.push({ page: { id, type, title }, heading, body });
             } else {

@@ -644,6 +644,36 @@ it("counts a 1520-character scene field within its health budget and flags one b
     }
 });
 
+it("counts character identity over 600 characters in health without flagging currentState under 1600", () => {
+    const { store } = fileStore();
+    seed(store);
+    const base = records(["ada"], "Ada").pages[0];
+    for (const [identityLength, stateLength, overBudgetSections] of [
+        [601, 1200, 1],
+        [600, 1200, 0],
+    ]) {
+        const page: MemoryPage = {
+            ...base,
+            type: "character",
+            sections: [
+                { ...base.sections[0], heading: "identity", body: "i".repeat(identityLength) },
+                { ...base.sections[0], heading: "currentState", body: "c".repeat(stateLength) },
+            ],
+        };
+        write(store, contents(store).revision, { pages: [page] });
+        expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])).toEqual([
+            {
+                paused: false,
+                lastRunFailed: false,
+                storedStale: 0,
+                pendingRepairs: 0,
+                unsupportedSections: 0,
+                overBudgetSections,
+            },
+        ]);
+    }
+});
+
 it("validates the final scene set atomically while allowing rewrites and replacement", () => {
     const { store, db, events } = fileStore();
     seed(store);

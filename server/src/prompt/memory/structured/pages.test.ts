@@ -1008,9 +1008,10 @@ it("shows state once in its cast summary and keeps the longer character identity
     const cast = castSlice([hero, place], []);
     const summaries = cast.map(({ sections }) => sections.map(({ summary }) => summary.length));
     expect(summaries).toEqual([
-        [LIMITS.promptIdentitySummaryChars, LIMITS.promptPageStateChars],
+        [600, LIMITS.promptPageStateChars],
         [LIMITS.promptSectionSummaryChars, LIMITS.promptPageStateChars],
     ]);
+    expect(LIMITS.promptIdentitySummaryChars).toBe(600);
     expect(cast[0].sections[1]).toMatchObject({ lastState: true });
     expect(cast[1].sections[1]).toMatchObject({ lastState: true });
     expect(JSON.stringify(cast).split("Harbor ")).toHaveLength(2);
@@ -1024,6 +1025,64 @@ it("shows state once in its cast summary and keeps the longer character identity
     const [capped] = castSlice([note], []);
     expect(capped.sections).toHaveLength(LIMITS.sectionsPerPage);
     expect(capped.lastState).toBe(note.sections.at(-1)!.body);
+});
+
+it("lists omitted non-empty entry labels under moreEntries by slot only past the 12-entry cast cap", () => {
+    const entry = (
+        id: string,
+        slot: string,
+        label: string,
+        updatedAt: number,
+        extra: Partial<NonNullable<MemoryPage["entries"]>[number]> = {},
+    ) => ({
+        id,
+        slot,
+        label,
+        text: `Details for ${label}`,
+        locked: false,
+        updatedAt,
+        provenance: [],
+        sources: [],
+        ...extra,
+    });
+    const twelve = page("twelve", {
+        type: "character",
+        contextMode: "always",
+        entries: [
+            ...Array.from({ length: 12 }, (_, i) => entry(`e-${i}`, "inventory", `Item ${i}`, i + 1)),
+            entry("blank", "goals", "Blank Goal", 100, { text: "   " }),
+            entry("sup", "goals", "Suppressed Goal", 101, { suppressed: true }),
+            entry("disallowed", "features", "Wrong Slot", 102),
+        ],
+    });
+    const [withinCap] = castSlice([twelve], []);
+    expect(withinCap.entries).toHaveLength(12);
+    expect("moreEntries" in withinCap).toBe(false);
+
+    const longLabel = "L".repeat(LIMITS.labelChars + 20);
+    const crowded = page("crowded", {
+        type: "character",
+        contextMode: "always",
+        entries: [
+            ...Array.from({ length: 10 }, (_, i) => entry(`c-${i}`, "condition", `Cond ${i}`, i + 1)),
+            entry("g-1", "goals", "Top Goal", 50),
+            entry("i-1", "inventory", "Top Item", 40),
+            entry("o-1", "openContinuity", "Omitted Debt", 30),
+            entry("g-2", "goals", "Omitted Goal", 20),
+            entry("i-2", "inventory", longLabel, 10),
+            entry("o-blank", "openContinuity", "Blank Omitted", 5, { text: "" }),
+            entry("o-sup", "openContinuity", "Hidden Omitted", 4, { suppressed: true }),
+            entry("bad-slot", "members", "Disallowed Omitted", 3),
+        ],
+    });
+    const [overflow] = castSlice([crowded], []);
+    expect(overflow.entries).toHaveLength(12);
+    expect(overflow.moreEntries).toEqual({
+        goals: ["Omitted Goal"],
+        inventory: ["L".repeat(LIMITS.labelChars)],
+        openContinuity: ["Omitted Debt"],
+    });
+    expect(Object.keys(overflow.moreEntries!)).toEqual(["goals", "inventory", "openContinuity"]);
 });
 
 it("reads a held or proposed name once across live pages and matches stored aliases", () => {

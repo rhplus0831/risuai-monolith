@@ -422,7 +422,7 @@ export const STRUCTURED_MEMORY_LIMITS = {
     promptPageStateChars: 200,
     promptSectionSummaryChars: 120,
     /** What the writer's prompt shows of a character's `identity`, so a stale lasting fact stays in view. */
-    promptIdentitySummaryChars: 400,
+    promptIdentitySummaryChars: 600,
     /** Section bodies the patch call shows, across its pages. */
     promptPatchChars: 12000,
     /** Open threads the writer's prompt lists, the newest ones. */
@@ -471,14 +471,18 @@ export const MEMORY_SECTION_BUDGETS = {
     note: 1600,
 } as const satisfies Record<MemoryPageType, number>;
 
-/** The scene field's soft limit or the page type's compaction budget. */
-export function memorySectionBudget(type: MemoryPageType, currentLength = 0): number {
+/** Character `identity` matches the analysis prompt's preview width so its full text stays in view. */
+export const MEMORY_CHARACTER_IDENTITY_BUDGET = STRUCTURED_MEMORY_LIMITS.promptIdentitySummaryChars;
+
+/** The scene field's soft limit, character `identity` budget, or the page type's compaction budget. */
+export function memorySectionBudget(type: MemoryPageType, currentLength = 0, heading?: string): number {
+    if (type === "character" && heading === "identity") return MEMORY_CHARACTER_IDENTITY_BUDGET;
     return type === "scene" ? memorySceneFieldLimit(currentLength) : MEMORY_SECTION_BUDGETS[type];
 }
 
-/** Whether a section's body exceeds the budget for its page type. */
-export function memorySectionOverBudget(type: MemoryPageType, body: string): boolean {
-    return body.length > memorySectionBudget(type, body.length);
+/** Whether a section's body exceeds the budget for its page type and heading. */
+export function memorySectionOverBudget(type: MemoryPageType, body: string, heading?: string): boolean {
+    return body.length > memorySectionBudget(type, body.length, heading);
 }
 
 /** A message a record cites, as it was when the record was written. */

@@ -11,6 +11,7 @@ import {
     compactionTargets,
     readBatchCompaction,
     readCompaction,
+    stagedCompactionTargets,
     type CompactionTarget,
 } from "./compact.ts";
 import { commitPages } from "./patches.ts";
@@ -230,4 +231,27 @@ it("targets character sections only above the character page budget and ignores 
     expect(changes.get(page.id)!.changedHeadings).toEqual(new Set(["goals", "condition"]));
     expect(result.targets.map(({ heading }) => heading)).toEqual(["goals"]);
     expect(result.warnings).toEqual([]);
+});
+
+it("compacts character identity past 600 characters while leaving longer currentState within budget", () => {
+    const over = memoryRecords(["Ada"], "Ada").pages[0];
+    over.type = "character";
+    over.sections = [
+        { ...over.sections[0], heading: "identity", body: "i".repeat(601) },
+        { ...over.sections[0], heading: "currentState", body: "c".repeat(700) },
+    ];
+    expect(compactionTargets(createdSections(over).changes).targets.map(({ heading }) => heading)).toEqual([
+        "identity",
+    ]);
+    expect(stagedCompactionTargets([over]).targets.map(({ heading }) => heading)).toEqual(["identity"]);
+
+    const atLimit: MemoryPage = {
+        ...over,
+        sections: [
+            { ...over.sections[0], heading: "identity", body: "i".repeat(600) },
+            { ...over.sections[1], heading: "currentState", body: "c".repeat(700) },
+        ],
+    };
+    expect(compactionTargets(createdSections(atLimit).changes).targets).toEqual([]);
+    expect(stagedCompactionTargets([atLimit]).targets).toEqual([]);
 });

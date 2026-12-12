@@ -13,6 +13,7 @@ import {
     MEMORY_RUN_RESULTS,
     MEMORY_RUN_KINDS,
     MEMORY_USAGE_STAGES,
+    MEMORY_CHARACTER_IDENTITY_BUDGET,
     MEMORY_SECTION_BUDGETS,
     MEMORY_THREAD_STATES,
     STRUCTURED_MEMORY_LIMITS,
@@ -1459,7 +1460,8 @@ export function createMemoryTables(
     // in order, counts over the events' status column, their `rerecord` field, and `pendingPatch` objects
     // as SQLite reads them (unparseable JSON counts toward neither pending total), and one pass over the
     // sections of the pages out of the trash for their `unsupported` flags and the bodies past their
-    // page type's budget (`MEMORY_SECTION_BUDGETS`). SQLite's `length` counts code points where
+    // budget (`MEMORY_CHARACTER_IDENTITY_BUDGET` for character `identity`, otherwise
+    // `MEMORY_SECTION_BUDGETS` by page type). SQLite's `length` counts code points where
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
     // can read differently here; the badge this feeds is advisory. Stored bytes of live pages, events,
     // facts and runs bound what one health request scans.
@@ -1488,7 +1490,11 @@ export function createMemoryTables(
         ), fields(path) AS (VALUES ('$.sections'), ('$.relationships'), ('$.entries'))
         SELECT COUNT(*) FILTER (WHERE item.value ->> '$.unsupported' = 1) AS unsupportedSections,
             COUNT(*) FILTER (WHERE f.path = '$.sections' AND
-                length(item.value ->> '$.body') > CASE p.type ${budgetCases} ELSE 0 END) AS overBudgetSections,
+                length(item.value ->> '$.body') > CASE
+                    WHEN p.type = 'character' AND (item.value ->> '$.heading') = 'identity'
+                        THEN ${MEMORY_CHARACTER_IDENTITY_BUDGET}
+                    ELSE CASE p.type ${budgetCases} ELSE 0 END
+                END) AS overBudgetSections,
             json_group_array(DISTINCT p.id ORDER BY p.seq)
                 FILTER (WHERE ? AND item.value ->> '$.unsupported' = 1) AS ids
         FROM pages p CROSS JOIN fields f CROSS JOIN json_each(p.body, f.path) item

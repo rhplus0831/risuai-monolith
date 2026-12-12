@@ -94,6 +94,8 @@ export type CastRow = Pick<MemoryPage, "id" | "type" | "title" | "aliases"> & {
     sections: { heading: string; summary: string; lastState?: true }[];
     relationships?: { target: string; standing: string }[];
     entries?: { slot: string; label: string; text: string; lastState?: true }[];
+    /** Labels of non-empty unsuppressed entries omitted past the full-text `entries` cap, grouped by slot. */
+    moreEntries?: Record<string, string[]>;
 };
 
 /** What becomes of a recording's candidates against the records as they stand now. */
@@ -306,9 +308,19 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
         prose.toSorted((a, b) => b.updatedAt - a.updatedAt).at(0);
     const stateEntry = stateSection ? undefined : ordered.at(0);
     const shown = prose.slice(0, LIMITS.sectionsPerPage);
-    const listed = allowedEntrySlots(type).length
-        ? ordered.filter((entry) => entry.text.trim() !== "").slice(0, 12)
+    const allowedSlots = allowedEntrySlots(type);
+    const nonEmptyEntries = allowedSlots.length
+        ? ordered.filter((entry) => allowedSlots.includes(entry.slot) && entry.text.trim() !== "")
         : [];
+    const listed = nonEmptyEntries.slice(0, 12);
+    const extraEntries = nonEmptyEntries.slice(12, LIMITS.entriesPerPage);
+    const moreEntries: Record<string, string[]> = {};
+    for (const slot of allowedSlots) {
+        const labels = extraEntries
+            .filter((entry) => entry.slot === slot)
+            .map((entry) => clampText(entry.label, LIMITS.labelChars));
+        if (labels.length > 0) moreEntries[slot] = labels;
+    }
     const omitted =
         stateSection && !shown.includes(stateSection)
             ? stateSection.body
@@ -332,6 +344,7 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
         ...(omitted ? { lastState: clampText(omitted, LIMITS.promptPageStateChars) } : {}),
         ...(relationships.length ? { relationships } : {}),
         ...(type === "character" || entries.length > 0 ? { entries } : {}),
+        ...(Object.keys(moreEntries).length > 0 ? { moreEntries } : {}),
         sections: shown.map((section) => ({
             heading: clampText(section.heading, LIMITS.labelChars),
             summary: clampText(
