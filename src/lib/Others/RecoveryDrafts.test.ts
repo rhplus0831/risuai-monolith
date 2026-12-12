@@ -1352,12 +1352,9 @@ describe("recovery drafts", () => {
                 section.items.some((item) => item.id === "adv.recoveredChanges"),
             ),
         ).toBe(true);
-        const ctx = {
-            settings: h.settings,
-            preset: h.activePreset,
-            modelPreset: h.activeModelPreset,
-            persona: h.activePersona,
-        } as Parameters<NonNullable<typeof item.condition>>[0];
+        const { settingContext } = await import("src/ts/setting/utils");
+        const { getModelInfoForMode } = await import("src/ts/model/modellist");
+        const ctx = settingContext({ modelInfo: getModelInfoForMode("model") });
         expect(item.condition!(ctx)).toBe(false);
         await render(true);
         expect(target.querySelector('[role="status"]')).toBeNull();

@@ -143,7 +143,9 @@ function duringPreparation(work: () => void) {
     const get = StatementSync.prototype.get;
     vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
         const result = get.apply(this, args);
-        if (!run.mock.calls.length && this.sourceSQL.includes("FROM resources") && args[0] === "characters") run();
+        // A statement can take positional values or a map of named parameters.
+        const first: unknown = args[0];
+        if (!run.mock.calls.length && this.sourceSQL.includes("FROM resources") && first === "characters") run();
         return result;
     });
     return run;
