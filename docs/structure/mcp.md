@@ -112,7 +112,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - The tab's registries `MCPs` and `callOnlyMCPs`, built by `initializeMCPs`; `syncMCPs` resolves each `plugin:` client
   from the current registration on every call.
 - Tab callers lease clients through connection and use. `syncMCPs` shares a connecting remote by identifier. A failed
-  connection is retried on the next request. Pruned remotes can be used again while leased. `releaseLeases` retires
+  connection is retried on the next request. Listings and calls lease all ready remotes they need before waiting for the
+  first module, keeping dispatch in module order. Pruned remotes can be used again while leased. `releaseLeases` retires
   clients still pruned when the last lease ends.
 - Remembered tool calls live in `chat.toolCalls` of the request's chat. The tab writes with `mergeChatMeta`.
 - `createJobTools` keeps the discovered descriptors and routes in `JobToolState`, keyed by the ordered module MCP

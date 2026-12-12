@@ -88,12 +88,13 @@ function retire(key: string, client: AnyMCPClient) {
     client.destroy();
 }
 
-function takeLease(client: AnyMCPClient, held: AnyMCPClient[]) {
+function takeLease(client: AnyMCPClient, held: Set<AnyMCPClient>) {
+    if (held.has(client)) return;
     leases.set(client, (leases.get(client) ?? 0) + 1);
-    held.push(client);
+    held.add(client);
 }
 
-function releaseLeases(held: readonly AnyMCPClient[]) {
+function releaseLeases(held: ReadonlySet<AnyMCPClient>) {
     for (const client of held) {
         const count = (leases.get(client) ?? 1) - 1;
         if (count > 0) {
@@ -126,7 +127,7 @@ export async function initializeMCPs(additionalMCPs?: string[], chatRef?: Module
 async function syncMCPs(
     additionalMCPs: string[] | undefined,
     chatRef: ModuleChatRef,
-    held?: AnyMCPClient[],
+    held?: Set<AnyMCPClient>,
     signal?: AbortSignal,
 ): Promise<{ active: Record<string, AnyMCPClient>; callOnly: Record<string, AnyMCPClient> }> {
     const own: Record<string, AnyMCPClient> = {};
@@ -149,6 +150,14 @@ async function syncMCPs(
         if (!mcpUrls.has(mcp)) {
             mcpUrls.add(mcp);
             callOnlyMCPUrlsThatIsNotInDefault.push(mcp);
+        }
+    }
+    // An earlier module can block while another chat prunes a later server. Lease ready
+    // remotes before the first await, but still publish and route them in module order.
+    if (held && remotes.size) {
+        for (const mcp of mcpUrls) {
+            const client = remotes.get(mcp);
+            if (client?.initialized) takeLease(client, held);
         }
     }
     for (const mcp of mcpUrls) {
@@ -234,7 +243,7 @@ async function syncMCPs(
                 }
                 // checkHandshake shares the connection while each waiter retains its own signal.
                 // Publish only on success, retiring a failed attempt when its last waiter leaves.
-                const connecting: AnyMCPClient[] = [];
+                const connecting = new Set<AnyMCPClient>();
                 takeLease(client, connecting);
                 try {
                     await client.checkHandshake(signal);
@@ -285,7 +294,7 @@ export async function getMCPTools(
     context?: PluginCallContext,
     signal?: AbortSignal,
 ) {
-    const held: AnyMCPClient[] = [];
+    const held = new Set<AnyMCPClient>();
     try {
         signal?.throwIfAborted();
         const { active } = await syncMCPs(additionalMCPs, chatRef, held, signal);
@@ -356,7 +365,7 @@ export async function callMCPTool(
     signal?: AbortSignal,
     state?: McpRequestState,
 ): Promise<RPCToolCallContent[]> {
-    const held: AnyMCPClient[] = [];
+    const held = new Set<AnyMCPClient>();
     try {
         signal?.throwIfAborted();
         const { active, callOnly } = await syncMCPs(undefined, chatRef, held, signal);

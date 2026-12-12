@@ -28,6 +28,7 @@ const { fakes, urls } = vi.hoisted(() => {
             }
         }
         destroyed = false;
+        initialized = false;
         handshakes = 0;
         calls: string[] = [];
         registerRefreshToken: unknown;
@@ -37,8 +38,11 @@ const { fakes, urls } = vi.hoisted(() => {
         }
         async checkHandshake(signal?: AbortSignal) {
             this.signals.push(signal);
+            signal?.throwIfAborted();
+            if (this.initialized) return;
             this.handshakes += 1;
             await this.waitForGate(FakeClient.handshakeGates.get(this.url), signal);
+            this.initialized = true;
         }
         async getToolList(_context?: unknown, signal?: AbortSignal) {
             this.signals.push(signal);
@@ -51,6 +55,7 @@ const { fakes, urls } = vi.hoisted(() => {
         }
         destroy() {
             this.destroyed = true;
+            this.initialized = false;
         }
     }
     return {
@@ -218,6 +223,40 @@ describe("the leased MCP clients", () => {
         await mcp.initializeMCPs(undefined, refB);
         expect(first.destroyed).toBe(true);
     });
+
+    it.each(["finish", "cancel"])(
+        "leases an already connected remote while an earlier module connects (%s)",
+        async (outcome) => {
+            await mcp.getTools(refA);
+            const [x] = live(X);
+            urls.set("b/1", [Y, X]);
+            let release!: () => void;
+            fakes.FakeClient.handshakeGates.set(Y, new Promise<void>((resolve) => (release = resolve)));
+            const controller = new AbortController();
+            const listing = mcp.getTools(refB, undefined, controller.signal);
+            try {
+                // The Playground prunes X while B is waiting for Y.
+                await mcp.initializeMCPs();
+                expect(mcp.MCPs[X]).toBeUndefined();
+                if (outcome === "cancel") {
+                    expect(x.destroyed).toBe(false);
+                    controller.abort();
+                    await expect(listing).rejects.toBe(controller.signal.reason);
+                } else {
+                    release();
+                    expect((await listing).map((tool) => tool.mcpURL)).toEqual([Y, X]);
+                    expect(fakes.byUrl(X).map((client) => client.handshakes)).toEqual([1]);
+                    expect(mcp.MCPs[X]).toBe(x);
+                    await mcp.initializeMCPs();
+                }
+                expect(x.destroyed).toBe(true);
+                expect(live(Y)).toHaveLength(0);
+            } finally {
+                release();
+                await Promise.allSettled([listing]);
+            }
+        },
+    );
 
     it("two initializations of one server at once create one client, and a listing's leases are released on a failure too", async () => {
         const first = mcp.getMCPTools(undefined, refA);
