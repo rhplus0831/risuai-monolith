@@ -93,7 +93,8 @@ export type UpstreamSave = { database: UpstreamDatabase; kv: Record<string, unkn
 // longer than the bytes left, but nested headers each preallocate up to that, so a caller decoding
 // untrusted data runs it under a heap limit (the import worker's `resourceLimits`).
 const packr = new Packr({ useRecords: false });
-const unpackr = new Unpackr({ useRecords: false, int64AsType: "number", copyBuffers: true });
+// Upstream writes trees. Conversion and JSON storage traverse each occurrence of an object.
+const unpackr = new Unpackr({ useRecords: false, int64AsType: "number", copyBuffers: true, structuredClone: false });
 
 function detectFormat(bytes: Uint8Array): UpstreamSaveFormat {
     if (startsWith(bytes, BLOCK_HEADER)) {

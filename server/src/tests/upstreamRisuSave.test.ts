@@ -119,6 +119,25 @@ describe("encodeUpstreamDatabase and decodeUpstreamDatabase", () => {
 });
 
 describe("decodeUpstreamDatabase refusals", () => {
+    it("accepts repeated values but refuses shared object references in legacy saves", () => {
+        const settings = { color: "blue" };
+        const db = { characters: [], pluginCustomStorage: { left: settings, right: settings } };
+        const normal = decodeUpstreamDatabase(save(7, packr.pack(db)), LIMIT);
+        expect(normal).toStrictEqual(db);
+        const packed = new Packr({ useRecords: false, structuredClone: true }).pack(db);
+        for (const [version, format] of [
+            [7, "raw"],
+            [8, "gzip"],
+            [9, "streamGzip"],
+        ] as const) {
+            const bytes = save(version, version === 7 ? packed : gzipSync(packed));
+            expect(formatError(() => decodeUpstreamSave(bytes, LIMIT))).toMatchObject({
+                format,
+                message: expect.stringContaining("MessagePack"),
+            });
+        }
+    });
+
     it("refuses headerless data and an unknown version, naming the format", () => {
         const packed = packr.pack({ characters: [] });
         expect(formatError(() => decodeUpstreamDatabase(packed, LIMIT)).format).toBe("headerless");

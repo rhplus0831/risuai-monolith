@@ -132,7 +132,8 @@ and keeps what spans files.
   character's chat blocks that its embedded list lacks are appended to it. The converter therefore sees only plain
   `chats` arrays. A missing, conflicting, or ownerless chat block refuses the file. See `attachSplitChats` in
   `risuSave.ts`.
-- Accepted MessagePack-only values in settings, plugin storage, chats, and messages use the store's JSON representation.
+- Legacy saves reject MessagePack structured-clone references. The upstream writer encodes repeated values separately.
+  Accepted MessagePack-only values in settings, plugin storage, chats, and messages use the store's JSON representation.
   `storedForm` and `storedValue` in `importRecords.ts` drive the `messagepack-value` report. An `undefined` object
   property is dropped without a report.
 
