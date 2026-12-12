@@ -90,6 +90,8 @@
   `src/ts/process/files/htmlToImageDataUrl.ts`, a bounded resource cache that `globalApi.withFileSrcFetch` clears. Its
   `optimizeDeps` excludes `html-to-image` so dev prebundling keeps the redirect. `vitest.config.ts` repeats the plugin
   ([test side](test-harness.md#coupling)); change both together.
+- `optimizeDeps.include` prebundles the lazy subtitle encoder `@breezystack/lamejs` on dev server startup. Discovering
+  it after opening the playground can trigger a page reload and discard the current modal.
 - `server/src/buildInfo.ts` `resolveBuildInfo`: `RISU_BUILD_COMMIT`, `RISU_BUILD_DATE`, `RISU_BUILD_DIRTY` give the
   build id without git, as the `Dockerfile` build arguments do; otherwise git. The id's shape is in [State](#state).
 - `util/compressDist.mjs`: after Vite, writes the smaller `.br` and `.gz` siblings into `dist/`; its extensions are

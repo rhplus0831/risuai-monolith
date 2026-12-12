@@ -66,7 +66,8 @@ export default defineConfig(({ command, mode }) => {
         define: {
             __RISU_BUILD__: JSON.stringify(buildInfo),
         },
-        optimizeDeps: { exclude: ["html-to-image"] },
+        // Discover the lazy subtitle encoder before navigation so Vite need not reload an open editor.
+        optimizeDeps: { exclude: ["html-to-image"], include: ["@breezystack/lamejs"] },
         plugins: [
             boundedImageResources,
             svelte({
