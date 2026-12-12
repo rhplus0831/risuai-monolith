@@ -5,6 +5,8 @@ import { symlinkSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createScriptCache, type RegexScriptMode } from "../../../shared/scripts/regex.ts";
 import type { character, customscript } from "../../../shared/database.ts";
+import { createVectorCache } from "../data/vectorCache.ts";
+import { createEmbeddings } from "../prompt/embeddings.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { createScriptProcessor, runScriptTail } from "../prompt/scripts.ts";
 import type { RunSetup } from "../jobs/runSetup.ts";
@@ -35,19 +37,28 @@ function fixture(
     } as unknown as character;
     const signal = new AbortController().signal;
     const embed = vi.fn(async (inputs: string[]) => inputs.map((s) => new Float32Array(s === "sad" ? [0, 1] : [1, 0])));
-    const embeddings = vi.fn(() => ({
-        db: { hypaModel: "MiniLM" },
-        supaMemoryKey: "",
-        generation: 0,
-        signal,
-        cache: new Map(),
-        redact: (s: string) => s,
-        carries: () => false,
-        transformers: { runEmbedding: embed },
+    const cache = createVectorCache({ file: ":memory:", now: () => 0 });
+    onTestFinished(() => cache.close());
+    const service = createEmbeddings({
+        cache,
+        transformers: {
+            runEmbedding: embed,
+            runSummarizer: vi.fn(),
+            runImageCaption: vi.fn(),
+            runTextGeneration: vi.fn(),
+            dispose: vi.fn(),
+        },
         fetchImpl: () => {
             throw new Error("Unexpected network");
         },
-    }));
+    });
+    const embeddings = vi.fn(() =>
+        service.forJob({
+            db: { hypaModel: "MiniLM", hypaCustomSettings: { url: "", key: "", model: "" }, voyageApiKey: "" },
+            supaMemoryKey: "",
+            signal,
+        }),
+    );
     const setup = {
         scope: {
             characterId: "c",
