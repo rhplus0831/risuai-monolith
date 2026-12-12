@@ -1198,6 +1198,7 @@ describe("the connection's liveness and the resume reconnect", () => {
         // The replacement socket's hello replaces the snapshot.
         const second = FakeSocket.instances[1];
         second.open();
+        expect(feed.liveFeedCurrent()).toBe(false);
         second.frame({ type: "hello", epoch: "E1", clients: [laptop] });
         expect(feed.liveFeedCurrent()).toBe(false);
         await vi.advanceTimersByTimeAsync(0);
