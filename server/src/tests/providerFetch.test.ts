@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createServer, type ServerResponse } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
 import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
@@ -34,14 +34,16 @@ async function upstream() {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = allowListenerOrigin(server);
-    return {
-        url,
-        received: received.promise,
-        async close() {
-            server.closeAllConnections();
-            await new Promise<void>((resolve) => server.close(() => resolve()));
-        },
-    };
+    const controller = new AbortController();
+    async function close() {
+        if (!server.listening) return;
+        controller.abort();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    // A timed-out test can still be blocked in a read, before its finally block.
+    onTestFinished(close);
+    return { url, signal: controller.signal, received: received.promise, close };
 }
 
 async function readBody(response: Response, firstByte: () => void) {
@@ -56,10 +58,9 @@ async function readBody(response: Response, firstByte: () => void) {
 
 async function longResponse<T>(send: (url: string, signal: AbortSignal, firstByte: () => void) => Promise<T>) {
     const server = await upstream();
-    const controller = new AbortController();
     const firstByte = deferred<void>();
     try {
-        const result = send(server.url, controller.signal, () => firstByte.resolve());
+        const result = send(server.url, server.signal, () => firstByte.resolve());
         // A premature header failure must be observed even before the body is released.
         void result.catch(() => {});
         const response = await server.received;
@@ -77,7 +78,6 @@ async function longResponse<T>(send: (url: string, signal: AbortSignal, firstByt
         response.end(' answer"},"done":true}');
         return await result;
     } finally {
-        controller.abort();
         await server.close();
     }
 }
@@ -130,8 +130,14 @@ function ollamaContext(url: string, signal: AbortSignal, firstByte: () => void):
     };
 }
 
-afterEach(() => {
+// Undici refreshes a shared timeout handle across requests. Keep its clock alive for the whole suite.
+beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+});
+afterAll(() => {
     vi.useRealTimers();
+});
+afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
@@ -162,7 +168,6 @@ describe("provider response waits", () => {
     });
 
     it("times out a streaming fetch at its configured header deadline", async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const request = new AbortController();
         const started = deferred<AbortSignal>();
         const fetchImpl: typeof fetch = async (_url, init) => {
@@ -188,7 +193,6 @@ describe("provider response waits", () => {
     });
 
     it("providerFetch allows thirty minutes for headers and between chunks, then times out", async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         expect(
             await longResponse((url, signal, firstByte) =>
                 providerFetch(url, { signal }).then((r) => readBody(r, firstByte)),
@@ -197,9 +201,8 @@ describe("provider response waits", () => {
 
         for (const phase of ["headers", "body"] as const) {
             const server = await upstream();
-            const controller = new AbortController();
             try {
-                const response = providerFetch(server.url, { signal: controller.signal });
+                const response = providerFetch(server.url, { signal: server.signal });
                 void response.catch(() => {});
                 const peer = await server.received;
                 let failed: Promise<void>;
@@ -215,14 +218,12 @@ describe("provider response waits", () => {
                 await vi.advanceTimersByTimeAsync(AFTER_DEADLINE);
                 await failed;
             } finally {
-                controller.abort();
                 await server.close();
             }
         }
     });
 
     it("default buffered and streamed transports and local Ollama use the thirty-minute waits", async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         const buffered = await longResponse((url, signal, firstByte) =>
             createTransport({ signal, log: () => {}, onFirstByte: firstByte }).fetchBuffered(url, { method: "GET" }),
         );
