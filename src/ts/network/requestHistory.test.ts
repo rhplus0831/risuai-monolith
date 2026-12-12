@@ -39,6 +39,15 @@ describe("shareRequestHistory failures", () => {
     });
 });
 
+it("reports the uncompressed UTF-8 JSON size of a request detail", async () => {
+    const record = { id: "detail", prompt: '한글 "quoted"\n', bytes: 20 };
+    const text = JSON.stringify(record);
+    deps.authFetch.mockResolvedValueOnce(new Response(text, { headers: { "Content-Length": "10" } }));
+    const onBodyBytes = vi.fn();
+    await expect(readRequestHistory(record.id, { onBodyBytes })).resolves.toEqual(record);
+    expect(onBodyBytes).toHaveBeenCalledExactlyOnceWith(new TextEncoder().encode(text).byteLength);
+});
+
 it("forwards the detail read signal to the authenticated request", async () => {
     const controller = new AbortController();
     deps.authFetch.mockImplementation(

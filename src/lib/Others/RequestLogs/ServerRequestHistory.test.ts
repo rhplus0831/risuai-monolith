@@ -24,6 +24,7 @@ import {
 const deps = vi.hoisted(() => ({
     listRequestHistory: vi.fn<() => Promise<RequestHistoryPage>>(),
     readRequestHistory: vi.fn<typeof import("src/ts/network/requestHistory").readRequestHistory>(),
+    bodyBytes: vi.fn<(record: RequestHistoryRecord) => number>(),
     shareRequestHistory: vi.fn<(body: RequestHistoryShareBody) => Promise<RequestHistoryShareResult>>(),
     listRequestHistoryShares: vi.fn<() => Promise<RequestHistoryShareList>>(),
     readRequestHistoryJob: vi.fn<(id: string) => Promise<RequestHistoryJob | null>>(),
@@ -43,7 +44,11 @@ vi.mock("src/ts/network/requestHistory", () => ({
         }
     },
     listRequestHistory: () => deps.listRequestHistory(),
-    readRequestHistory: (id: string, options?: { signal?: AbortSignal }) => deps.readRequestHistory(id, options),
+    readRequestHistory: async (...args: Parameters<typeof deps.readRequestHistory>) => {
+        const detail = await deps.readRequestHistory(...args);
+        if (detail) args[1]?.onBodyBytes?.(deps.bodyBytes(detail));
+        return detail;
+    },
     readRequestHistoryJob: (id: string) => deps.readRequestHistoryJob(id),
     deleteRequestHistory: () => deps.deleteRequestHistory(),
     shareRequestHistory: (body: RequestHistoryShareBody) => deps.shareRequestHistory(body),
@@ -133,6 +138,7 @@ beforeEach(() => {
     for (const dep of Object.values(deps)) {
         dep.mockReset();
     }
+    deps.bodyBytes.mockImplementation((detail) => detail.bytes);
     deps.listRequestHistory.mockResolvedValue({ items: ROWS, next: null });
     deps.readRequestHistory.mockImplementation(async (id) => {
         const item = ROWS.find((row) => row.id === id);
@@ -518,6 +524,23 @@ describe("ServerRequestHistory: abandoned reads and filter reuse", () => {
 });
 
 describe("ServerRequestHistory: terminal detail LRU cache", () => {
+    it.each([0, 1])(
+        "uses the decoded response size at 4 MiB plus %i bytes without reserializing the row",
+        async (extra) => {
+            const row = summary(REQ(1), null);
+            const toJSON = vi.fn(() => record(row));
+            deps.bodyBytes.mockReturnValue(4 * 1024 * 1024 + extra);
+            const detail = { ...record(row), toJSON };
+            deps.readRequestHistory.mockResolvedValue(detail);
+            const view = await openCustom([row]);
+            await view.toggleById(row.id);
+            await view.toggleById(row.id);
+            await view.toggleById(row.id);
+            expect(toJSON).not.toHaveBeenCalled();
+            expect(deps.readRequestHistory).toHaveBeenCalledTimes(1 + extra);
+        },
+    );
+
     it("skips cache serialization when the server row already exceeds the byte budget", async () => {
         const row = summary(REQ(1), null, { bytes: 5 * 1024 * 1024 });
         const toJSON = vi.fn(() => record(row));
@@ -526,6 +549,7 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
         const view = await openCustom([row]);
         await view.toggleById(row.id);
         expect(view.text()).toContain(row.id);
+        expect(deps.bodyBytes).not.toHaveBeenCalled();
         expect(toJSON).not.toHaveBeenCalled();
     });
 
@@ -613,7 +637,7 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
         const hugeBody = "b".repeat(4_300_000);
         deps.readRequestHistory.mockImplementation(async (id) => {
             const base = record(rows.find((r) => r.id === id)!);
-            if (id === REQ(3) || id === REQ(4)) return { ...base, prompt: bigBody };
+            if (id === REQ(3) || id === REQ(4)) return { ...base, prompt: bigBody, bytes: bigBody.length };
             if (id === REQ(10)) return { ...base, prompt: hugeBody, bytes: hugeBody.length };
             return base;
         });
@@ -640,6 +664,8 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
 
         await view.toggleById(REQ(10));
         expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+        await view.toggleById(REQ(3));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(2);
     });
 
     it("evicts affected IDs on share change and clears cache on deleteAll and unmount", async () => {

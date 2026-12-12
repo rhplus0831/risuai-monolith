@@ -116,11 +116,8 @@
         }
     }
 
-    function cacheDetail(id: string, record: RequestHistoryRecord, fingerprint: string) {
-        // Skip the JSON and UTF-8 copies when the stored row alone is already over budget.
-        if (record.bytes > DETAIL_CACHE_MAX_BYTES) return;
-        const bytes = new TextEncoder().encode(JSON.stringify(record)).byteLength;
-        if (bytes > DETAIL_CACHE_MAX_BYTES) return;
+    function cacheDetail(id: string, record: RequestHistoryRecord, fingerprint: string, bytes: number) {
+        if (record.bytes > DETAIL_CACHE_MAX_BYTES || bytes > DETAIL_CACHE_MAX_BYTES) return;
         const now = Date.now();
         for (const [key, entry] of detailCache) {
             if (entry.expiresAt <= now) evictDetail(key);
@@ -313,8 +310,13 @@
         detailReads.set(id, read);
         details[id] = { state: "loading" };
         let detail: Detail;
+        let bodyBytes: number | undefined;
         try {
-            detail = { state: "ok", record: await readRequestHistory(id, { signal: read.abort.signal }) };
+            const record = await readRequestHistory(id, {
+                signal: read.abort.signal,
+                onBodyBytes: item.bytes <= DETAIL_CACHE_MAX_BYTES ? (bytes) => (bodyBytes = bytes) : undefined,
+            });
+            detail = { state: "ok", record };
         } catch (error) {
             detail = { state: "error", error: errorText(error) };
         }
@@ -323,12 +325,13 @@
             details[id] = detail;
             if (
                 read.cacheable &&
+                bodyBytes !== undefined &&
                 detail.state === "ok" &&
                 detail.record !== null &&
                 detail.record.status !== "pending" &&
                 summaryFingerprint(item) === fingerprint
             ) {
-                cacheDetail(id, detail.record, fingerprint);
+                cacheDetail(id, detail.record, fingerprint, bodyBytes);
             }
         }
     }

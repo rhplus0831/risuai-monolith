@@ -106,11 +106,12 @@ export async function readRequestHistoryJob(id: string): Promise<RequestHistoryJ
 
 /**
  * One request with its content, or null when the history no longer has it. Aborting `signal` stops the
- * read and rejects it.
+ * read and rejects it. A caching reader can take the uncompressed JSON size before parsing,
+ * including field names and escaping that the server's storage charge omits.
  */
 export async function readRequestHistory(
     id: string,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; onBodyBytes?: (bytes: number) => void } = {},
 ): Promise<RequestHistoryRecord | null> {
     const response = await authFetch(`${REQUEST_HISTORY_PATH}/${encodeURIComponent(id)}`, {
         cache: "no-store",
@@ -122,7 +123,10 @@ export async function readRequestHistory(
     if (!response.ok) {
         throw await failure(response);
     }
-    return (await response.json()) as RequestHistoryRecord;
+    if (!options.onBodyBytes) return (await response.json()) as RequestHistoryRecord;
+    const body = await response.arrayBuffer();
+    options.onBodyBytes(body.byteLength);
+    return JSON.parse(new TextDecoder().decode(body)) as RequestHistoryRecord;
 }
 
 /** Removes every request of the history. */
