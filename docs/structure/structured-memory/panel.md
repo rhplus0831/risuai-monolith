@@ -123,8 +123,8 @@ server counts with the bound model and uses the tab's matching descriptor for Pl
 charge, shown as unavailable.
 
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
-  draft before installing results. Hits open Pages or open or reveal an event in Timeline. See
-  [read routes](records.md#the-read-routes) for bounds.
+  draft before installing results. Page hits open Pages, fact hits open Facts, and event hits open or reveal an event in
+  Timeline. See [read routes](records.md#the-read-routes) for bounds.
 - `/find?page=...` joins knowledge facts, relationship shifts, threads and events. `PagesTab.svelte` shows per-page
   facts, navigates `kind: "fact"` hits to `FactsTab`, and rejects stale answers. `FactsTab.svelte` manages
   `factAdd`/`factEdit`/ `factLock`/`factSuppress`/`factKeep`/`factRelease`/`factDelete`.

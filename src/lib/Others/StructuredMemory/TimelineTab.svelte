@@ -84,9 +84,10 @@
      * under it by weight alone: Read sets chapter and event titles a size above their text, and a
      * heading's counts and ages are smaller and muted.
      *
-     * Read can search memory text even with no events. Submitting replaces the groups with page and
-     * event hits until the trimmed draft changes or Read closes. A page hit opens Pages. An event hit clears
-     * the search and reveals its row. A pending reveal waits for the groups to be visible to scroll.
+     * Read can search memory text even with no events. Submitting replaces the groups with page, fact
+     * and event hits until the trimmed draft changes or Read closes. Page and fact hits open Pages and
+     * Facts respectively. An event hit clears the search and reveals its row. A pending reveal waits
+     * for the groups to be visible to scroll.
      *
      * Read shows summaries and important stars. An open event shows its story and links to pages and
      * sources. Manage lists every event newest first, unplaced rows last, with badges, facts, edits

@@ -152,8 +152,8 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * (`declineStructuredMemory`), the reset of the summaries (`resetStructuredMemorySummaries`), what a
  * rebuild or a press would cost (`readStructuredMemoryCost`), the abandon of a rebuild
  * (`abandonStructuredMemoryRebuild`), the writer's default prompts (`readStructuredMemoryDefaultPrompts`),
- * and the downloadable package built from the reads: a zip of Markdown with one file per page, one
- * timeline of the events, and one file of the threads. The same zip imports into an empty chat
+ * and the downloadable Markdown zip with one file per live page and separate files for the event
+ * timeline, threads and facts. The same zip imports into an empty chat
  * (`importStructuredMemoryPackage`): the tab unzips it and sends the Markdown, which the server reads
  * back.
  *
@@ -173,13 +173,12 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * messages with the record facts the coverage route answers, after `memoryTranscriptGate` establishes
  * the whole message list. `reconcileMemoryCoverage` brings those facts up to the held
  * messages first, with the same rule a send uses, so an edit shows at once and with no request.
- * `readStructuredMemoryStory` collects stored summaries at one revision for Timeline's Read view,
- * normalizing their display fields before the tab joins them by id with its coverage rows. Stored
- * chapters join those rows through `memoryChapterLayout`. `readThreads` collects every thread at one
- * revision for reminder reads and exports. The chapter cost and command result
- * count the requests a batch needs and report its outcome.
- * `findStructuredMemory` collects text hits, or the events and threads naming a page, at one revision,
- * keeping at most MEMORY_FIND_HITS_MAX of each and saying whether it dropped hits.
+ * Timeline's Read view calls `readStructuredMemoryStoryByIds` for the loaded events at the coverage
+ * revision and joins the normalized summaries by id. Stored chapters join those rows through
+ * `memoryChapterLayout`. `readThreads` reads up to 20 named ids for reminders and all threads for
+ * exports. The chapter cost and command result count the requests a batch needs and report its outcome.
+ * `findStructuredMemory` collects text hits or the events, threads and facts naming a page at one
+ * revision. It caps each kind separately for page lookups and reports when it drops events.
  * `memoryRunView` turns a stored run into what a Log row shows, `memoryPageTree` and
  * `memoryPageHistoryView` a page into its rows, and `memoryWriterNotice` the current state into the
  * panel's writer line. A receipt's link reaches a panel that is not there yet through
@@ -1827,11 +1826,11 @@ export function readStructuredMemoryCost(
 }
 
 /**
- * Starts over a chat that has no turn left to record: removes its pages, events, and threads, the trash
- * and the chapters included, with no model call, named against the memory read at `revision`. The runs,
- * which are the Log, stay. A chat with no record answers `cleared: false`; one a fresh rebuild would
- * record is refused `changed`, since its start over is the `memoryRebuild` command. The caller asks first
- * and shows the notice for a refusal.
+ * Clears memory for a chat with no turns left to record. At `revision`, the server removes pages
+ * (including trash), events, threads, facts, held candidates and chapters without a model call. Runs
+ * stay in the Log. An empty chat answers `cleared: false`. If a fresh rebuild would record turns, the
+ * server refuses with `changed` because starting over requires the `memoryRebuild` command. The caller
+ * asks first and shows the notice for a refusal.
  */
 export function clearStructuredMemory(
     ref: ChatRef,
@@ -2015,7 +2014,10 @@ export function memoryThreadGroup(state: MemoryThread["state"]): "unresolved" | 
     return memoryThreadEnded(state) ? "ended" : "unresolved";
 }
 
-/** Every thread at one revision, with the rebuild status from the last round (staging can change independently). */
+/**
+ * Reads all threads or those named by up to 20 ids at one revision. The last round supplies the rebuild status
+ * because staging can change independently.
+ */
 export async function readThreads(
     ref: ChatRef,
     options?: RoundsOptions & { ids?: readonly string[] },
@@ -2403,8 +2405,8 @@ export function memoryTextSearch({
  * and a chat that holds only runs no more; every other round names the contents' revision. A change of the
  * chat's memory during the read restarts it with nothing kept, and a chat that keeps changing is refused
  * `changed`.
- * The `/package` and `/threads` rounds belong to that same revision: an export gets all three record
- * kinds together or none, never a partial collection.
+ * The `/package`, `/threads` and `/facts` rounds share that revision so an export gets pages, events,
+ * threads and facts together or none at all.
  *
  * A chat the server does not hold has no records, because an export can come ahead of its save, or in
  * place of it: `RefusedDataBanner` exports what the server refused. That holds only until the contents
@@ -2744,11 +2746,10 @@ function zipPackage(
 }
 
 /**
- * The chat's pages, events, and threads as a zip for `downloadFile`, all read at one revision. A change of
- * the chat's memory during the read restarts it with nothing kept, and a chat that keeps changing is
- * refused `changed` after `WHOLE_READ_ATTEMPTS` (3) attempts in all, through `readAtOneRevision`.
- * The zip holds `timeline.md`, `threads.md`, and one file per page at `memoryPagePath`; it carries no
- * runs or page history. Threads use the package rounds' revision, so a restart discards both collections.
+ * Builds a zip for `downloadFile` with `timeline.md`, `threads.md`, `facts.md` and one file per live
+ * page at `memoryPagePath`. It omits runs and page history. Thread and fact reads use the package
+ * rounds' revision. A revision change restarts the entire read through `readAtOneRevision`, which
+ * refuses `changed` after `WHOLE_READ_ATTEMPTS` (3) attempts.
  */
 export function buildStructuredMemoryPackage(
     ref: ChatRef,
