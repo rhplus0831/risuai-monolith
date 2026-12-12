@@ -4,6 +4,7 @@ import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { FakeResourceServer, deferred } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
 import { SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize } from "./serverKinds";
 
 // The save adapter (`resourceSync.svelte.ts`) against an in-memory stand-in for the resource routes.
@@ -123,7 +124,7 @@ async function boot(
     selection.selectCharacter(null);
     options.installed?.({ settings, characterList });
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     const bootBatches = fake.batchBodies();
@@ -131,10 +132,10 @@ async function boot(
     return { fake, client, sync, bootBatches, settings, characterList, characterStore, selection };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
-// Each boot installs a new handler; retired module graphs must not warn for later tests.
-const unloadListeners = new Set<EventListenerOrEventListenerObject>();
 const warnsOnUnload = () => {
     const event = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(event);
@@ -142,21 +143,12 @@ const warnsOnUnload = () => {
 };
 
 beforeEach(() => {
-    const addEventListener = window.addEventListener.bind(window);
-    vi.spyOn(window, "addEventListener").mockImplementation((type, listener, options) => {
-        if (type === "beforeunload" && listener) unloadListeners.add(listener);
-        addEventListener(type, listener, options);
-    });
-    // The adapter's debounce and backoff timers; cleared after each test so an earlier test's
-    // adapter instance never wakes up against a later test's fake server.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.stubGlobal("location", { reload: vi.fn() });
 });
 
 afterEach(() => {
-    for (const listener of unloadListeners) window.removeEventListener("beforeunload", listener);
-    unloadListeners.clear();
-    vi.mocked(window.addEventListener).mockRestore();
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();

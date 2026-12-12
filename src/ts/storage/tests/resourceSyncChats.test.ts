@@ -151,17 +151,13 @@ describe("boot and mixed batches", () => {
         first.fake.close();
         // Boot resets the module graph, without clearing the realm's timers as test teardown does.
         const second = await boot();
-        try {
-            expect(polls).toHaveLength(2);
-            await vi.advanceTimersByTimeAsync(2000);
-            expect(polls[0]).toHaveBeenCalledTimes(1);
-            expect(polls[1]).toHaveBeenCalledTimes(1);
-            second.sync.stopResourceSync();
-            await vi.advanceTimersByTimeAsync(2000);
-            expect(polls[1]).toHaveBeenCalledTimes(1);
-        } finally {
-            second.sync.stopResourceSync();
-        }
+        expect(polls).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(polls[0]).toHaveBeenCalledTimes(1);
+        expect(polls[1]).toHaveBeenCalledTimes(1);
+        second.sync.stopResourceSync();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(polls[1]).toHaveBeenCalledTimes(1);
     });
 
     it("sends resource ops, chat groups, and reorders in one request, without touching the character revision", async () => {
@@ -610,25 +606,28 @@ describe("request caps", () => {
     });
 });
 
+function captureKeepalive(send: StoreBackedServer["fetch"]) {
+    const requests: RequestInit[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+        requests.push(init);
+        return send(path, init);
+    });
+    return requests;
+}
+const requestEpoch = (init: RequestInit) => new Headers(init.headers).get(RESOURCE_EPOCH_HEADER);
+
 describe("pagehide", () => {
     it("sends pending by-id work with keepalive requests, one per chat, and a page that survives settles its revision so a later current-revision op does not conflict with its own write", async () => {
         const { fake, sync, chat } = await boot();
         // The unload request bypasses `authFetch` (a pre-signed token, `keepalive`): the raw fetch.
-        // Listeners of earlier module graphs stay on the shared window; only this graph's epoch counts.
-        const keepalive: RequestInit[] = [];
-        vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
-            if (new Headers(init.headers).get(RESOURCE_EPOCH_HEADER) === fake.store.epoch()) {
-                keepalive.push(init);
-            }
-            return fake.fetch(path, init);
-        });
+        const keepalive = captureKeepalive(fake.fetch);
         chat.setMessageText(refK, "a", "unload write");
         chat.setChatMeta(refJ, { note: "j is not held" });
         const batches = fake.batchCount();
 
         window.dispatchEvent(new Event("pagehide"));
         // The pending by-id work of each existing chat in its own request.
-        expect(keepalive).toHaveLength(2);
+        expect(keepalive.map(requestEpoch)).toEqual([fake.store.epoch(), fake.store.epoch()]);
         expect(keepalive.map((init) => init.keepalive)).toEqual([true, true]);
         expect(new Headers(keepalive[0].headers).get("risu-auth")).toBe("signed-token");
         // Each with its group id, as every group the tab sends.
@@ -686,19 +685,13 @@ describe("pagehide", () => {
 
     it("sends nothing without pending work, and resumes a chat's saving when the unload request fails", async () => {
         const { fake, sync, chat } = await boot();
-        let calls = 0;
-        vi.stubGlobal("fetch", (_path: string, init: RequestInit) => {
-            if (new Headers(init.headers).get(RESOURCE_EPOCH_HEADER) === fake.store.epoch()) {
-                calls += 1;
-            }
-            return Promise.reject(new TypeError("Failed to fetch"));
-        });
+        const keepalive = captureKeepalive(() => Promise.reject(new TypeError("Failed to fetch")));
         window.dispatchEvent(new Event("pagehide"));
-        expect(calls).toBe(0);
+        expect(keepalive).toHaveLength(0);
 
         chat.setMessageText(refK, "a", "unload write");
         window.dispatchEvent(new Event("pagehide"));
-        expect(calls).toBe(1);
+        expect(keepalive.map(requestEpoch)).toEqual([fake.store.epoch()]);
         // A chat whose unload request is out sends nothing until the answer or the failure.
         chat.setChatMeta(refK, { note: "queued behind the unload request" });
         await vi.waitFor(() => expect(chat.hasChatWorkInDoubt()).toBe(true));
@@ -1063,18 +1056,12 @@ describe("missing targets and gone anchors", () => {
 
     it("settles a missing target of the unload request as a no-op, and the page that survives removes the message with the idle read", async () => {
         const { fake, sync, chat } = await boot();
-        const keepalive: RequestInit[] = [];
-        vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
-            if (new Headers(init.headers).get(RESOURCE_EPOCH_HEADER) === fake.store.epoch()) {
-                keepalive.push(init);
-            }
-            return fake.fetch(path, init);
-        });
+        const keepalive = captureKeepalive(fake.fetch);
         removeElsewhere(fake, ["b"]);
         chat.setMessageText(refK, "b", "unload write of a removed message");
         chat.setChatMeta(refK, { note: "with it" });
         window.dispatchEvent(new Event("pagehide"));
-        expect(keepalive).toHaveLength(1);
+        expect(keepalive.map(requestEpoch)).toEqual([fake.store.epoch()]);
         await vi.waitFor(() => expect((fake.chat("c", "k")!.data as any).note).toBe("with it"));
         expect(fake.texts("c", "k")).toEqual(["A", "C"]);
         // The page survived: the answer settles the group, nothing is discarded, and the chat is read.

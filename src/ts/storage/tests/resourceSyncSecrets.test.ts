@@ -5,6 +5,7 @@ import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { FakeResourceServer } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize, serverNormalizer } from "./serverKinds";
 
 // The credential write queue of the save adapter (`resourceSync.svelte.ts` with
@@ -114,13 +115,15 @@ async function boot() {
     // The records and the selection (at home), as `loadData` installs them.
     bootstrap.installBootRecords(snapshot);
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     const bootBatches = fake.batchBodies();
     fake.requests.length = 0;
     return { fake, client, sync, secrets, bootBatches, settings };
 }
+
+const adapters = createResourceSyncLifecycle();
 
 beforeAll(() => warmMutationGraph(), 60_000);
 
@@ -130,6 +133,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();

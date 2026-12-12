@@ -3,7 +3,10 @@ import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
 import type { GenerationEvent } from "../../../../shared/jobs.ts";
 import { m, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { StoreBackedServer } from "./storeBackedServer";
+
+const adapters = createResourceSyncLifecycle();
 
 export type HydrationServer = Pick<StoreBackedServer, "fetch" | "close">;
 type ServerHolder = { current: HydrationServer | null };
@@ -110,7 +113,7 @@ async function boot(server: ServerHolder) {
     ) => {
         listeners.set(type, listener);
     }) as never);
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     const fire = (type: string) => {
@@ -283,6 +286,7 @@ export function setupResourceSyncHydrationTests(server: ServerHolder) {
     });
 
     afterEach(() => {
+        adapters.stopAll();
         vi.clearAllTimers();
         vi.useRealTimers();
         vi.restoreAllMocks();

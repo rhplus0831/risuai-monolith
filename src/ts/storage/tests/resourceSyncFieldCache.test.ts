@@ -4,6 +4,7 @@ import { normalizeCharacter } from "../../../../shared/characters.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { FakeResourceServer } from "./fakeResourceServer";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize } from "./serverKinds";
 
 // The save loop's character field-text cache (`characterProjection`, `characterTexts`, and
@@ -96,7 +97,7 @@ async function boot(prepare: (fake: FakeResourceServer) => void = () => {}) {
     bootstrap.installBootRecords(snapshot);
     selection.selectCharacter(null);
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
@@ -126,6 +127,8 @@ async function boot(prepare: (fake: FakeResourceServer) => void = () => {}) {
     return { fake, sync, records, characterStore, c, rawOf, flush, ops, reports, serialized, agree };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -133,6 +136,7 @@ beforeEach(() => {
     vi.stubGlobal("location", { reload: vi.fn() });
 });
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

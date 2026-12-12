@@ -2,6 +2,7 @@ import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleFlush } from "./flushRetry";
 import { recoverOldDelete, warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // A character removed and added again under the same id before the save cycle runs (a plugin's
@@ -108,7 +109,7 @@ async function boot(fake?: StoreBackedServer) {
     bootstrap.installBootRecords(snapshot);
     selection.selectCharacter(null);
     chat.initializeChats();
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
@@ -131,6 +132,8 @@ async function boot(fake?: StoreBackedServer) {
     return { fake, sync, chat, characterStore, stored, sentGroups };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -143,6 +146,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

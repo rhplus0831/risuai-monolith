@@ -3,15 +3,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { RESOURCE_EPOCH_HEADER, RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { FakeResourceServer } from "./fakeResourceServer";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize } from "./serverKinds";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // The save adapter's page lifecycle handlers: a hidden page saves at once, and `beforeunload` asks
 // for the browser's warning only while work is unsaved; and the answer to an unload request that
-// arrives after the chat's character or work is gone. Its own file, away from the many graphs
-// `resourceSync.test.ts` boots: every test here boots one module graph and leaves it with no
-// unsaved work, so the listeners earlier tests left on the shared window warn for nothing and send
-// nothing, and the keepalive requests of a test are told apart by its server's epoch.
+// arrives after the chat's character or work is gone.
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
@@ -80,12 +78,14 @@ async function boot() {
     // The records and the selection (at home), as `loadData` installs them.
     bootstrap.installBootRecords(snapshot);
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
     return { fake, sync, settings };
 }
+
+const adapters = createResourceSyncLifecycle();
 
 beforeAll(() => warmMutationGraph(), 60_000);
 
@@ -95,6 +95,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();
@@ -151,9 +152,8 @@ describe("a late unload answer after the chat's character or work is gone", () =
     /**
      * Boots over the real server store with character `c` (chats `k` and `j`), the chat module, and
      * the character module, as `resourceSyncChats.test.ts` does. The keepalive request bypasses
-     * `authFetch`: the raw fetch is routed to the fake, and `keepalive` holds the answers of this
-     * graph's requests (by the epoch); with `keepaliveFails` set they reject after the server
-     * answered (the connection dropped with the answer).
+     * `authFetch`. The raw fetch is routed to the fake, and `keepalive` holds each answer. With
+     * `keepaliveFails` set the connection drops after the server replies.
      */
     async function bootStore() {
         vi.resetModules();
@@ -174,9 +174,6 @@ describe("a late unload answer after the chat's character or work is gone", () =
         const keepaliveFails = { current: false };
         const rawFetch = vi.fn((path: string, init: RequestInit) => {
             const answer = fake.fetch(path, init);
-            if (new Headers(init.headers).get(RESOURCE_EPOCH_HEADER) !== fake.store.epoch()) {
-                return answer;
-            }
             const seen = keepaliveFails.current
                 ? answer.then(() => {
                       throw new TypeError("Failed to fetch");
@@ -200,7 +197,7 @@ describe("a late unload answer after the chat's character or work is gone", () =
         bootstrap.installBootRecords(snapshot);
         selection.selectCharacter(null);
         chat.initializeChats();
-        sync.startResourceSync();
+        adapters.start(sync);
         await tick();
         await sync.flushResources();
         fake.requests.length = 0;
@@ -216,6 +213,7 @@ describe("a late unload answer after the chat's character or work is gone", () =
         h.fake.holdNextBatchResponse = true;
         window.dispatchEvent(new Event("pagehide"));
         expect(h.keepalive).toHaveLength(1);
+        expect(new Headers(h.rawFetch.mock.calls[0][1].headers).get(RESOURCE_EPOCH_HEADER)).toBe(h.fake.store.epoch());
         await vi.advanceTimersByTimeAsync(0);
         expect(h.fake.releaseBatchResponse).not.toBeNull();
         expect(h.fake.texts("c", "k")).toEqual(["unload write"]);
@@ -229,11 +227,8 @@ describe("a late unload answer after the chat's character or work is gone", () =
         await vi.advanceTimersByTimeAsync(0);
     }
 
-    it("sends no keepalive for an eligible chat edit on pagehide while the restore notice is open", async ({
-        onTestFinished,
-    }) => {
-        const { fake, sync, client, chat, rawFetch } = await bootStore();
-        onTestFinished(sync.stopResourceSync);
+    it("sends no keepalive for an eligible chat edit on pagehide while the restore notice is open", async () => {
+        const { fake, client, chat, rawFetch } = await bootStore();
         alerts.terminal.mockReturnValueOnce(new Promise(() => {}));
         client.prepareUnloadAuth();
         await vi.advanceTimersByTimeAsync(0);
@@ -249,11 +244,8 @@ describe("a late unload answer after the chat's character or work is gone", () =
         expect(location.reload).not.toHaveBeenCalled();
     });
 
-    it("leaves a keepalive group unacknowledged when its success reaches the page after the restore halt", async ({
-        onTestFinished,
-    }) => {
+    it("leaves a keepalive group unacknowledged when its success reaches the page after the restore halt", async () => {
         const h = await bootStore();
-        onTestFinished(h.sync.stopResourceSync);
         alerts.terminal.mockReturnValueOnce(new Promise(() => {}));
         await holdUnloadAnswer(h);
         h.client.epochMismatch("restored-epoch");

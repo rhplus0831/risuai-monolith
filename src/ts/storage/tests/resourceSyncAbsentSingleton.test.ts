@@ -2,6 +2,7 @@ import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // A tab that booted while the server had no `pluginStorage/main` record (the one mirrored singleton
@@ -73,7 +74,7 @@ async function boot({ live = true } = {}) {
     chat.seedChats(snapshot.chatSummaries ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);
     chat.initializeChats();
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     expect(fake.record("pluginStorage", "main")).toBeNull();
@@ -89,6 +90,8 @@ async function boot({ live = true } = {}) {
     return { fake, sync, storage, reads };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -100,6 +103,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

@@ -8,6 +8,7 @@ import { createFakeLockManager } from "./fakeLockManager";
 import { FakeResourceServer } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize } from "./serverKinds";
 
 // A conflicting record whose server copy changed only units this client left alone (a field, a coupled
@@ -101,7 +102,7 @@ async function boot(options: { prepare?: (server: FakeResourceServer) => void } 
     sync.seedResources(snapshot);
     bootstrap.installBootRecords(snapshot);
     selection.selectCharacter("a");
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     expect(fake.batchCount()).toBe(0);
@@ -120,6 +121,8 @@ async function boot(options: { prepare?: (server: FakeResourceServer) => void } 
     return { fake, sync, settings, characters, mirror, remote, changed };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -131,6 +134,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();

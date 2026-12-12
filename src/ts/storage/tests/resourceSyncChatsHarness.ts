@@ -1,7 +1,10 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { m, warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { StoreBackedServer } from "./storeBackedServer";
+
+const adapters = createResourceSyncLifecycle();
 
 type ServerHolder = { current: StoreBackedServer | null };
 
@@ -92,7 +95,7 @@ async function boot(server: ServerHolder, prepare?: (server: StoreBackedServer) 
     selection.selectCharacter(null);
     chat.initializeChats();
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     const bootBatches = fake.batchBodies();
@@ -121,15 +124,7 @@ export function setupResourceSyncChatsTests(server: ServerHolder) {
 
     beforeAll(() => warmMutationGraph(() => import("./reactiveProbe.svelte")), 60_000);
 
-    // Each boot installs a new handler; retired module graphs must not warn for later tests.
-    const unloadListeners = new Set<EventListenerOrEventListenerObject>();
-
     beforeEach(() => {
-        const addEventListener = window.addEventListener.bind(window);
-        vi.spyOn(window, "addEventListener").mockImplementation((type, listener, options) => {
-            if (type === "beforeunload" && listener) unloadListeners.add(listener);
-            addEventListener(type, listener, options);
-        });
         localStorage.clear();
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         vi.stubGlobal("location", { reload: vi.fn() });
@@ -138,9 +133,7 @@ export function setupResourceSyncChatsTests(server: ServerHolder) {
     });
 
     afterEach(() => {
-        for (const listener of unloadListeners) window.removeEventListener("beforeunload", listener);
-        unloadListeners.clear();
-        vi.mocked(window.addEventListener).mockRestore();
+        adapters.stopAll();
         vi.clearAllTimers();
         vi.useRealTimers();
         vi.restoreAllMocks();

@@ -8,6 +8,7 @@ import { COLLECTION_KIND, PERSONA_ROOT_KEYS, SECTION_FIELDS, SECTION_KIND } from
 import { createTranslatorPreset } from "../../../../shared/translatorPresets.ts";
 import { FakeResourceServer } from "./fakeResourceServer";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize, serverNormalizer } from "./serverKinds";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -131,7 +132,7 @@ async function boot<S extends Server>(fake: S, snapshot?: ResourceReadKindsResul
     }
     bootstrap.installBootRecords(snapshot);
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     const bootBatches = fake.batchBodies() as { ops: any[] }[];
@@ -262,6 +263,13 @@ const customRecords: Record<string, unknown> = {
     ],
 };
 
+const adapters = createResourceSyncLifecycle();
+
+function closeStore(store: StoreBackedServer) {
+    adapters.stopAll();
+    store.close();
+}
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -270,6 +278,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();
@@ -297,7 +306,7 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             expect(reloaded.settings.inputHooks).toEqual(remote);
             expect(reloaded.bootBatches).toEqual([]);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 
@@ -318,7 +327,7 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             await second.sync.flushResources();
             expect(store.batchCount()).toBe(0);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 
@@ -375,7 +384,7 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             await sync.flushResources();
             expect(store.batchCount()).toBe(0);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 
@@ -429,7 +438,7 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             expect(store.batchCount()).toBe(0);
             expect(JSON.stringify(store.record("personas", "main")!.data)).toBe(storedText);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 
@@ -596,7 +605,7 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             await second.sync.flushResources();
             expect(store.batchCount()).toBe(0);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 });
@@ -651,7 +660,7 @@ describe("toggle preset records", () => {
             expect(result.discarded).toEqual([]);
             expect(alerts.normal).not.toHaveBeenCalled();
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 
@@ -682,7 +691,7 @@ describe("toggle preset records", () => {
                 { ...remote[1], values: { title: "after conflict" } },
             ]);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 
@@ -701,7 +710,7 @@ describe("toggle preset records", () => {
             await sync.flushResources();
             expect(store.batchCount()).toBe(0);
         } finally {
-            store.close();
+            closeStore(store);
         }
     });
 });
