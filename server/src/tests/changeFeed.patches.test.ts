@@ -2,12 +2,12 @@
 import { describe, expect, it } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { HIDDEN_HYDRATION_KINDS } from "../../../shared/jobs.ts";
-import { MAX_FEED_PATCH_BYTES, MAX_FEED_PUBLICATION_PATCH_BYTES } from "../../../shared/resources.ts";
+import { MAX_FEED_PATCH_BYTES, MAX_FEED_PUBLICATION_PATCH_BYTES, type ChangeSet } from "../../../shared/resources.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "../data/kinds.ts";
 import { ResourceBatchConflictError, type ResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
-import { characters, chatCreate, createChangeFeedHarness, empty, modules } from "./changeFeedHarness.ts";
+import { characters, chatCreate, createChangeFeedHarness, empty, kinds, modules } from "./changeFeedHarness.ts";
 
 const { setup, openStore } = createChangeFeedHarness();
 
@@ -503,12 +503,29 @@ describe("the publication patch budget", () => {
         return { store, events };
     }
 
+    const wireBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+    function publicationBytes({ resources, chats }: ChangeSet) {
+        const payloads = [
+            ...resources.flatMap(({ patch, entryPatch }) => [patch, entryPatch]),
+            ...chats.flatMap(({ patch, delta, rowDelta, rows, summary, summaryBase }) => [
+                patch,
+                delta,
+                rowDelta,
+                rows,
+                summary,
+                summaryBase,
+            ]),
+        ];
+        return payloads.reduce<number>((sum, value) => (value === undefined ? sum : sum + wireBytes(value)), 0);
+    }
+
     /** Size the expected wire patch from the input, never from a published patch. */
     function sizedPatch<T>(bytes: number, make: (text: string) => T): T {
-        const payloadBytes = bytes - Buffer.byteLength(JSON.stringify(make("")));
+        const payloadBytes = bytes - wireBytes(make(""));
         const text = "€".repeat(Math.floor(payloadBytes / 3)) + "x".repeat(payloadBytes % 3);
         const patch = make(text);
-        expect(Buffer.byteLength(JSON.stringify(patch))).toBe(bytes);
+        expect(wireBytes(patch)).toBe(bytes);
         expect(bytes).toBeLessThanOrEqual(MAX_FEED_PATCH_BYTES);
         return patch;
     }
@@ -518,7 +535,7 @@ describe("the publication patch budget", () => {
         const [event] = events;
         if (event.type !== "change") throw new Error("expected a committed change");
         return [...event.changes.resources, ...event.changes.chats].map((entry) =>
-            entry.patch === undefined ? 0 : Buffer.byteLength(JSON.stringify(entry.patch)),
+            entry.patch === undefined ? 0 : wireBytes(entry.patch),
         );
     }
 
@@ -615,22 +632,73 @@ describe("the publication patch budget", () => {
                 ...(excess ? { summaryBase: baseRevision } : { rowDelta }),
             },
         ]);
-        const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-        const payloads = [
-            ...event.changes.resources.map(({ patch }) => patch),
-            ...event.changes.chats.flatMap(({ patch, delta, rowDelta, summary, summaryBase }) => [
-                patch,
-                delta,
-                rowDelta,
-                summary,
-                summaryBase,
-            ]),
-        ].filter((value) => value !== undefined);
-        expect(payloads.reduce<number>((sum, value) => sum + bytes(value), 0)).toBe(
-            excess ? 4 * nearCap + bytes(baseRevision) : MAX_FEED_PUBLICATION_PATCH_BYTES,
+        expect(publicationBytes(event.changes)).toBe(
+            excess ? 4 * nearCap + wireBytes(baseRevision) : MAX_FEED_PUBLICATION_PATCH_BYTES,
         );
         expect(store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0].data!.message).toEqual([
             { chatId: "m", role: "char", data: data + rowDelta.rowDiffs[0].text.text },
+        ]);
+    });
+
+    it.each([0, 1])("budgets a row manifest after a nested entry patch at 256 KiB plus %i", (excess) => {
+        const { store, events } = budgetSetup();
+        store.put(characters, "c", { chaId: "c" }, null);
+        const chat = { characterId: "c", chatId: "k" };
+        const initial = chatCreate("k", [{ chatId: "end", role: "char", data: "last" }]);
+        store.applyChanges({ chats: [{ ...chat, baseRevision: null, ops: [initial] }] });
+        const baseRevision = store.chatRevision("c", "k")!;
+        // A new row too large for a body, inserted before the unchanged last message.
+        const message = { chatId: "new", role: "char", data: "x".repeat(MAX_FEED_PATCH_BYTES) };
+        const rows = { baseRevision, changed: ["new"], removed: [], count: 2, meta: [] };
+        const records = ["a", "b", "c"].map((id) => field(store, id, MAX_FEED_PATCH_BYTES));
+        const kind = kinds.get("pluginStorage")!;
+        const base = store.put(kind, "main", { _ownedPluginStorage: { blob: "" } }, null).revision;
+        const entryBytes = MAX_FEED_PATCH_BYTES - wireBytes(rows) + excess;
+        const entryPatch = sizedPatch(entryBytes, (blob) => ({
+            baseRevision: base,
+            set: {},
+            remove: [],
+            nested: { _ownedPluginStorage: { set: { blob }, remove: [] } },
+        }));
+        events.length = 0;
+        store.applyChanges({
+            ops: [
+                ...records.map(({ op }) => op),
+                { kind, id: "main", baseRevision: base, patch: { nested: entryPatch.nested } },
+            ],
+            chats: [{ ...chat, baseRevision, ops: [{ op: "append", anchor: { start: true }, messages: [message] }] }],
+        });
+
+        expect(events).toHaveLength(1);
+        const [event] = events;
+        if (event.type !== "change") throw new Error("expected a committed change");
+        expect(event.changes.resources).toEqual([
+            ...records.map(({ ref, patch }) => ({ ...ref(), patch })),
+            { kind: kind.name, id: "main", revision: store.revisionOf(kind, "main"), entryPatch },
+        ]);
+        const ref = { characterId: "c", id: "k", revision: store.chatRevision("c", "k"), trashedAt: null };
+        // When the manifest misses by one byte, the smaller summary base still fits.
+        expect(event.changes.chats).toEqual([{ ...ref, ...(excess ? { summaryBase: baseRevision } : { rows }) }]);
+        expect(publicationBytes(event.changes)).toBe(
+            excess ? 3 * MAX_FEED_PATCH_BYTES + entryBytes + wireBytes(baseRevision) : MAX_FEED_PUBLICATION_PATCH_BYTES,
+        );
+    });
+
+    it("shares one budget across separately committed patches on reconnect replay", () => {
+        const store = openStore({ file: ":memory:", kinds: createKindRegistry([plain]) });
+        const kept = ["a", "b", "c", "d"].map((id) => field(store, id));
+        const overflow = field(store, "overflow", remainder + 1);
+        const tail = field(store, "tail", remainder);
+        const since = store.cursor();
+        for (const { op, ref, patch } of [...kept, overflow, tail]) {
+            const before = store.cursor();
+            store.applyChanges({ ops: [op] });
+            expect(store.listChanges(before, store.cursor()).changes?.resources).toEqual([{ ...ref(), patch }]);
+        }
+        expect(store.listChanges(since, store.cursor()).changes?.resources).toEqual([
+            ...kept.map(({ ref, patch }) => ({ ...ref(), patch })),
+            overflow.ref(),
+            { ...tail.ref(), patch: tail.patch },
         ]);
     });
 
@@ -688,7 +756,6 @@ describe("the publication patch budget", () => {
     });
 
     it("shares the publication byte budget across patches, deltas, summaries and summary bases", () => {
-        const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
         for (const excess of [0, 1]) {
             const { store, events } = budgetSetup();
             store.put(characters, "c", { chaId: "c" }, null);
@@ -749,8 +816,10 @@ describe("the publication patch budget", () => {
                 droppedPatch,
                 tailPatch,
                 tailBase,
-            ].reduce<number>((sum, value) => sum + bytes(value), 0);
-            expect(bytes(summary("dropped", droppedName))).toBeGreaterThan(bytes(tailPatch) + bytes(tailBase));
+            ].reduce<number>((sum, value) => sum + wireBytes(value), 0);
+            expect(wireBytes(summary("dropped", droppedName))).toBeGreaterThan(
+                wireBytes(tailPatch) + wireBytes(tailBase),
+            );
             const records = ["a", "b", "c"].map((id) => field(store, id, MAX_FEED_PATCH_BYTES));
             records.push(field(store, "d", MAX_FEED_PATCH_BYTES - remaining + excess));
             const groups = [
@@ -780,17 +849,8 @@ describe("the publication patch budget", () => {
                 { ...ref("tail"), patch: tailPatch, ...(excess ? {} : { summaryBase: tailBase }) },
                 ref("overflow"),
             ]);
-            const payloads = [
-                ...event.changes.resources.map((entry) => entry.patch),
-                ...event.changes.chats.flatMap(({ patch, delta, summary, summaryBase }) => [
-                    patch,
-                    delta,
-                    summary,
-                    summaryBase,
-                ]),
-            ].filter((payload) => payload !== undefined);
-            expect(payloads.reduce<number>((sum, payload) => sum + bytes(payload), 0)).toBe(
-                MAX_FEED_PUBLICATION_PATCH_BYTES + excess - (excess ? bytes(tailBase) : 0),
+            expect(publicationBytes(event.changes)).toBe(
+                MAX_FEED_PUBLICATION_PATCH_BYTES + excess - (excess ? wireBytes(tailBase) : 0),
             );
         }
     });
@@ -809,7 +869,6 @@ describe("the publication patch budget", () => {
         const first = chat(store, "first");
         const second = chat(store, "second");
         const dropped = chat(store, "dropped");
-        const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
         const expectedSummary = (id: string, baseRevision: string) => ({
             characterId: "c",
             id,
@@ -821,11 +880,11 @@ describe("the publication patch budget", () => {
         // Each append changes the preview. The small patch fills the space left by four 60 KiB
         // patches and all four summaries, including the summary whose patch is dropped.
         const priorSummaryBytes = [first, second, dropped].reduce(
-            (sum, entry) => sum + bytes(expectedSummary(entry.group.chatId, entry.group.baseRevision)),
+            (sum, entry) => sum + wireBytes(expectedSummary(entry.group.chatId, entry.group.baseRevision)),
             0,
         );
         const smallBytes = (baseRevision: string) =>
-            remainder - priorSummaryBytes - bytes(expectedSummary("small", baseRevision));
+            remainder - priorSummaryBytes - wireBytes(expectedSummary("small", baseRevision));
         const chats = [first, second, dropped, chat(store, "small", smallBytes)];
         const summaries = chats.map(({ group }) => expectedSummary(group.chatId, group.baseRevision));
         const order = store.readRefs([], { chatCollections: ["c"] }).chatCollections[0].order!;
@@ -864,7 +923,7 @@ describe("the publication patch budget", () => {
         expect(patchBytes).toEqual([nearCap, nearCap, nearCap, nearCap, 0, smallBytes(chats[3].group.baseRevision)]);
         expect(
             patchBytes.reduce((sum, size) => sum + size, 0) +
-                summaries.reduce((sum, summary) => sum + bytes(summary), 0),
+                summaries.reduce((sum, summary) => sum + wireBytes(summary), 0),
         ).toBe(MAX_FEED_PUBLICATION_PATCH_BYTES);
         expect(events).toEqual([
             {
