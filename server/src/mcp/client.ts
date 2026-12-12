@@ -5,7 +5,7 @@ import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
 /**
  * The Node port of `MCPClient` (`src/ts/process/mcp/mcplib.ts`): a remote MCP server over `fetch`,
  * with the tab client's wire behaviour (the JSON-RPC bodies and headers, streamable HTTP with the
- * 404 fallback to the legacy SSE transport, `ping` answered, the handshake, `tools/list` pagination,
+ * 404/405 fallback to the legacy SSE transport, `ping` answered, the handshake, `tools/list` pagination,
  * `tools/call`, and OAuth with dynamic registration and PKCE through the account helper).
  *
  * What differs from the tab client:
@@ -17,8 +17,8 @@ import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
  *   or at `MCP_REQUEST_TIMEOUT_MS`; the caller's signal aborting rejects;
  * - the client belongs to the process, not to a job: every call takes the calling job's I/O
  *   (`McpIo`), which only that call's own work holds (a handshake until it settles). Concurrent
- *   callers share one handshake; when the caller that started it is aborted, the next one starts its
- *   own;
+ *   callers share one handshake. When the caller that started it is aborted, the next one starts its
+ *   own. A tab client instead stops its handshake when its last caller leaves;
  * - callers share an in-flight tool listing and cache the complete catalog, including an empty one.
  *   A session reset or `notifications/tools/list_changed` starts a new catalog generation.
  * - what it reads is bounded: one SSE event or JSON body (`MAX_MCP_MESSAGE_BYTES`), every OAuth
@@ -27,8 +27,8 @@ import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
  *   `MAX_TOOL_LIST_*`, which the tab client mirrors);
  * - a session that ended while its handshake was still running is not taken as initialized (the
  *   session generation), and a client closed while an owner's question is open settles its callers;
- * - all OAuth endpoints a server names must be `http:` or `https:`, and one handshake logs in at
- *   most once (the tab checks only the authorization endpoint's protocol).
+ * - all OAuth endpoints a server names must be `http:` or `https:` (the tab checks only the
+ *   authorization endpoint's protocol).
  *
  * Events are framed by `shared/mcp/sse.ts` (CRLF, LF, or CR line ends; `data:` with or without the
  * space), a session id is taken from an `initialize` answer in JSON or as an event stream, and a
@@ -589,7 +589,7 @@ export class McpClient {
         for (let attempt = 0; ; attempt++) {
             this.protocolVersion = "2025-03-26";
             let { rpc, http, generation } = await initialize();
-            if (http.status === 404) {
+            if (http.status === 404 || http.status === 405) {
                 this.protocolVersion = "2024-11-05";
                 await this.connectLegacy(io.signal);
                 ({ rpc, http, generation } = await initialize());

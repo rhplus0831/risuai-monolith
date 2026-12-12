@@ -464,17 +464,91 @@ describe("MCP streamable response lifetime", () => {
 
 // A legacy server announces a POST endpoint on one long-lived GET stream; POST replies are 202,
 // and JSON-RPC answers are delivered on that GET stream, including initialize.
-function legacyServer(session: ReturnType<typeof streamOf>) {
+function legacyServer(session: ReturnType<typeof streamOf>, status = 404) {
     server.handle = (call) => {
         if (call.method === "GET") return reply({ stream: session.stream });
-        if (call.url.endsWith("/mcp")) return reply({ status: 404 });
+        if (call.url.endsWith("/mcp")) return reply({ status });
         if (call.body.method === "initialize") send(session, call, INFO);
+        if (call.body.method === "tools/list") send(session, call, TOOLS);
         return reply({ status: 202 });
     };
 }
 const endpoint = "event:endpoint\ndata:/messages\n\n";
 
 describe("MCP legacy session lifetime", () => {
+    it("uses the legacy endpoint when the streamable initialize POST answers 405", async () => {
+        const client = newClient();
+        const session = streamOf([endpoint], { open: true });
+        legacyServer(session, 405);
+        expect(await result(observe(client.getToolList()))).toEqual(TOOLS.tools);
+        expect(calls[1].method).toBe("GET");
+        expect(calls[2].body.params.protocolVersion).toBe("2024-11-05");
+        client.destroy();
+        await clean(client, [session]);
+        noListeners();
+    });
+
+    it("shares one legacy reconnect across overlapping tool discoveries after EOF", async () => {
+        const client = newClient();
+        const old = streamOf([endpoint], { open: true });
+        legacyServer(old);
+        await client.checkHandshake();
+        old.state.controller!.close();
+        await until(() => !client.initialized, "legacy session ended");
+
+        const next = streamOf([endpoint], { open: true });
+        legacyServer(next);
+        const lists = Array.from({ length: 3 }, () => observe(client.getToolList()));
+        for (const list of lists) expect(await result(list)).toEqual(TOOLS.tools);
+        expect(calls.filter((call) => call.method === "GET")).toHaveLength(2);
+        expect(calls.filter((call) => call.body?.method === "notifications/initialized")).toHaveLength(2);
+        client.destroy();
+        await clean(client, [old, next]);
+        noListeners();
+    });
+
+    it("keeps the shared handshake alive when its first caller leaves", async () => {
+        const client = newClient();
+        const session = streamOf([], { open: true });
+        legacyServer(session);
+        const controller = new AbortController();
+        const first = observe(client.checkHandshake(controller.signal));
+        await until(() => session.stream.locked, "waiting for the endpoint");
+        const second = observe(client.checkHandshake());
+        controller.abort(new Error("first caller left"));
+        await rejected(first, "first caller left");
+        expect(session.state.cancelled).toBe(0);
+        session.state.controller!.enqueue(enc.encode(endpoint));
+        expect(await result(second)).toEqual(INFO);
+        expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+        client.destroy();
+        await clean(client, [session]);
+        noListeners();
+    });
+
+    it("drops an uninitialized legacy endpoint when the last caller leaves and allows a fresh handshake", async () => {
+        const client = newClient();
+        const old = streamOf([endpoint], { open: true });
+        server.handle = (call) => {
+            if (call.method === "GET") return reply({ stream: old.stream });
+            return reply({ status: call.url.endsWith("/mcp") ? 405 : 202 });
+        };
+        const controller = new AbortController();
+        const pending = observe(client.checkHandshake(controller.signal));
+        await until(() => calls.some((call) => call.url.endsWith("/messages")), "legacy initialize posted");
+        controller.abort(new Error("caller left"));
+        await rejected(pending, "caller left");
+        await clean(client, [old]);
+        expect(client.sseEndpoint).toBeNull();
+
+        const next = streamOf([endpoint], { open: true });
+        legacyServer(next);
+        expect(await result(observe(client.checkHandshake()))).toEqual(INFO);
+        client.destroy();
+        await clean(client, [next]);
+        noListeners();
+    });
+
     it("prints no handshake or event lines while debug output is off", async () => {
         const client = new MCPClient("http://user:pass@mcp.test/mcp?token=private");
         clients.push(client);
@@ -630,7 +704,8 @@ describe("MCP legacy session lifetime", () => {
             else if (call.body.id !== undefined) send(current, call, { fresh: true });
             return reply({ status: 202 });
         };
-        const first = observe(client.checkHandshake());
+        // Start the old transport directly so it is outside the shared readiness check.
+        const first = observe(client.handshake());
         await until(() => old.stream.locked, "old handshake waiting for endpoint");
         const replacement = observe(client.checkHandshake());
         expect(await result(replacement)).toEqual(INFO);

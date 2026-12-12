@@ -135,6 +135,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   still route to the first match.
 - Both remote clients allow at most four outstanding ping replies per client, dropping excess pings without closing the
   session; success or failure releases a slot, and each admitted reply keeps its deadline.
+- Both remote clients try legacy SSE on a 404 or 405 from the streamable initialize POST and attempt at most one OAuth
+  login per handshake. Concurrent callers of a remote client's `checkHandshake` share the handshake. In the tab,
+  cancellation stops it only when the last caller leaves. On the server, a cancelled leader lets another job retry.
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
   failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
   again.
@@ -165,7 +168,7 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   including its response body. The authorization page and code prompt are outside that clock. A deadline fails the
   handshake. Follow `oauthLogin` and `destroy` in `mcplib.ts` for the attempt fence around credential writes.
 - `mcplib.ts` disables the tab request log for the OAuth code helper. The handshake's trace lines and the SSE event
-  lines print only through `debugLog` ([diagnostics](diagnostics.md#browser)); the 404 fallback and unsupported-protocol
+  lines print only through `debugLog` ([diagnostics](diagnostics.md#browser)); the SSE fallback and unsupported-protocol
   warnings stay on `console.warn`. The handshake trace masks URL credentials with `redactUrlCredentials`, and legacy SSE
   logs the `endpoint` event name alone.
 - Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.

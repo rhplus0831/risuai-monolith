@@ -304,6 +304,31 @@ describe("MCPClient refresh rotation", () => {
         ]);
     });
 
+    it("stops after one refused refresh per handshake and lets the next discovery try again", async () => {
+        const client = await newClient();
+        const auth = rotatingServer();
+        let stored = first;
+        client.getRefreshToken = async () => stored;
+        const register = vi.fn((next: Stored) => {
+            stored = next;
+        });
+        client.registerRefreshToken = register;
+        const accept = server.handle!;
+        server.handle = (call) => {
+            if (call.url === first.tokenUrl) return accept(call);
+            // The second refresh would be a bug. Stop the fake there even if the guard regresses.
+            return reply({ status: auth.issued > 1 ? 403 : 401 });
+        };
+        await expect(client.getToolList()).rejects.toThrow("refused the authorization");
+        expect(register).toHaveBeenCalledTimes(1);
+        expect(client.initialized).toBe(false);
+        expect(client.accessToken).toBeNull();
+
+        server.handle = accept;
+        expect(await client.getToolList()).toEqual(TOOLS.tools);
+        expect(register).toHaveBeenCalledTimes(2);
+    });
+
     it("registers nothing for a missing, empty, or non-string rotated token (the stored one stays)", async () => {
         for (const rotated of [undefined, "", 42, null]) {
             const client = await newClient();
@@ -1083,7 +1108,8 @@ describe("remote MCP OAuth", () => {
             }
             return oauthResponse(call);
         };
-        const first = client.getToolList().catch((error: unknown) => error);
+        // A direct handshake can be superseded. Two ordinary listings would share the attempt.
+        const first = client.handshake().catch((error: unknown) => error);
         try {
             await checkpoint(() => abandoned !== undefined);
             expect(await client.getToolList()).toEqual(TOOLS.tools);

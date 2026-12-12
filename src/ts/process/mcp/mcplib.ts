@@ -27,13 +27,14 @@ const MAX_LIST_PAGES = 32;
 const MAX_LIST_ENTRIES = 512;
 const MAX_LIST_BYTES = 1024 * 1024;
 
-/** A caller may leave while the client's OAuth prompt is still open. */
-function waitWithSignal<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+/** A caller may leave while the client's handshake or OAuth prompt is still open. */
+function waitWithSignal<T>(work: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
     if (!signal) return work;
     return new Promise<T>((resolve, reject) => {
         const cleanup = () => signal.removeEventListener("abort", aborted);
         const aborted = () => {
             cleanup();
+            onAbort?.();
             reject(signal.reason);
         };
         signal.addEventListener("abort", aborted, { once: true });
@@ -144,6 +145,11 @@ export class MCPClient {
      * `The MCP client was closed`; a settled waiter is checked too. `reset` does not set this flag.
      */
     private closed = false;
+    private handshaking: {
+        controller: AbortController;
+        promise: Promise<MCPClient["serverInfo"]>;
+        waiters: number;
+    } | null = null;
     private oauthAttempt: AbortController | null = null;
     private pendingPingReplies = 0;
     /** Only the current legacy GET stream may reset the session when it ends. */
@@ -662,14 +668,30 @@ export class MCPClient {
         return d;
     }
 
+    /** A reconnect belongs to the client. Only the last caller leaving cancels it. */
     checkHandshake(signal?: AbortSignal) {
         signal?.throwIfAborted();
         this.assertOpen();
-        if (this.initialized) {
-            return this.serverInfo;
-        } else {
-            return this.handshake(signal);
+        if (this.initialized) return this.serverInfo;
+        if (!this.handshaking) {
+            const controller = new AbortController();
+            const promise = Promise.resolve()
+                .then(() => this.handshake(controller.signal))
+                .finally(() => {
+                    if (this.handshaking?.controller === controller) this.handshaking = null;
+                });
+            this.handshaking = { controller, promise, waiters: 0 };
         }
+        const pending = this.handshaking;
+        pending.waiters++;
+        return waitWithSignal(pending.promise, signal, () => {
+            pending.waiters--;
+            if (pending.waiters > 0 || this.handshaking !== pending) return;
+            this.handshaking = null;
+            pending.controller.abort(signal?.reason);
+            // The endpoint may already be announced, but its initialization POST still outstanding.
+            if (this.legacy && !this.initialized) this.reset();
+        });
     }
 
     /**
@@ -737,105 +759,63 @@ export class MCPClient {
         }
     }
 
-    /**
-     * A legacy session opened by this handshake's 404 fallback is checked for its end before
-     * initialization completes, including after the initialized notification; a legacy session
-     * an earlier handshake opened is not.
-     */
     async handshake(signal?: AbortSignal) {
         signal?.throwIfAborted();
         this.assertOpen();
-        let legacySession: AbortController | null = null;
         debugLog("MCP Handshake", redactUrlCredentials(this.url), this.mcpClientObjectId);
-        this.protocolVersion = "2025-03-26"; //default to latest version
-        let { rpc: d, http } = await this.request(
-            "initialize",
-            {
-                protocolVersion: this.protocolVersion,
-                capabilities: {},
-                clientInfo: {
-                    name: "RS-MCP-CLIENT",
-                    version: "1.0.0",
-                },
-            },
-            {
-                initMethod: "init",
-                signal,
-            },
-        );
-
-        if (http.status === 404) {
-            this.assertOpen();
-            console.warn("MCP: Streamed transport not supported, falling back to SSE");
-            this.protocolVersion = "2024-11-05";
-
-            const headers: Record<string, string> = {
-                Accept: "text/event-stream",
-            };
-
-            if (this.sessionId) {
-                headers["Mcp-Session-Id"] = this.sessionId;
-            }
-
-            if (this.accessToken) {
-                headers["Authorization"] = `Bearer ${this.accessToken}`;
-            }
-
-            legacySession = await this.connectLegacy(headers, signal);
-            this.assertOpen();
-            if (this.legacy !== legacySession) throw new Error("The MCP session ended");
-
-            let r = await this.request(
+        const initialize = () =>
+            this.request(
                 "initialize",
                 {
                     protocolVersion: this.protocolVersion,
                     capabilities: {},
-                    clientInfo: {
-                        name: "RS-MCP-CLIENT",
-                        version: "1.0.0",
-                    },
+                    clientInfo: { name: "RS-MCP-CLIENT", version: "1.0.0" },
                 },
-                {
-                    initMethod: "init",
-                    signal,
-                },
+                { initMethod: "init", signal },
             );
-
-            d = r.rpc;
-            http = r.http;
-        }
-
-        this.assertOpen();
-        if (legacySession && this.legacy !== legacySession) throw new Error("The MCP session ended");
-        if (http.status === 401) {
+        let legacySession: AbortController | null = null;
+        let response: RPCRequestResult;
+        for (let attempt = 0; ; attempt++) {
+            this.protocolVersion = "2025-03-26";
+            response = await initialize();
+            signal?.throwIfAborted();
+            this.assertOpen();
+            if (response.http.status === 404 || response.http.status === 405) {
+                console.warn("MCP: Streamed transport not supported, falling back to SSE");
+                this.protocolVersion = "2024-11-05";
+                const headers: Record<string, string> = { Accept: "text/event-stream" };
+                if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+                if (this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
+                legacySession = await this.connectLegacy(headers, signal);
+                this.assertOpen();
+                if (this.legacy !== legacySession) throw new Error("The MCP session ended");
+                response = await initialize();
+                signal?.throwIfAborted();
+                this.assertOpen();
+                if (this.legacy !== legacySession) throw new Error("The MCP session ended");
+            }
+            if (response.http.status !== 401) break;
+            if (attempt > 0) throw new Error("The MCP server refused the authorization");
             await waitWithSignal(this.oauthLogin(signal), signal);
             signal?.throwIfAborted();
-            return this.handshake(signal);
         }
 
-        if (d?.result?.serverInfo) {
-            this.serverInfo = d.result;
+        const info = response.rpc?.result;
+        if (!info?.serverInfo) throw MCP_HANDSHAKE_FAILED;
+        await this.request("notifications/initialized", null, { notifications: true, signal });
+        signal?.throwIfAborted();
+        this.assertOpen();
+        if (legacySession && this.legacy !== legacySession) throw new Error("The MCP session ended");
 
-            await this.request("notifications/initialized", null, {
-                notifications: true,
-                signal,
-            });
-            this.assertOpen();
-            if (legacySession && this.legacy !== legacySession) throw new Error("The MCP session ended");
-
-            if (d?.result?.protocolVersion !== "2025-03-26" && d?.result?.protocolVersion !== "2024-11-05") {
-                console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion);
-            } else {
-                this.protocolVersion = d.result.protocolVersion;
-            }
-
-            debugLog("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId);
-            this.initialized = true;
-
-            return this.serverInfo;
+        if (info.protocolVersion !== "2025-03-26" && info.protocolVersion !== "2024-11-05") {
+            console.warn("MCP Server is using an unsupported protocol version", info.protocolVersion);
         } else {
-            throw MCP_HANDSHAKE_FAILED;
+            this.protocolVersion = info.protocolVersion;
         }
+        this.serverInfo = info;
+        debugLog("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId);
+        this.initialized = true;
+        return this.serverInfo;
     }
 
     async oauthLogin(signal?: AbortSignal) {

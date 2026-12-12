@@ -853,6 +853,21 @@ describe("McpClient over the legacy SSE transport", () => {
         }
     });
 
+    it("uses the legacy endpoint when the streamable initialize POST answers 405", async () => {
+        const remote = legacy();
+        const server = recorder((call, index) =>
+            call.method === "POST" && call.url.endsWith("/mcp") ? json({}, 405) : remote.handler(call, index),
+        );
+        const mcp = client(server.fetchImpl);
+        try {
+            expect((await mcp.getToolList(ioOf())).map((tool) => tool.name)).toEqual(["legacy_tool"]);
+            expect(remote.sessions).toHaveLength(1);
+            expect(remote.posts[0].params.protocolVersion).toBe("2024-11-05");
+        } finally {
+            mcp.destroy();
+        }
+    });
+
     it("falls back on a 404, posts to the origin's endpoint and reads the answers on the session stream, answers a ping, and drops an unknown id", async () => {
         const remote = legacy();
         const server = recorder(remote.handler);
