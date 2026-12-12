@@ -217,9 +217,13 @@ beforeEach(async () => {
     host.hostMode.set(true);
 });
 afterEach(async () => {
-    await finishDeliveries();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
+    try {
+        await finishDeliveries();
+    } finally {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    }
 });
 
 describe("remote host sends", () => {
@@ -1122,9 +1126,14 @@ describe("remote host reloads", () => {
     it("reports notReloaded without navigating when the page reload id cannot be saved", async () => {
         read.command = { type: "reload", mode: "page" };
         vi.spyOn(console, "warn").mockImplementation(() => {});
-        vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
-            throw new Error("storage unavailable");
-        });
+        // happy-dom's storage proxy retains an instance spy on setItem after mock restoration.
+        vi.stubGlobal("sessionStorage", {
+            getItem: sessionStorage.getItem.bind(sessionStorage),
+            removeItem: sessionStorage.removeItem.bind(sessionStorage),
+            setItem() {
+                throw new Error("storage unavailable");
+            },
+        } satisfies Pick<Storage, "getItem" | "removeItem" | "setItem">);
         const reload = vi.spyOn(location, "reload").mockImplementation(() => {});
         await deliver();
         expect(reports()).toEqual([
