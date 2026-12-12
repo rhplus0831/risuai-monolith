@@ -60,9 +60,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `src/ts/process/request/transport.ts` `requestServer`: the tab half of `POST /api/llm/request`; the server half is
   `server/src/routes/llm.ts`. A plugin callback's `channelCall` parentage: [plugins](plugin-sandbox.md).
   `requestServerOoc` posts an OOC answer to `POST /api/ooc/answer` and reads the same events
-  ([answer route](ooc-session.md#answer-route-flow)). The SSE reader uses `SseFramer` and times out after 45 seconds
-  without bytes, counting idle comments as activity. Admission errors (400, 409, 429, 503) and buffered failures after
-  MCP dispatch return `noRetry` to prevent replay.
+  ([answer route](ooc-session.md#answer-route-flow)). `SseFramer` reads SSE with a 45-second idle timeout. Comments
+  count as activity. Admission errors (400, 409, 429, 503) and buffered failures after MCP dispatch return `noRetry` to
+  prevent replay.
 - `src/ts/process/request/shared.ts` applies Plugin sampling fields and WebLLM temperature with `applyParameters`.
   WebLLM also uses `applyAdditionalParameters` and `src/ts/process/stringlize.ts` `unstringlizeChat`.
 
@@ -199,12 +199,10 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 ### Provider responses and tools
 
-- Server parsers produce cumulative `StreamResponseChunk` snapshots; `POST /api/llm/request` sends them as
-  `set`/`append`/`remove` patches (legacy Ooba strings as `chunkText`), and `requestServer` rebuilds the snapshots. Job
-  requests read the snapshots directly. Adapter comments own parser details.
-- OpenAI Chat and Responses combine events per read. Chat tool follow-ups keep reasoning out of assistant text and
-  replay it in `reasoning_content` when DeepSeek flags require it. Once the stream parser separates reasoning, quoted
-  `<Thoughts>` tags in the answer remain part of the assistant text.
+- Jobs read cumulative `StreamResponseChunk` snapshots directly. `requestServer` rebuilds them from
+  `POST /api/llm/request` patches (`set`, `append`, `remove`, or `chunkText` for legacy Ooba strings).
+- OpenAI Chat and Responses combine events per read. Chat tool follow-ups separate reasoning from replies, preserving
+  quoted `<Thoughts>` in streamed answers. DeepSeek receives `reasoning_content` when required.
 - `extractJSON` in `server/src/llm/jsonSchema.ts` takes reply text, evaluates the CBS path once per parsed answer and
   follows dotted keys and array indices. It returns text, encoding selected objects and arrays as JSON. Claude applies
   Extract JSON to buffered and batch answers. Its HTTP stream keeps the raw text.
@@ -242,8 +240,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   - Custom model definitions live in `customModels`. Additional parameters live in `providers.additionalParams` or the
     custom model's `params`. See `getAdditionalParameters` for which source an adapter reads.
   - With `dynamicModelRegistry` on, `registerModelDynamic` adds descriptors to the tab's `LLMModels`. Each provider
-    reuses one pending or successful nonempty discovery for a minute. Binding changes, key writes and empty or failed
-    results cause a fresh lookup on the next open.
+    reuses pending or nonempty results for one minute. A binding change, key write, failure or empty result forces a new
+    lookup on open.
   - Prompt insertion and response thresholds are global `providers` fields edited on the
     [Request Rules page](settings-i18n.md#pages). The server's `normalizeProviders` normalizes the
     `requestInterceptions` list, `banCharacterset` and each minimum on write. The minimum fields merge independently
