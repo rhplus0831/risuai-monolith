@@ -1,0 +1,121 @@
+// @vitest-environment node
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ChatGroup } from "../../../shared/chats.ts";
+import { parseContextReport } from "../../../shared/contextReport.ts";
+import {
+    job,
+    patchProviders,
+    readChat,
+    runnerStore,
+    seedCharacter,
+    server,
+    socketOpen,
+} from "./promptRunnerHarness.ts";
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    onTestFinished(() => {
+        vi.useRealTimers();
+    });
+});
+
+const question = { role: "user", chatId: "u", data: "Question." };
+
+function provideReply(stream: boolean, text = "Reply.") {
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockImplementationOnce(async () => {
+        await socketOpen;
+        vi.setSystemTime(Date.now() + 17);
+        if (!stream) return { type: "success", result: text };
+        return {
+            type: "streaming",
+            result: new ReadableStream<Record<string, string>>({
+                start(controller) {
+                    controller.enqueue({ "0": text });
+                    controller.close();
+                },
+            }),
+        };
+    });
+    onTestFinished(() => upstream.mockRestore());
+}
+
+it.each([
+    { mode: "buffered", useStreaming: false, halfStreaming: false },
+    { mode: "streamed", useStreaming: true, halfStreaming: false },
+    { mode: "quiet", useStreaming: false, halfStreaming: true },
+])("stores the $mode reply once before finalizing it with timings", async ({ useStreaming, halfStreaming }) => {
+    await patchProviders({ useStreaming, halfStreaming });
+    const chaId = await seedCharacter({ name: "Ann", messages: [question] });
+    provideReply(useStreaming || halfStreaming);
+    const writes = vi.spyOn(runnerStore, "applyChanges");
+    onTestFinished(() => writes.mockRestore());
+
+    const { terminal } = await job("send", chaId);
+    const chat = await readChat(chaId);
+    const reply = chat.data.message.at(-1);
+    expect(terminal).toMatchObject({ type: "done", messageId: reply.chatId, revision: chat.revision });
+    expect(reply).toMatchObject({ data: "Reply.", generationInfo: { stageTiming: { stage3: 17 } } });
+
+    const checkpoints = writes.mock.calls
+        .flatMap(([changes]) => (changes.chats ?? []) as ChatGroup[])
+        .flatMap((group) => group.ops)
+        .filter((op) => (op.op === "setText" || op.op === "setMessage") && op.generation);
+    // The buffered and quiet appends already contain the raw text.
+    expect(checkpoints.map((op) => op.op)).toEqual(useStreaming ? ["setText", "setMessage"] : ["setMessage"]);
+    expect(checkpoints.at(-1)).toMatchObject({ generation: { final: true, seq: checkpoints.length } });
+});
+
+it("claims a completed stream even when punctuation trimming leaves the stored text unchanged", async () => {
+    await patchProviders({ useStreaming: true, removeIncompleteResponse: true });
+    const chaId = await seedCharacter({ name: "Ann", messages: [question] });
+    provideReply(true, "unfinished");
+    const { events, terminal } = await job("send", chaId);
+    expect(terminal).toMatchObject({ type: "done" });
+    const claims = events.filter((event) => event.type === "chatPatch").flatMap((event) => event.streaming);
+    expect(claims.at(-1)).toMatchObject({ seq: 1 });
+    expect((await readChat(chaId)).data.message.at(-1).data).toBe("");
+});
+
+it("retains the current context report and timings when retrying a streamed Continue's final write", async () => {
+    await patchProviders({ useStreaming: true });
+    const chaId = await seedCharacter({
+        name: "Ann",
+        messages: [question, { role: "char", chatId: "r", data: "Earlier. " }],
+    });
+    provideReply(true);
+    const apply = runnerStore.applyChanges;
+    let attempts = 0;
+    const writes = vi.spyOn(runnerStore, "applyChanges").mockImplementation((changes, options) => {
+        const groups = (changes.chats ?? []) as ChatGroup[];
+        if (groups.some((group) => group.ops.some((op) => op.op === "setMessage" && op.generation?.final))) {
+            if (++attempts === 1) throw new Error("Could not close reply");
+        }
+        return apply(changes, options);
+    });
+    onTestFinished(() => writes.mockRestore());
+
+    const { terminal } = await job("continue", chaId, { continueMessageId: "r" });
+    expect(terminal).toMatchObject({ type: "error", message: "Could not close reply" });
+    expect(attempts).toBe(2);
+    const reply = (await readChat(chaId)).data.message.at(-1);
+    expect(reply).toMatchObject({ data: "Earlier. Reply.", generationInfo: { stageTiming: { stage3: 17 } } });
+    expect(parseContextReport(reply.generationInfo.context)).toMatchObject({ maxContext: 4000 });
+});
+
+it("checks an acknowledged memory trim without reloading the unchanged owner", async () => {
+    await patchProviders({ useStreaming: false, halfStreaming: false });
+    const chaId = await seedCharacter({
+        name: "Ann",
+        extra: { supaMemory: false, supaMemoryOnCount: 3 },
+        chat: { memoryMode: "hypaV3", memoryEnabled: false, memoryTrimAck: 3 },
+        messages: [{ role: "char", chatId: "old", data: " word".repeat(4100) }, question],
+    });
+    provideReply(false);
+    const reads = vi.spyOn(runnerStore, "get");
+    onTestFinished(() => reads.mockRestore());
+
+    const { terminal } = await job("send", chaId);
+    expect(terminal).toMatchObject({ type: "done" });
+    expect((await readChat(chaId)).data).toMatchObject({ lastMemory: "u", memoryTrimAck: 3 });
+    expect(reads.mock.calls.filter(([kind, id]) => kind.name === "characters" && id === chaId)).toHaveLength(0);
+});

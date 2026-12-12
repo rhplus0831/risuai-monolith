@@ -199,8 +199,8 @@ memory step recovered from or outlived replaces no later error.
   `editoutput` alone, one at a time, in `createDetachedRunSetup`: Lua and trigger writes reduce into a private scope
   copy, metadata never flushes, tab callbacks are refused, and questions answer `null`. A registered plugin `editoutput`
   hook omits the extra samples with an `alertToast`, because that hook runs in the tab.
-- When the tail reaches `writeReplyGenerationInfo`, it checkpoints the new context report and timings before finalizing
-  a streamed continue, even when the prior message has no `generationInfo`.
+- `writeReplyText` skips unchanged text unless it claims a new chunk. `finalizeWithTimings` stores the context report
+  and timings even on a streamed continue without prior `generationInfo`.
 
 ### Reroll in place
 

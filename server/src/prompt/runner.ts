@@ -1054,6 +1054,8 @@ async function runSpeaker(arg: {
     let generation: Generation | null = null;
     let continuingStream = false;
     let generationInfo: MessageGenerationInfo | undefined;
+    // Set only when the tail finishes timing, and kept for a retry of the final write.
+    let finalGenerationInfo: MessageGenerationInfo | undefined;
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     const reroll = arg.rerollMessageId;
@@ -1079,8 +1081,8 @@ async function runSpeaker(arg: {
         return scopeHistoryChat(scope);
     };
     /**
-     * The newest streamed chunk the stored reply includes, once its stream is complete. Every later
-     * generation write claims it, or the tab would put its streamed text over the processed one.
+     * The newest streamed chunk covered by a checkpoint. Every later generation write claims it,
+     * or the tab would put its streamed text over the processed one.
      */
     let coverSeq: number | undefined;
     const cover = () =>
@@ -1207,8 +1209,7 @@ async function runSpeaker(arg: {
      * turned memory on in this job or the chat's switch now resolves on; the user's answer when this job
      * already asked; "trim" while this chat's acknowledgement matches the owner's legacy count
      * (turning this chat on removes its acknowledgement); otherwise the owner's tab
-     * is asked. The owner (a character or a group) is the job's `characterId`, read from the store, not
-     * the job's frozen projection.
+     * is asked. Both memory fields follow the stored head even when the chat pins a card version.
      */
     async function confirmMemoryTrim(): Promise<"memory" | "trim"> {
         if (state.memoryTrim === "memory") {
@@ -1221,13 +1222,22 @@ async function runSpeaker(arg: {
         if (!charactersKind) {
             throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
         }
-        const readOwner = () => store.get(charactersKind, characterId)?.data as (character | groupChat) | undefined;
+        const readOwner = () => {
+            const revision = store.revisionOf(charactersKind, characterId);
+            if (revision === null) return undefined;
+            if (scope.characterRevisions?.get(characterId) === revision) {
+                const projected = db.characters.find((entry) => entry?.chaId === characterId);
+                if (projected) return projected;
+            }
+            return store.get(charactersKind, characterId)?.data as (character | groupChat) | undefined;
+        };
         const owner = readOwner();
-        if (chatMemoryEnabled(chatNow(), owner, db)) {
+        const chat = chatNow();
+        if (chatMemoryEnabled(chat, owner, db)) {
             state.memoryTrim = "memory";
             return state.memoryTrim;
         }
-        if (state.memoryTrim === "trim" || chatNow()?.memoryTrimAck === supaMemoryOnCount(owner)) {
+        if (state.memoryTrim === "trim" || chat?.memoryTrimAck === supaMemoryOnCount(owner)) {
             return "trim";
         }
         const answer = await services.ask({ kind: "memoryTrim", payload: {} }, nativeCtx);
@@ -1318,7 +1328,11 @@ async function runSpeaker(arg: {
             generation.final = true;
             return;
         }
-        let message: Message = { ...structuredClone(stored), data: text ?? stored.data };
+        let message: Message = structuredClone({
+            ...stored,
+            data: text ?? stored.data,
+            ...(finalGenerationInfo ? { generationInfo: finalGenerationInfo } : {}),
+        });
         if (continuingStream) message.time = Date.now();
         const rollback = !!previousCandidate && (failed || noReply || job.signal.aborted || message.data.length === 0);
         if (rollback) {
@@ -2035,6 +2049,7 @@ async function runSpeaker(arg: {
                             ],
                             [{ messageId, generationId, seq, raw: true }],
                         );
+                        coverSeq = seq;
                     },
                 });
             } finally {
@@ -2125,9 +2140,13 @@ async function runSpeaker(arg: {
         };
         const indexOfMessage = (id: string | undefined) =>
             id ? (chatNow()?.message.findIndex((message) => message.chatId === id) ?? -1) : -1;
-        /** A write of the reply's text as a checkpoint of its generation (nothing once it is gone or closed). */
-        const writeReplyText = (text: string) => {
-            if (!generation || generation.final || !storedReply()) {
+        /** Even identical text needs a write when it claims a newer streamed chunk before hooks. */
+        const writeReplyText = (text: string, advancesStream = false) => {
+            if (!generation || generation.final) return;
+            const reply = storedReply();
+            if (!reply) return;
+            if (!advancesStream && reply.data === text) {
+                flushChatMetadata(job);
                 return;
             }
             writeOwn([{ op: "setText", id: generation.messageId, text, generation: owned.next() }], cover());
@@ -2221,8 +2240,8 @@ async function runSpeaker(arg: {
                 services.notice({ kind: "tts", payload: { chaId: currentChar.chaId, text } });
             }
         };
-        /** Writes the final generation info (timings) onto the reply, as a checkpoint of its generation. */
-        const writeReplyGenerationInfo = () => {
+        /** Preserve the accepted model before any hook can end a retried stream's tail. */
+        const checkpointRetriedModel = () => {
             const reply = storedReply();
             if (reply && generationInfo && generation && !generation.final) {
                 writeOwn(
@@ -2270,13 +2289,10 @@ async function runSpeaker(arg: {
             reportStage(job, "finishing");
             // Store completed raw text before hooks; a failed reroll later restores its previous candidate.
             // Every later write of the reply claims the stream's last chunk.
+            const advancesStream = stream.seq > (coverSeq ?? 0);
             coverSeq = stream.seq;
-            writeReplyText(stream.text);
-            if (rejections > 0) {
-                // The row may still name the model of an answer that was dropped, and the exits that close the
-                // reply before its last generation-info write would keep that name.
-                writeReplyGenerationInfo();
-            }
+            writeReplyText(stream.text, advancesStream);
+            if (rejections > 0) checkpointRetriedModel();
             result = stream.result;
             replyId = messageId;
             captureAlternatives(Object.values(stream.lastChunk).slice(1), streamTarget.prefix, true);
@@ -2583,13 +2599,15 @@ async function runSpeaker(arg: {
             generationInfo.stageTiming.stage3 = stage3Duration;
         }
         const stage4Start = Date.now();
-        const setStageTimings = () => {
+        const finalizeWithTimings = () => {
             if (generationInfo!.stageTiming) {
                 generationInfo!.stageTiming.stage1 = stageTimings.stage1Duration;
                 generationInfo!.stageTiming.stage2 = stageTimings.stage2Duration;
                 generationInfo!.stageTiming.stage3 = stage3Duration;
                 generationInfo!.stageTiming.stage4 = Date.now() - stage4Start;
             }
+            finalGenerationInfo = generationInfo;
+            finalize();
         };
         const reply = (next?: { type: "resend" }): SpeakerResult => ({
             type: "reply",
@@ -2600,9 +2618,7 @@ async function runSpeaker(arg: {
         });
 
         if (willResend) {
-            setStageTimings();
-            writeReplyGenerationInfo();
-            finalize();
+            finalizeWithTimings();
             return reply({ type: "resend" });
         }
 
@@ -2680,9 +2696,7 @@ async function runSpeaker(arg: {
             }
         }
 
-        setStageTimings();
-        writeReplyGenerationInfo();
-        finalize();
+        finalizeWithTimings();
         return reply();
     } catch (error) {
         failed = true;

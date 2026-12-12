@@ -1093,6 +1093,7 @@ describe("in-place reply candidates", () => {
             expect(result.terminal).not.toHaveProperty("alternatives");
             const patches = result.events.filter((event) => event.type === "chatPatch");
             const final = patches.findLast((event) => event.messages);
+            expect(patches.slice(patches.indexOf(raw) + 1)).toEqual([final]);
             expect(final.streaming).toEqual([]);
             expect(final.messages).toHaveLength(1);
             expect(final.messages[0]).not.toHaveProperty("streamed");
@@ -1105,7 +1106,11 @@ describe("in-place reply candidates", () => {
                     candidatesRevision: 1,
                     candidates: [
                         { id: expect.any(String), data: "Previous reply." },
-                        { id: expect.any(String), data: "New reply." },
+                        {
+                            id: expect.any(String),
+                            data: "New reply.",
+                            generationInfo: { stageTiming: { stage3: 3000 } },
+                        },
                     ],
                 },
             });
