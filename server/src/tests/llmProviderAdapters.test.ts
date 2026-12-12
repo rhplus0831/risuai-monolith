@@ -257,6 +257,22 @@ describe("the server provider adapters", () => {
         },
     );
 
+    it("sends literal dollar sequences when a later system message becomes a Claude user block", async () => {
+        const content = "$$x$$ $& $` $'";
+        const { calls } = await run({
+            settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "First" },
+                    { role: "system", content },
+                ],
+            },
+            upstream: () => json({ content: [{ type: "text", text: "OK" }] }),
+        });
+        expect(calls[0].body).toHaveProperty("messages.0.content.1.text", `system: ${content}`);
+    });
+
     it("reformats empty and all-system prompts with first-system support and restores the system block at the adapter", async () => {
         const replacements = {
             systemContentReplacement: "system: {{slot}}",

@@ -327,7 +327,7 @@ export function reformater(
         for (let i = 0; i < formated.length; i++) {
             if (formated[i].role === "system") {
                 formated[i].content = db.systemContentReplacement
-                    ? db.systemContentReplacement.replace("{{slot}}", formated[i].content)
+                    ? db.systemContentReplacement.replace("{{slot}}", () => formated[i].content)
                     : `system: ${formated[i].content}`;
                 formated[i].role = db.systemRoleReplacement || "user";
             }

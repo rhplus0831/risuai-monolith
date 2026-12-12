@@ -155,6 +155,19 @@ afterEach(() => {
 });
 
 describe("the tab reformater", () => {
+    it("inserts system text literally into the first slot of a custom replacement", () => {
+        const content = "$$x$$ $& $` $'";
+        const messages = reformater(
+            [
+                { role: "user", content: "First" },
+                { role: "system", content },
+            ],
+            [LLMFlags.hasFirstSystemPrompt],
+            { systemContentReplacement: "[{{slot}}] {{slot}}", systemRoleReplacement: "assistant" },
+        );
+        expect(messages[1]).toEqual({ role: "assistant", content: `[${content}] {{slot}}` });
+    });
+
     it("returns empty and joined all-system prompts with first-system support and still applies start-with-user handling", () => {
         const profile = { systemContentReplacement: "system: {{slot}}", systemRoleReplacement: "assistant" as const };
         for (const mustStartWithUser of [false, true]) {
