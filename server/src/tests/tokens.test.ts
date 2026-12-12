@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Tiktoken } from "@dqbd/tiktoken";
+import { LRUMap } from "mnemonist";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createWorkerTokenizers, LONG_TEXT_UNITS, type TokenizerWorkerPort } from "../prompt/tokenizers/workerHost.ts";
 import type { TokenizerWorkerCall } from "../prompt/tokenizers/worker.ts";
@@ -449,6 +450,7 @@ describe("createTokenCounter", () => {
             const google = scope({
                 model: { tokenizer: LLMTokenizer.GoogleCloud, internalID: "gemini-3-flash-preview" },
                 googleClaudeTokenizing: true,
+                googleAccessToken: "test-google-key",
                 useTokenizerCaching: true,
             });
             expect(await counter.countLocal("reply", google)).toBe(2);
@@ -723,6 +725,24 @@ describe("createTokenCounter", () => {
             expect(await counter.count("retry", google())).toBe(7);
             expect(await counter.count("explicit zero", google())).toBe(0);
             expect(fetchImpl).toHaveBeenCalledTimes(3);
+        });
+
+        it("uses an uncached local fallback while the flat Google key is absent", async () => {
+            const { tokenizers } = stubTokenizers();
+            const count = vi.fn<Tokenizers["count"]>().mockResolvedValue(3);
+            const fetchImpl = vi.fn<typeof fetch>(async () => ok(7));
+            const counter = createTokenCounter({ tokenizers: { ...tokenizers, count }, fetchImpl });
+            const { signal } = new AbortController();
+            const fallback = vi.fn();
+            for (const googleAccessToken of [undefined, "", "  "]) {
+                const selected = google({ googleAccessToken, useTokenizerCaching: true });
+                expect(await counter.count("retry", selected, signal, fallback)).toBe(3);
+            }
+            expect(count).toHaveBeenCalledWith("gemmaSentencePiece", "retry", signal);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            expect(await counter.count("retry", google(), signal, fallback)).toBe(7);
+            expect(fetchImpl).toHaveBeenCalledTimes(1);
+            expect(fallback).toHaveBeenCalledTimes(3);
         });
 
         it("falls back to the Gemma SentencePiece tokenizer on a non-200 answer, without caching it", async () => {
@@ -1046,6 +1066,20 @@ describe("createTokenCounter", () => {
             expect(await counter.count("same text", a)).toBe(7);
             expect(await counter.count("same text", { ...a, useTokenizerCaching: true })).toBe(7);
             expect(fetchImpl).toHaveBeenCalledTimes(1);
+        });
+
+        it("stores only a fixed-size digest of the text and model in the Google count cache", async () => {
+            const { tokenizers } = stubTokenizers();
+            const fetchImpl = vi.fn<typeof fetch>(async () => ok(7));
+            const counter = createTokenCounter({ tokenizers, fetchImpl });
+            const set = vi.spyOn(LRUMap.prototype, "set");
+            onTestFinished(() => set.mockRestore());
+            for (const text of ["short", "long".repeat(1024)]) {
+                expect(await counter.count(text, google())).toBe(7);
+                expect(await counter.count(text, google())).toBe(7);
+            }
+            expect(fetchImpl).toHaveBeenCalledTimes(2);
+            expect(set.mock.calls.map(([key]) => String(key).length)).toEqual([64, 64]);
         });
 
         it("keeps ab with model c separate from a with model bc in both in-flight counts and cached counts", async () => {

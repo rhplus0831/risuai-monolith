@@ -218,6 +218,7 @@ describe("the counter with a persistent cache", () => {
         const google = scope({
             model: { tokenizer: LLMTokenizer.GoogleCloud, internalID: "gemini-3-flash-preview" },
             googleClaudeTokenizing: true,
+            googleAccessToken: "test-google-key",
         });
         expect(await counter.count("reply", google)).toBe(7);
         await expect(counter.count("a <|endoftext|>", scope())).rejects.toThrow("special token");

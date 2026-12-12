@@ -26,6 +26,8 @@ import { ChatTokenCounter } from "../../shared/prompt/chatTokens.ts";
 const MAX_CACHE_SIZE = 1500;
 const MAX_BATCH_TEXTS = 256;
 const MAX_BATCH_TEXT_BYTES = 1024 * 1024;
+// Leave room for cancellable counts and playground encodes under the server's shared limit of eight.
+const MAX_BATCH_REQUESTS = 4;
 const countCache = new LRUMap<string, number>(MAX_CACHE_SIZE);
 const textEncoder = new TextEncoder();
 
@@ -37,6 +39,8 @@ type PendingCount = {
 
 type PendingBatch = { scope: TabTokenScope; entries: Map<string, PendingCount> };
 const pendingBatches = new Map<string, PendingBatch>();
+const queuedChunks: { scope: TabTokenScope; entries: PendingCount[] }[] = [];
+let activeChunks = 0;
 
 /** The main model's tokenizer scope, captured before any request or queued count yields. */
 export function tabTokenScope(presetScope?: PresetScope, mainModel?: LLMModel): TabTokenScope {
@@ -178,9 +182,21 @@ function* tokenCountChunks<T extends { text: string }>(counts: Iterable<T>): Gen
     if (entries.length) yield entries;
 }
 
+function drainCounts() {
+    while (activeChunks < MAX_BATCH_REQUESTS && queuedChunks.length) {
+        const { scope, entries } = queuedChunks.shift()!;
+        activeChunks++;
+        void dispatchCounts(scope, entries).finally(() => {
+            activeChunks--;
+            drainCounts();
+        });
+    }
+}
+
 function flushCounts(key: string, batch: PendingBatch) {
     pendingBatches.delete(key);
-    for (const entries of tokenCountChunks(batch.entries.values())) void dispatchCounts(batch.scope, entries);
+    for (const entries of tokenCountChunks(batch.entries.values())) queuedChunks.push({ scope: batch.scope, entries });
+    drainCounts();
 }
 
 /**

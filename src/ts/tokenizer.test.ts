@@ -131,6 +131,29 @@ describe("server token counts", () => {
         expect(await counts).toEqual(Array.from({ length: 257 }, (_, i) => i + 10));
     });
 
+    it("limits outstanding chunks across signal-less batches and keeps draining after a failure", async () => {
+        const held = Array.from({ length: 4 }, holdResponse);
+        const scope = tabTokenScope();
+        const texts = Array.from({ length: 2049 }, (_, i) => String(i));
+        serveCounts(Number);
+        const results = Promise.allSettled(texts.map((text) => countTokensInScope(text, scope)));
+        await vi.runAllTimersAsync();
+        const other = countTokensInScope("7001", { ...scope, aiModel: "other" });
+        await vi.runAllTimersAsync();
+        const initial = mocks.authFetch.mock.calls.length;
+
+        held[0](new Response(null, { status: 503 }));
+        for (let i = 1; i < held.length; i++) {
+            held[i](Response.json({ counts: texts.slice(i * 256, (i + 1) * 256).map(Number) }));
+        }
+        const settled = await results;
+        expect(await other).toBe(7001);
+        expect(initial).toBe(4);
+        expect(settled.slice(0, 256).every((item) => item.status === "rejected")).toBe(true);
+        expect(settled.slice(256).every((item, i) => item.status === "fulfilled" && item.value === i + 256)).toBe(true);
+        expect(mocks.authFetch).toHaveBeenCalledTimes(10);
+    });
+
     it("splits at one MiB of serialized UTF-8 text, including JSON escaping", async () => {
         // Each quoted JSON string is 524,288 bytes: 3 bytes per Korean character, 2 per newline,
         // and 2 quotes. Two fit exactly; the final text must start a new request.

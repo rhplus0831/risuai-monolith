@@ -51,6 +51,9 @@
 
 - `countTokens` sends a captured main-model scope to `/api/tokens/count`. `requestServer` sends the same scope to
   `/api/llm/request`. The server supplies the stored Google key in `tokenScopeFromTab`. The tab loads no tokenizer.
+- Signal-less batches share a queue across scopes in the tab. At most four chunks run at once, leaving room under the
+  [eight-request server limit](server-generation.md#llm-and-token-routes) for cancellable counts and the playground. A
+  failed chunk rejects only its own entries and releases its slot.
 - `createServerContext` in `server/src/app.ts` shares one counter and worker set between routes and jobs. A text longer
   than `LONG_TEXT_UNITS` (131,072 UTF-16 units) uses the long worker. Shorter texts, texts at the threshold, and
   explicit `load` calls use the ordinary worker. See `workerHost.ts` for each queue, idle retirement, replacement after
@@ -69,16 +72,17 @@
 - `createTokenCounter` shares Google work by text and model, including the local fallback after a non-200 response. See
   its doc comment for last-caller cancellation and the uncached fallback, and `requestGoogleCount` for the `totalTokens`
   validation and the remote deadline, which excludes queue time and the local fallback.
-- The count route marks a batch containing a Google local fallback with `fallback: true`; the tab returns those counts
-  without caching the batch, so the next read can recover when Google succeeds.
+- Without a nonblank `llmSecrets.google.accessToken`, Google counts go directly to `gemmaSentencePiece`. The count route
+  marks a batch containing any Google local fallback with `fallback: true`. The tab returns those counts without caching
+  the batch, so the next read can recover when Google succeeds.
 
 ## State
 
 - `useTokenizerCaching` defaults to `true` in `server/src/data/normalize/providers.ts`. A stored `false` still enables
   persistent local counts, the server's in-memory count LRU, and the separate Google count cache. The flag gates the
   tab's count LRU and the server's in-memory id LRU.
-- The server's in-memory count LRU holds scalar counts under a digest of `tokenCountKey`, so its size does not grow with
-  text length. The id LRU is keyed by scope and text and bounded in bytes and entries. See the `tokens.ts` header and
+- The server's count LRUs use fixed-size digests of `tokenCountKey` for local counts and of text and model ID for Google
+  counts. The id LRU is keyed by scope and text and bounded in bytes and entries. See the `tokens.ts` header and
   `createTokenCounter` for the keys and the limits.
 - `save/data/tokenCounts.sqlite` is disposable derived state shared by jobs and routes. See `createTokenCountCache` for
   hash-only keys, the row cap, eviction, I/O failures, and why restore and import leave it in place. The count key uses

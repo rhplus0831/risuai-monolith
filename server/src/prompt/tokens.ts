@@ -122,7 +122,7 @@ function tokenizerForScope(scope: TokenCountScope) {
  * a caller's abort cancels it only after its last waiter leaves, while its own 30 s timeout, which starts when the
  * call is sent (not while it waits in the queue), fails every waiter. At most `GOOGLE_COUNT_MAX_CONCURRENT` calls are
  * outstanding. Google bypasses the local caches and caches only validated HTTP-200 counts in its own LRU.
- * A non-200 Google answer counts with `gemmaSentencePiece` without caching, so the next call can retry remotely.
+ * A missing Google key or non-200 answer counts with `gemmaSentencePiece` without caching, so the next call can retry.
  */
 export function createTokenCounter(options: {
     tokenizers: Tokenizers;
@@ -220,7 +220,7 @@ export function createTokenCounter(options: {
 
     async function countWithGoogle(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<GoogleCount> {
         signal?.throwIfAborted();
-        const cacheKey = JSON.stringify([text, scope.model.internalID ?? null]);
+        const cacheKey = tokenCountCacheKey(JSON.stringify([text, scope.model.internalID ?? null])).toString("hex");
         const cached = googleCache.get(cacheKey);
         if (cached !== undefined) {
             return { ids: new Uint32Array(cached) };
@@ -359,6 +359,12 @@ export function createTokenCounter(options: {
         signal?.throwIfAborted();
         const choice = tokenizerForScope(scope);
         if (choice.kind !== "family") {
+            if (!scope.googleAccessToken?.trim()) {
+                const count = await tokenizers.count("gemmaSentencePiece", text, signal);
+                signal?.throwIfAborted();
+                onFallback?.();
+                return count;
+            }
             const result = await countWithGoogle(text, scope, signal);
             signal?.throwIfAborted();
             if (result.fallback) onFallback?.();

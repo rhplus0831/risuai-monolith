@@ -39,8 +39,8 @@ export type TokenizerFamily =
 export type TokenizerChoice =
     | { kind: "family"; family: TokenizerFamily }
     /**
-     * Google's `countTokens` endpoint (`googleClaudeTokenizing`); `gemmaSentencePiece` on a non-200 answer,
-     * while a network or body-read error throws.
+     * Google's `countTokens` endpoint (`googleClaudeTokenizing`). A missing key or non-200 answer uses
+     * `gemmaSentencePiece`, while a network or body-read error throws.
      */
     | { kind: "googleCloud" }
     /** A legacy provider's `custom` tokenizer: `tokenizerFunc` is never called; counts use `cl100k_base`. */
