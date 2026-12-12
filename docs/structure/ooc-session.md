@@ -89,11 +89,11 @@ text.
    its status and the code it carries (such as `oocExchangeGone`, `oocAnchorGone` or `oocMemoryAhead`), or
    `previewFailed` when it carries none.
 4. After assembly the route rechecks the epoch, maintenance and trash, and requires `ooc: true` with messages (500
-   `previewFailed`). It copies the chat's stored `toolCalls` records for `<tool_call>` markers in the prompt into
-   `toolRecords`, then calls `LlmRequests.start` with the client's request signal and `outerLoop: true`. The shared
-   `requestChatDataOuter` retries non-`noRetry` failures within `requestRetrys` and checks buffered answers for banned
-   scripts and the Chat minimum, like the job path's `requestChatData`. A refusal answers `requestFailed` with its
-   status.
+   `previewFailed`). For `<tool_call>` markers it rereads `toolCalls` from chat metadata after assembly and copies the
+   matches into `toolRecords`. It calls `LlmRequests.start` with the client's request signal, `emitFetchLogs: false`
+   (request history still records the attempt) and `outerLoop: true`. The shared `requestChatDataOuter` retries
+   non-`noRetry` failures within `requestRetrys` and checks buffered answers for banned scripts and the Chat minimum,
+   like the job path's `requestChatData`. A refusal answers `requestFailed` with its status.
 5. The response is the request layer's SSE stream without fetch-log frames (`omitFetchLogs`), sent `no-store`. The route
    holds both admission slots until the stream finishes, errors, or cancels. The prompt stays on the server. The route
    leaves the answer merge to the tab (step 5 above).

@@ -1234,8 +1234,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
     function start(
         body: LlmRequestBody,
         signal: AbortSignal,
-        /** OOC has no tab outer loop: apply retries and buffered response checks here. */
-        { outerLoop = false }: { outerLoop?: boolean } = {},
+        /** OOC runs retries and response checks here and keeps provider fetch logs off the tab stream. */
+        { outerLoop = false, emitFetchLogs = true }: { outerLoop?: boolean; emitFetchLogs?: boolean } = {},
     ): StartResult {
         if (!accepting) {
             return { ok: false, status: 503, error: "The server is shutting down" };
@@ -1559,7 +1559,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 controller,
                 redactor: () => redactor,
                 extraModels: dynamicModelFor,
-                log: (entry) => emitRedacted({ type: "log", entry }),
+                log: emitFetchLogs ? (entry) => emitRedacted({ type: "log", entry }) : undefined,
                 tracker,
                 alertError: (text) => emitRedacted({ type: "notice", kind: "alertError", message: text }),
                 parseCbs: async (text, chatRef) => {

@@ -5,7 +5,6 @@ import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import { isOocId } from "../../../shared/ooc.ts";
 import { RESOURCE_EPOCH_HEADER, RESOURCE_KIND } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
-import type { Chat } from "../../../shared/database.ts";
 import type { ToolCallRecord } from "../../../shared/llm/request.ts";
 import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
@@ -229,7 +228,8 @@ export function registerOocRoutes(
                 [...content.matchAll(/<tool_call>(.*?)<\/tool_call>/gs)].map((match) => match[1]),
             );
             if (markers.length) {
-                const stored = (store.readChatSource(characterId, chatId).data as Chat).toolCalls;
+                // Refresh the records after preview assembly without fetching the transcript again.
+                const stored = store.chatMeta(characterId, chatId)?.data.toolCalls;
                 if (stored) {
                     body.toolRecords = Object.fromEntries(
                         markers.flatMap((marker): [string, ToolCallRecord][] => {
@@ -241,6 +241,7 @@ export function registerOocRoutes(
             }
             const started = requests.start({ ...body, arg: { ...arg, formated: messages } }, c.req.raw.signal, {
                 outerLoop: true,
+                emitFetchLogs: false,
             });
             if (!started.ok) {
                 if (started.status === 503) c.header("Retry-After", "5");
