@@ -6,7 +6,7 @@ import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
-import { loadJobScope } from "../jobs/jobScope.ts";
+import { loadJobScope, scopeHistoryMessages } from "../jobs/jobScope.ts";
 import { createLuaBindings } from "../lua/bindings.ts";
 import { createCommandExecutor } from "../prompt/commands.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
@@ -155,6 +155,7 @@ function setup(options: { type?: "character" | "group"; globalLore?: character["
         services: bindings.services,
         ctx,
         character: storedCharacter,
+        historyMessages: (chat) => scopeHistoryMessages(scope, chat),
         runManualTrigger: async (name) => {
             manualRuns.push(name);
         },
@@ -166,7 +167,7 @@ function setup(options: { type?: "character" | "group"; globalLore?: character["
         store.applyChanges({
             chats: [{ characterId: "c", chatId: "k", baseRevision: store.chatRevision("c", "k"), ops }],
         });
-    const run = (line: string) => executor.processMultiCommand(line);
+    const run = (line: string, lowLevelAccess = true) => executor.processMultiCommand(line, lowLevelAccess, 0);
     return { store, run, notices, questions, state, manualRuns, read, chat, texts, external };
 }
 
@@ -230,8 +231,10 @@ describe("the command executor", () => {
         expect(s.notices).toEqual([]);
     });
 
-    it("speaks through a `tts` notice for the chat's character", async () => {
+    it("preserves the pipe on a refused /speak and sends a tts notice only with the trigger's grant", async () => {
         const s = setup();
+        expect(await s.run("/pass kept | /speak ignored | /pass {{pipe}}!", false)).toBe("kept!");
+        expect(s.notices).toEqual([]);
         expect(await s.run("/speak read {{char}}")).toBe("");
         expect(s.notices).toEqual([{ kind: "tts", payload: { chaId: "c", text: "read Cora" } }]);
     });

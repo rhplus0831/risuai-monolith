@@ -15,6 +15,7 @@ import {
     loadJobScope,
     refreshChatAfterWrite,
     scopeChat,
+    scopeHistoryMessages,
 } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
 import { createCommandExecutor } from "../prompt/commands.ts";
@@ -432,11 +433,14 @@ describe("chat metadata coalescing", () => {
             services: h.services,
             ctx: h.run.nativeCtx,
             character: () => h.run.scope.db.characters[0],
+            historyMessages: (chat) => scopeHistoryMessages(h.run.scope, chat),
             runManualTrigger: async () => {},
         });
         expect(
             await commands.processMultiCommand(
                 "/setvar key=x three | /getvar key=x | /setvar key=y {{pipe}}/four | /getvar key=y",
+                false,
+                0,
             ),
         ).toBe("three/four");
         expect(h.counts.transactions).toBe(3);

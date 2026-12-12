@@ -209,8 +209,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `checkSupported` and `effectRunsIn`.
 - Low-level effects are filtered in the UI and checked at runtime via `trigger.lowLevelAccess`, derived from the owning
   character or module rather than the stored trigger's claim. Lua edit hooks always run with `lowLevelAccess:false`.
-- Without the initiating owner's grant, `v2Command` consumes `/speak` without provider work while ordinary piped
-  commands still run.
+- `v2Command` must pass the initiating trigger's grant and nesting depth to the server's `processMultiCommand`. Without
+  the owner's grant, `/speak` preserves the pipe and skips provider work. Later commands still run.
 - `v2SetPersonaDesc` requires that grant to write the effective shared persona and belongs in the editor's Low Level
   palette; `v2GetPersonaDesc` stays in Data.
 - Without the owner's grant, Lua `getTokens`, `v2Tokenize`, `/test_lorebook`, and trigger-added system-prompt slots use
@@ -274,7 +274,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - While reroll history hides the carrier, Lua getters and indexed setters share that view. Setters write by message id,
   and insertions beside the carrier anchor as trigger insertions do. Live `setFullChat` keeps the hidden carrier after
   its nearest surviving predecessor. The server slash commands `/comment`, `/cut` and `/del` resolve "last" and indexes
-  through the same view (`CommandHost.historyMessages`), so the carrier is never their target.
+  through the required `CommandHost.historyMessages` view, which excludes the hidden carrier.
 - Lua and native lore lookup differ. See `getLoreBooksMain` and `upsertLocalLoreBookMain` in
   `server/src/lua/bindings.ts` for merged reads and chat-local writes.
 - Character and lore effects warn and skip missing targets. See `applyGlobalLoreChange` for stale or duplicate entries

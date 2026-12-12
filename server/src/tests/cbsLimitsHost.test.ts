@@ -554,7 +554,6 @@ describe("the native effect loop", () => {
             ask: async () => undefined,
             notice: () => {},
             request: async () => ({ type: "success", result: "" }),
-            collectStreamText: async () => "",
             generateImageInlay: async () => null,
             tokenize: async (text: string) => text.length,
             activateLore: async () => ({ actives: [] }),

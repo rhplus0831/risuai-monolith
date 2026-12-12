@@ -645,15 +645,19 @@ describe("recursion and the effect limit", () => {
     it.each(["v2RunTrigger", "v2Command"])("charges a nested %s call to the same job effect limit", async (kind) => {
         const call = kind === "v2Command" ? ef(kind, v("/trigger child")) : ef(kind, { target: "child" });
         const h = harness({ triggers: [trig([call]), trig([say("char", "over budget")], { comment: "child" })] });
-        const executor = createCommandExecutor({
+        h.host.runCommand = createCommandExecutor({
             services: h.services,
             ctx: h.ctx,
             character: () => h.stored,
-            runManualTrigger: async (name) => {
-                await h.runtime.runTrigger(h.stored, "manual", { chat: structuredClone(h.live), manualName: name });
+            historyMessages: (chat) => chat.message,
+            runManualTrigger: async (name, parentDepth) => {
+                await h.runtime.runTrigger(h.stored, "manual", {
+                    chat: structuredClone(h.live),
+                    manualName: name,
+                    recursiveCount: parentDepth + 1,
+                });
             },
-        });
-        h.state.command = (line) => executor.processMultiCommand(line);
+        }).processMultiCommand;
         h.effects.count = MAX_TRIGGER_EFFECTS - 1;
         await expect(h.run()).rejects.toThrow(`more than ${MAX_TRIGGER_EFFECTS} trigger effects`);
         expect(h.effects.count).toBe(MAX_TRIGGER_EFFECTS + 1);

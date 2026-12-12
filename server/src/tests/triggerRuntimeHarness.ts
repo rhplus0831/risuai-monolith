@@ -73,7 +73,6 @@ export function harness(options: {
         similarityAnswer: null as null | ((source: string, values: string[]) => string[]),
         tokens: async (text: string) => text.length,
         lua: null as null | ((code: string, working: LuaWorkingCopy) => Promise<{ stopSending: boolean }>),
-        command: null as null | ((line: string) => Promise<unknown>),
     };
     const live: Chat = {
         id: "k",
@@ -185,7 +184,6 @@ export function harness(options: {
             requests.push({ arg, mode });
             return state.requestAnswer as never;
         },
-        collectStreamText: async () => "",
         async generateImageInlay(prompt, negative, characterId, ctx) {
             fence(ctx);
             images.push({ prompt, negative, characterId });
@@ -236,7 +234,6 @@ export function harness(options: {
         effectivePersonaId: options.effectivePersonaId === undefined ? "u" : options.effectivePersonaId,
         async runCommand(line) {
             commands.push(line);
-            return state.command ? await state.command(line) : undefined;
         },
         effects,
     };

@@ -5,13 +5,13 @@ import type { HostContext } from "../scripts/workerPool.ts";
 import { randomUUID } from "node:crypto";
 
 /** The job a command line runs in. */
-export type CommandHost = {
+type CommandHost = {
     services: LuaBindingServices;
     ctx: HostContext;
     /** The job's chat's character as stored now (the client's `ref.chaId` lookup). */
     character(): character | groupChat | undefined;
-    /** The job's history view of stored `chat` (carrier hidden during reroll assembly); absent: `chat.message`. */
-    historyMessages?(chat: Chat): readonly Message[];
+    /** The job's history view of stored `chat` hides the carrier during reroll assembly. */
+    historyMessages(chat: Chat): readonly Message[];
     /** `/trigger`: a manual trigger on the job's chat as stored now, its result applied after. */
     runManualTrigger(name: string, parentDepth: number): Promise<void>;
 };
@@ -31,8 +31,8 @@ export function createCommandExecutor(host: CommandHost) {
 
     async function processMultiCommand(
         command: string,
-        lowLevelAccess = ctx.access === "lowLevel",
-        triggerDepth = 0,
+        lowLevelAccess: boolean,
+        triggerDepth: number,
     ): Promise<string | false | undefined> {
         let pipe: string | undefined = "";
         const splited: string[] = [];
@@ -173,8 +173,7 @@ export function createCommandExecutor(host: CommandHost) {
                 // Appends the comment to the last message in the history view.
                 const addition = `<Comment>\n${arg}\n</Comment>`;
                 services.writeChat((chat) => {
-                    const view = host.historyMessages?.(chat) ?? chat.message;
-                    const last = view.at(-1);
+                    const last = host.historyMessages(chat).at(-1);
                     return last?.chatId ? [{ op: "setText", id: last.chatId, text: last.data + addition }] : null;
                 }, ctx);
                 return pipe;
@@ -182,7 +181,7 @@ export function createCommandExecutor(host: CommandHost) {
             case "cut": {
                 const cutArg = arg;
                 services.writeChat((chat) => {
-                    const view = host.historyMessages?.(chat) ?? chat.message;
+                    const view = host.historyMessages(chat);
                     let removed: string[];
                     const range = /^(-?\d+)-(\d+)$/.exec(cutArg);
                     if (range) {
@@ -207,7 +206,7 @@ export function createCommandExecutor(host: CommandHost) {
                 const size = parseInt(arg);
                 if (!isNaN(size)) {
                     services.writeChat((chat) => {
-                        const view = host.historyMessages?.(chat) ?? chat.message;
+                        const view = host.historyMessages(chat);
                         const kept = new Set(view.slice(view.length - size));
                         const removed = view.filter((message) => !kept.has(message)).map((message) => message.chatId!);
                         return removed.length > 0 ? [{ op: "remove", ids: removed }] : null;

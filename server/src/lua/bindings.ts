@@ -253,7 +253,6 @@ export type LuaBindingServices = {
         source: RequestSource,
         meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true },
     ): Promise<requestDataResponse>;
-    collectStreamText(stream: ReadableStream<StreamResponseChunk>): Promise<string>;
     /**
      * The `generateImage` callback for `characterId`: the stored inlay's id, or null when the tab could
      * not. `skipDisconnected`: no tab attached is null too (a reply's inlay image), not the
@@ -1365,7 +1364,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         });
     };
 
-    /** `collectLuaStreamText`: the last snapshot's first entry. */
+    /** Lua takes the latest snapshot for reply zero. */
     const collectStreamText = async (stream: ReadableStream<StreamResponseChunk>) => {
         const reader = stream.getReader();
         let text = "";
@@ -2226,7 +2225,6 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         ask,
         notice: (notice) => job.channel.notice(notice),
         request,
-        collectStreamText,
         generateImageInlay,
         tokenize,
         activateLore: (ctx, options) => activateJobLore(engineCharacter() as character, ctx, options),
