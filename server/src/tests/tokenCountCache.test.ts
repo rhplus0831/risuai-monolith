@@ -122,7 +122,21 @@ describe("createTokenCountCache", () => {
             first.set(`k${i}`, i);
         }
         first.close();
-        const second = open({ file, maxRows: 10, trimRowsPerSet: 4 });
+        const options = { file, maxRows: 10, trimRowsPerSet: 4 };
+        // Refuse the fifth oldest row. At least one earlier batch must already be durable.
+        const db = new DatabaseSync(file);
+        try {
+            db.exec(`CREATE TRIGGER interrupt_trim BEFORE DELETE ON counts WHEN OLD.count = 4
+                BEGIN SELECT RAISE(ABORT, 'interrupted trim'); END`);
+            open(options).close();
+            const remaining = storedRows(file);
+            expect(remaining).toBeLessThan(30);
+            expect(remaining).toBeGreaterThanOrEqual(26);
+            db.exec("DROP TRIGGER interrupt_trim");
+        } finally {
+            db.close();
+        }
+        const second = open(options);
         expect(storedRows(file)).toBe(9);
         expect(second.get("k20")).toBeNull();
         expect(second.get("k21")).toBe(21);

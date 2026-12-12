@@ -961,27 +961,37 @@ describe("createTokenCounter", () => {
                 }
             });
 
-            it("keeps at most eight Google count requests outstanding and runs waiting counts as slots open", async () => {
-                const { tokenizers } = stubTokenizers();
+            it("keeps at most eight Google count requests active and skips a withdrawn count before its retry", async () => {
+                const { tokenizers, calls } = stubTokenizers();
                 const { requests, fetchImpl } = heldCounts();
                 const counter = createTokenCounter({ tokenizers, fetchImpl });
                 const caller = new AbortController();
-                const counts = Array.from({ length: 10 }, (_, i) =>
-                    counter.count(`item ${i}`, google(), caller.signal),
-                );
-                const settled = Promise.allSettled(counts);
+                const count = (index: number) => counter.count(`item ${index}`, google(), caller.signal);
+                const counts = Array.from({ length: 8 }, (_, i) => count(i));
+                const leaving = new AbortController();
+                const withdrawn = counter.count("item 9", google(), leaving.signal);
+                counts.push(count(8));
+                const reason = new Error("text edited while queued");
+                leaving.abort(reason);
+                // The retry joins the back of the queue, behind the still-waiting item 8.
+                counts.push(count(9));
+                const settled = Promise.allSettled([...counts, withdrawn]);
                 const answer = (request: (typeof requests)[number]) =>
                     request.resolve(ok(Number(request.text.slice(5)) + 1));
                 try {
+                    await expect(withdrawn).rejects.toBe(reason);
                     expect(fetchImpl).toHaveBeenCalledTimes(8);
                     answer(requests[0]);
                     await vi.advanceTimersByTimeAsync(0);
-                    expect(fetchImpl).toHaveBeenCalledTimes(9);
+                    expect(requests.slice(8).map(({ text }) => text)).toEqual(["item 8"]);
                     answer(requests[1]);
                     await vi.advanceTimersByTimeAsync(0);
-                    expect(fetchImpl).toHaveBeenCalledTimes(10);
+                    expect(requests.slice(8).map(({ text }) => text)).toEqual(["item 8", "item 9"]);
+                    expect(requests[9].signal.aborted).toBe(false);
                     for (const request of requests.slice(2)) answer(request);
                     await expect(Promise.all(counts)).resolves.toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+                    expect(fetchImpl).toHaveBeenCalledTimes(10);
+                    expect(calls).toEqual([]);
                 } finally {
                     caller.abort();
                     for (const request of requests) answer(request);

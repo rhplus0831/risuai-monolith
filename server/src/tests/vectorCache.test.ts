@@ -301,14 +301,23 @@ describe("the rows", () => {
     it.each([
         { limit: "row", count: 4096, size: 1 },
         { limit: "byte", count: 16, size: MAX_ENTRY_BYTES / Float32Array.BYTES_PER_ELEMENT },
-    ])("still serves evicted vectors from disk beyond the decoded $limit limit", ({ count, size }) => {
-        const cache = open({ file: ":memory:", now: () => 0 });
+    ])("keeps the refreshed vector and reloads the oldest from disk at the decoded $limit limit", ({ count, size }) => {
+        const options = { file: tempFile(), now: () => 0 };
+        const cache = open(options);
         const vector = new Float32Array(size);
         for (let index = 0; index < count; index++) cache.set(String(index), vector, cache.generation());
         cache.get("0");
         cache.set("extra", [1], cache.generation());
-        expect(cache.get("0")?.length).toBe(size);
-        expect(cache.get("1")?.length).toBe(size);
+
+        // Mark both disk rows through a separate connection so a reload is distinguishable from a resident hit.
+        const writer = open(options);
+        vector[0] = 10;
+        writer.set("0", vector, writer.generation());
+        vector[0] = 11;
+        writer.set("1", vector, writer.generation());
+        const [refreshed, evicted] = cache.getMany(["0", "1"]);
+        expect([refreshed?.length, refreshed?.[0]]).toEqual([size, 0]);
+        expect([evicted?.length, evicted?.[0]]).toEqual([size, 11]);
     });
 
     it("hashes the key as UTF-16, so lone surrogates that differ never share a row", () => {

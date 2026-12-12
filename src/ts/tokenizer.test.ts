@@ -196,7 +196,7 @@ describe("server token counts", () => {
         expect(mocks.authFetch).toHaveBeenCalledTimes(4);
     });
 
-    it("bounds retained keys for large editor revisions without conflating texts or scopes", async () => {
+    it("distinguishes lone surrogates, replacement characters and scopes across large editor revisions", async () => {
         const scope = { ...tabTokenScope(), useTokenizerCaching: true };
         const signal = new AbortController().signal;
         const prefix = "x".repeat(64 * 1024);
