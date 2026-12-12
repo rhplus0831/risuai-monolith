@@ -335,7 +335,7 @@ describe("a wrapper write made in the same flush as a switch must land in the re
         expect(item.onChange).toHaveBeenCalledTimes(2);
     });
 
-    it("select variant: onChange fires once per user edit, not on a switch; the hidden-option fallback still writes", () => {
+    it("fires select onChange only for user edits, including when the saved option is missing", () => {
         const item: SettingItem = {
             id: "spike.username.select",
             type: "select",
@@ -366,8 +366,7 @@ describe("a wrapper write made in the same flush as a switch must land in the re
         expect(select.value).toBe("User Two");
         expect(item.onChange).toHaveBeenCalledTimes(1);
 
-        // Hidden-option fallback: a mount whose current value is not among the visible options
-        // writes the last visible option through the setter, once, into the selected record.
+        // A mount with different options preserves the selected persona's name until a choice.
         const hidden: SettingItem = {
             ...item,
             id: "spike.username.hidden",
@@ -381,6 +380,9 @@ describe("a wrapper write made in the same flush as a switch must land in the re
         };
         const second = render(PrototypeSelectSync, { item: hidden, ctx: ctx() });
         const secondSelect = second.target.querySelector<HTMLSelectElement>("select")!;
+        expect(persona("p2")!.name).toBe("User Two");
+        expect(hidden.onChange).not.toHaveBeenCalled();
+        chooseOption(secondSelect, "Y");
         expect(persona("p2")!.name).toBe("Y");
         expect(persona("p1")!.name).toBe("Someone");
         expect(secondSelect.value).toBe("Y");

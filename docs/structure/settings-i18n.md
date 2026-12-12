@@ -57,7 +57,7 @@ Look for contracts in module headers, export comments, and component `<script>` 
   `src/lib/Setting/SettingsSections.svelte` (`SettingSection[]`, the `data-settings-section` anchor).
 - For item spacing, see `spacingKinds` and the `data-spacing-kind` rule in `SettingRenderer.svelte`.
 - `src/lib/Setting/Wrappers/Setting*.svelte`: registry controls. See `updateSettingValue` in `src/ts/setting/utils.ts`
-  for function-binding writes and [Invariants](#invariants) for normalization and resets.
+  for function-binding writes and [Invariants](#invariants) for normalization and unavailable choices.
 - `src/ts/setting/credentialLinks.ts`: `CREDENTIAL_OWNERS` (a shared credential's one editing place),
   `openCredentialOwner`, `takeCredentialRequest`, `scrollToCredential`. `src/lib/Setting/CredentialStatusLink.svelte` is
   the status and "Edit in …" link elsewhere.
@@ -297,8 +297,9 @@ Pages live in `src/lib/Setting/Pages/`.
   `display.completionWaitMaxSeconds` and `storage.chatTrashDays` with `wholeNumber`, and the chat history numbers
   through the server's normalizer. While typing, non-finite input leaves the record alone. Bounds and defaults come from
   `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS`, and the `CHAT_HISTORY_*` ranges in `shared/database.ts`.
-- See the `SettingSelect.svelte` and `SettingSegmented.svelte` module headers for option resets. A preset switch with
-  the same visible option values preserves the new preset's stored value, even when its option is hidden.
+- `SettingSelect.svelte` and `SettingSegmented.svelte` preserve the saved value on mount and when available options
+  change. A select shows an unavailable value as disabled. A segmented control with no matching value leaves every
+  segment unpressed. Only explicit choices write through `updateSettingValue`.
 - Keep secrets out of preset fields. Use `llmSecrets` for profile credentials and `src/lib/UI/GUI/SecretInput.svelte`
   with a `SecretPath` for replacements and clears. See [API Keys](llm-credentials.md#key-settings-pages) and
   `downloadPreset` in `src/ts/storage/presets.svelte.ts`.

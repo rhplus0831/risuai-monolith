@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The seven declarative settings wrappers (`src/lib/Setting/Wrappers/`) over the production
 // forwarding layer. Each binds its input with a function binding, so a user edit is written
 // synchronously into the preset selected at that moment (`updateSettingValue`), `onChange` fires
 // once per edit and never on a switch re-render, and a switch shows the other preset's value.
-// `SettingNumber` also keeps a cleared input empty (the record holds `null`), and `SettingSelect`
-// still writes its hidden-option fallback once. The wrappers get the real context (the settings
+// `SettingNumber` also keeps a cleared input empty (the record holds `null`), and unavailable
+// choices leave the saved setting intact. The wrappers get the real context (the settings
 // record views), and `SettingSegmented` binds through the registry like the others;
 // `SettingRenderer` builds that context and shows an item by its condition over the views. The
 // fixture is installed into the records, and the presets are read back through `settings.presets`.
@@ -52,6 +52,7 @@ import SettingRenderer from "src/lib/Setting/SettingRenderer.svelte";
 import { activeMainProfile, activeModelPreset, activePersona, activePreset, settings } from "../settingsViews.svelte";
 import { accessibilitySettingsItems } from "../../setting/accessibilitySettingsData";
 import { displaySettingsItems } from "../../setting/displaySettingsData.svelte";
+import { translationSettingsItems } from "../../setting/translationSettingsData";
 import { storageSettingsItems } from "../../setting/storageSettingsData";
 import { interactionSettingsItems } from "../../setting/interactionSettingsData";
 import { chatFormatSettingsItems } from "../../setting/chatFormatSettingsData";
@@ -568,7 +569,7 @@ describe("SettingSelect", () => {
         ],
     };
 
-    it("preserves a hidden stored value on an equal-options context rebuild and resets to the last option when options change", () => {
+    it("preserves the profile's choice when a switch keeps or changes the available options", () => {
         profile("pb").instructChatTemplate = "hidden";
         const context = ctx();
         Object.defineProperty(context, "modelInfo", {
@@ -594,7 +595,7 @@ describe("SettingSelect", () => {
         });
         const { query } = render(SettingSelect, { item: select, ctx: context });
         const element = query<HTMLSelectElement>("select");
-        const visible = () => [...element.options].map((option) => option.value);
+        const visible = () => [...element.options].filter((option) => !option.disabled).map((option) => option.value);
         expect(visible()).toEqual(["chatml", "alpaca", "vicuna"]);
 
         changeToModelPreset("b");
@@ -611,9 +612,9 @@ describe("SettingSelect", () => {
         preset("b").maxResponse = 1000;
         flushSync();
         expect(visible()).toEqual(["chatml", "vicuna"]);
-        expect(profile("pb").instructChatTemplate).toBe("vicuna");
+        expect(profile("pb").instructChatTemplate).toBe("alpaca");
         expect(profile("pa").instructChatTemplate).toBe("chatml");
-        expect(select.onChange).toHaveBeenCalledTimes(2);
+        expect(select.onChange).toHaveBeenCalledTimes(1);
     });
 
     it("writes a choice synchronously into the selected model preset's main profile and follows a switch", () => {
@@ -635,16 +636,64 @@ describe("SettingSelect", () => {
         expect(select.onChange).toHaveBeenCalledTimes(1);
     });
 
-    it("writes the hidden-option fallback once into the selected model preset's main profile", () => {
-        profile("pa").instructChatTemplate = "gone";
-        const select = item({ type: "select", bindKey: "instructChatTemplate", options });
-        render(SettingSelect, { item: select, ctx: ctx() });
+    it("keeps an imported theme until a supported theme is chosen", () => {
+        applyRaw("ui", { theme: "aurora" });
+        const item = displaySettingsItems.find((entry) => entry.id === "display.theme")!;
+        const { query } = render(SettingSelect, { item, ctx: ctx() });
+        const select = query<HTMLSelectElement>("select");
+        expect(recordData("ui")).toHaveProperty("theme", "aurora");
+        expect(select.value).toBe("aurora");
+        expect(select.options[select.selectedIndex].disabled).toBe(true);
+
+        chooseOption(select, "");
+        expect(recordData("ui")).toHaveProperty("theme", "");
         flushSync();
-        expect(profile("pa").instructChatTemplate).toBe("vicuna");
-        expect(profile("pb").instructChatTemplate).toBe("alpaca");
-        expect(select.onChange).toHaveBeenCalledTimes(1);
+        expect(select.value).toBe("");
+        expect([...select.options].some((option) => option.value === "aurora")).toBe(false);
+    });
+
+    it("keeps an unset select empty until a choice is made", () => {
+        applyRaw("ui", {});
+        const theme = { ...displaySettingsItems.find((entry) => entry.id === "display.theme")!, onChange: vi.fn() };
+        const { query } = render(SettingSelect, { item: theme, ctx: ctx() });
+        const select = query<HTMLSelectElement>("select");
+        expect(select.selectedIndex).toBe(-1);
+        expect(recordData("ui")).not.toHaveProperty("theme");
+        expect(theme.onChange).not.toHaveBeenCalled();
+        chooseOption(select, "metatron");
+        expect(recordData("ui")).toHaveProperty("theme", "metatron");
+        expect(theme.onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["zh-TW", "fa"])("keeps the saved %s target as the translator changes", async (translator) => {
+        applyRaw("memoryTranslateMedia", { translator, translatorType: "llm" });
+        const { query } = render(SettingRenderer, {
+            items: translationSettingsItems.filter(
+                ({ id }) => id === "lang.translatorLang" || id === "lang.translatorType",
+            ),
+        });
+        const target = query<HTMLSelectElement>('[data-setting-id="lang.translatorLang"] select');
+        const provider = query<HTMLSelectElement>('[data-setting-id="lang.translatorType"] select');
+        const savedOption = () => [...target.options].find((option) => option.value === translator);
+        expect(recordData("memoryTranslateMedia")).toMatchObject({ translator, translatorType: "llm" });
+        expect(target.value).toBe(translator);
+        expect(savedOption()?.disabled).toBe(true);
+
+        // Svelte reselects the saved value after observing mutations to the list of options.
+        chooseOption(provider, "google");
+        await tick();
+        expect(savedOption()?.disabled).toBe(false);
+        expect(target.value).toBe(translator);
+        chooseOption(provider, "llm");
+        await tick();
+        expect(savedOption()?.disabled).toBe(true);
+        expect(target.value).toBe(translator);
+        expect(recordData("memoryTranslateMedia")).toMatchObject({ translator, translatorType: "llm" });
+
+        chooseOption(target, "ko");
+        expect(recordData("memoryTranslateMedia")).toHaveProperty("translator", "ko");
         flushSync();
-        expect(select.onChange).toHaveBeenCalledTimes(1);
+        expect(savedOption()).toBeUndefined();
     });
 });
 
@@ -741,19 +790,53 @@ describe("SettingSegmented", () => {
         expect(profile("pa").instructChatTemplate).toBe("chatml");
     });
 
-    it("writes the hidden-option fallback into the selected model preset's main profile", () => {
-        profile("pa").instructChatTemplate = "gone";
-        const segmented = item({ type: "segmented", bindKey: "instructChatTemplate", options });
-        render(SettingSegmented, { item: segmented, ctx: ctx() });
-        flushSync();
-        expect(profile("pa").instructChatTemplate).toBe("vicuna");
-        expect(profile("pb").instructChatTemplate).toBe("alpaca");
-        expect(segmented.onChange).toHaveBeenCalledTimes(1);
-    });
+    it.each([
+        [
+            "thinkingType",
+            "adaptive",
+            "Adaptive",
+            "claude-opus-4-5-20251101",
+            "claude-opus-4-8",
+            "Budget (Manual Tokens)",
+            "budget",
+        ],
+        ["adaptiveThinkingEffort", "xhigh", "XHigh", "claude-opus-4-7", "claude-opus-4-8", "Max", "max"],
+        ["reasoningEffort", 3, "XHigh", "gpt-5-mini", "gpt-5.5", "High", 2],
+        ["reasoningEffort", -1, "None", "gpt-5.4-pro", "gpt-5.5", "Medium", 1],
+        ["reasoningEffort", 0, "Low", "gpt-5.4-pro", "gpt-5.5", "Medium", 1],
+    ] as const)(
+        "preserves %s = %s on models without %s until the user picks another level",
+        (key, saved, label, limitedModel, fullModel, choice, expected) => {
+            const field = key === "reasoningEffort" ? "reasonEffort" : key;
+            preset("a").thinkingType = "adaptive";
+            preset("a")[field] = saved;
+            profile("pa").modelId = limitedModel;
+            profile("pb").modelId = fullModel;
+            const parameter = modelSpecificParameterItems.find(({ id }) => id === `params.${key}`)!;
+            const onChange = vi.fn();
+            const { target } = render(SettingRenderer, { items: [{ ...parameter, onChange }] });
+            expect(preset("a")[field]).toBe(saved);
+            expect(segment(target, label)).toBeUndefined();
+            expect(active(target)).toBeUndefined();
+
+            changeToModelPreset("b");
+            flushSync();
+            expect(active(target)).toBe(label);
+            changeToModelPreset("a");
+            flushSync();
+            expect(active(target)).toBeUndefined();
+            expect(preset("a")[field]).toBe(saved);
+            expect(onChange).not.toHaveBeenCalled();
+
+            segment(target, choice).click();
+            expect(preset("a")[field]).toBe(expected);
+            expect(onChange).toHaveBeenCalledTimes(1);
+        },
+    );
 
     // A switch to a preset holding a hidden option leaves its value. The model info is rebuilt on
     // every switch, as `SettingRenderer`'s context is when a chat's prompt binding changes: equal
-    // visible options do not run the reset again.
+    // visible options still exclude the saved value.
     it("leaves a hidden value in a newly selected preset, also when the switch rebuilds equal options", () => {
         const thinking = modelSpecificParameterItems.find((entry) => entry.id === "params.thinkingType")!;
         // A budget-only model: `adaptive` has no segment and does not resolve to a visible one.
@@ -787,8 +870,7 @@ describe("SettingSegmented", () => {
     });
 
     // The new-chat binding choice shows anything but `empty` as inherit, as `initialChatBinding`
-    // reads it, so an unset or unexpected `ui` value is not rewritten by the hidden-option fallback
-    // when the page opens; a choice writes the `ui` record.
+    // reads it. An explicit change writes the `ui` record.
     it("acc.newChatBinding shows an unset or unexpected value as inherit without a write, and writes a choice into the ui record", () => {
         const segmented = interactionSettingsItems.find((entry) => entry.id === "acc.newChatBinding")!;
         // The fixture has no `ui` record until a write creates it.
