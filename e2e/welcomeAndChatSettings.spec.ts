@@ -1,6 +1,6 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { expect, settle, test, type BrowserContext, type Page } from "./fixtures";
+import { expect, settle, test, type BrowserContext, type Locator, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
 import { isolateContext, openApp } from "../util/playwright/stack.mjs";
 
@@ -394,7 +394,7 @@ test("the playground pages and the Iris modal mount without an error; the Iris m
         settings.ui.didFirstSetup = true;
     });
     // Vite can reload while optimizing a lazy tool. Resume the navigation after the app boots.
-    const setPlayground = (page: number) =>
+    const setPlayground = (page: number, landmark?: Locator) =>
         expect(async () => {
             const applied = await s.page.evaluate(async (page) => {
                 const { loadedStore, PlaygroundStore } = await import("/src/ts/stores.svelte.ts");
@@ -405,27 +405,38 @@ test("the playground pages and the Iris modal mount without an error; the Iris m
                 return true;
             }, page);
             expect(applied).toBe(true);
+            if (landmark) await expect(landmark, `playground page ${page}`).toBeVisible();
         }).toPass({ timeout: 15_000 });
 
     // The menu, then every page it opens (the chat page creates the playground character).
-    await setPlayground(1);
-    await expect(s.page.getByText("Playground", { exact: false }).first()).toBeVisible();
-    for (const page of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 101]) {
-        await setPlayground(page);
-        if (page === 12) {
-            // On a cold Vite cache, loading the MCP tool can optimize dependencies and reload the tab.
-            await expect(s.page.getByRole("heading", { name: "MCP", exact: true })).toBeVisible({ timeout: 15_000 });
-        } else {
-            await s.page.waitForTimeout(400);
-        }
+    // The menu cards also contain each tool's name, as level-one headings.
+    const heading = (name: string) => s.page.getByRole("heading", { name, level: 2, exact: true });
+    const tools = [
+        [1, heading("Playground")],
+        [3, heading("Embedding")],
+        [4, heading("Tokenizer")],
+        [5, heading("Syntax")],
+        [6, heading("Jinja")],
+        [7, heading("Image Generation")],
+        [8, heading("Full Parser")],
+        [9, heading("Subtitles")],
+        [10, s.page.getByRole("button", { name: "Image Translation", exact: true })],
+        [11, s.page.getByText("Source Language", { exact: true })],
+        [12, heading("MCP")],
+        [13, heading("CBS Docs Beta")],
+        [14, heading("Inlay Assets Explorer")],
+        [101, heading("Prompt Convertion")],
+    ] as const;
+    for (const [page, landmark] of tools) {
+        await setPlayground(page, landmark);
         expect(s.errors, `playground page ${page}`).toEqual([]);
     }
     // The embedding page's custom model binds the secrets section's nested fields.
-    await setPlayground(3);
+    await setPlayground(3, heading("Embedding"));
     await s.page.locator("select").first().selectOption("custom");
     const url = s.page.locator("input").nth(1);
     await expect(url).toBeVisible();
-    await setPlayground(1);
+    await setPlayground(1, heading("Playground"));
     await s.page.locator("button").filter({ hasText: /chat/i }).first().click();
     await expect(s.page).toHaveURL(/\/playground\/chat\/[^/]+$/);
     await expect(s.page.locator("textarea.text-input-area")).toBeVisible();
