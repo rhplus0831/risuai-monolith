@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
     allowedProseSlots,
     isFreeHeadingPageType,
@@ -28,6 +28,7 @@ import {
     parseMemoryPageTool,
     planPages,
     promoteHeldCandidate,
+    pruneHeldCandidates,
     prunePageHistory,
     revertChange,
     rewriteScene,
@@ -73,6 +74,49 @@ it("names the same pages in the writer cast and retrieval after removing spaces 
         ["bird", "named"],
     ]);
     expect([...retrieval.found.keys()]).toEqual(castIds);
+});
+
+it("normalizes each message once per cast and retrieval across pages and named relationships", async () => {
+    const pages = ["Ada", "Mira", "Cara"].map((id) =>
+        page(id, {
+            type: "character",
+            contextMode: "always",
+            relationships: [
+                {
+                    id: "friend",
+                    target: { kind: "name", name: "Will" },
+                    standing: "Ally",
+                    provenance: [],
+                    sources: [],
+                    locked: false,
+                    updatedAt: 1,
+                },
+            ],
+        }),
+    );
+    const messages = Array.from({ length: 8 }, (_, i) => ({ data: `Message ${i} {{// Ada and Will}}` }));
+    const settings = normalizeStructuredMemorySettings({});
+    const lower = vi.spyOn(String.prototype, "toLocaleLowerCase");
+    try {
+        const count = () => lower.mock.contexts.filter((text) => String(text).startsWith("Message ")).length;
+        castSlice(pages, messages);
+        const cast = count();
+        lower.mockClear();
+        const retrieval = await prepareRetrieval({
+            pages,
+            events: [],
+            threads: [],
+            stage: [],
+            entries: messages.map(({ data }, i) => ({ messageId: String(i), text: data, role: "char" as const })),
+            window: { start: 0, dropped: new Set() },
+            settings,
+            targets: settings.laneTargets,
+        });
+        expect(retrieval.found.size).toBe(0);
+        expect({ cast, retrieval: count() }).toEqual({ cast: 8, retrieval: 8 });
+    } finally {
+        lower.mockRestore();
+    }
 });
 
 it("matches page titles and aliases at script-aware boundaries", () => {
@@ -956,6 +1000,30 @@ it("shows a character's identity in the cast past the other sections' summary cl
         [LIMITS.promptIdentitySummaryChars, LIMITS.promptSectionSummaryChars],
         [LIMITS.promptSectionSummaryChars],
     ]);
+});
+
+it("checks a held or proposed name against seeds once across live pages and other held candidates", () => {
+    let reads = 0;
+    const seeds = [
+        {
+            get names() {
+                reads++;
+                return ["cara", "captain"];
+            },
+            aliases: [],
+        },
+    ];
+    const weak = (title: string) => ({ candidate: { ...create(title), confidence: 0.2 }, refusal: "lowConfidence" });
+    const pages = ["Ada", "Mira", "Hana", "Jin"].map((id) => page(id, { type: "character" }));
+    const options = { pages, created: [], eventId: "event", at: 10, newId: () => "held" };
+    const current = updateHeldCandidates({ ...options, current: [], refused: [weak("Cara")], seeds: [] });
+    expect(pruneHeldCandidates(current, pages, seeds)).toBe(current);
+    const prune = reads;
+    const next = updateHeldCandidates({ ...options, current, refused: [weak("Captain")], seeds });
+    expect(next).toMatchObject([{ title: "Cara", aliases: ["Captain"], mentions: 2 }]);
+    expect({ prune, pruneAndPropose: reads - prune }).toEqual({ prune: 1, pruneAndPropose: 2 });
+    expect(pruneHeldCandidates(current, pages, [...seeds, { names: ["captain", "ada"], aliases: [] }])).toBe(current);
+    expect(pruneHeldCandidates(current, [...pages, page("Captain", { type: "character" })], seeds)).toEqual([]);
 });
 
 it("respects custom createConfidence, auto-promotes repeated active held candidates, and updates the holdbox", () => {

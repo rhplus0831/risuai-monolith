@@ -237,7 +237,13 @@ function normalizeMentionText(text: string): string {
 
 /** A repeated page-name search can share the normalized text while exact id searches keep the original. */
 export function prepareMentionText(text: string) {
-    return { text, normalized: normalizeMentionText(text) };
+    let normalized: string | undefined;
+    return {
+        text,
+        get normalized() {
+            return (normalized ??= normalizeMentionText(text));
+        },
+    };
 }
 
 /**
@@ -262,7 +268,7 @@ export function pageNamedInTexts(
 }
 
 /** Whether `page` goes by one of `names`. */
-function namedBy(page: MemoryPage, names: ReadonlySet<string>): boolean {
+function namedBy(page: PageNames, names: ReadonlySet<string>): boolean {
     return pageNames(page).some((key) => names.has(key));
 }
 
@@ -289,9 +295,16 @@ export function aliasSeeds(lore: readonly unknown[], namedRecords: readonly unkn
     return seeds;
 }
 
-/** `key` and every name a seed ties to it. */
-function tiedNames(key: string, seeds: readonly AliasSeed[]): Set<string> {
-    return new Set([key, ...seeds.flatMap(({ names }) => (names.includes(key) ? names : []))]);
+/** Include names tied directly to a supplied key, never a chain across seeds. */
+function tiedNames(keys: readonly string[], seeds: readonly AliasSeed[]): Set<string> {
+    const tied = new Set(keys);
+    if (!keys.length) return tied;
+    for (const { names } of seeds) {
+        if (names.length > 1 && names.some((name) => keys.includes(name))) {
+            for (const name of names) tied.add(name);
+        }
+    }
+    return tied;
 }
 
 /** A page's current state, newest standard prose, or newest unsuppressed entry. */
@@ -372,7 +385,7 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
 export function castSlice(pages: readonly MemoryPage[], messages: readonly Pick<Message, "data">[]): CastRow[] {
     const scene = pages.find(({ type }) => type === "scene");
     const listed = pages.filter((page) => page !== scene);
-    const texts = messages.map(({ data }) => memorySourceText(data));
+    const texts = messages.map(({ data }) => prepareMentionText(memorySourceText(data)));
     const present = new Set([...(scene?.participants ?? []), ...(scene?.placePageId ? [scene.placePageId] : [])]);
     const titles = new Map(listed.map(({ id, title }) => [id, title]));
     const picked = new Set([
@@ -455,7 +468,7 @@ export function planPages(arg: {
     const warnings: Warning[] = [];
     const names = new Map<string, string>();
     const find = (type: MemoryPageType, title: string) => {
-        const tied = tiedNames(nameKey(title), seeds);
+        const tied = tiedNames([nameKey(title)], seeds);
         return (
             pages.find((page) => page.type === type && namedBy(page, tied)) ??
             created.find((page) => tied.has(nameKey(page.title)) || (page.type === type && namedBy(page, tied)))
@@ -476,7 +489,7 @@ export function planPages(arg: {
         const seeded = seeds.flatMap((seed) => (seed.names.includes(key) ? seed.aliases : []));
         const page = newPage(newPageId(key), type, title, [...aliases, ...seeded]);
         // Supplied aliases can suggest a duplicate; lore keywords alone do not identify a subject.
-        const aliasNames = new Set(aliases.flatMap((alias) => [...tiedNames(nameKey(alias), seeds)]));
+        const aliasNames = tiedNames(aliases.map(nameKey), seeds);
         for (const existing of [...pages, ...created]) {
             if (existing.type === type && namedBy(existing, aliasNames)) {
                 warnings.push({ kind: "aliasCollision", pageId: page.id, detail: `${page.title} ↔ ${existing.title}` });
@@ -503,14 +516,11 @@ export function planPages(arg: {
             ) {
                 continue;
             }
-            const held = eligible.find((entry) => samePageNames(entry, create, seeds));
+            const matchesCreate = pageNameMatcher(create, seeds);
+            const held = eligible.find(matchesCreate);
             if (!held) continue;
-            if (
-                [...pages, ...created].some(
-                    (page) => samePageNames(page, held, seeds) || samePageNames(page, create, seeds),
-                )
-            )
-                continue;
+            const matchesHeld = pageNameMatcher(held, seeds);
+            if ([...pages, ...created].some((page) => matchesHeld(page) || matchesCreate(page))) continue;
             make(create.type, create.title, [held.title, ...held.aliases, ...create.aliases]);
         }
     }
@@ -544,11 +554,19 @@ export function planPages(arg: {
 
 type PageNames = Pick<MemoryPage, "type" | "title" | "aliases">;
 
+/** Expand a candidate's names once, and only when there is a record of its type to compare. */
+function pageNameMatcher(candidate: PageNames, seeds: readonly AliasSeed[]) {
+    let names: Set<string> | undefined;
+    return (page: PageNames) => {
+        if (page.type !== candidate.type) return false;
+        names ??= tiedNames(pageNames(candidate), seeds);
+        return namedBy(page, names);
+    };
+}
+
 /** Whether two records of the same type share a title or alias, including names tied by seeds. */
 export function samePageNames(a: PageNames, b: PageNames, seeds: readonly AliasSeed[] = []): boolean {
-    if (a.type !== b.type) return false;
-    const keys = new Set(pageNames(a));
-    return pageNames(b).some((key) => [...tiedNames(key, seeds)].some((name) => keys.has(name)));
+    return pageNameMatcher(b, seeds)(a);
 }
 
 /** Drops held entries represented by a live page, keeping the original list if no entry matched. */
@@ -557,7 +575,10 @@ export function pruneHeldCandidates(
     pages: readonly MemoryPage[],
     seeds: readonly AliasSeed[] = [],
 ): MemoryHeldCandidate[] {
-    const kept = current.filter((entry) => !pages.some((page) => !trashed(page) && samePageNames(page, entry, seeds)));
+    const kept = current.filter((entry) => {
+        const matches = pageNameMatcher(entry, seeds);
+        return !pages.some((page) => !trashed(page) && matches(page));
+    });
     return kept.length === current.length ? current : kept;
 }
 
@@ -591,8 +612,9 @@ export function updateHeldCandidates({
     } of refused) {
         if (refusal !== "lowConfidence" || !create || !create.title.trim()) continue;
         const type = MEMORY_CREATABLE_PAGE_TYPES.find((type) => type === create.type);
-        if (!type || live.some((page) => samePageNames(page, create, seeds))) continue;
-        const index = next.findIndex((entry) => samePageNames(entry, create, seeds));
+        const matches = pageNameMatcher(create, seeds);
+        if (!type || live.some(matches)) continue;
+        const index = next.findIndex(matches);
         const previous = next[index];
         const latest = { lastConfidence: confidence, lastEventId: eventId, lastAt: at };
         if (previous) {

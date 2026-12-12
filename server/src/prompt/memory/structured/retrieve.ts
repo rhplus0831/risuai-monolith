@@ -57,6 +57,7 @@ import {
     namesKey,
     entryVectorText,
     pageNamedInTexts,
+    prepareMentionText,
     relationshipTargetLabel,
     relationshipVectorText,
     sectionVectorText,
@@ -252,7 +253,7 @@ type PageReading = {
     stage: ReadonlySet<string>;
     /** Visible pages on stage, found by name or link, or always required; similarity alone adds none. */
     cast: ReadonlySet<string>;
-    recentTexts: readonly string[];
+    recentTexts: readonly ReturnType<typeof prepareMentionText>[];
     facts: readonly MemoryFact[];
 };
 
@@ -1099,7 +1100,7 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
 /** The pages found on stage or by name, and those one link from them, by id. */
 function foundPages(
     { visible, stage }: Pick<PageReading, "visible" | "stage">,
-    texts: readonly string[],
+    texts: PageReading["recentTexts"],
 ): Map<string, PageMatch> {
     const found = new Map<string, PageMatch>();
     for (const page of visible) {
@@ -1315,11 +1316,11 @@ export async function prepareRetrieval(input: RetrievalInput) {
             sources.some((index) => index < window.start || !hasText(entries[index])),
     );
     const visible = pages.filter((page) => page !== scene && page.contextMode !== "never");
-    // Keep the last pageNameMessages texts; `pageNamedInTexts` scans them all.
+    // Share the same normalized mentions across pages, entries and named relationships.
     const recentTexts = entries
         .filter(hasText)
         .slice(-RETRIEVAL_LIMITS.pageNameMessages)
-        .map(({ text }) => text);
+        .map(({ text }) => prepareMentionText(text));
     const found = foundPages({ visible, stage }, recentTexts);
     const reading: PageReading = {
         pages,
