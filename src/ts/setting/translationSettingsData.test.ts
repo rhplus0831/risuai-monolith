@@ -26,6 +26,7 @@ vi.mock("../translator/translator", () => ({
 import { translatorHistoryMaxTokens } from "../../../shared/translation/historySlots.ts";
 import { languageEnglish } from "src/lang/en";
 import { alertConfirm, alertError } from "../alert";
+import { deferred } from "../storage/tests/fakeResourceServer";
 import { initializeRecords, resetRecords } from "../storage/records.svelte";
 import { importLLMCacheFromJSON } from "../translator/translator";
 import { translationSettingsItems } from "./translationSettingsData";
@@ -139,27 +140,42 @@ describe("the Translation page's stored-translation items", () => {
 });
 
 describe("translation cache import", () => {
-    it.each(["translation_cache.json", "Cache.Json"])(
-        "imports %s through the filtered picker after confirmation",
-        async (name) => {
-            initializeRecords({ ui: { allowAllExtentionFiles: false } });
-            onTestFinished(resetRecords);
-            vi.mocked(alertConfirm).mockClear().mockResolvedValueOnce(true);
-            vi.mocked(importLLMCacheFromJSON).mockClear().mockResolvedValueOnce({ count: 1, failed: 0 });
-            const cache = { greeting: "Hello" };
-            const pending = item("lang.importCache").options!.onClick!();
-            const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
-            const file = new File([JSON.stringify(cache)], name);
-            Object.defineProperty(input, "files", { value: [file] });
-            input.dispatchEvent(new Event("change"));
-            await pending;
-
+    it.each([
+        { name: "translation_cache.json", approved: false },
+        { name: "Cache.Json", approved: true },
+    ])("waits for confirmation before importing $name (approved: $approved)", async ({ name, approved }) => {
+        initializeRecords({ ui: { allowAllExtentionFiles: false } });
+        onTestFinished(resetRecords);
+        const asked = deferred();
+        const answer = deferred<boolean>();
+        vi.mocked(alertConfirm)
+            .mockClear()
+            .mockImplementationOnce(() => {
+                asked.resolve();
+                return answer.promise;
+            });
+        vi.mocked(importLLMCacheFromJSON).mockClear().mockResolvedValue({ count: 1, failed: 0 });
+        const cache = { greeting: "Hello" };
+        const pending = Promise.resolve(item("lang.importCache").options!.onClick!());
+        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+        const file = new File([JSON.stringify(cache)], name);
+        Object.defineProperty(input, "files", { value: [file] });
+        input.dispatchEvent(new Event("change"));
+        try {
+            expect(await Promise.race([asked.promise.then(() => "confirm"), pending.then(() => "finished")])).toBe(
+                "confirm",
+            );
             expect(input.accept).toBe(".json");
-            expect(alertConfirm).toHaveBeenCalledOnce();
-            expect(importLLMCacheFromJSON).toHaveBeenCalledExactlyOnceWith(cache);
-            expect(alertError).not.toHaveBeenCalled();
-        },
-    );
+            expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(languageEnglish.importTranslationCacheConfirm);
+            expect(importLLMCacheFromJSON).not.toHaveBeenCalled();
+        } finally {
+            answer.resolve(approved);
+            await pending;
+        }
+        if (approved) expect(importLLMCacheFromJSON).toHaveBeenCalledExactlyOnceWith(cache);
+        else expect(importLLMCacheFromJSON).not.toHaveBeenCalled();
+        expect(alertError).not.toHaveBeenCalled();
+    });
 });
 
 // The history slots' budget, `lang.translatorHistoryMaxTokens`, a number item shown for the LLM
