@@ -1,35 +1,10 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
-import {
-    normalizeStructuredMemorySettings,
-    type MemoryPage,
-    type MemoryRelationship,
-    type MemorySection,
-} from "../../../../../shared/structuredMemory.ts";
-import { createVectorCache } from "../../../data/vectorCache.ts";
+import { describe, expect, it } from "vitest";
+import type { MemoryPage, MemoryRelationship } from "../../../../../shared/structuredMemory.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
-import { createEmbeddings } from "../../embeddings.ts";
-import type { MemoryHost } from "../host.ts";
 import type { ReadEntry } from "./lanes.ts";
 import { recordVectorTexts, retrieveLanes } from "./retrieve.ts";
-
-const entry = (messageId: string, text = messageId, role: ReadEntry["role"] = "char"): ReadEntry => ({
-    messageId,
-    role,
-    text,
-});
-
-const section = (heading: string, body: string, updatedAt = 1): MemorySection => ({
-    heading,
-    body,
-    updatedAt,
-    provenance: [],
-    sources: [],
-    locked: false,
-});
+import { entry, harness, items, pageSettings, section } from "./tests/retrieveHarness.ts";
 
 const rel = (
     id: string,
@@ -55,48 +30,6 @@ const page = (id: string, fields: Partial<MemoryPage> = {}): MemoryPage => ({
     ...fields,
 });
 
-const pageSettings = () =>
-    normalizeStructuredMemorySettings({
-        flowEvents: 0,
-        laneTargets: { flow: 0, pages: 1000, events: 0, evidence: 0, threads: 0 },
-    });
-
-function unitHost(vector: (text: string) => number[] = () => [1, 0]): Pick<MemoryHost, "db" | "embeddings" | "fence"> {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "structured-rel-read-"));
-    const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => 1000 });
-    onTestFinished(() => {
-        cache.close();
-        rmSync(dir, { recursive: true, force: true });
-    });
-    const db = {
-        hypaModel: "custom",
-        hypaCustomSettings: { url: "https://embed.test/v1/", key: "k", model: "m" },
-        voyageApiKey: "",
-    } as MemoryHost["db"];
-    const unexpectedWorker = async (): Promise<never> => {
-        throw new Error("Unexpected local model call");
-    };
-    const embeddings = createEmbeddings({
-        cache,
-        transformers: {
-            runEmbedding: unexpectedWorker,
-            runSummarizer: unexpectedWorker,
-            runImageCaption: unexpectedWorker,
-            runTextGeneration: unexpectedWorker,
-            dispose: async () => {},
-        },
-        fetchImpl: async (_url, init) => {
-            const body = JSON.parse(String(init?.body ?? "{}")) as { input: string | string[] };
-            const texts = Array.isArray(body.input) ? body.input : [body.input];
-            return new Response(JSON.stringify({ data: texts.map((text) => ({ embedding: vector(text) })) }));
-        },
-    }).forJob({ db, signal: new AbortController().signal, supaMemoryKey: "memory-secret" });
-    return { db, embeddings, fence: () => {} };
-}
-
-const items = (result: Awaited<ReturnType<typeof retrieveLanes>>, lane: string) =>
-    result.lanes.find((row) => row.lane === lane)!.items;
-
 describe("structured character relationships retrieval", () => {
     it("filters a single off-cast page relationship out (no 1-line bypass) and marks slot filtered", async () => {
         const ada = page("ada", {
@@ -106,7 +39,7 @@ describe("structured character relationships retrieval", () => {
         });
         const ben = page("ben", { title: "Ben" });
         const settings = pageSettings();
-        const result = await retrieveLanes(unitHost(), {
+        const result = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [ada, ben],
@@ -153,7 +86,7 @@ describe("structured character relationships retrieval", () => {
         const veiled = page("veiled", { title: "Veiled", contextMode: "never" });
         const oren = page("oren", { title: "Oren" });
         const settings = pageSettings();
-        const result = await retrieveLanes(unitHost(), {
+        const result = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [ada, ben, cora, dax, veiled, oren],
@@ -183,7 +116,7 @@ describe("structured character relationships retrieval", () => {
         const ben = page("ben", { title: "Ben" });
         const oren = page("oren", { title: "Oren" });
         const settings = pageSettings();
-        const result = await retrieveLanes(unitHost(), {
+        const result = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [ada, ben, oren],
@@ -212,7 +145,7 @@ describe("structured character relationships retrieval", () => {
             ...Array.from({ length: 7 }, (_, index) => entry(`m${index + 2}`, `Turn ${index}`)),
         ];
         const settings = pageSettings();
-        const result = await retrieveLanes(unitHost(), {
+        const result = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [ada],
@@ -238,7 +171,7 @@ describe("structured character relationships retrieval", () => {
             relationships: [rel("r1", { kind: "name", name: "Anyone" }, "Secret", { suppressed: true })],
         });
         const settings = pageSettings();
-        const result = await retrieveLanes(unitHost(), {
+        const result = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [emptyRel, suppressedRel],
@@ -276,7 +209,7 @@ describe("structured character relationships retrieval", () => {
 
         const settings = pageSettings();
         const result = await retrieveLanes(
-            unitHost((text) => (text.includes("Dockmaster") || text.includes("query") ? [1, 0] : [0, 1])),
+            harness((text) => (text.includes("Dockmaster") || text.includes("query") ? [1, 0] : [0, 1])).host,
             {
                 events: [],
                 threads: [],
@@ -301,7 +234,7 @@ describe("structured character relationships retrieval", () => {
         const ben = page("ben", { title: "Ben" });
         const oren = page("oren", { title: "Oren" });
         const settings = pageSettings();
-        const result = await retrieveLanes(unitHost(), {
+        const result = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [ada, ben, oren],
@@ -346,7 +279,7 @@ describe("structured character relationships retrieval", () => {
         const settings = pageSettings();
 
         const result = await retrieveLanes(
-            unitHost(),
+            harness().host,
             {
                 events: [],
                 threads: [],
@@ -369,7 +302,7 @@ describe("structured character relationships retrieval", () => {
         );
 
         // If the linked scene location is marked never, it stays excluded everywhere.
-        const hiddenResult = await retrieveLanes(unitHost(), {
+        const hiddenResult = await retrieveLanes(harness().host, {
             events: [],
             threads: [],
             pages: [scene, { ...harbor, contextMode: "never" }, ada, ben],

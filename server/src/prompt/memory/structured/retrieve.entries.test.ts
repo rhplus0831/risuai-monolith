@@ -1,49 +1,20 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
-import {
-    normalizeStructuredMemorySettings,
-    type MemoryEvent,
-    type MemoryFact,
-    type MemoryKnowledge,
-    type MemoryPage,
-    type MemorySection,
-} from "../../../../../shared/structuredMemory.ts";
-import { createVectorCache } from "../../../data/vectorCache.ts";
-import { memoryRecords } from "../../../tests/memoryFixtures.ts";
-import { createEmbeddings } from "../../embeddings.ts";
-import type { MemoryHost } from "../host.ts";
-import { buildMemoryCard } from "./card.ts";
-import type { ReadEntry } from "./lanes.ts";
+import { describe, expect, it } from "vitest";
+import type { MemoryFact, MemoryKnowledge } from "../../../../../shared/structuredMemory.ts";
 import { RETRIEVAL_LIMITS, retrieveLanes, shareRecordEmbeddingAllowance } from "./retrieve.ts";
+import {
+    entry,
+    event,
+    harness,
+    input,
+    items,
+    page,
+    pageSettings,
+    section,
+    settings,
+    spentCard,
+} from "./tests/retrieveHarness.ts";
 
-const event = (id: string, sources = ["old"], fields: Partial<MemoryEvent> = {}): MemoryEvent => ({
-    ...memoryRecords([id], id).events[0],
-    createdRevision: 1,
-    // Deliberately stale stored indices: retrieval must use current message positions.
-    sources: sources.map((messageId) => ({ messageId, index: 999, hash: "stored-hash" })),
-    ...fields,
-});
-const entry = (messageId: string, text = messageId, role: ReadEntry["role"] = "char"): ReadEntry => ({
-    messageId,
-    role,
-    text,
-});
-const section = (heading: string, body: string, updatedAt = 1): MemorySection => ({
-    heading,
-    body,
-    updatedAt,
-    provenance: [],
-    sources: [],
-    locked: false,
-});
-const page = (id: string, fields: Partial<MemoryPage> = {}): MemoryPage => ({
-    ...memoryRecords([id], id).pages[0],
-    sections: [section("currentState", `${id} state`)],
-    ...fields,
-});
 const fact = (pageId: string, text: string, fields: Partial<MemoryKnowledge> = {}): MemoryKnowledge => ({
     pageId,
     fact: text,
@@ -68,81 +39,6 @@ const memoryFact = (
     updatedAt: 1,
     ...fields,
 });
-const pageSettings = () => settings({ laneTargets: { flow: 0, pages: 1000, events: 0, evidence: 0, threads: 0 } });
-type Input = Parameters<typeof retrieveLanes>[1];
-const settings = (fields: Partial<Input["settings"]> = {}) =>
-    normalizeStructuredMemorySettings({
-        flowEvents: 0,
-        laneTargets: { flow: 0, pages: 0, events: 1000, evidence: 0, threads: 0 },
-        ...fields,
-    });
-/** Retrieval with the settings' stored counts as its targets, as a manual split resolves them. */
-function input(fields: Partial<Input> = {}): Input {
-    const base = {
-        events: [event("memory")],
-        threads: [],
-        pages: [],
-        entries: [entry("old"), entry("query", "Continue.", "user"), entry("reply", "All right.")],
-        window: { start: 1, dropped: new Set([0]) },
-        stage: [],
-        settings: settings(),
-        ...fields,
-    };
-    return { ...base, targets: fields.targets ?? base.settings.laneTargets };
-}
-const items = (result: Awaited<ReturnType<typeof retrieveLanes>>, lane: string) =>
-    result.lanes.find((row) => row.lane === lane)!.items;
-async function spentCard({ lanes, storyDate }: Awaited<ReturnType<typeof retrieveLanes>>, maximum: number) {
-    const card = await buildMemoryCard({ tokenizeChat: async () => 1 }, { maximum, lanes, storyDate });
-    if (card.type !== "card") throw new Error("The required lane refused");
-    return card;
-}
-
-/** Real embedding service and SQLite cache; only the provider and cancellation port are scripted. */
-function harness(vector: (text: string) => number[] = () => [1, 0]) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "structured-read-"));
-    const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => 1000 });
-    onTestFinished(() => {
-        cache.close();
-        rmSync(dir, { recursive: true, force: true });
-    });
-    const calls: string[][] = [];
-    const control: { error?: Error; cancelled?: Error; afterFetch?: () => void } = {};
-    const db = {
-        hypaModel: "custom",
-        hypaCustomSettings: { url: "https://embed.test/v1/", key: 'private"key&x', model: "retrieval-model" },
-        voyageApiKey: "",
-    } as MemoryHost["db"];
-    const unexpectedWorker = async (): Promise<never> => {
-        throw new Error("Unexpected local model call");
-    };
-    const embeddings = createEmbeddings({
-        cache,
-        transformers: {
-            runEmbedding: unexpectedWorker,
-            runSummarizer: unexpectedWorker,
-            runImageCaption: unexpectedWorker,
-            runTextGeneration: unexpectedWorker,
-            dispose: async () => {},
-        },
-        fetchImpl: async (_url, init) => {
-            const body = JSON.parse(String(init?.body)) as { input: string | string[] };
-            const texts = Array.isArray(body.input) ? body.input : [body.input];
-            calls.push(texts);
-            control.afterFetch?.();
-            if (control.error) throw control.error;
-            return new Response(JSON.stringify({ data: texts.map((text) => ({ embedding: vector(text) })) }));
-        },
-    }).forJob({ db, signal: new AbortController().signal, supaMemoryKey: "memory-secret" });
-    const host: Pick<MemoryHost, "db" | "embeddings" | "fence"> = {
-        db,
-        embeddings,
-        fence: () => {
-            if (control.cancelled) throw control.cancelled;
-        },
-    };
-    return { host, calls, control };
-}
 
 describe("structured memory page, entry, and fact retrieval", () => {
     it("includes an auto character with only a matching inventory entry instead of excluding it as not-relevant", async () => {
