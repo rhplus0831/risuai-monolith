@@ -10,6 +10,7 @@ import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
 import * as localModels from "../prompt/transformers.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
+import { observeTriggerWait } from "./triggerWait.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 
 // A manual trigger as a server `command` job end to end on a real listening server with the default
@@ -239,7 +240,7 @@ let attach = 0;
 /** The owner socket of `jobId`: collects its events until the terminal, answering questions with `answer(event)`. */
 async function follow(
     jobId: string,
-    options: { answer?: Answerer; onAccepted?: () => void; notAnswered?: boolean } = {},
+    options: { answer?: Answerer; notAnswered?: boolean } = {},
 ): Promise<{ events: any[]; terminal: GenerationTerminalEvent | undefined }> {
     const events: any[] = [];
     const url =
@@ -254,9 +255,6 @@ async function follow(
                 return;
             }
             events.push(event);
-            if (event.type === "accepted") {
-                options.onAccepted?.();
-            }
             if (event.type === "question") {
                 if (options.notAnswered) {
                     ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "cancelled" }));
@@ -284,7 +282,6 @@ async function runManual(
         triggerId?: string;
         bound?: boolean;
         answer?: Answerer;
-        onAccepted?: () => void;
         notAnswered?: boolean;
     } = {},
 ) {
@@ -715,25 +712,31 @@ describe("a manual trigger job", () => {
     it(
         "ends at once with `aborted` when the job is cancelled during v2Wait, applying nothing",
         async () => {
+            const seconds = 37;
             const chaId = await seedCharacter({
-                triggers: [trig("wait", [ef("v2Wait", v("30")), say("char", "never")])],
+                triggers: [trig("wait", [ef("v2Wait", v(String(seconds))), say("char", "never")])],
             });
-            const started = Date.now();
-            let jobId = "";
+            const wait = observeTriggerWait(seconds);
             const created = await createJob({
                 kind: "command",
                 clientId: "tab",
                 context: await context(chaId),
                 command: { type: "manual", name: "wait" },
             });
-            jobId = created.body.jobId;
-            const { terminal } = await follow(jobId, {
-                onAccepted: () => {
-                    setTimeout(() => void api(`/api/generations/${jobId}?clientId=tab`, { method: "DELETE" }), 300);
-                },
-            });
+            expect(created.status).toBe(200);
+            const jobId = created.body.jobId;
+            const following = follow(jobId);
+            const timer = await Promise.race([
+                wait.armed,
+                following.then(() => {
+                    throw new Error("The job ended before v2Wait");
+                }),
+            ]);
+            const stopped = await api(`/api/generations/${jobId}?clientId=tab`, { method: "DELETE" });
+            expect(stopped).toMatchObject({ status: 200, body: { aborted: true } });
+            expect(wait.cleared).toHaveBeenCalledWith(timer);
+            const { terminal } = await following;
             expect(terminal).toMatchObject({ type: "error", reason: "aborted" });
-            expect(Date.now() - started).toBeLessThan(15_000);
             expect(texts(await readChat(chaId))).toEqual(["char:greeting", "user:second"]);
         },
         SLOW,

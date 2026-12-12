@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { loreBook } from "../../../shared/database.ts";
+import { observeTriggerWait } from "./triggerWait.ts";
 import { ef, harness, out, say, setVar, texts, trig, v } from "./triggerRuntimeHarness.ts";
 
 afterEach(() => {
@@ -574,19 +575,26 @@ describe("chat, character, persona, and UI effects", () => {
     });
 
     it("runs v2Command with the CBS'd line through the job's executor and v2Wait as an abortable sleep", async () => {
+        const seconds = 37;
+        const wait = observeTriggerWait(seconds);
         const h = harness({
             triggers: [
                 trig([ef("v2Command", v("/echo {{getvar::dv}}")), ef("v2Wait", v("0.01")), say("char", "after")]),
             ],
         });
-        expect(texts((await h.run())?.chat).at(-1)).toBe("char:after");
+        const completed = h.run();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(texts((await completed)?.chat).at(-1)).toBe("char:after");
         expect(h.commands).toEqual(["/echo null"]);
 
         // The sleep ends with the signal's own reason (the runner lets an abort escape as it is).
-        const waiting = harness({ triggers: [trig([ef("v2Wait", v("30")), say("char", "never")])] });
+        const waiting = harness({ triggers: [trig([ef("v2Wait", v(String(seconds))), say("char", "never")])] });
         const run = waiting.run();
-        setTimeout(() => waiting.controller.abort(new Error("stop")), 20);
-        await expect(run).rejects.toThrow("stop");
+        const timer = await wait.armed;
+        const reason = new Error("stop");
+        waiting.controller.abort(reason);
+        expect(wait.cleared).toHaveBeenCalledWith(timer);
+        await expect(run).rejects.toBe(reason);
         expect(waiting.commands).toEqual([]);
     });
 });
