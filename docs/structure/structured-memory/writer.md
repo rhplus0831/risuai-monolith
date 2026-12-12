@@ -295,8 +295,9 @@ admits title and synopsis.
 - Requests use preset `writerTemperature` in the request database's hundredths-of-a-unit scale.
 - `structuredMemoryLanguage` takes chat, owner, then preset `language` (`""` follows `db.language`). Chat
   `structuredMemoryHighlight` overrides preset `highlightMode`.
-- The owner stores `structuredMemoryInstructions`. `structuredMemoryInstructionsOverride` bounds it for analysis, patch
-  and compaction. Settings shows the whole stored value.
+- The owner stores `structuredMemoryInstructions`. For analysis, patch and compaction,
+  `structuredMemoryInstructionsOverride` trims the text and limits it to `ownerInstructionsChars` UTF-16 units without
+  splitting a surrogate pair. Settings shows the whole stored value.
 - `eventsPerGroup` sets both the Timeline's display grouping and the chapter unit target. The detached writer reads
   `chapterAuto` from its start scope. See [threads](threads.md#state) for the preset's `threadReminderTurns` display
   setting.

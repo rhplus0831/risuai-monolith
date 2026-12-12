@@ -3221,7 +3221,7 @@ export function structuredMemoryInstructionsOverride(
 ): string | undefined {
     const value = owner?.structuredMemoryInstructions;
     const text =
-        typeof value === "string" ? value.trim().slice(0, STRUCTURED_MEMORY_LIMITS.ownerInstructionsChars) : "";
+        typeof value === "string" ? clampText(value.trim(), STRUCTURED_MEMORY_LIMITS.ownerInstructionsChars) : "";
     return text === "" ? undefined : text;
 }
 

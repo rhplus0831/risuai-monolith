@@ -998,6 +998,8 @@ describe("Structured Memory settings", () => {
         expect(
             structuredMemoryInstructionsOverride({ structuredMemoryInstructions: ` ${"x".repeat(limit + 5)}` }),
         ).toBe("x".repeat(limit));
+        const prefix = "x".repeat(limit - 1);
+        expect(structuredMemoryInstructionsOverride({ structuredMemoryInstructions: prefix + "🌙" })).toBe(prefix);
     });
 
     it("reads only non-empty language strings and known highlight overrides", () => {
