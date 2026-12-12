@@ -29,17 +29,15 @@ const { server, alerts, dispatch } = vi.hoisted(() => ({
     dispatch: { gate: null as Promise<void> | null },
 }));
 
-vi.mock("../serverAuth", () => ({
-    // `authFetch`'s contract: `beforeDispatch` runs after authentication and signing, right before the request.
-    authFetch: async (path: string, init?: RequestInit, options: { beforeDispatch?: () => void } = {}) => {
-        if (dispatch.gate) {
-            await dispatch.gate;
-        }
-        options.beforeDispatch?.();
-        return server.current.fetch(path, init);
-    },
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMock({
+        authFetch: async (path, init, options) => {
+            if (dispatch.gate) await dispatch.gate;
+            options?.beforeDispatch?.();
+            return server.current.fetch(path, init);
+        },
+    }),
+);
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,

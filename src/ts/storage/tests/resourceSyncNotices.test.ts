@@ -24,10 +24,9 @@ const { server, alerts } = vi.hoisted(() => ({
     alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
 }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMockForFetch((path, init) => server.current.fetch(path, init)),
+);
 vi.mock("../../alert", async (importOriginal) => {
     // The real reload notice store (its latch until dismissed), each request also recorded on `alerts.normal`.
     const actual = await importOriginal<typeof import("../../alert")>();

@@ -10,7 +10,7 @@ import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // Real store commits reach the real save adapter synchronously, as the live feed does.
 
-const { server, alerts, dispatch } = vi.hoisted(() => ({
+const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
     alerts: {
         error: vi.fn(),
@@ -18,21 +18,11 @@ const { server, alerts, dispatch } = vi.hoisted(() => ({
         normalWait: vi.fn(async () => undefined),
         terminal: vi.fn(async () => undefined),
     },
-    /** When set, a request waits here after authentication and before `beforeDispatch`. */
-    dispatch: { gate: null as Promise<void> | null },
 }));
 
-vi.mock("../serverAuth", () => ({
-    // `authFetch`'s contract: `beforeDispatch` runs after authentication and signing, right before the request.
-    authFetch: async (path: string, init?: RequestInit, options: { beforeDispatch?: () => void } = {}) => {
-        if (dispatch.gate) {
-            await dispatch.gate;
-        }
-        options.beforeDispatch?.();
-        return server.current.fetch(path, init);
-    },
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMockForFetch((path, init) => server.current.fetch(path, init)),
+);
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -178,7 +168,6 @@ beforeAll(() => warmMutationGraph(), 60_000);
 beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    dispatch.gate = null;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("location", { reload: vi.fn(), protocol: "http:", host: "test" });
     vi.spyOn(console, "warn").mockImplementation(() => {});

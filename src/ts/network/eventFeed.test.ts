@@ -44,9 +44,11 @@ vi.mock("../storage/resourceClient", async () =>
         listChanges: mocks.listChanges,
     }),
 );
-vi.mock("../storage/serverAuth", () => ({
-    getNodeServerProxyAuth: vi.fn(async () => `jwt-${++mocks.tokens.next}-${Date.now()}`),
-}));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({
+        getNodeServerProxyAuth: vi.fn(async () => `jwt-${++mocks.tokens.next}-${Date.now()}`),
+    }),
+);
 vi.mock("../storage/resourceSync.svelte", async () =>
     (await import("../tests/bootMocks")).createBootMock("resourceSync", {
         noteRemoteChanges: mocks.noteRemoteChanges,
@@ -222,7 +224,7 @@ describe("the live-update socket client", () => {
 
     it("refreshes authorization in band on schedule, on overdue incoming frames, and retries after signing failures", async () => {
         const { connectedClients } = await import("./handoff");
-        const auth = (await import("../storage/serverAuth")).getNodeServerProxyAuth as ReturnType<typeof vi.fn>;
+        const auth = vi.mocked((await import("../storage/serverAuth")).getNodeServerProxyAuth);
         const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
         const ws = await started();
         ws.open();
@@ -785,7 +787,7 @@ describe("the feed's diagnostics", () => {
     });
 
     it("records `connectFailed` for a token failure (not after a stop) and for a socket that cannot be built, and nothing for the stop's own close", async () => {
-        const auth = (await import("../storage/serverAuth")).getNodeServerProxyAuth as ReturnType<typeof vi.fn>;
+        const auth = vi.mocked((await import("../storage/serverAuth")).getNodeServerProxyAuth);
         auth.mockRejectedValueOnce(new Error("no token"));
         feed.startEventFeed();
         await vi.advanceTimersByTimeAsync(0);
@@ -1037,7 +1039,7 @@ describe("the connection's liveness and the resume reconnect", () => {
     });
 
     it("abandons a connection not open within 10 s of its start, authentication included (`connectTimeout`), and a delayed authentication of the abandoned connection builds no socket", async () => {
-        const auth = (await import("../storage/serverAuth")).getNodeServerProxyAuth as ReturnType<typeof vi.fn>;
+        const auth = vi.mocked((await import("../storage/serverAuth")).getNodeServerProxyAuth);
         let answer!: (token: string) => void;
         auth.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
         feed.startEventFeed();

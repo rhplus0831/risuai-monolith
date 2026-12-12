@@ -29,13 +29,9 @@ const { server, alerts } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: async (path: string, init?: RequestInit, options: { beforeDispatch?: () => void } = {}) => {
-        options.beforeDispatch?.();
-        return server.current.fetch(path, init);
-    },
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMockForFetch((path, init) => server.current.fetch(path, init)),
+);
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
