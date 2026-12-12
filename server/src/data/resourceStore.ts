@@ -2888,12 +2888,11 @@ export function createResourceStore(options: {
         },
 
         /**
-         * Synchronous retention recheck on the writer's connection. Fixed schema identifiers only;
-         * needles are bound parameters, including the JSON escape superset. The lifecycle supplies
-         * only generic recognition needles; it narrows selected text in JS before parsing, avoiding
-         * per-key SQL predicates over every row's full text. Reads every checkpoint
-         * page conservatively. Missing tables/columns, invalid text, or a throwing visitor abort the
-         * caller's batch; no transaction or await separates this read from its synchronous deletes.
+         * Synchronous retention recheck on the writer's connection. A full recheck uses generic
+         * needles. A targeted recheck uses asset key and inlay ID prefixes and encoded asset URLs.
+         * Each needle is bound to an `instr` predicate, including JSON escape candidates. The filter
+         * also applies to checkpoint pages, including orphans. Missing tables or columns, invalid
+         * text, or a throwing visitor abort the batch. Deletes follow in the same synchronous turn.
          */
         readAssetReferenceText(
             filter: { needles: readonly string[]; lowerNeedles: readonly string[] },
@@ -3549,8 +3548,9 @@ export function createResourceStore(options: {
          * and message aggregates for a whole collection, order text plus stored chatSummaries rows
          * for a summary collection (`data/chatStore.ts` chatBytes/collectionBytes/collectionSummaryBytes).
          * A named summary charges its serialized JSON size. A window is planned against the remaining budget.
-         * A row read charges its named rows and, when fields are named, whole stored metadata; a moved
-         * answer costs zero and is never deferred for its requested rows' size. Projection reads add
+         * A row read charges the named rows (all rows for a history digest) and the UTF-8 bytes of
+         * each distinct requested metadata field's `json_quote` value (four bytes for an absent field).
+         * A moved answer costs zero and is never deferred for its requested rows' size. Projection reads add
          * memory_events bytes. A chat or collection is never split; the character group is read in this synchronous
          * call, but separate continuation rounds share no snapshot.
          * `routes/resources.ts` deduplicates each request and calls this method for `continue: true` or a
