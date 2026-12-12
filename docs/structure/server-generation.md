@@ -189,9 +189,10 @@ memory step recovered from or outlived replaces no later error.
 - `readReply` skips `__` metadata and sends the first raw choice to `createOutputMeter` before punctuation trimming or a
   continue's prefix. Unchanged trimmed text sends no `chunk`. The registry publishes the meter's estimate on the feed
   ([generation channels](#generation-channels)).
-- In `runSpeaker`, the reply alone can request Half Streaming through `forceStreaming`. See `runPromptJob` and
-  `readReply` for checkpoints and `openDeferredRow` for when a quiet reply gets a row. A quiet new reply sends no
-  `accepted` for that row, so it keeps the progress estimate. A continue or in-place reroll reuses its locked row.
+- In `runSpeaker` only replies can request Half Streaming (`forceStreaming`). See `runPromptJob` and `readReply` for
+  checkpoints. A quiet reply (`openDeferredRow`) sends no `accepted` for a new row, retaining its estimate. Continue
+  locks an [eligible turn](chat-pipeline.md#send) for output and inlaid errors. An in-place reroll also reuses its
+  locked row.
 - Both save raw text before `editoutput` in case hooks fail. In-place rerolls restore the prior candidate on failure but
   select an error saved by Inlay Error Response. See [response checks](llm-requests.md#response-checks) for the escape
   path, full-stream failure and Half Streaming retries. The runner clears the feed estimate before retrying.

@@ -29,20 +29,13 @@ const optionalBoolean = (value: unknown): value is boolean | undefined =>
     value === undefined || typeof value === "boolean";
 
 function mergeRequest(body: Body): CharacterVersionMergeRequest | null {
-    const {
-        targetChaId,
-        sourceChaId,
-        targetRevision,
-        sourceRevision,
-        snapshotLabel,
-        existingChatsMode,
-        pruneOrphanedLoreOverrides,
-    } = body;
+    const { targetChaId, sourceChaId, targetRevision, sourceRevision, snapshotLabel, existingChatsMode, pruneToken } =
+        body;
     if (
         !hasExactKeys(
             body,
             ["targetChaId", "sourceChaId", "targetRevision", "sourceRevision", "snapshotLabel", "existingChatsMode"],
-            ["pruneOrphanedLoreOverrides"],
+            ["pruneToken"],
         ) ||
         !isValidResourceId(targetChaId) ||
         !isValidResourceId(sourceChaId) ||
@@ -51,7 +44,7 @@ function mergeRequest(body: Body): CharacterVersionMergeRequest | null {
         typeof sourceRevision !== "string" ||
         typeof snapshotLabel !== "string" ||
         (existingChatsMode !== "pinPrevious" && existingChatsMode !== "followLatest") ||
-        !optionalBoolean(pruneOrphanedLoreOverrides)
+        (pruneToken !== undefined && typeof pruneToken !== "string")
     ) {
         return null;
     }
@@ -62,28 +55,28 @@ function mergeRequest(body: Body): CharacterVersionMergeRequest | null {
         sourceRevision,
         snapshotLabel,
         existingChatsMode,
-        pruneOrphanedLoreOverrides,
+        pruneToken,
     };
 }
 
 function activateRequest(body: Body): CharacterVersionActivateRequest | null {
-    const { characterId, versionId, revision, snapshotLabel, pinUnpinnedChats, pruneOrphanedLoreOverrides } = body;
+    const { characterId, versionId, revision, snapshotLabel, pinUnpinnedChats, pruneToken } = body;
     if (
         !hasExactKeys(
             body,
             ["characterId", "versionId", "revision", "snapshotLabel"],
-            ["pinUnpinnedChats", "pruneOrphanedLoreOverrides"],
+            ["pinUnpinnedChats", "pruneToken"],
         ) ||
         !isValidResourceId(characterId) ||
         !isValidResourceId(versionId) ||
         typeof revision !== "string" ||
         typeof snapshotLabel !== "string" ||
         !optionalBoolean(pinUnpinnedChats) ||
-        !optionalBoolean(pruneOrphanedLoreOverrides)
+        (pruneToken !== undefined && typeof pruneToken !== "string")
     ) {
         return null;
     }
-    return { characterId, versionId, revision, snapshotLabel, pinUnpinnedChats, pruneOrphanedLoreOverrides };
+    return { characterId, versionId, revision, snapshotLabel, pinUnpinnedChats, pruneToken };
 }
 
 function deleteRequest(body: Body): CharacterVersionDeleteRequest | null {

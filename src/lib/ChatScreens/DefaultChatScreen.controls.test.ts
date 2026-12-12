@@ -6,9 +6,11 @@ import type { ResourceBatchResult } from "../../../shared/resources";
 import { get } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import {
     a,
     b,
+    createPosts,
     drive,
     flushSync,
     loreJobs,
@@ -17,6 +19,7 @@ import {
     setupComposerTests,
     tick,
     until,
+    useHttpCreation,
 } from "./tests/defaultChatScreenHarness";
 
 const turnInput = vi.hoisted(() => vi.fn<typeof import("src/ts/alert").alertInput>());
@@ -114,7 +117,6 @@ it("offers uploads only for the head and still inserts stickers from a pinned ve
 
 it.each(["pick", "save"])("cancels a sticker addition when the chat is pinned during %s", async (phase) => {
     const ui = await stickerPicker();
-    const { deferred } = await import("src/ts/storage/tests/fakeResourceServer");
     const pending = deferred();
     ui.pick.mockImplementationOnce(async () => {
         if (phase === "pick") await pending.promise;
@@ -1866,3 +1868,80 @@ it.each(["Continue", "Send"] as const)(
         );
     },
 );
+
+it.each(["confirm", "decline", "reply arrived during install"] as const)(
+    "keeps typing and attachments added after empty Enter when the placeholder decision is %s",
+    async (outcome) => {
+        const { ui, chat, read, windowAnswer, assertBounded } = await detachedSendComposer();
+        await useHttpCreation();
+        io.generationFetch.mockImplementation(() => new Promise<Response>(() => {}));
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        settings.ui.useSayNothing = true;
+        settings.ui.sendKeyDesktop = "enter";
+        vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockResolvedValue([
+            { type: "asset", data: "next-file" },
+        ]);
+        vi.spyOn(await import("src/ts/process/files/inlays"), "getInlayMedia").mockResolvedValue(null);
+        const peek = deferred();
+        const answer = deferred<boolean>();
+        io.confirm.mockReturnValueOnce(answer.promise);
+        const getRows = read.getMockImplementation()!;
+        read.mockClear().mockImplementationOnce(async (...args) => {
+            await peek.promise;
+            // A user tail needs no confirmation until the install reveals a new character reply.
+            return outcome === "reply arrived during install" ? windowAnswer(9, 1) : getRows(...args);
+        });
+
+        const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+        ui.input().dispatchEvent(enter);
+        expect(enter.defaultPrevented).toBe(true);
+        await until(() => read.mock.calls.length === 1);
+        expect(read.mock.calls[0][1]?.chatWindows?.[0]?.limit).toBe(1);
+        expect(ui.input().readOnly).toBe(false);
+        ui.type("I was");
+        ui.menu();
+        ui.click(ui.menuItem(language.postFile));
+        const remove = () => ui.target.querySelector(`button[aria-label="${language.removeAttachment}"]`);
+        await until(() => remove() !== null);
+        expect(io.confirm).not.toHaveBeenCalled();
+        peek.resolve();
+        await until(() => io.confirm.mock.calls.length > 0 || createPosts().length > 0);
+        expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sayNothingConfirm);
+        expect(createPosts()).toEqual([]);
+        const accepted = outcome !== "decline";
+        answer.resolve(accepted);
+        if (accepted) await until(() => createPosts().length === 1);
+        await drive(Promise.resolve());
+
+        assertBounded();
+        expect(io.alertError).not.toHaveBeenCalled();
+        expect(createPosts().map((post) => post.context.input)).toEqual(accepted ? [""] : []);
+        expect(chat.findChat(navRef)?.message.at(-1)?.data).toBe(accepted ? "*says nothing*" : "Turn 6");
+        expect(ui.input().value).toBe("I was");
+        expect(remove()).not.toBeNull();
+        ui.hide();
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "I was", files: ["next-file"] });
+    },
+);
+
+it("rechecks the binding after confirmation without running a later slash command", async () => {
+    const { ui, chat, ref, resolve } = await historicalComposer(undefined, "char");
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { chatBindingDialog } = await import("src/ts/stores.svelte");
+    const command = vi.spyOn(await import("src/ts/process/command"), "processMultiCommand");
+    settings.ui.useSayNothing = true;
+    const answer = deferred<boolean>();
+    io.confirm.mockReturnValueOnce(answer.promise);
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    ui.type("/send still typing");
+    resolve(true);
+    await until(() => io.confirm.mock.calls.length === 1);
+    chat.setChatMeta(ref, { modelPresetId: "missing-preset" });
+    answer.resolve(true);
+    await drive(answer.promise);
+    expect(command).not.toHaveBeenCalled();
+    expect(get(chatBindingDialog)).toEqual(ref);
+    expect(io.createJob).not.toHaveBeenCalled();
+    expect(chat.chatWindow(ref)?.hasNewer).toBe(true);
+    expect(ui.input().value).toBe("/send still typing");
+});

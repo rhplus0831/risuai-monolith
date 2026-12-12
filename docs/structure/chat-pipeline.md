@@ -63,7 +63,7 @@ reports and prompt editing.
 ### Context report
 
 - `shared/contextReport.ts`: generation context accounting (`ContextReport`, `parseContextReport`, `historyDigest`).
-- `shared/eligibleHistory.ts`: stored-history selection (`eligibleHistory`).
+- `shared/eligibleHistory.ts`: stored-history selection (`eligibleHistory`, `continueTurn`).
 
 ### Composer and drafts
 
@@ -168,10 +168,10 @@ reports and prompt editing.
 6. While a plugin is [withheld here](plugin-sandbox.md#off-on-this-device), composer sends ask `composerSendRefusal`
    before `idsFor` or any consumption (a relayable send goes on); removal rerolls and appending callers ask
    `localSendRefusal` first; `sendChatOnServer` refuses all but previews before the pin (`reportError.ts`).
-7. An empty Send (never Continue) that would append `*says nothing*` (`useSayNothing` on, the tail not the user's) asks
-   `sayNothingConfirm` after that refusal and before anything is consumed. A yes runs `sendMain` again from the top
-   while the same chat is shown; empty Continue stays on the character reply, and the server stops an explicit Continue
-   before locking a user row unless its own input stage supplied that row.
+7. With `useSayNothing` on and no user turn at the tail, empty Send asks `sayNothingConfirm` before appending
+   `*says nothing*`. On approval or a changed tail, `sendMain` rechecks the same submission. Later edits stay put.
+8. Empty Continue requires a reply. Both sides use `continueTurn` to skip comments and disabled rows back to
+   `allBefore`. Typed Continue extends its own input.
 
 ### Reroll
 

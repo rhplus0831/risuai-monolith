@@ -273,15 +273,18 @@
             }
             const request = { characterId: chaId, versionId, snapshotLabel, pinUnpinnedChats };
             let answer = await activateCharacterVersion(request);
-            if ("error" in answer && answer.error === "chatLoreOverrideOrphaned") {
-                if (!(await alertConfirm(orphanedChatsText(answer.chats)))) {
+            let changed = false;
+            while ("error" in answer && answer.error === "chatLoreOverrideOrphaned") {
+                const message = orphanedChatsText(answer.chats);
+                if (!(await alertConfirm(changed ? `${versionStrings.pruneChanged}\n\n${message}` : message))) {
                     return;
                 }
                 if (!versionOwner(chaId, versionId)) {
                     alertError(versionStrings.versionDeleted);
                     return;
                 }
-                answer = await activateCharacterVersion({ ...request, pruneOrphanedLoreOverrides: true });
+                answer = await activateCharacterVersion({ ...request, pruneToken: answer.pruneToken });
+                changed = true;
             }
             if ("error" in answer) {
                 alertError(

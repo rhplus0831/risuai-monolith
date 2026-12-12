@@ -99,14 +99,19 @@ Look for component contracts in their `<script>` headers and module contracts in
   unavailable read keeps the draft and retry id. Attachment previews share the bounded `getInlayObjectUrl` cache and
   leave missing files removable.
 - A send from a detached older window (`chatWindow(...).hasNewer`) goes through `sendTail` after a checked flush. Its
-  `peek` reads only the last stored row for an empty Send or Continue, so a refusal, a declined _says nothing_ or a
-  Draft hook leaves the reader's window. Its `install` puts the bounded live tail in place (`ensureChatTailLoaded`,
+  `peek` reads only the last stored row for an empty Send, so a refusal, a declined _says nothing_ or a Draft hook
+  leaves the reader's window. Its `install` puts the bounded live tail in place (`ensureChatTailLoaded`,
   [selection](chat-store.md#selection)) just before a send consumes its input, and the transcript follows it
   (`followSendTail`). `sendMain`, `sendDraftMessage` and `sendChatMain` give the order and the rechecks on that tail.
 - When a refresh or job copy replaces a detached window's rows, `observedTranscript` keeps the reader's end on its
   message by id.
-- Send Draft checks `displayGeneration` after loading a pinned character version or installing the tail. Closing and
-  reopening the same chat cancels a pending send before it consumes or journals the draft.
+- Empty Send rechecks the same submission after the placeholder prompt or a change in the tail. Text, commands and
+  attachments added during the wait belong to the next send.
+- Send Draft captures the main, Draft and translation fields and the ordered attachment list before loading a pinned
+  character version or installing the tail. Each wait rechecks `displayGeneration`. Closing and reopening the same chat
+  cancels the pending send. Only fields that still match the captured values clear on submission.
+- Empty Continue targets the latest eligible reply (`continueTurn` in `shared/eligibleHistory.ts`). It skips comments
+  including branch links and disabled rows, stops at a history reset and stays unavailable after a user turn.
 - The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
   if the sidebar's memory write fence allows it.
 - `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
@@ -204,7 +209,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `slow`: none in this guide's paths.
 - `e2e` for the chat screen: `e2e/chatBinding.spec.ts` (incomplete-binding mark, composer placeholder and readonly
   state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop and stages),
-  `e2e/refusedData.spec.ts` (refused chat badge and banner export).
+  `e2e/refusedData.spec.ts` (refused chat badge and banner export), `e2e/multiClientGeneration.spec.ts` (Continue before
+  a branch link, including the streamed reply in a second tab).
 - `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
   suites, installs fake timers, and stubs the chip's rectangle (happy-dom has no layout). Each suite mocks `authFetch`
   for the count route: each count is one request the test answers when it chooses, so fake timers and deferred answers

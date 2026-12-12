@@ -5,7 +5,7 @@ import { initializeAutoVacuum, checkpointWal, incrementalVacuum, type VacuumOpti
 import { chatHypaV3Preset, chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
 import type { RerollAttemptWrite } from "./chatStore.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, type Stats } from "node:fs";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -52,7 +52,7 @@ import {
 import type { character, groupChat, Message } from "../../../shared/database.ts";
 import { greetingIndex } from "../../../shared/greetings.ts";
 import { HIDDEN_HYDRATION_KINDS } from "../../../shared/jobs.ts";
-import { findOrphanedOverrides, orphanedOverrideEntries } from "../../../shared/lore/overrides.ts";
+import { findOrphanedOverrides, orphanedOverrideEntry } from "../../../shared/lore/overrides.ts";
 import type { HypaV3Preset } from "../../../shared/memory.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -2713,9 +2713,9 @@ export function createResourceStore(options: {
      * Of the character's chats (`chats`, trashed ones included), the ones that name a snapshot stay as
      * they are. With `pin`, each of the others is pinned to the new snapshot, so it keeps the card it
      * had. Without it, they move to `card`: a chat keeps the greeting it showed when `card` has that
-     * text (`transitionGreetingIndex`), and a lore override whose entry `card` lacks is dropped when
-     * `prune` is set. Without `prune`, one such override refuses the whole change, naming every chat
-     * that has one, before anything is written. `fmIndex` is written only when the greeting the chat
+     * text (`transitionGreetingIndex`). Dropping overrides whose entries `card` lacks requires the
+     * matching `pruneToken`. Otherwise the change is refused with a fresh list of affected chats
+     * before anything is written. `fmIndex` is written only when the greeting the chat
      * reads under `card` changes (`greetingIndex`): a missing or out-of-range index that already reads
      * as the right greeting stays as stored, so the chat is not written for it.
      */
@@ -2724,15 +2724,20 @@ export function createResourceStore(options: {
         head: VersionHead,
         chats: readonly CardChat[],
         card: CharacterCardSnapshot,
-        label: string,
-        { pin, prune }: { pin: boolean; prune: boolean },
+        request: CharacterVersionMergeRequest | CharacterVersionActivateRequest,
     ): CharacterVersionMergeAnswer | CharacterVersionOrphanedOverrides {
+        const { snapshotLabel: label, pruneToken: confirmed, ...change } = request;
+        const pin =
+            "existingChatsMode" in change ? change.existingChatsMode === "pinPrevious" : change.pinUnpinnedChats;
         const versionId = randomUUID();
         const displaced = extractCardSnapshot(head.data as CharacterCardSnapshot);
         const lore = Array.isArray(card.globalLore) ? card.globalLore : [];
         const alternates = Array.isArray(card.alternateGreetings) ? card.alternateGreetings.length : 0;
         const writes: CardChatWrite[] = [];
         const orphaned: CharacterVersionOrphanedOverrides["chats"] = [];
+        // Chat edits do not advance the character revisions. Hash the full removals in storage
+        // order so a content-only edit requires review without sending the text back over the wire.
+        const review = createHash("sha256").update(JSON.stringify(change));
         for (const chat of chats) {
             if (chat.characterVersionId !== undefined) continue;
             const fields: CardChatWrite["fields"] = {};
@@ -2743,22 +2748,28 @@ export function createResourceStore(options: {
                 if (greetingIndex(fmIndex, alternates) !== greetingIndex(chat.fmIndex, alternates)) {
                     fields.fmIndex = fmIndex;
                 }
-                const orphans = new Set<unknown>(findOrphanedOverrides(lore, chat.loreOverrides));
-                if (orphans.size > 0 && !prune) {
+                const orphans = findOrphanedOverrides(lore, chat.loreOverrides);
+                if (orphans.length > 0) {
+                    review.update(JSON.stringify([chat.id, chat.name, orphans]));
                     orphaned.push({
                         chatId: chat.id,
                         name: chat.name,
-                        entries: orphanedOverrideEntries(lore, chat.loreOverrides),
+                        entries: orphans.map(orphanedOverrideEntry),
                     });
-                } else if (orphans.size > 0) {
-                    fields.loreOverrides = chat.loreOverrides.filter((override) => !orphans.has(override));
+                    if (confirmed) {
+                        const removed = new Set(orphans);
+                        fields.loreOverrides = chat.loreOverrides.filter((override) => !removed.has(override));
+                    }
                 }
             }
             if (Object.keys(fields).length > 0) {
                 writes.push({ seq: chat.seq, id: chat.id, revision: chat.revision, fields });
             }
         }
-        if (orphaned.length > 0) return { error: "chatLoreOverrideOrphaned", chats: orphaned };
+        if (orphaned.length > 0) {
+            const pruneToken = review.digest("hex");
+            if (confirmed !== pruneToken) return { error: "chatLoreOverrideOrphaned", chats: orphaned, pruneToken };
+        }
 
         const version: CharacterVersionMeta = {
             id: versionId,
@@ -4088,11 +4099,7 @@ export function createResourceStore(options: {
                     target,
                     chats,
                     extractCardSnapshot(source.data as CharacterCardSnapshot),
-                    request.snapshotLabel,
-                    {
-                        pin: request.existingChatsMode === "pinPrevious",
-                        prune: request.pruneOrphanedLoreOverrides === true,
-                    },
+                    request,
                 );
             });
         },
@@ -4125,10 +4132,7 @@ export function createResourceStore(options: {
                 if (!promoted || promoted.characterId !== characterId) {
                     return { error: "characterVersionGone", versionId };
                 }
-                return replaceHeadCard(characterId, head, chats, promoted.card, request.snapshotLabel, {
-                    pin: request.pinUnpinnedChats === true,
-                    prune: request.pruneOrphanedLoreOverrides === true,
-                });
+                return replaceHeadCard(characterId, head, chats, promoted.card, request);
             });
         },
 

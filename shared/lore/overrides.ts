@@ -175,16 +175,19 @@ export function findOrphanedOverrides(
 /** An orphaned override id and display name for a send-refusal message. */
 export type OrphanedOverrideEntry = { id: string; name: string };
 
-/** Orphans named for a refusal; persisted override comments and keys may be missing or non-strings. */
+/** Persisted override comments and keys may be missing or non-strings. */
+export function orphanedOverrideEntry(override: DeepReadonly<ChatLoreOverride>): OrphanedOverrideEntry {
+    const entry = override?.entry;
+    const id = typeof entry?.id === "string" ? entry.id : "";
+    const comment = typeof entry?.comment === "string" ? entry.comment.trim() : "";
+    const key = typeof entry?.key === "string" ? entry.key.trim() : "";
+    return { id, name: comment || key || id };
+}
+
+/** Orphans named for a refusal, in override order. */
 export function orphanedOverrideEntries(
     ownerLore: DeepReadonly<loreBook[]>,
     overrides: DeepReadonly<ChatLoreOverride[]>,
 ): OrphanedOverrideEntry[] {
-    return findOrphanedOverrides(ownerLore, overrides).map((override) => {
-        const entry = override?.entry;
-        const id = typeof entry?.id === "string" ? entry.id : "";
-        const comment = typeof entry?.comment === "string" ? entry.comment.trim() : "";
-        const key = typeof entry?.key === "string" ? entry.key.trim() : "";
-        return { id, name: comment || key || id };
-    });
+    return findOrphanedOverrides(ownerLore, overrides).map(orphanedOverrideEntry);
 }

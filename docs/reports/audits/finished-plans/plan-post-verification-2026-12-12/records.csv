@@ -1,0 +1,1183 @@
+id,rating,original,recordedDisposition,commitsCited
+ASSETS-D1-1,P3,defects-p3.md#L9,high-p3-remediation-2026-12-12.md#L89,b38d1eedb
+ASSETS-D1-2,P3,defects-p3.md#L13,high-p3-remediation-2026-12-12.md#L91,fb4db44b8
+ASSETS-DG-1,P1,defects-p1-p2.md#L9,static-audit-2026-12-10.md#L510,a4e31a64f
+ASSETS-DG-2,P3,defects-p3.md#L17,high-p3-remediation-2026-12-12.md#L93,b38d1eedb
+ASSETS-DG-3,P3,defects-p3.md#L21,high-p3-remediation-2026-12-12.md#L95,b38d1eedb
+ASSETS-E1-1,Med,efficiency.md#L9,performance-cleanup-2026-12-12.md#L30,6767a081a
+ASSETS-E1-2,Low,efficiency.md#L13,performance-cleanup-2026-12-12.md#L352,6767a081a
+ASSETS-E1-3,Low,efficiency.md#L17,performance-cleanup-2026-12-12.md#L354,6767a081a
+ASSETS-E1-4,Low,efficiency.md#L21,performance-cleanup-2026-12-12.md#L356,56be28e66
+ASSETS-E1-5,Low,efficiency.md#L25,performance-cleanup-2026-12-12.md#L358,b9093f698
+ASSETS-E1-6,safe-to-delete,dead-code.md#L9,performance-cleanup-2026-12-12.md#L970,56be28e66
+ASSETS-E1-7,owner-decision,dead-code.md#L25,static-audit-2026-12-10.md#L571,9c221f0d6
+ASSETS-E1-8,test-only,dead-code.md#L21,test-only-review-2026-12-12.md#L26,6db61ab14
+ASSETS-E2-1,Low,efficiency.md#L29,performance-cleanup-2026-12-12.md#L360,56be28e66
+ASSETS-E2-2,safe-to-delete,dead-code.md#L13,performance-cleanup-2026-12-12.md#L972,6767a081a
+ASSETS-E2-3,safe-to-delete,dead-code.md#L17,performance-cleanup-2026-12-12.md#L974,6767a081a
+ASSETS-E2-4,owner-decision,dead-code.md#L29,static-audit-2026-12-10.md#L493,
+ASSETS-E2-5,owner-decision,dead-code.md#L33,static-audit-2026-12-10.md#L494,
+ASSETS-E3-1,Low,efficiency.md#L33,performance-cleanup-2026-12-12.md#L362,56be28e66
+ASSETS-E3-2,Low,efficiency.md#L37,performance-cleanup-2026-12-12.md#L364,6767a081a
+BACKUPHUB-D1-1,P3,defects-p3.md#L30,high-p3-remediation-2026-12-12.md#L99,c212f5978
+BACKUPHUB-D1-2,P3,defects-p3.md#L34,high-p3-remediation-2026-12-12.md#L101,2430757e7
+BACKUPHUB-DG-1,P2,defects-p1-p2.md#L21,static-audit-2026-12-10.md#L663,86546b706 fd7191b27
+BACKUPHUB-DG-2,P2,defects-p1-p2.md#L29,static-audit-2026-12-10.md#L660,7b3c3e06c dd759af21
+BACKUPHUB-DG-3,P3,defects-p3.md#L38,high-p3-remediation-2026-12-12.md#L103,c212f5978
+BACKUPHUB-DG-4,P3,defects-p3.md#L42,high-p3-remediation-2026-12-12.md#L105,86546b706
+BACKUPHUB-E1-1,safe-to-delete,dead-code.md#L42,performance-cleanup-2026-12-12.md#L978,a1a66eaf1
+BACKUPHUB-E1-2,test-only,dead-code.md#L54,test-only-review-2026-12-12.md#L28,98e201ce4
+BACKUPHUB-E1-3,test-only,dead-code.md#L58,test-only-review-2026-12-12.md#L30,98e201ce4
+BACKUPHUB-E1-4,safe-to-delete,dead-code.md#L46,performance-cleanup-2026-12-12.md#L980,a1a66eaf1
+BACKUPHUB-E1-5,Low,efficiency.md#L46,performance-cleanup-2026-12-12.md#L368,443754d6d
+BACKUPHUB-E1-6,Low,efficiency.md#L50,performance-cleanup-2026-12-12.md#L370,8922951ae
+BACKUPHUB-E2-1,Low,efficiency.md#L54,performance-cleanup-2026-12-12.md#L372,8922951ae
+BACKUPHUB-E2-2,safe-to-delete,dead-code.md#L50,performance-cleanup-2026-12-12.md#L982,a1a66eaf1
+BACKUPHUB-E3-1,test-only,dead-code.md#L62,test-only-review-2026-12-12.md#L32,98e201ce4
+BACKUPHUB-E3-2,test-only,dead-code.md#L66,test-only-review-2026-12-12.md#L34,98e201ce4
+BACKUPHUB-EG-1,Low,efficiency.md#L58,performance-cleanup-2026-12-12.md#L374,a0244fc92
+BACKUPHUB-EG-2,Low,efficiency.md#L62,performance-cleanup-2026-12-12.md#L376,eb6c95661 291df4af7
+BACKUPHUB-EG-3,Low,efficiency.md#L66,performance-cleanup-2026-12-12.md#L378,8922951ae
+CBS1-D1-1,P2,defects-p1-p2.md#L40,static-audit-2026-12-10.md#L634,5ddcbf6df
+CBS1-D2-1,P2,defects-p1-p2.md#L48,static-audit-2026-12-10.md#L634,5ddcbf6df
+CBS1-D2-2,P2,defects-p1-p2.md#L56,static-audit-2026-12-10.md#L634,5ddcbf6df
+CBS1-D3-1,P2,defects-p1-p2.md#L64,static-audit-2026-12-10.md#L633,dd33a6f27 ff7eca02f
+CBS1-D3-2,P3,defects-p3.md#L51,high-p3-remediation-2026-12-12.md#L109,7f5a1a0da
+CBS1-D3-3,P3,defects-p3.md#L55,high-p3-remediation-2026-12-12.md#L111,5ddcbf6df
+CBS1-DG-1,P2,defects-p1-p2.md#L72,static-audit-2026-12-10.md#L633,dd33a6f27 ff7eca02f
+CBS1-E1-1,High,efficiency.md#L75,high-p3-remediation-2026-12-12.md#L21,35490a46d
+CBS1-E1-2,Med,efficiency.md#L79,performance-cleanup-2026-12-12.md#L34,69e5085cb b30138238
+CBS1-E1-3,Low,efficiency.md#L91,performance-cleanup-2026-12-12.md#L382,69e5085cb
+CBS1-E1-4,Low,efficiency.md#L95,performance-cleanup-2026-12-12.md#L384,6e1e83597
+CBS1-E1-5,Low,efficiency.md#L99,performance-cleanup-2026-12-12.md#L386,5518230d0
+CBS1-E1-6,safe-to-delete,dead-code.md#L75,performance-cleanup-2026-12-12.md#L986,4328f3d79
+CBS1-E1-7,owner-decision,dead-code.md#L95,static-audit-2026-12-10.md#L566,8890e20c9
+CBS1-E1-8,safe-to-delete,dead-code.md#L79,performance-cleanup-2026-12-12.md#L988,4328f3d79
+CBS1-E2-1,Med,efficiency.md#L83,performance-cleanup-2026-12-12.md#L36,69e5085cb
+CBS1-E2-2,Low,efficiency.md#L103,performance-cleanup-2026-12-12.md#L388,5518230d0
+CBS1-E2-3,safe-to-delete,dead-code.md#L83,performance-cleanup-2026-12-12.md#L990,a78913f9a
+CBS1-E2-4,safe-to-delete,dead-code.md#L87,performance-cleanup-2026-12-12.md#L992,4328f3d79
+CBS1-E3-1,Med,efficiency.md#L87,performance-cleanup-2026-12-12.md#L38,69e5085cb
+CBS1-E3-2,safe-to-delete,dead-code.md#L91,performance-cleanup-2026-12-12.md#L994,69e5085cb
+CBS2-D1-1,P1,defects-p1-p2.md#L82,static-audit-2026-12-10.md#L509,a4e31a64f
+CBS2-D1-2,P2,defects-p1-p2.md#L95,static-audit-2026-12-10.md#L639,413161239
+CBS2-D1-3,P3,defects-p3.md#L64,high-p3-remediation-2026-12-12.md#L115,356c0076f
+CBS2-D1-4,P3,defects-p3.md#L68,static-audit-2026-12-10.md#L540,820b20af6
+CBS2-D1-5,P3,defects-p3.md#L72,high-p3-remediation-2026-12-12.md#L117,1378fae57
+CBS2-D2-1,P2,defects-p1-p2.md#L101,static-audit-2026-12-10.md#L639,413161239
+CBS2-D2-2,P2,defects-p1-p2.md#L107,static-audit-2026-12-10.md#L640,356c0076f
+CBS2-D3-1,P2,defects-p1-p2.md#L112,static-audit-2026-12-10.md#L640,356c0076f
+CBS2-D3-2,P1 (filed as P2),defects-p1-p2.md#L88,static-audit-2026-12-10.md#L539,820b20af6
+CBS2-D3-3,P2,defects-p1-p2.md#L117,static-audit-2026-12-10.md#L641,1378fae57
+CBS2-D3-4,P3,defects-p3.md#L76,high-p3-remediation-2026-12-12.md#L119,6beb2b9f1
+CBS2-DG-1,P2,defects-p1-p2.md#L125,static-audit-2026-12-10.md#L635,b156f324e
+CBS2-DG-2,P2,defects-p1-p2.md#L133,static-audit-2026-12-10.md#L641,1378fae57
+CBS2-DG-3,P2,defects-p1-p2.md#L139,static-audit-2026-12-10.md#L642,ecf2aea4d
+CBS2-E1-1,Med,efficiency.md#L112,performance-cleanup-2026-12-12.md#L42,c937eb1cd
+CBS2-E1-10,test-only,dead-code.md#L136,test-only-review-2026-12-12.md#L216,75de63f90
+CBS2-E1-11,test-only,dead-code.md#L140,test-only-review-2026-12-12.md#L250,75de63f90
+CBS2-E1-12,test-only,dead-code.md#L144,test-only-review-2026-12-12.md#L36,75de63f90
+CBS2-E1-2,Med,efficiency.md#L116,performance-cleanup-2026-12-12.md#L44,413161239 0673923b2
+CBS2-E1-3,Low,efficiency.md#L132,performance-cleanup-2026-12-12.md#L392,0673923b2
+CBS2-E1-4,Low,efficiency.md#L136,performance-cleanup-2026-12-12.md#L394,c584ab04d
+CBS2-E1-5,Low,efficiency.md#L140,performance-cleanup-2026-12-12.md#L396,e152e83cc
+CBS2-E1-6,safe-to-delete,dead-code.md#L104,performance-cleanup-2026-12-12.md#L998,a78913f9a
+CBS2-E1-7,safe-to-delete,dead-code.md#L108,performance-cleanup-2026-12-12.md#L1000,e152e83cc
+CBS2-E1-8,safe-to-delete,dead-code.md#L112,performance-cleanup-2026-12-12.md#L1002,e59441efb
+CBS2-E1-9,safe-to-delete,dead-code.md#L116,performance-cleanup-2026-12-12.md#L1004,a78913f9a
+CBS2-E2-1,Med (filed as High),efficiency.md#L120,performance-cleanup-2026-12-12.md#L46,95cd57c72
+CBS2-E2-2,Low,efficiency.md#L144,performance-cleanup-2026-12-12.md#L398,c937eb1cd
+CBS2-E2-3,Low,efficiency.md#L148,performance-cleanup-2026-12-12.md#L400,c584ab04d
+CBS2-E2-4,safe-to-delete,dead-code.md#L120,performance-cleanup-2026-12-12.md#L1006,e152e83cc
+CBS2-E2-5,safe-to-delete,dead-code.md#L124,performance-cleanup-2026-12-12.md#L1008,c584ab04d
+CBS2-E3-1,Med,efficiency.md#L124,performance-cleanup-2026-12-12.md#L48,5771eb434 95cd57c72
+CBS2-E3-2,Low,efficiency.md#L152,performance-cleanup-2026-12-12.md#L402,be2b4e5be
+CBS2-E3-3,safe-to-delete,dead-code.md#L128,performance-cleanup-2026-12-12.md#L1010,95cd57c72
+CBS2-E3-4,safe-to-delete,dead-code.md#L132,performance-cleanup-2026-12-12.md#L1012,e152e83cc
+CBS2-EG-1,Low,efficiency.md#L156,performance-cleanup-2026-12-12.md#L404,e152e83cc
+CBS2-EG-2,Med,efficiency.md#L128,performance-cleanup-2026-12-12.md#L50,0673923b2
+CHARS1-D1-1,P1 (filed as P2),defects-p1-p2.md#L153,static-audit-2026-12-10.md#L542,ce7a1eea6
+CHARS1-D1-2,P2,defects-p1-p2.md#L159,static-audit-2026-12-10.md#L565,8955ccd13 2a6c56b32 908850d21
+CHARS1-D1-3,P2,defects-p1-p2.md#L164,static-audit-2026-12-10.md#L620,7c832acfe
+CHARS1-D1-4,P3,defects-p3.md#L85,high-p3-remediation-2026-12-12.md#L123,e64827b82
+CHARS1-D2-1,P2,defects-p1-p2.md#L169,static-audit-2026-12-10.md#L590,a79a29847
+CHARS1-D2-2,P3,defects-p3.md#L89,high-p3-remediation-2026-12-12.md#L125,2181e539f
+CHARS1-D3-1,P2,defects-p1-p2.md#L174,static-audit-2026-12-10.md#L598,6ef4408ca 858fd7f92
+CHARS1-D3-2,P3,defects-p3.md#L93,high-p3-remediation-2026-12-12.md#L127,e64827b82
+CHARS1-DG-1,P2,defects-p1-p2.md#L179,static-audit-2026-12-10.md#L618,b317a22cc 89a584f46 efd704901
+CHARS1-DG-2,P2,defects-p1-p2.md#L184,static-audit-2026-12-10.md#L618,b317a22cc 89a584f46 efd704901
+CHARS1-DG-3,P3,defects-p3.md#L97,high-p3-remediation-2026-12-12.md#L129,e64827b82
+CHARS1-DG-4,P3,defects-p3.md#L101,high-p3-remediation-2026-12-12.md#L131,b221c4ae8 7f4fc2f5f
+CHARS1-E1-1,Med,efficiency.md#L165,performance-cleanup-2026-12-12.md#L54,bdc3f6ba3
+CHARS1-E1-2,Low (filed as Med),efficiency.md#L169,performance-cleanup-2026-12-12.md#L408,d8426f698
+CHARS1-E1-3,Low,efficiency.md#L173,performance-cleanup-2026-12-12.md#L410,252d30e7b
+CHARS1-E1-4,safe-to-delete,dead-code.md#L153,performance-cleanup-2026-12-12.md#L1016,252d30e7b
+CHARS1-E1-5,test-only,dead-code.md#L157,test-only-review-2026-12-12.md#L38,2749b43f9
+CHARS1-E2-1,Low,efficiency.md#L177,performance-cleanup-2026-12-12.md#L412,bdc3f6ba3
+CHARS1-E3-2,Low,efficiency.md#L181,performance-cleanup-2026-12-12.md#L414,abe78d27d
+CHARS1-E3-3,Low,efficiency.md#L185,performance-cleanup-2026-12-12.md#L416,abe78d27d
+CHARS2-D1-1,P1 (filed as P2),defects-p1-p2.md#L198,static-audit-2026-12-10.md#L554,88e90730c 3043360e1
+CHARS2-D1-2,P3,defects-p3.md#L110,high-p3-remediation-2026-12-12.md#L135,5aa7d400c
+CHARS2-D1-3,P3,defects-p3.md#L114,high-p3-remediation-2026-12-12.md#L137,5aa7d400c
+CHARS2-D1-4,P2,defects-p1-p2.md#L213,static-audit-2026-12-10.md#L592,b221c4ae8
+CHARS2-D2-1,P2,defects-p1-p2.md#L221,static-audit-2026-12-10.md#L592,b221c4ae8
+CHARS2-D2-2,P1 (filed as P2),defects-p1-p2.md#L205,static-audit-2026-12-10.md#L513,e41433811
+CHARS2-D2-3,P3,defects-p3.md#L118,high-p3-remediation-2026-12-12.md#L139,e6e46cdd4
+CHARS2-D2-4,P3,defects-p3.md#L122,high-p3-remediation-2026-12-12.md#L141,e6e46cdd4
+CHARS2-E1-1,Low,efficiency.md#L194,performance-cleanup-2026-12-12.md#L420,7ba2b09a3
+CHARS2-E1-2,safe-to-delete,dead-code.md#L166,performance-cleanup-2026-12-12.md#L1020,1c22be0f1
+CHARS2-E1-3,safe-to-delete,dead-code.md#L170,performance-cleanup-2026-12-12.md#L1022,7ba2b09a3
+CHARS2-E1-4,safe-to-delete,dead-code.md#L174,performance-cleanup-2026-12-12.md#L1024,1c22be0f1
+CHARS2-E1-5,safe-to-delete,dead-code.md#L178,performance-cleanup-2026-12-12.md#L1026,1c22be0f1
+CHARS2-E1-7,test-only,dead-code.md#L186,test-only-review-2026-12-12.md#L40,2749b43f9
+CHARS2-E1-8,test-only,dead-code.md#L190,test-only-review-2026-12-12.md#L42,2749b43f9
+CHARS2-E1-9,test-only,dead-code.md#L194,test-only-review-2026-12-12.md#L218,2749b43f9
+CHARS2-E2-1,Low,efficiency.md#L198,performance-cleanup-2026-12-12.md#L422,b93a44b68
+CHARS2-E2-2,Low,efficiency.md#L202,performance-cleanup-2026-12-12.md#L424,7ba2b09a3
+CHARS2-E2-3,safe-to-delete,dead-code.md#L182,performance-cleanup-2026-12-12.md#L1028,a57f110de
+CHARS2-E3-1,Low,efficiency.md#L206,performance-cleanup-2026-12-12.md#L426,a57f110de
+CHATSTORE1-D2-1,P3,defects-p3.md#L131,high-p3-remediation-2026-12-12.md#L145,dba851a82
+CHATSTORE1-D3-1,P3,defects-p3.md#L135,high-p3-remediation-2026-12-12.md#L147,8f74a936e
+CHATSTORE1-E1-1,Low,efficiency.md#L215,performance-cleanup-2026-12-12.md#L430,7faa43cb8
+CHATSTORE1-E1-2,Low,efficiency.md#L219,performance-cleanup-2026-12-12.md#L432,7faa43cb8
+CHATSTORE1-E1-3,Low,efficiency.md#L223,performance-cleanup-2026-12-12.md#L434,14c036bc2
+CHATSTORE1-E1-4,test-only,dead-code.md#L203,test-only-review-2026-12-12.md#L44,ef23e3312 fcdfbd8d6
+CHATSTORE2-D1-1,P1 (filed as P2),defects-p1-p2.md#L234,static-audit-2026-12-10.md#L538,b3b6ea5de
+CHATSTORE2-D1-2,P3,defects-p3.md#L144,high-p3-remediation-2026-12-12.md#L151,f6820fe07
+CHATSTORE2-D2-1,P3,defects-p3.md#L148,high-p3-remediation-2026-12-12.md#L153,b49632559
+CHATSTORE2-D2-2,P3,defects-p3.md#L152,high-p3-remediation-2026-12-12.md#L155,f6820fe07
+CHATSTORE2-D2-3,P3,defects-p3.md#L156,high-p3-remediation-2026-12-12.md#L157,f6820fe07
+CHATSTORE2-D3-1,P3,defects-p3.md#L160,high-p3-remediation-2026-12-12.md#L159,b49632559 02803377f
+CHATSTORE2-D3-2,P3,defects-p3.md#L164,high-p3-remediation-2026-12-12.md#L161,f6820fe07
+CHATSTORE2-D3-3,P3,defects-p3.md#L168,high-p3-remediation-2026-12-12.md#L163,cc871a9e6 9b407f90f
+CHATSTORE2-D3-4,P3,defects-p3.md#L172,high-p3-remediation-2026-12-12.md#L165,f6820fe07
+CHATSTORE2-DG-1,P3,defects-p3.md#L176,high-p3-remediation-2026-12-12.md#L167,cc871a9e6
+CHATSTORE2-E1-1,Med,efficiency.md#L232,performance-cleanup-2026-12-12.md#L58,ff9097abf ae3ce0655
+CHATSTORE2-E1-2,Low,efficiency.md#L236,performance-cleanup-2026-12-12.md#L438,9fc933b38
+CHATSTORE2-E1-3,Low,efficiency.md#L240,performance-cleanup-2026-12-12.md#L440,9fc933b38
+CHATSTORE2-E1-4,Low,efficiency.md#L244,performance-cleanup-2026-12-12.md#L442,b4c60943d
+CHATSTORE2-E1-5,Low,efficiency.md#L248,performance-cleanup-2026-12-12.md#L444 test-only-review-2026-12-12.md#L276,ae3ce0655 dfedd6aa1
+CHATSTORE2-E1-6,safe-to-delete,dead-code.md#L212,performance-cleanup-2026-12-12.md#L1032,411b71ce6
+CHATSTORE2-E1-7,test-only,dead-code.md#L216,test-only-review-2026-12-12.md#L46,d50959ac6 5074526ec fcdfbd8d6
+CHATSTORE2-E2-1,Low,efficiency.md#L252,performance-cleanup-2026-12-12.md#L446,9fc933b38
+CHATSTORE2-E3-1,Low,efficiency.md#L256,performance-cleanup-2026-12-12.md#L448,e00a7c5bf
+DIAG1-D1-1,P3,defects-p3.md#L185,high-p3-remediation-2026-12-12.md#L171,032a7e5b1
+DIAG1-D1-2,P3,defects-p3.md#L189,high-p3-remediation-2026-12-12.md#L173,5e3d7a2ab
+DIAG1-D1-3,P3,defects-p3.md#L193,high-p3-remediation-2026-12-12.md#L175,032a7e5b1
+DIAG1-D2-1,P3,defects-p3.md#L197,high-p3-remediation-2026-12-12.md#L177,032a7e5b1
+DIAG1-DG-1,P2,defects-p1-p2.md#L244,static-audit-2026-12-10.md#L664,42397a244
+DIAG1-DG-2,P3,defects-p3.md#L201,high-p3-remediation-2026-12-12.md#L179,5e3d7a2ab
+DIAG1-DG-3,P3,defects-p3.md#L205,high-p3-remediation-2026-12-12.md#L181,5e3d7a2ab
+DIAG1-DG-4,P3,defects-p3.md#L209,high-p3-remediation-2026-12-12.md#L183,032a7e5b1
+DIAG1-E1-1,High,efficiency.md#L265,high-p3-remediation-2026-12-12.md#L23,4701475d9
+DIAG1-E1-10,safe-to-delete,dead-code.md#L225,performance-cleanup-2026-12-12.md#L1036,27e8f63bf
+DIAG1-E1-2,High,efficiency.md#L269,high-p3-remediation-2026-12-12.md#L25,0f7ba967a
+DIAG1-E1-3,Med,efficiency.md#L277,performance-cleanup-2026-12-12.md#L62,5fa01c31a b66f327c7
+DIAG1-E1-4,Med,efficiency.md#L281,performance-cleanup-2026-12-12.md#L64,5fa01c31a
+DIAG1-E1-5,Low,efficiency.md#L285,performance-cleanup-2026-12-12.md#L452,207567555
+DIAG1-E1-6,Low,efficiency.md#L289,performance-cleanup-2026-12-12.md#L454 test-only-review-2026-12-12.md#L278,8cb0f20bb c8f3b2cb7
+DIAG1-E1-7,test-only,dead-code.md#L233,test-only-review-2026-12-12.md#L48,3cb52997b bacc4c09b
+DIAG1-E1-8,test-only,dead-code.md#L237,test-only-review-2026-12-12.md#L50,bacc4c09b
+DIAG1-E1-9,test-only,dead-code.md#L241,test-only-review-2026-12-12.md#L252,6b4c24998
+DIAG1-E2-1,Low,efficiency.md#L293,performance-cleanup-2026-12-12.md#L456,7a8883f31 8cb0f20bb
+DIAG1-E2-2,test-only,dead-code.md#L245,test-only-review-2026-12-12.md#L254,6b4c24998
+DIAG1-E2-3,owner-decision,dead-code.md#L249,static-audit-2026-12-10.md#L491,
+DIAG1-E2-4,safe-to-delete,dead-code.md#L229,performance-cleanup-2026-12-12.md#L1038,27e8f63bf
+DIAG1-E3-1,High,efficiency.md#L273,high-p3-remediation-2026-12-12.md#L27,4701475d9
+DIAG1-EG-1,Low,efficiency.md#L297,performance-cleanup-2026-12-12.md#L458 test-only-review-2026-12-12.md#L280,d381ca607 8cb0f20bb 2f75c70d3 2e89f2cc8
+DIAG1-EG-2,Low,efficiency.md#L301,performance-cleanup-2026-12-12.md#L460 test-only-review-2026-12-12.md#L282,948577fae
+DIAG2-D1-1,P3,defects-p3.md#L218,high-p3-remediation-2026-12-12.md#L187,b428c7198
+DIAG2-DG-1,P3,defects-p3.md#L222,high-p3-remediation-2026-12-12.md#L189,e7b623464
+DIAG2-DG-2,P3,defects-p3.md#L226,high-p3-remediation-2026-12-12.md#L191,42f7388ed b428c7198
+DIAG2-E1-1,Low,efficiency.md#L310,performance-cleanup-2026-12-12.md#L464,9b96773a1
+DIAG2-E1-2,Low,efficiency.md#L314,performance-cleanup-2026-12-12.md#L466,6c633fd73
+DIAG2-E1-3,safe-to-delete,dead-code.md#L258,performance-cleanup-2026-12-12.md#L1042,a8cd798b5
+DIAG2-EG-1,Low,efficiency.md#L318,performance-cleanup-2026-12-12.md#L468,e7b623464
+DRAFT-D1-1,P3,defects-p3.md#L235,high-p3-remediation-2026-12-12.md#L195,5d6434514
+DRAFT-D2-1,P3,defects-p3.md#L239,high-p3-remediation-2026-12-12.md#L197,f12ecfd5c
+DRAFT-D3-1,P3,defects-p3.md#L243,high-p3-remediation-2026-12-12.md#L199,f12ecfd5c
+DRAFT-DG-1,P3,defects-p3.md#L247,high-p3-remediation-2026-12-12.md#L201,d4b5870d1
+DRAFT-E1-1,Med,efficiency.md#L327,performance-cleanup-2026-12-12.md#L68,07d39fee2
+DRAFT-E1-2,Low,efficiency.md#L331,performance-cleanup-2026-12-12.md#L472,c0daeaabc
+DRAFT-E1-3,test-only,dead-code.md#L267,test-only-review-2026-12-12.md#L52,74cf91928
+DRAFT-E2-1,Low (filed as Med),efficiency.md#L335,performance-cleanup-2026-12-12.md#L474,960460469
+DRAFT-E2-2,Low,efficiency.md#L339,performance-cleanup-2026-12-12.md#L476,960460469
+GEN1-D1-1,P2,defects-p1-p2.md#L258,static-audit-2026-12-10.md#L626,0b55b6e61 7717b367b
+GEN1-D2-1,P3,defects-p3.md#L256,high-p3-remediation-2026-12-12.md#L205,ff177f8d4
+GEN1-D3-1,P2,defects-p1-p2.md#L266,static-audit-2026-12-10.md#L626,0b55b6e61 7717b367b
+GEN1-D3-2,P3,defects-p3.md#L260,high-p3-remediation-2026-12-12.md#L207,ff177f8d4
+GEN1-DG-1,P2,defects-p1-p2.md#L274,static-audit-2026-12-10.md#L608,ac2bef8ef 1774b72cb
+GEN1-E1-1,High,efficiency.md#L348,high-p3-remediation-2026-12-12.md#L29,d592ced24
+GEN1-E1-2,Med,efficiency.md#L364,performance-cleanup-2026-12-12.md#L72,b823681ae
+GEN1-E1-3,High,efficiency.md#L352,high-p3-remediation-2026-12-12.md#L31,bb918f7d5
+GEN1-E1-4,Med,efficiency.md#L368,performance-cleanup-2026-12-12.md#L74,b823681ae
+GEN1-E1-5,safe-to-delete,dead-code.md#L276,performance-cleanup-2026-12-12.md#L1046,6be9c5229
+GEN1-E1-6,safe-to-delete,dead-code.md#L280,performance-cleanup-2026-12-12.md#L1048,6be9c5229
+GEN1-E1-7,safe-to-delete,dead-code.md#L284,performance-cleanup-2026-12-12.md#L1050,6be9c5229
+GEN1-E1-8,test-only,dead-code.md#L292,test-only-review-2026-12-12.md#L54,f34e10b83
+GEN1-E2-1,High,efficiency.md#L356,high-p3-remediation-2026-12-12.md#L33,bb918f7d5
+GEN1-E2-2,Med,efficiency.md#L372,performance-cleanup-2026-12-12.md#L76,cbe4d56f7
+GEN1-E3-1,test-only,dead-code.md#L296,test-only-review-2026-12-12.md#L56,c6e40c523
+GEN1-E3-2,Low,efficiency.md#L384,performance-cleanup-2026-12-12.md#L480,a4309b6ee
+GEN1-E3-3,safe-to-delete,dead-code.md#L288,performance-cleanup-2026-12-12.md#L1052,6be9c5229
+GEN1-EG-1,Med,efficiency.md#L376,performance-cleanup-2026-12-12.md#L78,1267bd79d 9103dbc33
+GEN1-EG-2,High,efficiency.md#L360,high-p3-remediation-2026-12-12.md#L35,37863f415
+GEN1-EG-3,Med,efficiency.md#L380,performance-cleanup-2026-12-12.md#L80,1267bd79d 882c7ebd6
+GEN2-D1-1,P2,defects-p1-p2.md#L284,static-audit-2026-12-10.md#L627,6da6ab5c1
+GEN2-D1-2,P3,defects-p3.md#L269,high-p3-remediation-2026-12-12.md#L211,ecec93167
+GEN2-D1-4,P3,defects-p3.md#L273,high-p3-remediation-2026-12-12.md#L213,ecec93167
+GEN2-DG-1,P3,defects-p3.md#L277,high-p3-remediation-2026-12-12.md#L215,0f9141814
+GEN2-E1-1,High,efficiency.md#L393,high-p3-remediation-2026-12-12.md#L37,7f9f32762
+GEN2-E1-2,High,efficiency.md#L397,high-p3-remediation-2026-12-12.md#L39,3c7701985
+GEN2-E1-3,High,efficiency.md#L401,high-p3-remediation-2026-12-12.md#L41,d8d7929f2
+GEN2-E1-4,Med,efficiency.md#L409,performance-cleanup-2026-12-12.md#L84,7780c20ab
+GEN2-E1-5,Med,efficiency.md#L413,performance-cleanup-2026-12-12.md#L86,f3af4a37c
+GEN2-E1-6,test-only,dead-code.md#L313,test-only-review-2026-12-12.md#L58,5cd73f4c4
+GEN2-E1-7,safe-to-delete,dead-code.md#L305,performance-cleanup-2026-12-12.md#L1056,b2b68bbd7
+GEN2-E2-1,High,efficiency.md#L405,high-p3-remediation-2026-12-12.md#L43,5771eb434
+GEN2-E2-2,Med,efficiency.md#L417,performance-cleanup-2026-12-12.md#L88,aa30e152b
+GEN2-E2-3,Low,efficiency.md#L429,performance-cleanup-2026-12-12.md#L484,82bb1f9f6 68cb8c405
+GEN2-E2-4,Low,efficiency.md#L433,performance-cleanup-2026-12-12.md#L486,82bb1f9f6
+GEN2-E2-5,test-only,dead-code.md#L317,test-only-review-2026-12-12.md#L60,5cd73f4c4
+GEN2-E2-6,test-only,dead-code.md#L321,test-only-review-2026-12-12.md#L256,1902fd799
+GEN2-E2-7,safe-to-delete,dead-code.md#L309,performance-cleanup-2026-12-12.md#L1058,af1323032
+GEN2-E3-1,Med,efficiency.md#L421,performance-cleanup-2026-12-12.md#L90,aa30e152b
+GEN2-E3-2,Med,efficiency.md#L425,performance-cleanup-2026-12-12.md#L92,aa30e152b
+GEN2-E3-3,test-only,dead-code.md#L325,test-only-review-2026-12-12.md#L62,1902fd799
+GEN2-EG-1,Low,efficiency.md#L437,performance-cleanup-2026-12-12.md#L488,0f475aab9
+GEN2-EG-2,Low,efficiency.md#L441,performance-cleanup-2026-12-12.md#L490,447d8b272
+GEN2-EG-3,test-only,dead-code.md#L329,test-only-review-2026-12-12.md#L64,4870ae794
+GEN2-EG-4,test-only,dead-code.md#L333,test-only-review-2026-12-12.md#L66,4870ae794
+GEN3-D1-1,P2,defects-p1-p2.md#L296,static-audit-2026-12-10.md#L630,6b751ff37 f8978d0cf
+GEN3-D1-2,P2,defects-p1-p2.md#L302,static-audit-2026-12-10.md#L629,9352b310d 946726e54
+GEN3-D2-1,P2,defects-p1-p2.md#L311,static-audit-2026-12-10.md#L630,6b751ff37 f8978d0cf
+GEN3-D2-2,P3,defects-p3.md#L286,high-p3-remediation-2026-12-12.md#L219,ff177f8d4
+GEN3-D3-1,P2,defects-p1-p2.md#L317,static-audit-2026-12-10.md#L627,6da6ab5c1
+GEN3-D3-2,P2,defects-p1-p2.md#L325,static-audit-2026-12-10.md#L630,6b751ff37 f8978d0cf
+GEN3-D3-3,P3,defects-p3.md#L290,high-p3-remediation-2026-12-12.md#L221,b290f9020
+GEN3-DG-1,P2,defects-p1-p2.md#L333,static-audit-2026-12-10.md#L630,6b751ff37 f8978d0cf
+GEN3-E1-1,High,efficiency.md#L450,high-p3-remediation-2026-12-12.md#L45,5771eb434
+GEN3-E1-2,High,efficiency.md#L454,high-p3-remediation-2026-12-12.md#L47,5771eb434
+GEN3-E1-3,Med,efficiency.md#L458,performance-cleanup-2026-12-12.md#L96,c71c4e9f0
+GEN3-E1-4,Med,efficiency.md#L462,performance-cleanup-2026-12-12.md#L98,63906f401
+GEN3-E1-5,owner-decision,dead-code.md#L362,static-audit-2026-12-10.md#L568,b60eef7c8 1e35a30a6 d9e8649c7
+GEN3-E1-6,test-only,dead-code.md#L342,test-only-review-2026-12-12.md#L68,c6e40c523
+GEN3-E1-7,test-only,dead-code.md#L346,test-only-review-2026-12-12.md#L70,eb70e7c51
+GEN3-E1-8,test-only,dead-code.md#L350,test-only-review-2026-12-12.md#L72,c6e40c523
+GEN3-E2-1,Med,efficiency.md#L466,performance-cleanup-2026-12-12.md#L100,60b650a84
+GEN3-E2-3,test-only,dead-code.md#L354,test-only-review-2026-12-12.md#L74,c6e40c523
+GEN3-E2-4,test-only,dead-code.md#L358,test-only-review-2026-12-12.md#L76,eb70e7c51
+GEN3-E3-1,Med,efficiency.md#L470,performance-cleanup-2026-12-12.md#L102,ecee00426
+GEN3-E3-2,Med,efficiency.md#L474,performance-cleanup-2026-12-12.md#L104,c71c4e9f0
+GEN3-E3-3,Low,efficiency.md#L482,performance-cleanup-2026-12-12.md#L494,60b650a84
+GEN3-E3-4,Low,efficiency.md#L486,performance-cleanup-2026-12-12.md#L496,c71c4e9f0
+GEN3-E3-5,owner-decision,dead-code.md#L366,static-audit-2026-12-10.md#L568,b60eef7c8 1e35a30a6 d9e8649c7
+GEN3-EG-1,Med,efficiency.md#L478,performance-cleanup-2026-12-12.md#L106,5dab2fe29
+GLOBALAPI-D1-1,P3,defects-p3.md#L299,high-p3-remediation-2026-12-12.md#L225,3bf0dd3b7
+GLOBALAPI-D1-2,P3,defects-p3.md#L303,high-p3-remediation-2026-12-12.md#L227,43e9cf481
+GLOBALAPI-D1-3,P3,defects-p3.md#L307,high-p3-remediation-2026-12-12.md#L229,43e9cf481
+GLOBALAPI-D2-1,P2,defects-p1-p2.md#L347,static-audit-2026-12-10.md#L593,4d13afcf5 9bc28b947
+GLOBALAPI-D3-1,P2,defects-p1-p2.md#L352,static-audit-2026-12-10.md#L598,6ef4408ca 858fd7f92
+GLOBALAPI-DG-1,P3,defects-p3.md#L311,high-p3-remediation-2026-12-12.md#L231,43e9cf481
+GLOBALAPI-DG-2,P3,defects-p3.md#L315,high-p3-remediation-2026-12-12.md#L233,3bf0dd3b7 3f1ccd13f 27d1ea0a4
+GLOBALAPI-DG-3,P3,defects-p3.md#L319,high-p3-remediation-2026-12-12.md#L235,43e9cf481
+GLOBALAPI-E1-1,Med,efficiency.md#L495,performance-cleanup-2026-12-12.md#L110,959c8818a
+GLOBALAPI-E1-10,safe-to-delete,dead-code.md#L391,performance-cleanup-2026-12-12.md#L1070,f87529a89
+GLOBALAPI-E1-11,test-only,dead-code.md#L399,test-only-review-2026-12-12.md#L78,27e16eba7
+GLOBALAPI-E1-12,test-only,dead-code.md#L403,test-only-review-2026-12-12.md#L80,ceea1ba3f
+GLOBALAPI-E1-13,test-only,dead-code.md#L407,test-only-review-2026-12-12.md#L82,ceea1ba3f
+GLOBALAPI-E1-2,Med,efficiency.md#L499,performance-cleanup-2026-12-12.md#L112,959c8818a
+GLOBALAPI-E1-3,Low,efficiency.md#L503,performance-cleanup-2026-12-12.md#L500,d4d00ab32
+GLOBALAPI-E1-4,Low,efficiency.md#L507,performance-cleanup-2026-12-12.md#L502,d4d00ab32
+GLOBALAPI-E1-5,Low,efficiency.md#L511,performance-cleanup-2026-12-12.md#L504,8a72ce8e7
+GLOBALAPI-E1-6,safe-to-delete,dead-code.md#L375,performance-cleanup-2026-12-12.md#L1062,f87529a89
+GLOBALAPI-E1-7,safe-to-delete,dead-code.md#L379,performance-cleanup-2026-12-12.md#L1064,f87529a89
+GLOBALAPI-E1-8,safe-to-delete,dead-code.md#L383,performance-cleanup-2026-12-12.md#L1066,f87529a89
+GLOBALAPI-E1-9,safe-to-delete,dead-code.md#L387,performance-cleanup-2026-12-12.md#L1068,f87529a89
+GLOBALAPI-E2-1,test-only,dead-code.md#L411,test-only-review-2026-12-12.md#L84,240eb639e
+GLOBALAPI-E2-2,owner-decision,dead-code.md#L415,static-audit-2026-12-10.md#L567,10091607a
+GLOBALAPI-E2-3,safe-to-delete,dead-code.md#L395,performance-cleanup-2026-12-12.md#L1072,f87529a89
+HISTORY-D1-1,P2,defects-p1-p2.md#L362,static-audit-2026-12-10.md#L564,ef12e739c
+HISTORY-D1-2,P3,defects-p3.md#L328,static-audit-2026-12-10.md#L564,ef12e739c
+HISTORY-D1-3,P3,defects-p3.md#L332,high-p3-remediation-2026-12-12.md#L239,8c3592899
+HISTORY-D2-1,P3,defects-p3.md#L336,static-audit-2026-12-10.md#L564,ef12e739c
+HISTORY-D2-2,P3,defects-p3.md#L340,high-p3-remediation-2026-12-12.md#L241,b1f3333ae
+HISTORY-D2-3,P3,defects-p3.md#L344,high-p3-remediation-2026-12-12.md#L243,b1f3333ae
+HISTORY-D3-1,P2,defects-p1-p2.md#L367,static-audit-2026-12-10.md#L661,c347da884 c7e84314b
+HISTORY-DG-1,P3,defects-p3.md#L348,high-p3-remediation-2026-12-12.md#L245,5f03ca285
+HISTORY-DG-2,P3,defects-p3.md#L352,high-p3-remediation-2026-12-12.md#L247,5f03ca285
+HISTORY-DG-3,P3,defects-p3.md#L356,high-p3-remediation-2026-12-12.md#L249,8c3592899
+HISTORY-E1-1,Low,efficiency.md#L520,performance-cleanup-2026-12-12.md#L508,fea0083d2 e3cfae91d
+HISTORY-E1-2,test-only,dead-code.md#L432,test-only-review-2026-12-12.md#L86,2a77c4d06
+HISTORY-E1-3,test-only,dead-code.md#L436,test-only-review-2026-12-12.md#L88,2a77c4d06
+HISTORY-E1-4,safe-to-delete,dead-code.md#L424,performance-cleanup-2026-12-12.md#L1076,fea0083d2
+HISTORY-E1-5,safe-to-delete,dead-code.md#L428,performance-cleanup-2026-12-12.md#L1078,fea0083d2
+HISTORY-E1-6,test-only,dead-code.md#L440,test-only-review-2026-12-12.md#L236,2a77c4d06
+HISTORY-E2-1,test-only,dead-code.md#L444,test-only-review-2026-12-12.md#L90,2a77c4d06
+HISTORY-E2-2,Low,efficiency.md#L524,performance-cleanup-2026-12-12.md#L510,fea0083d2
+HISTORY-E3-1,Low,efficiency.md#L528,performance-cleanup-2026-12-12.md#L512,ef07b3533
+HISTORY-E3-2,Low,efficiency.md#L532,performance-cleanup-2026-12-12.md#L514 test-only-review-2026-12-12.md#L284,4d5062055 61b2e87dc
+HOST-D1-1,P1,defects-p1-p2.md#L381,static-audit-2026-12-10.md#L524,dbd6e1c3d
+HOST-D1-2,P2,defects-p1-p2.md#L388,static-audit-2026-12-10.md#L662,6dc47618e
+HOST-D1-3,P3,defects-p3.md#L365,high-p3-remediation-2026-12-12.md#L253,97bee00ae
+HOST-D2-1,P2,defects-p1-p2.md#L396,static-audit-2026-12-10.md#L662,6dc47618e
+HOST-D2-2,P3,defects-p3.md#L369,high-p3-remediation-2026-12-12.md#L255,97bee00ae
+HOST-D3-1,P3,defects-p3.md#L373,high-p3-remediation-2026-12-12.md#L257,97bee00ae
+HOST-DG-1,P3,defects-p3.md#L377,high-p3-remediation-2026-12-12.md#L259,97bee00ae
+HOST-E1-1,Low (filed as Med),efficiency.md#L541,performance-cleanup-2026-12-12.md#L518,00b4069d9
+HOST-E1-2,Low,efficiency.md#L545,performance-cleanup-2026-12-12.md#L520,8e37e9900
+HOST-E1-3,Low,efficiency.md#L549,performance-cleanup-2026-12-12.md#L522,3aa35b48c
+HOST-E1-4,Low,efficiency.md#L553,performance-cleanup-2026-12-12.md#L524,00b4069d9
+HOST-E1-5,test-only,dead-code.md#L489,test-only-review-2026-12-12.md#L92,87b94a81a
+HOST-E1-6,safe-to-delete,dead-code.md#L453,performance-cleanup-2026-12-12.md#L1082,3aa35b48c
+HOST-E1-7,safe-to-delete,dead-code.md#L457,performance-cleanup-2026-12-12.md#L1084,87c64d802
+HOST-E2-1,Low,efficiency.md#L557,performance-cleanup-2026-12-12.md#L526,f7ef4c2d1 3aa35b48c
+HOST-E2-2,safe-to-delete,dead-code.md#L461,performance-cleanup-2026-12-12.md#L1086,3aa35b48c
+HOST-E2-3,safe-to-delete,dead-code.md#L465,performance-cleanup-2026-12-12.md#L1088,87c64d802
+HOST-E2-4,safe-to-delete,dead-code.md#L469,performance-cleanup-2026-12-12.md#L1090,87c64d802
+HOST-E2-5,safe-to-delete,dead-code.md#L473,performance-cleanup-2026-12-12.md#L1092,ba32620ad
+HOST-E2-6,safe-to-delete,dead-code.md#L477,performance-cleanup-2026-12-12.md#L1094,ba32620ad
+HOST-E2-7,safe-to-delete,dead-code.md#L481,performance-cleanup-2026-12-12.md#L1096,ba32620ad
+HOST-E3-1,Low,efficiency.md#L561,performance-cleanup-2026-12-12.md#L528,8e37e9900
+HOST-EG-1,safe-to-delete,dead-code.md#L485,performance-cleanup-2026-12-12.md#L1098,8afaf819d
+LIVE-D1-1,P2,defects-p1-p2.md#L410,static-audit-2026-12-10.md#L626,0b55b6e61 7717b367b
+LIVE-D1-2,P3,defects-p3.md#L386,high-p3-remediation-2026-12-12.md#L263,aac22a396
+LIVE-D1-3,P3,defects-p3.md#L390,high-p3-remediation-2026-12-12.md#L265,8f74a936e
+LIVE-D2-1,P2,defects-p1-p2.md#L418,static-audit-2026-12-10.md#L575,97e1cb225 10b2a1b29
+LIVE-D2-2,P3,defects-p3.md#L394,high-p3-remediation-2026-12-12.md#L267,8f74a936e
+LIVE-DG-1,P2,defects-p1-p2.md#L423,static-audit-2026-12-10.md#L665,eb4cc3bc8
+LIVE-DG-2,P2,defects-p1-p2.md#L432,static-audit-2026-12-10.md#L575,97e1cb225 10b2a1b29
+LIVE-E1-1,High (filed as Med),efficiency.md#L570,high-p3-remediation-2026-12-12.md#L49,114c7a8cd
+LIVE-E1-2,Low,efficiency.md#L574,performance-cleanup-2026-12-12.md#L532,7cc906c26
+LIVE-E1-3,safe-to-delete,dead-code.md#L498,performance-cleanup-2026-12-12.md#L1102,7cc906c26
+LIVE-E1-4,test-only,dead-code.md#L502,test-only-review-2026-12-12.md#L258,
+LIVE-E1-5,test-only,dead-code.md#L506,test-only-review-2026-12-12.md#L94,0a2ddc3ee
+LIVE-E2-1,Low,efficiency.md#L578,performance-cleanup-2026-12-12.md#L534,22dd2ed36
+LIVE-E3-1,test-only,dead-code.md#L510,test-only-review-2026-12-12.md#L238,d0ea9e105
+LLM1-D1-1,P2,defects-p1-p2.md#L452,static-audit-2026-12-10.md#L653,86590fbe6 dac32c4f6
+LLM1-D1-2,P2,defects-p1-p2.md#L460,static-audit-2026-12-10.md#L653,86590fbe6 dac32c4f6
+LLM1-D1-3,P2,defects-p1-p2.md#L465,static-audit-2026-12-10.md#L653,86590fbe6 dac32c4f6
+LLM1-D1-4,P2,defects-p1-p2.md#L473,static-audit-2026-12-10.md#L591,df20fba22 6497667a1 cbf901107
+LLM1-D1-5,P3,defects-p3.md#L403,high-p3-remediation-2026-12-12.md#L271,de54bbabd
+LLM1-D2-1,P2,defects-p1-p2.md#L481,static-audit-2026-12-10.md#L652,17735e8fb
+LLM1-D2-2,P1 (filed as P2),defects-p1-p2.md#L445,static-audit-2026-12-10.md#L527,b0c5b5551
+LLM1-D2-3,P2,defects-p1-p2.md#L489,static-audit-2026-12-10.md#L591,df20fba22 6497667a1 cbf901107
+LLM1-D3-1,P2,defects-p1-p2.md#L497,static-audit-2026-12-10.md#L591,df20fba22 6497667a1 cbf901107
+LLM1-D3-2,P2,defects-p1-p2.md#L505,static-audit-2026-12-10.md#L591,df20fba22 6497667a1 cbf901107
+LLM1-D3-3,P2,defects-p1-p2.md#L510,static-audit-2026-12-10.md#L591,df20fba22 6497667a1 cbf901107
+LLM1-DG-1,P2,defects-p1-p2.md#L515,static-audit-2026-12-10.md#L652,17735e8fb
+LLM1-DG-2,P2,defects-p1-p2.md#L520,static-audit-2026-12-10.md#L652,17735e8fb
+LLM1-DG-3,P2,defects-p1-p2.md#L528,static-audit-2026-12-10.md#L653,86590fbe6 dac32c4f6
+LLM1-DG-4,P3,defects-p3.md#L407,high-p3-remediation-2026-12-12.md#L273,b712915c4
+LLM1-DG-5,P3,defects-p3.md#L411,high-p3-remediation-2026-12-12.md#L275,b712915c4
+LLM1-DG-6,P3,defects-p3.md#L415,high-p3-remediation-2026-12-12.md#L277,de54bbabd
+LLM1-E1-1,High,efficiency.md#L587,high-p3-remediation-2026-12-12.md#L51,1e62e1202
+LLM1-E1-2,Med,efficiency.md#L591,performance-cleanup-2026-12-12.md#L116,1a2824dc2 4cef7020d
+LLM1-E1-3,Low,efficiency.md#L599,performance-cleanup-2026-12-12.md#L538,ccef3b1eb
+LLM1-E1-4,Low,efficiency.md#L603,performance-cleanup-2026-12-12.md#L540,ccef3b1eb
+LLM1-E1-5,Low,efficiency.md#L607,performance-cleanup-2026-12-12.md#L542,dac32c4f6
+LLM1-E1-6,safe-to-delete,dead-code.md#L519,performance-cleanup-2026-12-12.md#L1106,30b849a6d
+LLM1-E1-7,safe-to-delete,dead-code.md#L523,performance-cleanup-2026-12-12.md#L1108,30b849a6d
+LLM1-E1-8,test-only,dead-code.md#L539,test-only-review-2026-12-12.md#L96,cd961ea32
+LLM1-E1-9,safe-to-delete,dead-code.md#L527,performance-cleanup-2026-12-12.md#L1110,30b849a6d
+LLM1-E2-1,Med,efficiency.md#L595,performance-cleanup-2026-12-12.md#L118,1a2824dc2 4cef7020d a368c8f16
+LLM1-E2-2,safe-to-delete,dead-code.md#L531,performance-cleanup-2026-12-12.md#L1112,ccef3b1eb
+LLM1-E3-1,Low,efficiency.md#L611,performance-cleanup-2026-12-12.md#L544,cfe350b12
+LLM1-E3-2,safe-to-delete,dead-code.md#L535,performance-cleanup-2026-12-12.md#L1114,30b849a6d
+LLM2-D1-1,P1 (filed as P2),defects-p1-p2.md#L538,static-audit-2026-12-10.md#L506,933a78f90
+LLM2-D1-2,P2,defects-p1-p2.md#L557,static-audit-2026-12-10.md#L654,732d7a04f 354628560
+LLM2-D1-3,P2,defects-p1-p2.md#L562,static-audit-2026-12-10.md#L609,42eb151be
+LLM2-D1-4,P2,defects-p1-p2.md#L566,static-audit-2026-12-10.md#L603,1be2c0ef2 d971f895d 4e5be02a8
+LLM2-D1-5,P3,defects-p3.md#L424,high-p3-remediation-2026-12-12.md#L281,b0ad08dc3
+LLM2-D1-6,P3,defects-p3.md#L428,high-p3-remediation-2026-12-12.md#L283,1bf395994
+LLM2-D2-1,P1 (filed as P2),defects-p1-p2.md#L544,static-audit-2026-12-10.md#L507,933a78f90
+LLM2-D2-2,P2,defects-p1-p2.md#L571,static-audit-2026-12-10.md#L603,1be2c0ef2 d971f895d 4e5be02a8
+LLM2-D2-3,P3,defects-p3.md#L432,high-p3-remediation-2026-12-12.md#L285,b0ad08dc3
+LLM2-D3-1,P1 (filed as P2),defects-p1-p2.md#L551,static-audit-2026-12-10.md#L508,933a78f90
+LLM2-D3-2,P2,defects-p1-p2.md#L579,static-audit-2026-12-10.md#L610,f2ad805b4
+LLM2-DG-1,P3,defects-p3.md#L436,high-p3-remediation-2026-12-12.md#L287,1bf395994
+LLM2-DG-2,P3,defects-p3.md#L440,high-p3-remediation-2026-12-12.md#L289,b0ad08dc3
+LLM2-E1-1,High (filed as Med),efficiency.md#L620,high-p3-remediation-2026-12-12.md#L53,0f7ba967a
+LLM2-E1-10,safe-to-delete,dead-code.md#L560,performance-cleanup-2026-12-12.md#L1124,30b849a6d
+LLM2-E1-11,test-only,dead-code.md#L580,test-only-review-2026-12-12.md#L240,f6be61711
+LLM2-E1-2,Low,efficiency.md#L624,performance-cleanup-2026-12-12.md#L548,6adf194dd
+LLM2-E1-3,Low,efficiency.md#L628,performance-cleanup-2026-12-12.md#L550,6adf194dd
+LLM2-E1-4,Low,efficiency.md#L632,performance-cleanup-2026-12-12.md#L552,469898d5c
+LLM2-E1-5,safe-to-delete,dead-code.md#L548,performance-cleanup-2026-12-12.md#L1118,6adf194dd
+LLM2-E1-6,owner-decision,dead-code.md#L584,static-audit-2026-12-10.md#L569,134eeab6b
+LLM2-E1-7,safe-to-delete,dead-code.md#L552,performance-cleanup-2026-12-12.md#L1120,201d737d9
+LLM2-E1-8,owner-decision,dead-code.md#L588,static-audit-2026-12-10.md#L570,a96873f57
+LLM2-E1-9,safe-to-delete,dead-code.md#L556,performance-cleanup-2026-12-12.md#L1122,ca83c8578
+LLM2-E2-1,Low,efficiency.md#L636,performance-cleanup-2026-12-12.md#L554,469898d5c
+LLM2-E2-2,Low,efficiency.md#L640,performance-cleanup-2026-12-12.md#L556,469898d5c
+LLM2-E2-3,safe-to-delete,dead-code.md#L564,performance-cleanup-2026-12-12.md#L1126,6adf194dd
+LLM2-E2-4,owner-decision,dead-code.md#L592,static-audit-2026-12-10.md#L569,134eeab6b
+LLM2-E2-5,safe-to-delete,dead-code.md#L568,performance-cleanup-2026-12-12.md#L1128,30b849a6d
+LLM2-E2-6,safe-to-delete,dead-code.md#L572,performance-cleanup-2026-12-12.md#L1130,30b849a6d
+LLM2-E3-1,Low,efficiency.md#L644,performance-cleanup-2026-12-12.md#L558,1bf395994
+LLM2-E3-2,safe-to-delete,dead-code.md#L576,performance-cleanup-2026-12-12.md#L1132,ca83c8578
+LLM2-EG-1,Low,efficiency.md#L648,performance-cleanup-2026-12-12.md#L560,ca83c8578
+LLM3-D1-1,P2,defects-p1-p2.md#L592,static-audit-2026-12-10.md#L655,c0f1cf805 6bcf6d225
+LLM3-D1-2,P3,defects-p3.md#L449,high-p3-remediation-2026-12-12.md#L293,1be2c0ef2
+LLM3-D1-3,P3,defects-p3.md#L453,high-p3-remediation-2026-12-12.md#L295,7f6f46e99
+LLM3-D2-1,P2,defects-p1-p2.md#L600,static-audit-2026-12-10.md#L654,732d7a04f 354628560
+LLM3-D2-2,P3,defects-p3.md#L457,high-p3-remediation-2026-12-12.md#L297,7f6f46e99
+LLM3-D2-3,P3,defects-p3.md#L461,high-p3-remediation-2026-12-12.md#L299,9d3f18024 cf62218ab
+LLM3-DG-1,P2,defects-p1-p2.md#L608,static-audit-2026-12-10.md#L573,54f56ec85
+LLM3-DG-2,P3,defects-p3.md#L465,high-p3-remediation-2026-12-12.md#L301,9d3f18024 8fed85419 8cef96d71
+LLM3-DG-3,P3,defects-p3.md#L469,high-p3-remediation-2026-12-12.md#L303,cf62218ab 00bb3afed
+LLM3-DG-4,P3,defects-p3.md#L473,high-p3-remediation-2026-12-12.md#L305,2c83d179e
+LLM3-DG-5,P3,defects-p3.md#L477,high-p3-remediation-2026-12-12.md#L307,bb496aecc
+LLM3-E1-1,Med,efficiency.md#L657,performance-cleanup-2026-12-12.md#L122,ac0d5affe
+LLM3-E1-10,safe-to-delete,dead-code.md#L613,performance-cleanup-2026-12-12.md#L1142,82a3f0d76
+LLM3-E1-11,safe-to-delete,dead-code.md#L617,performance-cleanup-2026-12-12.md#L1144,82a3f0d76
+LLM3-E1-12,safe-to-delete,dead-code.md#L621,performance-cleanup-2026-12-12.md#L1146,dcb72e6e9
+LLM3-E1-2,Low,efficiency.md#L661,performance-cleanup-2026-12-12.md#L564,f4af05d6e
+LLM3-E1-3,Low,efficiency.md#L665,performance-cleanup-2026-12-12.md#L566,f4af05d6e
+LLM3-E1-4,Low,efficiency.md#L669,performance-cleanup-2026-12-12.md#L568,f4af05d6e
+LLM3-E1-5,Low,efficiency.md#L673,performance-cleanup-2026-12-12.md#L570,82bc15e0b
+LLM3-E1-6,Low,efficiency.md#L677,performance-cleanup-2026-12-12.md#L572,82bc15e0b
+LLM3-E1-7,safe-to-delete,dead-code.md#L601,performance-cleanup-2026-12-12.md#L1136,c3b11a44d
+LLM3-E1-8,safe-to-delete,dead-code.md#L605,performance-cleanup-2026-12-12.md#L1138,dcb72e6e9
+LLM3-E1-9,safe-to-delete,dead-code.md#L609,performance-cleanup-2026-12-12.md#L1140,82a3f0d76
+LLM3-E2-1,test-only,dead-code.md#L633,test-only-review-2026-12-12.md#L98,1dbeca4e4
+LLM3-E2-2,safe-to-delete,dead-code.md#L625,performance-cleanup-2026-12-12.md#L1148,dcb72e6e9
+LLM3-E2-3,safe-to-delete,dead-code.md#L629,performance-cleanup-2026-12-12.md#L1150,82a3f0d76
+LLM3-E2-4,Low,efficiency.md#L681,performance-cleanup-2026-12-12.md#L574,f4af05d6e
+LLM3-E3-1,test-only,dead-code.md#L637,test-only-review-2026-12-12.md#L100,1dbeca4e4
+LOREOOC-D1-1,P2,defects-p1-p2.md#L634,static-audit-2026-12-10.md#L589,8fe2a53dc e5eaac2d8
+LOREOOC-D1-2,P3,defects-p3.md#L486,high-p3-remediation-2026-12-12.md#L311,239681e14
+LOREOOC-D2-1,P1 (filed as P2),defects-p1-p2.md#L621,static-audit-2026-12-10.md#L532,6ce211e91
+LOREOOC-D2-2,P2,defects-p1-p2.md#L642,static-audit-2026-12-10.md#L589,8fe2a53dc e5eaac2d8
+LOREOOC-D2-3,P1 (filed as P2),defects-p1-p2.md#L628,static-audit-2026-12-10.md#L533,6ce211e91
+LOREOOC-D3-1,P2,defects-p1-p2.md#L647,static-audit-2026-12-10.md#L589,8fe2a53dc e5eaac2d8
+LOREOOC-DG-1,P2,defects-p1-p2.md#L652,static-audit-2026-12-10.md#L565,8955ccd13 2a6c56b32 908850d21
+LOREOOC-DG-2,P2,defects-p1-p2.md#L657,static-audit-2026-12-10.md#L589,8fe2a53dc e5eaac2d8
+LOREOOC-E1-1,Med,efficiency.md#L690,performance-cleanup-2026-12-12.md#L126,6f678c24c
+LOREOOC-E1-2,Med,efficiency.md#L694,performance-cleanup-2026-12-12.md#L128,3e271cbd1
+LOREOOC-E1-3,Low,efficiency.md#L698,performance-cleanup-2026-12-12.md#L578,c1dcedcea
+LOREOOC-E1-4,Low,efficiency.md#L702,performance-cleanup-2026-12-12.md#L580,9edc8bbc2
+LOREOOC-E1-5,Low,efficiency.md#L706,performance-cleanup-2026-12-12.md#L582,9edc8bbc2
+LOREOOC-E1-6,Low,efficiency.md#L710,performance-cleanup-2026-12-12.md#L584,9df3f052e
+LOREOOC-E1-7,Low,efficiency.md#L714,performance-cleanup-2026-12-12.md#L586,9df3f052e
+LOREOOC-E1-8,Low,efficiency.md#L718,performance-cleanup-2026-12-12.md#L588,9df3f052e
+LOREOOC-E1-9,Low,efficiency.md#L722,performance-cleanup-2026-12-12.md#L590,c1dcedcea fb5b11dbf
+LOREOOC-E2-1,Low,efficiency.md#L726,performance-cleanup-2026-12-12.md#L592,9df3f052e
+LOREOOC-E2-2,Low,efficiency.md#L730,performance-cleanup-2026-12-12.md#L594,c1dcedcea
+LOREOOC-E2-3,test-only,dead-code.md#L650,test-only-review-2026-12-12.md#L102,5b54b827d
+LOREOOC-E3-1,safe-to-delete,dead-code.md#L646,performance-cleanup-2026-12-12.md#L1154,c1dcedcea
+LOREOOC-EG-1,owner-decision,dead-code.md#L654,static-audit-2026-12-10.md#L565,8955ccd13 2a6c56b32 908850d21
+LOREOOC-EG-2,owner-decision,dead-code.md#L658,static-audit-2026-12-10.md#L565,8955ccd13 2a6c56b32 908850d21
+MCP-D1-1,P2,defects-p1-p2.md#L684,static-audit-2026-12-10.md#L624,d19da2a21
+MCP-D1-2,P1,defects-p1-p2.md#L667,static-audit-2026-12-10.md#L541,ce7a1eea6
+MCP-D1-3,P2,defects-p1-p2.md#L688,static-audit-2026-12-10.md#L623,7ea854298
+MCP-D1-4,P2,defects-p1-p2.md#L692,static-audit-2026-12-10.md#L594,fc60e5842
+MCP-D1-5,P2,defects-p1-p2.md#L696,static-audit-2026-12-10.md#L515,28f1415f1
+MCP-D1-6,P3,defects-p3.md#L495,high-p3-remediation-2026-12-12.md#L315,69628d8e8
+MCP-D1-7,P3,defects-p3.md#L499,high-p3-remediation-2026-12-12.md#L317,d5c1b727f
+MCP-D1-8,P3,defects-p3.md#L503,high-p3-remediation-2026-12-12.md#L319,d5c1b727f
+MCP-D1-9,P3,defects-p3.md#L507,high-p3-remediation-2026-12-12.md#L321,54f56ec85 3e933e784 e40d1693a
+MCP-D2-1,P1 (filed as P2),defects-p1-p2.md#L672,static-audit-2026-12-10.md#L555,26b3b06ff
+MCP-D2-2,P2,defects-p1-p2.md#L703,static-audit-2026-12-10.md#L623,7ea854298
+MCP-D2-3,P2,defects-p1-p2.md#L710,static-audit-2026-12-10.md#L573,54f56ec85
+MCP-D2-4,P3,defects-p3.md#L511,high-p3-remediation-2026-12-12.md#L323,e93395cf8 65d23f9ee
+MCP-D2-5,P3,defects-p3.md#L515,high-p3-remediation-2026-12-12.md#L325,e93395cf8
+MCP-D2-6,P3,defects-p3.md#L519,static-audit-2026-12-10.md#L674,7ea854298
+MCP-D2-7,P3,defects-p3.md#L523,high-p3-remediation-2026-12-12.md#L327,d5c1b727f
+MCP-D2-8,P3,defects-p3.md#L527,high-p3-remediation-2026-12-12.md#L329,3e933e784
+MCP-D3-1,P2,defects-p1-p2.md#L717,static-audit-2026-12-10.md#L624,d19da2a21
+MCP-DG-2,P3,defects-p3.md#L531,high-p3-remediation-2026-12-12.md#L331,d5c1b727f
+MCP-DG-3,P1 (filed as P2),defects-p1-p2.md#L678,static-audit-2026-12-10.md#L556,781808b02
+MCP-DG-4,P2,defects-p1-p2.md#L721,static-audit-2026-12-10.md#L624,d19da2a21
+MCP-DG-5,P3,defects-p3.md#L535,high-p3-remediation-2026-12-12.md#L333,8395454e2
+MCP-DG-7,P3,defects-p3.md#L539,high-p3-remediation-2026-12-12.md#L335,8395454e2
+MCP-E1-1,Med,efficiency.md#L739,performance-cleanup-2026-12-12.md#L132,04bfaa910
+MCP-E1-10,safe-to-delete,dead-code.md#L667,performance-cleanup-2026-12-12.md#L1158,b4d479734
+MCP-E1-11,test-only,dead-code.md#L679,test-only-review-2026-12-12.md#L104,214d9ad9f
+MCP-E1-12,safe-to-delete,dead-code.md#L671,performance-cleanup-2026-12-12.md#L1160,b4d479734
+MCP-E1-13,safe-to-delete,dead-code.md#L675,performance-cleanup-2026-12-12.md#L1162,b4d479734
+MCP-E1-2,Low (filed as Med),efficiency.md#L743,performance-cleanup-2026-12-12.md#L598 test-only-review-2026-12-12.md#L286,8106aa7df
+MCP-E1-3,Low (filed as Med),efficiency.md#L747,performance-cleanup-2026-12-12.md#L600 test-only-review-2026-12-12.md#L288,616f984c6 f2303c412
+MCP-E1-4,Low,efficiency.md#L751,performance-cleanup-2026-12-12.md#L602,932bf561f 2e3fd9669
+MCP-E1-5,Low,efficiency.md#L755,performance-cleanup-2026-12-12.md#L604,932bf561f 2a31af37e
+MCP-E1-6,Low,efficiency.md#L759,performance-cleanup-2026-12-12.md#L606 test-only-review-2026-12-12.md#L290,616f984c6 dddca23a6 5650ad3cf
+MCP-E1-7,Low,efficiency.md#L763,performance-cleanup-2026-12-12.md#L608,616f984c6
+MCP-E1-8,Low,efficiency.md#L767,performance-cleanup-2026-12-12.md#L610,616f984c6
+MCP-E1-9,Low,efficiency.md#L771,performance-cleanup-2026-12-12.md#L612,616f984c6
+MCP-E2-1,Low,efficiency.md#L775,performance-cleanup-2026-12-12.md#L614,616f984c6
+MCP-E2-2,Low,efficiency.md#L779,performance-cleanup-2026-12-12.md#L616,932bf561f 616f984c6
+MCP-E2-3,Low,efficiency.md#L783,performance-cleanup-2026-12-12.md#L618,932bf561f
+MCP-E2-4,test-only,dead-code.md#L683,test-only-review-2026-12-12.md#L106,214d9ad9f
+MCP-E3-1,Low,efficiency.md#L787,performance-cleanup-2026-12-12.md#L620,8106aa7df
+MCP-E3-2,Low,efficiency.md#L791,performance-cleanup-2026-12-12.md#L622,616f984c6
+MEDIA-D1-1,P1 (filed as P2),defects-p1-p2.md#L734,static-audit-2026-12-10.md#L562,aac1980d9
+MEDIA-D1-10,P3,defects-p3.md#L572,high-p3-remediation-2026-12-12.md#L349,3de003417
+MEDIA-D1-11,P3,defects-p3.md#L576,high-p3-remediation-2026-12-12.md#L351,29f791333
+MEDIA-D1-12,P3,defects-p3.md#L580,high-p3-remediation-2026-12-12.md#L353,b028dd464 0fd99746d
+MEDIA-D1-2,P1 (filed as P2),defects-p1-p2.md#L741,static-audit-2026-12-10.md#L562,aac1980d9
+MEDIA-D1-3,P2,defects-p1-p2.md#L748,static-audit-2026-12-10.md#L595,d365966ce
+MEDIA-D1-4,P3,defects-p3.md#L548,high-p3-remediation-2026-12-12.md#L339,46756ab5d
+MEDIA-D1-5,P3,defects-p3.md#L552,high-p3-remediation-2026-12-12.md#L341,ca7e68ecf
+MEDIA-D1-6,P3,defects-p3.md#L556,high-p3-remediation-2026-12-12.md#L343,dd9045568
+MEDIA-D1-7,P3,defects-p3.md#L560,high-p3-remediation-2026-12-12.md#L345,73c3dc1e5
+MEDIA-D1-8,P3,defects-p3.md#L564,static-audit-2026-12-10.md#L562,aac1980d9
+MEDIA-D1-9,P3,defects-p3.md#L568,high-p3-remediation-2026-12-12.md#L347,73c3dc1e5 8a72ce8e7 8b268b175
+MEDIA-D2-1,P3,defects-p3.md#L584,high-p3-remediation-2026-12-12.md#L355,37239fe1f
+MEDIA-D2-2,P3,defects-p3.md#L588,high-p3-remediation-2026-12-12.md#L357,37239fe1f
+MEDIA-D2-3,P3,defects-p3.md#L592,high-p3-remediation-2026-12-12.md#L359,dd9045568
+MEDIA-D2-4,P3,defects-p3.md#L596,high-p3-remediation-2026-12-12.md#L361,3de003417
+MEDIA-D2-5,P3,defects-p3.md#L600,high-p3-remediation-2026-12-12.md#L363,3de003417
+MEDIA-D2-6,P3,defects-p3.md#L604,high-p3-remediation-2026-12-12.md#L365,ca7e68ecf
+MEDIA-D3-1,P3,defects-p3.md#L608,high-p3-remediation-2026-12-12.md#L367,73c3dc1e5
+MEDIA-D3-2,P3,defects-p3.md#L612,high-p3-remediation-2026-12-12.md#L369,dd9045568
+MEDIA-D3-3,P3,defects-p3.md#L616,high-p3-remediation-2026-12-12.md#L371,dd9045568
+MEDIA-D3-4,P3,defects-p3.md#L620,high-p3-remediation-2026-12-12.md#L373,b028dd464
+MEDIA-DG-1,P2,defects-p1-p2.md#L756,static-audit-2026-12-10.md#L649,79001c574 9e759fba1
+MEDIA-DG-2,P3,defects-p3.md#L624,high-p3-remediation-2026-12-12.md#L375,004b66381
+MEDIA-DG-3,P3,defects-p3.md#L628,high-p3-remediation-2026-12-12.md#L377,004b66381
+MEDIA-DG-4,P3,defects-p3.md#L632,high-p3-remediation-2026-12-12.md#L379,3de003417
+MEDIA-DG-5,P3,defects-p3.md#L636,high-p3-remediation-2026-12-12.md#L381,3de003417
+MEDIA-E1-1,Med,efficiency.md#L800,performance-cleanup-2026-12-12.md#L136,85acb175e
+MEDIA-E1-10,safe-to-delete,dead-code.md#L692,performance-cleanup-2026-12-12.md#L1166,5e000df6c cad47a591
+MEDIA-E1-11,safe-to-delete,dead-code.md#L696,performance-cleanup-2026-12-12.md#L1168,3da5a8c05
+MEDIA-E1-12,safe-to-delete,dead-code.md#L700,performance-cleanup-2026-12-12.md#L1170,1342404d9
+MEDIA-E1-13,test-only,dead-code.md#L708,test-only-review-2026-12-12.md#L108,f34bef21b
+MEDIA-E1-14,test-only,dead-code.md#L712,test-only-review-2026-12-12.md#L110,f34bef21b
+MEDIA-E1-15,safe-to-delete,dead-code.md#L704,performance-cleanup-2026-12-12.md#L1172,5e000df6c
+MEDIA-E1-2,Med,efficiency.md#L804,performance-cleanup-2026-12-12.md#L138,3da5a8c05
+MEDIA-E1-4,Med,efficiency.md#L808,performance-cleanup-2026-12-12.md#L140,452e28836
+MEDIA-E1-5,Med,efficiency.md#L812,performance-cleanup-2026-12-12.md#L142,d65435c7d
+MEDIA-E1-6,Low,efficiency.md#L824,performance-cleanup-2026-12-12.md#L626,cad47a591
+MEDIA-E1-7,Low,efficiency.md#L828,performance-cleanup-2026-12-12.md#L628,5e000df6c a49e6c3f5
+MEDIA-E1-8,Low,efficiency.md#L832,performance-cleanup-2026-12-12.md#L630,3edae13fb
+MEDIA-E1-9,Low,efficiency.md#L836,static-audit-2026-12-10.md#L562,aac1980d9
+MEDIA-E2-1,Low,efficiency.md#L840,performance-cleanup-2026-12-12.md#L632,3edae13fb
+MEDIA-E2-2,Low,efficiency.md#L844,performance-cleanup-2026-12-12.md#L634,3da5a8c05
+MEDIA-E2-3,Low,efficiency.md#L848,performance-cleanup-2026-12-12.md#L636,3edae13fb
+MEDIA-E3-1,Med,efficiency.md#L816,performance-cleanup-2026-12-12.md#L144,a49e6c3f5
+MEDIA-E3-2,Low,efficiency.md#L852,performance-cleanup-2026-12-12.md#L638,3de003417
+MEDIA-EG-1,Med,efficiency.md#L820,static-audit-2026-12-10.md#L677,79001c574
+MEM1-D1-2,P2,defects-p1-p2.md#L769,static-audit-2026-12-10.md#L600,8fac78551 7e55d00db
+MEM1-D1-3,P2,defects-p1-p2.md#L774,static-audit-2026-12-10.md#L648,97ee57998
+MEM1-D1-4,P3,defects-p3.md#L645,high-p3-remediation-2026-12-12.md#L385,e35d6de0f
+MEM1-D2-1,P2,defects-p1-p2.md#L782,static-audit-2026-12-10.md#L600,8fac78551 7e55d00db
+MEM1-D2-2,P3,defects-p3.md#L649,high-p3-remediation-2026-12-12.md#L387,e35d6de0f
+MEM1-D3-1,P3,defects-p3.md#L653,high-p3-remediation-2026-12-12.md#L389,d52aa7964
+MEM1-DG-2,P3,defects-p3.md#L657,high-p3-remediation-2026-12-12.md#L391,87715228a
+MEM1-DG-3,P3,defects-p3.md#L661,high-p3-remediation-2026-12-12.md#L393,1925f609f
+MEM1-DG-4,P3,defects-p3.md#L665,high-p3-remediation-2026-12-12.md#L395,6c3a9cb58
+MEM1-E1-1,High,efficiency.md#L861,high-p3-remediation-2026-12-12.md#L55,1925f609f
+MEM1-E1-10,safe-to-delete,dead-code.md#L725,performance-cleanup-2026-12-12.md#L1178,d3f265b92
+MEM1-E1-2,High,efficiency.md#L865,high-p3-remediation-2026-12-12.md#L57,aed9857cb
+MEM1-E1-3,Med,efficiency.md#L877,performance-cleanup-2026-12-12.md#L148,97ee57998
+MEM1-E1-4,Med,efficiency.md#L881,performance-cleanup-2026-12-12.md#L150,6251a49ae
+MEM1-E1-5,Med,efficiency.md#L885,performance-cleanup-2026-12-12.md#L152,6251a49ae
+MEM1-E1-6,Med,efficiency.md#L889,performance-cleanup-2026-12-12.md#L154,9103dbc33
+MEM1-E1-7,Low,efficiency.md#L897,performance-cleanup-2026-12-12.md#L642,9103dbc33
+MEM1-E1-8,test-only,dead-code.md#L729,test-only-review-2026-12-12.md#L220,ca3744d0e
+MEM1-E1-9,safe-to-delete,dead-code.md#L721,performance-cleanup-2026-12-12.md#L1176,30a87cd63
+MEM1-E2-1,High,efficiency.md#L869,high-p3-remediation-2026-12-12.md#L59,039c67a88 91d55eba2
+MEM1-E2-2,Low,efficiency.md#L901,performance-cleanup-2026-12-12.md#L644,d3f265b92
+MEM1-E2-3,owner-decision,dead-code.md#L733,static-audit-2026-12-10.md#L576,a15c7e076
+MEM1-E3-1,Med,efficiency.md#L893,performance-cleanup-2026-12-12.md#L156,cdaaa7ec4
+MEM1-EG-1,High,efficiency.md#L873,high-p3-remediation-2026-12-12.md#L61,039c67a88
+MEM2-D1-1,P2,defects-p1-p2.md#L795,static-audit-2026-12-10.md#L585,0cad53e48
+MEM2-D1-2,P2,defects-p1-p2.md#L800,static-audit-2026-12-10.md#L585,0cad53e48
+MEM2-D1-3,P3,defects-p3.md#L674,high-p3-remediation-2026-12-12.md#L399,41d5eb52a
+MEM2-D1-4,P3,defects-p3.md#L678,high-p3-remediation-2026-12-12.md#L401,9d1d9a499
+MEM2-D1-5,P3,defects-p3.md#L682,high-p3-remediation-2026-12-12.md#L403,41d5eb52a
+MEM2-D1-6,P3,defects-p3.md#L686,high-p3-remediation-2026-12-12.md#L405,87715228a
+MEM2-D1-7,P3,defects-p3.md#L690,high-p3-remediation-2026-12-12.md#L407,5f54c6816
+MEM2-D2-1,P3,defects-p3.md#L694,high-p3-remediation-2026-12-12.md#L409,87715228a
+MEM2-D2-2,P3,defects-p3.md#L698,high-p3-remediation-2026-12-12.md#L411,9d1d9a499
+MEM2-DG-1,P2,defects-p1-p2.md#L809,static-audit-2026-12-10.md#L585,0cad53e48
+MEM2-E1-1,Med,efficiency.md#L910,performance-cleanup-2026-12-12.md#L160,631593007
+MEM2-E1-10,safe-to-delete,dead-code.md#L758,performance-cleanup-2026-12-12.md#L1190,962a765d2
+MEM2-E1-2,Med (filed as Low),efficiency.md#L914,performance-cleanup-2026-12-12.md#L162,65f3d3f28
+MEM2-E1-3,Low,efficiency.md#L922,performance-cleanup-2026-12-12.md#L648,85d358fdf
+MEM2-E1-4,Low,efficiency.md#L926,performance-cleanup-2026-12-12.md#L650,85d358fdf
+MEM2-E1-5,safe-to-delete,dead-code.md#L742,performance-cleanup-2026-12-12.md#L1182,962a765d2
+MEM2-E1-6,test-only,dead-code.md#L762,test-only-review-2026-12-12.md#L112,2249f87dd
+MEM2-E1-7,safe-to-delete,dead-code.md#L746,performance-cleanup-2026-12-12.md#L1184,85d358fdf
+MEM2-E1-8,safe-to-delete,dead-code.md#L750,performance-cleanup-2026-12-12.md#L1186,85d358fdf
+MEM2-E1-9,safe-to-delete,dead-code.md#L754,performance-cleanup-2026-12-12.md#L1188,85d358fdf
+MEM2-E2-1,Med,efficiency.md#L918,performance-cleanup-2026-12-12.md#L164,631593007
+MEM2-E2-3,owner-decision,dead-code.md#L770,static-audit-2026-12-10.md#L576,a15c7e076
+MEM2-E3-1,Low,efficiency.md#L930,performance-cleanup-2026-12-12.md#L652,4ed92f763 ae594ddca bcf719997
+MEM2-E3-2,test-only,dead-code.md#L766,test-only-review-2026-12-12.md#L114,ff62aca13
+NETJOBS-E1-1,High,efficiency.md#L939,high-p3-remediation-2026-12-12.md#L63,033309d65
+NETJOBS-E1-2,Med,efficiency.md#L947,performance-cleanup-2026-12-12.md#L168,3b1658a7f
+NETJOBS-E1-3,Med,efficiency.md#L951,performance-cleanup-2026-12-12.md#L170,625b039a3
+NETJOBS-E1-4,Low,efficiency.md#L959,performance-cleanup-2026-12-12.md#L656,625b039a3
+NETJOBS-E1-5,test-only,dead-code.md#L779,test-only-review-2026-12-12.md#L116,fed87c106
+NETJOBS-E1-6,test-only,dead-code.md#L783,test-only-review-2026-12-12.md#L118,92d72d5eb
+NETJOBS-E1-7,test-only,dead-code.md#L787,test-only-review-2026-12-12.md#L120,96e251104
+NETJOBS-E1-8,test-only,dead-code.md#L791,test-only-review-2026-12-12.md#L122,96973b0a5
+NETJOBS-E2-1,High,efficiency.md#L943,high-p3-remediation-2026-12-12.md#L65,1f4ed5441
+NETJOBS-E3-1,test-only,dead-code.md#L795,test-only-review-2026-12-12.md#L124,fed87c106
+NETJOBS-EG-1,Med,efficiency.md#L955,performance-cleanup-2026-12-12.md#L172,3b1658a7f
+PERSIST1-D1-1,P3,defects-p3.md#L707,high-p3-remediation-2026-12-12.md#L415,8fbe80eaf
+PERSIST1-D2-1,P3,defects-p3.md#L711,high-p3-remediation-2026-12-12.md#L417,8fbe80eaf
+PERSIST1-D2-2,P3,defects-p3.md#L715,high-p3-remediation-2026-12-12.md#L419,8fbe80eaf
+PERSIST1-D3-1,P2,defects-p1-p2.md#L829,static-audit-2026-12-10.md#L650,bf69ad326
+PERSIST1-D3-2,P3,defects-p3.md#L719,high-p3-remediation-2026-12-12.md#L421,8fbe80eaf
+PERSIST1-DG-1,P1 (filed as P2),defects-p1-p2.md#L822,static-audit-2026-12-10.md#L512,155a9c0d8
+PERSIST1-E1-1,Low,efficiency.md#L968,performance-cleanup-2026-12-12.md#L660,874ddb3ca
+PERSIST1-E1-2,Low,efficiency.md#L972,performance-cleanup-2026-12-12.md#L662,dfe4532e5
+PERSIST1-E1-3,owner-decision,dead-code.md#L804,static-audit-2026-12-10.md#L495,
+PERSIST1-E3-1,owner-decision,dead-code.md#L808,static-audit-2026-12-10.md#L496,
+PERSIST1-EG-1,owner-decision,dead-code.md#L812,static-audit-2026-12-10.md#L570,a96873f57
+PERSIST1-EG-2,owner-decision,dead-code.md#L816,static-audit-2026-12-10.md#L497,
+PERSIST2-D1-1,P2,defects-p1-p2.md#L846,static-audit-2026-12-10.md#L604,fc8911a27
+PERSIST2-D1-2,P3,defects-p3.md#L728,high-p3-remediation-2026-12-12.md#L425,d3be91f2f
+PERSIST2-D2-1,P3,defects-p3.md#L732,high-p3-remediation-2026-12-12.md#L427,f8743443a
+PERSIST2-DG-1,P2,defects-p1-p2.md#L854,static-audit-2026-12-10.md#L602,7eab41c3c c82239f5a
+PERSIST2-DG-2,P3,defects-p3.md#L736,high-p3-remediation-2026-12-12.md#L429,48e47bdbd
+PERSIST2-DG-3,P2,defects-p1-p2.md#L863,static-audit-2026-12-10.md#L621,c28228f09 26ccd6e88
+PERSIST2-DG-4,P1 (filed as P2),defects-p1-p2.md#L839,static-audit-2026-12-10.md#L531,6ce211e91
+PERSIST2-E1-1,Med,efficiency.md#L981,performance-cleanup-2026-12-12.md#L176,07ce44b3f
+PERSIST2-E1-10,test-only,dead-code.md#L845,test-only-review-2026-12-12.md#L132,1db5afd22
+PERSIST2-E1-11,test-only,dead-code.md#L849,test-only-review-2026-12-12.md#L134,d8d6c9a60
+PERSIST2-E1-12,test-only,dead-code.md#L853,test-only-review-2026-12-12.md#L136,1db5afd22
+PERSIST2-E1-2,Low (filed as Med),efficiency.md#L985,performance-cleanup-2026-12-12.md#L666,3bcba6af9 667e26796
+PERSIST2-E1-3,Low,efficiency.md#L989,performance-cleanup-2026-12-12.md#L668,3bcba6af9
+PERSIST2-E1-4,Low,efficiency.md#L993,performance-cleanup-2026-12-12.md#L670,b6b2258dc
+PERSIST2-E1-5,safe-to-delete,dead-code.md#L825,performance-cleanup-2026-12-12.md#L1194,b3b3fe28c
+PERSIST2-E1-6,test-only,dead-code.md#L829,test-only-review-2026-12-12.md#L222,2168a6556
+PERSIST2-E1-7,test-only,dead-code.md#L833,test-only-review-2026-12-12.md#L126,2168a6556
+PERSIST2-E1-8,test-only,dead-code.md#L837,test-only-review-2026-12-12.md#L128,36c095f70
+PERSIST2-E1-9,test-only,dead-code.md#L841,test-only-review-2026-12-12.md#L130,36c095f70
+PERSIST2-E2-1,Low,efficiency.md#L997,performance-cleanup-2026-12-12.md#L672,b6b2258dc
+PERSIST2-E3-1,test-only,dead-code.md#L857,test-only-review-2026-12-12.md#L138,1db5afd22
+PERSIST2-E3-2,Low,efficiency.md#L1001,performance-cleanup-2026-12-12.md#L674,b6b2258dc
+PIPE1-D1-1,P2,defects-p1-p2.md#L876,static-audit-2026-12-10.md#L646,743c17ceb
+PIPE1-D1-2,P3,defects-p3.md#L745,high-p3-remediation-2026-12-12.md#L433,ecec93167
+PIPE1-D1-4,P3,defects-p3.md#L749,high-p3-remediation-2026-12-12.md#L435,f12ecfd5c dd173a5a2
+PIPE1-D1-5,P3,defects-p3.md#L753,high-p3-remediation-2026-12-12.md#L437,926f2f4ad
+PIPE1-D1-6,P3,defects-p3.md#L757,high-p3-remediation-2026-12-12.md#L439,3996d27c1
+PIPE1-D2-1,P3,defects-p3.md#L761,high-p3-remediation-2026-12-12.md#L441,ecec93167
+PIPE1-D2-2,P3,defects-p3.md#L765,high-p3-remediation-2026-12-12.md#L443,213af2ac4
+PIPE1-D3-1,P2,defects-p1-p2.md#L884,static-audit-2026-12-10.md#L599,8955ccd13 2c02ff107
+PIPE1-D3-2,P3,defects-p3.md#L769,high-p3-remediation-2026-12-12.md#L445,ecec93167
+PIPE1-D3-3,P3,defects-p3.md#L773,high-p3-remediation-2026-12-12.md#L447,ecec93167
+PIPE1-DG-1,P3,defects-p3.md#L777,high-p3-remediation-2026-12-12.md#L449,213af2ac4
+PIPE1-DG-2,P3,defects-p3.md#L781,high-p3-remediation-2026-12-12.md#L451,3996d27c1
+PIPE1-DG-3,P2,defects-p1-p2.md#L892,static-audit-2026-12-10.md#L619,591d6a730
+PIPE1-DG-4,P3,defects-p3.md#L785,high-p3-remediation-2026-12-12.md#L453,213af2ac4
+PIPE1-DG-5,P3,defects-p3.md#L789,high-p3-remediation-2026-12-12.md#L455,926f2f4ad
+PIPE1-DG-6,P3,defects-p3.md#L793,high-p3-remediation-2026-12-12.md#L457,4801c4a91
+PIPE1-E1-1,High,efficiency.md#L1010,high-p3-remediation-2026-12-12.md#L67,3996d27c1
+PIPE1-E1-2,Med,efficiency.md#L1014,performance-cleanup-2026-12-12.md#L180,50a212e56 6b14a918d
+PIPE1-E1-3,Med,efficiency.md#L1018,performance-cleanup-2026-12-12.md#L182,3bdf6d0c1
+PIPE1-E1-4,Low,efficiency.md#L1026,performance-cleanup-2026-12-12.md#L678,6b14a918d
+PIPE1-E1-5,test-only,dead-code.md#L878,test-only-review-2026-12-12.md#L140,38e246394
+PIPE1-E1-6,safe-to-delete,dead-code.md#L866,performance-cleanup-2026-12-12.md#L1198,6b14a918d
+PIPE1-E1-7,safe-to-delete,dead-code.md#L870,performance-cleanup-2026-12-12.md#L1200,8c3a51d7b
+PIPE1-E2-1,Med,efficiency.md#L1022,performance-cleanup-2026-12-12.md#L184,6b14a918d
+PIPE1-E2-2,safe-to-delete,dead-code.md#L874,performance-cleanup-2026-12-12.md#L1202,8c3a51d7b
+PIPE1-E2-3,test-only,dead-code.md#L882,test-only-review-2026-12-12.md#L142,74f6c56ad
+PIPE1-E3-1,Low,efficiency.md#L1030,performance-cleanup-2026-12-12.md#L680,50a212e56 6b14a918d
+PIPE1-EG-1,test-only,dead-code.md#L886,test-only-review-2026-12-12.md#L242,38e246394
+PIPE2-D1-1,P2,defects-p1-p2.md#L905,static-audit-2026-12-10.md#L565,8955ccd13 2a6c56b32 908850d21
+PIPE2-D1-2,P2,defects-p1-p2.md#L913,static-audit-2026-12-10.md#L593,4d13afcf5 9bc28b947
+PIPE2-D1-3,P3,defects-p3.md#L802,high-p3-remediation-2026-12-12.md#L461,86e6266ee dc15d1785
+PIPE2-D1-4,P3,defects-p3.md#L806,high-p3-remediation-2026-12-12.md#L463,200b45c43
+PIPE2-D1-5,P3,defects-p3.md#L810,high-p3-remediation-2026-12-12.md#L465,939081fae
+PIPE2-D2-1,P2,defects-p1-p2.md#L921,static-audit-2026-12-10.md#L565,8955ccd13 2a6c56b32 908850d21
+PIPE2-DG-1,P3,defects-p3.md#L814,high-p3-remediation-2026-12-12.md#L467,86e6266ee 9015fff2f
+PIPE2-DG-2,P3,defects-p3.md#L818,high-p3-remediation-2026-12-12.md#L469,ca35fa528 8a49522d9 f6b95580c
+PIPE2-DG-3,P2,defects-p1-p2.md#L929,static-audit-2026-12-10.md#L657,2fefc9207
+PIPE2-E1-1,High,efficiency.md#L1039,high-p3-remediation-2026-12-12.md#L69,ca35fa528
+PIPE2-E1-2,Med,efficiency.md#L1047,performance-cleanup-2026-12-12.md#L188,280393fd6
+PIPE2-E1-3,safe-to-delete,dead-code.md#L895,performance-cleanup-2026-12-12.md#L1206,4abbf1495
+PIPE2-E1-4,safe-to-delete,dead-code.md#L899,performance-cleanup-2026-12-12.md#L1208,876397d48
+PIPE2-E1-5,safe-to-delete,dead-code.md#L903,performance-cleanup-2026-12-12.md#L1210,4abbf1495
+PIPE2-E1-6,test-only,dead-code.md#L907,test-only-review-2026-12-12.md#L144,027c68b68
+PIPE2-E1-7,test-only,dead-code.md#L911,test-only-review-2026-12-12.md#L146,c3512754a
+PIPE2-E1-8,test-only,dead-code.md#L915,test-only-review-2026-12-12.md#L224,027c68b68
+PIPE2-E2-1,High,efficiency.md#L1043,high-p3-remediation-2026-12-12.md#L71,1f4ed5441
+PIPE2-E3-1,Low,efficiency.md#L1055,performance-cleanup-2026-12-12.md#L684,dc15d1785
+PIPE2-E3-2,test-only,dead-code.md#L919,test-only-review-2026-12-12.md#L260,c3512754a
+PIPE2-EG-1,Med,efficiency.md#L1051,performance-cleanup-2026-12-12.md#L190,85acb175e 3da5a8c05
+PLUGINA-D1-1,P1 (filed as P2),defects-p1-p2.md#L942,static-audit-2026-12-10.md#L511,155a9c0d8
+PLUGINA-D1-2,P2,defects-p1-p2.md#L957,static-audit-2026-12-10.md#L601,f54149699
+PLUGINA-D1-3,P2,defects-p1-p2.md#L962,static-audit-2026-12-10.md#L601,f54149699
+PLUGINA-D1-4,P3,defects-p3.md#L827,high-p3-remediation-2026-12-12.md#L473,1ba25f875 8fed85419
+PLUGINA-D1-5,P3,defects-p3.md#L831,high-p3-remediation-2026-12-12.md#L475,33ea3ac87 8fed85419
+PLUGINA-D1-6,P3,defects-p3.md#L835,high-p3-remediation-2026-12-12.md#L477,33ea3ac87 8fed85419
+PLUGINA-D1-7,P3,defects-p3.md#L839,high-p3-remediation-2026-12-12.md#L479,600cfae6b
+PLUGINA-D2-1,P3,defects-p3.md#L843,high-p3-remediation-2026-12-12.md#L481,33ea3ac87 8fed85419
+PLUGINA-D2-2,P3,defects-p3.md#L847,high-p3-remediation-2026-12-12.md#L483,1ba25f875
+PLUGINA-D3-1,P2,defects-p1-p2.md#L967,static-audit-2026-12-10.md#L601,f54149699
+PLUGINA-D3-2,P3,defects-p3.md#L851,high-p3-remediation-2026-12-12.md#L485,33ea3ac87 8fed85419
+PLUGINA-D3-3,P3,defects-p3.md#L855,high-p3-remediation-2026-12-12.md#L487,33ea3ac87 8fed85419
+PLUGINA-DG-1,P2,defects-p1-p2.md#L975,static-audit-2026-12-10.md#L622,dfa47ce71 494a57431
+PLUGINA-DG-2,P1,defects-p1-p2.md#L949,static-audit-2026-12-10.md#L516,9dd3a260b
+PLUGINA-DG-3,P3,defects-p3.md#L859,high-p3-remediation-2026-12-12.md#L489,33ea3ac87 8fed85419
+PLUGINA-DG-4,P3,defects-p3.md#L863,high-p3-remediation-2026-12-12.md#L491,600cfae6b 8fed85419
+PLUGINA-DG-5,P3,defects-p3.md#L867,high-p3-remediation-2026-12-12.md#L493,33ea3ac87 8fed85419
+PLUGINA-DG-6,P3,defects-p3.md#L871,high-p3-remediation-2026-12-12.md#L495,33ea3ac87 8fed85419
+PLUGINA-DG-7,P3,defects-p3.md#L875,high-p3-remediation-2026-12-12.md#L497,33ea3ac87 b24a47a19 8fed85419
+PLUGINA-DG-8,P3,defects-p3.md#L879,high-p3-remediation-2026-12-12.md#L499,33ea3ac87 8fed85419
+PLUGINA-E1-1,Med (filed as High),efficiency.md#L1064,performance-cleanup-2026-12-12.md#L194,107032a9c 0fe617a39
+PLUGINA-E1-2,Med,efficiency.md#L1068,performance-cleanup-2026-12-12.md#L196,107032a9c
+PLUGINA-E1-3,Low,efficiency.md#L1076,performance-cleanup-2026-12-12.md#L688,9b6e0dd4a
+PLUGINA-E1-4,Low,efficiency.md#L1080,performance-cleanup-2026-12-12.md#L690,21b267acb 6d3b9cfd1
+PLUGINA-E1-5,Low,efficiency.md#L1084,performance-cleanup-2026-12-12.md#L692,d481c8668
+PLUGINA-E1-6,test-only,dead-code.md#L940,test-only-review-2026-12-12.md#L148,eb8c27b48
+PLUGINA-E1-7,safe-to-delete,dead-code.md#L928,performance-cleanup-2026-12-12.md#L1214,9b6e0dd4a
+PLUGINA-E1-8,safe-to-delete,dead-code.md#L932,performance-cleanup-2026-12-12.md#L1216,be66bb53a
+PLUGINA-E2-1,Med,efficiency.md#L1072,performance-cleanup-2026-12-12.md#L198,107032a9c 0fe617a39
+PLUGINA-E2-2,Low,efficiency.md#L1088,performance-cleanup-2026-12-12.md#L694,d481c8668
+PLUGINA-E3-1,Low,efficiency.md#L1092,performance-cleanup-2026-12-12.md#L696,21b267acb
+PLUGINA-EG-1,safe-to-delete,dead-code.md#L936,performance-cleanup-2026-12-12.md#L1218,be66bb53a
+PLUGINB-D1-1,P2,defects-p1-p2.md#L985,static-audit-2026-12-10.md#L622,dfa47ce71 494a57431
+PLUGINB-D1-2,P3,defects-p3.md#L888,high-p3-remediation-2026-12-12.md#L503,1ba25f875
+PLUGINB-D2-1,P2,defects-p1-p2.md#L991,static-audit-2026-12-10.md#L625,55b7bfce3
+PLUGINB-D3-1,P2,defects-p1-p2.md#L996,static-audit-2026-12-10.md#L625,55b7bfce3
+PLUGINB-DG-1,P3,defects-p3.md#L892,high-p3-remediation-2026-12-12.md#L505,600cfae6b
+PLUGINB-E1-1,Med,efficiency.md#L1101,performance-cleanup-2026-12-12.md#L202,107032a9c
+PLUGINB-E1-2,Low,efficiency.md#L1109,performance-cleanup-2026-12-12.md#L700,21b267acb
+PLUGINB-E1-3,Low,efficiency.md#L1113,performance-cleanup-2026-12-12.md#L702,21b267acb
+PLUGINB-E1-4,Low,efficiency.md#L1117,performance-cleanup-2026-12-12.md#L704,21b267acb
+PLUGINB-E1-5,Low,efficiency.md#L1121,performance-cleanup-2026-12-12.md#L706,9b6e0dd4a
+PLUGINB-E1-6,safe-to-delete,dead-code.md#L949,performance-cleanup-2026-12-12.md#L1222,be66bb53a
+PLUGINB-E1-7,test-only,dead-code.md#L953,test-only-review-2026-12-12.md#L150,393a93102
+PLUGINB-E1-8,Low,efficiency.md#L1125,performance-cleanup-2026-12-12.md#L708,9b6e0dd4a
+PLUGINB-E1-9,Low,efficiency.md#L1129,performance-cleanup-2026-12-12.md#L710,83d19fe5d
+PLUGINB-E2-1,Med,efficiency.md#L1105,performance-cleanup-2026-12-12.md#L204,107032a9c 0fe617a39
+PLUGINB-E2-2,Low,efficiency.md#L1133,performance-cleanup-2026-12-12.md#L712 test-only-review-2026-12-12.md#L292,21b267acb 71a5b48bd
+PLUGINB-E2-3,Low,efficiency.md#L1137,performance-cleanup-2026-12-12.md#L714,acbf744de
+PLUGINB-E2-4,Low,efficiency.md#L1141,performance-cleanup-2026-12-12.md#L716,21b267acb
+PLUGINB-E3-1,Low,efficiency.md#L1145,performance-cleanup-2026-12-12.md#L718,107032a9c
+SCREEN-D1-1,P3,defects-p3.md#L901,high-p3-remediation-2026-12-12.md#L509,ea7b14a04
+SCREEN-D1-2,P3,defects-p3.md#L905,high-p3-remediation-2026-12-12.md#L511,02e8dc968
+SCREEN-D1-3,P3,defects-p3.md#L909,high-p3-remediation-2026-12-12.md#L513,926f2f4ad
+SCREEN-D2-1,P2,defects-p1-p2.md#L1006,static-audit-2026-12-10.md#L606,f73249525 70205ba1b 20ea858f8
+SCREEN-D2-2,P3,defects-p3.md#L913,high-p3-remediation-2026-12-12.md#L515,02e8dc968
+SCREEN-D2-3,P3,defects-p3.md#L917,high-p3-remediation-2026-12-12.md#L517,926f2f4ad
+SCREEN-D2-4,P3,defects-p3.md#L921,high-p3-remediation-2026-12-12.md#L519,02e8dc968
+SCREEN-D3-1,P3,defects-p3.md#L925,high-p3-remediation-2026-12-12.md#L521,02e8dc968
+SCREEN-DG-1,P2,defects-p1-p2.md#L1014,static-audit-2026-12-10.md#L606,f73249525 70205ba1b 20ea858f8
+SCREEN-DG-2,P3,defects-p3.md#L929,high-p3-remediation-2026-12-12.md#L523,02e8dc968
+SCREEN-E1-1,High,efficiency.md#L1154,high-p3-remediation-2026-12-12.md#L73,ca35fa528
+SCREEN-E1-2,Low,efficiency.md#L1162,performance-cleanup-2026-12-12.md#L722,70205ba1b 43f3f8a6f
+SCREEN-E1-3,Low,efficiency.md#L1166,performance-cleanup-2026-12-12.md#L724,e00a7c5bf 35d22f642
+SCREEN-E1-4,Low,efficiency.md#L1170,performance-cleanup-2026-12-12.md#L726,35d22f642
+SCREEN-E1-5,test-only,dead-code.md#L970,test-only-review-2026-12-12.md#L152,31d4fd474
+SCREEN-E1-6,test-only,dead-code.md#L974,test-only-review-2026-12-12.md#L154,31d4fd474
+SCREEN-E1-7,safe-to-delete,dead-code.md#L962,performance-cleanup-2026-12-12.md#L1226,77c2275c9
+SCREEN-E1-8,safe-to-delete,dead-code.md#L966,performance-cleanup-2026-12-12.md#L1228,77c2275c9
+SCREEN-E2-1,Med,efficiency.md#L1158,performance-cleanup-2026-12-12.md#L208,5fbbdb5a0 75fcb7964
+SCRIPTS1-D1-1,P2,defects-p1-p2.md#L1024,static-audit-2026-12-10.md#L628,7b26355f9 f74b8bd85 d325492f2
+SCRIPTS1-D2-1,P2,defects-p1-p2.md#L1032,static-audit-2026-12-10.md#L628,7b26355f9 f74b8bd85 d325492f2
+SCRIPTS1-D2-2,P3,defects-p3.md#L938,high-p3-remediation-2026-12-12.md#L527,57eeda1c6
+SCRIPTS1-D3-1,P2,defects-p1-p2.md#L1037,static-audit-2026-12-10.md#L631,ef79d7c0f
+SCRIPTS1-DG-1,P2,defects-p1-p2.md#L1045,static-audit-2026-12-10.md#L631,ef79d7c0f
+SCRIPTS1-E1-1,High,efficiency.md#L1179,high-p3-remediation-2026-12-12.md#L75,01dfc521e
+SCRIPTS1-E1-2,Med,efficiency.md#L1183,performance-cleanup-2026-12-12.md#L212,391b16f9f
+SCRIPTS1-E1-3,Low,efficiency.md#L1203,performance-cleanup-2026-12-12.md#L730,3c233de3b
+SCRIPTS1-E1-4,safe-to-delete,dead-code.md#L983,performance-cleanup-2026-12-12.md#L1232,3c233de3b
+SCRIPTS1-E1-5,test-only,dead-code.md#L987,test-only-review-2026-12-12.md#L156,71e4727e8
+SCRIPTS1-E1-6,test-only,dead-code.md#L991,test-only-review-2026-12-12.md#L158,4870ae794
+SCRIPTS1-E1-7,test-only,dead-code.md#L995,test-only-review-2026-12-12.md#L160,eb70e7c51
+SCRIPTS1-E2-1,Med,efficiency.md#L1187,performance-cleanup-2026-12-12.md#L214 test-only-review-2026-12-12.md#L294,685e3ed41 280e9977b
+SCRIPTS1-E2-2,Low,efficiency.md#L1207,performance-cleanup-2026-12-12.md#L732,3c233de3b
+SCRIPTS1-E2-3,test-only,dead-code.md#L999,test-only-review-2026-12-12.md#L226,71e4727e8
+SCRIPTS1-E2-4,test-only,dead-code.md#L1003,test-only-review-2026-12-12.md#L162,eb70e7c51
+SCRIPTS1-E3-1,Med,efficiency.md#L1191,performance-cleanup-2026-12-12.md#L216,3996d27c1
+SCRIPTS1-E3-2,Med,efficiency.md#L1195,performance-cleanup-2026-12-12.md#L218,391b16f9f
+SCRIPTS1-E3-3,Low,efficiency.md#L1211,performance-cleanup-2026-12-12.md#L734,3c233de3b
+SCRIPTS1-EG-1,Med,efficiency.md#L1199,performance-cleanup-2026-12-12.md#L220,50a212e56
+SCRIPTS2-D1-1,P1 (filed as P2),defects-p1-p2.md#L1055,static-audit-2026-12-10.md#L557,834a88c7e
+SCRIPTS2-D1-2,P1 (filed as P2),defects-p1-p2.md#L1062,static-audit-2026-12-10.md#L543,ce7a1eea6
+SCRIPTS2-D1-3,P1 (filed as P2),defects-p1-p2.md#L1069,static-audit-2026-12-10.md#L558,fdf30ab98
+SCRIPTS2-D1-4,P2,defects-p1-p2.md#L1083,static-audit-2026-12-10.md#L590,a79a29847
+SCRIPTS2-D1-5,P3,defects-p3.md#L947,high-p3-remediation-2026-12-12.md#L531,43d35a425
+SCRIPTS2-D1-6,P3,defects-p3.md#L951,high-p3-remediation-2026-12-12.md#L533,43d35a425
+SCRIPTS2-D2-1,P2,defects-p1-p2.md#L1091,static-audit-2026-12-10.md#L632,757aff293
+SCRIPTS2-D2-2,P2,defects-p1-p2.md#L1099,static-audit-2026-12-10.md#L632,757aff293
+SCRIPTS2-D3-1,P1 (filed as P2),defects-p1-p2.md#L1076,static-audit-2026-12-10.md#L557,834a88c7e
+SCRIPTS2-DG-1,P3,defects-p3.md#L955,high-p3-remediation-2026-12-12.md#L535,b5b00ef78
+SCRIPTS2-DG-2,P3,defects-p3.md#L959,high-p3-remediation-2026-12-12.md#L537,43d35a425
+SCRIPTS2-DG-3,P3,defects-p3.md#L963,high-p3-remediation-2026-12-12.md#L539,b5b00ef78
+SCRIPTS2-E1-1,Med,efficiency.md#L1220,performance-cleanup-2026-12-12.md#L224,453ad5e8b
+SCRIPTS2-E1-2,Low,efficiency.md#L1224,performance-cleanup-2026-12-12.md#L738,dcec4c81a
+SCRIPTS2-E1-3,Low,efficiency.md#L1228,performance-cleanup-2026-12-12.md#L740,dcec4c81a
+SCRIPTS2-E1-4,safe-to-delete,dead-code.md#L1012,performance-cleanup-2026-12-12.md#L1236,dcec4c81a
+SCRIPTS2-EG-1,safe-to-delete,dead-code.md#L1016,performance-cleanup-2026-12-12.md#L1238,453ad5e8b
+SETTINGS1-D1-1,P2,defects-p1-p2.md#L1125,static-audit-2026-12-10.md#L561,128288cb5
+SETTINGS1-D1-2,P1 (filed as P2),defects-p1-p2.md#L1112,static-audit-2026-12-10.md#L561,128288cb5
+SETTINGS1-D1-3,P2,defects-p1-p2.md#L1130,static-audit-2026-12-10.md#L602,7eab41c3c c82239f5a
+SETTINGS1-D1-4,P3,defects-p3.md#L972,high-p3-remediation-2026-12-12.md#L543,83ff26f37
+SETTINGS1-D1-5,P3,defects-p3.md#L976,static-audit-2026-12-10.md#L675,6bcf6d225
+SETTINGS1-D1-6,P3,defects-p3.md#L980,high-p3-remediation-2026-12-12.md#L545,83ff26f37
+SETTINGS1-D2-1,P1 (filed as P2),defects-p1-p2.md#L1119,static-audit-2026-12-10.md#L560,9afeded42
+SETTINGS1-D2-2,P3,defects-p3.md#L984,high-p3-remediation-2026-12-12.md#L547,85445fd07
+SETTINGS1-D2-3,P3,defects-p3.md#L988,high-p3-remediation-2026-12-12.md#L549,b4d467333
+SETTINGS1-D3-1,P3,defects-p3.md#L992,high-p3-remediation-2026-12-12.md#L551,c82239f5a
+SETTINGS1-DG-1,P2,defects-p1-p2.md#L1138,static-audit-2026-12-10.md#L649,79001c574 9e759fba1
+SETTINGS1-DG-2,P2,defects-p1-p2.md#L1146,static-audit-2026-12-10.md#L655,c0f1cf805 6bcf6d225
+SETTINGS1-E1-1,Low,efficiency.md#L1237,performance-cleanup-2026-12-12.md#L744,1058150a7
+SETTINGS1-E1-2,Low,efficiency.md#L1241,performance-cleanup-2026-12-12.md#L746,69c4561e4
+SETTINGS1-E1-3,safe-to-delete,dead-code.md#L1025,performance-cleanup-2026-12-12.md#L1242,69c4561e4
+SETTINGS1-E2-1,Low,efficiency.md#L1245,performance-cleanup-2026-12-12.md#L748,a4ca319d0
+SETTINGS1-E2-2,Low,efficiency.md#L1249,performance-cleanup-2026-12-12.md#L750,69c4561e4
+SETTINGS1-E2-3,safe-to-delete,dead-code.md#L1029,performance-cleanup-2026-12-12.md#L1244,880e2c6bb
+SETTINGS1-E2-4,safe-to-delete,dead-code.md#L1033,performance-cleanup-2026-12-12.md#L1246,1058150a7
+SETTINGS1-E3-1,Low,efficiency.md#L1253,performance-cleanup-2026-12-12.md#L752,a4ca319d0
+SETTINGS1-EG-1,Low,efficiency.md#L1257,performance-cleanup-2026-12-12.md#L754,1058150a7
+SETTINGS1-EG-2,Low,efficiency.md#L1261,performance-cleanup-2026-12-12.md#L756,c050b9de4
+SETTINGS2-D1-1,P2,defects-p1-p2.md#L1165,static-audit-2026-12-10.md#L588,b1d099036
+SETTINGS2-D1-2,P1 (filed as P2),defects-p1-p2.md#L1159,static-audit-2026-12-10.md#L544,ce7a1eea6
+SETTINGS2-D1-3,P3,defects-p3.md#L1001,high-p3-remediation-2026-12-12.md#L555,b4d467333
+SETTINGS2-D1-4,P3,defects-p3.md#L1005,high-p3-remediation-2026-12-12.md#L557,c08cb8bca
+SETTINGS2-D1-5,P3,defects-p3.md#L1009,high-p3-remediation-2026-12-12.md#L559,c08cb8bca
+SETTINGS2-D2-1,P2,defects-p1-p2.md#L1173,static-audit-2026-12-10.md#L588,b1d099036
+SETTINGS2-D3-1,P2,defects-p1-p2.md#L1178,static-audit-2026-12-10.md#L588,b1d099036
+SETTINGS2-D3-2,P3,defects-p3.md#L1013,high-p3-remediation-2026-12-12.md#L561,b4d467333
+SETTINGS2-DG-1,P2,defects-p1-p2.md#L1183,static-audit-2026-12-10.md#L588,b1d099036
+SETTINGS2-E1-1,Low,efficiency.md#L1270,performance-cleanup-2026-12-12.md#L760,94b369ea7
+SETTINGS2-E1-2,test-only,dead-code.md#L1058,test-only-review-2026-12-12.md#L164,57dda73a5
+SETTINGS2-E1-3,safe-to-delete,dead-code.md#L1042,performance-cleanup-2026-12-12.md#L1250,a47ea6c53
+SETTINGS2-E1-4,safe-to-delete,dead-code.md#L1046,performance-cleanup-2026-12-12.md#L1252,69c4561e4
+SETTINGS2-E1-5,safe-to-delete,dead-code.md#L1050,performance-cleanup-2026-12-12.md#L1254,69c4561e4
+SETTINGS2-E1-6,test-only,dead-code.md#L1062,test-only-review-2026-12-12.md#L166,57dda73a5
+SETTINGS2-E1-7,Low,efficiency.md#L1274,performance-cleanup-2026-12-12.md#L762,1455596d7
+SETTINGS2-E2-1,Low,efficiency.md#L1278,performance-cleanup-2026-12-12.md#L764,94b369ea7
+SETTINGS2-E2-2,Low,efficiency.md#L1282,performance-cleanup-2026-12-12.md#L766,94b369ea7 e3cfae91d
+SETTINGS2-E2-3,Low,efficiency.md#L1286,performance-cleanup-2026-12-12.md#L768,1455596d7
+SETTINGS2-E3-1,Low,efficiency.md#L1290,performance-cleanup-2026-12-12.md#L770,94b369ea7
+SETTINGS2-E3-2,safe-to-delete,dead-code.md#L1054,performance-cleanup-2026-12-12.md#L1256,a47ea6c53
+SHELL-D1-1,P3,defects-p3.md#L1022,high-p3-remediation-2026-12-12.md#L565,a528c34bc
+SHELL-D1-2,P3,defects-p3.md#L1026,high-p3-remediation-2026-12-12.md#L567,a528c34bc
+SHELL-D1-3,P3,defects-p3.md#L1030,high-p3-remediation-2026-12-12.md#L569,971009eda
+SHELL-D2-1,P3,defects-p3.md#L1034,high-p3-remediation-2026-12-12.md#L571,a528c34bc
+SHELL-D2-2,P3,defects-p3.md#L1038,high-p3-remediation-2026-12-12.md#L573,80298ce9d
+SHELL-D2-3,P3,defects-p3.md#L1042,high-p3-remediation-2026-12-12.md#L575,c31c1a17b
+SHELL-D2-4,P3,defects-p3.md#L1046,high-p3-remediation-2026-12-12.md#L577,971009eda
+SHELL-D3-1,P3,defects-p3.md#L1050,high-p3-remediation-2026-12-12.md#L579,a528c34bc
+SHELL-DG-1,P2,defects-p1-p2.md#L1193,static-audit-2026-12-10.md#L651,42f7388ed
+SHELL-DG-2,P3,defects-p3.md#L1054,high-p3-remediation-2026-12-12.md#L581,3571d47fa
+SHELL-E1-1,safe-to-delete,dead-code.md#L1071,performance-cleanup-2026-12-12.md#L1260,ffba34ad4
+SHELL-E1-2,owner-decision,dead-code.md#L1087,static-audit-2026-12-10.md#L490,
+SHELL-E1-3,Low,efficiency.md#L1303,performance-cleanup-2026-12-12.md#L774,15ad6a6d2
+SHELL-E1-4,Low,efficiency.md#L1307,performance-cleanup-2026-12-12.md#L776,15ad6a6d2
+SHELL-E1-5,Low,efficiency.md#L1311,performance-cleanup-2026-12-12.md#L778,fe1391d26
+SHELL-E1-6,Low,efficiency.md#L1315,performance-cleanup-2026-12-12.md#L780,a81e03e54
+SHELL-E1-7,Low,efficiency.md#L1319,performance-cleanup-2026-12-12.md#L782,ffba34ad4
+SHELL-E2-1,Low,efficiency.md#L1323,performance-cleanup-2026-12-12.md#L784,49511659e
+SHELL-E2-2,Low,efficiency.md#L1327,performance-cleanup-2026-12-12.md#L786,55af9252b
+SHELL-E2-3,safe-to-delete,dead-code.md#L1075,performance-cleanup-2026-12-12.md#L1262,49511659e
+SHELL-E3-1,Low,efficiency.md#L1331,performance-cleanup-2026-12-12.md#L788,4c7c46e27
+SHELL-E3-2,Low,efficiency.md#L1335,performance-cleanup-2026-12-12.md#L790,55af9252b
+SHELL-EG-1,Med,efficiency.md#L1299,performance-cleanup-2026-12-12.md#L228,64ad8eb5c
+SHELL-EG-2,safe-to-delete,dead-code.md#L1079,performance-cleanup-2026-12-12.md#L1264,fe1391d26
+SHELL-EG-3,safe-to-delete,dead-code.md#L1083,performance-cleanup-2026-12-12.md#L1266,fe1391d26
+SM1-D1-1,P3,defects-p3.md#L1063,high-p3-remediation-2026-12-12.md#L585,237e2b51a
+SM1-D1-2,P3,defects-p3.md#L1067,high-p3-remediation-2026-12-12.md#L587,3d8609762
+SM1-D2-1,P3,defects-p3.md#L1071,high-p3-remediation-2026-12-12.md#L589,237e2b51a
+SM1-D3-1,P3,defects-p3.md#L1075,high-p3-remediation-2026-12-12.md#L591,3d8609762
+SM1-DG-1,P2,defects-p1-p2.md#L1206,static-audit-2026-12-10.md#L629,9352b310d 946726e54
+SM1-DG-2,P3,defects-p3.md#L1079,high-p3-remediation-2026-12-12.md#L593,3d8609762
+SM1-E1-1,Med,efficiency.md#L1344,performance-cleanup-2026-12-12.md#L232,da5174157 5837c1e4c
+SM1-E1-2,Med,efficiency.md#L1348,performance-cleanup-2026-12-12.md#L234,f9022005d
+SM1-E1-3,Low,efficiency.md#L1352,performance-cleanup-2026-12-12.md#L794,0d0d21b65
+SM1-E2-1,Low,efficiency.md#L1356,performance-cleanup-2026-12-12.md#L796,0d0d21b65
+SM1-E2-2,safe-to-delete,dead-code.md#L1096,performance-cleanup-2026-12-12.md#L1270,07e622735
+SM1-E2-3,owner-decision,dead-code.md#L1100,static-audit-2026-12-10.md#L498,
+SM1-E3-1,Low,efficiency.md#L1360,performance-cleanup-2026-12-12.md#L798,da5174157 5837c1e4c
+SM1-E3-2,owner-decision,dead-code.md#L1104,static-audit-2026-12-10.md#L498,
+SM2-D1-1,P2,defects-p1-p2.md#L1238,static-audit-2026-12-10.md#L587,0ce1e1ac4
+SM2-D1-2,P2,defects-p1-p2.md#L1243,static-audit-2026-12-10.md#L586,664b3a65c 877244739
+SM2-D1-3,P3,defects-p3.md#L1088,high-p3-remediation-2026-12-12.md#L597,877244739 b79535e6f
+SM2-D2-1,P2,defects-p1-p2.md#L1248,static-audit-2026-12-10.md#L586,664b3a65c 877244739
+SM2-D2-2,P2,defects-p1-p2.md#L1256,static-audit-2026-12-10.md#L586,664b3a65c 877244739
+SM2-D2-3,P3,defects-p3.md#L1092,high-p3-remediation-2026-12-12.md#L599,877244739 b79535e6f
+SM2-D2-4,P1 (filed as P2),defects-p1-p2.md#L1217,static-audit-2026-12-10.md#L528,e0abdbfa7
+SM2-D3-1,P1 (filed as P2),defects-p1-p2.md#L1224,static-audit-2026-12-10.md#L529,e0abdbfa7
+SM2-D3-2,P1 (filed as P2),defects-p1-p2.md#L1231,static-audit-2026-12-10.md#L530,e0abdbfa7
+SM2-DG-1,P2,defects-p1-p2.md#L1261,static-audit-2026-12-10.md#L644,895f3d030 5a2323793
+SM2-DG-2,P2,defects-p1-p2.md#L1269,static-audit-2026-12-10.md#L643,f771aa7b7
+SM2-DG-3,P2,defects-p1-p2.md#L1277,static-audit-2026-12-10.md#L643,f771aa7b7
+SM2-DG-4,P2,defects-p1-p2.md#L1285,static-audit-2026-12-10.md#L644,895f3d030 5a2323793
+SM2-E1-1,High,efficiency.md#L1369,high-p3-remediation-2026-12-12.md#L77,413ba8524
+SM2-E1-2,Med,efficiency.md#L1373,performance-cleanup-2026-12-12.md#L238,48ec07685
+SM2-E1-3,Med,efficiency.md#L1377,performance-cleanup-2026-12-12.md#L240,419e261c5
+SM2-E1-4,Low (filed as Med),efficiency.md#L1397,performance-cleanup-2026-12-12.md#L802,5a2323793
+SM2-E1-5,Med,efficiency.md#L1381,performance-cleanup-2026-12-12.md#L242,d75aa991f
+SM2-E1-6,Med,efficiency.md#L1385,performance-cleanup-2026-12-12.md#L244,419e261c5
+SM2-E1-7,Low,efficiency.md#L1401,performance-cleanup-2026-12-12.md#L804,412eb5e5f
+SM2-E2-1,Low,efficiency.md#L1405,performance-cleanup-2026-12-12.md#L806,da1acf4ca
+SM2-E2-2,Low,efficiency.md#L1409,performance-cleanup-2026-12-12.md#L808,419e261c5
+SM2-E2-3,Low,efficiency.md#L1413,static-audit-2026-12-10.md#L577,6e54094eb
+SM2-E2-4,safe-to-delete,dead-code.md#L1113,performance-cleanup-2026-12-12.md#L1274,da1acf4ca
+SM2-E3-1,test-only,dead-code.md#L1117,test-only-review-2026-12-12.md#L168,de21b2219 07665d50f
+SM2-E3-2,Med,efficiency.md#L1389,performance-cleanup-2026-12-12.md#L246,721bf44b9
+SM2-E3-3,Low,efficiency.md#L1417,performance-cleanup-2026-12-12.md#L810,412eb5e5f
+SM2-EG-1,Med,efficiency.md#L1393,performance-cleanup-2026-12-12.md#L248,f6823e282
+SM3-D1-1,P3,defects-p3.md#L1101,high-p3-remediation-2026-12-12.md#L603,762082ff8
+SM3-D1-2,P3,defects-p3.md#L1105,high-p3-remediation-2026-12-12.md#L605,087060d53
+SM3-D1-3,P3,defects-p3.md#L1109,high-p3-remediation-2026-12-12.md#L607,087060d53
+SM3-D2-1,P3,defects-p3.md#L1113,high-p3-remediation-2026-12-12.md#L609,087060d53
+SM3-D3-1,P3,defects-p3.md#L1117,high-p3-remediation-2026-12-12.md#L611,d8a860022
+SM3-D3-2,P3,defects-p3.md#L1121,high-p3-remediation-2026-12-12.md#L613,762082ff8
+SM3-D3-3,P3,defects-p3.md#L1125,high-p3-remediation-2026-12-12.md#L615,087060d53
+SM3-E1-1,High,efficiency.md#L1426,high-p3-remediation-2026-12-12.md#L79,baf993a47 87dfd3e7f
+SM3-E1-2,Med,efficiency.md#L1434,performance-cleanup-2026-12-12.md#L252,fa021b3b4
+SM3-E1-3,Med,efficiency.md#L1438,performance-cleanup-2026-12-12.md#L254,a4309b6ee
+SM3-E1-4,Low,efficiency.md#L1450,performance-cleanup-2026-12-12.md#L814,a4309b6ee
+SM3-E1-5,Low,efficiency.md#L1454,performance-cleanup-2026-12-12.md#L816,a4309b6ee
+SM3-E2-2,Med,efficiency.md#L1442,performance-cleanup-2026-12-12.md#L256,a4309b6ee 2a31af37e 6979e973d
+SM3-E2-3,Med,efficiency.md#L1446,performance-cleanup-2026-12-12.md#L258,9af50ae9b
+SM3-E3-1,High,efficiency.md#L1430,high-p3-remediation-2026-12-12.md#L81,fa067de51
+SM3-E3-2,test-only,dead-code.md#L1126,test-only-review-2026-12-12.md#L262,
+SM3-EG-1,Low,efficiency.md#L1458,performance-cleanup-2026-12-12.md#L818,9af50ae9b
+SM4-D1-1,P2,defects-p1-p2.md#L1298,static-audit-2026-12-10.md#L646,743c17ceb
+SM4-D1-2,P3,defects-p3.md#L1134,high-p3-remediation-2026-12-12.md#L619,f22dac9e7
+SM4-D1-3,P3,defects-p3.md#L1138,high-p3-remediation-2026-12-12.md#L621,77ce0fe45
+SM4-D2-1,P3,defects-p3.md#L1142,high-p3-remediation-2026-12-12.md#L623,77ce0fe45
+SM4-D3-1,P3,defects-p3.md#L1146,high-p3-remediation-2026-12-12.md#L625,77ce0fe45
+SM4-D3-2,P3,defects-p3.md#L1150,high-p3-remediation-2026-12-12.md#L627,77ce0fe45
+SM4-D3-3,P3,defects-p3.md#L1154,high-p3-remediation-2026-12-12.md#L629,77ce0fe45
+SM4-DG-1,P2,defects-p1-p2.md#L1303,static-audit-2026-12-10.md#L645,59b7a851d
+SM4-DG-2,P3,defects-p3.md#L1158,high-p3-remediation-2026-12-12.md#L631,eed4d4042
+SM4-DG-3,P3,defects-p3.md#L1162,high-p3-remediation-2026-12-12.md#L633,77ce0fe45
+SM4-E1-1,Low,efficiency.md#L1471,performance-cleanup-2026-12-12.md#L822,897860deb
+SM4-E1-2,Low,efficiency.md#L1475,performance-cleanup-2026-12-12.md#L824,897860deb
+SM4-E1-3,Low,efficiency.md#L1479,performance-cleanup-2026-12-12.md#L826,897860deb
+SM4-E1-4,owner-decision,dead-code.md#L1139,static-audit-2026-12-10.md#L572,066a995b4
+SM4-E1-5,safe-to-delete,dead-code.md#L1135,performance-cleanup-2026-12-12.md#L1278,97c049c86
+SM4-E2-1,Med,efficiency.md#L1467,performance-cleanup-2026-12-12.md#L262,47a780ea7
+SM4-E2-2,Low,efficiency.md#L1483,performance-cleanup-2026-12-12.md#L828,47a780ea7
+SM4-E3-1,owner-decision,dead-code.md#L1143,static-audit-2026-12-10.md#L572,066a995b4
+SM4-E3-2,Low,efficiency.md#L1487,performance-cleanup-2026-12-12.md#L830,47a780ea7
+SM5-D1-1,P3,defects-p3.md#L1171,high-p3-remediation-2026-12-12.md#L637,5c76f2cd8
+SM5-D1-2,P3,defects-p3.md#L1175,high-p3-remediation-2026-12-12.md#L639,5c76f2cd8
+SM5-D2-1,P1 (filed as P2),defects-p1-p2.md#L1316,static-audit-2026-12-10.md#L559,c63adcd35 5ba7c6ee9
+SM5-DG-1,P2,defects-p1-p2.md#L1322,static-audit-2026-12-10.md#L647,b8e8b7ebd
+SM5-E1-1,Med,efficiency.md#L1496,performance-cleanup-2026-12-12.md#L266,8ff1d6f3c
+SM5-E1-2,Med,efficiency.md#L1500,performance-cleanup-2026-12-12.md#L268,8ff1d6f3c
+SM5-E1-3,Low,efficiency.md#L1508,performance-cleanup-2026-12-12.md#L834,9b96773a1
+SM5-E1-4,test-only,dead-code.md#L1152,test-only-review-2026-12-12.md#L170,c50e5b1e6
+SM5-E2-1,Med,efficiency.md#L1504,performance-cleanup-2026-12-12.md#L270,886768cd6
+SM5-E2-2,Low,efficiency.md#L1512,performance-cleanup-2026-12-12.md#L836,886768cd6
+SM5-E2-3,Low,efficiency.md#L1516,performance-cleanup-2026-12-12.md#L838,44c4426af
+SM5-EG-1,Low,efficiency.md#L1520,performance-cleanup-2026-12-12.md#L840,6e9727c14
+SM6-D1-1,P3,defects-p3.md#L1184,high-p3-remediation-2026-12-12.md#L643,1fc2e7b17
+SM6-D1-2,P3,defects-p3.md#L1188,high-p3-remediation-2026-12-12.md#L645,1fc2e7b17
+SM6-D2-1,P3,defects-p3.md#L1192,high-p3-remediation-2026-12-12.md#L647,1fc2e7b17
+SM6-D2-2,P3,defects-p3.md#L1196,high-p3-remediation-2026-12-12.md#L649,1fc2e7b17
+SM6-D3-1,P3,defects-p3.md#L1200,high-p3-remediation-2026-12-12.md#L651,a3da12bbe f8d61121d
+SM6-DG-1,P3,defects-p3.md#L1204,high-p3-remediation-2026-12-12.md#L653,e7d5bb1b2
+SM6-DG-2,P3,defects-p3.md#L1208,high-p3-remediation-2026-12-12.md#L655,76291b3a6
+SM6-DG-3,P3,defects-p3.md#L1212,high-p3-remediation-2026-12-12.md#L657,76291b3a6 ce78b0e2c
+SM6-E1-1,Med,efficiency.md#L1529,performance-cleanup-2026-12-12.md#L274,fb89345cd
+SM6-E1-2,Low,efficiency.md#L1537,performance-cleanup-2026-12-12.md#L844,c5d3f2db9
+SM6-E1-3,test-only,dead-code.md#L1165,test-only-review-2026-12-12.md#L244,89e728aeb
+SM6-E1-4,test-only,dead-code.md#L1169,test-only-review-2026-12-12.md#L172,fb9a38871
+SM6-E2-1,Med,efficiency.md#L1533,performance-cleanup-2026-12-12.md#L276,fb89345cd
+SM6-E2-2,Low,efficiency.md#L1541,performance-cleanup-2026-12-12.md#L846,fb89345cd
+SM6-E2-3,test-only,dead-code.md#L1173,test-only-review-2026-12-12.md#L174,fb9a38871
+SM6-EG-1,safe-to-delete,dead-code.md#L1161,performance-cleanup-2026-12-12.md#L1282 test-only-review-2026-12-12.md#L298,a4309b6ee 9b49994b9
+SM6-EG-2,test-only,dead-code.md#L1177,test-only-review-2026-12-12.md#L264,fb9a38871
+SM6-EG-3,test-only,dead-code.md#L1181,test-only-review-2026-12-12.md#L266,fb9a38871
+SRVBACKUP-D1-1,P2,defects-p1-p2.md#L1339,static-audit-2026-12-10.md#L563,8168c63f2 c1fdf8bf7
+SRVBACKUP-DG-1,P1 (filed as P2),defects-p1-p2.md#L1332,static-audit-2026-12-10.md#L525,dbd6e1c3d
+SRVBACKUP-E1-1,Low,efficiency.md#L1550,performance-cleanup-2026-12-12.md#L850,eb6c95661 291df4af7
+SRVBACKUP-E1-2,safe-to-delete,dead-code.md#L1190,performance-cleanup-2026-12-12.md#L1286,fb55719e2
+SRVBACKUP-E1-3,test-only,dead-code.md#L1202,test-only-review-2026-12-12.md#L176,9d74d1901
+SRVBACKUP-E1-4,test-only,dead-code.md#L1206,test-only-review-2026-12-12.md#L178,3be2bf420
+SRVBACKUP-E2-1,Low,efficiency.md#L1554,performance-cleanup-2026-12-12.md#L852,a43d6da5d
+SRVBACKUP-E2-2,Low,efficiency.md#L1558,performance-cleanup-2026-12-12.md#L854,fb9f696cc
+SRVBACKUP-E2-3,Low,efficiency.md#L1562,performance-cleanup-2026-12-12.md#L856,af5ec7167
+SRVBACKUP-E2-4,owner-decision,dead-code.md#L1210,static-audit-2026-12-10.md#L563,8168c63f2 c1fdf8bf7
+SRVBACKUP-E3-2,Low,efficiency.md#L1566,performance-cleanup-2026-12-12.md#L858,f7ef4c2d1 fb55719e2
+SRVBACKUP-E3-3,Low,efficiency.md#L1570,performance-cleanup-2026-12-12.md#L860,a43d6da5d
+SRVBACKUP-E3-4,safe-to-delete,dead-code.md#L1194,performance-cleanup-2026-12-12.md#L1288,a0244fc92
+SRVBACKUP-E3-5,safe-to-delete,dead-code.md#L1198,performance-cleanup-2026-12-12.md#L1290,fb9f696cc
+SRVRES1-D1-1,P3,defects-p3.md#L1221,high-p3-remediation-2026-12-12.md#L661,976f00a93
+SRVRES1-D2-1,P2,defects-p1-p2.md#L1349,static-audit-2026-12-10.md#L596,eac3188c6
+SRVRES1-D3-1,P3,defects-p3.md#L1225,high-p3-remediation-2026-12-12.md#L663,976f00a93
+SRVRES1-D3-2,P3,defects-p3.md#L1229,high-p3-remediation-2026-12-12.md#L665,976f00a93
+SRVRES1-DG-1,P3,defects-p3.md#L1233,high-p3-remediation-2026-12-12.md#L667,976f00a93
+SRVRES1-DG-2,P3,defects-p3.md#L1237,high-p3-remediation-2026-12-12.md#L669,ec1103f9b
+SRVRES1-E1-1,Med,efficiency.md#L1579,performance-cleanup-2026-12-12.md#L280,1124c2d72 5837c1e4c
+SRVRES1-E1-10,safe-to-delete,dead-code.md#L1219,performance-cleanup-2026-12-12.md#L1294,e7ed73bf3
+SRVRES1-E1-2,Med,efficiency.md#L1583,performance-cleanup-2026-12-12.md#L282,8adfebbfd
+SRVRES1-E1-3,Med,efficiency.md#L1587,performance-cleanup-2026-12-12.md#L284,8adfebbfd
+SRVRES1-E1-4,Med,efficiency.md#L1591,performance-cleanup-2026-12-12.md#L286,8adfebbfd
+SRVRES1-E1-5,Low,efficiency.md#L1599,performance-cleanup-2026-12-12.md#L864,8adfebbfd
+SRVRES1-E1-6,Low,efficiency.md#L1603,performance-cleanup-2026-12-12.md#L866,a7ce4c827 daf3765ad
+SRVRES1-E1-7,Low,efficiency.md#L1607,performance-cleanup-2026-12-12.md#L868,052da179c
+SRVRES1-E1-8,test-only,dead-code.md#L1231,test-only-review-2026-12-12.md#L180,abc1f2187
+SRVRES1-E1-9,test-only,dead-code.md#L1235,test-only-review-2026-12-12.md#L182,abc1f2187
+SRVRES1-E2-1,Low,efficiency.md#L1611,performance-cleanup-2026-12-12.md#L870,a7ce4c827
+SRVRES1-E2-2,safe-to-delete,dead-code.md#L1223,performance-cleanup-2026-12-12.md#L1296,1124c2d72
+SRVRES1-E2-3,owner-decision,dead-code.md#L1239,static-audit-2026-12-10.md#L492,
+SRVRES1-E3-1,Med,efficiency.md#L1595,performance-cleanup-2026-12-12.md#L288,052da179c 5837c1e4c
+SRVRES1-EG-1,safe-to-delete,dead-code.md#L1227,performance-cleanup-2026-12-12.md#L1298,e7ed73bf3
+SRVRES2A-D1-1,P3,defects-p3.md#L1246,high-p3-remediation-2026-12-12.md#L673,9a428d03d
+SRVRES2A-D1-2,P3,defects-p3.md#L1250,high-p3-remediation-2026-12-12.md#L675,9a428d03d
+SRVRES2A-D1-3,P3,defects-p3.md#L1254,high-p3-remediation-2026-12-12.md#L677,9a428d03d
+SRVRES2A-D2-1,P3,defects-p3.md#L1258,high-p3-remediation-2026-12-12.md#L679,9a428d03d
+SRVRES2A-D3-1,P2,defects-p1-p2.md#L1358,static-audit-2026-12-10.md#L660,7b3c3e06c dd759af21
+SRVRES2A-D3-2,P3,defects-p3.md#L1262,high-p3-remediation-2026-12-12.md#L681,9a428d03d
+SRVRES2A-DG-1,P2,defects-p1-p2.md#L1366,static-audit-2026-12-10.md#L661,c347da884 c7e84314b
+SRVRES2A-E1-1,Med,efficiency.md#L1620,performance-cleanup-2026-12-12.md#L292,e8ec27afa
+SRVRES2A-E1-2,Low,efficiency.md#L1628,performance-cleanup-2026-12-12.md#L874,353296867
+SRVRES2A-E1-3,Low,efficiency.md#L1632,performance-cleanup-2026-12-12.md#L876,353296867
+SRVRES2A-E1-4,Low,efficiency.md#L1636,performance-cleanup-2026-12-12.md#L878,353296867
+SRVRES2A-E1-5,Low,efficiency.md#L1640,performance-cleanup-2026-12-12.md#L880,353296867
+SRVRES2A-E1-6,test-only,dead-code.md#L1248,test-only-review-2026-12-12.md#L184,ba6d205c9
+SRVRES2A-E2-1,Med,efficiency.md#L1624,performance-cleanup-2026-12-12.md#L294,e8ec27afa
+SRVRES2A-E2-2,Low,efficiency.md#L1644,performance-cleanup-2026-12-12.md#L882,e8ec27afa
+SRVRES2A-E3-1,Low,efficiency.md#L1648,performance-cleanup-2026-12-12.md#L884,353296867
+SRVRES2B-D1-1,P3,defects-p3.md#L1271,high-p3-remediation-2026-12-12.md#L685,73c6fe408
+SRVRES2B-D2-1,P3,defects-p3.md#L1275,high-p3-remediation-2026-12-12.md#L687,73c6fe408
+SRVRES2B-DG-1,P3,defects-p3.md#L1279,high-p3-remediation-2026-12-12.md#L689,ae879bc5a
+SRVRES2B-E1-1,Low,efficiency.md#L1657,performance-cleanup-2026-12-12.md#L888,353296867
+SRVRES2B-E1-10,test-only,dead-code.md#L1293,test-only-review-2026-12-12.md#L228,ba6d205c9
+SRVRES2B-E1-11,safe-to-delete,dead-code.md#L1261,performance-cleanup-2026-12-12.md#L1304,e8ec27afa
+SRVRES2B-E1-2,safe-to-delete,dead-code.md#L1257,performance-cleanup-2026-12-12.md#L1302,353296867
+SRVRES2B-E1-3,test-only,dead-code.md#L1265,test-only-review-2026-12-12.md#L186,3abb0bc6b
+SRVRES2B-E1-4,test-only,dead-code.md#L1269,test-only-review-2026-12-12.md#L188,3abb0bc6b
+SRVRES2B-E1-5,test-only,dead-code.md#L1273,test-only-review-2026-12-12.md#L190,3cb52997b bacc4c09b bb5af3b7e
+SRVRES2B-E1-6,test-only,dead-code.md#L1277,test-only-review-2026-12-12.md#L192,abc1f2187
+SRVRES2B-E1-7,test-only,dead-code.md#L1281,test-only-review-2026-12-12.md#L194,abc1f2187
+SRVRES2B-E1-8,test-only,dead-code.md#L1285,test-only-review-2026-12-12.md#L196,870f944dc
+SRVRES2B-E1-9,test-only,dead-code.md#L1289,test-only-review-2026-12-12.md#L198,968de5311
+SRVRES2B-E2-1,test-only,dead-code.md#L1297,test-only-review-2026-12-12.md#L268,40ac9e5f4
+SRVRES2B-E2-2,test-only,dead-code.md#L1301,test-only-review-2026-12-12.md#L246,40ac9e5f4
+SYNCA-D1-1,P2,defects-p1-p2.md#L1380,static-audit-2026-12-10.md#L666,bc450a5ca fed01b4df
+SYNCA-D2-1,P3,defects-p3.md#L1288,high-p3-remediation-2026-12-12.md#L693,de683c30b
+SYNCA-D3-1,P3,defects-p3.md#L1292,high-p3-remediation-2026-12-12.md#L695,de683c30b
+SYNCA-DG-1,P2,defects-p1-p2.md#L1388,static-audit-2026-12-10.md#L666,bc450a5ca fed01b4df
+SYNCA-E1-1,Med,efficiency.md#L1666,performance-cleanup-2026-12-12.md#L298,b31a61db1
+SYNCA-E1-2,Med,efficiency.md#L1670,performance-cleanup-2026-12-12.md#L300,2ec965eb5 5d68bdf94
+SYNCA-E1-3,Low,efficiency.md#L1674,performance-cleanup-2026-12-12.md#L892,2ec965eb5
+SYNCA-E1-4,Low,efficiency.md#L1678,performance-cleanup-2026-12-12.md#L894,d051ff1d7
+SYNCA-E1-5,Low,efficiency.md#L1682,performance-cleanup-2026-12-12.md#L896,01b4c4e8b
+SYNCA-E1-6,test-only,dead-code.md#L1314,test-only-review-2026-12-12.md#L200,7cd0ce8a3
+SYNCA-E1-7,test-only,dead-code.md#L1318,test-only-review-2026-12-12.md#L202,7cd0ce8a3
+SYNCA-E1-8,safe-to-delete,dead-code.md#L1310,performance-cleanup-2026-12-12.md#L1308,b4562c646
+SYNCA-E2-1,Low,efficiency.md#L1686,performance-cleanup-2026-12-12.md#L898,d051ff1d7
+SYNCA-E3-1,Low,efficiency.md#L1690,performance-cleanup-2026-12-12.md#L900,d051ff1d7
+SYNCA-E3-2,Low,efficiency.md#L1694,performance-cleanup-2026-12-12.md#L902,9583ba74f
+SYNCA-EG-1,Low,efficiency.md#L1698,performance-cleanup-2026-12-12.md#L904,849a40ba7
+SYNCB-D2-1,P3,defects-p3.md#L1301,high-p3-remediation-2026-12-12.md#L699,ff3c22167
+SYNCB-D2-2,P3,defects-p3.md#L1305,high-p3-remediation-2026-12-12.md#L701,ff3c22167
+SYNCB-E1-1,Low (filed as Med),efficiency.md#L1707,performance-cleanup-2026-12-12.md#L908,fa2d196a6 5c26343b6
+SYNCB-E1-2,Low,efficiency.md#L1711,performance-cleanup-2026-12-12.md#L910,85d581433
+SYNCB-E1-3,Low,efficiency.md#L1715,performance-cleanup-2026-12-12.md#L912,85d581433
+SYNCB-E1-4,test-only,dead-code.md#L1327,test-only-review-2026-12-12.md#L230,cd8ea5b1b
+SYNCC-D2-1,P3,defects-p3.md#L1314,high-p3-remediation-2026-12-12.md#L705,de683c30b
+SYNCC-D3-1,P3,defects-p3.md#L1318,high-p3-remediation-2026-12-12.md#L707,de683c30b
+SYNCC-E1-1,Med,efficiency.md#L1724,performance-cleanup-2026-12-12.md#L304,c650a0e2f
+SYNCC-E1-2,Med,efficiency.md#L1728,performance-cleanup-2026-12-12.md#L306,be739bb7f
+SYNCC-E1-3,test-only,dead-code.md#L1336,test-only-review-2026-12-12.md#L270,
+TOKCRED-D1-1,P3,defects-p3.md#L1327,high-p3-remediation-2026-12-12.md#L711,df0486f9b
+TOKCRED-D2-1,P3,defects-p3.md#L1331,high-p3-remediation-2026-12-12.md#L713,df0486f9b
+TOKCRED-D2-2,P3,defects-p3.md#L1335,high-p3-remediation-2026-12-12.md#L715,df0486f9b
+TOKCRED-DG-1,P3,defects-p3.md#L1339,high-p3-remediation-2026-12-12.md#L717,0749ba9ef
+TOKCRED-E1-1,Med,efficiency.md#L1737,performance-cleanup-2026-12-12.md#L310 test-only-review-2026-12-12.md#L296,f023cf114 3288208b8 eb301c60e
+TOKCRED-E1-10,test-only,dead-code.md#L1373,test-only-review-2026-12-12.md#L210,377c8ad61
+TOKCRED-E1-2,Med,efficiency.md#L1741,performance-cleanup-2026-12-12.md#L312,288a0c7d5
+TOKCRED-E1-3,Low,efficiency.md#L1745,performance-cleanup-2026-12-12.md#L916,f023cf114
+TOKCRED-E1-4,Low,efficiency.md#L1749,performance-cleanup-2026-12-12.md#L918,f023cf114
+TOKCRED-E1-5,test-only,dead-code.md#L1353,test-only-review-2026-12-12.md#L272,10e679517
+TOKCRED-E1-6,test-only,dead-code.md#L1357,test-only-review-2026-12-12.md#L204,736da6520
+TOKCRED-E1-7,test-only,dead-code.md#L1361,test-only-review-2026-12-12.md#L206,3c727e2d9
+TOKCRED-E1-8,test-only,dead-code.md#L1365,test-only-review-2026-12-12.md#L208,377c8ad61
+TOKCRED-E1-9,test-only,dead-code.md#L1369,test-only-review-2026-12-12.md#L232,377c8ad61
+TOKCRED-E2-1,Low,efficiency.md#L1753,performance-cleanup-2026-12-12.md#L920,f023cf114
+TOKCRED-E3-1,safe-to-delete,dead-code.md#L1345,performance-cleanup-2026-12-12.md#L1312,f087b5fe8
+TOKCRED-EG-1,Low,efficiency.md#L1757,performance-cleanup-2026-12-12.md#L922,fe58506f6
+TOKCRED-EG-2,safe-to-delete,dead-code.md#L1349,performance-cleanup-2026-12-12.md#L1314,437dea683
+TOKCRED-EG-3,Low,efficiency.md#L1761,performance-cleanup-2026-12-12.md#L924,f023cf114
+TRANSCRIPT-D1-1,P2,defects-p1-p2.md#L1398,static-audit-2026-12-10.md#L636,d48cfcfd2
+TRANSCRIPT-D1-2,P3,defects-p3.md#L1348,high-p3-remediation-2026-12-12.md#L721,873ffee4e
+TRANSCRIPT-D2-1,P3,defects-p3.md#L1352,high-p3-remediation-2026-12-12.md#L723,873ffee4e
+TRANSCRIPT-D3-1,P2,defects-p1-p2.md#L1402,static-audit-2026-12-10.md#L637,a65f8e0d2 5157dc537 344901ba6
+TRANSCRIPT-D3-2,P2,defects-p1-p2.md#L1406,static-audit-2026-12-10.md#L636,d48cfcfd2
+TRANSCRIPT-DG-1,P2,defects-p1-p2.md#L1410,static-audit-2026-12-10.md#L638,804f6f692
+TRANSCRIPT-DG-2,P3,defects-p3.md#L1356,high-p3-remediation-2026-12-12.md#L725,8d142efca
+TRANSCRIPT-DG-3,P3,defects-p3.md#L1360,high-p3-remediation-2026-12-12.md#L727,873ffee4e
+TRANSCRIPT-DG-4,P2,defects-p1-p2.md#L1418,static-audit-2026-12-10.md#L637,a65f8e0d2 5157dc537 344901ba6
+TRANSCRIPT-DG-5,P2,defects-p1-p2.md#L1423,static-audit-2026-12-10.md#L636,d48cfcfd2
+TRANSCRIPT-E1-1,Med,efficiency.md#L1770,performance-cleanup-2026-12-12.md#L316,31042ed46
+TRANSCRIPT-E1-2,Med,efficiency.md#L1774,performance-cleanup-2026-12-12.md#L318,31042ed46 95cd57c72
+TRANSCRIPT-E1-3,Med,efficiency.md#L1778,performance-cleanup-2026-12-12.md#L320,5c355aa95 31042ed46 95cd57c72
+TRANSCRIPT-E1-4,Low,efficiency.md#L1798,performance-cleanup-2026-12-12.md#L928,31042ed46
+TRANSCRIPT-E1-5,safe-to-delete,dead-code.md#L1382,performance-cleanup-2026-12-12.md#L1318,31042ed46
+TRANSCRIPT-E1-6,safe-to-delete,dead-code.md#L1386,performance-cleanup-2026-12-12.md#L1320,5c355aa95
+TRANSCRIPT-E2-1,Med,efficiency.md#L1782,performance-cleanup-2026-12-12.md#L322,5c355aa95
+TRANSCRIPT-E2-2,Med,efficiency.md#L1786,performance-cleanup-2026-12-12.md#L324,8d142efca
+TRANSCRIPT-E2-3,Med,efficiency.md#L1790,performance-cleanup-2026-12-12.md#L326,31042ed46 416c60c21
+TRANSCRIPT-E2-4,Low,efficiency.md#L1802,performance-cleanup-2026-12-12.md#L930,5c355aa95
+TRANSCRIPT-E2-5,Low,efficiency.md#L1806,performance-cleanup-2026-12-12.md#L932,d48cfcfd2 31042ed46
+TRANSCRIPT-E2-6,Low,efficiency.md#L1810,performance-cleanup-2026-12-12.md#L934,31042ed46
+TRANSCRIPT-E3-1,Low,efficiency.md#L1814,performance-cleanup-2026-12-12.md#L936,31042ed46
+TRANSCRIPT-EG-1,Low,efficiency.md#L1818,performance-cleanup-2026-12-12.md#L938,9e23a953f
+TRANSCRIPT-EG-2,Low,efficiency.md#L1822,performance-cleanup-2026-12-12.md#L940,95cd57c72 5c355aa95
+TRANSCRIPT-EG-3,Med,efficiency.md#L1794,performance-cleanup-2026-12-12.md#L328,31042ed46
+TRANSL-D1-1,P2,defects-p1-p2.md#L1436,static-audit-2026-12-10.md#L597,bee55eab0 85c59812f
+TRANSL-D1-2,P2,defects-p1-p2.md#L1441,static-audit-2026-12-10.md#L597,bee55eab0 85c59812f
+TRANSL-D1-3,P3,defects-p3.md#L1369,high-p3-remediation-2026-12-12.md#L731,717c47fb2
+TRANSL-D1-4,P3,defects-p3.md#L1373,static-audit-2026-12-10.md#L676,db83647f3
+TRANSL-D2-1,P2,defects-p1-p2.md#L1446,static-audit-2026-12-10.md#L597,bee55eab0 85c59812f
+TRANSL-D2-2,P3,defects-p3.md#L1377,high-p3-remediation-2026-12-12.md#L733,955576244
+TRANSL-D3-1,P2,defects-p1-p2.md#L1454,static-audit-2026-12-10.md#L656,e5eaae3b0
+TRANSL-D3-2,P2,defects-p1-p2.md#L1460,static-audit-2026-12-10.md#L656,e5eaae3b0
+TRANSL-DG-1,P2,defects-p1-p2.md#L1466,static-audit-2026-12-10.md#L605,17ae7d03c
+TRANSL-DG-2,P2,defects-p1-p2.md#L1471,static-audit-2026-12-10.md#L605,17ae7d03c
+TRANSL-DG-3,P2,defects-p1-p2.md#L1476,static-audit-2026-12-10.md#L658,a137aa887
+TRANSL-DG-4,P3,defects-p3.md#L1381,high-p3-remediation-2026-12-12.md#L735,18f43bbc3
+TRANSL-DG-5,P2,defects-p1-p2.md#L1481,static-audit-2026-12-10.md#L659,db83647f3
+TRANSL-DG-6,P3,defects-p3.md#L1385,high-p3-remediation-2026-12-12.md#L737,e855a65f7
+TRANSL-DG-7,P3,defects-p3.md#L1389,high-p3-remediation-2026-12-12.md#L739,b03985379
+TRANSL-DG-8,P3,defects-p3.md#L1393,high-p3-remediation-2026-12-12.md#L741,bc102b1dd
+TRANSL-E1-1,High,efficiency.md#L1831,high-p3-remediation-2026-12-12.md#L83,37863f415
+TRANSL-E1-2,Med,efficiency.md#L1835,performance-cleanup-2026-12-12.md#L332,882c7ebd6
+TRANSL-E2-1,Low,efficiency.md#L1843,performance-cleanup-2026-12-12.md#L944,88771bf8f
+TRANSL-E3-1,Med,efficiency.md#L1839,performance-cleanup-2026-12-12.md#L334,bba13b302
+UI1-D1-1,P2,defects-p1-p2.md#L1494,static-audit-2026-12-10.md#L607,3cd876a26 6bf28d047
+UI1-D1-2,P3,defects-p3.md#L1402,high-p3-remediation-2026-12-12.md#L745,000b5e505
+UI1-D1-3,P3,defects-p3.md#L1406,high-p3-remediation-2026-12-12.md#L747,9f8c512f9
+UI1-D1-4,P3,defects-p3.md#L1410,high-p3-remediation-2026-12-12.md#L749,000b5e505
+UI1-D2-1,P3,defects-p3.md#L1414,high-p3-remediation-2026-12-12.md#L751,000b5e505
+UI1-D2-3,P3,defects-p3.md#L1418,high-p3-remediation-2026-12-12.md#L753,000b5e505
+UI1-D3-1,P2,defects-p1-p2.md#L1502,static-audit-2026-12-10.md#L607,3cd876a26 6bf28d047
+UI1-DG-1,P3,defects-p3.md#L1422,high-p3-remediation-2026-12-12.md#L755,000b5e505
+UI1-DG-2,P3,defects-p3.md#L1426,high-p3-remediation-2026-12-12.md#L757,11d2ba22a 3416cc959
+UI1-DG-3,P2,defects-p1-p2.md#L1507,static-audit-2026-12-10.md#L635,b156f324e
+UI1-DG-4,P3,defects-p3.md#L1430,high-p3-remediation-2026-12-12.md#L759,19fc57a2a 7d52f3d5e
+UI1-E1-1,Med,efficiency.md#L1852,performance-cleanup-2026-12-12.md#L338,e11980e79
+UI1-E1-2,Low (filed as Med),efficiency.md#L1872,performance-cleanup-2026-12-12.md#L948,d8426f698
+UI1-E1-3,Med,efficiency.md#L1856,performance-cleanup-2026-12-12.md#L340,d8426f698
+UI1-E1-4,Low,efficiency.md#L1876,performance-cleanup-2026-12-12.md#L950,fe58506f6
+UI1-E1-5,Low,efficiency.md#L1880,performance-cleanup-2026-12-12.md#L952,2e3408891
+UI1-E2-1,Med,efficiency.md#L1860,performance-cleanup-2026-12-12.md#L342,966ad2828
+UI1-E2-2,Med,efficiency.md#L1864,performance-cleanup-2026-12-12.md#L344,e11980e79
+UI1-E2-3,Low,efficiency.md#L1884,performance-cleanup-2026-12-12.md#L954,2e3408891
+UI1-E2-4,test-only,dead-code.md#L1395,test-only-review-2026-12-12.md#L212,c6bc9efa3
+UI1-E3-1,Med,efficiency.md#L1868,performance-cleanup-2026-12-12.md#L346,d8426f698
+UI1-E3-3,Low,efficiency.md#L1888,performance-cleanup-2026-12-12.md#L956,08bedaf0e
+UI2-D1-1,P1 (filed as P2),defects-p1-p2.md#L1520,static-audit-2026-12-10.md#L534,7f4fc2f5f
+UI2-D1-2,P1 (filed as P2),defects-p1-p2.md#L1526,static-audit-2026-12-10.md#L535,7f4fc2f5f
+UI2-D1-3,P3,defects-p3.md#L1439,high-p3-remediation-2026-12-12.md#L763,dc24ba961
+UI2-D2-1,P1 (filed as P2),defects-p1-p2.md#L1533,static-audit-2026-12-10.md#L536,7f4fc2f5f
+UI2-D2-2,P1 (filed as P2),defects-p1-p2.md#L1540,static-audit-2026-12-10.md#L537,7f4fc2f5f
+UI2-D2-3,P3,defects-p3.md#L1443,high-p3-remediation-2026-12-12.md#L765,7f4fc2f5f dc24ba961
+UI2-D3-1,P3,defects-p3.md#L1447,high-p3-remediation-2026-12-12.md#L767,dc24ba961
+UI2-DG-1,P3,defects-p3.md#L1451,high-p3-remediation-2026-12-12.md#L769,bd3167215
+UI2-DG-2,P3,defects-p3.md#L1455,high-p3-remediation-2026-12-12.md#L771,8348e52a2
+UI2-DG-3,P3,defects-p3.md#L1459,high-p3-remediation-2026-12-12.md#L773,1208d12dd
+UI2-DG-4,P3,defects-p3.md#L1463,high-p3-remediation-2026-12-12.md#L775,ed48abe8b
+UI2-E1-1,Low,efficiency.md#L1897,performance-cleanup-2026-12-12.md#L960,8dfdf54a0
+UI2-E1-2,safe-to-delete,dead-code.md#L1404,performance-cleanup-2026-12-12.md#L1324,b0a8be7c3
+UI2-E1-3,safe-to-delete,dead-code.md#L1408,performance-cleanup-2026-12-12.md#L1326,b0a8be7c3
+UI2-E1-4,safe-to-delete,dead-code.md#L1412,performance-cleanup-2026-12-12.md#L1328,b0a8be7c3
+UI2-E2-1,Low,efficiency.md#L1901,performance-cleanup-2026-12-12.md#L962,cd7902194
+UI2-E3-1,Low,efficiency.md#L1905,performance-cleanup-2026-12-12.md#L964,cd7902194
+UI2-E3-2,safe-to-delete,dead-code.md#L1416,performance-cleanup-2026-12-12.md#L1330,b0a8be7c3

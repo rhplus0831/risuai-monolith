@@ -610,7 +610,12 @@ export async function changeCharacterVersions<A extends CharacterVersionAction>(
         );
         const answer: unknown = await response.json();
         if (isPlainObject(answer)) {
-            if (response.status === 409 && CHARACTER_VERSION_REFUSALS[action].includes(String(answer.error))) {
+            if (
+                response.status === 409 &&
+                CHARACTER_VERSION_REFUSALS[action].includes(String(answer.error)) &&
+                (answer.error !== "chatLoreOverrideOrphaned" ||
+                    (typeof answer.pruneToken === "string" && answer.pruneToken.length > 0))
+            ) {
                 return answer as CharacterVersionRoutes[A]["refusal"];
             }
             if (

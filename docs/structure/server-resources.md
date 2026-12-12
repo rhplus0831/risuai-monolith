@@ -283,10 +283,12 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
   defaults, never the displaced card's values). A merge writes nothing of the source character. Activate needs
   `versionId` listed and its record naming the character (`characterVersionGone` otherwise); the promoted snapshot and
   the chats pinned to it stay.
-- Chats that name a snapshot are not touched. The others, trashed ones included, are pinned to the new snapshot
-  (`pinPrevious`, `pinUnpinnedChats`) or follow the new card: `transitionGreetingIndex` moves `fmIndex`, written only
-  when the greeting shown under the new card changes, and an override whose entry the new card's lore lacks refuses the
-  change with `chatLoreOverrideOrphaned`, naming every such chat, unless `pruneOrphanedLoreOverrides` drops it.
+- Pinned chats stay unchanged. Other chats, including trashed ones, pin to the new snapshot (`pinPrevious`,
+  `pinUnpinnedChats`) or follow the new card. `transitionGreetingIndex` moves `fmIndex` only when the greeting shown
+  under the new card changes.
+- Removing overrides absent from the new card requires a `pruneToken` matching the operation, character revisions,
+  affected chats and full overrides. A missing or stale token returns `chatLoreOverrideOrphaned` with the current chats,
+  entries and token. The old `pruneOrphanedLoreOverrides` boolean is invalid (400).
 - `chatStore.ts` `cardChats` reads the name, pin, `fmIndex`, and `loreOverrides` of every chat of the character in SQL
   without parsing the rest of the metadata, and `writeCardChats` writes only `characterVersionId`, `fmIndex`, and
   `loreOverrides` through `writeChatMeta`, advances the revision by one, and answers the summary the store records with

@@ -1329,6 +1329,79 @@ it.each(["blank main", "ordinary Send"] as const)(
     },
 );
 
+it.each(["success", "failure"])(
+    "sends the reviewed draft and keeps edits made while loading a pinned version (%s)",
+    async (outcome) => {
+        const version = "22222222-2333-4333-8444-555555555555";
+        const gate = deferred();
+        let reading = false;
+        const ui = await mountHookComposer({
+            configureChat(chat) {
+                chat.draftHookId = "draft-hook";
+                chat.characterVersionId = version;
+            },
+            configureCharacter(head) {
+                const card = { ...head, name: "Earlier C" };
+                head.versions = [{ id: version, label: "Earlier", createdAt: Date.now() }];
+                io.server!.set("characterVersions", version, { characterId: "c", card });
+                const fetch = io.server!.fetch;
+                const read = vi.spyOn(io.server!, "fetch").mockImplementation(async (path, init) => {
+                    if (path === "/api/resources/read" && String(init?.body).includes(version)) {
+                        read.mockRestore();
+                        reading = true;
+                        await gate.promise;
+                    }
+                    return fetch(path, init);
+                });
+            },
+        });
+        await until(() => reading);
+        const jobs = await loreJobs();
+        const fail = deferred();
+        if (outcome === "failure")
+            io.createJob.mockImplementationOnce(async () => {
+                await fail.promise;
+                throw new Error("create answer lost");
+            });
+        ui.settings.inputHooks = ui.settings.inputHooks.map((hook) => ({ ...hook, translation: true }));
+        ui.settings.memoryTranslateMedia.useAutoTranslateInput = true;
+        flushSync();
+        const fill = async (input: string, draft: string, translate: string) => {
+            ui.enter(ui.input(), input);
+            ui.enter(ui.draft()!, draft);
+            ui.enter(ui.translation()!, translate);
+            return { input, draft, translate, files: await attachHookAudio(ui) };
+        };
+        const saved = await fill("Original", "Reviewed draft", "Translation");
+        ui.click(ui.sendDraft());
+        ui.click(ui.target.querySelector("audio")!.parentElement!.querySelector("button"));
+        const next = await fill("Next main", "Unfinished draft", "Next translation");
+        expect(next.files).not.toEqual(saved.files);
+        expect(io.createJob).not.toHaveBeenCalled();
+        gate.resolve();
+        await until(() => io.createJob.mock.calls.length === 1);
+        const request = io.createJob.mock.calls[0][0];
+        expect.soft(request.context).toMatchObject({
+            input: `Reviewed draft{{inlayed::${saved.files[0]}}}`,
+            inputOriginal: saved.input,
+        });
+        const sent = { ...saved, sent: "draft", userMessageId: request.context.userMessageId };
+        expect.soft(await drive(ui.journal.readComposerSend(a))).toMatchObject(sent);
+        if (outcome === "success") {
+            await jobs.finish(0, { stop: false });
+            expect(await drive(ui.journal.readComposerSend(a))).toBeNull();
+        } else {
+            fail.resolve();
+            const { isChatBusy } = await import("src/ts/process/chatStatus.svelte");
+            await until(() => !isChatBusy({ chaId: "c", chatId: "a" }));
+            expect.soft(await drive(ui.journal.readComposerSend(a))).toMatchObject(sent);
+        }
+        expect.soft(ui.boxes()).toEqual([next.input, next.draft, next.translate]);
+        ui.hide();
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject(next);
+    },
+);
+
 it("sends the draft with attachments, clears all four parts, and restores a failed send for an unchanged retry", async () => {
     const ui = await mountHookComposer();
     ui.type("original main");
@@ -1595,10 +1668,11 @@ it.each(["Send", "empty Send", "empty Send with *says nothing*", "draft Send", "
     },
 );
 
-it("still refuses an unanchored empty Continue while a plugin is withheld and remote send is on", async () => {
+it("refuses an unanchored Continue behind a branch marker while a plugin is withheld and remote send is on", async () => {
     const ui = await mountHookComposer({
         configureChat: (chat) => {
             delete chat.message[1].chatId;
+            chat.message.push({ role: "char", chatId: "branch", data: "Branch", isComment: true, disabled: true });
         },
     });
     const { remote } = await withholdComposerPlugin();
@@ -1606,11 +1680,13 @@ it("still refuses an unanchored empty Continue while a plugin is withheld and re
     const relay = vi
         .spyOn(remote, "sendChatRemotely")
         .mockResolvedValue({ ok: true, outcome: "started", settled: true });
+    const send = vi.spyOn(await import("src/ts/process/index.svelte"), "sendChat");
     ui.settings.ui.useSayNothing = false;
     ui.menu();
     ui.click(ui.menuItem(language.continueResponse));
     await until(() => io.alertError.mock.calls.length === 1);
     expect(io.alertError).toHaveBeenCalledWith(expect.stringContaining("notes is turned off on this device"));
+    expect(send).not.toHaveBeenCalled();
     expect(relay).not.toHaveBeenCalled();
     expect(io.createJob).not.toHaveBeenCalled();
 });

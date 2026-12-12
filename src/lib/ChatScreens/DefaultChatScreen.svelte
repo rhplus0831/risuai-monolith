@@ -54,6 +54,7 @@
         previousGreetingIndex,
     } from "../../../shared/greetings.ts";
     import { resolveSendKeyMode } from "../../../shared/database.ts";
+    import { continueTurn } from "../../../shared/eligibleHistory.ts";
     import { GENERATION_STAGES } from "../../../shared/jobs.ts";
     import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
@@ -148,7 +149,7 @@
     import { remoteSend } from "src/ts/network/remoteSend";
     import { hostMode } from "src/ts/network/remoteHost";
     import { get } from "svelte/store";
-    import { createComposer } from "src/ts/process/composerDrafts.svelte";
+    import { createComposer, type ComposerDraft } from "src/ts/process/composerDrafts.svelte";
     import { pageDraftJournal } from "src/ts/storage/draftJournal";
     import { getResourceEpoch } from "src/ts/storage/resourceClient";
     import {
@@ -1232,25 +1233,29 @@
      * Last, a send that would run on this tab while a plugin is withheld here is refused
      * (`composerSendRefusal`); one a remote host can take goes on.
      * From a detached older window (`chatWindow(ref).hasNewer`) none of these checks moves the reader: an
-     * empty Send or Continue reads the chat's last row for its checks (`sendTail`'s `peek`, after the Draft
+     * empty Send reads the chat's last row for its checks (`sendTail`'s `peek`, after the Draft
      * hook branch), and only a send that passed them all, the confirmation below included, installs the
      * live tail window (`install`), right before the input is consumed. The checks run again on that tail,
      * and an empty send whose last row changed meanwhile starts over.
      * While the binding is incomplete the send button reads "Set up this chat" and keeps the
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
      * The send text is `composerSendText`, which appends the queued `{{inlayed::id}}` tags.
-     * An empty Continue extends the last reply. An empty Send can append "*says nothing*" with
+     * An empty Continue requires a reply at the end of the eligible history in the live window.
+     * An empty Send can append "*says nothing*" with
      * `useSayNothing` on when the last message is a character reply or the chat is empty. It asks first
-     * (`sayNothingConfirm`), after the plugin refusal and before anything is consumed; a yes runs the
-     * send again from the top with `sayNothingConfirmed`, while the same chat is still shown. Consuming the
-     * input clears the chat's bundle history, and nothing awaits between it and the send's admission.
+     * (`sayNothingConfirm`), after the plugin refusal and before anything is consumed. Both a yes and
+     * a changed tail repeat the checks for the same composer snapshot while the same chat is shown.
+     * Consuming the input clears the chat's bundle history, and nothing awaits between it and admission.
      *
      * The send asks to stop over the lore budget (`sendChatMain`'s `askLoreStop`). A stop opens the dialog
      * (`offerLoreStop`) when the chat holds the send's user message or there was no input; a stop whose
      * text went back to the composer shows the job's message as an alert instead. The repeat sends the same
      * input under the same `userMessageId` and a new request id, and never reads the composer again.
      */
-    async function sendMain(continueResponse: boolean, sayNothingConfirmed = false) {
+    async function sendMain(
+        continueResponse: boolean,
+        retry?: { snapshot: ComposerDraft; sayNothingConfirmed: boolean },
+    ) {
         // The chat this send writes to, captured before any await; everything after an await
         // resolves it again by id (and stops when it is gone).
         const ref = currentChatRef();
@@ -1270,7 +1275,8 @@
         }
         const characterOf = () => characterList().find((character) => character?.chaId === ref.chaId);
 
-        if (draft.input.startsWith("/")) {
+        // Only the original press can submit a command. Later typing belongs to the next send.
+        if (!retry && draft.input.startsWith("/")) {
             const submitted = draft.input;
             const release = beginLocalSend(ref);
             if (!release) {
@@ -1299,14 +1305,15 @@
                 return;
             }
         }
-        const snapshot = {
+        const snapshot = retry?.snapshot ?? {
             input: draft.input,
             draft: draft.draft,
             translate: draft.translate,
             files: [...draft.files],
         };
         const composerRevision = composer.textRevision(key);
-        const shown = () => displayGeneration === display && chatKey === key && chatShown;
+        const shown = () =>
+            displayGeneration === display && chatKey === key && chatShown && chatOwnerToken(ref.chaId) === owner;
         // A pinned chat's override check below reads its version snapshot from the cache. A snapshot
         // that is not loaded is read first, then the owner, display, and busy state are checked again.
         if (overrideOwnerUnloaded(ref)) {
@@ -1316,8 +1323,7 @@
             } finally {
                 release();
             }
-            if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
-                return;
+            if (!shown()) return;
             if (isScreenBusy(ref)) {
                 alertError(language.chatGenerating);
                 return;
@@ -1346,14 +1352,20 @@
         }
 
         const input = composerSendText(snapshot);
-        // What an empty Send or Continue does depends on the chat's last row. A detached older window
-        // does not hold it: it is read without changing the window, so a refusal or a cancelled
-        // confirmation below leaves the reader where they were.
-        let last: Pick<Message, "role" | "chatId"> | null = findChat(ref)?.message.at(-1) ?? null;
+        // A version read may have changed the displayed tail since the click. An empty Continue
+        // must still have a reply, and relay eligibility depends on that reply's own id.
+        const emptyContinue = continueResponse && input === "";
+        if (emptyContinue && chatWindow(ref)?.hasNewer) return;
+        const messages = findChat(ref)?.message ?? [];
+        let last: Pick<Message, "role" | "chatId"> | null =
+            (emptyContinue ? continueTurn(messages) : messages.at(-1)) ?? null;
+        if (emptyContinue && last?.role !== "char") return;
+        // Empty Send peeks without changing a detached window so a refusal or a cancelled
+        // confirmation leaves the reader where they were.
         let flushed = false;
         if (input === "" && chatWindow(ref)?.hasNewer) {
             const tail = await sendTail(ref, "peek", { shown });
-            if (!tail) return;
+            if (!tail || !shown()) return;
             last = tail.last;
             flushed = true;
             if (refused()) return;
@@ -1379,22 +1391,22 @@
         const { saysNothing } = emptySend(last);
         // An empty Send that would post the placeholder asks first. The chat can change while the dialog is
         // open, so a yes starts over and rechecks everything; Continue never asks.
-        if (saysNothing && !sayNothingConfirmed) {
+        if (saysNothing && !retry?.sayNothingConfirmed) {
             if (!(await alertConfirm(language.sayNothingConfirm))) return;
-            if (chatOwnerToken(ref.chaId) !== owner || !shown()) return;
-            return sendMain(continueResponse, true);
+            if (!shown()) return;
+            return sendMain(continueResponse, { snapshot, sayNothingConfirmed: true });
         }
         // The send is committed: a detached older window gives way to the live tail the send writes to.
         // The awaits end here, before anything is consumed, and every check above is made again on the tail.
         if (chatWindow(ref)?.hasNewer) {
             const tail = await sendTail(ref, "install", { shown, flushed });
-            if (!tail) return;
+            if (!tail || !shown()) return;
             if (input === "") {
                 // Another writer changed the last row since it was read: the answers above are void.
                 const before = emptySend(last);
                 const now = emptySend(tail.last);
                 if (now.saysNothing !== before.saysNothing || now.unanchoredContinue !== before.unanchoredContinue)
-                    return sendMain(continueResponse);
+                    return sendMain(continueResponse, { snapshot, sayNothingConfirmed: false });
             }
             if (refused() || pluginRefused(tail.last)) return;
         }
@@ -1441,11 +1453,8 @@
 
     /**
      * Sends the draft box through the ordinary path, retaining the whole composer for a failed send.
-     * The send is what the composer held at the click: the snapshot is taken after the refusal checks
-     * and before any later await. From a detached older window the live tail is then installed
-     * (`sendTail`) and the refusal checks run again on it, without reading the composer again. The
-     * snapshot's fields are consumed together with the send's ids, with no await in between, and only
-     * where they still hold the snapshot's value: text typed or files changed while the tail loaded stay.
+     * Capture the composer at the click, before loading a pinned character version or the live tail.
+     * Recheck the screen after each wait. Only fields that still match the snapshot are cleared.
      */
     async function sendDraftMessage() {
         const ref = currentChatRef();
@@ -1453,6 +1462,13 @@
         const owner = chatOwnerToken(ref.chaId);
         const display = displayGeneration;
         const key = chatKeyOf(ref);
+        const draft = composer.at(key);
+        const snapshot = {
+            input: draft.input,
+            draft: draft.draft,
+            translate: draft.translate,
+            files: [...draft.files],
+        };
         // The same chat can still be selected after its composer has been destroyed and remounted.
         const selected = () =>
             displayGeneration === display && chatShown && chatKey === key && chatOwnerToken(ref.chaId) === owner;
@@ -1466,9 +1482,7 @@
             }
             if (!selected()) return;
         }
-        const draft = composer.at(key);
-        // Run again after the tail install; the composer is not among them, so the send keeps the
-        // text of the click.
+        // Recheck eligibility after installing the tail, keeping the same submission.
         const refused = () => {
             if (isScreenBusy(ref)) {
                 alertError(language.chatGenerating);
@@ -1482,14 +1496,7 @@
             }
             return refuseOrphanedOverrides(ref);
         };
-        if (refused()) return;
-        if (!draft.draft.trim()) return;
-        const snapshot = {
-            input: draft.input,
-            draft: draft.draft,
-            translate: draft.translate,
-            files: [...draft.files],
-        };
+        if (refused() || !snapshot.draft.trim()) return;
         const input = composerSendText(snapshot, "draft");
         // A draft send can relay as an ordinary Send. Check before `idsFor` so a refusal keeps an earlier uncertain id.
         const pluginRefused = () => {
@@ -1520,8 +1527,7 @@
             requestId: serverInput.requestId,
             sent: "draft",
         });
-        // The tail install may have left newer edits in any field. Consume only the captured values;
-        // a changed attachment list stays intact with the newer composer.
+        // Keep the whole attachment list if it changed during either read.
         if (draft.files.length === snapshot.files.length && draft.files.every((id, i) => id === snapshot.files[i]))
             draft.files = [];
         if (draft.input === snapshot.input) draft.input = "";
@@ -1937,7 +1943,7 @@
      * Sends in `target` (default: the selected chat now), captured by the caller before its awaits.
      * `serverInput`: the input a server job appends (its user message is not part of the reroll).
      * `rerollTarget`: regenerates the named carrier in place, without recording a removed bundle.
-     * Without input, Send, Continue anchored to the last message, and in-place rerolls get a fresh
+     * Without input, Send, Continue anchored to the last eligible turn, and in-place rerolls get a fresh
      * request id for remote eligibility on every call. An unanchored Continue and rerolls by removal
      * stay local. With input, Continue uses the input's fresh ids and continues the message its job appends.
      * `ran`: false for a refusal or an ambiguous create (the job may exist); it does not prove no job ran.
@@ -2007,6 +2013,12 @@
                 }
             }
             const currentMessages = findChat(target)?.message ?? [];
+            // A lore-stop retry can see a different tail. Keep the physical end as the reroll
+            // history anchor so trailing comments never count as newly appended replies.
+            const reply = continued && !serverInput ? continueTurn(currentMessages) : undefined;
+            if (continued && !serverInput && reply?.role !== "char") {
+                return { ran: false, ok: false, settled: true, blockedChats: [] };
+            }
             const anchor = serverInput
                 ? serverInput.userMessageId
                 : options.rerollByRemoval
@@ -2032,10 +2044,10 @@
                 signal,
                 continue: continued,
                 ...sendInput,
-                ...(!serverInput && !options.rerollByRemoval && (!continued || anchor !== null || rerollTarget)
+                ...(!serverInput && !options.rerollByRemoval && (!continued || reply?.chatId || rerollTarget)
                     ? { requestId: v4() }
                     : {}),
-                ...(!serverInput && continued && anchor !== null ? { continueMessageId: anchor } : {}),
+                ...(reply?.chatId ? { continueMessageId: reply.chatId } : {}),
                 ...rerollTarget,
                 ...(options.rerollByRemoval
                     ? { rerollByRemoval: true, localOnly: true, requestId: v4(), beforeCreate: options.beforeCreate }
@@ -2467,7 +2479,8 @@
         {@const canContinue =
             !chatWindow(displayedChat)?.hasNewer &&
             currentChat.message.length >= 2 &&
-            currentChat.message.at(-1)?.role === "char"}
+            (composer.input || composer.files.length ? currentChat.message.at(-1) : continueTurn(currentChat.message))
+                ?.role === "char"}
         {@const draftSendDisabled = !composer.draft.trim() || screenBusy}
         {#if displayedChat}
             <div

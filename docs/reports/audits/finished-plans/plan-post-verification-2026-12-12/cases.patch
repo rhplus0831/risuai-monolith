@@ -1,0 +1,481 @@
+diff --git a/src/lib/ChatScreens/DefaultChatScreen.controls.test.ts b/src/lib/ChatScreens/DefaultChatScreen.controls.test.ts
+index 5770ce7b6..33aa3c235 100644
+--- a/src/lib/ChatScreens/DefaultChatScreen.controls.test.ts
++++ b/src/lib/ChatScreens/DefaultChatScreen.controls.test.ts
+@@ -10,4 +10,5 @@ import {
+     a,
+     b,
++    createPosts,
+     drive,
+     flushSync,
+@@ -18,3 +19,4 @@ import {
+     tick,
+     until,
++    useHttpCreation,
+ } from "./tests/defaultChatScreenHarness";
+@@ -1867,2 +1869,61 @@ it.each(["Continue", "Send"] as const)(
+     },
+ );
++
++it.each([false, true])("keeps later typing through an empty Enter and a placeholder decision of %s", async (yes) => {
++    const { ui, chat, read, assertBounded } = await detachedSendComposer();
++    await useHttpCreation();
++    io.generationFetch.mockImplementation(() => new Promise<Response>(() => {}));
++    const { settings } = await import("src/ts/storage/settingsViews.svelte");
++    settings.ui.useSayNothing = true;
++    settings.ui.sendKeyDesktop = "enter";
++    flushSync();
++    const peek = Promise.withResolvers<void>();
++    const answer = Promise.withResolvers<boolean>();
++    io.confirm.mockReturnValueOnce(answer.promise);
++    const getRows = read.getMockImplementation()!;
++    read.mockClear();
++    read.mockImplementationOnce(async (...args) => {
++        await peek.promise;
++        return getRows(...args);
++    });
++    const main = ui.input();
++    main.focus();
++    expect(main.value).toBe("");
++    expect(chat.chatWindow(navRef)?.hasNewer).toBe(true);
++    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
++    main.dispatchEvent(enter);
++    expect(enter.defaultPrevented).toBe(true);
++    await until(() => read.mock.calls.length === 1);
++    expect(read.mock.calls[0][1]?.chatWindows?.[0]?.limit).toBe(1);
++    expect(document.activeElement === main).toBe(true);
++    expect(main.disabled).toBe(false);
++    expect(main.readOnly).toBe(false);
++    expect(main.closest("[inert]")).toBeNull();
++    expect(io.confirm).not.toHaveBeenCalled();
++    const next = "I was";
++    for (const key of next) {
++        const keydown = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
++        main.dispatchEvent(keydown);
++        expect(keydown.defaultPrevented).toBe(false);
++        main.setRangeText(key, main.value.length, main.value.length, "end");
++        main.dispatchEvent(new InputEvent("input", { bubbles: true, data: key, inputType: "insertText" }));
++        flushSync();
++    }
++    expect(ui.input().value).toBe(next);
++    expect(io.confirm).not.toHaveBeenCalled();
++    peek.resolve();
++    await until(() => io.confirm.mock.calls.length > 0);
++    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sayNothingConfirm);
++    expect(ui.input().value).toBe(next);
++    expect(createPosts()).toHaveLength(0);
++    answer.resolve(yes);
++    if (yes) await until(() => createPosts().length === 1);
++    await drive(Promise.resolve());
++    assertBounded();
++    expect(io.alertError).not.toHaveBeenCalled();
++    expect({
++        inputs: createPosts().map((post) => post.context.input ?? null),
++        composer: ui.input().value,
++        placeholder: chat.findChat(navRef)?.message.at(-1)?.data === "*says nothing*",
++    }).toEqual({ inputs: yes ? [""] : [], composer: next, placeholder: yes });
++});
+diff --git a/server/src/tests/promptRunner.branchProbe.test.ts b/server/src/tests/promptRunner.branchProbe.test.ts
+new file mode 100644
+index 000000000..f162b068f
+--- /dev/null
++++ b/server/src/tests/promptRunner.branchProbe.test.ts
+@@ -0,0 +1,35 @@
++// @vitest-environment node
++import { expect, it, vi, onTestFinished } from "vitest";
++import { api, type batch, runnerStore, runPromptJob, seedCharacter, server } from "./promptRunnerHarness.ts";
++
++const inProcessBatch: typeof batch = (body) =>
++    api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) }, (url, init) =>
++        server.app.request(url, init),
++    );
++
++it.each(["a-answer", "branch-marker"])("C4 Continues a fresh branch using %s", async (continueMessageId) => {
++    const marker = "{{specialcomment::branchedfrom::source::Source chat::a-answer::}}";
++    const chaId = await seedCharacter(
++        {
++            name: "Ann",
++            messages: [
++                { role: "user", data: "earlier question", chatId: "a-user" },
++                { role: "char", data: "earlier answer", chatId: "a-answer" },
++                { role: "char", data: marker, chatId: "branch-marker", isComment: true, disabled: true },
++            ],
++        },
++        inProcessBatch,
++    );
++    const mock = vi
++        .spyOn(server.context.llmRequests, "runInJob")
++        .mockResolvedValueOnce({ type: "success", result: " More." });
++    onTestFinished(() => mock.mockRestore());
++    const terminal = await runPromptJob("continue", chaId, { continueMessageId });
++    expect(terminal).toMatchObject({ type: "done", messageId: continueMessageId });
++    const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
++    expect(chat.message.map((row) => [row.chatId, row.data, !!row.disabled, !!row.isComment])).toEqual([
++        ["a-user", "earlier question", false, false],
++        ["a-answer", "earlier answer More.", false, false],
++        ["branch-marker", marker, true, true],
++    ]);
++});
+diff --git a/src/lib/ChatScreens/DefaultChatScreen.branchProbe.test.ts b/src/lib/ChatScreens/DefaultChatScreen.branchProbe.test.ts
+new file mode 100644
+index 000000000..059446a40
+--- /dev/null
++++ b/src/lib/ChatScreens/DefaultChatScreen.branchProbe.test.ts
+@@ -0,0 +1,51 @@
++// @vitest-environment happy-dom
++
++import { expect, it, vi } from "vitest";
++import { language } from "src/lang";
++import { loreJobs, mountComposer, setupComposerTests } from "./tests/defaultChatScreenHarness";
++
++const turnInput = vi.hoisted(() => vi.fn<typeof import("src/ts/alert").alertInput>());
++const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
++    (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
++);
++
++vi.mock("src/ts/process/tts", () => tts);
++vi.mock("src/ts/alert", async () =>
++    (await import("src/ts/tests/alertMock")).createAlertMock({
++        alertConfirm: io.confirm,
++        alertError: io.alertError,
++        alertInput: turnInput,
++    }),
++);
++vi.mock("src/ts/storage/serverAuth", async () =>
++    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
++);
++vi.mock("src/ts/util", async (original) => ({
++    ...(await original<typeof import("src/ts/util")>()),
++    selectMultipleFileHandles: io.selectFiles,
++}));
++
++setupComposerTests(io, transcript);
++
++it.each([true, false])(
++    "C4 Continue should target the reply in a fresh branch with useSayNothing=%s",
++    async (useSayNothing) => {
++        const ui = await mountComposer({
++            configureChat: (chat) => {
++                chat.message.push({
++                    role: "char",
++                    data: "{{specialcomment::branchedfrom::source::Source chat::a-answer::}}",
++                    chatId: "branch-marker",
++                    isComment: true,
++                    disabled: true,
++                });
++            },
++        });
++        const jobs = await loreJobs();
++        jobs.settings.ui.useSayNothing = useSayNothing;
++        ui.menu();
++        ui.click(ui.menuItem(language.continueResponse));
++        await jobs.finish(0, { stop: false });
++        expect(jobs.post(0)).toMatchObject({ kind: "continue", context: { input: "", continueMessageId: "a-answer" } });
++    },
++);
+diff --git a/src/lib/ChatScreens/sendAfterRead.test.ts b/src/lib/ChatScreens/sendAfterRead.test.ts
+new file mode 100644
+index 000000000..82d5431cf
+--- /dev/null
++++ b/src/lib/ChatScreens/sendAfterRead.test.ts
+@@ -0,0 +1,181 @@
++// @vitest-environment happy-dom
++
++import type { Chat } from "../../../shared/database";
++import { expect, it, onTestFinished, vi } from "vitest";
++import { language } from "src/lang";
++import { deferred } from "src/ts/storage/tests/fakeResourceServer";
++import {
++    a,
++    b,
++    createPosts,
++    drive,
++    flushSync,
++    loreJobs,
++    mount,
++    mountComposer,
++    selectChat,
++    setupComposerTests,
++    tick,
++    unmount,
++    until,
++    useHttpCreation,
++} from "./tests/defaultChatScreenHarness";
++
++const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
++    (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
++);
++
++vi.mock("src/ts/process/tts", () => tts);
++vi.mock("src/ts/alert", async () =>
++    (await import("src/ts/tests/alertMock")).createAlertMock({
++        alertConfirm: io.confirm,
++        alertError: io.alertError,
++    }),
++);
++vi.mock("src/ts/storage/serverAuth", async () =>
++    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
++);
++vi.mock("src/ts/util", async (original) => ({
++    ...(await original<typeof import("src/ts/util")>()),
++    selectMultipleFileHandles: io.selectFiles,
++}));
++
++vi.mock("src/ts/plugins/plugins.svelte", async () =>
++    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
++);
++
++setupComposerTests(io, transcript);
++
++async function reverseComposer(provider: "google" | "deepl" = "google") {
++    const ui = await mountComposer();
++    const { settings } = await import("src/ts/storage/settingsViews.svelte");
++    const { globalFetchFromResponse } = await import("src/ts/tests/globalApiMock");
++    const replies: ReturnType<typeof deferred<Response>>[] = [];
++    vi.spyOn(await import("src/ts/globalApi.svelte"), "globalFetch").mockImplementation((url, arg) => {
++        const result = deferred<Response>();
++        replies.push(result);
++        return globalFetchFromResponse(() => result.promise, url, arg);
++    });
++    io.createJob.mockImplementation(() => new Promise(() => {}));
++    ui.type("Older translation");
++    settings.ui.sendWithEnter = true;
++    settings.memoryTranslateMedia.useAutoTranslateInput = true;
++    settings.memoryTranslateMedia.translatorType = provider;
++    flushSync();
++    const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
++    box.value = "새 초안";
++    box.dispatchEvent(new Event("input", { bubbles: true }));
++    const press = async (target: "main" | "button" | "translation" = "translation") => {
++        if (target === "button") ui.click(ui.target.querySelector(".button-icon-send"));
++        else {
++            const field =
++                target === "main"
++                    ? ui.input()
++                    : ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
++            field.focus();
++            field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
++        }
++        await vi.advanceTimersByTimeAsync(0);
++        flushSync();
++    };
++    const finish = async () => {
++        replies
++            .at(-1)!
++            .resolve(
++                Response.json(provider === "deepl" ? { translations: [{ text: "New draft" }] } : [[["New draft"]]]),
++            );
++        await vi.advanceTimersByTimeAsync(0);
++        flushSync();
++    };
++    return { ui, settings, box, press, finish, replies };
++}
++async function mountHookComposer(options: Parameters<typeof mountComposer>[0] = {}) {
++    const ui = await mountComposer({
++        configureChat: (chat) => {
++            chat.draftHookId = "draft-hook";
++        },
++        ...options,
++    });
++    const { settings } = await import("src/ts/storage/settingsViews.svelte");
++    settings.inputHooks = [
++        { id: "draft-hook", name: "Rewrite", type: "draft", prompt: "Rewrite {{content}}", model: { mode: "inherit" } },
++    ];
++    settings.ui.sendWithEnter = true;
++    flushSync();
++    const draft = () => ui.target.querySelector<HTMLTextAreaElement>("#messageInputDraft");
++    const translation = () => ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate");
++    const enter = (node: HTMLTextAreaElement, value: string) => {
++        // Exercise the binding without starting an unrelated translator request.
++        const enabled = settings.memoryTranslateMedia.useAutoTranslateInput;
++        settings.memoryTranslateMedia.useAutoTranslateInput = false;
++        node.value = value;
++        node.dispatchEvent(new Event("input", { bubbles: true }));
++        settings.memoryTranslateMedia.useAutoTranslateInput = enabled;
++        flushSync();
++    };
++    const sendDraft = () =>
++        [...ui.target.querySelectorAll<HTMLButtonElement>("button")].find(
++            (button) => button.textContent.trim() === language.inputHooks.sendDraft,
++        )!;
++    const sendKey = (node = ui.input()) => {
++        node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
++        flushSync();
++    };
++    const boxes = () => [ui.input().value, draft()?.value ?? "", translation()?.value ?? ""];
++    return { ...ui, settings, draft, translation, enter, sendDraft, sendKey, boxes };
++}
++it("sends only the reviewed draft while loading a pinned version", async () => {
++    const gate = deferred();
++    let reads = 0;
++    const version = "22222222-2333-4333-8444-555555555555";
++    const ui = await mountHookComposer({
++        configureChat(chat) {
++            chat.characterVersionId = version;
++            chat.draftHookId = "draft-hook";
++        },
++        configureCharacter(head) {
++            const card = { ...head, name: "Earlier C" };
++            head.versions = [{ id: version, label: "Earlier", createdAt: Date.now() }];
++            io.server!.set("characterVersions", version, { characterId: "c", card });
++            const original = io.server!.fetch;
++            vi.spyOn(io.server!, "fetch").mockImplementation(async (path, init) => {
++                if (path === "/api/resources/read" && String(init?.body).includes(version)) {
++                    reads++;
++                    await gate.promise;
++                }
++                return original(path, init);
++            });
++        },
++    });
++    io.createJob.mockImplementation(() => new Promise(() => {}));
++    ui.type("Main at click");
++    ui.enter(ui.draft()!, "Reviewed draft");
++    ui.click(ui.sendDraft());
++    await until(() => reads === 1);
++    expect(io.createJob).not.toHaveBeenCalled();
++    ui.type("Next main");
++    ui.enter(ui.draft()!, "Next draft in progress");
++    gate.resolve();
++    await until(() => io.createJob.mock.calls.length > 0);
++    expect.soft(io.createJob.mock.calls[0][0].context.input).toBe("Reviewed draft");
++    expect.soft(ui.boxes()).toEqual(["Next main", "Next draft in progress", ""]);
++    expect
++        .soft(await drive(ui.journal.readComposerSend(a)))
++        .toMatchObject({ draft: "Reviewed draft", input: "Main at click" });
++});
++it("retries interrupted reverse translation after Settings remounts a restored chat", async () => {
++    const { ui, press, finish, replies } = await reverseComposer();
++    await press();
++    await vi.advanceTimersByTimeAsync(600);
++    expect(replies).toHaveLength(1);
++    await ui.remount();
++    await until(() => ui.input().value === "Older translation");
++    expect(ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!.value).toBe("새 초안");
++    await finish();
++    expect(io.createJob).not.toHaveBeenCalled();
++    await press();
++    await until(() => replies.length > 1 || io.createJob.mock.calls.length > 0);
++    expect.soft(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual([]);
++    expect.soft(replies).toHaveLength(2);
++    expect.soft(ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!.value).toBe("새 초안");
++});
+diff --git a/version-confirms.mjs b/version-confirms.mjs
+new file mode 100644
+index 000000000..78809d726
+--- /dev/null
++++ b/version-confirms.mjs
+@@ -0,0 +1,113 @@
++import assert from "node:assert/strict";
++import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "./server/src/data/kinds.ts";
++import { createResourceStore } from "./server/src/data/resourceStore.ts";
++import { resolveEffectiveCharacter } from "./server/src/jobs/effectiveCharacter.ts";
++const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
++const characters = kinds.get("characters");
++const lore = (id) => ({
++    id,
++    key: id,
++    comment: id,
++    content: id,
++    insertorder: 100,
++    alwaysActive: true,
++    secondkey: "",
++    selective: false,
++    mode: "normal",
++});
++const edit = (id) => ({ off: false, entry: { ...lore(id), content: "Story " + id } });
++const create = (id, overrides = []) => ({
++    characterId: "target",
++    chatId: id,
++    baseRevision: null,
++    ops: [{ op: "create", chat: { id, name: id, note: "", localLore: [], message: [], loreOverrides: overrides } }],
++});
++const held = () => false;
++for (const scenario of ["merge", "activate", "switch"]) {
++    const store = createResourceStore({ file: ":memory:", kinds });
++    const head = () => store.get(characters, "target");
++    const meta = (id) => store.chatMeta("target", id).data;
++    const write = (id, set) =>
++        store.applyChanges({
++            chats: [
++                {
++                    characterId: "target",
++                    chatId: id,
++                    baseRevision: store.chatRevision("target", id),
++                    ops: [{ op: "meta", set }],
++                },
++            ],
++        });
++    const cards = [
++        { name: "new", globalLore: [] },
++        { name: "old", globalLore: [lore("lantern"), lore("bay")] },
++    ];
++    if (scenario === "merge") cards.reverse();
++    const [targetRevision, sourceRevision] = ["target", "source"].map(
++        (chaId, i) => store.put(characters, chaId, { chaId, ...cards[i] }, null).revision,
++    );
++    const merge = {
++        targetChaId: "target",
++        sourceChaId: "source",
++        targetRevision,
++        sourceRevision,
++        existingChatsMode: "followLatest",
++        snapshotLabel: "Before",
++    };
++    const mergeNow = (pruneOrphanedLoreOverrides) =>
++        store.mergeCharacterVersion({ ...merge, pruneOrphanedLoreOverrides }, store.epoch(), held);
++    let change = mergeNow;
++    let versionId;
++    if (scenario !== "merge") {
++        const result = mergeNow(false);
++        versionId = result.version.id;
++        change = (pruneOrphanedLoreOverrides) =>
++            store.activateCharacterVersion(
++                {
++                    characterId: "target",
++                    versionId,
++                    revision: result.revision,
++                    snapshotLabel: "Activate",
++                    pruneOrphanedLoreOverrides,
++                },
++                store.epoch(),
++                held,
++            );
++    }
++    store.applyChanges({ chats: [create("one", [edit("lantern")]), create("two")] });
++    if (scenario === "switch") {
++        const deleted = store.deleteCharacterVersion(
++            { characterId: "target", versionId, revision: head().revision },
++            store.epoch(),
++        );
++        assert.ok(deleted.revision);
++        write("one", { characterVersionId: versionId, fmIndex: 1, loreOverrides: [] });
++        const after = meta("one");
++        const resolved = resolveEffectiveCharacter(store, kinds, "target", after);
++        console.log("switch", {
++            versions: head().data.versions,
++            stored: after.characterVersionId,
++            resolved,
++            overrides: after.loreOverrides,
++        });
++        assert.equal(resolved.missingVersionId, versionId);
++    } else {
++        const shown = change(false);
++        assert.deepEqual(
++            shown.chats.map((item) => item.chatId),
++            ["one"],
++        );
++        const rev = head().revision;
++        write("two", { loreOverrides: [edit("bay")] });
++        assert.equal(rev, head().revision);
++        const before = meta("two").loreOverrides.map((item) => item.entry.id);
++        const confirmed = change(true);
++        assert.ok(confirmed.revision);
++        console.log(scenario, {
++            shown: shown.chats.map((item) => item.chatId),
++            secondChatBefore: before,
++            secondChatAfter: meta("two").loreOverrides,
++        });
++    }
++    store.close();
++}

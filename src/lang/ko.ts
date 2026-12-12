@@ -1078,6 +1078,7 @@ export const languageKorean = {
         activateMoveChats: "기존 채팅도 이 버전으로 일괄 전환",
         activateLabel: "현재 카드를 보관할 버전 이름",
         orphanedChats: "다음 채팅에는 이 버전에 원본 항목이 없는 캐릭터 로어북 덮어쓰기가 있습니다:",
+        pruneChanged: "로어북 덮어쓰기가 변경되었습니다. 삭제하기 전에 다시 확인해 주세요.",
         pruneQuestion: "이 덮어쓰기를 삭제하고 계속할까요?",
         stale: "캐릭터가 변경되었거나 휴지통에 있습니다. 확인한 뒤 다시 시도해 주세요.",
         generating: "이 캐릭터에서 답변 생성이나 메모리 재생성이 진행 중입니다. 완료된 뒤 다시 시도해 주세요.",

@@ -132,6 +132,94 @@ it.each(["buffered", "streaming"] as const)(
     },
 );
 
+const branchMarker = {
+    role: "char",
+    chatId: "marker",
+    data: "{{specialcomment::branchedfrom::source::Source chat::reply::}}",
+    isComment: true,
+    disabled: true,
+};
+
+it.each([
+    { target: "the branch marker", row: branchMarker, context: { continueMessageId: "marker" } },
+    {
+        target: "an enabled comment",
+        row: { ...branchMarker, disabled: false },
+        context: { continueMessageId: "marker" },
+    },
+    {
+        target: "a disabled reply",
+        row: { ...branchMarker, isComment: false },
+        context: { continueMessageId: "marker" },
+    },
+    {
+        target: "a reply before a history reset",
+        row: { ...branchMarker, disabled: "allBefore" },
+        context: { continueMessageId: "reply" },
+    },
+    { target: "a user turn behind a branch marker", row: { role: "user", chatId: "next", data: "Next." }, context: {} },
+])("stops Continue targeting $target before generation", async ({ row, context }) => {
+    const messages = [
+        { role: "char", chatId: "reply", data: "Earlier reply." },
+        row,
+        { ...branchMarker, chatId: "last-marker" },
+    ];
+    const chaId = await seedCharacter({ name: "Ann", messages }, inProcessBatch);
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockResolvedValueOnce({
+        type: "success",
+        result: " More.",
+    });
+    onTestFinished(() => upstream.mockRestore());
+
+    expect(await runPromptJob("continue", chaId, context)).toMatchObject({ type: "done", stopped: true });
+    expect(upstream).not.toHaveBeenCalled();
+    const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
+    expect(chat.message).toMatchObject(messages);
+});
+
+it.each([
+    { mode: "an explicit id despite a newer turn", context: { continueMessageId: "reply" }, disabled: false },
+    { mode: "the last eligible turn", context: {}, disabled: true },
+])("continues a branched reply using $mode and preserves the marker", async ({ context, disabled }) => {
+    const messages = [
+        { role: "char", chatId: "reply", data: "Before." },
+        { role: "char", chatId: "newer", data: "Newer.", disabled },
+        branchMarker,
+    ];
+    const chaId = await seedCharacter({ name: "Ann", messages }, inProcessBatch);
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockResolvedValueOnce({
+        type: "success",
+        result: " More.",
+    });
+    onTestFinished(() => upstream.mockRestore());
+
+    expect(await runPromptJob("continue", chaId, context)).toMatchObject({ type: "done", messageId: "reply" });
+    const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
+    expect(chat.message).toMatchObject([{ ...messages[0], data: "Before. More." }, messages[1], branchMarker]);
+});
+
+it("inlays a failed Continue on the locked reply and leaves the branch marker intact", async () => {
+    const reply = { role: "char", chatId: "reply", data: "Before." };
+    const chaId = await seedCharacter({ name: "Ann", messages: [reply, branchMarker] }, inProcessBatch);
+    const { inlayErrorResponse } = (await single("providers")).data;
+    await patchProviders({ inlayErrorResponse: true });
+    onTestFinished(() => patchProviders({ inlayErrorResponse }));
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockResolvedValueOnce({
+        type: "fail",
+        result: "Provider unavailable",
+        noRetry: true,
+    });
+    onTestFinished(() => upstream.mockRestore());
+
+    const terminal = await runPromptJob("continue", chaId, { continueMessageId: "reply" });
+    expect(terminal).toMatchObject({ type: "done", stopped: true });
+    const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
+    expect(chat.message).toMatchObject([
+        { ...reply, data: "Before.\n```risuerror\nProvider unavailable\n```" },
+        branchMarker,
+    ]);
+});
+
 it.each([
     { target: "an imported reply", role: "char", id: "reply", context: { continueMessageId: "reply" } },
     { target: "composer input", role: "user", id: "typed", context: { input: "Before.", userMessageId: "typed" } },

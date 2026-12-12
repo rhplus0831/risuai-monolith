@@ -470,6 +470,36 @@ test("a held reply refuses locked writes, preserves another message edit, and be
     });
 });
 
+test("Continue after branching extends the visible reply in both tabs and preserves the branch link", async () => {
+    await openSessions();
+    const expected = seedState(seed!);
+    const marker = {
+        chatId: "branch-link",
+        role: "char",
+        data: "{{specialcomment::branchedfrom::s2::Source::m4::}}",
+        isComment: true,
+        disabled: true,
+    } as const;
+    const appended = await rawWrite([{ op: "append", messages: [marker], anchor: { end: true } }]);
+    expect(appended.status, JSON.stringify(appended.body)).toBe(200);
+    expected.chats.s1.messages.push({ id: marker.chatId, role: marker.role, text: marker.data });
+    await expectState(a, [a, b], seed!.chaId, expected);
+
+    await a.page.locator("textarea.text-input-area ~ button:has(svg.lucide-menu)").click();
+    await a.page.getByRole("button", { name: "Continue Response" }).click();
+    await expect
+        .poll(async () => (await mirrorMessages(b))?.find((row) => row.text.endsWith(FIRST_CHUNK))?.id, {
+            timeout: CONVERGENCE_TIMEOUT,
+        })
+        .toBe("m4");
+    expected.chats.s1.messages[3].text += FIRST_CHUNK;
+    await expectHeldReply("m4", expected.chats.s1.messages[3].text);
+    releaseProvider();
+    expected.chats.s1.messages[3].text += REMAINDER;
+    await expectCompleted(expected, "m4");
+    expect((await serverChat(a, seed!.chaId, "s1")).data!.message.at(-1)).toMatchObject(marker);
+});
+
 test("an edit before the continue lock frame is refused with a reload notice and the whole reply is recovered", async () => {
     const { chaId } = seed!;
     const expected = seedState(seed!);

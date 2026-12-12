@@ -38,6 +38,7 @@ const inland = {
 const orphaned: CharacterVersionOrphanedOverrides = {
     error: "chatLoreOverrideOrphaned",
     chats: [{ chatId: "crossing", name: "Morning crossing", entries: [{ id: "signals", name: "Lantern signals" }] }],
+    pruneToken: "first",
 };
 const success = (label: string): CharacterVersionMergeAnswer => ({
     characterId: harbor.chaId,
@@ -156,7 +157,7 @@ it("merges with the entered label and pins chats by default, then offers the exi
 it.each([
     {
         action: "Remove overrides and move",
-        retry: { existingChatsMode: "followLatest", pruneOrphanedLoreOverrides: true },
+        retry: { existingChatsMode: "followLatest", pruneToken: "first" },
     },
     { action: "Keep chats on previous version", retry: { existingChatsMode: "pinPrevious" } },
 ])("offers $action after a merge would orphan a chat's lore overrides", async ({ action, retry }) => {
@@ -178,4 +179,32 @@ it.each([
     await settle();
     expect(mergeCharacterVersions).toHaveBeenCalledTimes(2);
     expect(mergeCharacterVersions).toHaveBeenLastCalledWith({ ...request, ...retry });
+});
+
+it("warns again when the overrides changed and submits only the newly confirmed preview", async () => {
+    vi.mocked(mergeCharacterVersions)
+        .mockResolvedValueOnce(orphaned)
+        .mockResolvedValueOnce({
+            ...orphaned,
+            chats: [...orphaned.chats, { chatId: "port", name: "Port", entries: [{ id: "bell", name: "Bell" }] }],
+            pruneToken: "second",
+        })
+        .mockResolvedValueOnce(success("Release 2"));
+    render();
+    selectTarget("harbor");
+    dialog().querySelector<HTMLInputElement>('input[type="radio"][value="followLatest"]')!.click();
+    flushSync();
+    click("Merge");
+    await settle();
+    click("Remove overrides and move");
+    await settle();
+
+    expect(mergeCharacterVersions).toHaveBeenCalledTimes(2);
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("overrides changed");
+    expect(dialog().textContent).toContain("Port");
+    expect(dialog().textContent).toContain("Bell");
+    click("Remove overrides and move");
+    await settle();
+    expect(mergeCharacterVersions).toHaveBeenLastCalledWith(expect.objectContaining({ pruneToken: "second" }));
+    expect(dialog().querySelector('[role="status"]')).not.toBeNull();
 });

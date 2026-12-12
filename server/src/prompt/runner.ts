@@ -1,4 +1,5 @@
 import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { continueTurn } from "../../../shared/eligibleHistory.ts";
 import { STRUCTURED_MEMORY_ALGORITHM, type StructuredMemoryStage } from "../../../shared/structuredMemory.ts";
 import type { RerollAttemptWrite } from "../data/chatStore.ts";
 import {
@@ -1154,7 +1155,7 @@ async function runSpeaker(arg: {
     }
 
     /**
-     * `throwError`: into the chat with `inlayErrorResponse` (the last reply or a new message), else the
+     * `throwError`: into the chat with `inlayErrorResponse` (the locked reply, last row or a new message), else the
      * job's error, with `failure` (a failed request's id and provider code). A preview writes no message.
      */
     function throwError(error: string, failure?: GenerationFailure, status = 500): SpeakerResult {
@@ -1166,7 +1167,7 @@ async function runSpeaker(arg: {
             throw new SendError(error, failure, status);
         }
         const lastMessage =
-            reroll && generation && !generation.final
+            (reroll || arg.continueSend) && generation && !generation.final
                 ? chat.message.find((message) => message.chatId === generation!.messageId)
                 : chat.message[chat.message.length - 1];
         const suffix = `\n\`\`\`risuerror\n${error}\n\`\`\``;
@@ -1405,12 +1406,15 @@ async function runSpeaker(arg: {
         flushChatMetadata(job);
         const initialChat = chatNow();
         const snapshot = structuredClone(initialChat?.scriptstate ?? null);
-        const targetId =
-            reroll ?? (arg.continueSend ? (arg.continueMessageId ?? job.context.continueMessageId) : undefined);
-        const initialTarget = targetId
-            ? initialChat?.message.find((message) => message.chatId === targetId)
-            : arg.continueSend
-              ? initialChat?.message.at(-1)
+        // Use the same turn for a Continue's variable baseline and its generation lock. A later
+        // round names its own reply, and a typed Continue extends the job's input.
+        const initialTarget = reroll
+            ? initialChat?.message.find((message) => message.chatId === reroll)
+            : arg.continueSend && initialChat
+              ? continueTurn(
+                    initialChat.message,
+                    arg.continueMessageId ?? job.context.continueMessageId ?? arg.sentUserMessageId ?? undefined,
+                )
               : undefined;
         // Null is a real baseline, so preserve an explicitly absent variable map.
         const keptBaseline = initialTarget?.scriptstateCheckpoint
@@ -1473,17 +1477,13 @@ async function runSpeaker(arg: {
         }
         // A continue locks the message it extends before anything else (the client's `startGeneration`).
         if (arg.continueSend && !(job.kind === "preview" || job.kind === "previewPrompt")) {
-            const chat = chatNow();
-            // A later round names its target (the reply it continues); the first one is the job's.
-            const continueMessageId =
-                arg.continueMessageId ?? job.context.continueMessageId ?? chat?.message.at(-1)?.chatId;
-            const target = chat?.message.find((message) => message.chatId === continueMessageId);
-            if (!continueMessageId || !target) {
+            if (!initialTarget?.chatId) {
                 return { type: "stop" };
             }
+            const continueMessageId = initialTarget.chatId;
             // An explicit Continue can extend a user row only when its own input stage supplied it.
             if (
-                target.role === "user" &&
+                initialTarget.role === "user" &&
                 arg.continueMessageId === undefined &&
                 continueMessageId !== arg.sentUserMessageId
             ) {
@@ -1498,7 +1498,7 @@ async function runSpeaker(arg: {
                 messageId: continueMessageId,
                 generationId,
                 revision: scope.chatRevision,
-                text: target.data,
+                text: initialTarget.data,
             });
         }
 

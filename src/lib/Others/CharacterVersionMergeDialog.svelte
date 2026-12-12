@@ -37,7 +37,7 @@
     type ExistingChatsMode = CharacterVersionMergeRequest["existingChatsMode"];
     type View =
         | { kind: "form" }
-        | { kind: "orphans"; chats: CharacterVersionOrphanedOverrides["chats"] }
+        | { kind: "orphans"; preview: CharacterVersionOrphanedOverrides }
         | { kind: "done"; targetName: string; sourceName: string; label: string };
 
     let search = $state("");
@@ -93,7 +93,7 @@
               : strings.groupArchived;
     }
 
-    async function merge(mode: ExistingChatsMode, prune = false) {
+    async function merge(mode: ExistingChatsMode) {
         const targetChaId = targetId;
         const snapshotLabel = label.trim();
         if (busy || targetChaId === null || snapshotLabel === "") {
@@ -101,13 +101,14 @@
         }
         busy = true;
         errorText = "";
+        const pruneToken = mode === "followLatest" && view.kind === "orphans" ? view.preview.pruneToken : undefined;
         try {
             const answer = await mergeCharacterVersions({
                 targetChaId,
                 sourceChaId,
                 snapshotLabel,
                 existingChatsMode: mode,
-                ...(prune ? { pruneOrphanedLoreOverrides: true } : {}),
+                ...(pruneToken ? { pruneToken } : {}),
             });
             if (!("error" in answer)) {
                 view = {
@@ -117,7 +118,8 @@
                     label: answer.version.label,
                 };
             } else if (answer.error === "chatLoreOverrideOrphaned") {
-                view = { kind: "orphans", chats: answer.chats };
+                view = { kind: "orphans", preview: answer };
+                if (pruneToken) errorText = strings.pruneChanged;
             } else {
                 errorText = refusalText(answer.error);
                 view = { kind: "form" };
@@ -298,7 +300,7 @@
             {:else if view.kind === "orphans"}
                 <p class="mt-0 mb-0 text-sm">{strings.mergeOrphaned}</p>
                 <ul class="mt-0 mb-0 flex flex-col gap-2 pl-0" data-merge-orphans>
-                    {#each view.chats as chat (chat.chatId)}
+                    {#each view.preview.chats as chat (chat.chatId)}
                         <li class="list-none rounded-md border border-darkborderc p-2">
                             <div class="truncate font-semibold">{chat.name}</div>
                             <div class="text-sm text-textcolor2 break-words">
@@ -319,7 +321,7 @@
                             view = { kind: "form" };
                         }}>{strings.back}</Button
                     >
-                    <Button size="sm" styled="danger" disabled={busy} onclick={() => merge("followLatest", true)}
+                    <Button size="sm" styled="danger" disabled={busy} onclick={() => merge("followLatest")}
                         >{strings.mergeOrphanedPrune}</Button
                     >
                     <Button

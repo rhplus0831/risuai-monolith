@@ -468,18 +468,19 @@ describe("chat checkpoint routes", () => {
             await answer(await edit(s, [{ op: "meta", set: { loreOverrides: overrides } }]), 200);
             const saved = await save(s);
             await answer(await edit(s, [{ op: "setText", id: "a", text: "After save" }]), 200);
-            await answer(
-                await s.json("/api/character-versions/merge", {
+            const merge = (pruneToken?: string) =>
+                s.json("/api/character-versions/merge", {
                     targetChaId: ref.characterId,
                     sourceChaId: "other",
                     targetRevision,
                     sourceRevision,
                     snapshotLabel: "Previous",
                     existingChatsMode,
-                    pruneOrphanedLoreOverrides: true,
-                }),
-                200,
-            );
+                    pruneToken,
+                });
+            const token =
+                existingChatsMode === "followLatest" ? (await answer(await merge(), 409)).pruneToken : undefined;
+            await answer(await merge(token), 200);
             const before = await read(s);
             const refused = await answer(await load(s, saved.id), 409);
             expect(refused).toEqual({

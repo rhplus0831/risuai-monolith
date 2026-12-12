@@ -2154,6 +2154,7 @@ export const languageEnglish = {
         orphanedChats:
             "These chats have character lorebook overrides whose original entries this version does not have:",
         pruneQuestion: "Remove these overrides and continue?",
+        pruneChanged: "The lorebook overrides changed. Review them again before removing them.",
         stale: "This character changed or is in the trash. Check it and try again.",
         generating: "A reply or memory rebuild is running for this character. Try again when it finishes.",
         deleteConfirm: (label: string) => `Delete version "${label}"? This cannot be undone.`,

@@ -255,3 +255,28 @@ it.each([
         pinUnpinnedChats,
     });
 });
+
+it.each([false, true])("asks again when an override changes during activation (confirm %s)", async (confirm) => {
+    vi.mocked(alertSelect).mockResolvedValueOnce("1");
+    vi.mocked(alertInput).mockResolvedValueOnce("Before promotion");
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true).mockResolvedValueOnce(confirm);
+    const chats = [{ chatId: "latest", name: "Port", entries: [{ id: "bell", name: "Bell" }] }];
+    vi.mocked(activateCharacterVersion)
+        .mockResolvedValueOnce({ error: "chatLoreOverrideOrphaned", chats, pruneToken: "first" })
+        .mockResolvedValueOnce({ error: "chatLoreOverrideOrphaned", chats, pruneToken: "second" });
+    if (confirm) {
+        vi.mocked(activateCharacterVersion).mockResolvedValueOnce({ characterId: chaId, revision: "r2", version: bay });
+    }
+    render();
+    findButton(row("river"), "Make main version").click();
+    await settle();
+
+    expect(alertConfirm).toHaveBeenCalledTimes(2);
+    expect(alertConfirm).toHaveBeenNthCalledWith(1, expect.stringContaining("Port: Bell"));
+    expect(alertConfirm).toHaveBeenNthCalledWith(2, expect.stringContaining("overrides changed"));
+    expect(activateCharacterVersion).toHaveBeenNthCalledWith(2, expect.objectContaining({ pruneToken: "first" }));
+    expect(activateCharacterVersion).toHaveBeenCalledTimes(confirm ? 3 : 2);
+    if (confirm) {
+        expect(activateCharacterVersion).toHaveBeenLastCalledWith(expect.objectContaining({ pruneToken: "second" }));
+    }
+});

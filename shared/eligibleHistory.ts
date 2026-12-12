@@ -30,3 +30,21 @@ export function eligibleHistory<T extends Pick<Message, "disabled">>(
     eligible.reverse();
     return { messages: eligible, reset };
 }
+
+/**
+ * The latest turn for Continue, or the named turn when a sender already chose one. A newer
+ * message must not redirect an anchored request. Keep the prompt's cutoff, skip comments even
+ * when enabled, and let the caller distinguish a user turn from a character reply.
+ */
+export function continueTurn<T extends Pick<Message, "disabled" | "isComment" | "chatId">>(
+    messages: readonly T[],
+    messageId?: string,
+): T | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (message.disabled === "allBefore") break;
+        if (message.disabled === true || message.isComment) continue;
+        if (messageId === undefined || message.chatId === messageId) return message;
+    }
+    return undefined;
+}

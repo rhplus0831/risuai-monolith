@@ -563,6 +563,21 @@ async function lifecycle() {
 }
 
 describe("version lifecycle round trips", () => {
+    it("rejects an older server's override warning without a confirmation token", async () => {
+        const b = await lifecycle();
+        transport.fetch = async (path, init) => {
+            if (path !== "/api/character-versions/activate") return b.fake.fetch(path, init);
+            return Response.json(
+                {
+                    error: "chatLoreOverrideOrphaned",
+                    chats: [{ chatId: "k", name: "Town", entries: [{ id: "x", name: "Streets" }] }],
+                },
+                { status: 409 },
+            );
+        };
+        await expect(b.call("activate")).rejects.toThrow("Unreadable character version response");
+    });
+
     it.each(["merge", "activate", "delete"] as const)(
         "returns the %s route's 200 with the updated head already installed",
         async (action) => {

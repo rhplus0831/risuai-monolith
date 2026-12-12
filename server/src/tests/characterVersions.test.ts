@@ -237,11 +237,23 @@ async function editChat(client: ResourceTestClient, id: string, set: Partial<Cha
 async function refuse(f: Fixture, action: string, request: unknown, expected: unknown, status = 409, epoch?: string) {
     const before = await readAll(f.client);
     f.events.length = 0;
-    expect(await body(await f.client.json(`/api/character-versions/${action}`, request, {}, epoch), status)).toEqual(
-        expected,
-    );
+    const refusal = await body(await f.client.json(`/api/character-versions/${action}`, request, {}, epoch), status);
+    expect(refusal).toEqual(expected);
     expect(await readAll(f.client)).toEqual(before);
     expect(f.events).toEqual([]);
+    return refusal;
+}
+
+function orphanedChats(...ids: string[]) {
+    return {
+        error: "chatLoreOverrideOrphaned",
+        chats: ids.map((chatId) => ({
+            chatId,
+            name: `a/${chatId}`,
+            entries: [{ id: "old-only", name: "old-only" }],
+        })),
+        pruneToken: expect.any(String),
+    };
 }
 
 function expectChatChange(before: ChatReadRecord, after: ChatReadRecord, fields: Partial<Chat>) {
@@ -419,17 +431,10 @@ describe("character version lifecycle routes", () => {
             }),
         );
         const request = { ...f.merge, existingChatsMode: "followLatest" };
-        await refuse(f, "merge", request, {
-            error: "chatLoreOverrideOrphaned",
-            chats: ["main", "trash"].map((chatId) => ({
-                chatId,
-                name: `a/${chatId}`,
-                entries: [{ id: "old-only", name: "old-only" }],
-            })),
-        });
+        const { pruneToken } = await refuse(f, "merge", request, orphanedChats("main", "trash"));
         const before = await readAll(f.client);
         const answer = await body<CharacterVersionMergeAnswer>(
-            await f.client.json("/api/character-versions/merge", { ...request, pruneOrphanedLoreOverrides: true }),
+            await f.client.json("/api/character-versions/merge", { ...request, pruneToken }),
         );
         const after = await readAll(f.client);
         for (const [id, fmIndex] of [
@@ -440,6 +445,45 @@ describe("character version lifecycle routes", () => {
         expect(chat(after, "pinned")).toEqual(chat(before, "pinned"));
         expectArchive(before, after, answer, "Before merge");
         expectFrame(f, after, answer.version.id, ["main", "trash"]);
+    });
+
+    it.each(["merge", "activate"])("requires a fresh review for new and edited overrides on %s", async (action) => {
+        const f = await setup();
+        const request = action === "merge" ? { ...f.merge, existingChatsMode: "followLatest" } : f.activate;
+        const path = `/api/character-versions/${action}`;
+        const trash = chat(await readAll(f.client), "trash");
+        await body(
+            await f.client.chatTrash("restore", { characterId: "a", chatId: "trash", revision: trash.revision }),
+        );
+        await editChat(f.client, "main", { loreOverrides: overrides });
+        const first = await body(await f.client.json(path, request), 409);
+        expect(first.chats).toEqual(orphanedChats("main").chats);
+
+        await editChat(f.client, "trash", { loreOverrides: overrides });
+        await refuse(
+            f,
+            action,
+            { ...request, pruneOrphanedLoreOverrides: true },
+            { error: "InvalidCharacterVersionRequest" },
+            400,
+        );
+        const both = orphanedChats("main", "trash");
+        const second = await refuse(f, action, { ...request, pruneToken: first.pruneToken }, both);
+        expect(second.pruneToken).not.toBe(first.pruneToken);
+
+        // The chat, entry ID and display name are unchanged, but the text to be discarded is new.
+        await editChat(f.client, "main", {
+            loreOverrides: [overrides[0], { entry: { ...lore("old-only"), content: "New custom text" }, off: false }],
+        });
+        const third = await refuse(f, action, { ...request, pruneToken: second.pruneToken }, both);
+        expect(third.pruneToken).not.toBe(second.pruneToken);
+
+        await editChat(f.client, "main", { note: "Unrelated edit" });
+        await body(await f.client.json(path, { ...request, pruneToken: third.pruneToken }));
+        const after = await readAll(f.client);
+        expect(chat(after, "main").data).toMatchObject({ note: "Unrelated edit", loreOverrides: [overrides[0]] });
+        expect(chat(after, "trash").data!.loreOverrides).toEqual([overrides[0]]);
+        expect(chat(after, "pinned").data!.loreOverrides).toEqual(overrides);
     });
 
     it("records the edited version in the snapshot list without changing the snapshot's card", async () => {
@@ -477,15 +521,12 @@ describe("character version lifecycle routes", () => {
     it("activates without pinning under the greeting and orphan rules, including explicit pruning", async () => {
         const f = await setup();
         await editChat(f.client, "main", { loreOverrides: overrides });
-        await refuse(f, "activate", f.activate, {
-            error: "chatLoreOverrideOrphaned",
-            chats: [{ chatId: "main", name: "a/main", entries: [{ id: "old-only", name: "old-only" }] }],
-        });
+        const { pruneToken } = await refuse(f, "activate", f.activate, orphanedChats("main"));
         const before = await readAll(f.client);
         const answer = await body<CharacterVersionMergeAnswer>(
             await f.client.json("/api/character-versions/activate", {
                 ...f.activate,
-                pruneOrphanedLoreOverrides: true,
+                pruneToken,
             }),
         );
         const after = await readAll(f.client);
@@ -588,7 +629,8 @@ describe("character version lifecycle routes", () => {
         for (const invalid of [
             { ...f.merge, sourceChaId: "a" },
             { ...f.merge, existingChatsMode: "copy" },
-            { ...f.merge, pruneOrphanedLoreOverrides: "true" },
+            { ...f.merge, pruneToken: true },
+            { ...f.activate, pruneToken: true },
             { ...f.activate, pinUnpinnedChats: "true" },
         ])
             await refuse(

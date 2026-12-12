@@ -33,7 +33,8 @@ Words the entries use:
 - [Client chat store](#client-chat-store): 1
 - [Client job channel](#client-job-channel): 1
 - [Guides and backlog docs](#guides-and-backlog-docs): 3
-- [Test tooling](#test-tooling): 1
+- [Structured Memory](#structured-memory): 1
+- [Test tooling](#test-tooling): 2
 
 ## Chat screen
 
@@ -130,7 +131,31 @@ not find them.
 
 **Suggested handling:** add one row per file to the matching table, written from each report's own header.
 
+## Structured Memory
+
+### A newer Facts panel can lose scene participants after a server rollback
+
+The mounted panel treats a facts response without `sceneParticipants` as an empty set
+(`src/lib/Others/StructuredMemory/FactsTab.svelte:247–260`). Substituting the response shape from `a8cd798b5`
+hid an on-stage non-holder. The same-build control passes. An actual rollback while a tab stays open is unverified.
+
+**Why it matters:** the Relevant matrix and the unaware indicator can omit a person during mixed-version use.
+
+**Suggested handling:** decide whether a tab must work across this rollback. If supported, read the matching
+scene revision when the optional field is absent. Otherwise make the required refresh explicit.
+
 ## Test tooling
+
+### Message position tests miss a reactive insertion
+
+Removing `notifyMissing` at `src/ts/storage/messagePositions.ts:27` leaves 38 tests passing. The fixture at
+`src/ts/storage/tests/chatStore.messages.test.ts:755` covers the tail path. A temporary subscriber test observed
+only `[-1]` with the notification removed and `[-1, 1]` with the unmodified implementation.
+
+**Why it matters:** a regression in a middle insertion could leave consumers using a stale missing index.
+
+**Suggested handling:** subscribe to a missing ID, insert it after the first row of a longer chat and assert
+the subscriber receives the new index. Check that the test fails without the notification.
 
 ### `--e2e-since` selects no spec for Suggestion and Structured Memory Pages changes
 

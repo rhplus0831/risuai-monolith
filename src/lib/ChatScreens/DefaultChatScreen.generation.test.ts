@@ -548,6 +548,92 @@ it("clears a refused attempt's stored request id while keeping its text and mess
     }
 });
 
+const branchMarker = {
+    role: "char",
+    data: "{{specialcomment::branchedfrom::source::Source chat::a-answer::}}",
+    chatId: "branch-marker",
+    isComment: true,
+    disabled: true,
+} as const;
+
+it.each([true, false])("continues the reply before a branch marker with useSayNothing=%s", async (useSayNothing) => {
+    const ui = await mountComposer({ configureChat: (chat) => chat.message.push({ ...branchMarker }) });
+    const jobs = await loreJobs();
+    jobs.settings.ui.useSayNothing = useSayNothing;
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await jobs.finish(0, { stop: false });
+    expect(jobs.post(0)).toMatchObject({
+        kind: "continue",
+        requestId: expect.any(String),
+        context: { input: "", continueMessageId: "a-answer" },
+    });
+    expect(io.confirm).not.toHaveBeenCalled();
+    expect(jobs.chat.findChat({ chaId: "c", chatId: "a" })?.message.map((row) => row.chatId)).toEqual([
+        "a-user",
+        "a-answer",
+        "branch-marker",
+    ]);
+});
+
+it.each(["only a user", "a later user", "only comments", "a history reset"])(
+    "disables empty Continue on a branch with %s at the end",
+    async (tail) => {
+        const ui = await mountComposer({
+            configureChat(chat) {
+                if (tail === "only a user") chat.message.pop();
+                if (tail === "a later user") chat.message.push({ role: "user", chatId: "next", data: "Question." });
+                if (tail === "only comments")
+                    chat.message = [{ role: "char", chatId: "comment", data: "Note", isComment: true }];
+                if (tail === "a history reset")
+                    chat.message.push({ role: "char", chatId: "reset", data: "Reset", disabled: "allBefore" });
+                chat.message.push({ ...branchMarker });
+            },
+        });
+        ui.menu();
+        const button = ui.menuItem(language.continueResponse) as HTMLButtonElement;
+        expect(button.disabled).toBe(true);
+        ui.click(button);
+        await drive(Promise.resolve());
+        expect(io.createJob).not.toHaveBeenCalled();
+    },
+);
+
+it("cancels an empty Continue retry if the latest eligible turn became a user message", async () => {
+    const ui = await mountComposer();
+    const jobs = await loreJobs();
+    const ref = { chaId: "c", chatId: "a" };
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await jobs.finish(0);
+    const dialog = await jobs.dialog();
+    jobs.chat.appendMessage(ref, { role: "user", chatId: "next", data: "Another question." });
+    jobs.chat.appendMessage(ref, { ...branchMarker });
+    const retry = vi.spyOn(await import("src/ts/process/index.svelte"), "sendChat").mockResolvedValue(false);
+    dialog.resolve("warnOffAndSend");
+    await until(() => jobs.chat.findChat(ref)?.loreBudgetWarnOff === true);
+    expect(retry).not.toHaveBeenCalled();
+});
+
+it("continues typed input on a branch without naming the marker or an earlier reply", async () => {
+    const ui = await mountComposer({
+        configureChat(chat) {
+            chat.message.pop();
+            chat.message.push({ ...branchMarker });
+        },
+    });
+    const jobs = await loreJobs();
+    ui.type("Continue this.");
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await jobs.finish(0, { stop: false });
+    expect(jobs.post(0)).toMatchObject({
+        kind: "continue",
+        context: { input: "Continue this.", userMessageId: expect.any(String) },
+    });
+    expect(jobs.post(0).context).not.toHaveProperty("continueMessageId");
+});
+
 it("gives each empty-input Continue a fresh request and the current last message, while text Continue carries draft ids without a target", async () => {
     const ui = await mountComposer();
     const sends = vi
@@ -637,10 +723,11 @@ it("gives each in-place Reroll a fresh request with its reply and speaker, and g
     expect(sends.mock.calls[2][1]!.rerollMessageId).toBeUndefined();
 });
 
-it("gives an empty Send a fresh request id on each press while keeping unanchored empty Continue id-less", async () => {
+it("gives an empty Send a fresh request id but keeps an unanchored Continue id-less behind a branch marker", async () => {
     const ui = await mountComposer({
         configureChat: (chat) => {
             delete chat.message[1].chatId;
+            chat.message.push({ ...branchMarker });
         },
     });
     const { settings } = await import("src/ts/storage/settingsViews.svelte");

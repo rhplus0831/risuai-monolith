@@ -216,6 +216,8 @@ export function transitionGreetingIndex(
 export type CharacterVersionOrphanedOverrides = {
     error: "chatLoreOverrideOrphaned";
     chats: { chatId: string; name: string; entries: OrphanedOverrideEntry[] }[];
+    /** Identifies the full overrides behind this list, including their contents. */
+    pruneToken: string;
 };
 
 /**
@@ -232,8 +234,8 @@ export type CharacterVersionMergeRequest = {
     sourceRevision: string;
     snapshotLabel: string;
     existingChatsMode: "pinPrevious" | "followLatest";
-    /** With `followLatest`: drop the orphaned overrides instead of refusing with `chatLoreOverrideOrphaned`. */
-    pruneOrphanedLoreOverrides?: boolean;
+    /** With `followLatest`, confirm the exact overrides from a `chatLoreOverrideOrphaned` refusal. */
+    pruneToken?: string;
 };
 
 /** The target after a merge: its new revision and the entry of the snapshot that holds its previous card. */
@@ -259,8 +261,8 @@ export type CharacterVersionActivateRequest = {
     snapshotLabel: string;
     /** Pin the chats that name no snapshot to the new snapshot of the replaced head; otherwise they follow the head. */
     pinUnpinnedChats?: boolean;
-    /** Without pinning: drop the orphaned overrides instead of refusing with `chatLoreOverrideOrphaned`. */
-    pruneOrphanedLoreOverrides?: boolean;
+    /** Without pinning, confirm the exact overrides from a `chatLoreOverrideOrphaned` refusal. */
+    pruneToken?: string;
 };
 
 /** The character after an activation: its new revision and the entry of the snapshot that holds the replaced head. */

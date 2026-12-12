@@ -128,11 +128,13 @@ Read the module header or the named entrypoint with its code.
 - The target list, default snapshot label and snapshot metadata use `characterCardVersion`. It reads the editor's
   `additionalData.character_version`, including an explicit blank. A legacy `characterVersion` supplies the default when
   `additionalData` is missing. A blank version defaults the label to `v<count + 1>`.
-- A `chatLoreOverrideOrphaned` answer lists each chat with its entries and offers back, prune
-  (`pruneOrphanedLoreOverrides`), or pin. `stale`, `generating`, `groupArchived`, and a failed request show inline.
-  Success names the snapshot and offers Character Trash for the source (`removeChar`), closing once it is trashed.
+- A `chatLoreOverrideOrphaned` answer lists each chat with its entries and offers back, prune or pin. `stale`,
+  `generating`, `groupArchived`, and a failed request show inline. Success names the snapshot and offers Character Trash
+  for the source (`removeChar`), closing once it is trashed.
 - `CharConfig`'s make main asks whether unpinned chats keep their card (`pinUnpinnedChats`), then the label (same
   default), and confirms a prune; refusals alert. Speech settings stay the head's ([TTS](media-aux.md#limitations)).
+- Merge and make main send the preview's `pruneToken` only on confirmation. A change to the affected chats or overrides,
+  even with the same entry names, prompts a fresh review before removal.
 - Once a clone is added, an unconfirmed save warns the user to check their list before cloning again. The clone opens
   only if it remains available and the user has stayed on the same character and chat.
 - `createBaseV2` and `createBaseV3` list their fields, so PNG, CharX, and JSON exports carry the head card and never
