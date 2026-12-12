@@ -78,6 +78,7 @@ vi.mock("../storage/selection.svelte", async (importOriginal) => ({
 vi.mock("src/lang", () => ({
     language: {
         imageGeneration: "Image Generation",
+        resourceSaveTimedOut: "Save request timed out.",
         partialBackupFirstConfirm: "first?",
         partialBackupImagesMissing: "Missing images",
         partialBackupSecondConfirm: "second?",
@@ -226,6 +227,7 @@ import {
     setResourceEpoch,
 } from "../storage/resourceClient";
 import { settings } from "../storage/settingsViews.svelte";
+import { deferred } from "../storage/tests/fakeResourceServer";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../storage/tests/installFlatDatabase";
 import {
     LoadLocalBackup,
@@ -365,13 +367,40 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-describe("backups with refused local drafts", () => {
-    it.each([
+describe("saving local edits before a backup", () => {
+    const saves = [
         ["SaveLocalBackup", SaveLocalBackup],
         ["SavePartialLocalBackup", SavePartialLocalBackup],
         ["SaveUpstreamLocalBackup", SaveUpstreamLocalBackup],
-    ])("%s writes the archive and names every refused chat in its success alert or report", async (name, save) => {
-        const { language } = await import("src/lang");
+    ] as const;
+
+    it.each(saves)("%s stops at the save deadline even if the write succeeds later", async (_name, save) => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const write = deferred<Awaited<ReturnType<typeof flush>>>();
+        flush.mockReturnValueOnce(write.promise);
+        const settled = vi.fn();
+        const backup = save().then(settled);
+        try {
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect(requests).toEqual([]);
+            expect(settled).not.toHaveBeenCalled();
+            expect(alerts.alertError).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(1);
+            expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(
+                expect.stringContaining(language.resourceSaveTimedOut),
+            );
+            expect(settled).toHaveBeenCalledOnce();
+            expect(requests).toEqual([]);
+        } finally {
+            write.resolve({ discarded: [], refused: [] });
+            await backup;
+        }
+        await vi.dynamicImportSettled();
+        expect(requests).toEqual([]);
+    });
+
+    it.each(saves)("%s writes the archive and names the refused chats", async (name, save) => {
         installFlatDatabaseWithChats({
             characters: [
                 {
