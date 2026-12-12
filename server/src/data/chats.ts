@@ -91,7 +91,7 @@ export function assertLoreOverrides(value: unknown): asserts value is { entry: {
 }
 
 /** One entry of `chat.toolCalls`, and its size (`MAX_TOOL_CALL_RECORD_BYTES`). */
-export function assertToolCallRecord(id: string, record: unknown): void {
+function assertToolCallRecord(id: string, record: unknown): void {
     const error = toolCallRecordError(id, record);
     if (error !== null) throw new ResourceValidationError(error);
 }

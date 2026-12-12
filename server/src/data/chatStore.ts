@@ -147,7 +147,7 @@ export const CHAT_TABLE_COLUMNS: Record<string, readonly string[]> = {
  * `revision` is the chat's revision counter after the group; `result` holds the rest of its answer
  * (`RememberedResult`).
  */
-export const CHAT_GROUP_TABLE_SQL = `
+const CHAT_GROUP_TABLE_SQL = `
     CREATE TABLE IF NOT EXISTS chatGroups (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
@@ -179,7 +179,7 @@ const CHAT_MEMORY_WRITES_SQL = `
  * cascade. Created when missing; not part of the snapshot layout (`CHAT_TABLE_COLUMNS`): a snapshot's
  * copy is ignored and a restore writes its own rows.
  */
-export const CHAT_SUMMARY_TABLE_SQL = `
+const CHAT_SUMMARY_TABLE_SQL = `
     CREATE TABLE IF NOT EXISTS chatSummaries (
         chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
         revision INTEGER NOT NULL,
@@ -207,7 +207,7 @@ const MEMORY_HELD_COLUMN_SQL = "heldCandidates TEXT NOT NULL DEFAULT '[]'";
  * optional snapshot group. `walkMemoryFacts` checks `memory_facts` separately, so older snapshots can
  * restore without facts. Event citations are derived separately by `MEMORY_EVENT_SOURCES_SQL`.
  */
-export const MEMORY_TABLES_SQL = `
+const MEMORY_TABLES_SQL = `
     CREATE TABLE IF NOT EXISTS memory_state (
         chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
         revision INTEGER NOT NULL,
@@ -457,7 +457,7 @@ const UPSERT_CHAT_SUMMARY_SQL =
  */
 export const MAX_CHAT_GROUP_IDS = 100;
 /** The longest accepted `ChatGroup.groupId`. */
-export const MAX_CHAT_GROUP_ID_LENGTH = 128;
+const MAX_CHAT_GROUP_ID_LENGTH = 128;
 
 /** A remembered group's answer besides its ids and revision (`chatGroups.result`). */
 type RememberedResult = {
@@ -546,7 +546,7 @@ export type PreparedChatGroup = {
     retry: boolean;
 };
 
-export type PreparedChatOrder = { characterId: string; baseRevision: string; ids: string[] };
+type PreparedChatOrder = { characterId: string; baseRevision: string; ids: string[] };
 
 export type ChatSnapshotRows = {
     readonly chats: readonly {
@@ -621,7 +621,7 @@ export type ChatWriteChange = {
  * the summary-list read in `src/ts/storage/chatStore.svelte.ts`. Remembered groups publish no feed
  * entry at all (`server/src/data/resourceStore.ts`).
  */
-export type ChatFeedPayloads = Pick<
+type ChatFeedPayloads = Pick<
     ChangeSet["chats"][number],
     "patch" | "delta" | "rowDelta" | "rows" | "summary" | "summaryBase"
 >;

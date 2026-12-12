@@ -15,7 +15,7 @@ import {
 } from "./resourceStore.ts";
 
 /** Parsed JSON (or query fields), with the mutation's epoch header kept separate. */
-export type CheckpointRequest = { body: unknown; epoch?: string };
+type CheckpointRequest = { body: unknown; epoch?: string };
 
 type CheckpointError =
     | { status: 400 | 404; body: { error: string } }

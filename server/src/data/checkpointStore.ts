@@ -141,7 +141,7 @@ type SummaryRow = Omit<CheckpointSummary, "revision" | "preview"> & {
 type CheckpointRow = SummaryRow & { pages: string; fields: string };
 
 /** Read-only capture prepared before acquiring the write transaction. */
-export type StagedCheckpoint = {
+type StagedCheckpoint = {
     source: string;
     memorySource: string;
     texts: Map<string, string>;
@@ -154,7 +154,7 @@ export type StagedCheckpoint = {
 };
 
 /** What a checkpoint holds of the chat's structured memory (`readMemory`). */
-export type CheckpointMemory = { captured: false } | { captured: true; texts: MemoryRowTexts };
+type CheckpointMemory = { captured: false } | { captured: true; texts: MemoryRowTexts };
 
 /** Validated snapshot rows, with stored JSON and page text unchanged; refs are rebuilt from manifests. */
 export type CheckpointSnapshotRows = {

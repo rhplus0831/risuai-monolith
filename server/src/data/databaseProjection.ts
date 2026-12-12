@@ -29,7 +29,7 @@ import {
  */
 
 /** The client mirror's view of the `llmSecrets` section: its siblings, every credential `""`. */
-export function mirrorSecrets(record: Record<string, unknown>): Record<string, unknown> {
+function mirrorSecrets(record: Record<string, unknown>): Record<string, unknown> {
     const fields = SECTION_FIELDS.llmSecrets as readonly string[];
     const out = llmSecretSiblings(record, fields);
     for (const field of FLAT_SECRET_FIELDS) {
