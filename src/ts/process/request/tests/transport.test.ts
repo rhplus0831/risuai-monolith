@@ -3,6 +3,7 @@
 // `.svelte.ts` modules for the server, where `$state` is not a proxy).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LlmRequestBody, LlmRequestEvent, StreamResponseChunk } from "../../../../../shared/llm/request.ts";
+import type { MCPToolWithURL } from "../../mcp/mcp";
 
 // The client half of `POST /api/llm/request` (`src/ts/process/request/transport.ts`): the context
 // and the arguments are taken before the first await; the pending saves are flushed (a refused
@@ -333,6 +334,15 @@ afterEach(() => {
 });
 
 describe("the request body", () => {
+    it("fills an optional MCP description for the server without changing the discovered tool", async () => {
+        // Remote discovery can omit the description even though the internal tool type requires it.
+        const tool = { name: "lookup", inputSchema: { type: "object" }, mcpURL: "plugin:catalog" };
+        stubs.getTools.mockResolvedValueOnce([tool as MCPToolWithURL]);
+        expect(await requestChatData(baseArg(), "model")).toMatchObject({ type: "success" });
+        expect(postedBody().tools).toEqual([{ name: "lookup", description: "", inputSchema: tool.inputSchema }]);
+        expect(tool).not.toHaveProperty("description");
+    });
+
     it("preserves configured-tool intent for omitted, automatic empty, and explicit empty tool lists", async () => {
         // A direct transport caller may omit its list; the outer request discovers one first.
         expect(await requestServer(baseArg() as never, "model", null)).toMatchObject({ type: "success" });

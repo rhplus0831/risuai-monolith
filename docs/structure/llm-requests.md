@@ -139,6 +139,7 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - `requestServer` captures the request IDs and arguments, then waits for pending saves with `waitForResourceFlush`
   before it rechecks chat ownership and collects tool records. Abort, a rejected flush, or the 30-second flush deadline
   prevents that attempt's POST. The shared save continues independently of the caller's wait.
+- `requestServer` sends an empty string for an omitted MCP tool description, matching the job's tool descriptors.
 - `ModelProfileEditor.svelte` shows a save timeout of `getOpenRouterModels` through `ModelGrid.loadError`. The comments
   on `getOpenRouterModels` and `getOpenRouterProviders` own the empty-list failures.
 - Memory-host requests name a [stage connection](structured-memory/writer.md#a-writer-run), else the chat's captured
