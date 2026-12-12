@@ -83,11 +83,12 @@
 - The memo action in `Chat` checks that the row belongs to the open chat, consumes the last usable selection for its
   `data-memo-source`, and passes the chat ref, message ID, and text to `MemoPanel`. `messageSelectionSource` keys the
   selection by character, chat, and message because branches can share message IDs.
-- `rm` passes every remove to `removeFromMessage`, which pins the chat and captures the later IDs first (its comment).
-  Only a window missing newer rows needs a full read to capture the suffix. Shift-click removes the message and every
-  later one without a prompt. Otherwise `settings.ui.askRemoval` asks to confirm, and with `instantRemove`, a long
-  press, or a comment's remove button, `alertSelect` offers cancel, this message, or this message and every later one.
-  Before `removeMessages`, both paths recheck the row target, the chat owner, the message, locks, and `isChatBusy`.
+- `rm` calls `removeFromMessage`, which pins the chat and captures later IDs, reading the full chat only for a missing
+  suffix. A cut of the entire held tail first pages in the preceding rows.
+- Shift-click removes the message and every later one without a prompt. Otherwise `settings.ui.askRemoval` asks to
+  confirm, and with `instantRemove`, a long press, or a comment's remove button, `alertSelect` offers cancel, this
+  message, or this message and every later one. Before `removeMessages`, both paths recheck the row target, the chat
+  owner, the message, locks, and `isChatBusy`.
 - Disable Message and Cut Messages for AI patch the held row by ID. During a local reply stream, bookmark previews use
   their held rows and leave the window in place. An expanded bookmark outside the window shows plain text until its
   position is known, so CBS and row actions always have a valid message index.

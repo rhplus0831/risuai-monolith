@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import type { MemoryReceipt } from "../../../shared/structuredMemory.ts";
 import type { TransformRequest } from "../../../shared/transform.ts";
+import type { ResourceReadRefsResult } from "../../../shared/resources.ts";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/process/serverCommands", async () =>
@@ -1292,14 +1293,15 @@ describe("actions from a historical message window", () => {
             [{ characterId: ref.chaId, id: ref.chatId, revision: "11111111-2222-4333-8444-555555555555:1:1" }],
             [],
         );
-        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+        const revision = "11111111-2222-4333-8444-555555555555:1:2";
+        const page = (startIndex: number, limit: number): ResourceReadRefsResult => ({
             epoch: "epoch",
             items: [],
             chatWindows: [
                 {
                     characterId: ref.chaId,
                     id: ref.chatId,
-                    revision: "11111111-2222-4333-8444-555555555555:1:2",
+                    revision,
                     data: { ...full, message: full.message.slice(startIndex, startIndex + limit) },
                     trashedAt: null,
                     totalMessages: 4,
@@ -1312,6 +1314,7 @@ describe("actions from a historical message window", () => {
                 },
             ],
         });
+        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce(page(startIndex, limit));
         expect(await chat.loadChatWindow(ref, { startIndex, limit })).toBe(true);
         let resolve!: () => void;
         const gate = new Promise<void>((done) => {
@@ -1319,7 +1322,6 @@ describe("actions from a historical message window", () => {
         });
         read.mockImplementation(async (_refs, options) => {
             await gate;
-            const revision = "11111111-2222-4333-8444-555555555555:1:2";
             if (options?.chatRows)
                 return {
                     epoch: "epoch",
@@ -1340,7 +1342,7 @@ describe("actions from a historical message window", () => {
                 ],
             };
         });
-        return { chat, resolve, read };
+        return { chat, resolve, read, page };
     }
 
     it("expands a bookmark and the full list during a local stream without replacing the window", async () => {
@@ -1392,7 +1394,7 @@ describe("actions from a historical message window", () => {
 
     it.each([0, 1])("removes a held suffix without fetching metadata or history from start %i", async (start) => {
         const { chat, resolve, read } = await windowedChat([], start, 4);
-        const row = renderChat("second reply", { idx: 1 - start });
+        const row = renderChat("After", { messageId: "after", idx: 2 - start });
         await settle(16);
         await row.instance.whenRendered();
         expect(chat.chatWindow(ref)).toMatchObject({ hasNewer: false, omittedMeta: ["memos", "oocLog"] });
@@ -1403,7 +1405,25 @@ describe("actions from a historical message window", () => {
             .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
         await settle();
         expect(read).not.toHaveBeenCalled();
-        expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(start === 0 ? ["before"] : []);
+        expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(["before", "message"].slice(start));
+    });
+
+    it("keeps the preceding message visible when removing the entire held tail", async () => {
+        const { chat, resolve, read, page } = await windowedChat([], 1, 4);
+        const row = renderChat("second reply");
+        await settle(16);
+        await row.instance.whenRendered();
+        read.mockClear();
+        read.mockResolvedValueOnce(page(0, 1));
+        resolve();
+        row.element
+            .querySelector(".button-icon-remove")!
+            .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+        await settle();
+        expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(["before"]);
+        expect(read).toHaveBeenCalledOnce();
+        expect(read.mock.calls[0][1]?.chatWindows?.[0]).toMatchObject({ beforeIndex: 1, omitHeavyMeta: true });
+        expect(chat.chatWindow(ref)?.omittedMeta).toEqual(["memos", "oocLog"]);
     });
 
     it.each(["shift", "dialog"] as const)(

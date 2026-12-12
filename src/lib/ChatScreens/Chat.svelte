@@ -1017,15 +1017,12 @@
     async function removeFromMessage(target: { ref: ChatRef; id: string }, chooseSuffix: boolean, immediate = false) {
         const owner = chatOwnerToken(target.ref.chaId);
         const release = pinChat(target.ref);
+        const current = () =>
+            !popupEditorsDestroyed && chatOwnerToken(target.ref.chaId) === owner && isCurrentMessageTarget(target);
         try {
             if (chooseSuffix && chatWindow(target.ref)?.hasNewer) {
                 const loaded = await ensureFullChatLoaded(target.ref);
-                if (
-                    popupEditorsDestroyed ||
-                    chatOwnerToken(target.ref.chaId) !== owner ||
-                    !isCurrentMessageTarget(target)
-                )
-                    return;
+                if (!current()) return;
                 if (!loaded) throw new Error(language.error);
             }
             const messages = findChat(target.ref)?.message ?? [];
@@ -1043,19 +1040,25 @@
                     choice = answer === "1" ? "one" : answer === "2" ? "suffix" : "cancel";
                 }
             }
-            if (
-                choice === "cancel" ||
-                popupEditorsDestroyed ||
-                chatOwnerToken(target.ref.chaId) !== owner ||
-                !isCurrentMessageTarget(target) ||
-                !findChat(target.ref)?.message.some((entry) => entry.chatId === target.id)
-            )
-                return;
+            if (choice === "cancel") return;
             const ids = choice === "suffix" ? suffixIds : [target.id];
-            if (refuseLocked(target.ref, ids)) return;
-            if (locked || isChatBusy(target.ref)) {
+            const canRemove = () => {
+                if (!current() || messagePositionOf(target.ref, target.id) < 0 || refuseLocked(target.ref, ids))
+                    return false;
+                if (!locked && !isChatBusy(target.ref)) return true;
                 alertError(language.chatGenerating);
-                return;
+                return false;
+            };
+            if (!canRemove()) return;
+            const window = chatWindow(target.ref);
+            const rows = findChat(target.ref)?.message;
+            // An empty held tail has no row to scroll from or use as the next send's anchor.
+            // Before removing every held row, page in the preceding rows at the same revision.
+            if (window?.hasOlder && !window.hasNewer && rows?.[0]?.chatId === target.id && rows.length <= ids.length) {
+                const loaded = await loadChatWindow(target.ref, { beforeIndex: window.startIndex }, true, current);
+                if (!canRemove()) return;
+                if (!loaded || messagePositionOf(target.ref, target.id) === 0 || chatWindow(target.ref)?.hasNewer)
+                    throw new Error(language.chatUnavailable);
             }
             removeMessages(target.ref, ids);
         } catch (error) {
