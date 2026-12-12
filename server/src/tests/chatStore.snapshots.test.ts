@@ -27,6 +27,7 @@ import {
     characters,
     chat,
     conflictsOf,
+    counter,
     createCharacter,
     fileStore,
     group,
@@ -641,23 +642,37 @@ describe("snapshots", () => {
         const withoutJournalTable = tamper(file, "DROP TABLE chatRerollAttempts");
         expect(readSnapshot(withoutJournalTable, kinds).messages.map((x) => x.id)).toEqual(["a", "b", "c", "x"]);
 
-        // Settled attempt (target message already generationFinal = 1 or mismatched generationId) leaves row/meta untouched.
-        const staleJournal = tamper(
-            file,
-            `INSERT INTO chatRerollAttempts VALUES (1, 'a', 'wrong-gen', '${JSON.stringify({
-                message: JSON.stringify(m("a", "Should not overwrite")),
-                entries: [["k", { before: "stale", last: "job" }]],
-            })}')`,
-        );
-        const staleRead = readSnapshot(staleJournal, kinds);
-        expect(JSON.parse(staleRead.messages.find((x) => x.id === "a")!.data).data).toBe("a2");
-        expect(staleRead.chats.find((c) => c.id === "k")!.revision).toBe(
-            chat(store, "k")!.revision.split(":")[2] ? Number(chat(store, "k")!.revision.split(":")[2]) : 1,
-        );
-
-        // Malformed journal tables and rows are rejected with ResourceValidationError before install.
         const activeAttempt = (messageJson: unknown, entries: unknown = []) =>
             JSON.stringify({ message: messageJson, entries });
+        const journal = activeAttempt(JSON.stringify(m("a", "Earlier reply")), [
+            ["$scene", { before: "earlier", last: "job" }],
+        ]);
+        const revision = counter(chat(store, "k")!.revision);
+        // An open reply with a different generation and a final reply from this generation both survive.
+        for (const [generationId, final] of [
+            ["wrong-gen", 0],
+            ["ga2", 1],
+        ] as const) {
+            const stale = tamper(
+                file,
+                `UPDATE messages SET generationFinal = ${final} WHERE chatSeq = 1 AND id = 'a';
+                 UPDATE chatMetadata SET meta = json_set(meta, '$.scriptstate', json('{"$scene":"committed"}')) WHERE chatSeq = 1;
+                 INSERT INTO chatRerollAttempts VALUES (1, 'a', '${generationId}', '${journal}')`,
+            );
+            const restored = readSnapshot(stale, kinds);
+            const reply = restored.messages.find((x) => x.id === "a")!;
+            const record = restored.chats.find((c) => c.id === "k")!;
+            expect(
+                {
+                    text: JSON.parse(reply.data).data,
+                    scriptstate: JSON.parse(record.meta).scriptstate,
+                    revision: record.revision,
+                },
+                generationId,
+            ).toEqual({ text: "a2", scriptstate: { $scene: "committed" }, revision });
+        }
+
+        // Malformed journal tables and rows are rejected with ResourceValidationError before install.
         const rerollCases: [string, string, string][] = [
             [
                 "wrong reroll attempt table layout",

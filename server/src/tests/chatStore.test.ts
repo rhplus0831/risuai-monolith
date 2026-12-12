@@ -944,7 +944,6 @@ describe("generation fence", () => {
 
         // Same-group insertion: a stale append + begin on the new message is fine, a stale begin on an
         // existing message is not, and re-appending an existing message does not make it "inserted".
-        const state = snapshotState(store);
         r = store.applyChanges({
             chats: [
                 group("k", original, [
@@ -957,33 +956,22 @@ describe("generation fence", () => {
         expect(r.checkpoints).toEqual(["applied"]);
         revision = r.revision!;
         const writes = store.writeCount();
-        expect(
-            conflictsOf(() =>
-                store.applyChanges({
-                    chats: [
-                        group("k", original, [
-                            { op: "append", messages: [m("f", "", "char")], anchor: { end: true } },
-                            begin("f", "gf2"),
-                        ]),
-                    ],
-                }),
-            ),
-        ).toEqual([{ kind: "chat", characterId: "c", id: "k", revision }]);
-        expect(
-            conflictsOf(() =>
-                store.applyChanges({
-                    chats: [
-                        group("k", original, [
-                            { op: "append", messages: [m("h", "", "char")], anchor: { end: true } },
-                            begin("a", "ga"),
-                        ]),
-                    ],
-                }),
-            ),
-        ).toEqual([{ kind: "chat", characterId: "c", id: "k", revision }]);
+        // The append alone must replay cleanly so a conflict below can only come from begin.
+        const replay: ChatOp = { op: "append", messages: [m("f", "fresh", "char")], anchor: { end: true } };
+        expect(store.applyChanges({ chats: [group("k", original, [replay])] }).chats[0].revision).toBe(revision);
         expect(store.writeCount()).toBe(writes);
-        expect(snapshotState(store)).not.toBe(state);
-        expect(chat(store, "k")!.revision).toBe(revision);
+        const state = snapshotState(store);
+        const refused: ChatOp[][] = [
+            [replay, begin("f", "gf2")],
+            [{ op: "append", messages: [m("h", "", "char")], anchor: { end: true } }, begin("a", "ga")],
+        ];
+        for (const ops of refused) {
+            expect(conflictsOf(() => store.applyChanges({ chats: [group("k", original, ops)] }))).toEqual([
+                { kind: "chat", characterId: "c", id: "k", revision },
+            ]);
+            expect(store.writeCount()).toBe(writes);
+            expect(snapshotState(store)).toBe(state);
+        }
         // Create + begin + checkpoint with a null base.
         const created = store.applyChanges({
             chats: [
