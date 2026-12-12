@@ -131,6 +131,20 @@ You can also run Risuai Metatron using Docker. This method is particularly usefu
 
 The server makes every provider request itself, so inside the container `localhost` is the container, not your machine. To reach a provider running on the host (for example Ollama or a local OpenAI-compatible server), use `http://host.docker.internal:<port>` and add `--add-host host.docker.internal:host-gateway` to `docker run` on Linux, or use the host's LAN address.
 
+#### Caddy Compose builds
+
+For build IDs and update notices, run these commands from the repository root on every upgrade.
+
+```sh
+docker compose -f deploy/docker-compose.caddy.yml build \
+  --build-arg RISU_BUILD_COMMIT="$(git rev-parse HEAD)" \
+  --build-arg RISU_BUILD_DATE="$(git log -1 --format=%cs)" \
+  --build-arg RISU_BUILD_DIRTY="$(test -z "$(git status --porcelain)" || echo true)" metatron &&
+docker compose -f deploy/docker-compose.caddy.yml up -d --no-build
+```
+
+The Caddy Compose file ignores `RISU_BUILD_*` values saved in `.env` because a stale commit can cause the server to skip record normalization after an upgrade. A plain `up --build` still works with an unknown build ID. The server then normalizes on every start and clients cannot detect upgrades by build ID.
+
 ## Coming from Risuai
 
 - **Import**: Settings → Backups → Load Backup Locally accepts a backup file (`.bin`) saved by Risuai. Risu Account data is not imported, and a backup encrypted with a Risu Account is refused. Plugins older than API 3.0 are imported but do not run.

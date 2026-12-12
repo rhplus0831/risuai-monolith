@@ -1,11 +1,9 @@
 services:
   metatron:
     build:
+      # Pass fresh Git metadata to compose build for each image (see README).
+      # A commit saved in .env can make a new image reuse an old normalization stamp.
       context: ..
-      args:
-        # Set these to the git commit and its committer date (YYYY-MM-DD) for build notices.
-        RISU_BUILD_COMMIT: ${RISU_BUILD_COMMIT:-}
-        RISU_BUILD_DATE: ${RISU_BUILD_DATE:-}
     environment:
       TRUST_PROXY: "1"
     expose: ["6001"]

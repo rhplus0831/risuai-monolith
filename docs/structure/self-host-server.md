@@ -439,3 +439,5 @@ for runner and timing rules.
   service then never starts.
 - In `deploy/docker-compose.caddy.yml`, `RISU_SAVE_DIR` is the host folder mounted at `/app/save` (default `save` beside
   the compose file, excluded by `.dockerignore`). The server inside the container does not receive it.
+- [Caddy Compose builds](../../README.md#caddy-compose-builds) take fresh Git metadata from explicit build arguments. A
+  plain `up --build` ignores saved build IDs so a stale commit cannot suppress normalization after an upgrade.
