@@ -1,6 +1,4 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { displacement } from "../../../shared/contextReport.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
@@ -17,7 +15,6 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { memoryRecords, writeMemory as writeStructuredMemory } from "./memoryFixtures.ts";
 import * as hypaV3 from "../prompt/memory/hypav3.ts";
 import {
-    REPO_ROOT,
     type Entry,
     type Options,
     CHAT_CARD,
@@ -443,7 +440,7 @@ describe("the context report", () => {
         expect(blockedReport.memory!.lookaheadIn).toBeUndefined();
     });
 
-    it("defers task hashes and keeps the pre-edit history available for a late manual start", async () => {
+    it("keeps pre-edit history and memoizes its sources for a late manual start", async () => {
         const taskInput = vi.fn<AssemblyMemoryJob["taskInput"]>((part) => part as never);
         const { run, chat } = contextAssembly({
             hypaV3: true,
@@ -952,7 +949,7 @@ describe("the context report", () => {
         expect(result).toMatchObject({ error: expect.stringContaining("Required Tokens: 1163") });
     });
 
-    it("the runner's token scope is the job scope's identity, which never uses a plugin tokenizer", () => {
+    it("the job token scope identifies the selected model and excludes plugin tokenizers", () => {
         const db = {
             aiModel: "gpt4o",
             currentPluginProvider: "plug",
@@ -972,7 +969,5 @@ describe("the context report", () => {
         ]);
         // A tab scope with the plugin's declared tokenizer is a different identity.
         expect(tokenizerIdentityKey({ ...tokenScopeFor(db), pluginTokenizer: "plug-tokenizer" })).not.toBe(key);
-        const runner = readFileSync(path.join(REPO_ROOT, "server/src/prompt/runner.ts"), "utf8");
-        expect(runner).toContain("tokenScope: tokenizerIdentityKey(tokenScopeFor(requestDb)),");
     });
 });

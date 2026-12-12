@@ -8,6 +8,7 @@ import type { ChangeFeedEvent } from "../data/changeFeed.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { parseContextReport } from "../../../shared/contextReport.ts";
+import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { AIACCESS_TOOLS } from "../../../shared/mcp/aiaccess.ts";
 import { LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import type { MemoryEvent } from "../../../shared/structuredMemory.ts";
@@ -745,7 +746,7 @@ describe("a send", () => {
     });
 
     it(
-        "counts images with the runner's main profile and routed request model",
+        "records the job tokenizer and counts images for the main profile and routed request model",
         async () => {
             const profile = (await single("modelProfiles")).data.find((item: any) => item.id === profileId);
             const quality = (await single("providers")).data.gptVisionQuality;
@@ -798,9 +799,12 @@ describe("a send", () => {
                         });
                         const result = await job("send", chaId, { input: suffix + "photo", userMessageId: "photo" });
                         expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
-                        const messages = (await readChat(chaId)).data.message;
-                        counts.push(messages.at(-1).generationInfo.inputTokens);
-                        const prompt = upstream.mock.calls.at(-1)![0].arg.formated;
+                        const info = (await readChat(chaId)).data.message.at(-1).generationInfo;
+                        const { arg, tokenScope } = upstream.mock.calls.at(-1)![0];
+                        expect(tokenScope.aiModel).toBe(modelId);
+                        expect(parseContextReport(info.context)?.tokenScope).toBe(tokenizerIdentityKey(tokenScope));
+                        counts.push(info.inputTokens);
+                        const prompt = arg.formated;
                         expect(prompt.find((message) => message.memo === "photo")?.multimodals?.length ?? 0).toBe(
                             suffix ? 1 : 0,
                         );
