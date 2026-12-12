@@ -88,6 +88,9 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
   `measureChats.mjs`, `measureHeap.mjs` (including duplicate large record strings) and `measureFileSources.mjs` use
   `startMeasurementServer`. `measureBoot.mjs` starts its own temporary server and also accepts `PORT` and `RISU_DIST`.
   Run these measurements under `offline.sh` for loopback-only networking. Their servers run without the dev fetch guard.
+- `measureHeap.mjs` runs `util/playwright/tests/heapReport.mjs` in a separate process. Distinct lore text identifies
+  which synthetic cards are still present in reachable heap strings. The check keeps one live control card and verifies
+  that each deleted card disappears alongside the aggregate 2 MiB bounds.
 - `measureRecords.mjs` starts the drag in the prompt preset picker so the timed drop carries the preset ID.
   `measureChats.mjs` caps the initial window at `LONG_MESSAGES` and waits for held and pending rows to clear before
   timing the next scroll. The bottom trim check requires more than `CHAT_ROW_CAP` mounted rows.

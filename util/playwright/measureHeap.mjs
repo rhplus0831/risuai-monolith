@@ -25,7 +25,7 @@
 // 10. `boot-character-delete`: after the server deleted the second big character, loaded at boot (its
 //    settings opened first; compare with `character-recreate`);
 // 11. `boot-module-delete`: after the server deleted the last module, loaded at boot.
-// Each snapshot is analysed by `util/heap/analyze.mjs report` in its own process and printed as one
+// Each snapshot is analysed by `tests/heapReport.mjs` in its own process and printed as one
 // table row: JS self size, `JSProxy` count, proxies of asset tuples, proxies retaining 256 KB or
 // more (count, and the outermost ones' retained size), likely duplicated large strings (same size and first 1,024 characters:
 // a snapshot keeps no more of a string), `FontFace`/`CSSStyleSheet`. The numbers are measurements: compare
@@ -33,7 +33,8 @@
 // was stored, the asset and description edits reached the server, the chat styles' faces are counted
 // on the chat screen and back to the boot count after it, the deleted characters leave nothing
 // (`character-recreate` within 2 MiB of `home`), the booted big character deleted frees at least 2 MiB, and no
-// page error or unexpected egress.
+// page error or unexpected egress. Distinct lore text also identifies each card. A drop in total
+// size alone can credit the wrong deletion when the previous card was still held.
 //
 // Env: `PORT` (default 6264), `RISU_DIST` (another build), `HEAP_OUT` (keep the snapshots in this directory; by default
 // they go to a temporary directory and are deleted), `HEAP_ANALYZE_MB` (the analysis heap, default
@@ -72,6 +73,7 @@ if (STYLE_COPIES !== 1 && STYLE_COPIES !== STYLED_REPLIES) {
 }
 const CHAT_FONT_FACES = STYLE_COPIES * ROW_FONT_FACES;
 const RECREATED_CHARACTERS = 3;
+const loreMarkers = Array.from({ length: BIG_CHARACTERS + RECREATED_CHARACTERS }, (_, i) => `큰 캐릭터 ${i}의 설정 `);
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -261,7 +263,7 @@ try {
                 secondkey: "",
                 insertorder: 100,
                 comment: `Entry ${k}`,
-                content: `큰 캐릭터 ${i}의 설정 ${k}. `.repeat(240),
+                content: `${loreMarkers[i]}${k}. `.repeat(240),
                 mode: "normal",
                 alwaysActive: false,
                 selective: false,
@@ -364,18 +366,32 @@ try {
             out.end();
         }
         await written;
+        const afterDeletion = step === "boot-character-delete" || step === "boot-module-delete";
+        const checkCards = afterDeletion || step === "boot" || step === "home" || step === "character-recreate";
         const { stdout } = await promisify(execFile)(
             process.execPath,
             [
                 `--max-old-space-size=${analyzeHeapMB}`,
-                path.join(repoRoot, "util/heap/analyze.mjs"),
-                "report",
+                path.join(repoRoot, "util/playwright/tests/heapReport.mjs"),
                 file,
-                "--json",
+                ...(checkCards ? loreMarkers : []),
             ],
             { maxBuffer: 1 << 20 },
         );
         const report = JSON.parse(stdout);
+        if (checkCards) {
+            // The second booted card is deleted after the three recreate cycles. The first stays
+            // throughout, a positive control for the payload markers in this Chrome build.
+            const counts = report.characterTexts;
+            check(
+                `${step}: only live cards retain their lore payloads`,
+                loreMarkers.every((_, i) => {
+                    const live = i < BIG_CHARACTERS && !(afterDeletion && i === 1);
+                    return live ? counts[i] > 0 : counts[i] === 0;
+                }),
+                { counts },
+            );
+        }
         rows.push({ step, fileBytes: (await stat(file)).size, ...report });
         if (!keepSnapshots) await rm(file);
         console.log(
