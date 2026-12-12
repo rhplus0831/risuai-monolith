@@ -837,11 +837,7 @@ export function createDiagnosticsJournal(options: {
         }
     }
 
-    /**
-     * Deletes the oldest reports (by name, so by save time) past the newest `REPORTS_KEPT`, never
-     * `keep` (the report just saved, whatever the clock did). Only `REPORT_FILE_PATTERN` regular files
-     * count; nothing is opened. Stops at a deletion that fails (one already gone counts as deleted).
-     */
+    /** On startup, removes regular temporary files left by interrupted report or state writes. */
     function sweepTemps(folder: string) {
         try {
             for (const entry of readdirSync(folder, { withFileTypes: true })) {
@@ -857,6 +853,12 @@ export function createDiagnosticsJournal(options: {
             if (!isMissing(error)) fail(error);
         }
     }
+
+    /**
+     * Deletes the oldest reports by name beyond `REPORTS_KEPT`, preserving `keep` (the report just
+     * saved, whatever the clock did). Only regular files matching `REPORT_FILE_PATTERN` count.
+     * Stops at a deletion that fails (one already gone counts as deleted).
+     */
     function pruneReports(keep: string | null) {
         if (!folderReady(reportsDir, false)) {
             return;

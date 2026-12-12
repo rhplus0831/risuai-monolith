@@ -123,18 +123,23 @@ export const FEED_PHASES = [
 ] as const;
 
 /**
- * The save loop: a 409 it recovers from, a reload of the page (after a restore, or a service worker that
- * did not initialize), or a dispatched batch that waited over two seconds (`saveWait`): counts of
- * delayed records, chats and orders, `durationMs` since the oldest first unsettled edit, and the
- * blocker recorded while it waited (`inFlight`, `backoff`, `refresh`, `generating`, `conflict`). The draft
- * journal (`src/ts/storage/draftJournal.ts`): `entries` it did not write (`tooLarge`, `budget`) or found in
- * a format it cannot read (`format`, kept as they are), or a recovery intent it cannot install; a
- * journal that is off or failed (`unavailable`, `timeout` or `blocked` opening, `quota`, `write`,
- * `readFailed`), or a value it could not copy (`uncloneable`: a proxy or a function, so that write is
- * not journaled); and
- * `entries` it took over from a closed tab (`orphan`). `src/ts/storage/journalRecovery.ts` also emits
- * `journalRecovered` with this boot's decision count in `entries` and no reason when nonzero;
- * recovery failures emit `journalFailed` with `timeout` or `readFailed`.
+ * The save loop reports a recovered 409, a page reload after restore or service worker startup
+ * failure, or a dispatched batch that waited over two seconds. `saveWait` counts delayed records,
+ * chats and orders, records `durationMs` since the oldest unsettled edit, and names the blocker
+ * (`inFlight`, `backoff`, `refresh`, `generating`, `conflict`).
+ *
+ * Journal events come from `src/ts/storage/`.
+ * - `draftJournal.ts` reports `journalSkipped` with the number of `entries` skipped for size
+ *   (`tooLarge`, `budget`) or kept in an unreadable `format`. Recovery also uses `format` for
+ *   intent it cannot install. `resourceSync.svelte.ts` reports `tooLarge` on flush and restore.
+ * - `draftJournal.ts` reports `journalFailed` for `unavailable`, `blocked` during open, `quota`,
+ *   `write`, `readFailed`, and values it cannot copy (`uncloneable`). It reports `timeout` during
+ *   open, a transaction, recovery lock acquisition or close. Resource sync reports `timeout` when
+ *   the restore snapshot wait expires and `write` when a flush, restore capture or restore write fails.
+ * - `journalRecovery.ts` reports `journalFailed` with `timeout` or `readFailed` if recovery stops,
+ *   and `write` with the number of surviving record `entries` it could not move to drafts.
+ * - `journalRecovered` counts `entries` taken over from a closed tab (`orphan`) or this boot's
+ *   recovery decisions (no reason, emitted only when nonzero).
  */
 export const SYNC_PHASES = [
     "conflict",
