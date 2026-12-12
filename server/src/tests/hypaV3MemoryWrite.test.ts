@@ -389,19 +389,18 @@ describe("mergeHypaV2Write", () => {
     });
 
     it("skips an added id colliding with a retained stored chunk, a moved tail, and overlapping messages", () => {
-        const baseline = v2([main(1, ["m0", "m1"])]);
-        const result = v2([main(1, ["m0", "m1"]), main(2, ["m2", "m3"])]);
-        // The editor kept main 1 and a manual main 2 of other messages: the tail moved and the id collides.
-        expect(mergeHypaV2Write(baseline, result, v2([main(1, ["m0", "m1"]), main(2, ["m9"])]))).toBeNull();
+        const tail = main(1, ["m0", "m1"]);
+        const added = main(2, ["m2", "m3"]);
+        const baseline = v2([tail]);
+        const result = v2([tail, added]);
+        const manual = main(3, ["m9"]);
+        expect(mergeHypaV2Write(baseline, result, v2([manual, tail]))).toEqual(v2([manual, tail, added]));
+
+        // Keep the same last memo when testing the added id and message guards independently.
+        expect(mergeHypaV2Write(baseline, result, v2([main(2, ["m9"]), tail]))).toBeNull();
+        expect(mergeHypaV2Write(baseline, result, v2([main(3, ["m3"]), tail]))).toBeNull();
+        expect(mergeHypaV2Write(baseline, result, v2([tail, manual]))).toBeNull();
         expect(mergeHypaV2Write(baseline, result, v2([]))).toBeNull();
-        const overlap = v2([main(1, ["m0", "m1"]), main(5, ["m3"])]);
-        expect(
-            mergeHypaV2Write(
-                v2([main(1, ["m0", "m1"]), main(5, ["m3"])]),
-                v2([main(1, ["m0", "m1"]), main(5, ["m3"]), main(6, ["m3", "m4"])]),
-                { ...overlap, chunks: [] },
-            ),
-        ).toBeNull();
     });
 
     it("skips a divergent write over a legacy or damaged value and over duplicate numeric ids", () => {
