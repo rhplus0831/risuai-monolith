@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
+import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import {
@@ -314,6 +315,7 @@ it.each([
     const liveRead = vi.spyOn(store.memory, "readRecord");
     const stagedRead = vi.spyOn(store.memory.rebuild.staged, "readRecord");
     const messageRead = vi.spyOn(store, "readMessagesById");
+    const listings = vi.spyOn(StatementSync.prototype, "all");
     reconcileMessageChanges(store, {
         epoch: store.epoch(),
         characterId: "c",
@@ -321,6 +323,14 @@ it.each([
         rewritten: ["message-500"],
         retracted: [],
     });
+    const listed = listings.mock.contexts.flatMap((statement) => {
+        const table = /\bFROM\s+(memory_(?:staged_)?(?:pages|events|threads|runs|facts))\b/i.exec(
+            (statement as StatementSync).sourceSQL,
+        );
+        return table ? [table[1]] : [];
+    });
+    listings.mockRestore();
+    expect(listed).toEqual(staged ? ["memory_events", "memory_staged_events"] : ["memory_events"]);
     const eventReads = (calls: typeof liveRead.mock.calls) => calls.filter(([, , kind]) => kind === "events");
     expect(eventReads(liveRead.mock.calls)).toHaveLength(1);
     expect(eventReads(stagedRead.mock.calls)).toHaveLength(staged ? 1 : 0);

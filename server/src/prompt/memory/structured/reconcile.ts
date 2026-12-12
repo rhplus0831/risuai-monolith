@@ -672,7 +672,10 @@ function reactToMessageChanges(
     if (retracted.size === 0 && rewritten.size === 0) {
         return;
     }
-    const contents = memory.readContents(chaId, chatId, { citing: [...new Set([...retracted, ...rewritten])] });
+    const contents = memory.readContents(chaId, chatId, {
+        kinds: ["events"],
+        citing: [...new Set([...retracted, ...rewritten])],
+    });
     if (!contents || contents.events.length === 0) {
         return;
     }
