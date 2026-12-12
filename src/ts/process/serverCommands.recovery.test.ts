@@ -120,7 +120,7 @@ describe("the end read from the job's status, and the chat read after the follow
     };
     const unseen = async () => get((await import("src/ts/process/chatStatus.svelte")).unseenChatKeys);
 
-    it("runs the listeners a `done` lists as skipped once this tab holds its revision (after a read when it does not, a socket terminal included), under a plugin-work hold from before the terminal's application until after; names the other skipped hooks once in a toast; runs none after a read that did not take", async () => {
+    it("waits for the terminal revision, holds plugin work through listener replay and names other skipped hooks once", async () => {
         const held = `${EPOCH}:1:1`;
         const newer = `${EPOCH}:1:2`;
         stubs.held.mockReturnValue(held);
@@ -138,18 +138,21 @@ describe("the end read from the job's status, and the chat read after the follow
             skipped: [listeners, { name: "editoutput" }, { name: "replacerafterRequest" }, { name: "editoutput" }],
         } satisfies GenerationTerminalEvent;
         stubs.read.mockResolvedValueOnce(kept(done));
+        const replay = deferred();
+        stubs.replay.mockReturnValueOnce(replay.promise);
         const end = commands.followJobToEnd("j", ref);
         await closeLatest();
-        expect(await end).toEqual(done);
-        // The listeners need the reply: they run after the chat read brought it.
+        await drainContinuations();
+        // The listeners need the reply, so they run after the chat read brought it.
         expect(stubs.replay).toHaveBeenCalledExactlyOnceWith(ref, done, "j");
         expect(stubs.refresh.mock.invocationCallOrder[0]).toBeLessThan(stubs.replay.mock.invocationCallOrder[0]);
-        // Plugin work is held from before the terminal's application (no reload empties the
-        // registry meanwhile) until the listeners ran.
+        // No chat instance is bound here. Only this hold keeps a reload from clearing the listener registry.
         expect(stubs.hold).toHaveBeenCalledTimes(1);
         expect(stubs.hold.mock.invocationCallOrder[0]).toBeLessThan(stubs.apply.mock.invocationCallOrder[0]);
-        expect(stubs.unhold).toHaveBeenCalledTimes(1);
-        expect(stubs.unhold.mock.invocationCallOrder[0]).toBeGreaterThan(stubs.replay.mock.invocationCallOrder[0]);
+        expect(stubs.unhold).not.toHaveBeenCalled();
+        replay.resolve();
+        expect(await end).toEqual(done);
+        expect(stubs.unhold).toHaveBeenCalledOnce();
         expect(stubs.alertToast).toHaveBeenCalledExactlyOnceWith("hooks skipped: editoutput, replacerafterRequest");
         expect(stubs.alertError).not.toHaveBeenCalled();
 

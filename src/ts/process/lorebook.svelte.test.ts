@@ -217,8 +217,8 @@ describe("loadLoreBookV3Prompt (the client wrapper)", () => {
         expect(await sources()).toEqual(["lore-i", "lore-h", "lore-c"]);
     });
 
-    it("resolves a bound persona's embedded module itself, and a stored module of its id takes precedence", async () => {
-        const { collectionStore, chat, ref, sources } = await boot([message("m1", "user", "mina")]);
+    it("previews the bound persona's embedded lore until a stored module with the same id takes precedence", async () => {
+        const { collectionStore, chat, ref, lorebook } = await boot([message("m1", "user", "mina")]);
         const embedded = { ...module("$embedded", "mina"), name: "Mina's module" };
         const personaId = collectionStore.addPersona({
             name: "Mina",
@@ -227,13 +227,11 @@ describe("loadLoreBookV3Prompt (the client wrapper)", () => {
             embeddedModule: embedded,
         });
         chat.setChatMeta(ref, { bindedPersona: personaId });
-        // `getModules` appends the persona's embedded object when no stored module has its id.
-        expect(await sources()).toEqual(["lore-$embedded"]);
-        collectionStore.addModule(module("other", "zzz"));
-        collectionStore.addModule(embedded);
-        // `getModules` caches by the joined id list: enabling another module changes the list.
-        collectionStore.setEnabledModules(["other"]);
-        expect(await sources()).toEqual(["lore-$embedded"]);
+        const preview = async () => (await lorebook.loadLoreBookV3Prompt(ref)).actives;
+        expect(await preview()).toMatchObject([{ source: "lore-$embedded", prompt: "From $embedded" }]);
+
+        collectionStore.addModule({ ...embedded, lorebook: [lore("stored", "mina", "Stored prompt")] });
+        expect(await preview()).toMatchObject([{ source: "stored", prompt: "Stored prompt" }]);
     });
 
     it("keeps the keep-after-match flag in the preview without activating unmatched lore next time", async () => {

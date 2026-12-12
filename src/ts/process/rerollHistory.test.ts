@@ -111,7 +111,7 @@ afterAll(() => {
     server.close();
 });
 
-it("applies a synchronous tail edit without serializing the whole draft or adopting caller-owned rows", () => {
+it("repairs a duplicate id in a synchronous tail edit and persists the text independently of caller-owned rows", () => {
     const ref = freshChat([m("u", "Hello", "user"), m("r", "First")]);
     const reply = m("u", "Second");
     let edited!: Message[];
