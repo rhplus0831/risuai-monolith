@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
     CHARACTER_SECTION_SLOTS,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
@@ -136,6 +136,56 @@ it("filters character relationships by event relevance in showTargets and keeps 
         targetTitle: "Oren",
         standing: "Deckhand.",
     });
+});
+
+it("normalizes bounded event and transcript mentions once across patch rows and ranks each entry once", () => {
+    const summary = "A visit from REDTOWER {{//Hidden}}.".padEnd(LIMITS.eventSummaryChars, " ");
+    const transcript = "They visit the old inn.";
+    // Key creation collapses whitespace before folding case, so the raw label counts only relevance checks.
+    const unrelated = "Unrelated   Goal";
+    const event = { ...memoryRecords(["event"]).events[0], summary: summary + "Beyond" };
+    const pages = ["ada", "mira"].map((id) =>
+        characterPage(id, id, {
+            relationships: ["Red Tower", "Hidden", "Old Inn", "Reason", "Beyond"].map((name, i) =>
+                relationship(`r-${id}-${i}`, { kind: "name", name }),
+            ),
+            entries: [unrelated, "Hidden", "Beyond", "Old Inn", "Red Tower"].map((label, i) => ({
+                id: `e-${id}-${i}`,
+                slot: "goals",
+                label,
+                text: "Visit",
+                provenance: [],
+                sources: [],
+                locked: false,
+                updatedAt: 5 - i,
+            })),
+        }),
+    );
+    const targets = pages.map((page) => ({
+        page,
+        candidate: { targetId: page.id, confidence: 1, reason: page.id === "ada" ? "A reason here" : "Check" },
+    }));
+    const normalize = vi.spyOn(String.prototype, "toLocaleLowerCase");
+    let rows: ReturnType<typeof showTargets>["rows"];
+    let inputs: string[];
+    try {
+        rows = showTargets(targets, { pages, events: [event], texts: [transcript] }).rows;
+        inputs = normalize.mock.contexts.map(String);
+    } finally {
+        normalize.mockRestore();
+    }
+    const summaries = inputs.filter((text) => text.startsWith("A visit"));
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toBe(summary);
+    expect(inputs.filter((text) => text === transcript)).toHaveLength(1);
+    expect(inputs.filter((text) => text === unrelated)).toHaveLength(2);
+    for (const row of rows) {
+        expect(row.entries?.map(({ label }) => label)).toEqual(["Old Inn", "Red Tower", unrelated, "Hidden", "Beyond"]);
+        expect(row.relationships?.map((rel) => ("targetName" in rel ? rel.targetName : undefined))).toEqual(
+            row.id === "ada" ? ["Red Tower", "Old Inn", "Reason"] : ["Red Tower", "Old Inn"],
+        );
+    }
+    expect(event.summary).toBe(summary + "Beyond");
 });
 
 it("charges relationship standings against promptPatchChars and emits relationshipsNotShown and overBudget", () => {

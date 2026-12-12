@@ -60,6 +60,11 @@ only from live non-scene pages and keeps one row per page in first-seen order, j
 `maxChars` guidance at `sectionTargetChars` (85% of the budget), locked excerpts, empty standard prose slots, and
 `allLocked` and `overBudget` refusals.
 
+For relationship visibility and entry order, `showTargets` prepares mention text once. Event text and transcript text
+each get up to `promptPatchChars`, newest first, with event fields capped as in analysis. Each page also uses its own
+candidate reason. Direct page and thread references cover the full batch. These limits leave the stored records and the
+prompt's event text intact.
+
 `patchSlots` puts the event in `previous`, preserving every key line and its speaker. A batch uses an `events` list in
 storage order, with the window's event last. Its `earlier` includes only pending events with at least one shown target;
 events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens. For

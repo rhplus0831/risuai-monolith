@@ -42,6 +42,7 @@ import {
     disputedStanding,
     newScenePage,
     pageNamedInTexts,
+    prepareMentionText,
     type PageChanges,
     type PagePlan,
     type PageStamp,
@@ -212,14 +213,16 @@ export function writablePage(page: MemoryPage): boolean {
 
 type EffectiveRelationship = Pick<MemoryRelationship, "target" | "standing" | "locked" | "userCorrected" | "disputed">;
 
+type PageRelationships = {
+    entries: readonly EffectiveRelationship[];
+    legacyLocked: boolean;
+};
+
 /** Legacy unlocked sections expose the same target entries that the first relationship write will convert. */
 function effectivePageRelationships(
     page: MemoryPage,
     livePages: readonly Pick<MemoryPage, "id" | "title" | "aliases">[],
-): {
-    entries: readonly EffectiveRelationship[];
-    legacyLocked: boolean;
-} | null {
+): PageRelationships | null {
     if (!PAGE_SLOT_SCHEMAS[page.type].hasRelationships) return null;
     if (page.relationships !== undefined) return { entries: page.relationships, legacyLocked: false };
     const legacy = page.sections.find(({ heading }) => heading === "relationships");
@@ -283,6 +286,41 @@ export function mergePatchTargets(
 }
 
 /**
+ * Mention ranking uses hints, separate from the event and evidence the model receives. Restored
+ * events can exceed today's field limits. Keep one patch budget each for the newest event text
+ * and transcript text. Direct page and thread references still cover the whole batch.
+ */
+function patchMentions({ events = [], texts = [] }: ShowTargetsContext = {}) {
+    const mentions: ReturnType<typeof prepareMentionText>[] = [];
+    let room: number = LIMITS.promptPatchChars;
+    const add = (text: string, limit: number) => {
+        if (!text || room === 0) return;
+        const bounded = clampText(text, Math.min(room, limit));
+        room -= bounded.length;
+        if (bounded) mentions.push(prepareMentionText(bounded));
+    };
+    for (let i = events.length - 1; i >= 0 && room > 0; --i) {
+        const event = events[i];
+        add(event.title, LIMITS.eventTitleChars);
+        add(event.summary, LIMITS.eventSummaryChars);
+        for (const { text } of event.keyLines) add(text, LIMITS.keyLineChars);
+        for (const { before, after, quote } of event.stateChanges) {
+            add(before, LIMITS.factChars);
+            add(after, LIMITS.factChars);
+            add(quote, LIMITS.keyLineChars);
+        }
+        for (const { fact } of event.knowledge) add(fact, LIMITS.factChars);
+        for (const { direction, note } of event.relationshipShifts) {
+            add(direction, LIMITS.labelChars);
+            add(note, LIMITS.factChars);
+        }
+    }
+    room = LIMITS.promptPatchChars;
+    for (let i = texts.length - 1; i >= 0 && room > 0; --i) add(texts[i], LIMITS.promptPatchChars);
+    return mentions;
+}
+
+/**
  * The patch call's list. Targets with no editable section or legal addition are refused `allLocked`
  * before charging anything. What a person took back of kept targets comes first out of `promptPatchChars`,
  * at most `PROMPT_TAKEN_BACK` rows a page, newest first. Editable bodies then show whole or not at all,
@@ -303,6 +341,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
     const seen = new Map<string, Map<string, string | null>>();
     const seenRelationships = new Map<string, Map<string, string | null>>();
     const seenEntries = new Map<string, Map<string, string | null>>();
+    if (!targets.length) return { rows, seen, seenRelationships, seenEntries, refused: [] };
     const livePageMap = new Map(
         [...(context?.pages ?? []), ...targets.map(({ page }) => page)]
             .filter((page) => page.trashedAt === undefined && page.type !== "scene")
@@ -321,64 +360,56 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
         ]),
         ...targets.map(({ page }) => page.id),
     ]);
-    const eventTexts = (context?.events ?? []).flatMap((event) => [
-        event.title,
-        event.summary,
-        ...event.keyLines.map(({ text }) => text),
-        ...event.stateChanges.flatMap(({ before, after, quote }) => [before, after, quote]),
-        ...event.knowledge.map(({ fact }) => fact),
-        ...event.relationshipShifts.flatMap(({ direction, note }) => [direction, note]),
-    ]);
-    const relationshipStates = new Map(
-        targets.map(({ page, candidate }) => {
-            const state = effectivePageRelationships(page, livePages);
-            const mentionTexts = [...eventTexts, candidate.reason, ...(context?.texts ?? [])];
-            const relevant =
-                state?.entries.filter(({ target }) => {
-                    if (context?.events === undefined) return true;
-                    return target.kind === "page"
-                        ? relevantPageIds.has(target.pageId) ||
-                              pageNamedInTexts(
-                                  livePageMap.get(target.pageId) ?? { title: target.fallbackName ?? "", aliases: [] },
-                                  mentionTexts,
-                              )
-                        : pageNamedInTexts({ title: target.name, aliases: [] }, mentionTexts);
-                }) ?? [];
-            return [page.id, state && { ...state, relevant }] as const;
-        }),
-    );
     const relevantThreadIds = new Set(
         (context?.events ?? []).flatMap((event) => [
             ...(event.openThreads?.close ?? []),
             ...(event.openThreads?.transitions ?? []).map(({ threadId }) => threadId),
         ]),
     );
-    const orderedEntries = new Map(
-        targets.map(({ page, candidate }) => {
-            const texts = [...eventTexts, candidate.reason, ...(context?.texts ?? [])];
-            const relevant = (entry: MemoryPageEntry) =>
-                !!(entry.targetPageId && relevantPageIds.has(entry.targetPageId)) ||
-                !!(
-                    entry.targetThreadId &&
-                    (relevantThreadIds.has(entry.targetThreadId) ||
-                        texts.some((text) => text.includes(entry.targetThreadId!)))
-                ) ||
-                pageNamedInTexts({ title: entry.label, aliases: [] }, texts);
-            return [
-                page.id,
-                (page.entries ?? [])
-                    .filter((entry) => isPageEntrySlot(page.type, entry.slot))
-                    .map((entry) => (entrySlotLocked(page, entry.slot) ? { ...entry, locked: true } : entry))
-                    .toSorted(
-                        (a, b) =>
-                            Number(b.slot === "condition") - Number(a.slot === "condition") ||
-                            Number(relevant(b)) - Number(relevant(a)) ||
-                            Number(a.locked) - Number(b.locked) ||
-                            b.updatedAt - a.updatedAt,
-                    ),
-            ] as const;
-        }),
-    );
+    const mentions = patchMentions(context);
+    const relationshipStates = new Map<string, PageRelationships & { relevant: EffectiveRelationship[] }>();
+    const orderedEntries = new Map<string, MemoryPageEntry[]>();
+    for (const { page, candidate } of targets) {
+        const texts = [...mentions, prepareMentionText(clampText(candidate.reason, LIMITS.factChars))];
+        const state = effectivePageRelationships(page, livePages);
+        if (state) {
+            const relevant = state.entries.filter(({ target }) => {
+                if (context?.events === undefined) return true;
+                return target.kind === "page"
+                    ? relevantPageIds.has(target.pageId) ||
+                          pageNamedInTexts(
+                              livePageMap.get(target.pageId) ?? { title: target.fallbackName ?? "", aliases: [] },
+                              texts,
+                          )
+                    : pageNamedInTexts({ title: target.name, aliases: [] }, texts);
+            });
+            relationshipStates.set(page.id, { ...state, relevant });
+        }
+        const entryRelevant = ({ targetPageId, targetThreadId, label }: MemoryPageEntry) =>
+            !!(targetPageId && relevantPageIds.has(targetPageId)) ||
+            !!(
+                targetThreadId &&
+                (relevantThreadIds.has(targetThreadId) || texts.some(({ text }) => text.includes(targetThreadId)))
+            ) ||
+            pageNamedInTexts({ title: label, aliases: [] }, texts);
+        const entries = (page.entries ?? [])
+            .filter((entry) => isPageEntrySlot(page.type, entry.slot))
+            .map((entry) => ({
+                entry: entrySlotLocked(page, entry.slot) ? { ...entry, locked: true } : entry,
+                relevant: entryRelevant(entry),
+            }))
+            .sort(
+                (a, b) =>
+                    Number(b.entry.slot === "condition") - Number(a.entry.slot === "condition") ||
+                    Number(b.relevant) - Number(a.relevant) ||
+                    Number(a.entry.locked) - Number(b.entry.locked) ||
+                    b.entry.updatedAt - a.entry.updatedAt,
+            );
+        orderedEntries.set(
+            page.id,
+            entries.map(({ entry }) => entry),
+        );
+    }
     const showSection = (page: MemoryPage, heading: string, locked: boolean) =>
         isFreeHeadingPageType(page.type) ||
         page.type === "scene" ||

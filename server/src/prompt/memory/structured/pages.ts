@@ -226,13 +226,27 @@ export function namesKey(text: string, key: string): boolean {
     return false;
 }
 
+function normalizeMentionText(text: string): string {
+    return text
+        .toLocaleLowerCase()
+        .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
+        .replace(/\{\{comment:([\s\S]*?)\}\}/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+/** A repeated page-name search can share the normalized text while exact id searches keep the original. */
+export function prepareMentionText(text: string) {
+    return { text, normalized: normalizeMentionText(text) };
+}
+
 /**
  * Whether a title or alias occurs at script-aware boundaries after removing even multiline CBS comments.
  * Whitespace is collapsed and multi-word names can also appear without spaces.
  */
 export function pageNamedInTexts(
     { title, aliases }: Pick<MemoryPage, "title" | "aliases">,
-    texts: readonly string[],
+    texts: readonly (string | ReturnType<typeof prepareMentionText>)[],
 ): boolean {
     const storedAliases = Array.isArray(aliases) ? aliases : [];
     const names = [title, ...storedAliases].flatMap((name) => {
@@ -242,12 +256,7 @@ export function pageNamedInTexts(
     });
     if (names.length === 0) return false;
     return texts.some((text) => {
-        const normalized = text
-            .toLocaleLowerCase()
-            .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
-            .replace(/\{\{comment:([\s\S]*?)\}\}/g, "")
-            .replace(/\s+/g, " ")
-            .trim();
+        const normalized = typeof text === "string" ? normalizeMentionText(text) : text.normalized;
         return names.some((key) => namesKey(normalized, key));
     });
 }
