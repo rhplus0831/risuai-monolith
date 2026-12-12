@@ -259,10 +259,10 @@ export type RunSetup = {
     /** `runTrigger` of the trigger runtime. */
     runTrigger(char: character, mode: TriggerMode, arg: TriggerArg): Promise<TriggerResult | null | undefined>;
     /**
-     * `captureChatBaseline`, `runTrigger(char, mode, { chat })`, and `applyChatResult` on the chat as
-     * stored now (the history view during assembly); a removed reroll carrier returns noReply;
-     * no character or module triggers returns null without copying;
-     * the result (or undefined when the chat is gone or the trigger returned nothing).
+     * Run triggers on the chat as stored now (the history view during assembly) and apply edits.
+     * A removed reroll carrier returns noReply. No registered triggers returns null. An unmatched
+     * stage keeps the result without diffing and copies its fallback chat only on read.
+     * Returns undefined when the chat is gone or the trigger returned nothing.
      */
     runOnCopy(
         char: character,
@@ -426,7 +426,14 @@ export function createRunSetup(
         if (!runtime.hasTriggers(char)) {
             return null;
         }
-        const baseline = { chat: structuredClone(scopeHistoryChat(scope)!) as Chat, revision: scope.chatRevision };
+        // Keep the metadata as of entry across the runtime's yield. Job writes replace message lists
+        // and nested metadata, so only a selected run needs the detached baseline for reconciliation.
+        const history = { ...scopeHistoryChat(scope)! };
+        const baseline = { chat: history, revision: scope.chatRevision };
+        const captureBaseline = () => {
+            baseline.chat = structuredClone(history);
+            return baseline.chat;
+        };
         let noReply = false;
         const syncChat = (chat: Chat): Chat => {
             const outcome = applyTriggerChat({ job, store, scope, lock: deps.lock }, baseline, chat, options);
@@ -441,7 +448,9 @@ export function createRunSetup(
         let result: TriggerResult | null | undefined;
         let threw = false;
         try {
-            result = await asScript(() => runtime.runTrigger(char, mode, { ...arg, chat: baseline.chat, syncChat }));
+            result = await asScript(() =>
+                runtime.runTrigger(char, mode, { ...arg, chat: history, syncChat }, captureBaseline),
+            );
         } catch (error) {
             threw = true;
             throw error;
@@ -457,7 +466,10 @@ export function createRunSetup(
             }
         }
         services.fence(nativeCtx);
-        if (result) {
+        if (result && baseline.chat === history) {
+            // No baseline was needed. Keep the refresh that reconciliation does after the yield.
+            refreshChat(store, scope);
+        } else if (result) {
             const outcome = applyTriggerChat({ job, store, scope, lock: deps.lock }, baseline, result.chat, options);
             if (noReply || outcome?.noReply) return { ...result, noReply: true };
         }

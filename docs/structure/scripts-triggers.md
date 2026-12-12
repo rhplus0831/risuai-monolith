@@ -59,6 +59,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   (`disabled: "allBefore"`), `assemblePrompt` processes the greeting with `editprocess` before `start`. If the trigger
   returns a result, assembly rereads history before `editprocess` runs on those messages. The send tail runs
   `editoutput` before `output`.
+- `runOnCopy` returns null when neither the character nor its modules have triggers. If none of the registered triggers
+  match the stage (`triggerSelected`), it keeps the unchanged result so `start` still refreshes history. It skips the
+  chat diff and copies the fallback chat only on read. A supplied system prompt still goes through token counting.
 - In prompt assembly, `assemblePrompt` calls the Lua `editRequest` hook. For each request attempt, `runSetup.ts`
   supplies the native `request` trigger, and `server/src/llm/outer.ts` runs it after the plugin before-request
   replacers. A nonfatal trigger error keeps the messages entering the trigger, while aborts and latched failures end the

@@ -313,15 +313,24 @@ describe("editprocess reuse across sends", () => {
 });
 
 describe("trigger stage chat copies", () => {
-    it("runOnCopy returns null without chat copies only when neither the character nor its modules have triggers", async () => {
+    it("skips chat and card work for unselected stages while preserving the start result and named runs", async () => {
         const unusedModelService = () => {
-            throw new Error("A trigger without effects must not use model services");
+            throw new Error("These triggers must not use model services");
         };
         for (const source of ["none", "character", "module"] as const) {
-            const trigger = trig("manual", []) as triggerscript;
+            const stop = { type: "v2StopPromptSending", indent: 0 } as const;
+            const triggers: triggerscript[] = [
+                { type: "display", comment: "named", conditions: [], effect: [stop] },
+                {
+                    type: "input",
+                    comment: "legacy",
+                    conditions: [{ type: "var" }],
+                    effect: [{ type: "triggerlua", code: "" }, stop],
+                },
+            ];
             const chaId = await seedCharacter({
                 name: "Ann",
-                triggerscript: source === "character" ? [trigger] : [],
+                triggerscript: source === "character" ? triggers : [],
                 messages: [
                     { role: "char", data: "hello", chatId: "c1" },
                     { role: "user", data: "hi", chatId: "u1" },
@@ -353,13 +362,13 @@ describe("trigger stage chat copies", () => {
                 emitRecords: () => [],
                 onClientMessage: () => () => {},
                 write() {
-                    throw new Error("A trigger without effects must not write");
+                    throw new Error("These triggers must not write");
                 },
             };
             const scope = loadJobScope(runnerStore, runnerStoreOptions.kinds, runJob.context);
             if (source === "module") {
                 scope.db.modules = [
-                    { id: "trigger-module", name: "Trigger module", description: "", trigger: [trigger] },
+                    { id: "trigger-module", name: "Trigger module", description: "", trigger: triggers },
                 ];
                 scope.db.enabledModules = ["trigger-module"];
             }
@@ -379,47 +388,55 @@ describe("trigger stage chat copies", () => {
                     embeddings: { forJob: unusedModelService },
                     transformers,
                 },
-                createJobRunState(runJob),
+                createJobRunState(runJob, server.context.scriptWorkers.createBudget()),
                 scope,
                 { runCharacterId: chaId, engineCharacterId: chaId },
             );
             const chat = scopeHistoryChat(scope)!;
             const clone = vi.spyOn(globalThis, "structuredClone");
+            const stringify = vi.spyOn(JSON, "stringify");
             try {
                 for (const mode of ["start", "input", "output", "manual"] as const) {
                     clone.mockClear();
-                    const result = await setup.runOnCopy(char, mode, { manualName: "manual" });
+                    stringify.mockClear();
+                    const result = await setup.runOnCopy(char, mode, mode === "manual" ? { manualName: "named" } : {});
                     const label = `${source} triggers, ${mode} stage`;
+                    if (source === "none" || mode !== "manual") {
+                        const copies = clone.mock.calls.map(([value]) => value as Partial<Chat> & { chaId?: string });
+                        const work = {
+                            chats: copies.filter((v) => v?.id === chat.id && Array.isArray(v.message)).length,
+                            cards: copies.filter((v) => v?.chaId === chaId).length,
+                            rows: stringify.mock.calls.filter(([v]) => v?.chatId === "c1" || v?.chatId === "u1").length,
+                        };
+                        expect.soft(work, label).toEqual({ chats: 0, cards: 0, rows: 0 });
+                    }
                     if (source === "none") {
                         expect(result, label).toBeNull();
-                        expect(
-                            clone.mock.calls.filter(
-                                ([value]) =>
-                                    typeof value === "object" &&
-                                    value !== null &&
-                                    "id" in value &&
-                                    value.id === chat.id &&
-                                    "message" in value &&
-                                    Array.isArray(value.message),
-                            ),
-                            label,
-                        ).toHaveLength(0);
                     } else {
-                        expect(result, label).toMatchObject({ chat });
-                        const baselines = clone.mock.calls.flatMap(([value], index) =>
-                            value === chat ? [clone.mock.results[index].value as typeof chat] : [],
-                        );
-                        expect(baselines, label).toHaveLength(1);
-                        expect(
-                            clone.mock.calls.filter(([value]) => value === baselines[0]),
-                            label,
-                        ).toHaveLength(1);
-                        expect(result?.chat, label).not.toBe(baselines[0]);
-                        expect(result?.chat.message[0], label).not.toBe(baselines[0].message[0]);
+                        expect(result, label).toMatchObject({
+                            chat,
+                            tokens: 0,
+                            stopSending: mode === "manual",
+                            sendAIprompt: false,
+                            additonalSysPrompt: { start: "", historyend: "", promptend: "" },
+                        });
+                        result!.chat.message[0].data = "detached";
+                        expect(result!.chat.message[0].data, label).toBe("detached");
+                        expect(chat.message[0].data, label).toBe("hello");
                     }
                 }
             } finally {
+                stringify.mockRestore();
                 clone.mockRestore();
+            }
+            if (source !== "none") {
+                // Both code forms select across stages once the legacy condition is gone.
+                const script = (source === "module" ? triggers : char.triggerscript)[1];
+                script.conditions = [];
+                for (const type of ["triggerlua", "triggercode"] as const) {
+                    script.effect[0] = { type, code: "" };
+                    expect((await setup.runOnCopy(char, "output"))?.stopSending, type).toBe(true);
+                }
             }
         }
     });

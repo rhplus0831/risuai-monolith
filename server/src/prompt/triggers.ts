@@ -459,13 +459,40 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         sourceChar: character,
         mode: TriggerMode,
         arg: TriggerArg,
+        /** A job stage needs a detached baseline only when the run can edit the chat. */
+        captureBaseline?: () => Chat,
     ): Promise<TriggerResult | null | undefined> {
         // Give cancellation and pending I/O a turn before copying the character and chat.
         await yieldTurn();
         lastEffectYieldAt = now();
         services.fence(ctx);
-        if (!hasTriggers(sourceChar)) {
+        const characterTriggers = sourceChar.triggerscript ?? [];
+        const modules = host.moduleTriggers();
+        if (!characterTriggers.length && !modules.length) {
             return null;
+        }
+        if (captureBaseline) {
+            const selected = (trigger: triggerscript) => triggerSelected(trigger, mode, arg.manualName);
+            // Start still signals assembly to reread history. Only a fallback read of the result
+            // needs the detached chat. A supplied system prompt still needs its tokens counted.
+            if (!arg.additonalSysPrompt && !characterTriggers.some(selected) && !modules.some(selected)) {
+                let chat: Chat | undefined;
+                return {
+                    get chat() {
+                        return (chat ??= structuredClone(arg.chat));
+                    },
+                    set chat(value) {
+                        chat = value;
+                    },
+                    additonalSysPrompt: { start: "", historyend: "", promptend: "" },
+                    tokens: 0,
+                    stopSending: arg.stopSending ?? false,
+                    sendAIprompt: false,
+                    displayData: arg.displayData,
+                    tempVars: arg.tempVars ?? {},
+                };
+            }
+            arg.chat = captureBaseline();
         }
         // Always a copy: display and request runs edit their lore effects on it, not on a stored record.
         const char = triggerCopy(sourceChar);
@@ -476,13 +503,18 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
             }
         });
         try {
-            return await run(char, mode, arg);
+            return await run(char, mode, arg, modules);
         } finally {
             unobserve();
         }
     }
 
-    async function run(char: character, mode: TriggerMode, arg: TriggerArg): Promise<TriggerResult | null | undefined> {
+    async function run(
+        char: character,
+        mode: TriggerMode,
+        arg: TriggerArg,
+        modules: triggerscript[],
+    ): Promise<TriggerResult | null | undefined> {
         const triggerDepth = arg.recursiveCount ?? 0;
         let varChanged = false;
         let stopSending = arg.stopSending ?? false;
@@ -543,7 +575,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                 v.lowLevelAccess = CharacterlowLevelAccess;
                 return v;
             })
-            .concat(host.moduleTriggers());
+            .concat(modules);
         const defaultVariables = parseKeyValue(char.defaultVariables).concat(
             parseKeyValue(host.templateDefaultVariables),
         );
