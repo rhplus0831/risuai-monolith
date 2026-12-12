@@ -13,6 +13,8 @@
 /** Shared refusal strings, parameterized credential/profile messages, and the MCP consent template. */
 export const messages = {
     errors: {
+        unsupportedMediaOnly:
+            "This connection cannot send audio or video. Add text or switch to a model that accepts the attachment.",
         unknownModel: "Error: Unknown model selected",
         customModelUrlMissing: "Custom model has no URL configured.",
         customModelUrlInvalid: (url: string) => `Custom model URL is invalid: ${url}`,

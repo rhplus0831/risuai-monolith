@@ -33,7 +33,13 @@ import type {
     ResponseItem,
     ResponseOutputItem,
 } from "./types.ts";
-import { getLocalNetworkRequestOptions, getOpenAIRequestKey, type LocalNetworkRequestOptions } from "./shared.ts";
+import {
+    getLocalNetworkRequestOptions,
+    getOpenAIRequestKey,
+    isResponsesPdf,
+    unsupportedMediaFailure,
+    type LocalNetworkRequestOptions,
+} from "./shared.ts";
 
 function responseTextContentToString(content: any): string {
     if (typeof content === "string") {
@@ -170,7 +176,7 @@ async function buildResponseInputItems(arg: RequestDataArgumentExtended): Promis
                             detail: (db.gptVisionQuality ?? "auto") as "high" | "low" | "auto",
                             image_url: multimodal.base64,
                         });
-                    } else {
+                    } else if (isResponsesPdf(multimodal)) {
                         item.content.push({
                             type: "input_file",
                             file_data: multimodal.base64,
@@ -1002,6 +1008,8 @@ function wrapResponsesToolStream(
 }
 
 export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
+    const failure = unsupportedMediaFailure(arg.formated, "responses");
+    if (failure) return failure;
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
     let body = await buildResponsesBody(arg);

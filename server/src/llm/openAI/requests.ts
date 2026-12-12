@@ -29,7 +29,12 @@ import {
 
 import type { Contents, OpenAIChatExtra, OpenAIChatFull, ToolCall } from "./types.ts";
 
-import { getLocalNetworkRequestOptions, getOpenAIRequestKey, type LocalNetworkRequestOptions } from "./shared.ts";
+import {
+    getLocalNetworkRequestOptions,
+    getOpenAIRequestKey,
+    unsupportedMediaFailure,
+    type LocalNetworkRequestOptions,
+} from "./shared.ts";
 
 /**
  * Builds OpenAI-compatible Chat Completions bodies (`model`, `messages`, generation fields, and optional tools),
@@ -75,6 +80,13 @@ function isOpenRouterURL(url: string): boolean {
     }
 }
 
+/** Provider deltas for parameterless calls can end with an empty string. Replay valid JSON on every follow-up. */
+function normalizeEmptyToolArguments(calls: ToolCall[]): void {
+    for (const call of calls) {
+        if (call.function?.arguments === "") call.function.arguments = "{}";
+    }
+}
+
 function sanitizeChatCachePoints(messages: any, openrouter: boolean): void {
     if (!Array.isArray(messages)) return;
     for (const message of messages) {
@@ -115,6 +127,8 @@ function supportsStreamingUsage(url: string, provider: LLMProvider, localNetwork
  * `arg.useStreaming` sets their final `stream` field after additional parameters and selects the response path.
  */
 export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
+    const failure = unsupportedMediaFailure(arg.formated, "chat");
+    if (failure) return failure;
     let formatedChat: OpenAIChatExtra[] = [];
     const formated = arg.formated;
     const db = arg.ctx.db;
@@ -195,28 +209,19 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
     for (let i = 0; i < formated.length; i++) {
         const m = formated[i];
 
-        // Check if message contains tool calls
-        if (m.content && m.content.includes("<tool_call>")) {
-            const processedMessages = await processToolCalls(m.content, m);
-            formatedChat.push(...processedMessages);
-        } else if (m.multimodals && m.multimodals.length > 0 && m.role === "user") {
-            let v: OpenAIChatExtra = structuredClone(m);
-            let contents: Contents[] = [];
-            for (let j = 0; j < m.multimodals.length; j++) {
+        if (m.role === "assistant" && m.content?.includes("<tool_call>")) {
+            formatedChat.push(...(await processToolCalls(m.content, m)));
+        } else if (m.role === "user" && m.multimodals?.length) {
+            const contents: Contents[] = [];
+            for (const modal of m.multimodals) {
+                if (modal.type !== "image") continue;
                 contents.push({
                     type: "image_url",
-                    image_url: {
-                        url: m.multimodals[j].base64,
-                        detail: db.gptVisionQuality,
-                    },
+                    image_url: { url: modal.base64, detail: db.gptVisionQuality },
                 });
             }
-            contents.push({
-                type: "text",
-                text: m.content,
-            });
-            v.content = contents;
-            formatedChat.push(v);
+            if (contents.length) contents.push({ type: "text", text: m.content });
+            formatedChat.push({ ...m, content: contents.length ? contents : m.content });
         } else {
             formatedChat.push(m);
         }
@@ -872,6 +877,7 @@ export async function requestHTTPOpenAI(
 
             if (dat.choices?.[0]?.message?.tool_calls && dat.choices[0].message.tool_calls.length > 0) {
                 const toolCalls = dat.choices[0].message.tool_calls as ToolCall[];
+                normalizeEmptyToolArguments(toolCalls);
 
                 const messages = body.messages as OpenAIChatExtra[];
 
@@ -895,7 +901,7 @@ export async function requestHTTPOpenAI(
                         continue;
                     }
                     try {
-                        const functionArgs = toolCall.function.arguments ? JSON.parse(toolCall.function.arguments) : {};
+                        const functionArgs = JSON.parse(toolCall.function.arguments);
                         const tool = arg.tools?.find((t) => t.name === toolCall.function.name);
                         if (!tool) {
                             messages.push({
@@ -1308,6 +1314,7 @@ function wrapToolStream(
 
                     const toolCalls = Object.values(JSON.parse(value?.["__tool_calls"] || "{}") || {}) as ToolCall[];
                     if (toolCalls && toolCalls.length > 0) {
+                        normalizeEmptyToolArguments(toolCalls);
                         const messages = body.messages as OpenAIChatExtra[];
                         let assistantContent = content;
                         let assistantReasoningContent = "";
@@ -1344,7 +1351,7 @@ function wrapToolStream(
 
                         for (const toolCall of toolCalls) {
                             arg.ctx.tools.attempt?.();
-                            if (!toolCall.function || !toolCall.function.name || !toolCall.function.arguments) {
+                            if (!toolCall.function?.name) {
                                 continue;
                             }
                             try {

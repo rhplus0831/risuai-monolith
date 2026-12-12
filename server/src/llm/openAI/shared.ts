@@ -1,6 +1,8 @@
 import { isLocalNetworkUrl } from "../../../../shared/localNetwork.ts";
 import { credentialSlotOf } from "../../../../shared/llm/credentialSlots.ts";
 import { defaultCredentialKey } from "../credentials.ts";
+import type { MultiModal, OpenAIChat } from "../../../../shared/openai.ts";
+import { messages } from "../messages.ts";
 import type { RequestDataArgumentExtended } from "../request.ts";
 import type { RequestDb } from "../settings.ts";
 
@@ -26,6 +28,21 @@ export function getOpenAIRequestKey(arg: RequestDataArgumentExtended, defaultKey
         return Object.hasOwn(keys, keyIdentifier) ? (keys[keyIdentifier] ?? "") : "";
     }
     return defaultCredentialKey(arg.aiModel, defaultKey);
+}
+
+/** Existing callers can pass a PDF data URL through a non-image slot in Responses. */
+export function isResponsesPdf(modal: MultiModal): boolean {
+    return modal.type !== "signature" && /^data:application\/pdf;base64,/i.test(modal.base64);
+}
+
+/** Never ask the model to answer an earlier turn after omitting the user's only input. */
+export function unsupportedMediaFailure(formated: OpenAIChat[], api: "chat" | "responses") {
+    const turn = formated.findLast((entry) => entry.role === "user" || entry.role === "assistant");
+    if (turn?.role !== "user" || typeof turn.content !== "string" || turn.content.trim()) return;
+    const media = turn.multimodals;
+    if (!media?.some((modal) => modal.type === "audio" || modal.type === "video")) return;
+    if (media.some((modal) => modal.type === "image" || (api === "responses" && isResponsesPdf(modal)))) return;
+    return { type: "fail", result: messages.errors.unsupportedMediaOnly, noRetry: true } as const;
 }
 
 /** Optional transport overrides for local routing and a streaming request's deadline. */

@@ -204,6 +204,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   tools and CBS. Other chatless requests use the chat selected during tool discovery (`toolChatRef`).
 - `server/src/llm/toolHistory.ts` adapts remembered arguments on replay. OpenAI Chat and Responses use JSON strings,
   Gemini and Claude use objects. Empty arguments mean `{}`. Invalid inputs omit the call and its result.
+- OpenAI Chat and Responses decode tool markers only in assistant messages. Both omit audio, video and signature inlays
+  while retaining text and images. Responses also accepts PDF data URLs. If that would leave the latest user turn empty,
+  `unsupportedMediaFailure` refuses an audio or video send before contacting the provider.
 - The tab passes the request signal and local `McpRequestState` through MCP callbacks. When the server ends the event
   stream, the tab aborts pending tool work, including any child request still running after a callback timeout.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An

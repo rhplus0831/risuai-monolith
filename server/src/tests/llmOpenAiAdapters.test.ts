@@ -137,6 +137,149 @@ describe.each([
     });
 });
 
+describe("OpenAI Chat literal markers and empty arguments", () => {
+    it("preserves system and user tags, images and tag-only messages even when a marker is known", async () => {
+        const system = "Examples use <tool_call> and other tags.";
+        const literal = "<tool_call>old</tool_call>";
+        const example = "See <tool_call>literal</tool_call> for details.";
+        const image = "data:image/png;base64,AAAA";
+        const { calls } = await run({
+            settings: { preset: { aiModel: "gpt41" } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "system", content: system },
+                    { role: "user", content: literal },
+                    { role: "user", content: example, multimodals: [{ type: "image", base64: image }] },
+                ],
+            },
+            known: { old: { call: { name: "rollDice", id: "old", arg: {} }, response: [{ type: "text", text: "4" }] } },
+            upstream: () => chat("done"),
+        });
+        expect(calls[0].body).toHaveProperty("messages", [
+            { role: "system", content: system },
+            { role: "user", content: literal },
+            {
+                role: "user",
+                content: [
+                    { type: "image_url", image_url: { url: image, detail: "low" } },
+                    { type: "text", text: example },
+                ],
+            },
+        ]);
+    });
+
+    it.each([false, true])(
+        "answers an empty-argument tool call before the follow-up (streaming=%s)",
+        async (useStreaming) => {
+            const tool = { name: "clock", description: "time", inputSchema: { type: "object", properties: {} } };
+            const call = { id: "clock-1", type: "function", function: { name: tool.name, arguments: "" } };
+            let sends = 0;
+            const { calls, toolCalls, records } = await run({
+                settings: { providers: { useStreaming } },
+                arg: { ...prompt(), useStreaming, rememberToolUsage: true },
+                tools: [tool],
+                toolAnswer: [{ type: "text", text: "noon" }],
+                upstream: () => {
+                    if (++sends === 1)
+                        return useStreaming
+                            ? sse([{ choices: [{ delta: { tool_calls: [{ index: 0, ...call }] } }] }, "[DONE]"])
+                            : chat("", { tool_calls: [call] });
+                    return useStreaming ? sse([{ choices: [{ delta: { content: "done" } }] }, "[DONE]"]) : chat("done");
+                },
+            });
+            expect(toolCalls).toEqual([{ name: "clock", args: {} }]);
+            expect(calls).toHaveLength(2);
+            const messages = (calls[1].body as { messages: unknown[] }).messages;
+            expect(messages.at(-2)).toMatchObject({
+                role: "assistant",
+                tool_calls: [{ id: "clock-1", function: { arguments: "{}" } }],
+            });
+            expect(messages.at(-1)).toEqual({ role: "tool", tool_call_id: "clock-1", content: "noon" });
+            expect(records).toMatchObject([{ call: { arg: "{}" } }]);
+        },
+    );
+});
+
+describe.each([
+    { label: "Chat", format: LLMFormat.OpenAICompatible },
+    { label: "Responses", format: LLMFormat.OpenAIResponseAPI },
+])("OpenAI $label unsupported media", ({ format }) => {
+    it("refuses an unsupported attachment-only turn instead of answering the preceding conversation", async () => {
+        const { calls, result } = await run({
+            settings: { preset: { customAPIFormat: format } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "roll" },
+                    { role: "assistant", content: "done" },
+                    {
+                        role: "user",
+                        content: " ",
+                        multimodals: [{ type: "audio", base64: "data:audio/mpeg;base64,AAAA" }],
+                    },
+                    { role: "system", content: "Be brief." },
+                ],
+            },
+            upstream: () => chat("unexpected"),
+        });
+        expect(calls).toEqual([]);
+        expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
+    });
+
+    it("keeps text and images without serializing audio, video or thought signatures", async () => {
+        const image = "data:image/png;base64,AAAA";
+        const audio = { type: "audio" as const, base64: "data:audio/mpeg;base64,BBBB" };
+        const video = { type: "video" as const, base64: "data:video/mp4;base64,CCCC" };
+        const { calls } = await run({
+            settings: { preset: { customAPIFormat: format } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "audio only", multimodals: [audio] },
+                    { role: "user", content: "", multimodals: [video] },
+                    {
+                        role: "user",
+                        content: "image",
+                        multimodals: [
+                            video,
+                            { type: "image", base64: image },
+                            audio,
+                            { type: "signature", base64: "private" },
+                        ],
+                    },
+                ],
+            },
+            upstream: () =>
+                format === LLMFormat.OpenAICompatible ? chat("done") : json({ status: "completed", output: [] }),
+        });
+        expect(calls).toHaveLength(1);
+        if (format === LLMFormat.OpenAICompatible) {
+            expect(calls[0].body).toHaveProperty("messages", [
+                { role: "user", content: "audio only" },
+                {
+                    role: "user",
+                    content: [
+                        { type: "image_url", image_url: { url: image, detail: "low" } },
+                        { type: "text", text: "image" },
+                    ],
+                },
+            ]);
+        } else {
+            expect(calls[0].body).toHaveProperty("input", [
+                { role: "user", content: [{ type: "input_text", text: "audio only" }] },
+                {
+                    role: "user",
+                    content: [
+                        { type: "input_text", text: "image" },
+                        { type: "input_image", image_url: image, detail: "low" },
+                    ],
+                },
+            ]);
+        }
+    });
+});
+
 describe("OpenAI Chat multi-block tool text serialization", () => {
     it.each([false, true])(
         "joins all text tool blocks with newlines and preserves remembered blocks (streaming=%s)",
