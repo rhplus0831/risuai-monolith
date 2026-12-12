@@ -212,13 +212,67 @@ describe("structured memory tasks", () => {
             expect(commit("pending")).toEqual({ outcome: "refused", reason: "windowChanged" });
         });
 
+        const fact = (id: string) => ({
+            id,
+            fact: id,
+            visibility: "common" as const,
+            holders: [],
+            quote: "",
+            provenance: [],
+            sources: [],
+            locked: false,
+            updatedAt: 1,
+        });
+
+        it("checks adoption at both writer commits without listing existing records", () => {
+            const t = batched();
+            const ids = Array.from({ length: 16 }, (_, i) => `row-${i}`);
+            const { pages, events, threads } = memoryRecords(ids);
+            const window = windowOf(anchoredMessages(t.chat("k1")!.message).slice(0, 2));
+            const input = writerInput(t, "m3");
+            const run = { ...memoryRecords(["run"]).runs[0], window: window.sources };
+            const commit = (result: "pending" | "recorded") =>
+                commitWindow(t.store, {
+                    charactersKind: t.kinds.get("characters")!,
+                    input,
+                    window,
+                    ceiling: { id: "m3", inclusive: false },
+                    baseRevision: t.store.memory.readRevision("c", "k1")!,
+                    changes: { runs: [{ ...run, result }] },
+                    writeReceipt: vi.fn(),
+                });
+            const hypaV3Data = { summaries: [{ text: "Earlier memory", chatMemos: ["m1"], isImportant: false }] };
+            t.write("k1", [{ op: "meta", set: { hypaV3Data } }]);
+            writeMemory(t.store, "c", "k1", { events, pages, threads, facts: ids.map(fact) });
+            const lists = vi.spyOn(t.store.memory, "readContents");
+            expect(commit("pending").outcome).toBe("committed");
+            expect(commit("recorded").outcome).toBe("committed");
+            expect.soft(lists).not.toHaveBeenCalled();
+            lists.mockRestore();
+
+            // Only a run and trash remain after removing the last fact.
+            writeMemory(t.store, "c", "k1", {
+                pages: pages.map((page) => ({ ...page, trashedAt: 1 })),
+                remove: { events: ids, threads: ids },
+            });
+            expect(commit("pending").outcome).toBe("committed");
+            writeMemory(t.store, "c", "k1", { remove: { facts: ids } });
+            expect(commit("recorded")).toEqual({ outcome: "refused", reason: "windowChanged" });
+            writeMemory(t.store, "c", "k1", { adoptionDeclined: true });
+            expect(commit("recorded").outcome).toBe("committed");
+        });
+
         it.each(["deferred", "targetless", "empty patch"])(
             "reuses admission only without a patch call (%s)",
             async (mode) => {
                 const callsPatch = mode === "empty patch";
                 const t = batched({ patchBatchEvents: callsPatch ? 1 : 3 });
                 const pages = locationPages(["harbor", "lighthouse", "bridge"]);
-                writeMemory(t.store, "c", "k1", { pages, events: [event("arrival", [])] });
+                writeMemory(t.store, "c", "k1", {
+                    pages,
+                    events: [event("arrival", [])],
+                    facts: pages.map(({ id }) => fact(id)),
+                });
                 const { request, terminal } = await beginAnalysis(t);
                 const lists = vi.spyOn(t.store.memory, "readContents");
                 const reads = vi.spyOn(t.store.memory, "readRecord");
@@ -235,9 +289,15 @@ describe("structured memory tasks", () => {
                 expect({
                     fullLists: lists.mock.calls.filter(([, , options]) => !options).length,
                     pageReads: reads.mock.calls.filter(([, , kind]) => kind === "pages").length,
+                    factReads: reads.mock.calls.filter(([, , kind]) => kind === "facts").length,
                     lastEventReads: reads.mock.calls.filter(([, , kind, id]) => kind === "events" && id === "arrival")
                         .length,
-                }).toEqual({ fullLists: passes, pageReads: pages.length * passes, lastEventReads: passes });
+                }).toEqual({
+                    fullLists: passes,
+                    pageReads: pages.length * passes,
+                    factReads: 0,
+                    lastEventReads: passes,
+                });
                 expect(!!eventRecord(t).pendingPatch).toBe(mode === "deferred");
             },
         );

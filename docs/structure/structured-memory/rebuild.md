@@ -65,8 +65,8 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
    run created by that press. The job's `done` acknowledges the queue; recording starts on a later turn. The writer gets
    `rebuildStore`, so its reads, writes, and [failed-window replay](writer.md#a-writer-run) use staged records.
 3. `rebuildStore` advances the cursor in the same write as a `recorded` run that passes `isWriterRun`. Auxiliary runs
-   leave the cursor in place. `commitOfRebuild` checks the live adoption hold before `commitWindow`. The task service
-   owns window ceilings, explicit advances for empty windows, chaining, and stops.
+   leave the cursor in place. `commitOfRebuild` calls `commitWindow`, which checks the live adoption hold. The task
+   service owns window ceilings, explicit advances for empty windows, chaining, and stops.
 4. Chaining reuses the task input, and `startChecks` stops it on a settings fingerprint mismatch. Resume uses current
    settings with the stored plan. Staged windows use the [batching rules](page-updates.md#deferring-page-updates), with
    rebuild and fresh ignoring the important-event override. At the cursor's end, the task flushes eligible staged events

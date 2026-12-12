@@ -39,7 +39,7 @@
   `factVectorText`, `flagUnsupportedFacts`, `remapFactsOnMerge`.
 - `server/src/prompt/memory/structured/writer.ts`: run lifecycle and guarded writes; `createStructuredWriter`,
   `openRun`, `replayedInput`, `commitWindow`, `writerRequestDb`, `writerHostDeps`, `writerSettings`, `writerLanguage`,
-  `allowsAdoption`, `adoptionHold`, `chatAdoptionHold`, re-exported `writerPaused`.
+  `allowsAdoption`, `adoptionHold`, `chatAdoptionHold`, `commitAdoptionHold`, re-exported `writerPaused`.
 - `server/src/prompt/memory/structured/usage.ts`: per-slot token counts, model display names, and run label snapshots.
 - `server/src/prompt/memory/structured/testRun.ts` supplies `detachedHostDeps` for test runs, chapter commands, and
   [thread review](threads.md#review).
@@ -129,6 +129,10 @@ Synchronous `commit(baseRevision, changes)` runs in this order.
 4. The store checks memory revision (`revisionConflict`). After memory commits, `commitWindow` copies receipts to window
    replies. A receipt conflict preserves the memory and run receipt. A landed receipt's chat revision moves the task
    fence, even if a failed run leaves `done` unchanged.
+
+When stored metadata contains unsealed summaries, `commitAdoptionHold` checks live eligibility through
+`store.memory.allowsAdoption` without listing records. A decline, live page, event, thread or fact prevents a hold.
+Staged commits and page flushes use the same check.
 
 `recordJob` wraps its commit with the same repair swap. A failed re-record leaves the old event and its mark until a
 replacement commits. Reconciliation holds no fence; a running writer meets `revisionConflict` or `windowChanged`.

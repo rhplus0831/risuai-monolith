@@ -10,6 +10,8 @@ import { BASE_LLM_MODELS } from "../../../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import {
+    hypaV3DataHoldsSummaries,
+    isSealedHypaV3Data,
     isWriterRun,
     type MemoryAnalysisResult,
     type MemoryEvent,
@@ -356,13 +358,31 @@ export function allowsAdoption({ adoptionDeclined, pages, events, threads, facts
     return !adoptionDeclined && [pages, events, threads, facts].every(({ length }) => length === 0);
 }
 
+function adoptableCount(data: unknown): number {
+    return adoptedEvents({ data, messages: [], hashOf: () => "", newId: () => "" }).length;
+}
+
+/** Recheck the live adoption choice at commit, when only the chat metadata is already in hand. */
+export function commitAdoptionHold(
+    memory: Pick<ResourceStore["memory"], "allowsAdoption">,
+    { chaId, chatId }: MemoryChatRef,
+    data: unknown,
+): boolean {
+    return (
+        hypaV3DataHoldsSummaries(data) &&
+        !isSealedHypaV3Data(data) &&
+        memory.allowsAdoption(chaId, chatId) &&
+        adoptableCount(data) > 0
+    );
+}
+
 /**
  * Count the events a chat would adopt while it waits for a decision, using the adopt route's checks.
  * Only eligible chats read the summaries. Sealed or blank summaries produce no events and no hold.
  */
 export function adoptionHold(contents: MemoryContents, hypaV3Data: () => unknown): number {
     if (!allowsAdoption(contents)) return 0;
-    return adoptedEvents({ data: hypaV3Data(), messages: [], hashOf: () => "", newId: () => "" }).length;
+    return adoptableCount(hypaV3Data());
 }
 
 /** `adoptionHold` of the chat `contents` lists, from its stored metadata. */
@@ -699,7 +719,7 @@ function failedRun(run: MemoryRun, reason: string, error: string): MemoryRun & {
  */
 export function commitWindow(
     store: Pick<ResourceStore, "chatMeta" | "readMessageEvidence" | "messagesLocked" | "get"> & {
-        memory: Pick<WriterMemory, "readContents" | "write"> & {
+        memory: Pick<ResourceStore["memory"], "allowsAdoption" | "write"> & {
             rebuild: Pick<ResourceStore["memory"]["rebuild"], "status">;
         };
     },
@@ -749,8 +769,7 @@ export function commitWindow(
     ) {
         return { outcome: "refused", reason: "windowChanged" };
     }
-    const contents = store.memory.readContents(chaId, chatId, { kinds: ["pages", "events", "threads", "facts"] });
-    if (contents && adoptionHold(contents, () => stored.hypaV3Data) > 0) {
+    if (commitAdoptionHold(store.memory, input.chatRef, stored.hypaV3Data)) {
         return { outcome: "refused", reason: "windowChanged" };
     }
     const runs = changes.runs ?? [];
@@ -1586,13 +1605,12 @@ export function createStructuredWriter(
                 };
             }
             ({ event } = admission);
-            const liveFacts = fresh.facts.flatMap(
-                ({ id }) => store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? [],
-            );
             const factChanges =
                 !admission.repeated && admission.event.knowledge.length > 0
                     ? applyEventFacts({
-                          facts: liveFacts,
+                          facts: fresh.facts.flatMap(
+                              ({ id }) => store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? [],
+                          ),
                           preserveCurrent: arg.historical !== undefined && !isRebuildTrigger(arg.trigger),
                           event: admission.event,
                           livePages: new Set(

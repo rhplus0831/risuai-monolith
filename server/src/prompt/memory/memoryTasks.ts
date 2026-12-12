@@ -94,6 +94,7 @@ import {
     chatAdoptionHold,
     chatSeeds,
     compactStagedPages,
+    commitAdoptionHold,
     commitWindow,
     createStructuredWriter,
     flushPendingPatches,
@@ -1358,20 +1359,15 @@ export function createMemoryTasks(deps: {
     };
 
     /**
-     * A rebuild's window's write (synchronous): behind the task's fence and the hold on the live records,
-     * since the staged contents never read as held, `commitWindow` on the staged store. It writes no
-     * chat, so there is no receipt to land and no revision for the tab's fence.
+     * A rebuild's window writes synchronously behind the task's fence. The staged store checks the
+     * live adoption hold in `commitWindow`. It writes no chat, so there is no receipt to land and no
+     * revision for the tab's fence.
      */
     const commitOfRebuild =
         (task: Task, input: StructuredMemoryTaskInput, { window, ceiling }: RebuildWindow) =>
         (baseRevision: string, changes: MemoryChanges): StructuredMemoryCommit => {
-            const { chaId, chatId } = input.chatRef;
             if (!rebuildOpen(task, input)) {
                 return { outcome: "refused", reason: "staleInput" };
-            }
-            const contents = store.memory.readContents(chaId, chatId);
-            if (contents && chatAdoptionHold(store, chaId, chatId, contents) > 0) {
-                return { outcome: "refused", reason: "windowChanged" };
             }
             return commitWindow(stagedStore, {
                 charactersKind,
@@ -1391,11 +1387,8 @@ export function createMemoryTasks(deps: {
         (baseRevision: string, changes: MemoryChanges): StructuredMemoryCommit => {
             const { chaId, chatId } = input.chatRef;
             if (!rebuildOpen(task, input)) return { outcome: "refused", reason: "staleInput" };
-            const contents = store.memory.readContents(chaId, chatId);
-            if (
-                !store.readChatSource(chaId, chatId).data ||
-                (contents && chatAdoptionHold(store, chaId, chatId, contents) > 0)
-            ) {
+            const chat = store.chatMeta(chaId, chatId);
+            if (!chat || commitAdoptionHold(store.memory, input.chatRef, chat.data.hypaV3Data)) {
                 return { outcome: "refused", reason: "windowChanged" };
             }
             try {

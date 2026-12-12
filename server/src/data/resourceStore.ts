@@ -3246,6 +3246,10 @@ export function createResourceStore(options: {
                 assertOpen();
                 return memoryTables.readFileSummary(...args);
             },
+            allowsAdoption(characterId: string, chatId: string) {
+                assertOpen();
+                return memoryTables.allowsAdoption(characterId, chatId);
+            },
             readRevision(...args: Parameters<typeof memoryTables.readRevision>) {
                 assertOpen();
                 return memoryTables.readRevision(...args);

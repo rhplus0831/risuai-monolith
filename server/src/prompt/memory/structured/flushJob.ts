@@ -9,7 +9,7 @@ import { storedMemoryAlgorithm } from "../storedAlgorithm.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
 import { appendAuxiliaryRun } from "./usage.ts";
-import { chatAdoptionHold, flushPendingPatches, writerHostDeps } from "./writer.ts";
+import { commitAdoptionHold, flushPendingPatches, writerHostDeps } from "./writer.ts";
 
 const FLUSH_REFUSALS: Readonly<Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string>> = {
     pluginModel: "The memory model is a plugin model, which needs this tab, so it cannot apply pending page updates",
@@ -90,11 +90,11 @@ export async function runMemoryFlush(job: RunningJob, deps: GenerationRunnerDeps
                 if (storedAlgorithm(input) !== STRUCTURED_MEMORY_ALGORITHM) {
                     return { outcome: "refused", reason: "staleInput" };
                 }
-                const contents = store.memory.readContents(characterId, chatId);
+                const chat = store.chatMeta(characterId, chatId);
                 if (
-                    !store.chatMeta(characterId, chatId) ||
+                    !chat ||
                     store.memory.rebuild.status(characterId, chatId) ||
-                    (contents && chatAdoptionHold(store, characterId, chatId, contents) > 0)
+                    commitAdoptionHold(store.memory, input.chatRef, chat.data.hypaV3Data)
                 ) {
                     return { outcome: "refused", reason: "windowChanged" };
                 }

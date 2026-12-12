@@ -1378,6 +1378,15 @@ export function createMemoryTables(
         "SELECT revision, adoptionDeclined, heldCandidates FROM memory_state WHERE chatSeq = ?",
     );
     const selectRevision = db.prepare("SELECT revision FROM memory_state WHERE chatSeq = ?");
+    // Mirror allowsAdoption in the writer without materializing listings or parsing record JSON.
+    const selectAdoptableChat = db.prepare(
+        `SELECT 1 FROM chats c WHERE c.characterId = ? AND c.id = ?
+         AND NOT EXISTS (SELECT 1 FROM memory_state WHERE chatSeq = c.seq AND adoptionDeclined = 1)
+         AND NOT EXISTS (SELECT 1 FROM memory_events WHERE chatSeq = c.seq)
+         AND NOT EXISTS (SELECT 1 FROM memory_threads WHERE chatSeq = c.seq)
+         AND NOT EXISTS (SELECT 1 FROM memory_facts WHERE chatSeq = c.seq)
+         AND NOT EXISTS (SELECT 1 FROM memory_pages WHERE chatSeq = c.seq AND type != ?)`,
+    );
     const ensureState = db.prepare(
         "INSERT OR IGNORE INTO memory_state (chatSeq, revision, adoptionDeclined, heldCandidates) VALUES (?, 1, 0, '[]')",
     );
@@ -1760,6 +1769,10 @@ export function createMemoryTables(
             if (!chat) return null;
             const { rows } = selectFileRows.get({ seq: chat.seq }) as Pick<StructuredMemoryFileSummary, "rows">;
             return { revision: revisionToken(chat.seq), rows };
+        },
+        /** Only a decline or a live record blocks adoption. Runs and trashed pages do not count. */
+        allowsAdoption(characterId: string, chatId: string): boolean {
+            return selectAdoptableChat.get(characterId, chatId, TRASHED_PAGE_COLUMN) !== undefined;
         },
 
         /** The chat's memory revision token alone, or null for a missing chat; no records are listed. */

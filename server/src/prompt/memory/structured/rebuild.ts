@@ -922,7 +922,8 @@ export function rebuildChanges(
 /**
  * The store a rebuild's writer and its commits work on: the staged records in place of the live ones, with
  * a closing commit, the one with a `recorded` run, moving the cursor, so progress and what it stands for
- * commit together. The owner reader stays live for greeting validation. It answers that the chat has no run: a run's own commits must pass `commitWindow`.
+ * commit together. Greeting validation and the adoption check both use the live store. A run's
+ * own commits must pass `commitWindow`, so the staged store reports no rebuild in progress.
  */
 export function rebuildStore(
     store: Pick<ResourceStore, "memory" | "chatMeta" | "readMessageEvidence" | "messagesLocked" | "get">,
@@ -935,6 +936,7 @@ export function rebuildStore(
         messagesLocked: store.messagesLocked,
         memory: {
             ...staged,
+            allowsAdoption: store.memory.allowsAdoption,
             write: (
                 chaId: string,
                 chatId: string,
