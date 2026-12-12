@@ -120,7 +120,8 @@ import { requestChatData } from "src/ts/process/request/request";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { characterList } from "src/ts/storage/characterStore.svelte";
-import { findChat } from "src/ts/storage/chatStore.svelte";
+import { findChat, forgetCharacter } from "src/ts/storage/chatStore.svelte";
+import { resetRecords } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { pluginHooks, type PluginProviderArgument } from "../pluginHooks";
@@ -154,6 +155,11 @@ beforeEach(() => {
     confirm.mockReset().mockResolvedValue(true);
     createInlay.mockReset().mockResolvedValue("stored-inlay");
     vi.useRealTimers();
+    onTestFinished(() => {
+        // A later getDatabase() flushes both character membership changes and queued chat edits.
+        for (const { chaId } of characterList()) forgetCharacter(chaId);
+        resetRecords();
+    });
 });
 
 describe("createInlay permission", () => {
