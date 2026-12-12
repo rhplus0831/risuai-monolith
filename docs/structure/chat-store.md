@@ -157,9 +157,12 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   refused-data banner a JSON of the retained intent, marked as not a complete chat, for a partial, unloaded or recovered
   chat.
 - Initial windows omit `memos` and `oocLog`. Counts come from `chatMetaCount`; panels hydrate named fields through
-  `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Memo and bookmark
-  omittedMeta. Reads retain pins and check revisions, owner lifetimes and local work before installation; `installRead`
-  commits `noteWindow` atomically before `changed`.
+  `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Reads retain pins and
+  check revisions, owner lifetimes and local work before installation. `installRead` commits `noteWindow` atomically
+  before `changed`.
+- Memo and bookmark previews load named rows with `loadChatMessageRows`. A checked patch keeps detached rows. After a
+  job replaces the window, only `heldMessageById`'s preview mode can show prior rows from the same chat while their new
+  read settles.
 - `selectChat` and `loadSelectionPreference` own selection persistence; `selectedChatLoad` drives loading/error/retry
   ([chat screen](chat-screen.md#chat-screen)). `selectedChatId` and `selectChat` keep the selection on active members
   (their comments). A trash update that affects the open chat closes it with a notice and runs `syncSelection`.

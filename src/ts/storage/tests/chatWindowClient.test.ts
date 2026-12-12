@@ -413,6 +413,66 @@ describe("recovery of held chat windows", () => {
         },
     );
 
+    it("keeps off-window memo and bookmark previews through a reply patch and rechecks them on a window copy", async () => {
+        const { chat, ref, server, rows } = await windowed();
+        const { chatMemoSourceLine } = await import("../../chatMemos");
+        const sources = ["m1", "m2"];
+        await chat.loadChatMessageRows(ref, sources);
+        const first = chat.heldMessageById(ref, "m1");
+        expect(first?.data).toBe("row 1");
+        const baseRevision = chat.heldChatRevision(ref)!;
+        const reply = { ...rows[299], data: "reply checkpoint" };
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision,
+                ops: [{ op: "setText", id: "m299", text: reply.data }],
+            },
+        ]);
+        const revision = server.chat("c", "k")!.revision;
+        expect(revision).not.toBe(baseRevision);
+        expect(
+            chat.hydrateChatPatch({
+                characterId: "c",
+                id: "k",
+                baseRevision,
+                revision,
+                count: 300,
+                messages: [{ after: "m298", message: reply }],
+            }),
+        ).toBe("applied");
+        expect(chatMemoSourceLine(ref, "m1")).toMatchObject({ present: true, preview: "row 1" });
+        expect(chat.heldMessageById(ref, "m1")).toBe(first);
+        server.requests.length = 0;
+        await chat.loadChatMessageRows(ref, sources);
+        expect(server.requests).toHaveLength(0);
+
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: revision,
+                ops: [
+                    { op: "setText", id: "m1", text: "edited source" },
+                    { op: "remove", ids: ["m2"] },
+                ],
+            },
+        ]);
+        const answer = server.store.readRefs([], { chatWindows: [{ characterId: "c", id: "k", limit: 80 }] })
+            .chatWindows![0];
+        if (!("totalMessages" in answer) || answer.revision === null) throw new Error("Expected window");
+        expect(chat.hydrateChatWindow(answer, { jobId: "J", streaming: [] })).toBe("applied");
+        // Only display readers may still see the old previews until the named rows answer.
+        expect(chat.heldMessageById(ref, "m1")).toBeUndefined();
+        expect(chatMemoSourceLine(ref, "m1")).toMatchObject({ present: true, preview: "row 1" });
+        expect(chat.heldMessageById(ref, "m2", "preview")?.data).toBe("row 2");
+        await chat.loadChatMessageRows(ref, sources);
+        expect(chatMemoSourceLine(ref, "m1")).toMatchObject({ present: true, preview: "edited source" });
+        expect(chat.heldMessageById(ref, "m2", "preview")).toBeUndefined();
+        expect(chatMemoSourceLine(ref, "m2")).toEqual({ present: false });
+    });
+
     it("installs a bounded send tail and leaves a complete mirror complete", async () => {
         const { chat, ref } = await windowed(100, 180);
         const client = await import("../resourceClient");

@@ -123,7 +123,7 @@ export function setChatMemoPinned(ref: ChatRef, id: string, pinned: boolean): Ch
 
 /** Reads a source reactively from the held message, using up to 80 code points of its current text. */
 export function chatMemoSourceLine(ref: ChatRef, messageId: string): ChatMemoSourceLine {
-    const message = heldMessageById(ref, messageId);
+    const message = heldMessageById(ref, messageId, "preview");
     if (!message) return { present: false };
     const preview = [...message.data.replace(/\s+/g, " ").trim()].slice(0, 80).join("");
     return { present: true, role: message.role, saying: message.saying, preview };

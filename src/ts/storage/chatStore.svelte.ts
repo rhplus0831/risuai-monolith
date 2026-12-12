@@ -1684,15 +1684,35 @@ export function findChat(ref: ChatRef): DeepReadonly<Chat> | undefined {
     return heldChat(ref);
 }
 
-const sourceRows = new WeakMap<object, { revision: string; rows: SvelteMap<string, Message> }>();
-/** The held row by id, read-only and tracked when read reactively. */
-export function heldMessageById(ref: ChatRef, id: string): DeepReadonly<Message> | undefined {
+const sourceRows = new WeakMap<
+    object,
+    { revision: string; rows: SvelteMap<string, Message>; unverified?: Set<string> }
+>();
+
+/** A job's window copy says nothing about detached rows. Keep them for display only until their new read lands. */
+function carrySourcePreviews(current: Chat, next: Chat, base: string, revision: string) {
+    const cached = sourceRows.get(current);
+    if (!cached || cached.revision !== base) return;
+    if (revision === base) {
+        sourceRows.set(next, cached);
+        return;
+    }
+    const before = parseRevisionToken(base);
+    const after = parseRevisionToken(revision);
+    if (!before || !after || before.epoch !== after.epoch || before.seq !== after.seq) return;
+    sourceRows.set(next, { revision, rows: cached.rows, unverified: new Set(cached.rows.keys()) });
+}
+
+/** The held row by id. Only bookmark and memo previews may display a detached row awaiting revalidation. */
+export function heldMessageById(ref: ChatRef, id: string, mode?: "preview"): DeepReadonly<Message> | undefined {
     const chat = heldChat(ref);
     const held = chat?.message[positionOf(keyOf(ref.chaId, ref.chatId), chat, id)];
     if (held || !chat) return held;
     windowVersions.get(keyOf(ref.chaId, ref.chatId));
     const cached = sourceRows.get(chat);
-    return cached?.revision === chatReadRevision(ref) ? cached.rows.get(id) : undefined;
+    if (!cached || cached.revision !== chatReadRevision(ref)) return;
+    if (mode !== "preview" && cached.unverified?.has(id)) return;
+    return cached.rows.get(id);
 }
 
 /** The message's current position in the held chat, or -1 when either is absent. */
@@ -3413,6 +3433,7 @@ function applyChatHydration(
         holdingOf(server.characterId).chats[slot(server.id)] = copy;
         noteWindow(ref, projected.window);
         if (projected.window && (projected.window.hasOlder || projected.window.hasNewer)) {
+            if (current) carrySourcePreviews(current, heldChat(ref)!, heldRevision, server.revision);
             survivingIds = messageIdSet(server.data.message);
         }
     } else {
@@ -3505,6 +3526,9 @@ function applyChatWindowHydration(
         }
         dropMessagePositions(key);
         holding.chats[slot(server.id)] = copy;
+        if (current && (window.hasOlder || window.hasNewer)) {
+            carrySourcePreviews(current, heldChat(ref)!, heldRevision, server.revision);
+        }
         if (!current) {
             // A pinned follower's chat becomes a loaded chat, as a read of an unloaded member does.
             delete holding.summaries[slot(server.id)];
@@ -3895,6 +3919,16 @@ function installChatPatch(
     const ref = { chaId: patch.characterId, chatId: patch.id };
     const state = windowStates.get(chat);
     if (state) {
+        // A checked window patch changes only held rows. The detached source rows at its
+        // base still match, so a reply checkpoint needs no new reads for them.
+        const sources = sourceRows.get(chat);
+        if (sources?.revision === patch.baseRevision) {
+            sources.revision = patch.revision;
+            // A previously detached row may have entered the slice on a page change.
+            for (const id of patch.removed ?? []) sources.rows.delete(id);
+            for (const { message } of rowsBeforeTail) sources.rows.delete(message.chatId!);
+            for (const message of tail) sources.rows.delete(message.chatId!);
+        }
         const hydrated = new Set([...(fields?.set.map(([field]) => field) ?? []), ...(fields?.remove ?? [])]);
         noteWindow(ref, {
             ...state,
@@ -9832,6 +9866,7 @@ export async function loadChatMessageRows(ref: ChatRef, ids: readonly string[]):
         if (!chat || !revision) return;
         const missing = [...new Set(ids)].filter((id) => !heldMessageById(ref, id));
         for (let start = 0; start < missing.length; start += 50) {
+            const messageIds = missing.slice(start, start + 50);
             const read = await deadlineChatRead((signal) =>
                 readRefs([], {
                     chatRows: [
@@ -9839,7 +9874,7 @@ export async function loadChatMessageRows(ref: ChatRef, ids: readonly string[]):
                             characterId: ref.chaId,
                             id: ref.chatId,
                             revision,
-                            messageIds: missing.slice(start, start + 50),
+                            messageIds,
                             meta: [],
                         },
                     ],
@@ -9853,6 +9888,10 @@ export async function loadChatMessageRows(ref: ChatRef, ids: readonly string[]):
             if (cache?.revision !== revision) {
                 cache = { revision, rows: new SvelteMap() };
                 sourceRows.set(chat, cache);
+            }
+            // A successful read also confirms which of the requested sources have gone.
+            for (const id of messageIds) {
+                if (cache.unverified?.delete(id)) cache.rows.delete(id);
             }
             for (const { message } of answer.rows)
                 cache.rows.set(String(message.chatId), message as unknown as Message);

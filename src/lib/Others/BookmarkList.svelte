@@ -57,7 +57,7 @@
         const ref = chatRef(currentCharacter, currentChat);
 
         return [...new Set(currentChat.bookmarks)].flatMap((id) => {
-            const message = heldMessageById(ref, id);
+            const message = heldMessageById(ref, id, "preview");
             if (!message) return [];
             const originalIndex = messagePositionOf(ref, id);
             return [{ message, originalIndex, chatRef: ref, chatId: id }];
