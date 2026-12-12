@@ -81,8 +81,9 @@
 - Home shows `v<upstream>/Metatron-<fork>` outside the Realm view. `copyVersion` asks for confirmation before copying
   that line with the build ID and the full commit when available.
 - Home mounts `RecentChatsList` under its Recent Chats heading with its own search box, collapsed to
-  `HOME_RECENT_CHATS_COLLAPSED_LIMIT`. `collectRecentChats` projects `chatSummaryList`, and each row's status resolves
-  from the same status sets as the pins. See [recent chats](ui-theming.md#character-catalog-and-recent-chats).
+  `HOME_RECENT_CHATS_COLLAPSED_LIMIT`. `collectRecentChats` projects `chatSummaryList` with live previews. Only visible
+  rows and active search read the text while a reply streams. Row status uses the pins' status sets. See
+  [recent chats](ui-theming.md#character-catalog-and-recent-chats).
 - `src/lib/UI/mainMenuProjection.ts` `collectHomeRecentCharacters` supplies home recents. Follow
   [Archived groups](characters-modules.md#archived-groups) when changing home or the previous/next character hotkeys.
 - `src/lib/UI/Title.svelte`: the seasonal logo and mini-game, used only by `MainMenu.svelte`.

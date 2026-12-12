@@ -95,7 +95,7 @@
         return statuses;
     });
     const recentChats = $derived(
-        collectRecentChats(characterList(), chatSummaryList, {
+        collectRecentChats(characterList(), (chaId) => chatSummaryList(chaId, "live"), {
             agoFormatter,
             unknownText: language.unknownInteractionTime,
             now: relativeTimeNow,

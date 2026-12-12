@@ -45,7 +45,10 @@ export function collectRecentChats(
                 characterImage: character.image ?? "",
                 lastMessageAt: time,
                 agoText: makeCharacterAgoText(time, options),
-                ...(chat.lastMessagePreview !== undefined ? { preview: chat.lastMessagePreview } : {}),
+                // Only visible rows and an active search subscribe to a live preview.
+                get preview() {
+                    return chat.lastMessagePreview;
+                },
             };
             items.push(item);
         }

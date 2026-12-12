@@ -24,6 +24,8 @@ import { openPinnedChat } from "src/ts/globalApi.svelte";
 import { recoveryChatKeys, resetChatStatusForTests, unseenChatKeys } from "src/ts/process/chatStatus.svelte";
 import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { followedJobs } from "src/ts/process/serverCommands";
+import { applyServerGeneration, endServerJob } from "src/ts/storage/chatStore.svelte";
+import * as recent from "./recentChatsProjection";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { PinnedChatItem } from "../SideBars/pinnedChats";
@@ -110,6 +112,50 @@ function expectIdle(card: HTMLButtonElement, item: PinnedChatItem) {
     expect(card.hasAttribute("title")).toBe(false);
     expect(card.getAttribute("aria-label")).toBe(language.openPinnedChat(item.chatName, item.characterName));
 }
+
+it("updates a streamed recent preview and its search results without sorting all chats again", async () => {
+    installFlatDatabaseWithChats({
+        characters: ["alice", "bob"].map((chaId) => ({
+            chaId,
+            type: "character",
+            name: chaId,
+            chatPage: 0,
+            chats: [
+                {
+                    id: chaId,
+                    name: chaId,
+                    message: [{ role: "char", data: "first", time: 500, chatId: "row" }],
+                    note: "",
+                    localLore: [],
+                },
+            ],
+        })),
+    });
+    const collect = vi.spyOn(recent, "collectRecentChats");
+    try {
+        await render();
+        const search = target.querySelector<HTMLInputElement>("[data-recent-chats-search]")!;
+        const card = () => target.querySelector('[data-recent-chat="alice"]');
+        expect(card()?.textContent).toContain("first");
+        search.value = "second";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+        expect(card()).toBeNull();
+        collect.mockClear();
+        expect(
+            applyServerGeneration(
+                { chaId: "alice", chatId: "alice" },
+                { jobId: "job", generationId: "generation", messageId: "row", text: "second", seq: 1 },
+            ),
+        ).toBe(true);
+        flushSync();
+        expect(card()?.textContent).toContain("second");
+        expect(collect).not.toHaveBeenCalled();
+    } finally {
+        collect.mockRestore();
+        endServerJob("job");
+    }
+});
 
 describe("MainMenu pinned-chat statuses", () => {
     it("renders each chat's live badge, open-first accessible name, and matching title", async () => {

@@ -54,6 +54,7 @@
 <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
     {#each visible as item (JSON.stringify([item.chaId, item.chatId]))}
         {@const key = `${item.chaId}\u0000${item.chatId}`}
+        {@const preview = item.preview}
         {@const status = statuses?.get(key)}
         {@const count = status === "memory" ? (memoryCounts?.get(key) ?? null) : null}
         {@const health = status === "health" ? (healthStates?.get(key) ?? null) : null}
@@ -85,7 +86,7 @@
             <span class="min-w-0 flex-1">
                 <span class="block truncate text-sm font-semibold">{name}</span>
                 <span class="block truncate text-xs text-textcolor2">{item.characterName} · {item.agoText}</span>
-                {#if item.preview}<span class="mt-1 block truncate text-sm text-textcolor2">{item.preview}</span>{/if}
+                {#if preview}<span class="mt-1 block truncate text-sm text-textcolor2">{preview}</span>{/if}
             </span>
         </button>
     {:else}

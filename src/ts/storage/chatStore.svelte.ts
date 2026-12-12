@@ -1908,11 +1908,13 @@ export function characterLastChattedAt(chaId: string, fallback?: unknown): numbe
 /**
  * Fresh summaries in member order, read only from this tab: loaded chats supply their name and
  * final message time (the server summary's time for detached older windows), unloaded chats their held summary.
- * Unknown times are omitted. Synchronous
- * and read-only: never loads, pins, flushes, or changes a chat; returns no message counts.
+ * Unknown times are omitted. Snapshots capture the preview immediately. With "live", a loaded
+ * chat's text is read by the consuming row, so a stream update leaves the ordering alone.
+ * Synchronous and read-only: never loads, pins, flushes, or changes a chat; returns no message counts.
  */
 export function chatSummaryList(
     chaId: string,
+    previewMode: "snapshot" | "live" = "snapshot",
 ): { id: string; name: string; lastMessageAt?: number; lastMessagePreview?: string }[] {
     const holding = holdingAt(chaId);
     return activeIds(chaId).map((id) => {
@@ -1921,13 +1923,21 @@ export function chatSummaryList(
         const name = (chat ?? summary)?.name;
         const window = chatWindow({ chaId, chatId: id });
         const time = chat ? lastMessageTime(chat, window) : summary?.lastMessageAt;
-        const preview = chat ? lastMessagePreview(chat, window) : summary?.lastMessagePreview;
-        return {
+        const item = {
             id,
             name: typeof name === "string" ? name : "",
             ...(typeof time === "number" && Number.isFinite(time) ? { lastMessageAt: time } : {}),
-            ...(preview !== undefined ? { lastMessagePreview: preview } : {}),
         };
+        if (chat && previewMode === "live") {
+            return {
+                ...item,
+                get lastMessagePreview() {
+                    return lastMessagePreview(chat, window);
+                },
+            };
+        }
+        const preview = chat ? lastMessagePreview(chat, window) : summary?.lastMessagePreview;
+        return preview !== undefined ? { ...item, lastMessagePreview: preview } : item;
     });
 }
 
