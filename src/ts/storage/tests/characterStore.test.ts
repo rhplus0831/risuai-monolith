@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, m, plain, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, m, plain, refK, mutationSync, warmMutationGraph } from "./mutationStoresHarness";
 
 // The character mutation module (`characterStore.svelte.ts`) and the relocated `checkCharOrder`
 // (`characterOrder.ts`) against the real server store: a refusal throws and changes nothing (mirror
@@ -56,6 +56,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

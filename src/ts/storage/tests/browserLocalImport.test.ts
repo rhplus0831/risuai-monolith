@@ -2,7 +2,7 @@ import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type InlayResource, RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { deferred, FakeResourceServer } from "./fakeResourceServer";
-import { warmMutationGraph } from "./mutationStoresHarness";
+import { mutationSync, warmMutationGraph } from "./mutationStoresHarness";
 import { materialize } from "./serverKinds";
 
 // The boot-time move of browser-local data to the server (`importBrowserLocalData`): write, verify,
@@ -169,6 +169,7 @@ let permissions: typeof import("../../plugins/apiV3/permissionStore");
 let bootstrap: typeof import("../../bootstrap");
 
 async function boot() {
+    mutationSync.stopAll();
     vi.resetModules();
     await materialize(fake);
     client = await import("../resourceClient");
@@ -179,7 +180,7 @@ async function boot() {
     const snapshot = await client.readKinds(Object.values(RESOURCE_KIND));
     sync.seedResources(snapshot);
     bootstrap.installBootRecords(snapshot);
-    sync.startResourceSync();
+    mutationSync.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
@@ -208,6 +209,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

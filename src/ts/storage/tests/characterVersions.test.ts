@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CARD_SNAPSHOT_FIELDS, HEAD_LOCAL_CHARACTER_FIELDS } from "../../../../shared/characterVersions.ts";
 import { language } from "src/lang";
-import { bootMutations, plain, refK, refJ, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, plain, refK, refJ, mutationSync, warmMutationGraph } from "./mutationStoresHarness";
 import { deferred } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
 import { createProbe } from "./reactiveProbe.svelte";
@@ -65,7 +65,6 @@ async function boot() {
     const versions = await import("../characterVersions.svelte");
     onTestFinished(() => {
         versions.resetCharacterVersions();
-        b.sync.stopResourceSync();
         b.fake.close();
     });
     b.fake.set("characterVersions", "v1", snapshot());
@@ -134,6 +133,7 @@ beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -640,7 +640,7 @@ it("drops cached snapshots when the database epoch changes", async () => {
     const b = await boot();
     b.pin("v1");
     expect((await b.versions.resolveEffectiveCharacter(refK)).character?.name).toBe("Archive");
-    b.sync.stopResourceSync();
+    mutationSync.stopAll();
     const { StoreBackedServer } = await import("./storeBackedServer");
     const restored = await StoreBackedServer.create();
     onTestFinished(() => restored.close());

@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, m, plain, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, m, plain, refK, mutationSync, warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // The character records under the real boot (`installBootRecords`), the real save loop, and the
@@ -73,6 +73,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -287,6 +288,7 @@ describe("boot order repair and server-owned retention", () => {
 
     /** The `loadData` data sequence on `fake`, with `beforeStart` where `maintainCharacters` runs (before saving starts). */
     async function bootOn(fake: StoreBackedServer, beforeStart: (modules: any) => void = () => {}) {
+        mutationSync.stopAll();
         vi.resetModules();
         server.current = fake;
         const sync = await import("../resourceSync.svelte");
@@ -304,7 +306,7 @@ describe("boot order repair and server-owned retention", () => {
         (await import("../characterOrder")).checkCharOrderAtBoot();
         chat.initializeChats();
         fake.requests.length = 0;
-        sync.startResourceSync();
+        mutationSync.start(sync);
         await tick();
         await sync.flushResources();
         return modules;
@@ -341,10 +343,8 @@ describe("boot order repair and server-owned retention", () => {
         expect(fake.record("characters", "remove")).toBeNull();
         expect(fake.chat("remove", "k")).toBeNull();
         expect(characterOps(fake)).toEqual([expect.objectContaining({ id: "remove", delete: true })]);
-        first.sync.stopResourceSync();
-        const second = await bootOn(fake);
+        await bootOn(fake);
         expect(fake.record("characters", "expired")).not.toBeNull();
         expect(fake.batchCount()).toBe(0);
-        second.sync.stopResourceSync();
     });
 });
