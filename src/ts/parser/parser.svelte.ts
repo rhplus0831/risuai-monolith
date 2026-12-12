@@ -5,7 +5,7 @@ import {
     onCssImportPolicyChange,
     recordBlockedCssImport,
 } from "./cssImportTrust.svelte";
-import { boundedDistance } from "./assetSearch";
+import { assetLookupName, boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
 import { escapeHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
@@ -555,7 +555,8 @@ export const assetRegex = /{{(raw|path|img|image|video|audio|bgm|bg|emotion|asse
 
 function getAssetSrc(assetArr: readonly (readonly string[])[], assetPaths: AssetPaths) {
     for (const asset of assetArr) {
-        const key = asset[0].toLocaleLowerCase();
+        const key = assetLookupName(asset);
+        if (key === null) continue;
         assetPaths[key] ??= {
             srcPaths: [],
             ext: asset[2],
@@ -568,7 +569,9 @@ function getAssetSrc(assetArr: readonly (readonly string[])[], assetPaths: Asset
 
 function getEmoSrc(emoArr: readonly (readonly string[])[], emoPaths: AssetPaths) {
     for (const emo of emoArr) {
-        emoPaths[emo[0].toLocaleLowerCase()] = {
+        const key = assetLookupName(emo);
+        if (key === null) continue;
+        emoPaths[key] = {
             srcPaths: [emo[1]],
         };
     }
@@ -678,6 +681,10 @@ $effect.root(() => {
     });
 });
 
+function copyAssetTuple(asset: readonly string[]): string[] {
+    return Array.isArray(asset) ? [...asset] : [];
+}
+
 // Separate derived inputs keep a module edit from walking character assets, and a disabled
 // module's edit from rebuilding either consumer. getModuleAssets preserves its value in that case.
 const parserModuleAssets = $derived(getModuleAssets());
@@ -686,8 +693,8 @@ const parserCharacterAssets = $derived.by(() => {
     const char = effectiveCharacter();
     if (!char || char.type !== "character") return null;
     return {
-        charAssets: (char.additionalAssets ?? []).map((asset) => [...asset]),
-        emoAssets: (char.emotionImages ?? []).map((asset) => [...asset]),
+        charAssets: (char.additionalAssets ?? []).map(copyAssetTuple),
+        emoAssets: (char.emotionImages ?? []).map(copyAssetTuple),
     };
 });
 const parserAssetInputs = $derived.by(() => ({ character: parserCharacterAssets, modules: parserModuleAssets }));
@@ -704,8 +711,9 @@ export function resetAssetsCache(
 ) {
     // An explicit reset (including moduleAssets = []) wins until the live inputs actually change.
     lastAssetInputs = untrack(() => parserAssetInputs);
-    const assetPaths: AssetPaths = {};
-    const charEmoPaths: AssetPaths = {};
+    // Every name, including constructor and __proto__, must address only an imported entry.
+    const assetPaths: AssetPaths = Object.create(null);
+    const charEmoPaths: AssetPaths = Object.create(null);
 
     getAssetSrc(charAssets, assetPaths);
     getAssetSrc(moduleAssets, assetPaths);
@@ -776,8 +784,8 @@ async function parseAdditionalAssets(
         );
     }
 
-    const assetPaths = assetsCache ?? {};
-    const emoPaths = emoAssetsCache ?? {};
+    const assetPaths = assetsCache;
+    const emoPaths = emoAssetsCache;
 
     let needsSourceAccess = false;
     let cx: number | null = null;
@@ -968,7 +976,9 @@ function fuzzyIndexOf(assets: AssetTuples): FuzzyIndex {
 function buildFuzzyIndex(assets: AssetTuples): FuzzyIndex {
     const index: FuzzyIndex = { assets: [], exact: new Map(), results: new Map(), hasLegacyOverflow: false };
     for (const asset of assets) {
-        const entry: FuzzyAsset = { trimmed: trimmer(asset[0].toLocaleLowerCase()), path: asset[1], ext: asset[2] };
+        const name = assetLookupName(asset);
+        if (name === null) continue;
+        const entry: FuzzyAsset = { trimmed: trimmer(name), path: asset[1], ext: asset[2] };
         index.assets.push(entry);
         index.hasLegacyOverflow ||= entry.trimmed.length > 32767;
         if (!index.exact.has(entry.trimmed)) {

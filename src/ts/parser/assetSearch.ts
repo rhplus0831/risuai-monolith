@@ -1,3 +1,9 @@
+/** Imported asset and emotion tuples can lack a string name or path. Extensions are optional for lookup. */
+export function assetLookupName(asset: readonly string[]): string | null {
+    if (!Array.isArray(asset) || typeof asset[0] !== "string" || typeof asset[1] !== "string") return null;
+    return asset[0].toLocaleLowerCase();
+}
+
 /** Scratch rows are shared by synchronous asset scans, growing only when a longer name needs them. */
 let previous = new Int32Array(0);
 let current = new Int32Array(0);

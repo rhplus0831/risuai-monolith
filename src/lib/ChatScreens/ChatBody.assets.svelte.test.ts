@@ -89,6 +89,16 @@ function render(additionalAssets: Asset[]) {
 }
 
 describe("ChatBody image asset fallback", () => {
+    it("still finds a valid image beside a malformed module or character asset", async () => {
+        modules.assets = [[1, "blob:invalid", "jpg"] as unknown as Asset];
+        const { target } = render([
+            [null, "blob:invalid", "png"] as unknown as Asset,
+            ["pose.jpg", "blob:pose", "jpg"],
+        ]);
+        await settle();
+        expect(target.querySelector("img")?.getAttribute("src")).toBe("blob:pose");
+    });
+
     it("renders the first prefix minimum from module and character assets, retaining an empty-path winner", async () => {
         modules.assets = [["pose.jpg", "blob:first", "jpg"]];
         const { target, props } = render([

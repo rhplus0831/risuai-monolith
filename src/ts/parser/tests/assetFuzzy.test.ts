@@ -57,6 +57,45 @@ afterEach(() => {
 });
 
 describe("parser asset inputs", () => {
+    it.each(["Constructor", "__proto__"])(
+        "resolves the extensionless module asset %s only while present",
+        async (name) => {
+            settings.modules[0].assets = [[name, "assets/entry.png"] as unknown as Asset];
+            expect(text(await ParseMarkdown("hello", char(), "normal", -1, {}, null))).toBe("hello");
+            expect(text(await parse(name))).toBe("assets/entry.png");
+            settings.modules[0].assets = [];
+            expect(text(await parse(name))).toBe("");
+        },
+    );
+
+    it("ignores non-string asset names in both exact and fuzzy character lookups", async () => {
+        install([[1, "assets/unusable.png", "png"] as unknown as Asset, asset("cat")]);
+        expect(text(await parse("cat"))).toBe("assets/cat.png");
+        expect(text(await parse("cot"))).toBe("assets/cat.png");
+        expect(text(await parse("1"))).toBe("");
+    });
+
+    it("keeps valid module images when another imported name is null", async () => {
+        settings.modules[0].assets = [[null, "assets/unusable.png", "png"] as unknown as Asset, asset("module")];
+        expect(text(await parse("module"))).toBe("assets/module.png");
+    });
+
+    it("skips missing tuples and non-text paths without shadowing a valid asset", async () => {
+        install([null as unknown as Asset, ["cat", null, "gif"] as unknown as Asset, asset("cat")]);
+        expect(text(await parse("cat"))).toBe("assets/cat.png");
+        expect(text(await parse("cot"))).toBe("assets/cat.png");
+    });
+
+    it("skips malformed emotion names and keeps the last valid entry for each name", async () => {
+        char().emotionImages = [
+            ["__proto__", "assets/first.png"],
+            [null, "assets/unusable.png"] as unknown as [string, string],
+            ["__proto__", "assets/last.png"],
+        ];
+        expect(await parse("__proto__", "emotion")).toContain('src="assets/last.png"');
+        expect(await parse("null", "emotion")).not.toContain("<img");
+    });
+
     it("renders a lone enabled module image on the first simple-character parse without a background", async () => {
         install([]);
         moduleBackgroundEmbedding.set("");

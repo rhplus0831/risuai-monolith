@@ -1,7 +1,7 @@
 <script module lang="ts">
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { getModuleAssets } from "src/ts/process/modules";
-    import { findAssetPrefix } from "src/ts/parser/assetSearch";
+    import { assetLookupName, findAssetPrefix } from "src/ts/parser/assetSearch";
     import { Sha256 } from "@aws-crypto/sha256-js";
     import type { MarkdownRenderMetadata } from "src/ts/parser/parser.svelte";
     import type { ChatStyle as FinishedStyle } from "src/ts/parser/chatStyles";
@@ -72,7 +72,11 @@
     const imageAssets = $derived.by(() => {
         // The open chat's card: a chat pinned to a character version looks images up in its snapshot's assets.
         const assets = moduleAssets.concat(effectiveCharacter()?.additionalAssets ?? []);
-        const list = assets.map((asset) => ({ name: asset[0].toLocaleLowerCase(), path: asset[1] }));
+        const list: { name: string; path: string }[] = [];
+        for (const asset of assets) {
+            const name = assetLookupName(asset);
+            if (name !== null) list.push({ name, path: asset[1] });
+        }
         return {
             list,
             exact: new Map(list.map((asset) => [asset.name, asset.path])),

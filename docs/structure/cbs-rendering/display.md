@@ -170,6 +170,8 @@ edits.
     the parser reads assets after an await.
   - `resetAssetsCache(charAssets, emoAssets, moduleAssets)` keeps its public signature and map shape; an explicit reset
     (including `[]` modules in the golden fixture) wins until live inputs change.
+  - Exact maps have no prototype, so names like `constructor` work even without an extension. `assetLookupName` skips
+    tuples without a string name and path in exact, fuzzy and image prefix searches.
 - `parseAdditionalAssets` uses `getClosestMatch` for character additional assets. `ChatBody.svelte` uses
   `findAssetPrefix` with character and module assets and ties its hit/miss memo to that list. Preserve the legacy UTF-16
   distance behavior documented on `boundedDistance`.
