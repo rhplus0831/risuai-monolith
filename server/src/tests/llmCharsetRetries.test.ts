@@ -509,22 +509,22 @@ describe("a send with the Echo model and a banned script", () => {
      * The hang reproduced over the real server, the default runner, the real character record,
      * and `POST /api/generations` with `kind: "send"`: the Echo model answers
      * "blocked Latin text" at once, and the providers ban `Latn`. The child counts the runner's
-     * request attempts; in `stop` mode it issues the owner's DELETE from a timer 50 ms after the
-     * first attempt. The test kills a child that never ends.
+     * request attempts. Stop waits for the job ID and a turn after the first attempt. The parent
+     * owns both the script and the server root so it can remove them even after killing a stuck child.
      */
     function runSend(mode: "budget" | "stop"): Report {
         const script = path.join(dir, `send-${mode}.mjs`);
+        const rootDir = mkdtempSync(path.join(dir, `root-${mode}-`));
         const support = pathToFileURL(path.join(REPO_ROOT, "server/src/tests/testSupport.ts")).href;
         writeFileSync(
             script,
             [
-                `import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";`,
-                `import os from "node:os";`,
+                `import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";`,
                 `import path from "node:path";`,
                 `import { createResourceTestClient } from ${JSON.stringify(support)};`,
                 `const REPO_ROOT = ${JSON.stringify(REPO_ROOT)};`,
                 `const mode = ${JSON.stringify(mode)};`,
-                `const rootDir = mkdtempSync(path.join(os.tmpdir(), "charset-retries-root-"));`,
+                `const rootDir = ${JSON.stringify(rootDir)};`,
                 `mkdirSync(path.join(rootDir, "dist"), { recursive: true });`,
                 `writeFileSync(path.join(rootDir, "dist/index.html"), "<html><head></head><body></body></html>");`,
                 `mkdirSync(path.join(rootDir, "save/server"), { recursive: true });`,
@@ -557,31 +557,26 @@ describe("a send with the Echo model and a banned script", () => {
                 `}));`,
                 `const before = (await (await required(await client.json("/api/resources/read", { chats: [{ characterId: "speaker", id: "k" }] }))).json()).chats[0];`,
                 `let attempts = 0;`,
-                `let immediateRanAfter = -1;`,
+                `const { promise: firstTurn, resolve: recordTurn } = Promise.withResolvers();`,
                 `let attemptsAtStop = null;`,
-                `let jobId = "";`,
                 `const realRun = client.context.llmRequests.runInJob;`,
                 `client.context.llmRequests.runInJob = async (spec) => {`,
                 `    attempts += 1;`,
-                `    if (attempts === 1) {`,
-                `        setImmediate(() => { immediateRanAfter = attempts; });`,
-                `        if (mode === "stop") {`,
-                `            setTimeout(async () => {`,
-                `                attemptsAtStop = attempts;`,
-                `                await client.request("/api/generations/" + jobId + "?clientId=charset-test", { method: "DELETE" });`,
-                `            }, 50);`,
-                `        }`,
-                `    }`,
+                `    if (attempts === 1) setImmediate(() => recordTurn(attempts));`,
                 `    return realRun(spec);`,
                 `};`,
                 `const created = await required(await client.json("/api/generations", { kind: "send", clientId: "charset-test", context: { characterId: "speaker", chatId: "k", presetId, modelPresetId, personaId, input: "", chatRevision: before.revision } }));`,
-                `jobId = (await created.json()).jobId;`,
-                `let terminal = null;`,
-                `for (let i = 0; i < 2000 && !terminal; i++) {`,
-                `    const state = await (await client.request("/api/generations/" + jobId + "?clientId=charset-test")).json();`,
-                `    terminal = state.terminal ?? null;`,
-                `    if (!terminal) await new Promise((resolve) => setTimeout(resolve, 10));`,
+                `const { jobId } = await created.json();`,
+                `const job = "/api/generations/" + jobId + "?clientId=charset-test";`,
+                `const finished = client.context.generationJobs.drain();`,
+                `const immediateRanAfter = await Promise.race([firstTurn, finished.then(() => -1)]);`,
+                `if (mode === "stop") {`,
+                `    attemptsAtStop = attempts;`,
+                `    const stopped = await required(await client.request(job, { method: "DELETE" }));`,
+                `    if (!(await stopped.json()).aborted) throw new Error("Stop did not abort the active send");`,
                 `}`,
+                `await finished;`,
+                `const { terminal } = await (await required(await client.request(job))).json();`,
                 `const { epoch, ...rest } = terminal ?? {};`,
                 `process.stdout.write(JSON.stringify({ attempts, immediateRanAfter, attemptsAtStop, terminal: terminal ? rest : null }));`,
                 `await client.close();`,
@@ -615,22 +610,18 @@ describe("a send with the Echo model and a banned script", () => {
         },
     );
 
-    it(
-        "observes a stop scheduled from a timer while the rejections continue",
-        { tags: ["slow"], timeout: 90_000 },
-        () => {
-            const report = runSend("stop");
-            expect(report.terminal).toEqual({
-                type: "error",
-                reason: "aborted",
-                status: 499,
-                message: "The generation was aborted",
-            });
-            expect(report.immediateRanAfter).toBe(1);
-            expect(report.attemptsAtStop).toBeGreaterThanOrEqual(1);
-            // The stop ended the loop well inside its 10,000-attempt budget.
-            expect(report.attempts).toBeLessThan(10_000);
-            expect(report.attempts).toBeGreaterThanOrEqual(report.attemptsAtStop ?? 0);
-        },
-    );
+    it("observes a stop on the next turn after the first Echo attempt", { tags: ["slow"], timeout: 90_000 }, () => {
+        const report = runSend("stop");
+        expect(report.terminal).toEqual({
+            type: "error",
+            reason: "aborted",
+            status: 499,
+            message: "The generation was aborted",
+        });
+        expect(report.immediateRanAfter).toBe(1);
+        expect(report.attemptsAtStop).toBeGreaterThanOrEqual(1);
+        // The stop ended the loop well inside its 10,000-attempt budget.
+        expect(report.attempts).toBeLessThan(10_000);
+        expect(report.attempts).toBeGreaterThanOrEqual(report.attemptsAtStop ?? 0);
+    });
 });
