@@ -1290,9 +1290,8 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                         throw new CallbackFailed("hook", "The provider's text is too long");
                     }
                 };
-                // A provider's stream carries text; bytes are decoded as `new Response(stream).text()`
-                // decodes them (the tab's own path for a failed stream), an unfinished sequence at the
-                // end included (`finish`).
+                // As in the tab's `readPluginFailure`, accept strings and UTF-8 bytes and flush
+                // an unfinished sequence at the end.
                 const take = (value: unknown) =>
                     add(typeof value === "string" ? value : decoder.decode(value as Uint8Array, { stream: true }));
                 const finish = () => add(decoder.decode());

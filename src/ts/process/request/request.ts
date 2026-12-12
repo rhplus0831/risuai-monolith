@@ -836,6 +836,22 @@ export async function requestChatDataMain(
     };
 }
 
+/** Plugin streams carry strings, but some providers return UTF-8 bytes, as on the job channel. */
+async function readPluginFailure(stream: ReadableStream<string | Uint8Array>): Promise<string> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return text + decoder.decode();
+            text += typeof value === "string" ? value : decoder.decode(value, { stream: true });
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
 async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
     const isV3Model = arg.aiModel.startsWith("pluginmodel:::");
     const responseModel = isV3Model ? arg.aiModel : "custom";
@@ -898,7 +914,7 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
         } else if (!d.success) {
             return {
                 type: "fail",
-                result: d.content instanceof ReadableStream ? await new Response(d.content).text() : d.content,
+                result: d.content instanceof ReadableStream ? await readPluginFailure(d.content) : d.content,
                 model: responseModel,
             };
         } else if (d.content instanceof ReadableStream) {
@@ -928,7 +944,7 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
         console.error(error);
         return {
             type: "fail",
-            result: `Plugin Error from ${model}: ` + JSON.stringify(error),
+            result: `Plugin Error from ${model}: ` + (error instanceof Error ? error.message : JSON.stringify(error)),
             model: responseModel,
         };
     }

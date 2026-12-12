@@ -122,6 +122,7 @@ const argOf = (extra: Record<string, unknown> = {}) =>
 
 const provider1 = vi.fn(async () => ({ success: true, content: "from prov-1" }));
 const provider2 = vi.fn(async () => ({ success: true, content: "from prov-2" }));
+const originalResponse = globalThis.Response;
 
 beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -145,6 +146,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.stubGlobal("Response", originalResponse);
     vi.restoreAllMocks();
 });
 
@@ -307,9 +309,32 @@ describe("a tab-run request's captured presets", () => {
 
         expect(await requestChatData(argOf(), "model")).toEqual({
             type: "fail",
-            result: expect.stringMatching(/^Plugin Error from prov-v3: /),
+            result: "Plugin Error from prov-v3: boom",
             model: "pluginmodel:::prov-v3",
         });
+    });
+
+    const encodedError = new TextEncoder().encode("Error 한");
+    it.each([
+        { kind: "text", chunks: ["Error ", "한"] },
+        { kind: "bytes", chunks: [encodedError.slice(0, -1), encodedError.slice(-1)] },
+    ])("reads a provider failure streamed as $kind", async ({ chunks }) => {
+        // happy-dom accepts strings as response body chunks, while Fetch requires bytes.
+        vi.stubGlobal("Response", (await import("undici")).Response);
+        const content = new ReadableStream<string | Uint8Array>({
+            start(controller) {
+                for (const chunk of chunks) controller.enqueue(chunk);
+                controller.close();
+            },
+        });
+        stubs.hooks.providers.set("prov-1", async () => ({ success: false, content }));
+
+        expect(await requestChatData(argOf(), "model")).toEqual({
+            type: "fail",
+            result: "Error 한",
+            model: "custom",
+        });
+        expect(content.locked).toBe(false);
     });
 
     it("blocks the legacy custom plugin model when blockPlugins is true and permits it otherwise", async () => {
