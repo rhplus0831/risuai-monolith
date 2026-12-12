@@ -301,7 +301,8 @@ function reportStage(job: RunningJob, stage: GenerationStage): void {
  *    is another round of the same speaker (`MAX_SEND_ROUNDS` for the job).
  * 6. The final write stores extra samples as candidates; `done` names the persisted reply.
  * An in-place reroll locks its carrier before assembly, reads history without it until dispatch,
- * and restores the previous candidate in its final write on every end without a reply.
+ * and restores the previous candidate on failure, abort or no reply. An assembly or request
+ * error inlaid by `throwError` counts as a reply and becomes the selected candidate.
  *
  * With `context.stopOverLoreBudget`, the job's first assembly ends
  * the job when the lore budget pass leaves out an entry without `@@ignore_on_max_context`: an `error`
@@ -1296,7 +1297,7 @@ async function runSpeaker(arg: {
     }
 
     /**
-     * Finalize from the stored row after the metadata flush. A failed reroll restores its previous
+     * Finalize from the stored row after the metadata flush. A reroll rollback restores the previous
      * candidate in this same final write, while the store restores its translation and attempt-owned variables.
      * Closure is remembered only after admission succeeds, so a failed write can still recover.
      */

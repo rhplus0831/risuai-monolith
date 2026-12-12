@@ -304,12 +304,14 @@ export type RunningJob = {
      */
     emit(event: JobEventInput): void;
     /**
-     * Reads the named records and chats and sends them as `resource` events (missing ones are
-     * skipped; the job chat goes as a `chatPatch` when one can express its change, and to a
-     * `chatView=tail` socket as a `chatWindow` in place of the whole chat); returns the receipt of
-     * each record read, at its revision (the job chat's: of the copy delivered). A socket that
-     * already took a record at that revision (another chat: with the same `streaming` list too) is
-     * not sent it again and the receipt is returned all the same; a reconnected socket holds none.
+     * Reads the named records and chats, skips missing ones and sends `resource` events. Returns
+     * a receipt for each record read even when delivery to a socket is skipped because it holds
+     * that revision (for other chats, also the same `streaming` list). A reconnect holds no copies.
+     *
+     * With no open socket the job chat is tracked but neither read nor included in the receipts.
+     * Otherwise `deliverJobChat` sends a `chatPatch` when possible, falling back to a `chatWindow`
+     * for a `chatView=tail` socket or the whole chat for other sockets. Its receipt names the
+     * revision of the event built for that chat.
      */
     emitRecords(records: {
         refs?: readonly { kind: string; id: string }[];
@@ -583,7 +585,8 @@ type Job = {
      * Admission, then the last broadcast or sole follower's recovery. A recovery with other
      * followers never advances this baseline; `socketChats` keeps each delivered copy separately.
      * This is delivery evidence, not an acknowledgement: a tab unable to apply a patch asks for
-     * a targeted resync of its snapshot. Null once the job ends.
+     * a targeted resync of its snapshot. Finalization clears the baseline. A sole follower
+     * attaching later can set it again by taking the whole chat.
      */
     sentChat: ChatBaseline | null;
     /**

@@ -193,9 +193,9 @@ memory step recovered from or outlived replaces no later error.
 - In `runSpeaker`, the reply alone can request Half Streaming through `forceStreaming`. See `runPromptJob` and
   `readReply` for checkpoints and `openDeferredRow` for when a quiet reply gets a row. A quiet new reply sends no
   `accepted` for that row, so it keeps the progress estimate. A continue or in-place reroll reuses its locked row.
-- Both paths store the raw answer before `editoutput` so the reply survives a hook failure. A failed in-place reroll
-  restores the previous candidate. See [response checks](llm-requests.md#response-checks) for the escape path,
-  full-stream failure and Half Streaming retries. The runner clears the feed estimate before it requests another reply.
+- Both save raw text before `editoutput` in case hooks fail. In-place rerolls restore the prior candidate on failure but
+  select an error saved by Inlay Error Response. See [response checks](llm-requests.md#response-checks) for the escape
+  path, full-stream failure and Half Streaming retries. The runner clears the feed estimate before retrying.
 - `captureAlternatives` clones a detached scope before the selected reply's output hooks. Each extra sample then runs
   `editoutput` alone, one at a time, in `createDetachedRunSetup`: Lua and trigger writes reduce into a private scope
   copy, metadata never flushes, tab callbacks are refused, and questions answer `null`. A registered plugin `editoutput`
