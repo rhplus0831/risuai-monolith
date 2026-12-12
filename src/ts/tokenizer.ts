@@ -1,3 +1,4 @@
+import { Sha256 } from "@aws-crypto/sha256-js";
 import { type AnyClientCharacter, selectedCharacter } from "./storage/characterStore.svelte";
 import {
     activeMainProfile,
@@ -25,6 +26,7 @@ import { imageTokenModel } from "../../shared/prompt/imageTokens.ts";
  */
 
 const MAX_CACHE_SIZE = 1500;
+const MAX_INLINE_KEY_UNITS = 512;
 const MAX_BATCH_TEXTS = 256;
 const MAX_BATCH_TEXT_BYTES = 1024 * 1024;
 // Leave room for cancellable counts and playground encodes under the server's shared limit of eight.
@@ -86,7 +88,13 @@ export function tokenScopeKey(captured: TabTokenScope = tabTokenScope()): string
 }
 
 function tokenCountCacheKey(text: string, scopeKey: string): string {
-    return JSON.stringify([text, scopeKey]);
+    // JSON escapes lone surrogates before UTF-8 hashing. Inline keys start with "[" and cannot
+    // equal a hex digest. Keep short counts cheap without retaining whole editor revisions.
+    const key = JSON.stringify([text, scopeKey]);
+    if (key.length <= MAX_INLINE_KEY_UNITS) return key;
+    const hash = new Sha256();
+    hash.update(key);
+    return Buffer.from(hash.digestSync()).toString("hex");
 }
 
 async function requestTokenJson(path: string, payload: unknown, signal?: AbortSignal) {

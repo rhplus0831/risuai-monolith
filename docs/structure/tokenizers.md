@@ -40,7 +40,8 @@
 - `src/ts/tokenizer.ts`: `tabTokenScope`, `tokenScopeKey`, `jobTokenScope`, `countTokens`, `countTokensInScope`,
   `tokenizeAccurate`, `tokenCountInput`, and `ChatTokenizer` for tab counts. See `countTokens` for batching, per-text
   refusals, and isolated requests for cancellable counts. `countTokensBatchInScope` counts a list under one signal, one
-  request at a time, for the input hooks' translator history (`src/ts/process/inputHooks.ts`).
+  request at a time, for the input hooks' translator history (`src/ts/process/inputHooks.ts`). The 1,500-entry tab cache
+  keeps serialized text and scope keys up to 512 UTF-16 units and SHA-256 digests for longer keys.
 - `src/ts/tokenCountField.ts` `createTokenCountField`: the reusable UI count lifecycle. Editor call sites and component
   behavior are indexed in [UI](ui-theming.md#editor-token-counts).
 - `src/lib/Playground/PlaygroundTokenizer.svelte`: the inspector calls `encodeWithTokenizer` in `src/ts/tokenizer.ts`
