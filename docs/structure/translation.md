@@ -97,7 +97,8 @@
 - `src/ts/translator/bilingualInterleave.ts`: positional Markdown pairing and rendered-pair pruning;
   `bilingualInterleave`, `BilingualInterleaveOptions`, `BILINGUAL_PAIR_CLASS`, `BILINGUAL_MUTED_CLASS`,
   `pruneEmptyBilingualPairs`, `pruneEmptyBilingualPairsIn`.
-- `src/ts/parser/sentenceBreaks.ts`: sentence grouping before bilingual pairing; `insertSentenceParagraphBreaks`.
+- `src/ts/parser/sentenceBreaks.ts`: `insertSentenceParagraphBreaks` groups sentences before pairing. It keeps quotes
+  and Markdown emphasis together within a line.
 - `src/styles.css`: bilingual wrapper styling under `.chattext`; `x-risu-bilingual-muted`.
 
 ### Translator pipeline and slots

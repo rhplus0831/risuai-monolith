@@ -362,6 +362,23 @@ function newScreenRegistry() {
 }
 
 describe("ChatBody stored bilingual Markdown", () => {
+    it("keeps emphasized sentences on both sides of a single pair", async () => {
+        const { target } = await finishedBody("_그녀는 웃었다. 그녀는 떠났다._", {
+            storedPath: true,
+            storedTranslationShown: true,
+            bilingual: {
+                source: "*She smiles. She walks away.*",
+                options: { sentenceBreaks: { sentencesPerParagraph: 1 } },
+            },
+        });
+        const pairs = target.querySelectorAll(".x-risu-bilingual-pair");
+        expect(pairs).toHaveLength(1);
+        expect([...pairs[0].querySelectorAll("em")].map((el) => el.textContent)).toEqual([
+            "She smiles. She walks away.",
+            "그녀는 웃었다. 그녀는 떠났다.",
+        ]);
+    });
+
     it("renders both tables as one pair and keeps the next paragraph aligned", async () => {
         newScreenRegistry();
         const { target } = await finishedBody("이름 | 점수\n:-- | --:\n별 | 1\n\n끝", {

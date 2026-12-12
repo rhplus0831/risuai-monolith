@@ -28,6 +28,16 @@ describe("insertSentenceParagraphBreaks", () => {
         expect(insertSentenceParagraphBreaks('"One. Two." Three.', 1, "en")).toBe('"One. Two."\n\nThree.');
     });
 
+    it("keeps balanced emphasis intact and still counts the sentences inside it", () => {
+        expect(insertSentenceParagraphBreaks("Before. *She smiles. She walks away.* After.", 1, "en")).toBe(
+            "Before.\n\n*She smiles. She walks away.*\n\nAfter.",
+        );
+        expect(insertSentenceParagraphBreaks("**One. _Two._** Three.", 2, "en")).toBe("**One. _Two._**\n\nThree.");
+        expect(insertSentenceParagraphBreaks("\\*One. Two. *Three. Four.", 1, "en")).toBe(
+            "\\*One.\n\nTwo.\n\n*Three.\n\nFour.",
+        );
+    });
+
     it("keeps code fences, HTML, headings, lists, quotes, tables, and rules as they are", () => {
         const kept = [
             "```",

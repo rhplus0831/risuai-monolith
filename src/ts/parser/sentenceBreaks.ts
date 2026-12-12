@@ -1,3 +1,4 @@
+import markdownit, { type MarkdownIt, type Token } from "markdown-it";
 import { MAX_BILINGUAL_SENTENCES } from "../../../shared/translation/chatSettings.ts";
 
 /*
@@ -88,9 +89,27 @@ function quotesAreOpen(state: QuoteState): boolean {
     return state.straightOpen || state.curlyDepth > 0;
 }
 
+// Let Markdown decide which delimiters actually pair, including nested and escaped runs.
+// Equal-width quotes keep the closing marks with the sentence in Intl.Segmenter. Offsets
+// still point into the original masked line, so the displayed Markdown stays untouched.
+let emphasis: MarkdownIt | undefined;
+
+function quoteEmphasis(text: string): string {
+    if (!/[*_]/.test(text)) return text;
+    emphasis ??= markdownit("zero").enable(["emphasis", "escape"]);
+    const tokens: Token[] = [];
+    emphasis.inline.parse(text, emphasis, {}, tokens);
+    return tokens
+        .map((token) => {
+            if (!token.nesting) return token.markup || token.content;
+            return (token.nesting === 1 ? "“" : "”").repeat(token.markup.length);
+        })
+        .join("");
+}
+
 function splitProseLine(line: string, sentencesPerParagraph: number, segmenter: Intl.Segmenter): string {
     const { masked, restore } = maskInlineSpans(line);
-    const sentences = [...segmenter.segment(masked)].map(({ segment }) => segment);
+    const sentences = [...segmenter.segment(quoteEmphasis(masked))];
     if (sentences.length <= sentencesPerParagraph) return line;
 
     const chunks: string[] = [];
@@ -99,8 +118,8 @@ function splitProseLine(line: string, sentencesPerParagraph: number, segmenter: 
     let chunkSentenceCount = 0;
 
     for (let index = 0; index < sentences.length; index += 1) {
-        const sentence = sentences[index];
-        chunk += sentence;
+        const { segment: sentence, index: offset } = sentences[index];
+        chunk += masked.slice(offset, offset + sentence.length);
         chunkSentenceCount += 1;
         updateQuoteState(sentence, quoteState);
 
@@ -119,8 +138,8 @@ function splitProseLine(line: string, sentencesPerParagraph: number, segmenter: 
 /**
  * Splits each prose line of `text` into paragraphs of `sentencesPerParagraph` sentences (1 to
  * `MAX_BILINGUAL_SENTENCES`; anything below 1 returns the text as it is), with `Intl.Segmenter`. A
- * break never falls inside an open quote. Code fences, HTML, headings, lists, quotes, tables, and rules
- * are kept as they are, and inline code, URLs, tags, and `{{...}}` are never split. Without
+ * break never falls inside an open quote or Markdown emphasis. Code fences, HTML, headings, lists,
+ * quotes, tables, and rules stay intact, as do inline code, URLs, tags, and `{{...}}`. Without
  * `Intl.Segmenter` the text is returned as it is.
  */
 export function insertSentenceParagraphBreaks(text: string, sentencesPerParagraph: number, locale?: string): string {
