@@ -43,15 +43,14 @@ interface CatalogFilter {
     favoriteIds?: ReadonlySet<string>;
     favoritesOnly?: boolean;
     query?: PreparedQuery | null;
-    trash?: boolean;
 }
 
-function matchesCatalog(character: CatalogSource, { favoriteIds, favoritesOnly, query, trash = false }: CatalogFilter) {
+function matchesCatalog(character: CatalogSource, { favoriteIds, favoritesOnly, query }: CatalogFilter) {
     return (
         !isArchivedGroup(character) &&
-        Boolean(character.trashTime) === trash &&
-        (trash ||
-            ((!favoritesOnly || favoriteIds?.has(character.chaId)) && (!query || matchesAny([character.name], query))))
+        !character.trashTime &&
+        (!favoritesOnly || favoriteIds?.has(character.chaId)) &&
+        (!query || matchesAny([character.name], query))
     );
 }
 
@@ -86,20 +85,18 @@ export function sortAndFilterCharacters(
         });
     }
     const sortName = (entry: (typeof rows)[number]) => (entry.sortName ??= (entry.row.name ?? "").toLocaleLowerCase());
-    if (!options.trash) {
-        rows.sort((a, b) => {
-            const order = a.position - b.position;
-            if (sortMode === "default") return order;
-            if (sortMode === "favorite") {
-                const favorite = Number(favoriteIds.has(b.row.chaId)) - Number(favoriteIds.has(a.row.chaId));
-                if (favorite) return favorite;
-            }
-            if (sortMode !== "name") {
-                const recent = b.row.interaction - a.row.interaction;
-                if (recent) return recent;
-            }
-            return sortName(a).localeCompare(sortName(b)) || order;
-        });
-    }
+    rows.sort((a, b) => {
+        const order = a.position - b.position;
+        if (sortMode === "default") return order;
+        if (sortMode === "favorite") {
+            const favorite = Number(favoriteIds.has(b.row.chaId)) - Number(favoriteIds.has(a.row.chaId));
+            if (favorite) return favorite;
+        }
+        if (sortMode !== "name") {
+            const recent = b.row.interaction - a.row.interaction;
+            if (recent) return recent;
+        }
+        return sortName(a).localeCompare(sortName(b)) || order;
+    });
     return rows.map(({ row }) => row);
 }

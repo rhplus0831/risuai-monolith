@@ -67,6 +67,7 @@ it("hides groups in the mobile list, grid and list and keeps restore and permane
             { chaId: "solo", type: "character", name: "Solo actor" },
             { chaId: "group", type: "group", name: "Hidden cast" },
             { chaId: "trash", type: "group", name: "Trashed cast", trashTime: 1 },
+            { chaId: "actor", type: "character", name: "Trashed actor", trashTime: 2 },
         ],
     });
     render();
@@ -74,6 +75,7 @@ it("hides groups in the mobile list, grid and list and keeps restore and permane
     expect(target.textContent).toContain("Solo actor");
     expect(target.textContent).not.toContain("Hidden cast");
     expect(target.textContent).not.toContain("Trashed cast");
+    expect(target.textContent).not.toContain("Trashed actor");
 
     switchTo(language.grid);
     const icons = target.querySelectorAll<HTMLButtonElement>("button.ico");
@@ -84,7 +86,7 @@ it("hides groups in the mobile list, grid and list and keeps restore and permane
     switchTo(language.list);
     expect(headings()).toEqual(["Solo actor"]);
     switchTo(language.trash);
-    expect(headings()).toEqual(["Trashed cast"]);
+    expect(headings()).toEqual(["Trashed cast", "Trashed actor"]);
     for (const action of target.querySelector("h4")!.parentElement!.querySelectorAll("button")) action.click();
     expect(restoreChar).toHaveBeenCalledWith("trash");
     expect(removeChar).toHaveBeenCalledWith("trash", "Trashed cast", "permanent");

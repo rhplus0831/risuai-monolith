@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { prepareQuery } from "src/ts/util/koreanSearch";
 import {
+    countCatalogCharacters,
     readCharacterSortMode,
     sortAndFilterCharacters,
     writeCharacterSortMode,
@@ -80,7 +81,7 @@ it("intersects the favorite filter with a Korean initial-consonant query", () =>
     const search = (query: string) => sortAndFilterCharacters(characters, { ...filter, query: prepareQuery(query) });
     expect(search("ㅎㄱㄷ").map(({ chaId }) => chaId)).toEqual(["k"]);
     expect(search("Zeta")).toEqual([]);
-    expect(sortAndFilterCharacters(characters, { trash: true }).map(({ chaId }) => chaId)).toEqual(["trash"]);
+    expect(countCatalogCharacters(characters, { ...filter, query: prepareQuery("ㅎㄱㄷ") })).toBe(1);
 });
 
 afterEach(() => {
