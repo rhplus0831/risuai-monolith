@@ -8,8 +8,7 @@ import { templateCheck } from "../../../shared/prompt/templateCheck.ts";
 /**
  * The instruct chat templates and the template check under plain Node: the client's
  * `applyChatTemplate` (`src/ts/process/templates/chatTemplate.ts`) ran these over the selected
- * preset's settings; `renderChatTemplate` takes them as parameters. The rendered strings and the
- * thrown errors are those of the pre-move function, and the input list is never changed.
+ * preset's settings. `renderChatTemplate` takes them as parameters and leaves the input unchanged.
  */
 const names = { characterName: () => "Aria", userName: () => "User" };
 const render = (messages: OpenAIChat[], type: string, jinjaTemplate = "") =>
@@ -54,7 +53,7 @@ describe("the built-in templates", () => {
     });
 
     it("gemma turns a system message into a user turn (no_system_messages) and renders model turns", () => {
-        expect(templateEffect.gemma).toEqual(["no_system_messages"]);
+        expect(templateEffect.gemma).toEqual(["no_system_messages", "alter_user_assistant_roles"]);
         expect(
             render(
                 [
@@ -70,21 +69,31 @@ describe("the built-in templates", () => {
                 "<start_of_turn>user\nHow are you?<end_of_turn>\n" +
                 "<start_of_turn>model\n",
         );
-        // gemma has no role merging: the converted system message followed by a user message is
-        // two user turns, which the template rejects (as before the move).
-        expect(() => render(conversation, "gemma")).toThrow("Conversation roles must alternate");
+        expect(render(conversation, "gemma")).toBe(
+            "<start_of_turn>user\nSystem: Be brief.\nHello<end_of_turn>\n" +
+                "<start_of_turn>model\nHi there<end_of_turn>\n" +
+                "<start_of_turn>user\nHow are you?<end_of_turn>\n" +
+                "<start_of_turn>model\n",
+        );
     });
 
-    it("gemma raises on roles that do not alternate (the template's own exception)", () => {
-        expect(() =>
+    it("gemma keeps a leading greeting and folds consecutive turns in order", () => {
+        expect(
             render(
                 [
+                    { role: "assistant", content: "Welcome" },
+                    { role: "assistant", content: "Hi" },
                     { role: "user", content: "a" },
                     { role: "user", content: "b" },
                 ],
                 "gemma",
             ),
-        ).toThrow("Conversation roles must alternate");
+        ).toBe(
+            "<start_of_turn>user\n<end_of_turn>\n" +
+                "<start_of_turn>model\nWelcome\nHi<end_of_turn>\n" +
+                "<start_of_turn>user\na\nb<end_of_turn>\n" +
+                "<start_of_turn>model\n",
+        );
     });
 
     it("mistral merges consecutive same-role turns and opens with an empty user turn before a leading assistant", () => {
@@ -116,6 +125,37 @@ describe("the built-in templates", () => {
     it("llama2 renders the system message into the first user turn", () => {
         expect(render(conversation, "llama2")).toBe(
             "<|begin_of_text|>[INST] <<SYS>>\nBe brief.\n<</SYS>>\n\nHello [/INST] Hi there <|begin_of_text|>[INST] How are you? [/INST]",
+        );
+    });
+
+    it("llama2 preserves its leading system block and keeps later notes at their original positions", () => {
+        expect(
+            render(
+                [
+                    { role: "system", content: "Instructions" },
+                    { role: "function", content: "ignored" },
+                    { role: "system", content: "Character" },
+                    { role: "user", content: "Hello" },
+                    { role: "system", content: "Note" },
+                    { role: "assistant", content: "Hi" },
+                    { role: "assistant", content: "Again" },
+                    { role: "system", content: "Reminder" },
+                    { role: "user", content: "More" },
+                ],
+                "llama2",
+            ),
+        ).toBe(
+            "<|begin_of_text|>[INST] <<SYS>>\nInstructions\nCharacter\n<</SYS>>\n\nHello\nSystem: Note [/INST] Hi\nAgain " +
+                "<|begin_of_text|>[INST] System: Reminder\nMore [/INST]",
+        );
+    });
+
+    it("llama2 keeps system-only input and can start with a greeting without a system message", () => {
+        expect(render([conversation[0]], "llama2")).toBe(
+            "<|begin_of_text|>[INST] <<SYS>>\nBe brief.\n<</SYS>> [/INST]",
+        );
+        expect(render(conversation.slice(2), "llama2")).toBe(
+            "<|begin_of_text|>[INST]  [/INST] Hi there <|begin_of_text|>[INST] How are you? [/INST]",
         );
     });
 
@@ -204,7 +244,8 @@ describe("the input list", () => {
         const objects = messages.slice();
         render(messages, "mistral");
         render(messages, "chatml");
-        expect(() => render(messages, "gemma")).toThrow();
+        render(messages, "gemma");
+        render(messages, "llama2");
         expect(JSON.stringify(messages)).toBe(before);
         expect(messages.map((m, i) => m === objects[i])).toEqual([true, true, true, true]);
     });

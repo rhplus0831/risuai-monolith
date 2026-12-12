@@ -41,7 +41,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `src/ts/process/sillyTavern.ts`: `convertSillyTavernPrompts` selects and converts the chat-completion order for both
   the [Playground](media-aux.md#playground) and the [preset list](settings-i18n.md#preset-lists).
 - `shared/prompt/chatTemplate.ts`: Jinja rendering (`renderChatTemplate`). `shared/prompt/chatTemplateMetadata.ts` holds
-  the template strings and effects (`chatTemplates`, `templateEffect`) without importing Jinja.
+  the template strings and effects (`chatTemplates`, `templateEffect`) without importing Jinja. Llama2, Gemma and
+  Mistral fold adjacent turns of the same role and insert an empty user turn before a leading assistant. Llama2
+  preserves a leading system block. Other system messages reaching these templates join user turns in place.
 - `src/ts/process/templates/chatTemplate.ts`: the tab's instruct-template adapter (`applyChatTemplate`). It loads Jinja
   on the first render.
 - `shared/presetTemplates.ts`: built-in preset data and prompt strings (`prebuiltPresets`, `prebuiltNAIpresets`,

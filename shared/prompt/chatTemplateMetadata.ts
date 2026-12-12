@@ -17,6 +17,7 @@ export const chatTemplates = {
 export type TemplateEffect = "no_system_messages" | "alter_user_assistant_roles";
 /** Built-in preprocessing effects by template name; unlisted templates receive none. */
 export const templateEffect = {
-    gemma: ["no_system_messages"],
+    llama2: ["alter_user_assistant_roles"],
+    gemma: ["no_system_messages", "alter_user_assistant_roles"],
     mistral: ["no_system_messages", "alter_user_assistant_roles"],
 } as { [key: string]: TemplateEffect[] };

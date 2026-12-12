@@ -444,6 +444,45 @@ describe("Cohere v1 request bodies", () => {
     );
 });
 
+describe("Ooba instruct prompts", () => {
+    // Ooba preserves the first system block and converts later notes to "system: " user text before rendering.
+    it.each([
+        {
+            instructChatTemplate: "llama2",
+            prompt:
+                "<|begin_of_text|>[INST] <<SYS>>\nCharacter\n<</SYS>> [/INST] Welcome " +
+                "<|begin_of_text|>[INST] Hello\nsystem: Note [/INST]",
+        },
+        {
+            instructChatTemplate: "gemma",
+            prompt:
+                "<start_of_turn>user\nSystem: Character<end_of_turn>\n" +
+                "<start_of_turn>model\nWelcome<end_of_turn>\n" +
+                "<start_of_turn>user\nHello\nsystem: Note<end_of_turn>\n<start_of_turn>model\n",
+        },
+    ])("sends a greeting and trailing note with $instructChatTemplate", async ({ instructChatTemplate, prompt }) => {
+        const { registry, calls } = harness(
+            { aiModel: "ooba", instructChatTemplate, textgenWebUIBlockingURL: "http://ooba.test" },
+            {},
+            () => json({ choices: [{ text: "ok" }] }),
+        );
+        try {
+            const formated = [
+                { role: "system", content: "Character" },
+                { role: "assistant", content: "Welcome" },
+                { role: "user", content: "Hello" },
+                { role: "system", content: "Note" },
+            ];
+            const result = await run(registry, body({ formated }));
+            expect(result).toEqual({ type: "result", response: { type: "success", result: "ok" } });
+            expect(calls).toHaveLength(1);
+            expect(calls[0].body).toMatchObject({ prompt });
+        } finally {
+            await registry.dispose();
+        }
+    });
+});
+
 describe("disabled sampling parameters", () => {
     const disabled = {
         temperature: -1000,
