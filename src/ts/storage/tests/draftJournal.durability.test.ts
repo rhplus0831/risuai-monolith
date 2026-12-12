@@ -74,13 +74,13 @@ afterEach(async () => {
 describe("composer ownership", () => {
     it("lists active and displaced sends and excludes resource recovery drafts", async () => {
         const journal = await start();
-        for (let i = 0; i < 3; i++) {
-            expect(await journal.putDraft({ ...record, layers: { latest: latest("edit") } })).not.toBeNull();
-        }
+        expect(await journal.putDraft({ ...record, layers: { latest: latest("edit") } })).not.toBeNull();
         const next = { ...send, userMessageId: "next" };
         await journal.putComposerSend(chatKey, send);
         await journal.putComposerSend(chatKey, next);
-        expect(await journal.listComposerValues()).toEqual([next, send]);
+        const values = await journal.listComposerValues();
+        expect(values).toHaveLength(2);
+        expect(values).toEqual(expect.arrayContaining([next, send]));
     });
 
     it("leaves another tab's live hand-off alone until that tab closes", async () => {

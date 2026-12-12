@@ -1209,6 +1209,13 @@ describe("uncloneable values", () => {
 describe("budgets and expiry", () => {
     const big = (bytes: number) => "x".repeat(bytes);
 
+    // The size index counts an unreadable row, which occupies the remaining budget without a large fixture.
+    async function fillBudget(h: Harness) {
+        const existing = Object.values(await rows(h.factory));
+        const occupied = existing.reduce<number>((total, row) => total + checkJournalRow(row)!.size, 0);
+        await rawPut(h.factory, "opaque", { ...UNKNOWN_FORMAT_ROW, size: MAX_JOURNAL_TOTAL_BYTES - occupied });
+    }
+
     it("preserves a displaced send and the editable row when the replacement cannot fit", async () => {
         const h = harness();
         const tab = await started(h);
@@ -1223,11 +1230,7 @@ describe("budgets and expiry", () => {
         };
         expect(await journal.putComposerSend(key, original)).toBe("written");
         expect(await journal.putComposer(key, editable)).toBe("written");
-        const stored = await rows(h.factory);
-        const occupied =
-            checkJournalRow(stored[composerSendKey(key)])!.size + checkJournalRow(stored[composerKey(key)])!.size;
-        // The size index counts an unreadable row, which occupies the budget without a large fixture.
-        await rawPut(h.factory, "opaque", { ...UNKNOWN_FORMAT_ROW, size: MAX_JOURNAL_TOTAL_BYTES - occupied });
+        await fillBudget(h);
 
         h.clock.now += HOUR;
         expect(await journal.putComposerSend(key, { ...original, input: editable.input, userMessageId: "newer" })).toBe(
@@ -1285,84 +1288,76 @@ describe("budgets and expiry", () => {
         expect(tab.events).toHaveLength(2);
     });
 
-    it("evicts recovery drafts (any age) and expired composer drafts, oldest first, for a mutation write over the total budget; never a mutation entry, an unexpired composer draft, or an unreadable row; still over: `journalSkipped budget`", async () => {
+    it("evicts only the oldest recovery drafts and expired composers for a mutation over the total budget", async () => {
         const h = harness();
-        const tab = await started(h);
-        // Eight such rows fill the total budget.
-        const draftBytes = MAX_JOURNAL_TOTAL_BYTES / 8 - 1024;
-        const ids: string[] = [];
-        for (let i = 0; i < 7; i++) {
-            h.clock.now = T0 + i * HOUR;
-            const id = await tab.journal.putDraft({
-                epoch: EPOCH,
-                scope: "record",
-                target: recordTarget("characters", `d${i}`),
-                layers: { latest: latest(big(draftBytes)) },
-            });
-            expect(id).not.toBeNull();
-            ids.push(id!);
-        }
-        const composer = (key: string, createdAt: number) => ({
-            format: 1,
-            type: "composer",
-            chatKey: key,
-            createdAt,
-            updatedAt: createdAt,
-            size: draftBytes,
-            value: { input: big(draftBytes), translate: "", files: [] },
+        const { journal } = await started(h);
+        const composer = { input: big(4096), translate: "", files: [] };
+        h.clock.now = T0 - JOURNAL_ENTRY_TTL_MS;
+        expect(await journal.putComposer("c\0old", composer)).toBe("written");
+        h.clock.now = T0 - 3 * HOUR;
+        expect(await journal.putComposer("c\0live", composer)).toBe("written");
+        const kept = characterWrite(journal.nextVersion(), { latest: latest("keep") });
+        expect(await writeEntries(journal, [kept])).toEqual(["written"]);
+        const [prior] = await journal.readOwn();
+        h.clock.now = T0;
+        const draft = {
+            epoch: EPOCH,
+            scope: "record" as const,
+            target: CHARACTER,
+            layers: { latest: latest(big(4096)) },
+        };
+        // Insert in reverse age order so key order would evict the wrong draft.
+        const newer = await journal.putDraft({ ...draft, createdAt: T0 - HOUR });
+        const older = await journal.putDraft({ ...draft, createdAt: T0 - 2 * HOUR });
+        expect(newer).not.toBeNull();
+        expect(older).not.toBeNull();
+        await fillBudget(h);
+
+        // The 6 KiB write needs both the expired composer and the older 4 KiB recovery draft.
+        const value = latest(big(6144));
+        const addition = characterWrite(journal.nextVersion(), { latest: value }, recordTarget("characters", "c2"));
+        expect(await writeEntries(journal, [addition])).toEqual(["written"]);
+        const stored = await rows(h.factory);
+        expect(stored[composerKey("c\0old")]).toBeUndefined();
+        expect(stored.opaque).toBeDefined();
+        expect(await journal.readComposer("c\0live")).toEqual(composer);
+        expect(await journal.listDrafts()).toMatchObject([{ id: newer }]);
+        const own = await journal.readOwn();
+        expect(own).toContainEqual(prior);
+        expect(own.find((row) => row.target === addition.target)?.layers).toMatchObject({
+            latest: { value },
         });
-        await rawPut(h.factory, "composer\0old", composer("old", T0 - 49 * HOUR));
-        await rawPut(h.factory, "composer\0live", composer("live", T0));
-        await rawPut(h.factory, "opaque", { ...UNKNOWN_FORMAT_ROW, size: draftBytes });
-        h.clock.now = T0 + 8 * HOUR;
-        // 7 drafts + 2 composers + 1 opaque, each just under an eighth of the total: over it by a quarter. A small
-        // mutation evicts the expired composer first (oldest), then drafts d0..., until it fits.
-        const v1 = tab.journal.nextVersion();
-        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("small") })])).toEqual(["written"]);
-        let keys = Object.keys(await rows(h.factory));
-        expect(keys).not.toContain("composer\0old");
-        expect(keys).toContain("composer\0live");
-        expect(keys).toContain("opaque");
-        expect(keys).not.toContain(draftKey(ids[0]));
-        expect(keys).toContain(draftKey(ids[6]));
-        const remaining = (await tab.journal.listDrafts()).map((d) => d.id);
-        expect(remaining).toEqual(ids.slice(ids.length - remaining.length));
-        // A write that cannot fit even after evicting everything evictable is skipped, its older
-        // layer removed; nothing else is evicted for it.
-        const v2 = tab.journal.nextVersion();
-        const before = Object.keys(await rows(h.factory)).sort();
-        expect(
-            await writeEntries(tab.journal, [
-                characterWrite(
-                    v2,
-                    { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 300)) },
-                    recordTarget("characters", "huge"),
-                ),
-            ]),
-        ).toEqual(["written"]);
-        const stillOver = Object.keys(await rows(h.factory)).sort();
-        expect(stillOver.length).toBeLessThan(before.length + 1);
-        // Fill with mutation rows (never evicted) until a further one no longer fits.
-        let outcome = "written";
-        let n = 0;
-        while (outcome === "written" && n < 12) {
-            outcome = (
-                await writeEntries(tab.journal, [
-                    characterWrite(
-                        tab.journal.nextVersion(),
-                        { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 300)) },
-                        recordTarget("characters", `m${n++}`),
-                    ),
-                ])
-            )[0];
-        }
-        expect(outcome).toBe("skipped");
-        expect(tab.events.at(-1)).toEqual({ kind: "sync", phase: "journalSkipped", reason: "budget", entries: 1 });
-        keys = Object.keys(await rows(h.factory));
-        expect(keys).toContain("composer\0live");
-        expect(keys).toContain("opaque");
-        expect(keys.filter((k) => k.startsWith("draft\0"))).toEqual([]);
-        expect(await tab.journal.listDrafts()).toEqual([]);
+    });
+
+    it("drops and fences only the replaced layer when reclaiming drafts would still exceed the total budget", async () => {
+        const h = harness();
+        const { journal, events } = await started(h);
+        const version = journal.nextVersion();
+        const inFlight = sent("sent text");
+        const original = characterWrite(version, { sent: inFlight, latest: latest("superseded") });
+        expect(await writeEntries(journal, [original])).toEqual(["written"]);
+        const id = await journal.putDraft({
+            epoch: EPOCH,
+            scope: "record",
+            target: CHARACTER,
+            layers: { latest: latest("recoverable") },
+        });
+        expect(id).not.toBeNull();
+        await fillBudget(h);
+
+        const skipped = journal.nextVersion();
+        expect(await writeEntries(journal, [characterWrite(skipped, { latest: latest(big(4096)) })])).toEqual([
+            "skipped",
+        ]);
+        expect(events).toEqual([{ kind: "sync", phase: "journalSkipped", reason: "budget", entries: 1 }]);
+        const [row] = await journal.readOwn();
+        expect(row.layers).toEqual({ sent: { version, value: inFlight } });
+        expect(await journal.listDrafts()).toMatchObject([{ id }]);
+
+        await rawPut(h.factory, "opaque", { ...UNKNOWN_FORMAT_ROW, size: 0 });
+        const delayed = characterWrite(skipped, { latest: latest("late") });
+        expect(await writeEntries(journal, [delayed])).toEqual(["stale"]);
+        expect(await journal.readOwn()).toEqual([row]);
     });
 
     it("stores a draft when it fits, reclaims expired drafts and expired composer drafts for it, but never evicts a live draft (`journalSkipped budget`)", async () => {
