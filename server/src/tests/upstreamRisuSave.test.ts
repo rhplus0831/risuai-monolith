@@ -293,6 +293,24 @@ describe("self-contained block saves", () => {
         expect(decoded).not.toHaveProperty("loadouts");
     });
 
+    it("takes plugins, loadouts and plugin storage from their dedicated blocks over duplicate ROOT fields", () => {
+        const bytes = blockSave(
+            encodeJsonBlock(1, "root", {
+                characters: [],
+                plugins: [{ name: "Old plugin" }],
+                loadouts: [{ name: "Old loadout" }],
+                pluginCustomStorage: { enabled: false },
+            }),
+            encodeJsonBlock(9, "plugins", [{ name: "New plugin" }]),
+            encodeJsonBlock(10, "loadouts", [{ name: "New loadout" }]),
+            encodeJsonBlock(11, "pluginStorage", { enabled: true }),
+        );
+        const { database } = decodeUpstreamSave(bytes, LIMIT);
+        expect(database.plugins).toStrictEqual([{ name: "New plugin" }]);
+        expect(database.loadouts).toStrictEqual([{ name: "New loadout" }]);
+        expect(database.pluginCustomStorage).toStrictEqual({ enabled: true });
+    });
+
     it("keeps SaveKV namespaces separate from the database and leaves legacy kv empty", async () => {
         const db = { characters: [], botPresets: [{ name: "Preset" }], botPresetsId: 0 };
         const kv = { "plugin:notes": { greeting: "안녕" }, 설정: { enabled: true, values: [1, 2] } };
