@@ -969,7 +969,7 @@ describe("message positions", () => {
             ],
             {},
         );
-        records.insertCharacterRecord({ chaId: "n", name: "N" });
+        records.insertCharacterRecords([{ chaId: "n", name: "N" }]);
         expect(chat.messagePositionOf(refN, "stable")).toBe(0);
         const before = chat.messagePositionStats();
         chat.normalizeNewCharacter("n");

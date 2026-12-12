@@ -92,7 +92,7 @@ export async function withCharacter(
     chats: { chatPage?: number; chats: FixtureChat[] } | null,
     body: () => Promise<void> | void,
 ) {
-    records.insertCharacterRecord(character);
+    records.insertCharacterRecords([character]);
     if (chats) {
         deps.chats[character.chaId] = chats;
     }

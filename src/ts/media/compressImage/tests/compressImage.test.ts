@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { initializeRecords, takeRecordFields } from "../../../storage/records.svelte";
+import { initializeRecords } from "../../../storage/records.svelte";
 import { settings } from "../../../storage/settingsViews.svelte";
 import { compressImage } from "../compressImage";
 
 // The setting is installed in the records (as `setDatabaseLite` installs a database) and changed
 // through the settings views, which `compressImage` reads.
-initializeRecords(takeRecordFields({ imageCompression: false }));
+initializeRecords({ memoryTranslateMedia: { imageCompression: false } });
 
 const doLossyCompressionMock = vi.fn();
 vi.mock(import("../lossyCompression"), () => ({

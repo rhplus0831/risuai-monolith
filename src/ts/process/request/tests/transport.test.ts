@@ -137,7 +137,8 @@ vi.mock("../../mcp/mcp", () => ({
 }));
 
 import { language } from "src/lang";
-import { initializeRecords, takeRecordFields, trackedRecord } from "src/ts/storage/records.svelte";
+import { initializeRecords, trackedRecord } from "src/ts/storage/records.svelte";
+import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activeMainProfile } from "src/ts/storage/settingsViews.svelte";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../../shared/presets";

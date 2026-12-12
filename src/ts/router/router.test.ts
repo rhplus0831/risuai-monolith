@@ -36,7 +36,7 @@ import {
 import { MODEL_SETTINGS_MENU, PROMPT_SETTINGS_MENU } from "../settingsMenu";
 import { characterList, removeCharacters } from "../storage/characterStore.svelte";
 import * as chat from "../storage/chatStore.svelte";
-import { applyRawCharacter, initializeRecords, patchRawCharacter, takeRecordFields } from "../storage/records.svelte";
+import { applyRawCharacter, initializeRecords, patchRawCharacter } from "../storage/records.svelte";
 import { selectCharacter, selection, setChatOpen } from "../storage/selection.svelte";
 import { SETTINGS_PAGES } from "./routes";
 import {
@@ -235,7 +235,7 @@ beforeAll(async () => {
         chats: [create("a", "a1"), create("a", "a2"), create("b", "b1"), create(PLAYGROUND, "p1")],
     });
     const read = server.store.readKinds([characters], { chats: true });
-    initializeRecords(takeRecordFields({ characters: read.kinds.characters.map((record) => record.data) }));
+    initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
     chat.seedChats(read.chats!, read.chatOrders!);
     chat.assembleChats(characterList() as any, read.chats!, read.chatOrders!);
     chat.initializeChats();
@@ -391,7 +391,7 @@ describe("boot", () => {
 function restorePlayground() {
     const characters = server.kind("characters");
     const read = server.store.readKinds([characters], { chats: true });
-    initializeRecords(takeRecordFields({ characters: read.kinds.characters.map((record) => record.data) }));
+    initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
     chat.seedChats(read.chats!, read.chatOrders!);
     chat.assembleChats(characterList() as any, read.chats!, read.chatOrders!);
     chat.initializeChats();

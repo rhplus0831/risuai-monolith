@@ -6,7 +6,7 @@ import {
     batchRecordWrites,
     characterData,
     initializeRecords,
-    insertCharacterRecord,
+    insertCharacterRecords,
     isRecordWrapper,
     moveRecordListItem,
     patchRawCharacter,
@@ -368,7 +368,7 @@ describe("the local fields", () => {
         initializeRecords({ characters: [character("a")] });
         holdChats([character("a")]);
         const chats = byId("a").chats;
-        insertCharacterRecord({ chaId: "b", name: "B", chats, chatPage: 0 });
+        insertCharacterRecords([{ chaId: "b", name: "B", chats, chatPage: 0 }]);
         // The record drops them; b holds no chats until the chat module installs some.
         expect(raw("b").chats).toBeUndefined();
         expect(byId("b").chats).toEqual([]);
@@ -450,9 +450,9 @@ describe("structural writes through the list wrapper and the immutable chaId", (
 
     it("refuses an insertion or a replacement with a missing or taken chaId before anything changes", () => {
         initializeRecords({ characters: [character("a"), character("b")] });
-        refused(() => insertCharacterRecord({ name: "no id" }));
-        refused(() => insertCharacterRecord({ chaId: "", name: "empty" }));
-        refused(() => insertCharacterRecord({ chaId: "a", name: "taken" }));
+        refused(() => insertCharacterRecords([{ name: "no id" }]));
+        refused(() => insertCharacterRecords([{ chaId: "", name: "empty" }]));
+        refused(() => insertCharacterRecords([{ chaId: "a", name: "taken" }]));
         refused(() => replaceCharacterRecordAt(0, { chaId: "b", name: "taken elsewhere" }));
         refused(() => replaceCharacterRecordAt(5, { chaId: "c" }));
         refused(() => replaceCharacterRecordAt(0, [] as any));
@@ -477,7 +477,7 @@ describe("notifications (setCharacterWriteListener)", () => {
 
     it("queues the membership and the stored id for an insertion and a replacement, the membership alone for a removal, and nothing for the raw path", () => {
         initializeRecords({ characters: [character("a"), character("b")] });
-        expect(insertCharacterRecord({ chaId: "c", name: "C" })).toBe(2);
+        expect(insertCharacterRecords([{ chaId: "c", name: "C" }])).toEqual([2]);
         expect(notified).toEqual(["membership", "character:c"]);
         notified = [];
         replaceCharacterRecordAt(1, { chaId: "d", name: "D" });
@@ -506,7 +506,7 @@ describe("the selection", () => {
 
         removeCharacterRecords(["a"]);
         expect(selectedIndex()).toBe(1);
-        insertCharacterRecord({ chaId: "d", name: "D" });
+        insertCharacterRecords([{ chaId: "d", name: "D" }]);
         expect(selectedIndex()).toBe(1);
         applyRawCharacter("b", null);
         expect(selectedIndex()).toBe(0);
@@ -549,7 +549,7 @@ describe("the selection", () => {
         initializeRecords({ characters: [character("a"), character("b")] });
         selectCharacter("a");
         removeCharacterRecords(["a"]);
-        insertCharacterRecord({ chaId: "a", name: "A again" });
+        insertCharacterRecords([{ chaId: "a", name: "A again" }]);
         expect(selection.characterId).toBeNull();
         expect(selectedIndex()).toBe(-1);
     });

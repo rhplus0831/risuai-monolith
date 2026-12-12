@@ -57,7 +57,8 @@ vi.mock("../../util", async (importOriginal) => ({
     ),
 }));
 
-import { initializeRecords, resetRecords, takeRecordFields } from "../records.svelte";
+import { initializeRecords, resetRecords } from "../records.svelte";
+import { takeRecordFields } from "./takeRecordFields";
 import { selectCharacter, selection, selectPersona, selectPreset } from "../selection.svelte";
 import { selectChat } from "../chatStore.svelte";
 import { installFlatDatabaseWithChats } from "./installFlatDatabase";

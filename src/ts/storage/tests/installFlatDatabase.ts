@@ -1,7 +1,8 @@
 import { DEFAULT_MODEL_PROFILE_ID, normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets.ts";
 import { FORWARDED_MODEL_PRESET_KEYS, FORWARDED_PRESET_KEYS } from "../../../../shared/sections.ts";
 import { assembleChats } from "../chatStore.svelte";
-import { initializeRecords, takeRecordFields } from "../records.svelte";
+import { initializeRecords } from "../records.svelte";
+import { takeRecordFields } from "./takeRecordFields";
 import { forwardedPresetField, reconcileSelection } from "../settingsViews.svelte";
 
 /**

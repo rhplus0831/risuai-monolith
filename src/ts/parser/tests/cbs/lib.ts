@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
-import { initializeRecords, takeRecordFields } from "src/ts/storage/records.svelte";
+import { initializeRecords } from "src/ts/storage/records.svelte";
+import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
 import { assembleChats, chatList, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import type { Chat } from "src/ts/storage/database.svelte";
 

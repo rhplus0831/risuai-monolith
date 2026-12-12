@@ -22,7 +22,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: str
 
 import * as chats from "src/ts/storage/chatStore.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
-import { initializeRecords, takeRecordFields } from "src/ts/storage/records.svelte";
+import { initializeRecords } from "src/ts/storage/records.svelte";
 import { reconcileSelection } from "src/ts/storage/settingsViews.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import ChatMemoryPanel from "./ChatMemoryPanel.svelte";
@@ -68,7 +68,7 @@ beforeEach(async () => {
         })),
     });
     const read = server.store.readKinds([characters], { chatSummaries: true });
-    initializeRecords(takeRecordFields({ characters: read.kinds.characters.map((row) => row.data) }));
+    initializeRecords({ characters: read.kinds.characters.map((row) => row.data) });
     reconcileSelection();
     selectCharacter(null);
     chats.seedChats(read.chatSummaries!, read.chatOrders!);

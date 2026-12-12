@@ -49,7 +49,8 @@ import {
 } from "../presets.svelte";
 import { llmSecretState, setMaskedSecrets } from "../llmSecrets.svelte";
 import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
-import { CredentialRefusedError, initializeRecords, resetRecords, takeRecordFields } from "../records.svelte";
+import { CredentialRefusedError, initializeRecords, resetRecords } from "../records.svelte";
+import { takeRecordFields } from "./takeRecordFields";
 import { selectCharacter, selection, selectLoreBookPage, selectModelPreset, selectPreset } from "../selection.svelte";
 import { selectChat } from "../chatStore.svelte";
 import { installFlatDatabaseWithChats } from "./installFlatDatabase";

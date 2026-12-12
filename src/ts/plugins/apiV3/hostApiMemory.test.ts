@@ -39,7 +39,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     risuChatParser: (text: string) => text,
 }));
 
-import { initializeRecords, takeRecordFields } from "src/ts/storage/records.svelte";
+import { initializeRecords } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { reconcileSelection, settings } from "src/ts/storage/settingsViews.svelte";
 import * as chats from "src/ts/storage/chatStore.svelte";
@@ -85,7 +85,7 @@ function install(count = 2) {
         trashedAt: null,
         data: chat(`k${i}`, memory(i + 1, 1)),
     }));
-    initializeRecords(takeRecordFields({ characters, memoryAlgorithmType: "structuredMemory" }));
+    initializeRecords({ characters, ui: { memoryAlgorithmType: "structuredMemory" } });
     reconcileSelection();
     const orders = [{ characterId: "c", revision: token(1, 1), ids: rows.map(({ id }) => id) }];
     chats.seedChats(rows, orders);

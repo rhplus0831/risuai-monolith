@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { takeRecordFields } from "./takeRecordFields";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { createFakeLockManager } from "./fakeLockManager";
 import { writeEntries } from "./journalWrites";
@@ -285,7 +286,7 @@ describe("boot recovery from held summaries", () => {
             now: () => now,
         });
         expect(await journal.start()).toBe(true);
-        const { initializeRecords, takeRecordFields } = await import("../records.svelte");
+        const { initializeRecords } = await import("../records.svelte");
         const { characterList } = await import("../characterStore.svelte");
         const { setResourceEpoch } = await import("../resourceClient");
         const chats = await import("../chatStore.svelte");

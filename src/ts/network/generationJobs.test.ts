@@ -89,7 +89,7 @@ describe("the event dispatcher and the resume", () => {
             });
             const records = await import("../storage/records.svelte");
             const { characterList } = await import("../storage/characterStore.svelte");
-            records.initializeRecords(records.takeRecordFields({ characters: [{ chaId: "c", name: "C" }] }));
+            records.initializeRecords({ characters: [{ chaId: "c", name: "C" }] });
             const copy = server.chat("c", "k")!;
             const order = server.order("c")!;
             chat.seedChats([copy], [order]);

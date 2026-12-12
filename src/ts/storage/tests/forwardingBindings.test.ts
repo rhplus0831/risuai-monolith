@@ -31,7 +31,8 @@ vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalA
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import type { SettingContext, SettingItem } from "../../setting/types";
-import { initializeRecords, resetRecords, takeRecordFields } from "../records.svelte";
+import { initializeRecords, resetRecords } from "../records.svelte";
+import { takeRecordFields } from "./takeRecordFields";
 import { selectPreset } from "../selection.svelte";
 import { activePreset, reconcileSelection, settings } from "../settingsViews.svelte";
 import SettingNumber from "src/lib/Setting/Wrappers/SettingNumber.svelte";

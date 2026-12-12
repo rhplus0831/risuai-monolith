@@ -1560,7 +1560,7 @@ describe("new characters", () => {
                 character.chats as any,
                 character as { firstMsgIndex?: unknown },
             );
-            records.insertCharacterRecord(character);
+            records.insertCharacterRecords([character]);
         }
         chat.normalizeNewCharacter("n");
         chat.normalizeNewCharacter("e");

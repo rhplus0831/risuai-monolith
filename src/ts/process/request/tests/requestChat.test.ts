@@ -50,7 +50,8 @@ vi.mock("src/ts/process/modules", () => ({
     getModuleAssets: vi.fn(() => []),
 }));
 
-import { initializeRecords, takeRecordFields } from "src/ts/storage/records.svelte";
+import { initializeRecords } from "src/ts/storage/records.svelte";
+import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
 import {
     assembleChats,
     ensureChatLoaded,

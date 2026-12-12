@@ -63,7 +63,8 @@ import { processMultiCommand } from "./command";
 import { alertConfirm, alertMd, alertSelect } from "../alert";
 import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
-import { initializeRecords, patchRawCharacter, takeRecordFields } from "../storage/records.svelte";
+import { initializeRecords, patchRawCharacter } from "../storage/records.svelte";
+import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
 import { selectCharacterAt } from "../storage/selection.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 

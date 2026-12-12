@@ -3,7 +3,7 @@ import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 import * as chat from "../storage/chatStore.svelte";
 import { editChatSync } from "../storage/chatEdits";
 import { characterList } from "../storage/characterStore.svelte";
-import { initializeRecords, takeRecordFields } from "../storage/records.svelte";
+import { initializeRecords } from "../storage/records.svelte";
 import { selectCharacterAt } from "../storage/selection.svelte";
 import type { Message } from "../storage/database.svelte";
 import { createRerollHistory, restoreRerolledReplies } from "./rerollHistory";
@@ -100,8 +100,7 @@ beforeAll(async () => {
         ],
     });
     const read = server.store.readKinds([characters], { chats: true });
-    const raw = { characters: read.kinds.characters.map((record) => record.data) } as any;
-    initializeRecords(takeRecordFields(raw));
+    initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
     chat.seedChats(read.chats!, read.chatOrders!);
     chat.assembleChats(characterList(), read.chats!, read.chatOrders!);
     chat.initializeChats();

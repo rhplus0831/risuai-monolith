@@ -137,9 +137,7 @@ async function boot(initialMeta: Record<string, unknown> = {}, chatCount = C_CHA
     const characterStore = await import("../characterStore.svelte");
     const read = server.store.readKinds([characters], { chatSummaries: true });
     expect(read.chats).toBeUndefined();
-    records.initializeRecords(
-        records.takeRecordFields({ characters: read.kinds.characters.map((record) => record.data) }),
-    );
+    records.initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
     chat.seedChats(read.chatSummaries!, read.chatOrders!);
     chat.assembleChats(characterStore.characterList() as any, read.chatSummaries!, read.chatOrders!);
     chat.initializeChats();

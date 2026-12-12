@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatRecord, ChatSummary } from "../../../shared/chats";
-import { initializeRecords, takeRecordFields } from "src/ts/storage/records.svelte";
+import { initializeRecords } from "src/ts/storage/records.svelte";
 import * as chats from "src/ts/storage/chatStore.svelte";
 import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { collectHomeRecentCharacters, HOME_RECENT_CHARACTER_LIMIT, makeCharacterAgoText } from "./mainMenuProjection";
@@ -63,7 +63,7 @@ describe("recent characters from chat activity", () => {
     afterEach(() => {
         for (const id of chats.heldOrderCharacters()) chats.forgetCharacter(id);
         chats.assembleChats([], [], []);
-        initializeRecords(takeRecordFields({ characters: [] }));
+        initializeRecords({ characters: [] });
     });
 
     function install(characters: AnyClientCharacter[], entries: (ChatRecord | ChatSummary)[]) {
@@ -72,7 +72,7 @@ describe("recent characters from chat activity", () => {
             revision: "order",
             ids: entries.filter((entry) => entry.characterId === chaId).map((entry) => entry.id),
         }));
-        initializeRecords(takeRecordFields({ characters }));
+        initializeRecords({ characters });
         chats.seedChats(entries, orders);
         chats.assembleChats(characters, entries, orders);
     }

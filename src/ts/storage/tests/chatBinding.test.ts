@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -99,7 +100,7 @@ async function boot() {
     const { flushSync } = await import("svelte");
     const read = server.store.readKinds([characters], { chatSummaries: true });
     records.initializeRecords(
-        records.takeRecordFields({
+        takeRecordFields({
             characters: read.kinds.characters.map((record) => record.data),
             botPresets: [
                 { id: "p1", name: "P1" },

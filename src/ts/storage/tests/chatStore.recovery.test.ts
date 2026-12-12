@@ -160,7 +160,7 @@ describe("conflict recovery", () => {
         const alert = await import("../../alert");
         // The list changes only through its operations; the raw insertion the character module makes,
         // without its normalization.
-        records.insertCharacterRecord({ chaId: "z", name: "Z", chats: [], chatPage: 0 });
+        records.insertCharacterRecords([{ chaId: "z", name: "Z", chats: [], chatPage: 0 }]);
         const ref = { chaId: "z", chatId: "n" };
         chat.createChat("z", { id: "n", name: "N", message: [m("u", "typed before the refusal")] } as any);
         const work = chat.takeChatWork(new Set(["z"]));

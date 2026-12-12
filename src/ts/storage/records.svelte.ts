@@ -9,15 +9,7 @@ import {
     type SecretEntryMap,
     type SecretPath,
 } from "../../../shared/llmSecrets.ts";
-import {
-    COLLECTION_FIELDS,
-    COLLECTION_KIND,
-    COLLECTION_SELECTION_FIELDS,
-    SECTION_FIELDS,
-    SECTION_KIND,
-    type CollectionKind,
-    type SectionKind,
-} from "../../../shared/sections.ts";
+import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
 import { clearSecret, setSecret } from "./llmSecrets.svelte";
 import { v4 } from "uuid";
 import { writeEntries } from "./mutationValidation";
@@ -139,78 +131,6 @@ function refuseChatFieldWrite(prop: string): never {
 /** Whether `kind` is held by the records (the save loop's settings kinds). */
 export function isRecordKind(kind: string): kind is RecordKind {
     return recordKinds.has(kind);
-}
-
-/** The root field of each record that is one value (`botPresets` is the `presets` record, ...). */
-export const RECORD_ROOT_FIELDS: Readonly<Record<string, string>> = {
-    presets: "botPresets",
-    modules: "modules",
-    plugins: "plugins",
-    pluginStorage: "pluginCustomStorage",
-    ...Object.fromEntries(
-        Object.entries(COLLECTION_FIELDS).filter(([kind]) => !Object.hasOwn(COLLECTION_SELECTION_FIELDS, kind)),
-    ),
-};
-
-/** The selectable collections: the record is `{ items, selectedId }`, the root has two fields. */
-export const SELECTABLE_ROOT_FIELDS: Readonly<Record<string, { items: string; selectedId: string }>> =
-    Object.fromEntries(
-        Object.entries(COLLECTION_SELECTION_FIELDS).map(([kind, selectedId]) => [
-            kind,
-            { items: COLLECTION_FIELDS[kind as CollectionKind], selectedId },
-        ]),
-    );
-
-/**
- * Takes the record fields out of a database object that has no record accessors yet (boot's
- * assembled object, a test fixture): each own data property of a record field is removed from
- * `raw`, and the records it describes are returned for `initializeRecords` (a section from the
- * section fields present, in `SECTION_FIELDS` order; a selectable collection from its two fields).
- */
-export function takeRecordFields(raw: Record<string, unknown>): RecordFields {
-    const fields: RecordFields = {};
-    const take = (key: string): { found: boolean; value: unknown } => {
-        const descriptor = Object.getOwnPropertyDescriptor(raw, key);
-        if (!descriptor || !("value" in descriptor)) {
-            return { found: false, value: undefined };
-        }
-        delete raw[key];
-        return { found: true, value: descriptor.value };
-    };
-    for (const section of Object.values(SECTION_KIND) as SectionKind[]) {
-        const record: Record<string, unknown> = {};
-        let any = false;
-        for (const field of SECTION_FIELDS[section] as readonly string[]) {
-            const { found, value } = take(field);
-            if (found) {
-                any = true;
-                if (value !== undefined) {
-                    record[field] = value;
-                }
-            }
-        }
-        if (any) {
-            fields[section] = record;
-        }
-    }
-    for (const [kind, field] of Object.entries(RECORD_ROOT_FIELDS)) {
-        const { found, value } = take(field);
-        if (found && value !== undefined) {
-            fields[kind as RecordKind] = value;
-        }
-    }
-    for (const [kind, names] of Object.entries(SELECTABLE_ROOT_FIELDS)) {
-        const items = take(names.items);
-        const selectedId = take(names.selectedId);
-        if (items.found || selectedId.found) {
-            fields[kind as RecordKind] = { items: items.value ?? [], selectedId: selectedId.value ?? null };
-        }
-    }
-    const characters = take(CHARACTERS);
-    if (characters.found) {
-        fields.characters = characters.value;
-    }
-    return fields;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3210,7 +3130,7 @@ function rawList(): CharacterObject[] {
     return list;
 }
 
-function requireNewId(list: readonly CharacterObject[], chaId: unknown, replacing = -1): string {
+function requireNewId(list: readonly CharacterObject[], chaId: unknown, replacing: number): string {
     if (typeof chaId !== "string" || chaId === "") {
         throw new TypeError("characters: a character needs a chaId");
     }
@@ -3299,22 +3219,6 @@ function changeMembership(change: () => readonly string[]) {
 /** The selection's hook, untracked (it reconciles `$state`; a caller may be inside a `$derived`). */
 function runMembershipHook() {
     untrack(() => membershipHook?.());
-}
-
-/** Appends a character (a detached, checked object with a new `chaId`); returns its index. */
-export function insertCharacterRecord(value: CharacterObject): number {
-    let index = -1;
-    changeMembership(() => {
-        const list = rawList();
-        const chaId = requireNewId(list, value.chaId);
-        // A new record (an id created again included): its stamps start afresh, before its values are adopted.
-        renewStamps(characterOwner(chaId));
-        const stored = storedCharacter(value, chaId, undefined);
-        index = list.length;
-        list.push(stored);
-        return [chaId];
-    });
-    return index;
 }
 
 /**

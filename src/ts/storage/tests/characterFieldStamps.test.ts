@@ -7,7 +7,7 @@ import {
     characterData,
     characterFieldStamp,
     initializeRecords,
-    insertCharacterRecord,
+    insertCharacterRecords,
     moveRecordListItem,
     patchRawCharacter,
     removeCharacterRecords,
@@ -123,7 +123,7 @@ describe("the raw paths", () => {
         expect(Object.keys(after).every((field) => after[field] !== before[field])).toBe(true);
 
         before = stamps("a");
-        insertCharacterRecord({ chaId: "b", name: "B", lore: [] });
+        insertCharacterRecords([{ chaId: "b", name: "B", lore: [] }]);
         expect(stamp("b", "name")).not.toBe(before.name);
         expect(stamp("b", "lore")).toBe(stamp("b", "name"));
         expect(stamps("a")).toEqual(before);
@@ -146,7 +146,7 @@ describe("the raw paths", () => {
         // Deleted and created again with the same id: a new record, no stamp of the old one.
         before = stamps("b");
         removeCharacterRecords(["b"]);
-        insertCharacterRecord({ chaId: "b", name: "B3", lore: [] });
+        insertCharacterRecords([{ chaId: "b", name: "B3", lore: [] }]);
         after = stamps("b");
         expect(Object.keys(after).every((field) => after[field] !== before[field])).toBe(true);
         expect(cacheable("b")).toBe(true);
@@ -173,7 +173,7 @@ describe("plain JSON written into a character is copied", () => {
         pushed.n = 6;
         expect(raw("a").rows).toEqual([{ n: 1 }, { n: 5 }]);
         const whole = { chaId: "b", name: "B", rows: [{ n: 1 }] };
-        insertCharacterRecord(whole);
+        insertCharacterRecords([whole]);
         whole.rows[0].n = 7;
         expect(raw("b").rows).toEqual([{ n: 1 }]);
         // An own `__proto__` key and a sparse array survive the copy as JSON.stringify sees them.
@@ -357,7 +357,7 @@ describe("retained wrappers and failed preparations", () => {
         // Across characters too, and through the insertion path.
         b.reloadKeys = { nested: rawPayload };
         b.reloadKeys.nested.n = 9;
-        insertCharacterRecord({ chaId: "c", name: "C", reloadKeys: { deep: [rawPayload] } });
+        insertCharacterRecords([{ chaId: "c", name: "C", reloadKeys: { deep: [rawPayload] } }]);
         raw("c").reloadKeys.deep[0].n = 10;
         expect(raw("a").payload).toEqual({ n: 1 });
         // A plain key stays raw (the render key's ordinary use).

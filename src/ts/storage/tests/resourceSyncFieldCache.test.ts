@@ -261,7 +261,7 @@ describe("cache reuse", () => {
 
         // A character created without `emotionImages`: the canonical default is written into the
         // mirror raw before the send, as a frozen list that later edits replace.
-        records.insertCharacterRecord({ chaId: "n", name: "New", type: "character" });
+        records.insertCharacterRecords([{ chaId: "n", name: "New", type: "character" }]);
         await flush();
         expect(fake.data("characters", "n").emotionImages).toEqual([]);
         expect(records.isFrozenAssetList(c("n").emotionImages)).toBe(true);
@@ -427,7 +427,7 @@ describe("every write path saves the mirror's text", () => {
         records.removeCharacterRecords(["a"]);
         await flush();
         expect(fake.data("characters", "a")).toBeNull();
-        records.insertCharacterRecord({ chaId: "a", name: "created again", type: "character", assets: big(5) });
+        records.insertCharacterRecords([{ chaId: "a", name: "created again", type: "character", assets: big(5) }]);
         await flush();
         expect(fake.data("characters", "a")).toEqual(
             plain(normalizeCharacter({ chaId: "a", name: "created again", type: "character", assets: big(5) })),

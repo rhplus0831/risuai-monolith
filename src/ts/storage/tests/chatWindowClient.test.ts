@@ -88,7 +88,7 @@ describe("windowed chat open, ownership transfer, and lazy heavy metadata", () =
         const records = await import("../records.svelte");
         const characterStore = await import("../characterStore.svelte");
         const boot = server.store.readKinds([characters], { chatSummaries: true });
-        records.initializeRecords(records.takeRecordFields({ characters: boot.kinds.characters.map((r) => r.data) }));
+        records.initializeRecords({ characters: boot.kinds.characters.map((r) => r.data) });
         chat.seedChats(boot.chatSummaries!, boot.chatOrders!);
         chat.assembleChats(characterStore.characterList() as any, boot.chatSummaries!, boot.chatOrders!);
 

@@ -56,9 +56,7 @@ export async function boot(server?: StoreBackedServer) {
     const read = server.store.readKinds([characters], { chats: true });
     // The characters are records, installed as `loadData` installs them, so the selection (by id)
     // sees them.
-    records.initializeRecords(
-        records.takeRecordFields({ characters: read.kinds.characters.map((record) => record.data) }),
-    );
+    records.initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
     chat.seedChats(read.chats!, read.chatOrders!);
     chat.assembleChats(characterStore.characterList() as any, read.chats!, read.chatOrders!);
     chat.initializeChats();

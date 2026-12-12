@@ -6,7 +6,7 @@ import {
     characterFieldPlain,
     characterFieldStamp,
     initializeRecords,
-    insertCharacterRecord,
+    insertCharacterRecords,
     isFrozenAssetList,
     isRecordWrapper,
     moveRecordListItem,
@@ -240,7 +240,7 @@ describe("a whole-field write", () => {
         expect(plain(a.additionalAssets)).toEqual([tuple("defined")]);
 
         const inserted = { chaId: "b", name: "B", additionalAssets: [tuple("b")], ccAssets: [icon("b")] };
-        insertCharacterRecord(inserted);
+        insertCharacterRecords([inserted]);
         expect(Object.isFrozen(inserted.additionalAssets)).toBe(false);
         expect(Object.isFrozen(inserted.ccAssets[0])).toBe(false);
         expect(isFrozenAssetList(byId("b").additionalAssets)).toBe(true);
@@ -524,7 +524,7 @@ describe("retained wrappers and values", () => {
         expect(wrapperFieldStamp(held)).toBe(stamp("a", "additionalAssets"));
         // Deleted and created again: the retained element wrapper is gone, a fresh one reads the new record.
         removeCharacterRecords(["a"]);
-        insertCharacterRecord({ chaId: "a", name: "new", additionalAssets: [tuple("fresh")] });
+        insertCharacterRecords([{ chaId: "a", name: "new", additionalAssets: [tuple("fresh")] }]);
         expect(plain(byId("a").additionalAssets)).toEqual([tuple("fresh")]);
         expect(isFrozenAssetList(byId("a").additionalAssets)).toBe(true);
     });

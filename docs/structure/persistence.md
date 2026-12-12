@@ -375,8 +375,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   `pnpm --silent test:agent src/ts/storage/tests/characterVersions.test.ts shared/tests/characterVersions.test.ts`.
 - `src/ts/storage/tests/mutationStoresHarness.ts` boots mutation tests through `installBootRecords` against
   [`StoreBackedServer`](resource-sync.md#tests).
-- `src/ts/storage/tests/installFlatDatabase.ts` installs flat fixtures into the records. `installFlatDatabaseWithChats`
-  also assembles legacy chats.
+- `src/ts/storage/tests/installFlatDatabase.ts` uses `takeRecordFields.ts` to split flat fixtures by record.
+  `installFlatDatabaseWithChats` also assembles legacy chats.
 - `src/ts/storage/tests/reactiveProbe.svelte.ts` checks tracked reads and untracked writes with runes.
 - `src/ts/storage/tests/derivedProbe.svelte.ts` runs a callback as a `$derived` body.
 - `src/ts/storage/tests/bootSnapshot.test.ts` pins server-normalized defaults. For an intentional change, update the

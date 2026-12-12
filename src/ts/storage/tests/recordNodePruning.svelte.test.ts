@@ -7,7 +7,7 @@ import {
     characterData,
     characterFieldStamp,
     initializeRecords,
-    insertCharacterRecord,
+    insertCharacterRecords,
     patchRawCharacter,
     recordData,
     removeCharacterRecords,
@@ -81,7 +81,7 @@ function detachedAndReadded(remove: () => void, nestedFollows = true) {
     expect(() => (entry.x = 9)).toThrow(DetachedWrapperError);
     expect(byId("a")).toBeUndefined();
     notified = [];
-    insertCharacterRecord({ chaId: "a", name: "A2", lore: [{ x: 5 }] });
+    insertCharacterRecords([{ chaId: "a", name: "A2", lore: [{ x: 5 }] }]);
     const stampBefore = characterFieldStamp("a", "lore");
     expect(element.name).toBe("A2");
     const fresh = byId("a");
@@ -409,7 +409,7 @@ describe("raw changes and truncations inside comparators and teardowns", () => {
             expect(byId("a").lore[0]).toBeDefined();
             byId("a").name = "A2";
             expect(raw("a").name).toBe("A2");
-            insertCharacterRecord({ chaId: "c", name: "C" });
+            insertCharacterRecords([{ chaId: "c", name: "C" }]);
             expect(characterData().map((entry) => entry.chaId)).toEqual(["a", "c"]);
             expect(1 in characterData()).toBe(true);
         } finally {
@@ -420,8 +420,8 @@ describe("raw changes and truncations inside comparators and teardowns", () => {
     it("the trim after a tick keeps a character re-added before it", async () => {
         initializeRecords({ characters: [character("a"), character("b")] });
         removeCharacterRecords(["b"]);
-        insertCharacterRecord({ chaId: "b", name: "B2" });
-        insertCharacterRecord({ chaId: "c", name: "C" });
+        insertCharacterRecords([{ chaId: "b", name: "B2" }]);
+        insertCharacterRecords([{ chaId: "c", name: "C" }]);
         await tick();
         const data = characterData();
         expect(data.map((entry) => entry.chaId)).toEqual(["a", "b", "c"]);

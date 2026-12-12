@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
 import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 import { warmModules } from "../storage/tests/mutationStoresHarness";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
@@ -125,7 +126,7 @@ async function boot() {
     const { flushSync } = await import("svelte");
     const read = server.store.readKinds([characters], { chatSummaries: true });
     records.initializeRecords(
-        records.takeRecordFields({
+        takeRecordFields({
             characters: read.kinds.characters.map((record) => record.data),
             translatorPresets: [JSON.parse(JSON.stringify(TP1)), JSON.parse(JSON.stringify(TP2))],
             translatorPresetId: "tp1",
