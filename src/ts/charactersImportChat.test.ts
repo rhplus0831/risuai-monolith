@@ -337,10 +337,10 @@ describe("importChat writes the character selected when the dialog opened", () =
     });
 
     it.each([
-        [{ message: [{ role: "user", data: 42 }] }, "message.data must be a string"],
-        [{ message: [{ role: "assistant", data: "two" }] }, "message.role must be user or char"],
-        [{ fmIndex: "0" }, "chat.fmIndex must be a number"],
-    ] as const)("refuses an invalid second chat before writing v2 folders or chats (%s)", async (fields, error) => {
+        ["message.data", { message: [{ role: "user", data: 42 }] }, "message.data must be a string"],
+        ["message.role", { message: [{ role: "assistant", data: "two" }] }, "message.role must be user or char"],
+        ["fmIndex", { fmIndex: "0" }, "chat.fmIndex must be a number"],
+    ] as const)("rejects a bad %s in chat 2 before writing v2 folders or chats", async (_, fields, error) => {
         const { run, alpha, chatsOf, character, sync, serverText } = await boot();
         const chatsBefore = chatsOf(alpha);
         const foldersBefore = plain(character(alpha).chatFolders);

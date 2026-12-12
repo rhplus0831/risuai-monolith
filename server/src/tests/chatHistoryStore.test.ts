@@ -861,7 +861,7 @@ it("derives memo presence without changing the schema and tolerates damaged memo
     await expect(readCapture(history, saved.id)).rejects.toMatchObject({ code: "corrupt" });
 });
 
-it.each([undefined, {}])("does not advertise absent or empty memos", (memos) => {
+it.each([undefined, {}])("reports hasMemos as false for memos=%s", (memos) => {
     const { store, history } = fixture();
     seed(store, chat({ memos }));
     expect(capture(history).hasMemos).toBe(false);

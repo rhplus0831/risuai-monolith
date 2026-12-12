@@ -317,9 +317,9 @@ describe("structured memory card", () => {
     });
 
     it.each([
-        { behavior: "keeps the volatile entry anchor-free without a story date", date: undefined, apart: true },
-        { behavior: "keeps the volatile entry anchor-free with joined placement", date: storyDate, apart: false },
-    ])("$behavior", async ({ date, apart }) => {
+        { scenario: "without a story date", date: undefined, apart: true },
+        { scenario: "with joined placement", date: storyDate, apart: false },
+    ])("keeps the volatile entry anchor-free $scenario", async ({ date, apart }) => {
         const event = datedEvent("old", "(2 days ago) Bridge crossing");
         const card = await spentCard(characters, {
             maximum: 1000,

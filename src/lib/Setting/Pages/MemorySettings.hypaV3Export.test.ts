@@ -133,29 +133,29 @@ describe("the HypaV3 preset export", () => {
         expect(file.data.settings).toMatchObject({ memoryTokensRatio: 0.35, queryChatCount: 7, gapConfirmTokens: 0 });
     });
 
-    it.each([{ refusal: Array.from({ length: 65 }, (_, i) => `Phrase ${i}`) }, { format: ["x".repeat(257)] }])(
-        "refuses an oversized screening list without adding or selecting a preset",
-        async (screening) => {
-            const page = render();
-            const { items, selectedId } = settings.hypaV3Presets;
-            const ids = items.map((preset) => preset.id);
-            const file = {
-                type: "risu",
-                ver: 1,
-                data: { name: "Over limit", settings: { structured: { screening } } },
-            };
-            mocks.selectSingleFile.mockResolvedValueOnce({
-                name: "import.json",
-                data: Buffer.from(JSON.stringify(file)),
-            });
-            page.importButton().click();
-            await settle();
-            expect(mocks.alertError).toHaveBeenCalledWith(expect.stringMatching(/64.*256/));
-            expect(mocks.alertNormal).not.toHaveBeenCalled();
-            expect(settings.hypaV3Presets.items.map((preset) => preset.id)).toEqual(ids);
-            expect(settings.hypaV3Presets.selectedId).toBe(selectedId);
-        },
-    );
+    it.each([
+        { limit: "65 refusal phrases", screening: { refusal: Array.from({ length: 65 }, (_, i) => `Phrase ${i}`) } },
+        { limit: "a 257-character format phrase", screening: { format: ["x".repeat(257)] } },
+    ])("refuses $limit without adding or selecting a preset", async ({ screening }) => {
+        const page = render();
+        const { items, selectedId } = settings.hypaV3Presets;
+        const ids = items.map((preset) => preset.id);
+        const file = {
+            type: "risu",
+            ver: 1,
+            data: { name: "Over limit", settings: { structured: { screening } } },
+        };
+        mocks.selectSingleFile.mockResolvedValueOnce({
+            name: "import.json",
+            data: Buffer.from(JSON.stringify(file)),
+        });
+        page.importButton().click();
+        await settle();
+        expect(mocks.alertError).toHaveBeenCalledWith(expect.stringMatching(/64.*256/));
+        expect(mocks.alertNormal).not.toHaveBeenCalled();
+        expect(settings.hypaV3Presets.items.map((preset) => preset.id)).toEqual(ids);
+        expect(settings.hypaV3Presets.selectedId).toBe(selectedId);
+    });
 
     it("imports its own export as a new preset with a fresh id and selects it", async () => {
         const page = render();

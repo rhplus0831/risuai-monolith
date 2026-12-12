@@ -110,10 +110,16 @@ describe("trigger value limits", () => {
     });
 
     it.each([
-        ef("v2SetArrayVar", { var: "a", ...at(4), ...v("fifth") }),
-        ef("v2SetDictVar", { var: "a", varType: "var", key: "4", keyType: "value", ...v("fifth") }),
-        ef("v2SetDictVar", { var: "a", varType: "var", key: "length", keyType: "value", ...v("5") }),
-    ])("blocks sparse extension in $type ($#) without a fallback write", async (edit) => {
+        ["an array index", ef("v2SetArrayVar", { var: "a", ...at(4), ...v("fifth") })],
+        [
+            "a numeric dictionary key",
+            ef("v2SetDictVar", { var: "a", varType: "var", key: "4", keyType: "value", ...v("fifth") }),
+        ],
+        [
+            "the length key",
+            ef("v2SetDictVar", { var: "a", varType: "var", key: "length", keyType: "value", ...v("5") }),
+        ],
+    ] as const)("blocks sparse extension via %s without a fallback write", async (_, edit) => {
         const h = harness({ limits, triggers: [trig([setVar("a", "=", "[]"), edit])] });
         await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
         expect(h.varWrites).toEqual([["a", "[]"]]);
