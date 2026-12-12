@@ -1,4 +1,5 @@
 import { untrack } from "svelte";
+import { assetExtension, assetMimeType } from "../../shared/assetMime.ts";
 import type { RisuModule } from "./process/modules";
 import {
     characterFieldPlain,
@@ -13,6 +14,18 @@ type AssetList = readonly (readonly [string, string, string])[];
 const characterNames = new WeakMap<AssetList, { stamp: number; names: readonly string[] }>();
 const moduleNames = new WeakMap<AssetList, readonly string[]>();
 const frozenNames = new WeakMap<AssetList, readonly string[]>();
+
+/** Imported V3 assets can name their extension "unknown". Use the stored key for those and older pairs. */
+export function assetPreviewKind(asset: readonly string[]) {
+    const key = asset[1];
+    if (typeof key !== "string") return null;
+    const ext = asset[2];
+    const mime = assetMimeType(typeof ext === "string" && ext && ext !== "unknown" ? ext : assetExtension(key));
+    if (mime.startsWith("image/")) return "image";
+    if (mime === "video/mp4") return "video";
+    if (mime === "audio/mpeg") return "audio";
+    return null;
+}
 
 /** Keep the source index of every imported tuple, including one without a searchable name. */
 function searchName(asset: AssetList[number]): string {

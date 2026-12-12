@@ -343,6 +343,8 @@ files. Both document the dispatch to the card, preset and module importers.
 - Use `matchingAssetIndices` with normalized names and query. An imported tuple with a missing or non-string name
   contributes an empty search name so the remaining rows keep their indices. `CharConfig` and `ModuleMenu` keep rename
   rows visible while their own list replacement is current.
+- `AssetInput` and `ModuleMenu` check `assetPreviewKind` before mounting `LazyFileSrc`. Both preview images and MP4, and
+  the module editor also previews MP3. Other rows retain their names and actions without loading the file.
 - Module assets and character asset/emotion lists are immutable. Replace the whole list and copy the renamed tuple.
 - The editor rows address source indices. Never carry a row index across an owner or list replacement; the sticker
   picker reads the current tuple. `AssetInput` selects but does not rename rows.

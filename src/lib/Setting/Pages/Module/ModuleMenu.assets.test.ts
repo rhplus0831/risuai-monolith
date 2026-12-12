@@ -140,6 +140,12 @@ describe("additional-asset preview sources", () => {
         ["Image", "assets/image.png", "png"],
         ["Video", "assets/video.mp4", "mp4"],
         ["Audio", "assets/audio.mp3", "mp3"],
+        ["Logo", "assets/logo.svg", "svg"],
+        ["Photo", "assets/photo.AVIF", ""],
+        ["Imported", "assets/import.jpg", "unknown"],
+        ["Font", "assets/font.woff2", "woff2"],
+        ["Styles", "assets/style.css", "css"],
+        ["Clip", "assets/clip.webm", "webm"],
     ];
 
     it.each(["module", "sticker"] as const)(
@@ -149,7 +155,7 @@ describe("additional-asset preview sources", () => {
             const observer = globalThis.IntersectionObserver;
             try {
                 globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver;
-                render(kind, media);
+                const view = render(kind, media);
                 await tick();
 
                 const widths = Object.fromEntries(
@@ -157,9 +163,18 @@ describe("additional-asset preview sources", () => {
                 );
                 expect(widths).toStrictEqual({
                     "assets/image.png": 256,
+                    "assets/logo.svg": 256,
+                    "assets/photo.AVIF": 256,
+                    "assets/import.jpg": 256,
                     "assets/video.mp4": undefined,
                     ...(kind === "module" ? { "assets/audio.mp3": undefined } : {}),
                 });
+                if (kind === "module") {
+                    expect(rowNames(kind)).toEqual(media.map(([name]) => name));
+                } else {
+                    click(button("Clip")!);
+                    expect(view.onSelect).toHaveBeenCalledExactlyOnceWith(media.at(-1));
+                }
             } finally {
                 globalThis.IntersectionObserver = observer;
             }

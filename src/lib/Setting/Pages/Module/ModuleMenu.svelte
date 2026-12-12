@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy, untrack } from "svelte";
-    import { matchingAssetIndices, moduleAssetNames } from "src/ts/assetList";
+    import { assetPreviewKind, matchingAssetIndices, moduleAssetNames } from "src/ts/assetList";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { language } from "src/lang";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -17,7 +17,7 @@
     import { downloadFile } from "src/ts/globalApi.svelte";
     import { alertNormal, alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/regexFiles";
-    import { ASSET_LIST_PAGE, assetExtension, selectMultipleFile, selectMultipleFileHandles } from "src/ts/util";
+    import { ASSET_LIST_PAGE, selectMultipleFile, selectMultipleFileHandles } from "src/ts/util";
     import { savePickedFiles } from "src/ts/storage/assetQueue";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -439,7 +439,7 @@
                 {:else}
                     {#each assetIndices as index}
                         {@const assets = currentModule.assets[index]}
-                        {@const extension = assetExtension(assets)}
+                        {@const preview = settings.ui.useAdditionalAssetsPreview && assetPreviewKind(assets)}
                         <tr>
                             <td
                                 class="font-medium truncate"
@@ -449,18 +449,15 @@
                                     local: () => currentModule.assets === renamedList,
                                 }}
                             >
-                                {#if settings.ui.useAdditionalAssetsPreview}
-                                    <LazyFileSrc
-                                        path={assets[1]}
-                                        thumbnailSize={extension === "mp4" || extension === "mp3" ? undefined : 256}
-                                    >
+                                {#if preview}
+                                    <LazyFileSrc path={assets[1]} thumbnailSize={preview === "image" ? 256 : undefined}>
                                         {#snippet children(src)}
-                                            {#if extension === "mp4"}
+                                            {#if preview === "video"}
                                                 <!-- svelte-ignore a11y_media_has_caption -->
                                                 <video controls class="mt-2 px-2 w-full m-1 rounded-md"
                                                     ><source {src} type="video/mp4" /></video
                                                 >
-                                            {:else if extension === "mp3"}
+                                            {:else if preview === "audio"}
                                                 <audio controls class="mt-2 px-2 w-full h-16 m-1 rounded-md" loop
                                                     ><source {src} type="audio/mpeg" /></audio
                                                 >

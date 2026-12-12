@@ -1,12 +1,12 @@
 <script lang="ts">
     import { untrack } from "svelte";
-    import { characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
+    import { assetPreviewKind, characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
     import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
-    import { FileMusicIcon, PlusIcon } from "@lucide/svelte";
+    import { FileIcon, FileMusicIcon, PlusIcon } from "@lucide/svelte";
     import { alertError } from "src/ts/alert";
     import { savePickedFiles } from "src/ts/storage/assetQueue";
-    import { ASSET_LIST_PAGE, assetExtension, selectMultipleFileHandles } from "src/ts/util";
+    import { ASSET_LIST_PAGE, selectMultipleFileHandles } from "src/ts/util";
     import Button from "../UI/GUI/Button.svelte";
     import LazyFileSrc from "../UI/GUI/LazyFileSrc.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -99,15 +99,19 @@
     {#if currentCharacter.additionalAssets}
         {#each assetIndices as index}
             {@const additionalAsset = currentCharacter.additionalAssets[index]}
-            {@const extension = assetExtension(additionalAsset)}
+            {@const preview = assetPreviewKind(additionalAsset)}
             <button
                 onclick={() => {
                     onSelect(additionalAsset);
                 }}
             >
-                {#if extension === "mp3"}
+                {#if !preview || preview === "audio"}
                     <div class="w-16 h-16 m-1 rounded-md bg-slate-500 flex flex-col justify-center items-center">
-                        <FileMusicIcon />
+                        {#if preview === "audio"}
+                            <FileMusicIcon />
+                        {:else}
+                            <FileIcon />
+                        {/if}
                         <div class="w-16 px-1 text-ellipsis whitespace-nowrap overflow-hidden">
                             {additionalAsset[0]}
                         </div>
@@ -116,10 +120,10 @@
                     <LazyFileSrc
                         path={additionalAsset[1]}
                         class="w-16 h-16 m-1"
-                        thumbnailSize={extension === "mp4" ? undefined : 256}
+                        thumbnailSize={preview === "image" ? 256 : undefined}
                     >
                         {#snippet children(src)}
-                            {#if extension === "mp4"}
+                            {#if preview === "video"}
                                 <!-- svelte-ignore a11y_media_has_caption -->
                                 <video class="w-16 h-16 rounded-md"><source {src} type="video/mp4" /></video>
                             {:else}
