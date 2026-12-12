@@ -280,6 +280,35 @@ describe("plugin updates through globalFetch", () => {
     const bytes = (text: string) => ({ ok: true, status: 200, headers: {}, data: new TextEncoder().encode(text) });
     beforeEach(() => vi.mocked(globalFetch).mockClear());
 
+    it("reuses a current version for one minute and rechecks an edited URL or installed version", async () => {
+        const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+        const fetch = vi.mocked(globalFetch);
+        fetch.mockResolvedValue(bytes("//@version 1.0.0"));
+        const plugin = { name: "cache_check", updateURL, versionOfPlugin: "1.0.0" } as RisuPlugin;
+        try {
+            for (let i = 0; i < 3; i++) await expect(checkPluginUpdate(plugin)).resolves.toBeUndefined();
+            expect(fetch).toHaveBeenCalledTimes(1);
+            now.mockReturnValue(61_000);
+            await checkPluginUpdate(plugin);
+            expect(fetch).toHaveBeenCalledTimes(2);
+            plugin.versionOfPlugin = "0.9.0";
+            expect(await checkPluginUpdate(plugin)).toEqual({ version: "1.0.0", updateURL });
+            plugin.updateURL = updateURL + "?source=changed";
+            expect(await checkPluginUpdate(plugin)).toEqual({ version: "1.0.0", updateURL: plugin.updateURL });
+            expect(fetch).toHaveBeenCalledTimes(4);
+        } finally {
+            now.mockRestore();
+            fetch.mockReset();
+        }
+    });
+
+    it("retries an unreadable update header on the next check", async () => {
+        const plugin = { name: "retry_check", updateURL, versionOfPlugin: "1.0.0" } as RisuPlugin;
+        vi.mocked(globalFetch).mockResolvedValueOnce(bytes("")).mockResolvedValueOnce(bytes("//@version 2.0.0"));
+        expect(await checkPluginUpdate(plugin)).toBeUndefined();
+        expect(await checkPluginUpdate(plugin)).toEqual({ version: "2.0.0", updateURL });
+    });
+
     it("reads the newer version from the first bytes of the update URL", async () => {
         vi.mocked(globalFetch).mockResolvedValueOnce({
             ...bytes("//@name version_probe\n//@version 1.2.0\n"),

@@ -130,6 +130,25 @@ afterEach(() => {
 });
 
 describe("the reload after a remote plugins change", () => {
+    it("compares plugin scripts without serializing their source on remote argument changes", async () => {
+        const script = "/* unchanged source */";
+        settings.plugins = [plugin("script-compare", { script })];
+        await loadPlugins();
+        settings.plugins = [plugin("script-compare", { script, realArg: { value: "changed" } })];
+        const stringify = vi.spyOn(JSON, "stringify");
+        remoteChange();
+        const copies = stringify.mock.results.filter(
+            ({ value }) => typeof value === "string" && value.includes(script),
+        );
+        stringify.mockRestore();
+        await settle();
+        expect(copies).toHaveLength(0);
+        expect(loads()).toEqual([["script-compare"]]);
+        settings.plugins[0].script += "!";
+        remoteChange();
+        await settle();
+        expect(loads()).toEqual([["script-compare"], ["script-compare"]]);
+    });
     it("reloads once with the new list when a remote change disables a loaded plugin, resetting the hooks first", async () => {
         settings.plugins = [plugin("a1"), plugin("a2")];
         await loadPlugins();

@@ -68,20 +68,6 @@ function getV3PluginInstance(name: string) {
 
 export type { RisuPlugin } from "../../../shared/plugins.ts";
 
-export async function createBlankPlugin() {
-    await importPlugin(
-        `
-//@name New Plugin
-//@display-name New Plugin Display Name
-//@api 3.0
-//@arg example_arg string
-
-Risuai.log("Hello from New Plugin!");
-`.trim(),
-        { skipPermissionReview: true },
-    );
-}
-
 const compareVersions = (v1: string, v2: string): 0 | 1 | -1 => {
     const v1parts = v1.split(".").map(Number);
     const v2parts = v2.split(".").map(Number);
@@ -95,22 +81,24 @@ const compareVersions = (v1: string, v2: string): 0 | 1 | -1 => {
     return 0;
 };
 
-const updateCache = new Map<string, { version: string; updateURL: string } | undefined>();
+// A remounted row can reuse a valid version check. Never cache failures or missing headers.
+const updateCache = new Map<string, { installed: string; version: string; updateURL: string; at: number }>();
+const UPDATE_CACHE_LIMIT = 128;
+const UPDATE_CHECK_TTL = 60_000;
 
 export const checkPluginUpdate = async (plugin: RisuPlugin) => {
     try {
-        if (!plugin.updateURL) {
-            return;
+        const { name, updateURL } = plugin;
+        if (!updateURL) return;
+        const installed = plugin.versionOfPlugin || "0.0.0";
+        const cached = updateCache.get(name);
+        if (cached && cached.updateURL === updateURL && cached.installed === installed) {
+            if (compareVersions(cached.version, installed) === 1) return { version: cached.version, updateURL };
+            const age = Date.now() - cached.at;
+            if (age >= 0 && age < UPDATE_CHECK_TTL) return;
         }
 
-        if (updateCache.has(plugin.name)) {
-            const cached = updateCache.get(plugin.name);
-            if (compareVersions(cached.version, plugin.versionOfPlugin || "0.0.0") === 1) {
-                return cached;
-            }
-        }
-
-        const response = await globalFetch(plugin.updateURL, {
+        const response = await globalFetch(updateURL, {
             method: "GET",
             headers: {
                 Range: "bytes=0-512",
@@ -123,17 +111,17 @@ export const checkPluginUpdate = async (plugin: RisuPlugin) => {
             const versioRegex = /\/\/@version\s+([^\s]+)/;
             const match = text.match(versioRegex);
             if (match && match[1]) {
-                const latestVersion = match[1].trim();
-                if (compareVersions(latestVersion, plugin.versionOfPlugin || "0.0.0") === 1) {
-                    updateCache.set(plugin.name, {
-                        version: latestVersion,
-                        updateURL: plugin.updateURL,
-                    });
-                    return {
-                        version: latestVersion,
-                        updateURL: plugin.updateURL,
-                    };
-                }
+                if (
+                    plugin.name !== name ||
+                    plugin.updateURL !== updateURL ||
+                    (plugin.versionOfPlugin || "0.0.0") !== installed
+                )
+                    return;
+                const version = match[1].trim();
+                updateCache.delete(name);
+                if (updateCache.size >= UPDATE_CACHE_LIMIT) updateCache.delete(updateCache.keys().next().value!);
+                updateCache.set(name, { installed, version, updateURL, at: Date.now() });
+                if (compareVersions(version, installed) === 1) return { version, updateURL };
             }
         }
     } catch (error) {
@@ -582,21 +570,32 @@ async function reportUnsupportedPlugins(plugins: readonly RisuPlugin[]): Promise
  * the entries that load here (`pluginLoadsHere`) in list order; changing that order changes the
  * signature too.
  */
-function loadSignature(plugins: readonly RisuPlugin[]): string {
-    return JSON.stringify(
-        plugins.map((p) => [
+function loadSignature(plugins: readonly RisuPlugin[]) {
+    // Scripts are immutable strings. Keep the exact source without copying it into a JSON string.
+    return plugins.map((p) => ({
+        script: p.script,
+        options: JSON.stringify([
             p.name,
-            p.script,
             p.scriptLanguage,
             p.allowedIPC ?? [],
             p.chatInstances === true,
             pluginInstanceLocalKeys(p),
         ]),
-    );
+    }));
 }
 
 /** The running load signature: null before the first load, during replacement, or after a failed replacement. */
-let appliedSignature: string | null = null;
+let appliedSignature: ReturnType<typeof loadSignature> | null = null;
+
+function matchesApplied(plugins: readonly RisuPlugin[]) {
+    const applied = appliedSignature;
+    return (
+        applied !== null &&
+        applied.length === plugins.length &&
+        loadSignature(plugins).every((p, i) => p.script === applied[i].script && p.options === applied[i].options)
+    );
+}
+
 let pendingLocalLoads = 0;
 const reloadWaiters: ((outcome: PluginReloadOutcome) => void)[] = [];
 let resolveBootPluginLoad!: (outcome: PluginReloadOutcome) => void;
@@ -735,7 +734,7 @@ function watchRemotePlugins() {
     watchingRemotePlugins = true;
     const reloadIfLoadChanged = () => {
         // A change to a plugin that does not load here, or to what is read live, changes nothing loaded.
-        if (pendingLocalLoads === 0 && loadSignature(loadablePlugins()) === appliedSignature) {
+        if (pendingLocalLoads === 0 && matchesApplied(loadablePlugins())) {
             return;
         }
         requestDeferredReload();
@@ -751,7 +750,7 @@ function watchRemotePlugins() {
         for (const { name } of plugins) {
             if (reactivated.includes(name)) reactivateDevicePlugin(name);
         }
-        if (pendingLocalLoads === 0 && loadSignature(plugins) === appliedSignature) {
+        if (pendingLocalLoads === 0 && matchesApplied(plugins)) {
             // An already loaded guest can be kept when its temporary load became permanent.
             followDevicePluginStartups(plugins);
         } else {
@@ -800,7 +799,7 @@ export function reloadPluginsWhenIdle(): Promise<PluginReloadOutcome> {
 }
 
 function loadablePlugins(): RisuPlugin[] {
-    return safeStructuredClone(settings.plugins.filter(pluginLoadsHere));
+    return settings.plugins.filter(pluginLoadsHere);
 }
 
 // Plugin record changes (an entry added, removed, renamed, enabled or disabled, or its API version
@@ -845,13 +844,13 @@ function queueDeferredCheck() {
                 return;
             }
             const plugins = loadablePlugins();
-            if (!deferredForced && reloadWaiters.length === 0 && loadSignature(plugins) === appliedSignature) {
+            if (!deferredForced && reloadWaiters.length === 0 && matchesApplied(plugins)) {
                 followDevicePluginStartups(plugins);
                 return;
             }
             deferredForced = false;
             // Synchronous from the idle check to the hook reset.
-            await applyPluginLoad(plugins);
+            await applyPluginLoad(safeStructuredClone(plugins));
         });
         pluginReload = reload.catch(() => {});
         void reload

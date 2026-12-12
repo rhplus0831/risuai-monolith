@@ -130,7 +130,6 @@ export function createBootMock<K extends keyof BootModules>(
             hubAdditionalHTML: writable(""),
         },
         plugins: {
-            createBlankPlugin: vi.fn<BootModules["plugins"]["createBlankPlugin"]>(),
             updatePlugin: vi.fn<BootModules["plugins"]["updatePlugin"]>(),
             importPlugin: vi.fn<BootModules["plugins"]["importPlugin"]>(),
             loadPlugins: vi.fn<BootModules["plugins"]["loadPlugins"]>(),

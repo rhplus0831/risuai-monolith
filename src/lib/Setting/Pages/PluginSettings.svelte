@@ -19,7 +19,6 @@
     import { hotReloading } from "src/ts/stores.svelte";
     import {
         checkPluginUpdate,
-        createBlankPlugin,
         importPlugin,
         loadPlugins,
         reloadPluginsWhenIdle,

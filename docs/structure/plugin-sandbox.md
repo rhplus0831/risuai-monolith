@@ -82,6 +82,8 @@ entrypoints.
 
 - `PluginSettings.svelte` resolves the row by name and `recordValueIdentity` after update confirmation, then passes a
   detached copy to `updatePlugin`. Removing or replacing the row while the dialog is open cancels the update.
+- `checkPluginUpdate` caches up to 128 version headers by name, URL and installed version. Current versions expire after
+  one minute. Failed checks retry on remount. Hot reload shares one poller per file across repeated picks.
 - `importPlugin` stops before review or persistence if TypeScript compilation fails. An update to a disabled installed
   plugin, or an import while safe boot turns plugins off, skips compilation and stores the source with
   `scriptLanguage: "typescript"`. `executePluginV3` compiles that source at start. `importPlugin` takes the enabled
@@ -239,7 +241,7 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 ### Permission list
 
 - A settings row or a regular import opens `reviewPluginPermissions` in a single `alertConfirmWithChecklist`. Imports
-  skip it for hot reload and the blank template. Updates preselect the replaced script's grants. Declining writes
+  skip it for hot reload or `skipPermissionReview`. Updates preselect the replaced script's grants. Declining writes
   nothing and the import continues.
 - A changed list calls `setStandingPermissionGrants` and bumps the reset count. See `reviewPluginPermissions` for the
   standing grants, revocations and unchanged-list check. `PluginSettings.svelte` calls `loadPlugins` after a change or a
