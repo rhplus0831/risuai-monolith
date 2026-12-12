@@ -17,7 +17,7 @@ vi.mock("../../alert", async () => (await import("../../tests/alertMock")).creat
 vi.mock("../../stores.svelte", async () => (await import("../../tests/storesMock")).createStoresMock());
 vi.mock("../request/request", async () => (await import("../request/tests/requestMock")).createRequestMock());
 
-import { HypaProcesser, voyageEmbeds } from "./hypamemory";
+import { HypaProcesser, type memoryVector, voyageEmbeds } from "./hypamemory";
 import { getContextProvider } from "./contextualEmbedding";
 import { installFlatDatabase } from "../../storage/tests/installFlatDatabase";
 
@@ -87,6 +87,7 @@ describe("auxiliary embedding credentials", () => {
         const search = async (route: string, vector: number[]) => {
             const processor = new HypaProcesser("custom", "https://embed.test/v1?model=" + route);
             processor.forage = {
+                length: async () => cache.size,
                 getItem: async (key: string) => cache.get(key),
                 setItem: async (key: string, value: unknown) => cache.set(key, value),
             } as unknown as LocalForage;
@@ -164,4 +165,82 @@ describe("auxiliary embedding credentials", () => {
             expect(deps.globalFetch).not.toHaveBeenCalled();
         },
     );
+});
+
+describe("document vector cache", () => {
+    function processor(cache = new Map<string, memoryVector>()) {
+        const engine = new HypaProcesser("MiniLM");
+        let active = 0;
+        let peak = 0;
+        const getItem = vi.fn(async (key: string) => {
+            peak = Math.max(peak, ++active);
+            await Promise.resolve();
+            active--;
+            return cache.get(key) ?? null;
+        });
+        const setItem = vi.fn(async (key: string, value: memoryVector) => cache.set(key, value));
+        engine.forage = {
+            getItem,
+            setItem,
+            length: async () => cache.size,
+            keys: async () => [...cache.keys()],
+            removeItem: async (key: string) => cache.delete(key),
+        } as unknown as LocalForage;
+        const embed = vi.spyOn(engine, "embedDocuments").mockImplementation(async (texts) => texts.map(() => [1]));
+        return { engine, getItem, setItem, embed, peak: () => peak };
+    }
+
+    it("admits each text once, batches reads and preserves the ordering of new and cached documents", async () => {
+        const texts = Array.from({ length: 64 }, (_, i) => `line ${i}`);
+        const cold = processor();
+        await cold.engine.addText([...texts, ...texts]);
+        expect.soft(cold.peak()).toBe(32);
+        expect.soft(cold.getItem).toHaveBeenCalledTimes(texts.length);
+        expect.soft(cold.setItem).toHaveBeenCalledTimes(texts.length);
+        expect.soft(cold.embed.mock.calls[0][0]).toHaveLength(texts.length);
+        expect(cold.engine.vectors.map((row) => row.content)).toEqual(texts);
+
+        await cold.engine.addText(texts);
+        expect(cold.getItem).toHaveBeenCalledTimes(texts.length);
+        expect(cold.embed).toHaveBeenCalledOnce();
+
+        const mixed = processor(new Map([["cached|MiniLM", { content: "cached", embedding: [2] }]]));
+        mixed.engine.vectors.push({ content: "held", embedding: [3] });
+        await mixed.engine.addText(["cached", "new", "held", "cached", "last"]);
+        expect(mixed.embed).toHaveBeenCalledExactlyOnceWith(["new", "last"]);
+        expect(mixed.engine.vectors.map((row) => row.content)).toEqual(["new", "last", "held", "cached"]);
+    });
+
+    it("loads a warm file without scanning the admitted vectors for each text", async () => {
+        const texts = Array.from({ length: 64 }, (_, i) => `line ${i}`);
+        let reads = 0;
+        const cache = new Map<string, memoryVector>();
+        for (const text of texts) {
+            cache.set(`${text}|MiniLM`, {
+                get content() {
+                    reads++;
+                    return text;
+                },
+                embedding: [1],
+            });
+        }
+        const warm = processor(cache);
+        await warm.engine.addText(texts);
+        expect(reads).toBeLessThanOrEqual(texts.length);
+        expect(warm.engine.vectors.map((row) => row.content)).toEqual(texts);
+        expect(warm.embed).not.toHaveBeenCalled();
+        expect(warm.setItem).not.toHaveBeenCalled();
+    });
+
+    it("bounds stored documents across models and retains both hits and misses from the current file", async () => {
+        const cache = new Map<string, memoryVector>([["hit|MiniLM", { content: "hit", embedding: [1] }]]);
+        for (let i = 0; i < 4095; i++) cache.set(`${i}|nomic`, { content: String(i), embedding: [1] });
+        const { engine } = processor(cache);
+        await engine.addText(["hit", "new"]);
+        expect(cache.size).toBe(3584);
+        const warm = processor(cache);
+        await warm.engine.addText(["new", "hit"]);
+        expect(warm.embed).not.toHaveBeenCalled();
+        expect(warm.engine.vectors.map((row) => row.content)).toEqual(["new", "hit"]);
+    });
 });

@@ -18,12 +18,17 @@ import {
 /**
  * The tab's embedding engine (`HypaProcesser`), used beyond memory: multisend
  * (`src/ts/process/files/multisend.ts`), the tab's graph memory host (`src/ts/process/mcp/graphmem.ts`),
- * the tab's HypaV3 copy, and the embedding playground. Every other embedding user is on the server
+ * and the embedding playground. Every other embedding user is on the server
  * (`server/src/prompt/embeddings.ts`, a port of this file), which shares no vectors with it.
  *
  * Document vectors are cached in the LocalForage store `hypaVector` under `text|model`. Custom models also
  * include the request model and a digest of the routing URL. Query vectors are not cached.
+ * All models share the document limit. On overflow, trim unrelated entries first in storage order
+ * with headroom for another file. Even a file larger than the cache is ranked in full.
  */
+
+const VECTOR_LIMIT = 4096;
+const CACHE_BATCH_SIZE = 32;
 
 export type { HypaModel } from "../../../../shared/memory.ts";
 
@@ -79,7 +84,6 @@ export async function voyageEmbeds(model: string, input: string[] | string, inpu
  * `MiniLM`); the custom URL defaults to `hypaCustomSettings.url`.
  */
 export class HypaProcesser {
-    oaikey: string;
     vectors: memoryVector[];
     forage: LocalForage;
     model: HypaModel;
@@ -118,8 +122,8 @@ export class HypaProcesser {
      * The vectors of `input`, uncached, by the model, in this order: a contextual Voyage model
      * (`contextualEmbedding.ts`; a document is a group of one); a `localModels` model (Transformers.js,
      * `runEmbedding`); else `custom` (`hypaCustomSettings`, through `auxFetchJson` when keyed, else
-     * `globalFetch`), OpenAI (the processor's `oaikey` through `globalFetch`, else `auxFetchJson("openai-embeddings")`, which
-     * uses the stored memory key on the server), or a Voyage `/v1/embeddings` model (`voyageEmbeds`).
+     * `globalFetch`), OpenAI (`auxFetchJson("openai-embeddings")` with the server's stored memory key),
+     * or a Voyage `/v1/embeddings` model (`voyageEmbeds`).
      * A failed answer of the custom, OpenAI, or `/v1/embeddings` branch throws its body's JSON text (a
      * string, not an `Error`); the contextual provider throws an `Error`.
      */
@@ -178,17 +182,10 @@ export class HypaProcesser {
                 input: input,
                 model: models[this.model],
             };
-            // A key given to this processor is used as it is; the stored memory key is used on the
-            // server (`auxFetch`).
-            gf = this.oaikey?.trim()
-                ? await globalFetch("https://api.openai.com/v1/embeddings", {
-                      headers: { Authorization: "Bearer " + this.oaikey.trim() },
-                      body,
-                  })
-                : await auxFetchJson("openai-embeddings", "https://api.openai.com/v1/embeddings", {
-                      method: "POST",
-                      body,
-                  });
+            gf = await auxFetchJson("openai-embeddings", "https://api.openai.com/v1/embeddings", {
+                method: "POST",
+                body,
+            });
         }
         if (isVoyageEmbeddingModel(this.model)) {
             gf = await voyageEmbeds(this.model, input, inputType);
@@ -221,56 +218,43 @@ export class HypaProcesser {
         return `custom${model ? "-" + model : ""}|endpoint-v2:${Buffer.from(hash.digestSync()).toString("hex")}`;
     }
 
-    async testText(text: string) {
-        const key = this.model === "custom" ? `${text}|${this.embeddingSpaceKey()}|test` : text;
-        const forageResult: number[] = await this.forage.getItem(key);
-        if (forageResult) {
-            return forageResult;
-        }
-        const vec = (await this.embedDocuments([text]))[0];
-        await this.forage.setItem(key, vec);
-        return vec;
-    }
-
+    /** Admit one vector per text, in first occurrence order within each group, as on the server. */
     async addText(texts: string[]) {
-        if (texts.length === 0) return;
+        if (!texts.length) return;
         const space = this.embeddingSpaceKey();
-
-        for (let i = 0; i < texts.length; i++) {
-            const itm: memoryVector = await this.forage.getItem(texts[i] + "|" + space);
-            if (itm) {
-                itm.alreadySaved = true;
-                this.vectors.push(itm);
-            }
+        const key = (text: string) => `${text}|${space}`;
+        const held = new Set(this.vectors.map(({ content }) => content));
+        const pending = [...new Set(texts)].filter((text) => !held.has(text));
+        const missing: string[] = [];
+        for (const batch of chunkArray(pending, CACHE_BATCH_SIZE)) {
+            const entries = await Promise.all(batch.map((text) => this.forage.getItem<memoryVector>(key(text))));
+            entries.forEach((entry, index) => {
+                if (entry) this.vectors.push({ ...entry, alreadySaved: true });
+                else missing.push(batch[index]);
+            });
         }
+        if (!missing.length) return;
 
-        texts = texts.filter((v) => {
-            for (let i = 0; i < this.vectors.length; i++) {
-                if (this.vectors[i].content === v) {
-                    return false;
-                }
-            }
-            return true;
-        });
-
-        if (texts.length === 0) {
-            return;
+        const vectors = await this.embedDocuments(missing);
+        const added = vectors.map((embedding, i) => ({ content: missing[i], embedding }));
+        for (const batch of chunkArray(added.slice(0, VECTOR_LIMIT), CACHE_BATCH_SIZE)) {
+            await Promise.all(batch.map((row) => this.forage.setItem(key(row.content), row)));
         }
-        const vectors = await this.embedDocuments(texts);
-
-        const memoryVectors: memoryVector[] = vectors.map((embedding, idx) => ({
-            content: texts[idx],
-            embedding,
-        }));
-
-        for (let i = 0; i < memoryVectors.length; i++) {
-            const vec = memoryVectors[i];
-            if (!vec.alreadySaved) {
-                await this.forage.setItem(texts[i] + "|" + space, vec);
+        this.vectors = added.concat(this.vectors);
+        // A failed cleanup must not discard a completed embedding. Retry after the next write.
+        try {
+            if ((await this.forage.length()) <= VECTOR_LIMIT) return;
+            const keys = await this.forage.keys();
+            const keep = new Set(pending.slice(0, VECTOR_LIMIT).map(key));
+            const excess = keys.length - Math.max(VECTOR_LIMIT - 512, keep.size);
+            if (excess <= 0) return;
+            const remove = keys.filter((stored) => !keep.has(stored)).slice(0, excess);
+            for (const batch of chunkArray(remove, CACHE_BATCH_SIZE)) {
+                await Promise.all(batch.map((stored) => this.forage.removeItem(stored)));
             }
+        } catch {
+            // The store may be unavailable or another tab may be clearing device data.
         }
-
-        this.vectors = memoryVectors.concat(this.vectors);
     }
 
     async similaritySearch(query: string) {
@@ -299,10 +283,6 @@ export class HypaProcesser {
 
         return result;
     }
-
-    similarityCheck(query1: number[], query2: number[]) {
-        return similarity(query1, query2);
-    }
 }
 
 export function similarity(a: VectorArray, b: VectorArray) {
@@ -311,18 +291,6 @@ export function similarity(a: VectorArray, b: VectorArray) {
         dot += a[i] * b[i];
     }
     return dot;
-}
-
-export function cosineSimilarity(a: VectorArray, b: VectorArray): number {
-    let dot = 0;
-    let magA = 0;
-    let magB = 0;
-    for (let i = 0; i < a.length; i++) {
-        dot += a[i] * b[i];
-        magA += a[i] * a[i];
-        magB += b[i] * b[i];
-    }
-    return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
 export function contextHash(texts: string[]): string {
@@ -338,10 +306,8 @@ export type memoryVector = {
     alreadySaved?: boolean;
 };
 
-const chunkArray = <T>(arr: T[], chunkSize: number) =>
-    arr.reduce((chunks, elem, index) => {
-        const chunkIndex = Math.floor(index / chunkSize);
-        const chunk = chunks[chunkIndex] || [];
-        chunks[chunkIndex] = chunk.concat([elem]);
-        return chunks;
-    }, [] as T[][]);
+function chunkArray<T>(arr: T[], chunkSize: number) {
+    const chunks: T[][] = [];
+    for (let i = 0; i < arr.length; i += chunkSize) chunks.push(arr.slice(i, i + chunkSize));
+    return chunks;
+}

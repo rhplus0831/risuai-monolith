@@ -61,7 +61,7 @@ vi.mock("src/ts/network/auxFetch", () => ({
 }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("localforage", () => ({
-    default: { createInstance: () => ({ getItem: cacheRead, setItem: async () => {} }) },
+    default: { createInstance: () => ({ getItem: cacheRead, setItem: async () => {}, length: async () => 0 }) },
 }));
 // The send pipeline is a stand-in: the PO run's `sendChat` answers `sends` in order (true: the entry
 // was sent; false: the send did not run); the TXT and XML branches never reach it.

@@ -78,6 +78,7 @@ vi.mock("src/ts/network/auxFetch", () => ({
 vi.mock("localforage", () => ({
     default: {
         createInstance: () => ({
+            length: async () => current.log.cacheKeys.size,
             getItem: async (key: string) => current.cache.get(key),
             setItem: async (key: string, value: unknown) => current.cache.set(key, value),
         }),

@@ -51,7 +51,6 @@ import type { TransformersService } from "./transformers.ts";
  *   with it).
  * - Every error text passes the job's embedding redactor (the three keys, in their plain,
  *   JSON-escaped, and URL-encoded forms) before it leaves this module.
- * - `HypaProcesser.testText` is not ported: nothing calls it.
  *
  * Its users go beyond the memory algorithms (prompt assembly, scripts, the Lua bindings,
  * post-processing, the internal MCP tools); the tab's own `HypaProcesser` serves only the tab's callers.

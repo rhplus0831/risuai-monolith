@@ -58,6 +58,7 @@ vi.mock("src/ts/process/transformers", () => ({
 vi.mock("localforage", () => ({
     default: {
         createInstance: () => ({
+            length: async () => vectorStore.size,
             getItem: async (key: string) => vectorStore.get(key) ?? null,
             setItem: async (key: string, value: unknown) => {
                 vectorStore.set(key, value);

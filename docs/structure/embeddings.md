@@ -21,7 +21,7 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 - `src/ts/process/memory/hypamemory.ts`: the tab's V1 embedding engine, used beyond memory ([Coupling](#coupling)):
   `HypaProcesser` (`addText`, `similaritySearchScored`, `getEmbeds`), `localModels`, `voyageEmbeds`, `similarity`,
-  `cosineSimilarity`, `contextHash`. It re-exports `HypaModel` from `shared/memory.ts`.
+  `contextHash`. It re-exports `HypaModel` from `shared/memory.ts`.
 - `src/ts/process/memory/contextualEmbedding.ts`: `ContextualEmbeddingProvider`, `isContextModel`, `getContextProvider`.
 - `shared/memory.ts` `VOYAGE_CONTEXT_MODELS` and `VOYAGE_EMBEDDING_MODELS` (by `hypaModel` value), with
   `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing`: both copies and the settings options read
@@ -67,6 +67,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - Each `createEmbeddings` service keeps a 1 MiB LRU of dynamic asset indexes. `createAssetSearch` keys each match by
   vector cache generation, embedding space, ordered card and module names, and query. Tied scores are ranked again
   because newly embedded names precede cached names in `HypaProcesser`.
+- The tab's `addText` admits each text once and batches the device cache reads and writes. New vectors precede held
+  vectors and cache hits, with first occurrence order within each group. Writes trim the shared store above 4,096
+  records, preferring to retain the current request's vectors. The cap applies only to storage.
 
 ## Coupling
 
@@ -125,7 +128,7 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   - `pnpm --silent test:agent server/src/tests/{embeddings,vectorCache,transformers,transformersWorker}.test.ts` for the
     server.
   - `pnpm --silent test:agent src/ts/process/memory/embeddingAuxCredentials.test.ts` for the tab's keyed embedding
-    requests.
+    requests, document order, duplicate inputs and cache trimming.
   - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's embedding buffers, generation cache and
     recovery after failed model switches, with stub pipelines.
   - `src/ts/process/memory/memoryOracle.test.ts` and `src/lib/Setting/Pages/MemorySettings.structuredMemory.test.ts`
