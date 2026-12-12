@@ -823,6 +823,10 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
                                         thinking = false;
                                     }
 
+                                    if (arg.extractJson && db.jsonSchemaEnabled) {
+                                        resText = await extractJSON(resText, arg.extractJson, arg.ctx);
+                                        if (stopped) return;
+                                    }
                                     controller.enqueue({ "0": resText });
                                     arg.ctx.transport.addLog({
                                         body: "",

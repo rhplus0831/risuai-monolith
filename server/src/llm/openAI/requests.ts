@@ -819,23 +819,12 @@ export async function requestHTTPOpenAI(
     });
 
     async function processTextResponse(dat: any): Promise<string> {
-        if (dat?.choices[0]?.text) {
-            let text = dat.choices[0].text as string;
-            if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
-                try {
-                    const parsed = JSON.parse(text);
-                    const extracted = await extractJSON(parsed, arg.extractJson, arg.ctx);
-                    return extracted;
-                } catch (error) {
-                    return text;
-                }
-            }
-            return text;
-        }
+        const choice = dat.choices[0];
         if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
-            return await extractJSON(dat.choices[0].message.content, arg.extractJson, arg.ctx);
+            return extractJSON(choice.text ?? choice.message.content, arg.extractJson, arg.ctx);
         }
-        const msg: OpenAIChatFull = dat.choices[0].message;
+        if (typeof choice.text === "string") return choice.text;
+        const msg: OpenAIChatFull = choice.message;
         let result = msg.content ?? "";
         const reasoningContentField = dat?.choices[0]?.reasoning_content ?? dat?.choices[0]?.message?.reasoning_content;
         if (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingOutput) && !reasoningContentField) {

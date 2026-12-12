@@ -1,6 +1,4 @@
-// Port of the former `src/ts/process/templates/jsonSchema.ts`. The client parses CBS with `risuChatParser`
-// (no chat target: the tab's chat); here `parseCbs` asks the client's tab, so the helpers that
-// parse are async.
+// The request context evaluates CBS in the job or through a callback to the requesting tab.
 import type { RequestContext } from "./context.ts";
 import { messages } from "./messages.ts";
 import { jsonOutputTrimmer } from "./util.ts";
@@ -163,38 +161,22 @@ export async function getGeneralJSONSchema(ctx: SchemaContext, schema?: string, 
     return process(d);
 }
 
-export async function extractJSON(data: any, format: string, ctx: SchemaContext): Promise<any> {
-    const extract = async (data: any, format: string): Promise<any> => {
-        try {
-            if (data === undefined || data === null) {
-                return "";
-            }
-
-            const fp = format.split(".");
-            const current = data[fp[0]];
-
-            if (current === undefined) {
-                return "";
-            } else if (fp.length === 1) {
-                return `${current ?? ""}`;
-            } else if (typeof current === "object") {
-                return await extractJSON(current, fp.slice(1).join("."), ctx);
-            } else if (Array.isArray(current)) {
-                const index = parseInt(fp[1]);
-                return await extractJSON(current[index], fp.slice(1).join("."), ctx);
-            } else {
-                return `${current ?? ""}`;
-            }
-        } catch (error) {
-            return "";
-        }
-    };
+/** Keep incomplete snapshots and non-JSON answers intact. A selected value always becomes reply text. */
+export async function extractJSON(data: string, format: string, ctx: SchemaContext): Promise<string> {
+    if (typeof data !== "string") return "";
+    const text = data.trim();
+    const json = jsonOutputTrimmer(text);
+    if (!json.startsWith("{") && !json.startsWith("[")) return text;
     try {
-        format = await ctx.parseCbs(format);
-        data = data.trim();
-        if (data.startsWith("{")) {
-            return await extract(JSON.parse(jsonOutputTrimmer(data)), format);
+        let value: unknown = JSON.parse(json);
+        const path = await ctx.parseCbs(format);
+        for (const key of path.split(".")) {
+            if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return "";
+            value = (value as Record<string, unknown>)[key];
         }
-    } catch (error) {}
-    return data;
+        if (value === null) return "";
+        return typeof value === "object" ? JSON.stringify(value) : String(value);
+    } catch {
+        return text;
+    }
 }
