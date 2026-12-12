@@ -223,7 +223,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `filesystemclient.test.ts` covers tool advertisement, no-directory errors, destructive-operation confirmation
   (`fs_delete_file`, `fs_move_file`, and overwriting `fs_write_file`/`fs_copy_file`), and same-entry
   `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`. Subdirectory tests cover duplicate
-  names and contents, files with the same name at the root, and reading a search result.
+  names and contents, files with the same name at the root, and reading a search result. A 1 MiB image read checks that
+  `fs_read_file` returns raw base64 and the original MIME type.
 - `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real OS
   directory pickers and user-granted folders, PDF rendering, and cancellation while the job channel's dynamic MCP
   registry import is pending.

@@ -13,7 +13,8 @@ vi.mock("src/ts/alert", async () =>
 
 import { FileSystemClient } from "../filesystemclient";
 
-type FakeNode = { kind: "file"; content: string } | { kind: "dir"; children: Map<string, FakeNode> };
+type FakeContent = string | File;
+type FakeNode = { kind: "file"; content: FakeContent } | { kind: "dir"; children: Map<string, FakeNode> };
 
 interface FakeFsOptions {
     caseInsensitive?: boolean;
@@ -60,6 +61,7 @@ function createFakeFileHandle(
         kind: "file",
         name,
         async getFile() {
+            if (node.content instanceof File) return node.content;
             const bytes = new TextEncoder().encode(node.content);
             return new File([bytes], name, { type: "text/plain" });
         },
@@ -155,9 +157,9 @@ function createFakeDirHandle(
     } as unknown as FileSystemDirectoryHandle;
 }
 
-function createFakeFs(initial: Record<string, string> = {}, options: FakeFsOptions = {}) {
+function createFakeFs(initial: Record<string, FakeContent> = {}, options: FakeFsOptions = {}) {
     const root: Extract<FakeNode, { kind: "dir" }> = { kind: "dir", children: new Map() };
-    const setFile = (path: string, content: string) => {
+    const setFile = (path: string, content: FakeContent) => {
         const parts = path.split("/").filter(Boolean);
         const fileName = parts.pop()!;
         let dir = root;
@@ -194,7 +196,7 @@ function createFakeFs(initial: Record<string, string> = {}, options: FakeFsOptio
         }
         dir.children.set(aliasName, cur);
     };
-    const readFile = (path: string): string | undefined => {
+    const readFile = (path: string): FakeContent | undefined => {
         const parts = path.split("/").filter(Boolean);
         let cur: FakeNode = root;
         for (const part of parts) {
@@ -224,7 +226,7 @@ function createFakeFs(initial: Record<string, string> = {}, options: FakeFsOptio
 }
 
 async function openClient(
-    initial: Record<string, string>,
+    initial: Record<string, FakeContent>,
     confirm?: (tool: string, action: string) => Promise<boolean>,
     options: FakeFsOptions = {},
 ) {
@@ -266,6 +268,24 @@ describe("filesystem tool advertisement", () => {
             expect(JSON.stringify(answer), tool.name).not.toContain("Unknown tool:");
         }
         expect(confirm).not.toHaveBeenCalled();
+    });
+});
+
+describe("filesystem image reads", () => {
+    it("returns a 1 MiB image as raw base64 with its original MIME type", async () => {
+        const bytes = new Uint8Array(1024 * 1024).fill(0xff);
+        bytes.set([0x89, 0x50, 0x4e, 0x47]);
+        const image = new File([bytes], "photo.png", { type: "image/png" });
+        const { client } = await openClient({ [image.name]: image });
+
+        const [answer] = await client.callTool("fs_read_file", { path: image.name });
+
+        if (answer.type === "text") throw new Error(answer.text);
+        expect(answer).toEqual({
+            type: "image",
+            mimeType: "image/png",
+            data: btoa("\x89PNG" + "\xff".repeat(bytes.length - 4)),
+        });
     });
 });
 
