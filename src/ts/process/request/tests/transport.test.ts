@@ -141,6 +141,7 @@ import {
     assembleChats,
     createChat,
     findChat,
+    forgetCharacter,
     installCharacterChats,
 } from "src/ts/storage/chatStore.svelte";
 
@@ -221,6 +222,8 @@ function installSettings(extra: Record<string, unknown> = {}) {
     // instead: the transport loads both before it works for them (refusing a chat the store does not
     // list), so they are held here, loaded.
     const characters = fixtureCharacters();
+    // Assembling the visible chats alone keeps earlier revisions and local writes that can block a refresh.
+    for (const { chaId } of characters) forgetCharacter(chaId);
     raw.characters = characters;
     initializeRecords(takeRecordFields(raw));
     assembleFixture([]);
