@@ -4,9 +4,9 @@ import type http from "node:http";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { WebSocket } from "ws";
 import type { Chat } from "../../../shared/database.ts";
-import type { GenerationCommand, GenerationEvent, GenerationTerminalEvent } from "../../../shared/jobs.ts";
+import type { GenerationCommand } from "../../../shared/jobs.ts";
+import { followCommandSocket, type CommandResponders } from "./commandSocket.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 
@@ -149,58 +149,7 @@ async function readChat(characterId: string) {
     return result.body.chats[0] as { revision: string; data: Chat };
 }
 
-async function follow(
-    jobId: string,
-    onQuestion?: (event: Extract<GenerationEvent, { type: "question" }>) => Promise<unknown> | unknown,
-) {
-    const socket = new WebSocket(
-        `${base.replace("http", "ws")}/api/generations/${jobId}/ws` +
-            `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab`,
-    );
-    const events: GenerationEvent[] = [];
-    let finish!: (event: GenerationTerminalEvent) => void;
-    let fail!: (error: Error) => void;
-    const terminal = new Promise<GenerationTerminalEvent>((resolve, reject) => {
-        finish = resolve;
-        fail = reject;
-    });
-    const closed = new Promise<void>((resolve) =>
-        socket.once("close", () => {
-            fail(new Error("The owner socket closed without a terminal event"));
-            resolve();
-        }),
-    );
-    socket.on("error", fail);
-    socket.on("message", async (data) => {
-        const event = JSON.parse(String(data)) as GenerationEvent;
-        events.push(event);
-        if (event.type === "done" || event.type === "error") {
-            finish(event);
-        } else if (event.type === "question" && onQuestion) {
-            try {
-                const value = await onQuestion(event);
-                socket.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
-            } catch (error) {
-                fail(error instanceof Error ? error : new Error(String(error)));
-            }
-        } else if (event.type === "callback" || event.type === "question") {
-            // A permission regression must fail immediately, without waiting on a channel deadline.
-            fail(new Error(`Unexpected ${event.type} from a Lua form`));
-        }
-    });
-    try {
-        return { terminal: await terminal, events };
-    } finally {
-        socket.close();
-        await closed;
-    }
-}
-
-async function runCommand(
-    characterId: string,
-    command: GenerationCommand,
-    onQuestion?: (event: Extract<GenerationEvent, { type: "question" }>) => Promise<unknown> | unknown,
-) {
+async function runCommand(characterId: string, command: GenerationCommand, question?: CommandResponders["question"]) {
     const created = await api(
         "/api/generations",
         json({
@@ -217,7 +166,10 @@ async function runCommand(
         }),
     );
     expect(created.status).toBe(200);
-    return follow(created.body.jobId, onQuestion);
+    const url =
+        `${base.replace("http", "ws")}/api/generations/${created.body.jobId}/ws` +
+        `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab`;
+    return followCommandSocket(url, { question });
 }
 
 describe("Lua form command jobs", () => {
@@ -379,7 +331,7 @@ describe("Lua form command jobs", () => {
                         }),
                     );
                     expect(write.status).toBe(200);
-                    return "resume";
+                    return { outcome: "answered", value: "resume" };
                 });
                 expect(terminal.type).toBe("done");
                 const stored = await readChat(characterId);

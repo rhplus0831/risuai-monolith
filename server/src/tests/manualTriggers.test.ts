@@ -7,8 +7,8 @@ import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Chat } from "../../../shared/database.ts";
 import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
-import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
 import * as localModels from "../prompt/transformers.ts";
+import { followCommandSocket, type CommandResponders } from "./commandSocket.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 import { observeTriggerWait } from "./triggerWait.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
@@ -235,44 +235,12 @@ const context = async (chaId: string, extra: Record<string, unknown> = {}) => ({
 const createJob = (body: Record<string, unknown>) =>
     api("/api/generations", { method: "POST", body: JSON.stringify(body) });
 
-type Answerer = (event: any) => unknown | Promise<unknown>;
 let attach = 0;
-/** The owner socket of `jobId`: collects its events until the terminal, answering questions with `answer(event)`. */
-async function follow(
-    jobId: string,
-    options: { answer?: Answerer; notAnswered?: boolean } = {},
-): Promise<{ events: any[]; terminal: GenerationTerminalEvent | undefined }> {
-    const events: any[] = [];
+async function follow(jobId: string, responders: CommandResponders = {}) {
     const url =
         `${base.replace("http", "ws")}/api/generations/${jobId}/ws` +
         `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab&attach=${++attach}`;
-    const ws = new WebSocket(url);
-    await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 45_000);
-        ws.onmessage = async (message) => {
-            const event = JSON.parse(String(message.data));
-            if (event.type === "ping") {
-                return;
-            }
-            events.push(event);
-            if (event.type === "question") {
-                if (options.notAnswered) {
-                    ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "cancelled" }));
-                } else {
-                    const value = await options.answer?.(event);
-                    if (value !== undefined) {
-                        ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
-                    }
-                }
-            }
-            if (event.type === "done" || event.type === "error") {
-                clearTimeout(timer);
-                resolve();
-            }
-        };
-    });
-    ws.close();
-    return { events, terminal: events.find((event) => event.type === "done" || event.type === "error") };
+    return followCommandSocket(url, responders);
 }
 
 async function runManual(
@@ -281,8 +249,7 @@ async function runManual(
     options: {
         triggerId?: string;
         bound?: boolean;
-        answer?: Answerer;
-        notAnswered?: boolean;
+        question?: CommandResponders["question"];
     } = {},
 ) {
     const created = await createJob({
@@ -541,7 +508,7 @@ describe("a manual trigger job", () => {
                 ],
             });
             const answered = await runManual(chaId, "ask", {
-                answer: (event) => (event.kind === "alertInput" ? "Ada" : "b"),
+                question: (event) => ({ outcome: "answered", value: event.kind === "alertInput" ? "Ada" : "b" }),
             });
             expect(answered.terminal?.type).toBe("done");
             expect(
@@ -554,7 +521,7 @@ describe("a manual trigger job", () => {
             ]);
             expect(texts(await readChat(chaId)).at(-1)).toBe("char:hi Ada b");
 
-            const unanswered = await runManual(chaId, "ask", { notAnswered: true });
+            const unanswered = await runManual(chaId, "ask", { question: () => ({ outcome: "cancelled" }) });
             expect(unanswered.terminal).toMatchObject({
                 type: "error",
                 message: /Trigger: .*alertInput question ended: cancelled/,

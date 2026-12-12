@@ -9,7 +9,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Chat, character, loreBook } from "../../../shared/database.ts";
-import { NO_GENERATION_HOOKS, type GenerationTerminalEvent } from "../../../shared/jobs.ts";
+import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import { messages } from "../llm/messages.ts";
 import { LLMFormat, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
@@ -26,6 +26,7 @@ import { flushChatMetadata, loadJobScope, type JobScope } from "../jobs/jobScope
 import { createLuaBindings, LuaJobFatalError, type LuaBindingDeps } from "../lua/bindings.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
+import { followCommandSocket, type CommandResponders } from "./commandSocket.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json, waitFor } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 import { seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
@@ -340,7 +341,6 @@ const readChat = async (chaId: string) =>
 const readCharacter = async (chaId: string) => (await api(`/api/resources/characters/${chaId}`)).body;
 const texts = (chat: { data: any }) => chat.data.message.map((m: any) => `${m.role}:${m.data}`);
 
-type Answerer = (event: any) => unknown | Promise<unknown>;
 const context = async (chaId: string, bound = false) => ({
     characterId: chaId,
     chatId: "k",
@@ -359,64 +359,20 @@ const createJob = (body: Record<string, unknown>) =>
         body: JSON.stringify(body),
     });
 
-/**
- * Attaches the owner socket of `jobId` (once `beforeAttach` resolved) and collects its events until
- * the terminal: a question is answered with `answer(event)` (undefined: left pending), a callback
- * with `callback(event)` (an answer message; the default is an ordinary hook failure).
- */
-async function follow(
-    jobId: string,
-    options: {
-        answer?: Answerer;
-        callback?: (event: any) => Record<string, unknown>;
-        beforeAttach?: () => Promise<void>;
-    } = {},
-): Promise<{ events: any[]; terminal: GenerationTerminalEvent | undefined }> {
+type ButtonOwner = CommandResponders & { beforeAttach?: () => Promise<void> };
+
+async function follow(jobId: string, options: ButtonOwner = {}) {
     await options.beforeAttach?.();
-    const events: any[] = [];
     const url =
         `${base.replace("http", "ws")}/api/generations/${jobId}/ws` +
         `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab&attach=${Date.now()}`;
-    const ws = new WebSocket(url);
-    await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 30_000);
-        ws.onmessage = async (message) => {
-            const event = JSON.parse(String(message.data));
-            if (event.type === "ping") {
-                return;
-            }
-            events.push(event);
-            if (event.type === "question") {
-                const value = await options.answer?.(event);
-                if (value !== undefined) {
-                    ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
-                }
-            }
-            if (event.type === "callback") {
-                const answer = options.callback?.(event) ?? { outcome: "failed", failure: "hook", error: "no tab" };
-                ws.send(JSON.stringify({ type: "answer", id: event.id, ...answer }));
-            }
-            if (event.type === "done" || event.type === "error") {
-                clearTimeout(timer);
-                resolve();
-            }
-        };
+    return followCommandSocket(url, {
+        question: options.question,
+        callback: options.callback ?? (() => ({ outcome: "failed", failure: "hook", error: "no tab" })),
     });
-    ws.close();
-    const terminal = events.find((event) => event.type === "done" || event.type === "error");
-    return { events, terminal };
 }
 
-async function runButton(
-    chaId: string,
-    options: {
-        data?: string;
-        bound?: boolean;
-        answer?: Answerer;
-        callback?: (event: any) => Record<string, unknown>;
-        beforeAttach?: () => Promise<void>;
-    } = {},
-) {
+async function runButton(chaId: string, options: ButtonOwner & { data?: string; bound?: boolean } = {}) {
     const created = await createJob({
         kind: "command",
         clientId: "tab",
@@ -1437,7 +1393,10 @@ describe("the host-function contract through the real worker", () => {
             const callbacks: any[] = [];
             const { events, terminal } = await runButton(chaId, {
                 bound: true,
-                answer: (event) => (event.kind === "alertInput" ? "Ada" : event.kind === "alertSelect" ? "1" : true),
+                question: (event) => ({
+                    outcome: "answered",
+                    value: event.kind === "alertInput" ? "Ada" : event.kind === "alertSelect" ? "1" : true,
+                }),
                 callback: (event) => {
                     callbacks.push(event);
                     return { outcome: "failed", failure: "hook", error: "no image backend" };
@@ -1445,7 +1404,7 @@ describe("the host-function contract through the real worker", () => {
             });
             expect(terminal?.type).toBe("done");
             expect(events.find((event) => event.type === "accepted")).toMatchObject({ type: "accepted" });
-            expect(events.find((event) => event.type === "accepted").messageId).toBeUndefined();
+            expect(events.find((event) => event.type === "accepted")!.messageId).toBeUndefined();
             const R = JSON.parse(notice(events, "alertNormal")!);
 
             // Reads: the client's projections, negative indexes, the missing-index values.
@@ -1553,7 +1512,9 @@ describe("the host-function contract through the real worker", () => {
             alertNormal(id, answer)
         `);
         const chaId = await seedCharacter({ codes: [code] });
-        const { events, terminal } = await runButton(chaId, { answer: () => "Canada" });
+        const { events, terminal } = await runButton(chaId, {
+            question: () => ({ outcome: "answered", value: "Canada" }),
+        });
 
         expect(terminal?.type).toBe("done");
         expect(
@@ -2051,7 +2012,7 @@ describe("the command runner", () => {
             `);
             const chaId = await seedCharacter({ codes: [code] });
             const { terminal } = await runButton(chaId, {
-                answer: async () => {
+                question: async () => {
                     const current = await readChat(chaId);
                     const res = await api("/api/resources/batch", {
                         method: "POST",
@@ -2071,7 +2032,7 @@ describe("the command runner", () => {
                         }),
                     });
                     expect(res.status).toBe(200);
-                    return "go on";
+                    return { outcome: "answered", value: "go on" };
                 },
             });
             expect(terminal?.type).toBe("done");
@@ -2120,7 +2081,7 @@ describe("notices before the owner's first attach", () => {
             const jobId = created.body.jobId as string;
             await waitFor(async () => (await api(`/api/generations/${jobId}?clientId=tab`)).body?.state === "ended");
             const { events } = await follow(jobId);
-            const types = events.map((event) => `${event.type}:${event.kind ?? ""}`);
+            const types = events.map((event) => `${event.type}:${"kind" in event ? event.kind : ""}`);
             expect(types.indexOf("notice:alertNormal")).toBeGreaterThanOrEqual(0);
             expect(types.indexOf("notice:alertNormal")).toBeLessThan(types.indexOf("done:"));
             expect(notice(events, "alertNormal")).toBe("only");
@@ -2146,10 +2107,10 @@ describe("notices before the owner's first attach", () => {
             const { events, terminal } = await runButton(chaId, {
                 beforeAttach: () =>
                     waitFor(() => providerCalls.some((call) => call.body.messages?.at(-1)?.content === marker)),
-                answer: () => "yes",
+                question: () => ({ outcome: "answered", value: "yes" }),
             });
             expect(terminal?.type).toBe("done");
-            const types = events.map((event) => `${event.type}:${event.kind ?? ""}`);
+            const types = events.map((event) => `${event.type}:${"kind" in event ? event.kind : ""}`);
             const question = types.indexOf("question:alertInput");
             const kept = types.indexOf("notice:alertNormal");
             expect(question, JSON.stringify(types)).toBeGreaterThanOrEqual(0);
@@ -2262,7 +2223,8 @@ describe("requests from a device withholding plugins", () => {
                 );
                 expect(
                     events
-                        .filter((event) => event.type === "notice" && event.kind === "alertError")
+                        .filter((event) => event.type === "notice")
+                        .filter((event) => event.kind === "alertError")
                         .map((event) => event.payload),
                 ).toEqual(withheld ? [{ message: messages.errors.pluginsWithheld }] : []);
                 const callbacks = events.filter((event) => event.type === "callback").map((event) => event.name);
