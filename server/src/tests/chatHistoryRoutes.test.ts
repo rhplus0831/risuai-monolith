@@ -2145,39 +2145,44 @@ it("yields while validating pages and rechecks the character after asynchronous 
     await seed(client);
     await answer(await run(client));
     const [capture] = (await captures(client)).captures;
-    const service = await import("../data/chatHistoryCapture.ts");
-    const original = service.openCapture;
-    const entered = deferred();
+    const original = captureStore.openCapture;
+    const entered = deferred<number>();
     const release = deferred();
-    vi.spyOn(service, "openCapture").mockImplementationOnce((...args) => {
+    vi.spyOn(captureStore, "openCapture").mockImplementationOnce((...args) => {
         const reader = original(...args);
         return {
             ...reader,
             async preflight(signal) {
                 let turns = 0;
-                let checking = true;
-                const tick = () => {
-                    if (checking) {
-                        turns++;
-                        setImmediate(tick);
-                    }
-                };
-                setImmediate(tick);
-                const result = await reader.preflight(signal);
-                checking = false;
-                expect(turns).toBeGreaterThan(1);
-                entered.resolve();
+                let observer: NodeJS.Immediate = setImmediate(function tick() {
+                    turns++;
+                    if (turns < 2) observer = setImmediate(tick);
+                });
+                let result: boolean;
+                try {
+                    result = await reader.preflight(signal);
+                } finally {
+                    clearImmediate(observer);
+                }
+                entered.resolve(turns);
                 await release.promise;
                 return result;
             },
         };
     });
     const pending = client.json(history("restore"), { id: capture.id }, {}, null);
-    await entered.promise;
-    const character = await answer<{ revision: string }>(await client.get("characters", active.characterId));
-    await answer(await client.remove("characters", active.characterId, `?baseRevision=${character.revision}`));
-    release.resolve();
-    expect(await answer(await pending, 404)).toEqual({ error: "characterGone" });
+    let response: Response;
+    try {
+        const turns = await Promise.race([entered.promise, pending]);
+        if (typeof turns !== "number") throw new Error(`Restore ended before preflight completed: ${turns.status}`);
+        expect(turns).toBeGreaterThan(1);
+        const character = await answer<{ revision: string }>(await client.get("characters", active.characterId));
+        await answer(await client.remove("characters", active.characterId, `?baseRevision=${character.revision}`));
+    } finally {
+        release.resolve();
+        response = await pending;
+    }
+    expect(await answer(response, 404)).toEqual({ error: "characterGone" });
 });
 
 it.each(["preflight", "page assembly"] as const)(

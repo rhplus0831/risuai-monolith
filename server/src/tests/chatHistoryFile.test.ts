@@ -136,7 +136,7 @@ async function snapshot(client: ResourceTestClient) {
     };
 }
 
-it("exports a consistent compact file across a capture write and imports readable history with pins, recounted bytes and fresh examination", async () => {
+it("round-trips pins and a capture committed before the export copy begins, recounting bytes and refreshing keys", async () => {
     const client = await start();
     const revision = await seed(client);
     const history = client.context.chatHistory;
@@ -152,8 +152,9 @@ it("exports a consistent compact file across a capture write and imports readabl
         return runWorker(task, options);
     });
     const exporting = exported(client);
-    await entered.promise;
+    let file: string;
     try {
+        expect(await Promise.race([entered.promise, exporting])).toBeUndefined();
         expect(
             (
                 await client.json("/api/resources/batch", {
@@ -170,8 +171,8 @@ it("exports a consistent compact file across a capture write and imports readabl
         expect(history.examine(ref.characterId, ref.chatId, "timed").outcome).toBe("captured");
     } finally {
         release.resolve();
+        file = await exporting;
     }
-    const file = await exporting;
     const before = await snapshot(client);
     expect(before.lists.flatMap((list) => (list.outcome === "ok" ? list.captures : []))).toHaveLength(3);
     expect(before.reads).toContainEqual(
