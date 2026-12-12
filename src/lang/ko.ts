@@ -400,7 +400,7 @@ export const languageKorean = {
             "자세한 문법은 TypeScript 공식 문서(https://www.typescriptlang.org/docs/handbook/interfaces.html)를 참고하고, 지원되는 하위 문법은 아래를 펼쳐 확인해 주세요.\n\n" +
             "<details><summary>지원되는 TypeScript 문법 범위</summary>\n\n" +
             "지원 타입: `boolean`, `number`, `string`, 원시 타입 배열(`string[]`, `Array<boolean>`), 문자열 리터럴 유니온(`'slim' | 'rounded'`).\n\n" +
-            "규칙: 속성은 한 줄에 하나씩, 영문 ASCII 이름을 따옴표 없이 작성하며 중첩 인터페이스나 속성 줄의 `{`·`}`는 지원하지 않습니다. 더 복잡한 스키마가 필요하다면 표준 JSON Schema를 직접 작성해 주세요.\n" +
+            "필수 속성을 한 줄에 하나씩 작성하고, 이름에는 따옴표 없이 ASCII 문자를 사용해 주세요. 중괄호는 속성과 다른 줄에 작성해 주세요. 선택 속성(`?`)이나 중첩 인터페이스가 필요하면 표준 JSON Schema를 직접 작성해 주세요.\n" +
             "</details>",
         strictJsonSchema:
             "활성화하면 지원하는 모델에서 지정한 JSON 스키마를 엄격하게 준수하도록 강제합니다. 끄면 모델이 스키마를 일부 무시할 수 있습니다.",

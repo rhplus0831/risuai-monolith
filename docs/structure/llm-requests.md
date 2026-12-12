@@ -84,8 +84,10 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/openAI/shared.ts`: `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
 - `server/src/llm/shared.ts` `applyParameters`, `applyAdditionalParameters`: server parameter application and the
   trusted custom-parameter syntax, mirrored in `src/ts/process/request/shared.ts`.
-- `server/src/llm/jsonSchema.ts`: `convertInterfaceToSchema` names empty and invalid JSON schemas in its failures.
-  `server/src/llm/messages.ts` supplies those, `customModelUrlMissing`/`customModelUrlInvalid`, and Gemini body errors.
+- `server/src/llm/jsonSchema.ts` converts the interface subset described in `language.help.jsonSchema`. Every property
+  is required. `convertInterfaceToSchema` rejects optional properties (`?`) and accepts raw JSON Schema for other
+  shapes. `server/src/llm/messages.ts` supplies schema errors, `customModelUrlMissing`/`customModelUrlInvalid`, and
+  Gemini body errors.
 - `server/src/llm/sseLines.ts` `SseLines`, and the stream parsers in `server/src/llm/openAI/requests.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/anthropic.ts` (comments on each parser), under the snapshot contract
   in `Flows`.

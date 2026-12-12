@@ -515,7 +515,23 @@ describe("the server provider adapters", () => {
         });
     });
 
-    it("refuses an enabled JSON schema that is empty or not JSON by name, before any provider call", async () => {
+    it("decodes escaped apostrophes in interface constants and string unions", async () => {
+        const jsonSchema = String.raw`interface Answer {
+            label: 'I\'m here'
+            choice: 'can\'t' | "say \"yes\""
+        }`;
+        const recorded = await run({
+            settings: { preset: { jsonSchemaEnabled: true, jsonSchema } },
+            arg: prompt(),
+            upstream: () => chat("ok"),
+        });
+        expect(recorded.calls[0].body).toHaveProperty("response_format.json_schema.schema.properties", {
+            label: { type: "string", const: "I'm here" },
+            choice: { type: "string", enum: ["can't", 'say "yes"'] },
+        });
+    });
+
+    it("refuses empty or unsupported JSON schemas by name before any provider call", async () => {
         const calls: unknown[] = [];
         const send = (jsonSchema: string, aiModel?: string) =>
             run({
@@ -531,6 +547,9 @@ describe("the server provider adapters", () => {
         await expect(send("")).rejects.toThrow(empty);
         await expect(send(" \n")).rejects.toThrow(empty);
         await expect(send("", "gemini-2.5-flash")).rejects.toThrow(empty);
+        await expect(send("interface Answer {\n  nickname?: string\n}")).rejects.toThrow(
+            "The JSON schema interface requires every property. Use JSON Schema directly for optional properties.",
+        );
         await expect(send('{"type":"object"')).rejects.toThrow(
             /^The JSON schema is neither an interface nor valid JSON: /,
         );

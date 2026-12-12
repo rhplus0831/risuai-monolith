@@ -77,7 +77,10 @@ export async function convertInterfaceToSchema(int: string, ctx: SchemaContext) 
             throw "SyntaxError Found";
         }
 
-        let [property, typeData] = spData;
+        const [property, typeData] = spData;
+        if (property.trimEnd().endsWith("?")) {
+            throw new Error(messages.errors.jsonSchemaOptionalProperty);
+        }
 
         switch (typeData) {
             case "string":
@@ -110,7 +113,7 @@ export async function convertInterfaceToSchema(int: string, ctx: SchemaContext) 
                     }
                     const textIndex = t.replace("\uE9b4d", "");
                     const text = placeHolders[parseInt(textIndex)];
-                    const textParsed = JSON.parse(text.replace(/\uE9b4a/gu, '\\"').replace(/\uE9b4b/gu, "\\'"));
+                    const textParsed = JSON.parse(text.replace(/\uE9b4a/gu, '\\"').replace(/\uE9b4b/gu, "'"));
                     strings.push(textParsed);
                 }
                 if (strings.length === 1) {

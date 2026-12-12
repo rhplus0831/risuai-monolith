@@ -450,7 +450,7 @@ export const languageEnglish = {
             "See the TypeScript handbook (https://www.typescriptlang.org/docs/handbook/interfaces.html) or expand below for supported syntax.\n\n" +
             "<details><summary>Supported TypeScript Subset</summary>\n\n" +
             "Supported types: `boolean`, `number`, `string`, primitive arrays (`string[]`, `Array<boolean>`), and string literal unions (`'slim' | 'rounded'`).\n\n" +
-            "Rules: one property per line, ASCII names without quotes, no nested interfaces, and no `{`/`}` on property lines. For advanced schemas, write standard JSON Schema directly.\n" +
+            "Write one required property per line with an unquoted ASCII name. Keep braces on separate lines from properties. For optional properties (`?`) or nested interfaces, write standard JSON Schema directly.\n" +
             "</details>",
         strictJsonSchema:
             "If enabled, it will strictly follow the Provided Schema for JSON on some models. If it is disabled, it may ignore the JSON Schema.",

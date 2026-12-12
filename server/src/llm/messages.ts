@@ -37,6 +37,8 @@ export const messages = {
         jsonSchemaEmpty:
             'The JSON schema is empty. Enter a schema in the prompt settings, or turn off "Enable Schema".',
         jsonSchemaInvalid: (reason: string) => `The JSON schema is neither an interface nor valid JSON: ${reason}`,
+        jsonSchemaOptionalProperty:
+            "The JSON schema interface requires every property. Use JSON Schema directly for optional properties.",
         emptyResponseBody: (status: number) => `The provider returned an empty response body (status: ${status})`,
         responseNotJson: (status: number, body: string) =>
             `The provider's response is not JSON (status: ${status}): ${body}`,
