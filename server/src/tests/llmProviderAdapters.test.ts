@@ -1797,6 +1797,24 @@ describe("the server provider adapters", () => {
         expect(recorded.result).toEqual({ type: "success", result: "ok" });
     });
 
+    it.each([
+        ["gemini-flash-latest", "low"],
+        ["gemini-3.6-flash", "low"],
+        ["gemini-3.5-flash", "low"],
+        ["gemini-3.6-flash-vertex", "low"],
+        ["gemini-3.5-flash-lite", "minimal"],
+    ])("sends the saved minimal effort for %s as %s", async (aiModel, level) => {
+        const { calls } = await run({
+            settings: {
+                preset: { aiModel, reasonEffort: -1 },
+                secrets: { vertexClientEmail: "svc@example.test", vertexPrivateKey: "mock" },
+            },
+            arg: { ...prompt(), useStreaming: false },
+            upstream: geminiAnswer,
+        });
+        expect(calls[0].body).toHaveProperty("generation_config.thinkingConfig.thinkingLevel", level);
+    });
+
     it("Google, buffered: the key in the query, a thought signature, an inline image, audio, and the answer", async () => {
         const recorded = await run({
             settings: { preset: { aiModel: "gemini-2.5-flash", top_k: 7 }, providers: { saveSignatures: true } },

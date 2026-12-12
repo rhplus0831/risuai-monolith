@@ -309,6 +309,7 @@ export const modelSpecificParameterItems: SettingItem[] = [
                     value: -1,
                     label: "Minimal",
                     condition: (ctx) =>
+                        !ctx.modelInfo.flags.includes(LLMFlags.geminiThinkingNoMinimal) &&
                         !ctx.modelInfo.parameters.includes("reasoning_effort_none") &&
                         !ctx.modelInfo.parameters.includes("reasoning_effort_min_medium"),
                 },

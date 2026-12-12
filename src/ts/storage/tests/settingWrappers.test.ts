@@ -804,6 +804,7 @@ describe("SettingSegmented", () => {
         ["reasoningEffort", 3, "XHigh", "gpt-5-mini", "gpt-5.5", "High", 2],
         ["reasoningEffort", -1, "None", "gpt-5.4-pro", "gpt-5.5", "Medium", 1],
         ["reasoningEffort", 0, "Low", "gpt-5.4-pro", "gpt-5.5", "Medium", 1],
+        ["reasoningEffort", -1, "Minimal", "gemini-3.6-flash", "gemini-3.5-flash-lite", "Low", 0],
     ] as const)(
         "preserves %s = %s on models without %s until the user picks another level",
         (key, saved, label, limitedModel, fullModel, choice, expected) => {
