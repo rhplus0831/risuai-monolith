@@ -1531,6 +1531,8 @@ async function executeWithHooks(
 }
 
 export interface HypaV3SelectOptions {
+    /** Jobs display which summaries were selected for similarity, without using their rank. */
+    similarityMembershipOnly?: boolean;
     /**
      * Fit the prompt by dropping the history no summary covers instead of failing: the reservation
      * is settled against the actual card, then raw history from the execution's cursor is dropped
@@ -1714,6 +1716,42 @@ function trimmedTooManyTokens(
     };
 }
 
+/** Each selection measures a summary in the same form across all four allocations. */
+function summaryTokenCounter(tokenizer: MemoryTokenizer) {
+    const counts = new Map<Summary, number>();
+    return async (summary: Summary) => {
+        const known = counts.get(summary);
+        if (known !== undefined) return known;
+        const tokens = await tokenizer.tokenizeChat({ role: "system", content: summary.text + summarySeparator });
+        counts.set(summary, tokens);
+        return tokens;
+    };
+}
+
+/**
+ * Only summaries with a nonblank chunk can rank. If all fit, their order cannot affect the
+ * chronological card or the modal's Similar chips. If none fits first, the entire allocation
+ * remains unused. In between, even a card that can fit every summary needs the ranking to
+ * distinguish Similar from Random. Stop checking as soon as order matters.
+ */
+async function fixedSimilaritySelection(
+    host: MemoryHost,
+    candidates: Set<Summary>,
+    budget: number,
+    count: (summary: Summary) => Promise<number>,
+) {
+    let total = 0;
+    let anyFits = false;
+    for (const candidate of candidates) {
+        const tokens = await count(candidate);
+        host.fence();
+        total += tokens;
+        anyFits ||= tokens <= budget;
+        if (anyFits && total > budget) return undefined;
+    }
+    return anyFits ? { selected: [...candidates], tokens: total } : { selected: [], tokens: 0 };
+}
+
 async function selectStandard(
     host: MemoryHost,
     prepared: HypaV3Prepared,
@@ -1779,6 +1817,7 @@ async function selectStandard(
         };
     }
 
+    const summaryTokensFor = summaryTokenCounter(tokenizer);
     const selectedSummaries: Summary[] = [];
     const randomMemoryRatio = 1 - settings.recentMemoryRatio - settings.similarMemoryRatio;
     const selectedImportantSummaries: Summary[] = [];
@@ -1788,10 +1827,7 @@ async function selectStandard(
     {
         for (const summary of summaries) {
             if (summary.isImportant) {
-                const summaryTokens = await tokenizer.tokenizeChat({
-                    role: "system",
-                    content: summary.text + summarySeparator,
-                });
+                const summaryTokens = await summaryTokensFor(summary);
 
                 if (summaryTokens > availableMemoryTokens) {
                     break;
@@ -1818,10 +1854,7 @@ async function selectStandard(
         // Add one by one from the end
         for (let i = unusedSummaries.length - 1; i >= 0; i--) {
             const summary = unusedSummaries[i];
-            const summaryTokens = await tokenizer.tokenizeChat({
-                role: "system",
-                content: summary.text + summarySeparator,
-            });
+            const summaryTokens = await summaryTokensFor(summary);
 
             if (summaryTokens + consumedRecentMemoryTokens > reservedRecentMemoryTokens) {
                 break;
@@ -1877,7 +1910,21 @@ async function selectStandard(
         }
 
         host.fence();
-        const processor = summaryChunks.length > 0 ? new HypaProcesserEx(host.embeddings, db.hypaModel) : undefined;
+        const recentChats = chats.slice(-settings.queryChatCount).filter((chat) => chat.content.trim().length > 0);
+        const fixed = options?.similarityMembershipOnly
+            ? await fixedSimilaritySelection(
+                  host,
+                  new Set(recentChats.length ? summaryChunks.map((chunk) => chunk.summary) : []),
+                  reservedSimilarMemoryTokens,
+                  summaryTokensFor,
+              )
+            : undefined;
+        if (fixed) {
+            selectedSimilarSummaries.push(...fixed.selected);
+            consumedSimilarMemoryTokens = fixed.tokens;
+        }
+        const processor =
+            !fixed && summaryChunks.length > 0 ? new HypaProcesserEx(host.embeddings, db.hypaModel) : undefined;
         if (processor) {
             try {
                 await processor.addSummaryChunks(summaryChunks);
@@ -1891,8 +1938,6 @@ async function selectStandard(
                 };
             }
         }
-
-        const recentChats = chats.slice(-settings.queryChatCount).filter((chat) => chat.content.trim().length > 0);
 
         if (processor && recentChats.length > 0) {
             // Raw recent chat search
@@ -1936,10 +1981,7 @@ async function selectStandard(
 
                 while (rankedSummaries.length > 0) {
                     const summary = rankedSummaries.shift()!;
-                    const summaryTokens = await tokenizer.tokenizeChat({
-                        role: "system",
-                        content: summary.text + summarySeparator,
-                    });
+                    const summaryTokens = await summaryTokensFor(summary);
 
                     if (summaryTokens + consumedSimilarMemoryTokens > reservedSimilarMemoryTokens) {
                         break;
@@ -1948,8 +1990,6 @@ async function selectStandard(
                     selectedSimilarSummaries.push(summary);
                     consumedSimilarMemoryTokens += summaryTokens;
                 }
-
-                selectedSummaries.push(...selectedSimilarSummaries);
             } catch (error) {
                 host.fence();
                 return {
@@ -1960,6 +2000,7 @@ async function selectStandard(
                 };
             }
         }
+        selectedSummaries.push(...selectedSimilarSummaries);
     }
 
     // Select random summaries
@@ -1978,10 +2019,7 @@ async function selectStandard(
         const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e)).sort(() => host.random() - 0.5); // Random shuffle
 
         for (const summary of unusedSummaries) {
-            const summaryTokens = await tokenizer.tokenizeChat({
-                role: "system",
-                content: summary.text + summarySeparator,
-            });
+            const summaryTokens = await summaryTokensFor(summary);
 
             if (summaryTokens + consumedRandomMemoryTokens > reservedRandomMemoryTokens) {
                 // Trying to select more random memory
@@ -2113,6 +2151,7 @@ async function selectExperimental(
         };
     }
 
+    const summaryTokensFor = summaryTokenCounter(tokenizer);
     const selectedSummaries: Summary[] = [];
     const randomMemoryRatio = 1 - settings.recentMemoryRatio - settings.similarMemoryRatio;
     const selectedImportantSummaries: Summary[] = [];
@@ -2121,10 +2160,7 @@ async function selectExperimental(
     {
         for (const summary of summaries) {
             if (summary.isImportant) {
-                const summaryTokens = await tokenizer.tokenizeChat({
-                    role: "system",
-                    content: summary.text + summarySeparator,
-                });
+                const summaryTokens = await summaryTokensFor(summary);
 
                 if (summaryTokens > availableMemoryTokens) {
                     break;
@@ -2151,10 +2187,7 @@ async function selectExperimental(
         // Add one by one from the end
         for (let i = unusedSummaries.length - 1; i >= 0; i--) {
             const summary = unusedSummaries[i];
-            const summaryTokens = await tokenizer.tokenizeChat({
-                role: "system",
-                content: summary.text + summarySeparator,
-            });
+            const summaryTokens = await summaryTokensFor(summary);
 
             if (summaryTokens + consumedRecentMemoryTokens > reservedRecentMemoryTokens) {
                 break;
@@ -2211,8 +2244,21 @@ async function selectExperimental(
         }
 
         host.fence();
+        const recentChats = chats.slice(-settings.queryChatCount).filter((chat) => chat.content.trim().length > 0);
+        const fixed = options?.similarityMembershipOnly
+            ? await fixedSimilaritySelection(
+                  host,
+                  new Set(recentChats.length ? ebdTexts.map((chunk) => chunk.metadata!) : []),
+                  reservedSimilarMemoryTokens,
+                  summaryTokensFor,
+              )
+            : undefined;
+        if (fixed) {
+            selectedSimilarSummaries.push(...fixed.selected);
+            consumedSimilarMemoryTokens = fixed.tokens;
+        }
         const processor =
-            ebdTexts.length > 0
+            !fixed && ebdTexts.length > 0
                 ? new HypaProcessorV2<Summary>(host.embeddings, {
                       rateLimiter: new TaskRateLimiter({
                           tasksPerMinute: settings.embeddingRequestsPerMinute,
@@ -2251,8 +2297,6 @@ async function selectExperimental(
             }
         }
 
-        const recentChats = chats.slice(-settings.queryChatCount).filter((chat) => chat.content.trim().length > 0);
-
         const queries = recentChats
             .map((chat, index) => {
                 const subQueries = chat.content.split("\n\n").filter((e) => e.trim().length > 0);
@@ -2285,10 +2329,7 @@ async function selectExperimental(
 
                 while (rankedSummaries.length > 0) {
                     const summary = rankedSummaries.shift()!;
-                    const summaryTokens = await tokenizer.tokenizeChat({
-                        role: "system",
-                        content: summary.text + summarySeparator,
-                    });
+                    const summaryTokens = await summaryTokensFor(summary);
 
                     if (summaryTokens + consumedSimilarMemoryTokens > reservedSimilarMemoryTokens) {
                         break;
@@ -2297,8 +2338,6 @@ async function selectExperimental(
                     selectedSimilarSummaries.push(summary);
                     consumedSimilarMemoryTokens += summaryTokens;
                 }
-
-                selectedSummaries.push(...selectedSimilarSummaries);
             } catch (error) {
                 host.fence();
                 return {
@@ -2316,6 +2355,7 @@ async function selectExperimental(
                 });
             }
         }
+        selectedSummaries.push(...selectedSimilarSummaries);
     }
 
     // Select random summaries
@@ -2334,10 +2374,7 @@ async function selectExperimental(
         const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e)).sort(() => host.random() - 0.5); // Random shuffle
 
         for (const summary of unusedSummaries) {
-            const summaryTokens = await tokenizer.tokenizeChat({
-                role: "system",
-                content: summary.text + summarySeparator,
-            });
+            const summaryTokens = await summaryTokensFor(summary);
 
             if (summaryTokens + consumedRandomMemoryTokens > reservedRandomMemoryTokens) {
                 // Trying to select more random memory

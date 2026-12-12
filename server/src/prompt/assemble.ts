@@ -886,7 +886,9 @@ async function hypaV3Step(
             },
         };
         try {
-            return await part(() => selectHypaV3(selectionHost, prepared, execution, options));
+            return await part(() =>
+                selectHypaV3(selectionHost, prepared, execution, { ...options, similarityMembershipOnly: true }),
+            );
         } finally {
             (run as AssemblyMemoryRun | null)?.close();
         }

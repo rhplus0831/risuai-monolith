@@ -223,6 +223,50 @@ describe("selection with trimUncovered", () => {
 });
 
 describe("stored summary selection", () => {
+    describe.each([false, true])("similarity membership for jobs (experimental=%s)", (useExperimentalImpl) => {
+        it.each([
+            { similarMemoryRatio: 1, similar: 2 },
+            { similarMemoryRatio: 0.5, similar: 1 },
+            { similarMemoryRatio: 0.1, similar: 0 },
+        ])(
+            "ranks only when the similar budget can take one of two summaries (ratio $similarMemoryRatio)",
+            async ({ similarMemoryRatio, similar }) => {
+                const scenario = flatScenario("similarity membership", 100, {
+                    preset: {
+                        ...HOOKED_PRESET,
+                        useExperimentalImpl,
+                        enableSimilarityCorrection: true,
+                        recentMemoryRatio: 0,
+                        similarMemoryRatio,
+                    },
+                    room: { hypaV3Data: { summaries: [stored(["m0"], "First"), stored(["m1"], "Second")] } },
+                });
+                const run = async (membershipOnly: boolean) => {
+                    const { host, world, prepared } = await setUp(scenario);
+                    const { correction, ...selection } = await selectHypaV3(
+                        host,
+                        prepared,
+                        emptyHypaV3Execution(prepared),
+                        { similarityMembershipOnly: membershipOnly },
+                    );
+                    expect(selection.error).toBeUndefined();
+                    const indexes = selection.memory!.metrics!.lastSimilarSummaries;
+                    expect(indexes).toHaveLength(similar);
+                    if (membershipOnly && similar === 2) expect(indexes).toEqual([0, 1]);
+                    indexes.sort((a, b) => a - b);
+                    return { selection, embeddings: world.log.http.length, corrections: world.log.requests.length };
+                };
+                const ranked = await run(false);
+                expect(ranked.embeddings).toBe(2);
+                expect(ranked.corrections).toBe(useExperimentalImpl ? 0 : 1);
+                const job = await run(true);
+                expect(job).toEqual(
+                    similar === 1 ? ranked : { selection: ranked.selection, embeddings: 0, corrections: 0 },
+                );
+            },
+        );
+    });
+
     async function selectStored(
         summaries: { text: string; tokens: number; isImportant?: boolean }[],
         preset: Scenario["preset"],

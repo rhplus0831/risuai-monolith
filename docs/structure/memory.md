@@ -105,6 +105,9 @@ SupaMemory and HypaV2 keep imported `supaModelType` values. When a new summary i
 `server/src/prompt/memory/supaModel.ts` accepts `distilbart`, `subModel` and `instruct35`. For any other value, the
 algorithm returns an error directing the user to Settings > Memory before any summary request or memory write.
 
+Hanurai returns the empty memory card without indexing chats when the history and its reservation fit. Hanurai, HypaV2
+and standard HypaV3 batch recent queries through `getCachedQueries` and score them in their original order.
+
 A request to a deleted named connection refuses with `missingNamedProfile`. This fails a HypaV3 send or task that calls
 it. Work queued before deletion goes stale at the fingerprint check. A Structured Memory gap run leaves the gap and lets
 the send continue.
@@ -143,6 +146,11 @@ production calls the parts. Source validation before a summary save is described
 
 `hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch; its comment says which jobs block, select only, or ask
 the owner tab through `confirmMemoryGap`. Select-only previews skip similarity-correction calls.
+
+Jobs need membership in the Similar selection for the modal. After splitting the summaries, both implementations skip
+embeddings and correction when all candidates fit the similar allocation or none can fit. The all-fit case records
+Similar indices in chronological order. When ranking can change the Similar and Random chips, it still runs even if the
+two allocations together can cover every summary. The legacy composition keeps ranked indices.
 
 With a local WebLLM summarization model, Memory Settings disables Similarity Correction and the gap threshold but keeps
 their saved values. Standard selection searches stored summaries using recent messages alone. Select-only sends trim

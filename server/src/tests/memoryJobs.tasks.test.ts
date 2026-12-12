@@ -96,9 +96,11 @@ describe("HypaV3 with a memory task service", () => {
     const PLUGIN_HOOKS = { ...NO_GENERATION_HOOKS, providers: [{ name: "prov", model: PLUGIN_DESCRIPTOR }] };
     const PLUGIN_PROFILE_ID = "plugin-memory";
     const seededSummary = { text: "Seeded summary of the first steps.", chatMemos: ["m0", "m1"], isImportant: false };
+    // Only one of the two summaries fits the similarity allocation, so ranking is required.
+    const rankedPreset = { enableSimilarityCorrection: true, recentMemoryRatio: 0, similarMemoryRatio: 0.1 };
     const seededSummariesWithCandidate = [
         {
-            text: "Older summary of earlier events that sits outside the recent slice so similarity search has a candidate.",
+            text: "Older summary of earlier events.",
             chatMemos: ["m0"],
             isImportant: false,
         },
@@ -389,23 +391,21 @@ describe("HypaV3 with a memory task service", () => {
         SLOW,
     );
 
-    it(
-        "with the similarity correction on, a select-only send makes exactly one correction request before the main request and stores no summary",
-        async () => {
-            await withHypaV3(
-                { enableSimilarityCorrection: true, recentMemoryRatio: 0.1, similarMemoryRatio: 0.6 },
-                async () => {
-                    const chaId = await seedCharacter();
-                    await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
-                    const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
-                    expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-                    expect(upstream.map((entry) => entry.summary)).toEqual([true, false]);
-                    expect((await readChat(chaId)).data.hypaV3Data.summaries.map((s: any) => s.text)).toEqual(
-                        seededSummariesWithCandidate.map((s) => s.text),
-                    );
-                    expect(fake.handOffs).toHaveLength(1);
-                },
-            );
+    it.each([false, true])(
+        "a select-only send makes a correction request only for a contested similarity allocation (contested=%s)",
+        async (contested) => {
+            await withHypaV3(contested ? rankedPreset : { ...rankedPreset, similarMemoryRatio: 1 }, async () => {
+                const chaId = await seedCharacter();
+                await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
+                const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(upstream.map((entry) => entry.summary)).toEqual(contested ? [true, false] : [false]);
+                if (!contested) expect(embedCalls).toEqual([]);
+                expect((await readChat(chaId)).data.hypaV3Data.summaries.map((s: any) => s.text)).toEqual(
+                    seededSummariesWithCandidate.map((s) => s.text),
+                );
+                expect(fake.handOffs).toHaveLength(1);
+            });
         },
         SLOW,
     );
@@ -416,9 +416,7 @@ describe("HypaV3 with a memory task service", () => {
             await withHypaV3(
                 {
                     summarizationModel: "Qwen3-4B-q4f32_1-MLC",
-                    enableSimilarityCorrection: true,
-                    recentMemoryRatio: 0,
-                    similarMemoryRatio: 1,
+                    ...rankedPreset,
                 },
                 async () => {
                     const chaId = await seedCharacter();
@@ -579,9 +577,7 @@ describe("HypaV3 with a memory task service", () => {
             await withHypaV3(
                 {
                     gapConfirmTokens: 0,
-                    enableSimilarityCorrection: true,
-                    recentMemoryRatio: 0.1,
-                    similarMemoryRatio: 0.6,
+                    ...rankedPreset,
                 },
                 async () => {
                     const chaId = await seedCharacter();
@@ -833,12 +829,12 @@ describe("HypaV3 with a memory task service", () => {
         "a whole-chat replace during the step (same ids, texts, and memory; another scriptstate) hands off nothing",
         async () => {
             await withHypaV3(
-                { enableSimilarityCorrection: true, recentMemoryRatio: 0.1, similarMemoryRatio: 0.6 },
+                // The correction runs after the step has read the history and its generation.
+                rankedPreset,
                 async () => {
                     const chaId = await seedCharacter();
                     await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
                     let replaced = false;
-                    // The correction request runs inside the step, after the history and its generation were read.
                     state.holdSummary = async () => {
                         if (!replaced) {
                             replaced = true;
@@ -915,8 +911,8 @@ describe("HypaV3 with a memory task service", () => {
                     useExperimentalImpl: true,
                     summarizationMaxConcurrent: 1,
                     embeddingMaxConcurrent: 1,
-                    recentMemoryRatio: 0.1,
-                    similarMemoryRatio: 0.6,
+                    recentMemoryRatio: 0,
+                    similarMemoryRatio: 0.1,
                 },
                 async () => {
                     const chaId = await seedCharacter();
@@ -1016,8 +1012,8 @@ describe("HypaV3 with the server's memory task service", () => {
     beforeAll(async () => {
         serviceStack = await startStack();
         await installReceiptPlugin();
-        // A small recent share leaves summaries for the similarity search (their chunks embedded).
-        await patchHypaV3({ recentMemoryRatio: 0.1, similarMemoryRatio: 0.6 });
+        // The similar allocation fits only one summary, so selection must retrieve the warmed chunks.
+        await patchHypaV3({ recentMemoryRatio: 0, similarMemoryRatio: 0.15 });
     }, SLOW);
     afterAll(async () => {
         use(blockingStack);

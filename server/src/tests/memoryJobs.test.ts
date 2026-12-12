@@ -166,8 +166,8 @@ describe("HypaV3", () => {
         "requests the summaries without streaming, stores them before the main request, puts the memory card in the prompt, and reuses the vectors on the next send",
         async () => {
             await patchSettings({ hypaV3: true });
-            // A small recent share leaves summaries for the similarity search (their chunks embedded).
-            await patchHypaV3({ recentMemoryRatio: 0.1, similarMemoryRatio: 0.6, summaryChunkSeparator: "/\\n{2}/" });
+            // The similar allocation fits only one summary, so selection must rank the chunks.
+            await patchHypaV3({ recentMemoryRatio: 0, similarMemoryRatio: 0.15, summaryChunkSeparator: "/\\n{2}/" });
             const chaId = await seedCharacter({
                 // Leave input unchanged while providing a worker call before the memory step.
                 extra: {

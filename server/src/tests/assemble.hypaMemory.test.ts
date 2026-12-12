@@ -100,8 +100,12 @@ it("HypaV3 preview retrieves similar stored summaries without the enabled simila
         template: [{ type: "memory" }, CHAT_CARD],
         db: { hypaModel: "MiniLM", hypaV3Presets: [preset], hypaV3PresetId: preset.id },
     });
+    // Each summary fits the similarity allocation alone. Tied scores take the first one.
     assembly.chat.hypaV3Data = {
-        summaries: [{ text: "The gate is open.", chatMemos: [null as never, "m1", "m2"], isImportant: false }],
+        summaries: [
+            { text: "The gate is open.", chatMemos: [null as never, "m1"], isImportant: false },
+            { text: "The guards have left their posts.", chatMemos: ["m2"], isImportant: false },
+        ],
     };
     assembly.host.memory.regex = async (op) => {
         if (op.op !== "split") throw new Error("Only summary splitting is expected");
