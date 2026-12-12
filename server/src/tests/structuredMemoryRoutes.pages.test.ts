@@ -1295,7 +1295,8 @@ it("manages held candidates through dismiss, restore, promote, reuse, remove, cl
             lastAt: 10,
         },
     ];
-    let revision = s.write({ pages: [existing], events: [e1], heldCandidates: held });
+    const spare = { ...held[2], id: "h-spare", title: "River Guild", dismissed: true as const };
+    let revision = s.write({ pages: [existing], events: [e1], heldCandidates: [...held, spare] });
 
     // Stale revision is refused 409.
     await answer(await s.json(`${base}/held`, { revision: "stale", action: "dismiss", id: "h-drop" }), 409);
@@ -1319,18 +1320,23 @@ it("manages held candidates through dismiss, restore, promote, reuse, remove, cl
         namedByUser: true,
         sections: [{ heading: "overview", body: "Wards off shadows", provenance: [e1.id] }],
     });
-    expect(promoted.heldCandidates.map((entry: { id: string }) => entry.id)).toEqual(["h-dup", "h-drop"]);
+    expect(promoted.heldCandidates.map((entry: { id: string }) => entry.id)).toEqual(["h-dup", "h-drop", spare.id]);
 
     // Promoting an entry matching an existing live page reuses that page without duplicating it.
     const reused = await answer(await s.json(`${base}/held`, { revision, action: "promote", id: "h-dup" }));
     revision = reused.revision;
     expect(reused.page.id).toBe(existing.id);
-    expect(reused.heldCandidates.map((entry: { id: string }) => entry.id)).toEqual(["h-drop"]);
+    expect(reused.heldCandidates.map((entry: { id: string }) => entry.id)).toEqual(["h-drop", spare.id]);
 
-    // Dismiss and clearDismissed empties the holdbox.
+    // Removing one dismissed candidate must leave the other for bulk clearing.
     const dismissedAgain = await answer(await s.json(`${base}/held`, { revision, action: "dismiss", id: "h-drop" }));
+    const removed = await answer(
+        await s.json(`${base}/held`, { revision: dismissedAgain.revision, action: "remove", id: spare.id }),
+    );
+    expect(removed.heldCandidates).toEqual([{ ...held[2], dismissed: true }]);
+    expect((await answer(await s.request(base))).heldCandidates).toEqual(removed.heldCandidates);
     const clearedDismissed = await answer(
-        await s.json(`${base}/held`, { revision: dismissedAgain.revision, action: "clearDismissed" }),
+        await s.json(`${base}/held`, { revision: removed.revision, action: "clearDismissed" }),
     );
     expect(clearedDismissed.heldCandidates).toEqual([]);
 
