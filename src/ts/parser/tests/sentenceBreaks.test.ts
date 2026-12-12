@@ -59,6 +59,9 @@ describe("insertSentenceParagraphBreaks", () => {
         expect(insertSentenceParagraphBreaks("Go to https://a.example/x.y now. Next.", 1, "en")).toBe(
             "Go to https://a.example/x.y now.\n\nNext.",
         );
+        expect(insertSentenceParagraphBreaks('Write <span data-note="A. B.">Green</span>. Next.', 1, "en")).toBe(
+            'Write <span data-note="A. B.">Green</span>.\n\nNext.',
+        );
         expect(insertSentenceParagraphBreaks("Say {{getvar::a. b}} now. Next.", 1, "en")).toBe(
             "Say {{getvar::a. b}} now.\n\nNext.",
         );

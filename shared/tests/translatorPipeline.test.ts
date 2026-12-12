@@ -85,19 +85,18 @@ describe("parseTranslatorChatML", () => {
 });
 
 describe("fillTranslatorSlots", () => {
-    it("consumes each unfinished argument once and resumes after a single closing brace", () => {
+    it("preserves unfinished arguments and fills and counts the history slot after a single closing brace", () => {
         const output = "{{slot::out::draft ".repeat(4);
         const history = "{{slot::historytrans::4 {{slot::history::3 ".repeat(4);
         const valid = "{{slot::history::2}}";
         const partial = "{{slot::history::3}";
         const prompt = output + "}" + partial + valid + history;
         const slots = values({ history: (kind, count) => `<${kind} ${count}>` });
-        const fill = () => fillTranslatorSlots(prompt, slots);
-        const counts = () => translatorHistorySlotCounts([step({ prompt })]);
-        expect(fill()).toBe(output + "}" + partial + "<history 2>" + history);
-        expect(counts()).toEqual([2]);
+        const expected = output + "}" + partial + "<history 2>" + history;
+        expect(fillTranslatorSlots(prompt, slots)).toBe(expected);
+        expect(translatorHistorySlotCounts([step({ prompt })])).toEqual([2]);
         expect(buildTranslatorStepMessages(step({ prompt }), slots)).toEqual([
-            { role: "system", content: fill() },
+            { role: "system", content: expected },
             { role: "user", content: "PREV" },
         ]);
     });
@@ -184,11 +183,10 @@ describe("buildTranslatorStepMessages", () => {
 });
 
 describe("stripTranslatorReasoning", () => {
-    it("consumes an unfinished tag suffix once and preserves it as visible text", () => {
+    it("preserves an unfinished tag suffix after stripping closed reasoning blocks", () => {
         const unfinished = "<think < / Thoughts ".repeat(4);
         const text = `<think>hidden</think>visible ${unfinished}`;
-        const strip = () => stripTranslatorReasoning(text);
-        expect(strip()).toBe(`visible ${unfinished.trimEnd()}`);
+        expect(stripTranslatorReasoning(text)).toBe(`visible ${unfinished.trimEnd()}`);
         expect(stripTranslatorReasoning(unfinished)).toBe(unfinished);
     });
 
