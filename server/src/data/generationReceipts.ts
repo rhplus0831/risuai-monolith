@@ -57,7 +57,6 @@ export type GenerationReceipts = {
     cancel(requestId: string, clientId: string, at: number): void;
     sync(epoch: string): void;
     prune(now: number): void;
-    degraded(): boolean;
     close(): void;
 };
 
@@ -331,7 +330,6 @@ export function createGenerationReceipts(options: {
                 }
             });
         },
-        degraded: () => failed,
         close() {
             if (closed) {
                 return;

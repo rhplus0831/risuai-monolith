@@ -463,7 +463,7 @@ describe("request identity over HTTP", () => {
         expect(second.body.jobId).not.toBe(first.body.jobId);
         await jobs.drain();
         expect(runner).toHaveBeenCalledTimes(2);
-        expect(s.receipts.degraded()).toBe(false);
+        expect(s.events).toEqual([]);
         expect(s.receipts.readByRequest(s.body.requestId)).toMatchObject({
             jobId: second.body.jobId,
             status: { state: "ended", terminal: { type: "done" } },
@@ -489,7 +489,7 @@ describe("generation receipts on disk", () => {
             write.run("{ not JSON", "malformed");
         });
         vi.setSystemTime(START + 100);
-        const reopened = open(s.file, epoch, () => Date.now());
+        const reopened = open(s.file, epoch, () => Date.now(), s.events);
         const jobs = s.registry(reopened);
         const shutdown = (jobId: string) =>
             outcome(jobId, epoch, {
@@ -521,7 +521,7 @@ describe("generation receipts on disk", () => {
         expect(jobs.status("interrupted", undefined)).toBeNull();
         expect(jobs.status("malformed", "owner")).toEqual(shutdown("malformed"));
         expect(jobs.status("finished", "owner")).toEqual(outcome("finished", epoch));
-        expect(reopened.degraded()).toBe(false);
+        expect(s.events).toEqual([]);
         expect(sql(s.file, (db) => db.prepare("PRAGMA user_version").get())).toEqual({ user_version: 1 });
         reopened.close();
         vi.setSystemTime(START + 200);
@@ -581,7 +581,8 @@ describe("generation receipts on disk", () => {
     it("caps compact rows at 10000 and prunes an expiry backlog in bounded passes without removing a running row", () => {
         let now = START;
         const file = path.join(directory(), "generation-jobs.sqlite");
-        const receipts = open(file, "epoch", () => now);
+        const events: DiagnosticEventInput[] = [];
+        const receipts = open(file, "epoch", () => now, events);
         receipts.admit(admission("running", "epoch", START - 100 * HOUR));
         for (let n = 0; n < 10_001; n++) finish(receipts, `job-${n}`, START + n);
         now += 10_001;
@@ -602,7 +603,7 @@ describe("generation receipts on disk", () => {
             endedAt: null,
             status: null,
         });
-        expect(receipts.degraded()).toBe(false);
+        expect(events).toEqual([]);
     });
 });
 
@@ -632,7 +633,7 @@ describe("the registry's disk fallback", () => {
         vi.setSystemTime(START + 1);
         expect(jobs.status(id, "owner")?.state).toBe("running");
         expect(jobs.status(id, "other")).toBeNull();
-        expect(s.receipts.degraded()).toBe(false);
+        expect(s.events).toEqual([]);
         release.resolve();
         await jobs.drain();
         // The terminal write replaced the row's status; break it again for the collected read.
@@ -642,7 +643,7 @@ describe("the registry's disk fallback", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect(jobs.status(id, "owner")).toEqual(outcome(id, s.store.epoch()));
         expect(jobs.status(id, "other")).toBeNull();
-        expect(s.receipts.degraded()).toBe(false);
+        expect(s.events).toEqual([]);
     });
 
     it("runs receipt pruning on the 30 second GC tick", async () => {
@@ -760,12 +761,12 @@ describe("receipt failures", () => {
             if (fault === "admission") inject("INSERT");
             const id = s.create(jobs);
             if (fault === "terminal") {
-                expect(s.receipts.degraded()).toBe(false);
+                expect(s.events).toEqual([]);
                 inject("INSERT");
             }
             await jobs.drain();
             if (["read", "sync", "prune"].includes(fault)) {
-                expect(s.receipts.degraded()).toBe(false);
+                expect(s.events).toEqual([]);
                 if (fault !== "read") inject(fault === "sync" ? "DELETE" : "UPDATE");
             }
             if (fault === "read") {
@@ -775,7 +776,7 @@ describe("receipt failures", () => {
                 expect(jobs.status("disk-only", "owner")).toBeNull();
             } else if (fault === "sync") s.receipts.sync("replacement");
             else if (fault === "prune") s.receipts.prune(START + 24 * HOUR);
-            expect(s.receipts.degraded()).toBe(true);
+            expect(s.events).toHaveLength(1);
             expect(jobs.status(id, "owner")?.terminal).toEqual({ type: "done", epoch, revision: "r" });
             // Repair the underlying fault: the process must still never serve disk receipts again.
             if (fault === "open") {
@@ -801,7 +802,7 @@ describe("receipt failures", () => {
             s.receipts.sync(epoch);
             s.receipts.prune(Date.now());
             expect(s.receipts.read("disk-only")).toBeNull();
-            expect(s.receipts.degraded()).toBe(true);
+            expect(s.receipts.read(next)).toBeNull();
             expect(s.events).toHaveLength(1);
             expect(s.events[0]).toMatchObject({ kind: "runtime", origin: "generation.receipts" });
             expect(s.events[0]).not.toHaveProperty("message");
@@ -923,5 +924,5 @@ it("measures receipt admission, terminal writes, and event-loop delay", { tags: 
             },
         }),
     );
-    expect(receipts.degraded()).toBe(false);
+    expect(counts(file)).toEqual({ rows: 300, payloads: 300 });
 });
