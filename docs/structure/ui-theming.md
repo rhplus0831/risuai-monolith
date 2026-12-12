@@ -228,9 +228,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   loads a conversation. It skips trashed characters and chats, archived groups, the playground, and chats without a
   positive `lastMessageAt`, and sorts newest first. The preview is the summary's `lastMessagePreview`
   ([last chatted](chat-store.md#last-chatted)).
-- `src/lib/UI/RecentChatsList.svelte`: search (its own box or the caller's `searchQuery`), the collapsed count, and rows
-  that open through `openPinnedChat`. Callers pass status maps built with `src/lib/SideBars/chatStatus.ts`. Home
-  ([app shell](app-shell.md#home-screen)) and the catalog's Recent tab mount it.
+- `src/lib/UI/RecentChatsList.svelte` filters the projected rows once (`filterRecentChats`) for its own search box or
+  the caller's `searchQuery` before applying the collapsed limit. Rows open through `openPinnedChat`. Callers pass
+  status maps built with `src/lib/SideBars/chatStatus.ts`. Home ([app shell](app-shell.md#home-screen)) and the
+  catalog's Recent tab mount it.
 
 ### Theme
 

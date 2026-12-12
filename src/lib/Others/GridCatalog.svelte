@@ -98,7 +98,6 @@
     const recentChats = $derived(
         selected === 4
             ? collectRecentChats(characterList(), chatSummaryList, {
-                  query,
                   agoFormatter,
                   unknownText: language.unknownInteractionTime,
                   now: relativeTimeNow,

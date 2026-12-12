@@ -28,7 +28,7 @@ type RecentChatSummary = {
 export function collectRecentChats(
     characters: readonly AnyClientCharacter[],
     chatSummariesOf: (chaId: string) => readonly RecentChatSummary[],
-    options: CharacterAgoTextOptions & { query?: PreparedQuery | null },
+    options: CharacterAgoTextOptions,
 ): RecentChatItem[] {
     const items: RecentChatItem[] = [];
     for (const character of characters) {
@@ -47,8 +47,7 @@ export function collectRecentChats(
                 agoText: makeCharacterAgoText(time, options),
                 ...(chat.lastMessagePreview !== undefined ? { preview: chat.lastMessagePreview } : {}),
             };
-            if (!options.query || matchesAny([item.chatName, item.characterName, item.preview ?? ""], options.query))
-                items.push(item);
+            items.push(item);
         }
     }
     return items.sort(
@@ -58,4 +57,11 @@ export function collectRecentChats(
             a.chatName.localeCompare(b.chatName) ||
             a.chatId.localeCompare(b.chatId),
     );
+}
+
+/** Search the projected rows without rebuilding summaries, relative times, or sort order. */
+export function filterRecentChats(items: readonly RecentChatItem[], query: PreparedQuery | null) {
+    return query
+        ? items.filter((item) => matchesAny([item.chatName, item.characterName, item.preview ?? ""], query))
+        : items;
 }

@@ -228,7 +228,15 @@ it("sorts and filters the simple view and dispatches actions from the character 
     expect(changeChar).not.toHaveBeenCalled();
 });
 
-it("searches recent summary previews in the Recent Chats tab and closes GridCatalog after opening one", async () => {
+it("searches recent summary previews in the Recent Chats tab and closes GridCatalog after opening one", async ({
+    onTestFinished,
+}) => {
+    const projections = vi.spyOn(await import("../UI/recentChatsProjection"), "collectRecentChats");
+    const matches = vi.spyOn(await import("src/ts/util/koreanSearch"), "matchesAny");
+    onTestFinished(() => {
+        projections.mockRestore();
+        matches.mockRestore();
+    });
     const characters = [
         { chaId: "a", name: "Alice", type: "character" },
         { chaId: "b", name: "Bob", type: "character" },
@@ -276,10 +284,16 @@ it("searches recent summary previews in the Recent Chats tab and closes GridCata
     expect(findChat({ chaId: "b", chatId: "newer" })).toBeUndefined();
 
     const input = target.querySelector<HTMLInputElement>('input[placeholder="Search"]')!;
+    projections.mockClear();
+    matches.mockClear();
     input.value = "First line";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
     expect(rows().map((row) => row.dataset.recentChat)).toEqual(["older"]);
+    expect({
+        projections: projections.mock.calls.length,
+        chatMatches: matches.mock.calls.filter(([fields]) => fields.length === 3).length,
+    }).toEqual({ projections: 0, chatMatches: 2 });
     rows()[0].click();
     await tick();
     expect(openPinnedChat).toHaveBeenCalledExactlyOnceWith({ chaId: "a", chatId: "older" });

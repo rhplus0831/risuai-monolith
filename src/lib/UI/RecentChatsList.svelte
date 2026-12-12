@@ -1,12 +1,12 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { openPinnedChat } from "src/ts/globalApi.svelte";
-    import { matchesAny, prepareQuery } from "src/ts/util/koreanSearch";
+    import { prepareQuery } from "src/ts/util/koreanSearch";
     import LazyCharImage from "./GUI/LazyCharImage.svelte";
     import ChatStatusBadge from "../SideBars/ChatStatusBadge.svelte";
     import { chatStatusLabel, type ChatStatus, type MemoryCount } from "../SideBars/chatStatus";
     import type { MemoryHealthState } from "../../../shared/structuredMemory.ts";
-    import { HOME_RECENT_CHATS_COLLAPSED_LIMIT, type RecentChatItem } from "./recentChatsProjection";
+    import { filterRecentChats, HOME_RECENT_CHATS_COLLAPSED_LIMIT, type RecentChatItem } from "./recentChatsProjection";
 
     let {
         items,
@@ -32,11 +32,7 @@
     let internalSearch = $state("");
     let expanded = $state(false);
     const query = $derived(prepareQuery(searchQuery ?? internalSearch));
-    const filtered = $derived(
-        query
-            ? items.filter((item) => matchesAny([item.chatName, item.characterName, item.preview ?? ""], query))
-            : items,
-    );
+    const filtered = $derived(filterRecentChats(items, query));
     const visible = $derived(expanded ? filtered : filtered.slice(0, collapsedLimit));
 
     async function open(item: RecentChatItem) {

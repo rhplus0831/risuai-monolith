@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { prepareQuery } from "src/ts/util/koreanSearch";
-import { collectRecentChats } from "./recentChatsProjection";
+import { collectRecentChats, filterRecentChats } from "./recentChatsProjection";
 
 const characters = [
     { chaId: "older", name: "민수", type: "character", image: "minsu.png" },
@@ -58,9 +58,6 @@ it.each([
     ["ㅈㅇ ㅇㅊ", ["recent"]],
     ["없는", []],
 ])("matches Korean search %s across chat, character and preview", (query, ids) => {
-    expect(
-        collectRecentChats(characters, summaries, { ...options, query: prepareQuery(query) }).map(
-            ({ chatId }) => chatId,
-        ),
-    ).toEqual(ids);
+    const items = collectRecentChats(characters, summaries, options);
+    expect(filterRecentChats(items, prepareQuery(query)).map(({ chatId }) => chatId)).toEqual(ids);
 });
