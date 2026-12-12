@@ -9,7 +9,7 @@ import {
     PRESET_FIELDS,
     PRESET_ROOT_ALIASES,
 } from "../../../../shared/presets.ts";
-import { RESOURCE_KIND } from "../../../../shared/resources.ts";
+import { BOOT_RESOURCE_FORMAT, RESOURCE_KIND } from "../../../../shared/resources.ts";
 import {
     COLLECTION_FIELDS,
     COLLECTION_SELECTION_FIELDS,
@@ -144,6 +144,74 @@ async function bootFresh() {
 }
 
 beforeAll(() => warmMutationGraph(), 60_000);
+
+it("seeds cached and mixed item baselines from the captured boot text and keeps only revisions for external owners", async () => {
+    vi.resetModules();
+    const { loadBootSnapshot, itemKey } = await import("../bootCache");
+    const sync = await import("../resourceSync.svelte");
+    const hash = "a".repeat(22);
+    const main = { id: "main", revision: "e:1:1" };
+    const boot = await loadBootSnapshot({
+        appVer: "v",
+        report: vi.fn(),
+        store: {
+            load: async () => ({
+                meta: null,
+                records: [
+                    { kind: "characters", id: "c", revision: "e:2:1", text: '{"chaId":"c"}' },
+                    { kind: "modules", ...main, hashes: [hash, hash] },
+                    { kind: "presets", ...main, hashes: [hash] },
+                ],
+                items: new Map([
+                    [itemKey("modules", hash), '{"id":"m"}'],
+                    [itemKey("presets", hash), '{"id":"p"}'],
+                ]),
+            }),
+            clear: vi.fn(),
+            write: vi.fn(),
+        },
+        readBoot: async ({ kinds }) => ({
+            epoch: "e",
+            format: BOOT_RESOURCE_FORMAT,
+            chatSummaries: [],
+            chatOrders: [],
+            kinds: {
+                ...Object.fromEntries(kinds.map((kind) => [kind, []])),
+                characters: [
+                    { id: "c", revision: "e:2:1", cached: true },
+                    { id: "d", revision: "e:3:1", data: { chaId: "d" } },
+                ],
+                modules: [{ ...main, cached: true }],
+                presets: [
+                    { ...main, revision: "e:1:2", items: [{ hash }, { hash: "b".repeat(22), data: { id: "q" } }] },
+                ],
+                inlays: [{ ...main, data: {} }],
+                pluginPermissions: [{ ...main, data: {} }],
+            },
+        }),
+        readKinds: async () => {
+            throw new Error("unexpected fallback");
+        },
+    });
+    const spy = vi.spyOn(JSON, "stringify");
+    sync.seedResources(boot.snapshot, boot.recordTexts);
+    const calls = spy.mock.calls.map(([value]) => value);
+    spy.mockRestore();
+    const counts = { mirrored: 0, external: 0 };
+    for (const [kind, records] of Object.entries(boot.snapshot.kinds)) {
+        for (const { id, revision, data } of records) {
+            const external = kind === "inlays" || kind === "pluginPermissions";
+            counts[external ? "external" : "mirrored"] += calls.filter((value) => value === data).length;
+            expect(sync.heldRecordRevision(kind, id)).toBe(revision);
+            if (!external) expect(sync.heldRecordSnapshot(kind, id)).toEqual({ revision, text: JSON.stringify(data) });
+        }
+    }
+    expect(counts).toEqual({ mirrored: 0, external: 0 });
+    expect(sync.heldRecordSnapshot("inlays", "main")).toBeNull();
+    expect(sync.heldRecordSnapshot("pluginPermissions", "main")).toBeNull();
+    sync.seedResources({ epoch: "f", kinds: {} });
+    expect(sync.heldRecordRevision("inlays", "main")).toBeNull();
+});
 
 describe("the boot snapshot of a fresh store against the fresh-boot fixture", () => {
     it("differs only in ids and the id selections", async () => {

@@ -39,6 +39,7 @@ import {
     type RecordPatch,
     type ResourceBatchResult,
     type ResourceReadKindsResult,
+    type ResourceRecord,
     type ResourceReadRefsResult,
     type ResourceRevisionListing,
     SINGLETON_RESOURCE_ID,
@@ -403,8 +404,10 @@ const collectionKey = (collection: Collection) => recordKey(collection, SINGLETO
 const characterPrefix = recordKey(RESOURCE_KIND.characters, "");
 const characterKey = (id: string) => recordKey(RESOURCE_KIND.characters, id);
 
-/** What the server holds for each record this client knows: `<kind>\0<id>` → revision and JSON text. */
+/** What the server holds for each mirrored record: `<kind>\0<id>` → revision and JSON text. */
 const persisted = new Map<string, Persisted>();
+/** The job barrier also checks revisions for records owned outside the mirror. */
+const externalRevisions = new Map<string, string>();
 /**
  * Proof that a held plugin storage text was projected from this mirror at this wrapper revision.
  * Acknowledgements alone cannot establish it: the mirror may have changed after dispatch. Weak
@@ -1350,7 +1353,7 @@ export function takeBootEventFeedSeed(): { listing: ResourceRevisionListing; cur
 }
 
 /** Records what the server holds, from the boot read. Call before the boot installs the records. */
-export function seedResources(result: ResourceReadKindsResult) {
+export function seedResources(result: ResourceReadKindsResult, recordTexts?: WeakMap<ResourceRecord, string>) {
     bootFeedSeed = {
         cursor: result.cursor,
         listing: {
@@ -1371,6 +1374,7 @@ export function seedResources(result: ResourceReadKindsResult) {
     };
     setResourceEpoch(result.epoch);
     persisted.clear();
+    externalRevisions.clear();
     inDoubt.clear();
     settleSaveAttempt();
     parkedListRefresh.clear();
@@ -1379,9 +1383,14 @@ export function seedResources(result: ResourceReadKindsResult) {
     moduleTexts = null;
     for (const [kind, records] of Object.entries(result.kinds)) {
         for (const record of records) {
-            persisted.set(recordKey(kind, record.id), {
+            const key = recordKey(kind, record.id);
+            if (!isMirroredKind(kind)) {
+                externalRevisions.set(key, record.revision);
+                continue;
+            }
+            persisted.set(key, {
                 revision: record.revision,
-                text: recordText(kind, record.data),
+                text: recordTexts?.get(record) ?? recordText(kind, record.data),
             });
         }
     }
@@ -6251,7 +6260,8 @@ export function sectionHasPendingChanges(section: SectionKind): boolean {
 
 /** The revision of a record this client holds as saved, or null (read only; the job channel's barrier). */
 export function heldRecordRevision(kind: string, id: string): string | null {
-    return persisted.get(recordKey(kind, id))?.revision ?? null;
+    const key = recordKey(kind, id);
+    return persisted.get(key)?.revision ?? externalRevisions.get(key) ?? null;
 }
 
 /**

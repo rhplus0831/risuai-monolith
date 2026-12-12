@@ -88,7 +88,11 @@ export async function loadData() {
             // Each boot read is bounded (`BOOT_READ_DEADLINE_MS`): a stalled one fails the boot with its
             // error instead of a loading screen that never ends. The bound is generous, since the plain
             // read carries every record of those kinds and every summary, and a slow link needs the time.
-            const { snapshot, commit: commitBootCache } = await loadBootSnapshot({
+            const {
+                snapshot,
+                recordTexts,
+                commit: commitBootCache,
+            } = await loadBootSnapshot({
                 store: indexedDbBootCacheStore(appVer),
                 appVer,
                 readBoot: (request) => bootRead((signal) => readBoot(request, { signal })),
@@ -97,7 +101,7 @@ export async function loadData() {
             });
             // What the server holds, recorded before normalization changes anything, so the first save
             // writes exactly what the client normalized.
-            seedResources(snapshot);
+            seedResources(snapshot, recordTexts);
             seedChats(snapshot.chatSummaries ?? snapshot.chats ?? [], snapshot.chatOrders ?? []);
             seedInlays(snapshot.kinds[RESOURCE_KIND.inlays] ?? []);
             // Permissions use the boot record and revision before browser-local grants are imported.

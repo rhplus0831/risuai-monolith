@@ -313,6 +313,8 @@ export function prepareBootRequest(contents: BootCacheContents): BootRequestCont
 /** What a boot answer gave: the plain read result, and the cache write that records it. */
 export type ExpandedBoot = {
     snapshot: ResourceReadKindsResult;
+    /** Baselines captured before installation, keyed by the corresponding snapshot records. */
+    recordTexts: WeakMap<ResourceRecord, string>;
     /** The new manifest and item texts (texts captured now, before anything installs the data). */
     manifest: CachedRecord[];
     items: Map<string, string>;
@@ -370,6 +372,11 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
         throw new BootCacheMiss("format", "The boot answer has no chat summaries or orders");
     }
     const resultKinds: Record<string, ResourceRecord[]> = {};
+    const recordTexts = new WeakMap<ResourceRecord, string>();
+    function captured(record: ResourceRecord, text: string) {
+        recordTexts.set(record, text);
+        return record;
+    }
     const manifest: CachedRecord[] = [];
     const items = new Map<string, string>();
     for (const [kind, records] of Object.entries(kinds)) {
@@ -398,14 +405,17 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
                         throw miss(`The cached character ${id} has an invalid shape or id`);
                     }
                     manifest.push(claim);
-                    return { id, revision, data };
+                    return captured({ id, revision, data }, claim.text);
                 }
                 const texts = claim.hashes.map((hash) => context.contents.items.get(itemKey(kind, hash)));
                 if (texts.some((text) => text === undefined)) {
                     throw miss(`An item of ${kind} ${id} is missing from the cache`);
                 }
                 manifest.push(claim);
-                return { id, revision, data: texts.map((text) => JSON.parse(text as string)) };
+                return captured(
+                    { id, revision, data: texts.map((text) => JSON.parse(text as string)) },
+                    `[${texts.join(",")}]`,
+                );
             }
             if (Object.hasOwn(record, "items")) {
                 if (!itemKind || !Array.isArray(record.items)) {
@@ -413,6 +423,7 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
                 }
                 const advertised = context.hashes.get(kind);
                 const hashes: string[] = [];
+                const texts: string[] = [];
                 const data = record.items.map((entry: unknown) => {
                     if (
                         !isPlainObject(entry) ||
@@ -423,23 +434,28 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
                     }
                     hashes.push(entry.hash);
                     if (Object.hasOwn(entry, "data")) {
-                        items.set(itemKey(kind, entry.hash), JSON.stringify(entry.data));
+                        const text = JSON.stringify(entry.data);
+                        items.set(itemKey(kind, entry.hash), text);
+                        texts.push(text);
                         return entry.data;
                     }
                     const text = context.contents.items.get(itemKey(kind, entry.hash));
                     if (!advertised?.has(entry.hash) || text === undefined) {
                         throw miss(`The boot answer left out an item of ${kind} ${id} this boot did not claim`);
                     }
+                    texts.push(text);
                     return JSON.parse(text);
                 });
                 manifest.push({ kind, id, revision, hashes });
-                return { id, revision, data };
+                return captured({ id, revision, data }, `[${texts.join(",")}]`);
             }
             if (!Object.hasOwn(record, "data")) {
                 throw new BootCacheMiss("format", `${kind} ${id} has no data`);
             }
             if (cachedKind) {
-                manifest.push({ kind, id, revision, text: JSON.stringify(record.data) });
+                const text = JSON.stringify(record.data);
+                manifest.push({ kind, id, revision, text });
+                return captured({ id, revision, data: record.data }, text);
             }
             return { id, revision, data: record.data };
         });
@@ -528,7 +544,7 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
             items.delete(key);
         }
     }
-    return { snapshot, manifest, items };
+    return { snapshot, recordTexts, manifest, items };
 }
 
 /** The write that records `expanded` over `contents` (only changed records rewritten). */
@@ -827,6 +843,8 @@ type BootCacheReason = (typeof BOOT_CACHE_REASONS)[number];
 
 export type BootSnapshot = {
     snapshot: ResourceReadKindsResult;
+    /** Present for the expanded answer. The plain fallback has no captured texts. */
+    recordTexts?: ExpandedBoot["recordTexts"];
     /** Writes the cache once or awaits an already-started clear; never throws. Later calls share the promise. */
     commit: () => Promise<void>;
 };
@@ -917,6 +935,7 @@ export async function loadBootSnapshot(deps: BootCacheDeps): Promise<BootSnapsho
     let write: BootCacheWrite | null = bootCacheWrite(contents, expanded, deps.appVer);
     return {
         snapshot: expanded.snapshot,
+        recordTexts: expanded.recordTexts,
         commit: once(async () => {
             const pending = write;
             // The texts are held only until the write settles.

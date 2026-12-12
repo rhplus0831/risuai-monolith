@@ -62,6 +62,8 @@ a circular import.
 - The `@chatCollection` claim (`chatCollectionClaim`) requires matching `chatSummaryFormat`: bump shared
   `CHAT_SUMMARY_FORMAT` when the server summary projection changes.
 - `prepareBootRequest` and `expandBootAnswer` use the same `isValidResourceId` predicate as the server's boot route.
+- `seedResources` reuses the expanded answer's captured record texts as the mirrored baselines, joining item texts in
+  server order. It keeps only revisions for external owners such as inlays and plugin permissions.
 - `loadData` schedules `scheduleBootCacheCommit` after installation and router start. The cache outlives the tab. A new
   epoch needs no clear. Independently written servers behind one origin need distinct epochs.
 
