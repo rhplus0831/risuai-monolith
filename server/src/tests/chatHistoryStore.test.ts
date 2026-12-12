@@ -13,7 +13,7 @@ import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHisto
 import * as contentPages from "../data/contentPages.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
-import { captureMemoryRows, newestCapture, readCapture, takeCapture } from "./chatHistoryFixtures.ts";
+import { captureMemoryRows, historyFact, newestCapture, readCapture, takeCapture } from "./chatHistoryFixtures.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 
@@ -154,10 +154,15 @@ function noBusyWait() {
 function sourceReads() {
     const reads: string[] = [];
     const get = StatementSync.prototype.get;
+    const all = StatementSync.prototype.all;
     const iterate = StatementSync.prototype.iterate;
     vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
         reads.push(this.sourceSQL);
         return get.apply(this, args);
+    });
+    vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args) {
+        reads.push(this.sourceSQL);
+        return all.apply(this, args);
     });
     vi.spyOn(StatementSync.prototype, "iterate").mockImplementation(function (this: StatementSync, ...args) {
         reads.push(this.sourceSQL);
@@ -449,14 +454,19 @@ describe("chat history store", () => {
 
     it("skips every memory row read when only the chat revision changes and matches a cold capture", async () => {
         const { store, history, file, databaseFile } = fixture();
-        seed(store);
-        writeMemory(store, "c", "k", memoryRecords(["one", "two"]));
+        const data = chat();
+        seed(store, data);
+        writeMemory(store, "c", "k", { ...memoryRecords(["one", "two"]), facts: [historyFact(data.message[0])] });
         capture(history);
         const baseline = pages(file);
         edit(store, [{ op: "append", anchor: { end: true }, messages: [message("next", "다음 😀")] }]);
         const reads = sourceReads();
         capture(history);
-        expect(reads.filter((sql) => /FROM memory_(pages|events|threads|runs|chapters|rebuild)/.test(sql))).toEqual([]);
+        expect(
+            reads.filter((sql) =>
+                /\b(?:FROM|JOIN)\s+memory_(pages|events|threads|facts|runs|chapters|rebuild)/i.test(sql),
+            ),
+        ).toEqual([]);
         expect(reads.some((sql) => sql.includes("FROM messages"))).toBe(true);
         await expectColdCapture(file, databaseFile, history, baseline);
     });

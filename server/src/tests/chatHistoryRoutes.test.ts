@@ -26,16 +26,19 @@ import { InsufficientStorageError } from "../http/diskSpace.ts";
 import * as captureStore from "../data/chatHistoryCapture.ts";
 import * as fileWorker from "../data/chatHistoryFile/runner.ts";
 import { createChatHistoryStore } from "../data/chatHistoryStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
-import type { ChatHistoryEnvelope } from "./chatHistoryFixtures.ts";
-import { memoryRecords } from "./memoryFixtures.ts";
+import { historyFact, takeCapture, type ChatHistoryEnvelope } from "./chatHistoryFixtures.ts";
+import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
-import { messageSourceHash } from "../data/memoryStore.ts";
+import { MEMORY_RECORD_TABLES, messageSourceHash } from "../data/memoryStore.ts";
 import {
     memoryAnchorState,
     type MemoryPage,
     type MemoryEvent,
+    type MemoryFact,
     type MemoryThread,
 } from "../../../shared/structuredMemory.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -437,6 +440,27 @@ it("reads a dated capture as an importable chat file with its structured memory 
     await expect(validateChatInput(read.data)).resolves.toBeUndefined();
     expect(read.structuredMemory).toMatchObject([{ chatId: active.chatId }]);
     expect(parseRestoredRecords(read.structuredMemory![0])).toEqual({ pages, events, facts: [], threads });
+});
+
+it("downloads and restores a fact as the only memory record after the original chat is deleted", async () => {
+    const client = await start();
+    const revision = await seed(client);
+    await writeChats(client, [newChat(trashed, "Bridge")]);
+    const facts = [historyFact(firstMessage)];
+    const memory = { pages: [], events: [], threads: [], facts };
+    expect(await answer(await client.json("/api/memory/structured/guide/harbor/restore", memory))).toMatchObject({
+        restored: true,
+    });
+    const { id } = takeCapture(client.context.chatHistory, active.characterId, active.chatId);
+    await client.deleteChat(active.characterId, active.chatId, revision);
+
+    const file = await answer<ChatHistoryEnvelope>(await client.json(history("download"), { id }, {}, null));
+    expect(file.structuredMemory).toEqual([{ chatId: active.chatId, ...memory }]);
+    const restored = await answer<ChatHistoryRestoreAnswer>(await client.json(history("restore"), { id }, {}, null));
+    expect(restored.memoryOutcome).toBe("restored");
+    expect(restored.chatId).not.toBe(active.chatId);
+    const live = await answer(await client.request(`/api/memory/structured/guide/${restored.chatId}/facts`));
+    expect(live).toMatchObject({ facts, next: null });
 });
 
 it("sets and clears a capture pin and deletes pinned captures in each of the four scopes", async () => {
@@ -1115,6 +1139,7 @@ function restoredMemory(client: ResourceTestClient, chatId: string) {
             pages: rows<MemoryPage>("memory_pages"),
             events: rows<MemoryEvent>("memory_events"),
             threads: rows<MemoryThread>("memory_threads"),
+            facts: rows<MemoryFact>("memory_facts"),
         };
     } finally {
         db.close();
@@ -1589,28 +1614,58 @@ it("keeps valid folders, drops invalid memos and sealed summaries, and uses the 
     expect(chat).not.toHaveProperty("hypaV3Data");
 });
 
-it("restores memory atomically with fresh event revisions and skips malformed records without losing the chat", async () => {
+it("rolls back chat creation and order on a failed memory write and retries with fresh event revisions", async () => {
+    const client = await start();
+    await seed(client);
+    const file = join(client.savePath, "data", "resources.sqlite");
+    const { pages, events, threads } = memoryRecords(["arrival", "gate"]);
+    // Give the events a noninitial revision and a rerecord request that the new chat must not inherit.
+    const source = createResourceStore({ file, kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS) });
+    try {
+        writeMemory(source, active.characterId, active.chatId, { pages, threads });
+        writeMemory(source, active.characterId, active.chatId, {
+            events: events.map((event) => ({ ...event, rerecord: true })),
+        });
+    } finally {
+        source.close();
+    }
+    expect(restoredMemory(client, active.chatId).events[0]).toMatchObject({ createdRevision: 2, rerecord: true });
+    const { id } = takeCapture(client.context.chatHistory, active.characterId, active.chatId);
+    const restore = () => client.json(history("restore"), { id }, {}, null);
+    const db = new DatabaseSync(file);
+    try {
+        const tables = ["chats", "chatOrders", "memory_state", ...Object.values(MEMORY_RECORD_TABLES)];
+        const contents = () =>
+            Object.fromEntries(
+                tables.map((table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
+            );
+        const before = contents();
+        db.exec(`CREATE TRIGGER refuse_second_event BEFORE INSERT ON memory_events
+            WHEN EXISTS (SELECT 1 FROM memory_events WHERE chatSeq = NEW.chatSeq)
+            BEGIN SELECT RAISE(ABORT, 'test memory failure'); END`);
+        await answer(await restore(), 500);
+        expect(contents()).toEqual(before);
+    } finally {
+        db.exec("DROP TRIGGER IF EXISTS refuse_second_event");
+        db.close();
+    }
+    const result = await answer<ChatHistoryRestoreAnswer>(await restore());
+    expect(result.memoryOutcome).toBe("restored");
+    expect((await restoredChat(client, result.chatId)).message).toEqual([firstMessage]);
+    expect(restoredMemory(client, result.chatId)).toEqual({
+        pages,
+        events: events.map((event) => ({ ...event, createdRevision: 1 })),
+        threads,
+        facts: [],
+    });
+});
+
+it("skips all memory when one captured record is malformed without losing the chat", async () => {
     const client = await start();
     await seed(client);
     const records = memoryRecords([firstMessage.chatId]);
     await answer(await client.json("/api/memory/structured/guide/harbor/restore", records));
-    await answer(await run(client));
-    const [capture] = (await captures(client)).captures;
-    const result = await answer<ChatHistoryRestoreAnswer>(
-        await client.json(history("restore"), { id: capture.id }, {}, null),
-    );
-    expect(result.memoryOutcome).toBe("restored");
-    await restoredChat(client, result.chatId);
-    const db = new DatabaseSync(join(client.savePath, "data/resources.sqlite"), { readOnly: true });
-    try {
-        const event = db
-            .prepare("SELECT e.data FROM memory_events e JOIN chats c ON c.seq = e.chatSeq WHERE c.id = ?")
-            .get(result.chatId) as { data: string };
-        expect(JSON.parse(event.data)).toMatchObject({ ...records.events[0], createdRevision: 1 });
-        expect(JSON.parse(event.data)).not.toHaveProperty("rerecord");
-    } finally {
-        db.close();
-    }
+    const capture = takeCapture(client.context.chatHistory, active.characterId, active.chatId);
     editHistory(client, (historyDb) => {
         const captureRow = historyDb.prepare("SELECT memory FROM historyCaptures WHERE id = ?").get(capture.id) as {
             memory: string;
@@ -1640,16 +1695,7 @@ it("restores memory atomically with fresh event revisions and skips malformed re
     );
     expect(skipped.memoryOutcome).toBe("skipped");
     expect((await restoredChat(client, skipped.chatId)).message).toEqual([firstMessage]);
-    const check = new DatabaseSync(join(client.savePath, "data/resources.sqlite"), { readOnly: true });
-    try {
-        expect(
-            check
-                .prepare("SELECT COUNT(*) AS n FROM memory_pages p JOIN chats c ON c.seq = p.chatSeq WHERE c.id = ?")
-                .get(skipped.chatId),
-        ).toMatchObject({ n: 0 });
-    } finally {
-        check.close();
-    }
+    expect(restoredMemory(client, skipped.chatId)).toEqual({ pages: [], events: [], threads: [], facts: [] });
 });
 
 it("downloads memos only on opt-in and keeps a consistent snapshot through capture deletion", async () => {

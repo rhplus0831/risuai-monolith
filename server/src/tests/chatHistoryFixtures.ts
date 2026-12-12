@@ -1,9 +1,24 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect } from "vitest";
-import type { Chat } from "../../../shared/database.ts";
-import type { StructuredMemoryFileEntry } from "../../../shared/structuredMemory.ts";
+import type { Chat, Message } from "../../../shared/database.ts";
+import type { MemoryFact, StructuredMemoryFileEntry } from "../../../shared/structuredMemory.ts";
 import { openCapture } from "../data/chatHistoryCapture.ts";
 import type { ChatHistoryStore } from "../data/chatHistoryStore.ts";
+import { messageSourceHash } from "../data/memoryStore.ts";
+
+export function historyFact(first: Message): MemoryFact {
+    return {
+        id: "harbor-location",
+        fact: "The party reached the harbor.",
+        visibility: "common",
+        holders: [],
+        quote: first.data,
+        provenance: [],
+        sources: [{ messageId: first.chatId!, index: 0, hash: messageSourceHash(first) }],
+        locked: true,
+        updatedAt: 123,
+    };
+}
 
 /** The single-chat file produced by a history download. */
 export type ChatHistoryEnvelope = {
