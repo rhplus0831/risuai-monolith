@@ -5,6 +5,14 @@ import ts from "typescript";
 import { SandboxHost } from "./factory";
 import { controlCollection } from "./tests/controlledCollection";
 
+// Close the fixture's endpoints even when a read or the callback under test never settles.
+const fixturePorts: MessagePort[] = [];
+function testChannel() {
+    const channel = new MessageChannel();
+    fixturePorts.push(channel.port1, channel.port2);
+    return channel;
+}
+
 const guestGlobals = new Map(
     ["HTMLIFrameElement", "window", "ImageBitmap", "FinalizationRegistry", "WeakRef"].map((name) => [
         name,
@@ -103,10 +111,9 @@ async function startGuest(userCode = "", options: { throws?: boolean } = {}) {
         parent: {
             postMessage(message: HostMessage, _origin: string, transferables: Transferable[] = []) {
                 calls.push(message);
-                posts.push({
-                    message,
-                    ports: transferables.filter((value): value is MessagePort => value instanceof MessagePort),
-                });
+                const ports = transferables.filter((value): value is MessagePort => value instanceof MessagePort);
+                fixturePorts.push(...ports);
+                posts.push({ message, ports });
                 // The bridge's start-up calls: no cached properties, no aliases.
                 if (message.method === "_getPropertiesForInitialization")
                     queueMicrotask(() => deliver({ type: "RESPONSE", reqId: message.reqId, result: { list: [] } }));
@@ -216,6 +223,7 @@ const settledReports = (calls: HostMessage[]) => calls.filter((call) => call.typ
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 afterEach(() => {
+    for (const port of fixturePorts.splice(0)) port.close();
     vi.restoreAllMocks();
     restoreGuestGlobals([...guestGlobals.keys()]);
 });
@@ -536,56 +544,51 @@ describe("the guest bridge's data copies", () => {
 describe("the guest bridge's message sources", () => {
     it("ignores an RPC response and its stream port from another window until the parent responds", async () => {
         const guest = await startGuest();
-        const { port1: host, port2 } = new MessageChannel();
-        try {
-            const received: unknown[] = [];
-            const marker = { marker: "after the foreign response" };
-            const marked = new Promise<void>((resolve) => {
-                host.onmessage = (event) => {
-                    received.push(event.data);
-                    if (event.data.marker === marker.marker) resolve();
-                };
-            });
-            const fetched: Promise<Response> = guest.risuai.nativeFetch("https://example.test/body");
-            let state = "pending";
-            void fetched.then(
-                () => {
-                    state = "resolved";
-                },
-                () => {
-                    state = "rejected";
-                },
-            );
-            const call = guest.calls.find((message) => message.method === "nativeFetch")!;
-            const response = {
-                type: "RESPONSE",
-                reqId: call.reqId,
-                result: {
-                    __type: "CALLBACK_STREAMS",
-                    __specialType: "Response",
-                    value: { __type: "STREAM_PORT", portIndex: 0 },
-                    init: { status: 200, statusText: "OK", headers: [] },
-                },
+        const { port1: host, port2 } = testChannel();
+        const received: unknown[] = [];
+        const marker = { marker: "after the foreign response" };
+        const marked = new Promise<void>((resolve) => {
+            host.onmessage = (event) => {
+                received.push(event.data);
+                if (event.data.marker === marker.marker) resolve();
             };
+        });
+        const fetched: Promise<Response> = guest.risuai.nativeFetch("https://example.test/body");
+        let state = "pending";
+        void fetched.then(
+            () => {
+                state = "resolved";
+            },
+            () => {
+                state = "rejected";
+            },
+        );
+        const call = guest.calls.find((message) => message.method === "nativeFetch")!;
+        const response = {
+            type: "RESPONSE",
+            reqId: call.reqId,
+            result: {
+                __type: "CALLBACK_STREAMS",
+                __specialType: "Response",
+                value: { __type: "STREAM_PORT", portIndex: 0 },
+                init: { status: 200, statusText: "OK", headers: [] },
+            },
+        };
 
-            guest.deliver(response, [port2], { postMessage() {} });
-            // FIFO port delivery puts any guest messages before this marker; promise reactions
-            // also finish before its message event, without waiting for a wall-clock delay.
-            port2.postMessage(marker);
-            await marked;
-            expect.soft(received).toEqual([marker]);
-            expect.soft(port2.onmessage).toBeNull();
-            expect(state).toBe("pending");
+        guest.deliver(response, [port2], { postMessage() {} });
+        // FIFO port delivery puts any guest messages before this marker; promise reactions
+        // also finish before its message event, without waiting for a wall-clock delay.
+        port2.postMessage(marker);
+        await marked;
+        expect.soft(received).toEqual([marker]);
+        expect.soft(port2.onmessage).toBeNull();
+        expect(state).toBe("pending");
 
-            guest.deliver(response, [port2]);
-            const result = await fetched;
-            expect(result).toBeInstanceOf(Response);
-            expect(result.status).toBe(200);
-            expect(result.body).toBeInstanceOf(ReadableStream);
-        } finally {
-            host.close();
-            port2.close();
-        }
+        guest.deliver(response, [port2]);
+        const result = await fetched;
+        expect(result).toBeInstanceOf(Response);
+        expect(result.status).toBe(200);
+        expect(result.body).toBeInstanceOf(ReadableStream);
     });
 
     it("ignores an RPC error with a null source until the parent responds", async () => {
@@ -627,7 +630,7 @@ describe("the guest bridge's message sources", () => {
 describe("the guest bridge's reconstructed streams", () => {
     it("pulls a nativeFetch body from the host only when the plugin reads it", async () => {
         const guest = await startGuest();
-        const { port1: host, port2 } = new MessageChannel();
+        const { port1: host, port2 } = testChannel();
         const received: unknown[] = [];
         // Port delivery takes real event-loop turns: each wait is a latch checked on every host message,
         // not a bounded poll.
@@ -689,7 +692,6 @@ describe("the guest bridge's reconstructed streams", () => {
         expect(received).toEqual([{ marker: 1 }, { pull: true }, { marker: 2 }, { pull: true }, { marker: 3 }]);
         host.postMessage({ done: true });
         expect((await end).done).toBe(true);
-        host.close();
     });
 });
 
@@ -711,16 +713,12 @@ describe("the guest callback's abort signals", () => {
         );
         expect(response.message.result).toEqual({ __type: "STREAM_PORT", portIndex: 0 });
         const [port] = response.ports;
-        try {
-            expect(await pullFromGuest(port)).toEqual({ done: false, value: "partial response" });
-            expect(signal.aborted).toBe(false);
-            await guest.deliver({ type: "ABORT_SIGNAL", abortId: "request" });
-            expect(signal.aborted).toBe(true);
-        } finally {
-            port.postMessage({ cancel: true });
-            await cancelled.promise;
-            port.close();
-        }
+        expect(await pullFromGuest(port)).toEqual({ done: false, value: "partial response" });
+        expect(signal.aborted).toBe(false);
+        await guest.deliver({ type: "ABORT_SIGNAL", abortId: "request" });
+        expect(signal.aborted).toBe(true);
+        port.postMessage({ cancel: true });
+        await cancelled.promise;
     });
 
     it.each(["done", "error", "host cancel"] as const)(
@@ -748,38 +746,27 @@ describe("the guest callback's abort signals", () => {
             );
             expect(response.ports).toHaveLength(2);
             const [first, last] = response.ports;
-            let finished = false;
-            try {
-                expect(await pullFromGuest(first)).toEqual({ done: true });
-                // One stream ended, but the other still needs the callback's signals.
-                await guest.deliver({ type: "ABORT_SIGNAL", abortId: "while-open" });
-                expect(signals[0].aborted).toBe(true);
-                expect(signals[1].aborted).toBe(false);
+            expect(await pullFromGuest(first)).toEqual({ done: true });
+            // One stream ended, but the other still needs the callback's signals.
+            await guest.deliver({ type: "ABORT_SIGNAL", abortId: "while-open" });
+            expect(signals[0].aborted).toBe(true);
+            expect(signals[1].aborted).toBe(false);
 
-                if (ending === "host cancel") {
-                    last.postMessage({ cancel: true });
-                    await cancelled.promise;
-                } else {
-                    if (ending === "done") lastController.close();
-                    else lastController.error(new Error("provider stream failed"));
-                    expect(await pullFromGuest(last)).toEqual(
-                        ending === "done" ? { done: true } : { done: true, error: "provider stream failed" },
-                    );
-                }
-                finished = true;
-                // A late host abort must no longer reach a signal whose streams all ended.
-                await guest.deliver({ type: "ABORT_SIGNAL", abortId: "after-finished" });
-                expect(signals[1].aborted).toBe(false);
-                await guest.deliver({ type: "ABORT_SIGNAL", abortId: "another-after-finished" });
-                expect(signals[2].aborted).toBe(false);
-            } finally {
-                if (!finished) {
-                    last.postMessage({ cancel: true });
-                    await cancelled.promise;
-                }
-                first.close();
-                last.close();
+            if (ending === "host cancel") {
+                last.postMessage({ cancel: true });
+                await cancelled.promise;
+            } else {
+                if (ending === "done") lastController.close();
+                else lastController.error(new Error("provider stream failed"));
+                expect(await pullFromGuest(last)).toEqual(
+                    ending === "done" ? { done: true } : { done: true, error: "provider stream failed" },
+                );
             }
+            // A late host abort must no longer reach a signal whose streams all ended.
+            await guest.deliver({ type: "ABORT_SIGNAL", abortId: "after-finished" });
+            expect(signals[1].aborted).toBe(false);
+            await guest.deliver({ type: "ABORT_SIGNAL", abortId: "another-after-finished" });
+            expect(signals[2].aborted).toBe(false);
         },
     );
 
