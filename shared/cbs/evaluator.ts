@@ -763,6 +763,25 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         }
     }
 
+    const callStack = (arg.callStack ?? 0) + 1;
+    if (callStack > 20) {
+        return "ERROR: Call stack limit reached";
+    }
+
+    // Keep the host's scope checks above. Plain text needs no scanner state or rebuilt string,
+    // but still costs one unit per code unit, including in a nested parse with work already spent.
+    if (typeof da === "string" && isCbsPlainText(da)) {
+        if (budget) {
+            let remaining = da.length;
+            while (remaining > 0) {
+                const units = Math.min(remaining, Math.ceil(budget.nextClock - budget.work));
+                spendCbsWork(budget, units);
+                remaining -= units;
+            }
+        }
+        return da;
+    }
+
     let pointer = 0;
     let nested: string[] = [""];
     let stackType = new Uint8Array(512);
@@ -789,12 +808,6 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
             arg: string[];
         }
     > = arg.functions ?? new Map();
-
-    const callStack = (arg.callStack ?? 0) + 1;
-
-    if (callStack > 20) {
-        return "ERROR: Call stack limit reached";
-    }
 
     const matcherObj = {
         chatID: chatID,

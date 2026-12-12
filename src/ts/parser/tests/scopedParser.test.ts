@@ -172,6 +172,9 @@ describe("risuChatParserScoped", () => {
         expect(() => risuChatParserScoped("plain {{char}}", {}, { ...scope, presetId: "missing" })).toThrow(
             PluginTargetGoneError,
         );
+        expect(() => risuChatParserScoped("plain text", {}, { ...scope, presetId: "missing" })).toThrow(
+            PluginTargetGoneError,
+        );
         // The plain parser is unaffected.
         expect(risuChatParser("{{user}}")).toBe("Sel Persona");
     });

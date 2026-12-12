@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCbsEvaluator, type CbsEvaluator, type CbsParseArg } from "../../../shared/cbs/evaluator.ts";
+import * as cbsLimits from "../../../shared/cbs/limits.ts";
 import {
     CbsLimitError,
     type CbsLimits,
@@ -132,6 +133,17 @@ describe("the budget", () => {
         const ev = evaluator({ maxWork: 100, maxMs: 1_000_000, now: () => 0 }, { getUserName: userName });
         expect(() => ev.risuChatParser("a".repeat(93) + "{{user}}")).toThrow(CbsLimitError);
         expect(userName).not.toHaveBeenCalled();
+    });
+
+    it("charges plain history text in batches while keeping each clock check", () => {
+        const text = "도시 🌆 {x} <b>story</b> }} #}".repeat(300);
+        const clock = fakeClock();
+        const ev = bounded(text.length, { now: clock.now });
+        const charge = vi.spyOn(cbsLimits, "spendCbsWork");
+        expect(ev.risuChatParser(text, { runVar: true })).toBe(text);
+        expect(clock.reads).toBe(4); // Entry, 4096, 8192, final check.
+        expect(charge).toHaveBeenCalledTimes(3);
+        expect(charge.mock.calls.reduce((sum, [, units]) => sum + units, 0)).toBe(text.length);
     });
 
     it("charges a function's result: a result longer than the work limit is refused however short the template", () => {

@@ -42,6 +42,8 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 - The tab's `CLIENT_CBS_LIMITS` and the server's `serverCbsLimits` share `DEFAULT_CBS_MAX_WORK`. The tab allows 2 s per
   top-level parse. Server defaults are 5 s per template and 60 s cumulative per send, command run or transform request.
   See `shared/cbs/limits.ts` for the cooperative checks.
+- After the host's scope checks and the call depth check, `parseText` returns plain text (`isCbsPlainText`) unchanged.
+  It charges work in batches up to each clock check, including when a nested parse shares the caller's budget.
 - `risuChatParserForDisplay` localizes `CbsLimitError` for the row and its streaming copy,
   `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`. The standalone server LLM
   request's `cbs` callback uses `risuChatParserScoped` and reports a parse failure through
