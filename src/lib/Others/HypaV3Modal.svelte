@@ -70,8 +70,8 @@
      * - Resummarize and reroll capture the open chat (`currentChatRef`) and its plugin context
      *   (`capturePluginContext`) when the action begins and pass them to `summarize`, so the request
      *   is that chat's whatever is selected when it runs.
-     * - A bulk resummary's Cancel, Apply, Retry, and a new run discard earlier requests
-     *   (`bulkResummaryGeneration`): a late summary or translation result, or failure, shows nothing.
+     * - Closing, cancelling or replacing a bulk resummary aborts its request. The same signal
+     *   guards against late summary and translation results, including failures.
      * - Tag handlers and rendering ignore a missing summary, and a delete confirmation resolves the
      *   summary it captured by object identity before removing anything (`deleteSummaries`).
      * - Under the header: the chat's memory task status (`memoryTaskStatusLine`: queued, running
@@ -346,7 +346,15 @@
     let searchState = $state<SearchState>(null);
     let filterSelected = $state(false);
     let bulkResummaryState = $state<BulkResummaryState | null>(null);
-    let bulkResummaryGeneration = 0;
+    let bulkResummaryRequest: AbortController | undefined;
+    $effect(() => () => bulkResummaryRequest?.abort());
+
+    function beginBulkResummary() {
+        bulkResummaryRequest?.abort();
+        bulkResummaryRequest = new AbortController();
+        const chatRef = currentChatRef();
+        return { chatRef, pluginContext: capturePluginContext(chatRef), signal: bulkResummaryRequest.signal };
+    }
 
     let categoryManagerState = $state<CategoryManagerState>({
         isOpen: false,
@@ -580,10 +588,8 @@
             unique: keys.filter((key) => key === keys[index]).length === 1,
         }));
         // The open chat when the action began: the summary request is that chat's, whatever is selected when it runs.
-        const summarizeRef = currentChatRef();
-        const summarizeContext = { chatRef: summarizeRef, pluginContext: capturePluginContext(summarizeRef) };
-        const chatKey = summarizeRef ? chatStatusKey(summarizeRef) : null;
-        const generation = ++bulkResummaryGeneration;
+        const summarizeContext = beginBulkResummary();
+        const chatKey = summarizeContext.chatRef ? chatStatusKey(summarizeContext.chatRef) : null;
 
         try {
             bulkResummaryState = {
@@ -612,7 +618,7 @@
             const uniqueChatMemos = [...new Set(mergedChatMemos)];
 
             const resummary = await summarize(oaiMessages, true, summarizeContext);
-            if (generation !== bulkResummaryGeneration) return;
+            if (summarizeContext.signal.aborted) return;
 
             bulkResummaryState = {
                 isProcessing: false,
@@ -624,7 +630,7 @@
                 translation: null,
             };
         } catch (error) {
-            if (generation !== bulkResummaryGeneration) return;
+            if (summarizeContext.signal.aborted) return;
             console.error("Re-summarize Failed:", error);
             bulkResummaryState = null;
             await alertNormalWait(`Re-summarize Failed: ${error.message || error}`);
@@ -663,9 +669,7 @@
 
         uiState.collapsedSummaries = new Set(hypaV3Data.summaries.map((_, index) => index));
 
-        bulkResummaryGeneration++;
-        bulkResummaryState = null;
-        bulkEditState.selectedSummaries = new Set();
+        cancelBulkResummary();
     }
 
     async function rerollBulkResummary() {
@@ -676,9 +680,7 @@
             alertError(language.hypaV3Modal.bulkResummaryTargetsGone);
             return;
         }
-        const summarizeRef = currentChatRef();
-        const summarizeContext = { chatRef: summarizeRef, pluginContext: capturePluginContext(summarizeRef) };
-        const generation = ++bulkResummaryGeneration;
+        const summarizeContext = beginBulkResummary();
 
         try {
             bulkResummaryState = {
@@ -698,7 +700,7 @@
             }));
 
             const resummary = await summarize(oaiMessages, true, summarizeContext);
-            if (generation !== bulkResummaryGeneration) return;
+            if (summarizeContext.signal.aborted) return;
 
             bulkResummaryState = {
                 ...bulkResummaryState,
@@ -708,7 +710,7 @@
                 translation: null,
             };
         } catch (error) {
-            if (generation !== bulkResummaryGeneration) return;
+            if (summarizeContext.signal.aborted) return;
             console.error("Re-summarize Retry Failed:", error);
             bulkResummaryState = null;
             await alertNormalWait(`Re-summarize Retry Failed: ${error.message || error}`);
@@ -716,7 +718,8 @@
     }
 
     function cancelBulkResummary() {
-        bulkResummaryGeneration++;
+        bulkResummaryRequest?.abort();
+        bulkResummaryRequest = undefined;
         bulkResummaryState = null;
         bulkEditState.selectedSummaries = new Set();
     }
@@ -731,22 +734,22 @@
             return;
         }
 
-        const generation = bulkResummaryGeneration;
+        const signal = bulkResummaryRequest?.signal;
         bulkResummaryState.isTranslating = true;
         bulkResummaryState.translation = "Loading...";
 
         try {
             const result = await translateHTML(bulkResummaryState.result, false, "", -1, regenerate);
 
-            if (generation === bulkResummaryGeneration && bulkResummaryState) {
+            if (!signal?.aborted && bulkResummaryState) {
                 bulkResummaryState.translation = result;
             }
         } catch (error) {
-            if (generation === bulkResummaryGeneration && bulkResummaryState) {
+            if (!signal?.aborted && bulkResummaryState) {
                 bulkResummaryState.translation = `Translation failed: ${error}`;
             }
         } finally {
-            if (generation === bulkResummaryGeneration && bulkResummaryState) {
+            if (!signal?.aborted && bulkResummaryState) {
                 bulkResummaryState.isTranslating = false;
             }
         }

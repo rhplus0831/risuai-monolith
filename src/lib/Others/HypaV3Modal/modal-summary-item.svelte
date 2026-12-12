@@ -186,6 +186,9 @@
         return false;
     }
 
+    let rerollRequest: AbortController | undefined;
+    $effect(() => () => rerollRequest?.abort());
+
     async function toggleReroll(): Promise<void> {
         if (!transcriptComplete || isRerolling) return;
         if (isOrphan()) return;
@@ -194,7 +197,9 @@
         rerolled = "Loading...";
         // The open chat when the reroll began: the summary request is that chat's.
         const summarizeRef = currentChatRef();
-        const summarizeContext = { chatRef: summarizeRef, pluginContext: capturePluginContext(summarizeRef) };
+        rerollRequest = new AbortController();
+        const { signal } = rerollRequest;
+        const summarizeContext = { chatRef: summarizeRef, pluginContext: capturePluginContext(summarizeRef), signal };
 
         try {
             const toSummarize: OpenAIChat[] = await Promise.all(
@@ -208,13 +213,16 @@
                 }),
             );
 
+            if (signal.aborted) return;
             const summarizeResult = await summarize(toSummarize, false, summarizeContext);
-
-            rerolled = summarizeResult;
-        } catch (error) {
-            rerolled = "Reroll failed";
+            if (!signal.aborted) rerolled = summarizeResult;
+        } catch {
+            if (!signal.aborted) rerolled = "Reroll failed";
         } finally {
-            isRerolling = false;
+            if (!signal.aborted) {
+                rerollRequest = undefined;
+                isRerolling = false;
+            }
         }
     }
 
@@ -295,6 +303,9 @@
     }
 
     function cancelRerolled(): void {
+        rerollRequest?.abort();
+        rerollRequest = undefined;
+        isRerolling = false;
         rerolled = null;
         rerolledTranslation = null;
     }
@@ -302,8 +313,7 @@
     function applyRerolled(): void {
         summary.text = rerolled;
         translation = null;
-        rerolled = null;
-        rerolledTranslation = null;
+        cancelRerolled();
     }
 
     async function toggleTranslateExpandedMessage(regenerate: boolean): Promise<void> {

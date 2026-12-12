@@ -46,6 +46,32 @@ it("finishes an in-flight summary before unloading its engine", async () => {
     expect(CreateMLCEngine).toHaveBeenCalledTimes(2);
 });
 
+it("skips a cancelled queued summary and interrupts only the active local generation", async () => {
+    const load = vi.mocked(CreateMLCEngine).getMockImplementation()!;
+    const active = new AbortController();
+    const queued = new AbortController();
+    const interrupt = vi.fn(async () => {});
+    vi.mocked(CreateMLCEngine).mockImplementationOnce(async (model) => {
+        const engine = await load(model);
+        engine.interruptGenerate = interrupt;
+        const create = engine.chat.completions.create.bind(engine.chat.completions);
+        vi.spyOn(engine.chat.completions, "create").mockImplementationOnce(async (request) => {
+            active.abort();
+            return create(request);
+        });
+        return engine;
+    });
+    const messages = [{ role: "user", content: "first" }];
+    const first = chatCompletion(messages, "A", {}, active.signal);
+    const second = chatCompletion(messages, "B", {}, queued.signal);
+    queued.abort();
+    await expect(first).rejects.toThrow();
+    await expect(second).rejects.toThrow();
+    expect(interrupt).toHaveBeenCalledOnce();
+    await expect(summarize("A")).resolves.toBe("A text");
+    expect(vi.mocked(CreateMLCEngine).mock.calls.map(([model]) => model)).toEqual(["A", "A"]);
+});
+
 it("loads the old model afresh after a failed switch", async () => {
     await summarize("A");
     vi.mocked(CreateMLCEngine).mockRejectedValueOnce(new Error("Cannot load B"));

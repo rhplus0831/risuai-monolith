@@ -17,6 +17,7 @@ import { capturePluginContext, type PluginCallContext } from "src/ts/plugins/api
 export type SummarizeContext = {
     chatRef?: ChatRef | null;
     pluginContext?: PluginCallContext;
+    signal?: AbortSignal;
 };
 
 export type {
@@ -65,6 +66,7 @@ export async function summarizeWithSettings(
     settings: HypaV3Settings,
     profileId: string | undefined,
 ): Promise<string> {
+    context?.signal?.throwIfAborted();
     const strMessages = oaiMessages.map((chat) => `${chat.role}: ${sanitizeSummaryContent(chat.content)}`).join("\n");
 
     const summarizationPrompt = isResummarize
@@ -103,6 +105,7 @@ export async function summarizeWithSettings(
                 ...(scope ? { pluginContext: scope } : {}),
             },
             "memory",
+            context?.signal,
         );
 
         if (response.type === "streaming" || response.type === "multiline") {
@@ -135,13 +138,18 @@ export async function summarizeWithSettings(
         formated.unshift(system);
     }
 
-    const content = await chatCompletion(formated, settings.summarizationModel, {
-        max_tokens: 8192,
-        temperature: 0,
-        extra_body: {
-            enable_thinking: false,
+    const content = await chatCompletion(
+        formated,
+        settings.summarizationModel,
+        {
+            max_tokens: 8192,
+            temperature: 0,
+            extra_body: {
+                enable_thinking: false,
+            },
         },
-    });
+        context?.signal,
+    );
 
     if (!content || content.trim().length === 0) {
         throw new Error("Empty summary returned");

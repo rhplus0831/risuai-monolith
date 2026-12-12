@@ -24,12 +24,15 @@ export function chatCompletion(
     messages: { role: string; content: string }[],
     model: string,
     config: Record<string, any>,
+    signal?: AbortSignal,
 ): Promise<string> {
     return enqueue(async () => {
+        signal?.throwIfAborted();
         try {
             if (!loaded || loaded.model !== model) {
                 await releaseEngine();
                 const { CreateMLCEngine } = await import("@mlc-ai/web-llm");
+                signal?.throwIfAborted();
                 const engine = await CreateMLCEngine(
                     model,
                     { initProgressCallback: (progress) => debugLog("[WebLLM]", progress) },
@@ -44,8 +47,19 @@ export function chatCompletion(
                 max_tokens: 4096,
                 ...config,
             };
-            const completion = await loaded.engine.chat.completions.create(request);
-            return completion.choices[0].message.content;
+            signal?.throwIfAborted();
+            const { engine } = loaded;
+            const interrupt = () => void engine.interruptGenerate().catch(() => {});
+            signal?.addEventListener("abort", interrupt, { once: true });
+            try {
+                const completion = await engine.chat.completions.create(request);
+                signal?.throwIfAborted();
+                return completion.choices[0].message.content;
+            } finally {
+                signal?.removeEventListener("abort", interrupt);
+                // WebLLM can retain the interrupt flag for the next request. Release only after generation settles.
+                if (signal?.aborted) await releaseEngine();
+            }
         } catch (error) {
             if (error instanceof Error) {
                 throw error;

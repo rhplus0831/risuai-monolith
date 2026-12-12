@@ -767,6 +767,30 @@ afterEach(async () => {
     document.body.replaceChildren();
 });
 
+it("aborts a cancelled reroll and leaves a replacement pending until the row unmounts", async () => {
+    const modal = open(withData);
+    const row = summaryRow(modal.textarea());
+    const requests: ((text: string) => void)[] = [];
+    vi.mocked(summarize).mockImplementation(() => new Promise<string>((resolve) => requests.push(resolve)));
+    const reroll = async () => {
+        buttonWithIcon(row, "refresh-cw").click();
+        for (let i = 0; i < 6; i++) await tick();
+        return vi.mocked(summarize).mock.lastCall?.[2]?.signal;
+    };
+    const first = await reroll();
+    buttonWithIcon(row, "x").click();
+    flushSync();
+    expect(first?.aborted).toBe(true);
+    const next = await reroll();
+    requests[0]("stale answer");
+    await tick();
+    expect(next?.aborted).toBe(false);
+    expect(row.querySelector<HTMLTextAreaElement>('textarea[tabindex="-1"]')?.value).toBe("Loading...");
+    await unmount(mounted.pop()!);
+    expect(next?.aborted).toBe(true);
+    requests[1]("late answer");
+});
+
 describe("HypaV3Modal's ready summaries", () => {
     it("marks the summaries the last selection deferred outside the selected filter", () => {
         const metrics = {
@@ -1139,6 +1163,19 @@ describe("HypaV3Modal's bulk resummary", () => {
         expect(storedSummaries(withData)).toEqual(["merged", "two"]);
     });
 
+    it("aborts the previous bulk request on a new run and the active one on close", async () => {
+        const { modal, finish } = await resummarizeFirstAndLast();
+        const calls = vi.mocked(summarize).mock.calls;
+        [...modal.target.querySelectorAll("button")]
+            .find((button) => button.textContent?.trim() === language.hypaV3Modal.reSummarize)!
+            .click();
+        expect(calls.map((call) => call[2]?.signal?.aborted)).toEqual([true, false]);
+        await unmount(mounted.pop()!);
+        expect(calls[1][2]?.signal?.aborted).toBe(true);
+        await finish("late answer");
+        expect(mocks.alertNormalWait).not.toHaveBeenCalled();
+    });
+
     it("keeps a cancelled bulk resummary hidden when its pending request resolves", async () => {
         const run = await resummarizeFirstAndLast();
         const target = run.modal.target;
@@ -1148,6 +1185,7 @@ describe("HypaV3Modal's bulk resummary", () => {
         flushSync();
         expect(target.textContent).not.toContain(language.hypaV3Modal.reSummarizeResult);
 
+        expect(vi.mocked(summarize).mock.calls[0][2]?.signal?.aborted).toBe(true);
         await run.finish("late summary");
 
         expect(target.textContent).not.toContain(language.hypaV3Modal.reSummarizeResult);

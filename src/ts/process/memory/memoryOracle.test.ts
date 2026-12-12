@@ -43,8 +43,8 @@ const requestArgs: Record<string, unknown>[] = [];
 
 vi.mock("src/ts/process/request/request", async () =>
     (await import("src/ts/process/request/tests/requestMock")).createRequestMock({
-        requestChatData: (arg: { formated: unknown[] }) => {
-            requestArgs.push(arg);
+        requestChatData: (arg: { formated: unknown[] }, _model, signal) => {
+            requestArgs.push({ ...arg, signal });
             return current.request(arg.formated as never);
         },
     }),
@@ -357,6 +357,18 @@ describe("the summary requests carry the send's or the action's context", () => 
         });
     }
 
+    it("passes the modal's signal to the request layer and skips already cancelled summaries", async () => {
+        await runV3(byName("v3-fits-empty"));
+        const { summarize } = await import("./hypav3");
+        const controller = new AbortController();
+        const scoped = { ...context, signal: controller.signal };
+        await summarize([{ role: "user", content: "First" }], false, scoped);
+        expect(requestArgs[0].signal).toBe(controller.signal);
+        controller.abort();
+        await expect(summarize([{ role: "user", content: "Second" }], true, scoped)).rejects.toThrow();
+        expect(requestArgs).toHaveLength(1);
+    });
+
     it.each([false, true])("fills the modal's ChatML slots literally (resummarize=%s)", async (resummarize) => {
         const prompt = "<|im_start|>user\n{{slot}}<|im_end|>";
         const scenario = {
@@ -663,11 +675,15 @@ it("runs a local HypaV3 summary through chatCompletion while an auxiliary plugin
     try {
         expect(auxRequestRefusal()).toContain("Reading Notes");
         vi.mocked(chatCompletion).mockResolvedValueOnce("Local summary");
-        expect(await summarize([{ role: "user", content: "The door opens." }])).toBe("Local summary");
+        const { signal } = new AbortController();
+        expect(await summarize([{ role: "user", content: "The door opens." }], false, { signal })).toBe(
+            "Local summary",
+        );
         expect(chatCompletion).toHaveBeenCalledExactlyOnceWith(
             expect.any(Array),
             "local-summary-model",
             expect.anything(),
+            signal,
         );
         expect(requestArgs).toEqual([]);
     } finally {

@@ -26,9 +26,10 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `shared/legacyHypa.ts` handles legacy HypaMemory checkpoints, branch selection and expansion for editors and exports.
 - `shared/memory.ts`: shared HypaV2 and HypaV3 data shapes, `summaryKey` and the job and task merge helpers
   (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
-- `src/ts/process/memory/hypav3.ts`: `summarize` (`SummarizeContext`) for the modal's resummarize and reroll,
-  `getCurrentHypaV3Preset`, `HypaV3Settings` and `SerializableSummary`. The modal passes `summarize` the captured chat;
-  its comment owns preset and connection resolution and the fallback for callers without a context.
+- `src/ts/process/memory/hypav3.ts` exports `summarize` (`SummarizeContext`) for the modal's resummarize and reroll,
+  `getCurrentHypaV3Preset` and `SerializableSummary`. The modal passes the captured chat and abort signal. Cancel, a
+  replacement run and unmount abort the request and suppress late results. An interrupted WebLLM generation releases the
+  engine before the queue advances. See `summarize` for preset and connection resolution without a context.
 - `src/ts/process/memory/tests/hypav3Oracle.ts` keeps the legacy client composition for fixture checks. Its header
   describes `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`, and `HypaProcesserEx`). Sends use the server's
   [HypaV3 parts](#hypav3-parts).
