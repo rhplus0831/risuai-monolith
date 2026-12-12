@@ -313,12 +313,13 @@ export type UpstreamRequest = {
 
 /**
  * A local HTTP upstream that records every request. Paths: `/echo` returns the request as JSON with
- * `cache-control` and CSP headers; `/sse` streams three events; `/stall` sends headers and one
- * chunk, then never ends; `/hang` never responds; `/redirect` sends a relative 302 to `/final`;
+ * `cache-control` and CSP headers; `/sse` sends one event, then two more on `finishSse`.
+ * `/stall` sends one chunk and never ends; `/hang` never responds; `/redirect` sends a relative 302 to `/final`;
  * `/redirect-off` sends a 302 to another origin (`https://docs.example/lua`).
  */
 export async function startUpstream() {
     const requests: UpstreamRequest[] = [];
+    let openSse: http.ServerResponse | undefined;
     const server = http.createServer(async (req, res) => {
         const chunks: Buffer[] = [];
         req.on("error", () => {});
@@ -342,14 +343,8 @@ export async function startUpstream() {
                 "content-type": "text/event-stream",
                 "content-security-policy": "default-src 'none'",
             });
-            let i = 0;
-            const timer = setInterval(() => {
-                res.write(`data: ${i}\n\n`);
-                if (++i === 3) {
-                    clearInterval(timer);
-                    res.end();
-                }
-            }, 20);
+            openSse = res;
+            res.write("data: 0\n\n");
             return;
         }
         if (url.startsWith("/stall")) {
@@ -388,6 +383,10 @@ export async function startUpstream() {
     return {
         url: allowListenerOrigin(server),
         requests,
+        finishSse() {
+            openSse?.end("data: 1\n\ndata: 2\n\n");
+            openSse = undefined;
+        },
         /** Waits until the upstream has received `count` requests. */
         async received(count: number) {
             await waitFor(() => requests.length >= count);

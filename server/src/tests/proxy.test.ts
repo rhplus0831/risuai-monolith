@@ -412,17 +412,32 @@ describe("/proxy2", () => {
         expect(allowedSeen.headers["x-plugin"]).toBe("yes");
     });
 
-    it("streams SSE through, and a timeout before upstream headers is a 504", async () => {
+    it("streams SSE events before the upstream closes", async () => {
         const auth = await serverWithJwt();
+        onTestFinished(upstream.finishSse);
         const sse = await server.app.request("/proxy2", {
             method: "POST",
             headers: { "risu-auth": auth, "risu-url": target("/sse"), "risu-header": rh({}) },
             body: "{}",
         });
+        expect(sse.status).toBe(200);
         expect(sse.headers.get("content-type")).toBe("text/event-stream");
         expect(sse.headers.get("content-security-policy")).toBeNull();
-        expect(await sse.text()).toBe("data: 0\n\ndata: 1\n\ndata: 2\n\n");
+        let text = "";
+        let firstEvent: string | undefined;
+        for await (const chunk of sse.body!) {
+            text += Buffer.from(chunk).toString();
+            if (firstEvent === undefined && text.includes("\n\n")) {
+                firstEvent = text;
+                upstream.finishSse();
+            }
+        }
+        expect(firstEvent).toBe("data: 0\n\n");
+        expect(text).toBe("data: 0\n\ndata: 1\n\ndata: 2\n\n");
+    });
 
+    it("answers 504 on timeout before upstream headers", async () => {
+        const auth = await serverWithJwt();
         // The proxy's timeout timer is held: it fires only once the upstream has the request. Every
         // other timer passes through.
         const timeoutMs = 999_999;
@@ -461,13 +476,13 @@ describe("/proxy2", () => {
                 body: "{}",
                 signal: controller.signal,
             });
-            expect((await upstream.received(2)).url).toBe("/hang");
+            expect((await upstream.received(1)).url).toBe("/hang");
             expect(fireTimeout).toBeDefined();
             fireTimeout!();
             const timeout = await pending;
             expect(timeout.status).toBe(504);
             expect(await timeout.json()).toEqual({ error: `Proxy request timed out after ${timeoutMs}ms` });
-            await waitFor(() => upstream.requests[1].closed);
+            await waitFor(() => upstream.requests[0].closed);
         } finally {
             cleanup();
         }
