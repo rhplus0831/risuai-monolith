@@ -1468,6 +1468,7 @@ export const languageKorean = {
             translatorUses: string,
             memoryChatCount = 0,
             memoryPresetUses = "",
+            inputHookUses = "",
         ) => {
             const paragraphs = [`"${name}" 연결을 삭제할까요?`];
             if (uses) paragraphs.push(`이 연결을 사용하는 모델 프리셋:\n${uses}`);
@@ -1482,6 +1483,9 @@ export const languageKorean = {
             }
             if (memoryChatCount || memoryPresetUses) {
                 paragraphs.push("다른 연결을 선택할 때까지 이 연결을 사용하는 메모리 기록과 요청이 실패합니다.");
+            }
+            if (inputHookUses) {
+                paragraphs.push(`다른 연결을 선택할 때까지 다음 입력 훅을 실행할 수 없습니다.\n${inputHookUses}`);
             }
             return paragraphs.join("\n\n");
         },

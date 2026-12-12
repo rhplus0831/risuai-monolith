@@ -1477,6 +1477,7 @@ export const languageEnglish = {
             translatorUses: string,
             memoryChatCount = 0,
             memoryPresetUses = "",
+            inputHookUses = "",
         ) => {
             const paragraphs = [`Delete connection "${name}"?`];
             if (uses) paragraphs.push(`Used by these model presets:\n${uses}`);
@@ -1492,6 +1493,11 @@ export const languageEnglish = {
             if (memoryChatCount || memoryPresetUses) {
                 paragraphs.push(
                     "Memory recording and requests using this connection will fail until another connection is chosen.",
+                );
+            }
+            if (inputHookUses) {
+                paragraphs.push(
+                    `These input hooks will stop working until you choose another connection.\n${inputHookUses}`,
                 );
             }
             return paragraphs.join("\n\n");

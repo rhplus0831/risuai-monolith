@@ -457,6 +457,30 @@ describe("the Connections tab", () => {
         expect(after.querySelector("[data-profile-id=echo]")?.getAttribute("aria-pressed")).toBe("true");
     });
 
+    it.each([
+        ["en", "These input hooks will stop working until you choose another connection."],
+        ["ko", "다른 연결을 선택할 때까지 다음 입력 훅을 실행할 수 없습니다."],
+    ])("warns about input hooks naming the deleted connection in %s", async (locale, warning) => {
+        await changeLanguage(locale);
+        const model = { mode: "profile" as const, profileId: "spare" };
+        settings.inputHooks = [
+            { id: "h1", type: "draft", name: "Rewrite", prompt: "", model },
+            { id: "h2", type: "btw", name: "Explain", prompt: "", model },
+            { id: "h3", type: "btw", name: "Inherited", prompt: "", model: { mode: "inherit" } },
+            { id: "h4", type: "draft", name: "Other", prompt: "", model: { mode: "profile", profileId: "echo" } },
+        ];
+        const page = render(ModelProfilesSettings);
+        page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+        flushSync();
+        vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+        button(page, language.modelProfiles.delete).click();
+        await tick();
+        const text = vi.mocked(alertConfirm).mock.calls[0][0] as string;
+        expect(text).toContain(`${warning}\nRewrite\nExplain`);
+        expect(text).not.toMatch(/Inherited|Other/);
+        expect(settings.modelProfiles).toHaveLength(2);
+    });
+
     // A translator step may name a profile; deleting the profile lists them.
     it("lists the translator presets with a step on the profile in the delete confirmation, disabled steps included, each preset once", async () => {
         const onSpare = (overrides: Record<string, unknown> = {}) => ({

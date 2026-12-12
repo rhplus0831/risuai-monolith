@@ -253,8 +253,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `setAuxModelSlot`). `Model/ModelProfileEditor.svelte` edits a profile through `profileForSlot`
   (`settingsViews.svelte.ts`); Connections renames and copies through `updateModelProfile`
   (`collectionStore.svelte.ts`).
-- Connections shows model and translator preset references, the count of chats using the memory profile, and HypaV3
-  presets using it for a Structured Memory stage before confirming deletion. See `presetsUsingModelProfile`,
+- Before confirming deletion, Connections lists model and translator presets,
+  [input hooks](chat-pipeline.md#input-hooks) that name the connection, the count of chats using it for memory, and
+  HypaV3 presets using it for a Structured Memory stage. See `presetsUsingModelProfile`,
   `translatorPresetsUsingModelProfile`, and `deleteModelProfile` for preset lookup and last-profile protection.
 
 ## Invariants

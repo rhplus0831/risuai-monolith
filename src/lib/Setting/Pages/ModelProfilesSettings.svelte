@@ -57,6 +57,10 @@
         const translatorUses = translatorPresetsUsingModelProfile(id)
             .map((preset) => preset.name)
             .join("\n");
+        const inputHookUses = (settings.inputHooks ?? [])
+            .filter((hook) => hook.model.mode === "profile" && hook.model.profileId === id)
+            .map((hook) => hook.name.trim() || language.inputHooks[hook.type])
+            .join("\n");
         const memoryChatCount = countChatEntries((chat) => chat.memoryProfileId === id);
         const memoryPresetUses = (settings.hypaV3Presets.items ?? [])
             .filter((preset) =>
@@ -66,7 +70,14 @@
             .join("\n");
         if (
             await alertConfirm(
-                language.modelProfiles.deleteConfirm(name, uses, translatorUses, memoryChatCount, memoryPresetUses),
+                language.modelProfiles.deleteConfirm(
+                    name,
+                    uses,
+                    translatorUses,
+                    memoryChatCount,
+                    memoryPresetUses,
+                    inputHookUses,
+                ),
             )
         ) {
             deleteModelProfile(id);
