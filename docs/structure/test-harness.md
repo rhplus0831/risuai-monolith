@@ -100,11 +100,11 @@ Vitest arguments and `--all`.
    verdict so a failed global teardown stays visible on cache replay. `EMPTY` means Vitest allowed the selection and no
    test ran, as with a title filter that matches nothing. A missing file filter target still fails unless Vitest allows
    it, for example with `--passWithNoTests`.
-4. `rerunFailedFiles` retries failed files individually unless more than `MAX_RERUN_FILES` (five) files failed or the
-   reporter recorded unhandled errors. It preserves title and line filters under the Vitest root and uses one shard. A
-   retry must match the original test count if any were collected. Each failure needs a pass with the same Vitest ID,
-   title and available declaration location. A suite or module needs a passing descendant. Recoveries emit `FLAKY`.
-   Inconclusive retries keep the original failures.
+4. `rerunFailedFiles` retries up to `MAX_RERUN_FILES` (five) files individually. Unhandled errors or Vitest's
+   `error during close` on stderr prevent retries. Each retry keeps title and line filters under the Vitest root, uses
+   one shard and must match the original test count if any were collected. Each failure needs a pass with the same
+   Vitest ID, title and available declaration location. A suite or module needs a passing descendant. Recoveries emit
+   `FLAKY`. Inconclusive retries keep the original failures.
 5. `SLOW` lists passing tests over `DEFAULT_SLOW_TESTS_MS` (10 s) or `--slow-tests[=<ms>]` (1 s without a value). Plain
    `--no-lock` omits it. `slowerLine` compares passing runs against the last cached result for the same arguments if it
    passed. `SLOW` and `SLOWER` are warnings. Run the file alone before blaming machine load.

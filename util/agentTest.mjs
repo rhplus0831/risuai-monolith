@@ -27,7 +27,7 @@
 // its runs are pinned to one CPU and meant to run under load).
 // An explicit `--tags-filter` replaces the default one. The child gets `AGENT_TEST=1`, which is what
 // lets it through the human gate in `vitest.config.ts` (`util/requireHuman.mjs`).
-// When a run fails in at most MAX_RERUN_FILES files (and has no unhandled errors), each of those files
+// When a run fails in at most MAX_RERUN_FILES files with no unhandled or shutdown errors, each file
 // runs again alone. When the original failures pass on a successful retry, the file passes and its
 // full-run failures are listed in a FLAKY warning and appended to FLAKY_LOG, and a file that fails again
 // shows the failures of its run alone. `--no-rerun` (which `test:overload` passes) turns this off.
@@ -380,7 +380,9 @@ function run(argv, slowTests, rerunFile = "") {
         const result = (code) => {
             const report = readEntry(resultsFile);
             rmSync(tmp, { recursive: true, force: true });
-            const stdout = Buffer.concat(out).toString("utf8");
+            let stdout = Buffer.concat(out).toString("utf8");
+            // A teardown can write a partial line. Keep it separate from the summary mergeRerun strips.
+            if (!e2e && stdout && !stdout.endsWith("\n")) stdout += "\n";
             return {
                 code,
                 stdout: report ? stdout + summaryLine(report, code) + "\n" : stdout,
@@ -477,7 +479,12 @@ function interrupted(stdout, stderr) {
  * retries keep the original counts and messages.
  */
 async function rerunFailedFiles(full) {
-    const plan = planRerun(full.report);
+    // Vitest 5 logs shutdown errors after the last reporter event. They share exit 1 with
+    // any earlier test failure, so a clean file retry cannot account for the whole failure.
+    // Stderr from the teardown can end mid-line just before Vitest writes this prefix.
+    const plan = full.stderr.includes("error during close ")
+        ? { files: [], reason: "not rerun: Vitest reported an error during close" }
+        : planRerun(full.report);
     if (plan.files.length === 0) {
         return {
             ...full,

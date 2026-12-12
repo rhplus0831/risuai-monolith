@@ -161,6 +161,14 @@ describe("the gate's scope", () => {
     });
 });
 
+// Each child is a fresh process. An ignored marker changes only the second child's behavior.
+const retryFixture = `
+    import { existsSync, writeFileSync } from "node:fs";
+    import { beforeAll, describe, it } from "vitest";
+    const retry = existsSync("node_modules/attempt");
+    writeFileSync("node_modules/attempt", "1");
+`;
+
 describe("the final Vitest verdict", () => {
     it("distinguishes empty selections from failed selections and a passing run", () => {
         const { wrapper, write } = project("vitest");
@@ -177,7 +185,7 @@ describe("the final Vitest verdict", () => {
         expect(filtered.stdout).toContain("EMPTY 0 passed, 1 skipped");
     });
 
-    it("reports a late global teardown error on the first run and cache replay", () => {
+    function withBrokenTeardown(test: string, stage: "initial" | "retry") {
         const { wrapper, write } = project("vitest");
         write(
             "vitest.config.ts",
@@ -185,29 +193,46 @@ describe("the final Vitest verdict", () => {
         );
         write(
             "setup.mjs",
-            'export function setup() {} export function teardown() { throw new Error("disposal rejected"); }',
+            `import { existsSync } from "node:fs";
+            const retry = existsSync("node_modules/attempt");
+            export function teardown() {
+                if (retry !== ${stage === "retry"}) return;
+                process.stdout.write("cleanup context");
+                process.stderr.write("cleanup diagnostic");
+                throw new Error("disposal rejected");
+            }`,
         );
-        write("passing.test.ts", 'import { it } from "vitest"; it("present", () => {});');
-        const run = () => wrapper(["passing.test.ts", "--no-lock", "--maxWorkers=1"]);
+        write("case.test.ts", retryFixture + test);
+        const run = () => wrapper(["case.test.ts", "--no-lock", "--maxWorkers=1"]);
         const first = run();
         const replay = run();
         expect(replay.stdout).toContain("cached result");
-        for (const result of [first, replay]) {
+        return [first, replay];
+    }
+
+    it("reports a late global teardown error on the first run and cache replay", () => {
+        for (const result of withBrokenTeardown('it("present", () => {});', "initial")) {
             expect(result.status).toBe(1);
-            expect(result.stdout).toContain("FAIL Vitest exited with code 1 after reporting 1 passed");
+            expect(result.stdout).toContain("cleanup context\nFAIL Vitest exited with code 1 after reporting 1 passed");
+            expect(result.stdout).toContain("cleanup diagnostic");
             expect(result.stdout).toContain("disposal rejected");
             expect(result.stdout).not.toContain("OK 1 passed");
         }
     });
-});
 
-// Each child is a fresh process. An ignored marker changes only the second child's behavior.
-const retryFixture = `
-    import { existsSync, writeFileSync } from "node:fs";
-    import { beforeAll, describe, it } from "vitest";
-    const retry = existsSync("node_modules/attempt");
-    writeFileSync("node_modules/attempt", "1");
-`;
+    it.each(["initial", "retry"] as const)("keeps the failure when %s teardown also fails", (stage) => {
+        const test = 'it("target", () => { if (!retry) throw new Error("original failure"); });';
+        for (const result of withBrokenTeardown(test, stage)) {
+            expect(result.status).toBe(1);
+            expect(result.stdout).toContain("original failure");
+            expect(result.stdout).toContain("cleanup context\n");
+            expect(result.stdout).toContain("cleanup diagnostic");
+            expect(result.stdout).toContain("disposal rejected");
+            expect(result.stdout).toContain("FAIL 1 failed");
+            expect(result.stdout).not.toContain("FLAKY");
+        }
+    });
+});
 
 describe("the rerun of failed files alone", () => {
     it("caches a genuine recovery and logs only the task that passed again", () => {
