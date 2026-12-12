@@ -109,10 +109,16 @@ newest nonblank user turn, and makes no summary or embedding. An
 `oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no cursor in the anchored history.
 
 When history exceeds the context, SupaMemory refuses a stored `hypa:` text and legacy HypaMemory (`asHyper`) refuses a
-stored plain SupaMemory text, so neither overwrites the other's summary. An exhausted HypaV2 retry, a blank SupaMemory
-answer, or either refusal returns an error before assembly persists memory. See `hypaMemoryV2` for same-window retries
-after errors and blank answers and `supaMemory` for cursor handling. Algorithm errors go through the job's `throwError`.
-Hanurai's alert raises `SendError` without an inlay error message.
+stored plain SupaMemory text, so neither overwrites the other's summary. Both modes resume at the first unsummarized
+message. A chunk can exceed its size limit to take an oversized first entry of any role and include a greeting without a
+message id. A new chunk requires a remaining message id for its cursor. If the history cannot fit even after
+consolidation and no such boundary exists, the step fails without a write.
+
+SupaMemory strips provider `<Thoughts>` blocks from `subModel` answers before checking or storing a chunk or a
+consolidation. A blank answer, either format refusal, or an exhausted HypaV2 retry returns an error before assembly
+persists memory. See `hypaMemoryV2` for same-window retries after errors and blank answers and `supaMemory` for cursor
+handling. Algorithm errors go through the job's `throwError`. Hanurai's alert raises `SendError` without an inlay error
+message.
 
 ### HypaV3 parts
 
@@ -319,6 +325,7 @@ lookahead starts at stored coverage and does not defer summaries.
   - `pnpm --silent test:agent src/ts/process/memory src/ts/process/memoryTasks.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
     for the tab.
   - `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*}.test.ts` for the server.
+  - `server/src/tests/assemble.test.ts` covers resuming a SupaMemory send after an oversized greeting.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/hypaV3Limits.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/perChatSends.spec.ts` (held SupaMemory step), `e2e/lazyChats.spec.ts` (modal cold-switch smoke).

@@ -1,4 +1,5 @@
 import type { Chat, character } from "../../../../shared/database.ts";
+import { removeThoughtsBlocks } from "../../../../shared/llm/responseChecks.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { stringlizeChat } from "../../llm/stringlize.ts";
 import { HypaProcesser } from "../embeddings.ts";
@@ -211,7 +212,7 @@ export async function supaMemory(
             }
         }
 
-        if (currentTokens < maxContextTokens) {
+        if (currentTokens <= maxContextTokens) {
             chats.unshift({
                 role: "system",
                 content: supaMemory + "\n\n" + hypaResult,
@@ -250,8 +251,6 @@ export async function supaMemory(
                     ? "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output to reduce tokens for gpt3 and other sublanguage models]\n"
                     : db.supaMemoryPrompt;
 
-            let result = "";
-
             if (model !== "subModel") {
                 const promptbody = stringlizedChat + "\n\n" + supaPrompt + "\n\nOutput:";
 
@@ -271,7 +270,7 @@ export async function supaMemory(
                         };
                     }
 
-                    result = (await da.data)?.choices[0]?.text?.trim();
+                    const result = (await da.data)?.choices[0]?.text?.trim();
 
                     if (!result) {
                         return {
@@ -302,21 +301,18 @@ export async function supaMemory(
                     },
                 ];
                 const da = await host.request(promptbody);
-                if (
-                    da.type === "fail" ||
-                    da.type === "streaming" ||
-                    da.type === "multiline" ||
-                    da.result.trim() === ""
-                ) {
-                    return {
-                        currentTokens: currentTokens,
-                        chats: chats,
-                        error: "SupaMemory: HTTP: " + da.result,
-                    };
+                if (da.type !== "success") {
+                    const reason = da.type === "fail" ? host.redact(da.result) : "Unexpected response type";
+                    return { currentTokens, chats, error: "SupaMemory: HTTP: " + reason };
                 }
-                result = da.result;
+                const visible = removeThoughtsBlocks(da.result);
+                const trimmed = visible.trim();
+                if (!trimmed) {
+                    return { currentTokens, chats, error: "SupaMemory: HTTP: Empty summary returned" };
+                }
+                // Keep the original spacing of plain answers. Providers add line breaks around reasoning.
+                return visible === da.result ? visible : trimmed;
             }
-            return result;
         }
 
         // A hidden cursor with no eligible successor has no new source to summarize.
@@ -332,15 +328,17 @@ export async function supaMemory(
             let summarized = false;
             let chunkSize = 0;
             let stringlizedChat = "";
-            let spiceLen = 0;
+            let chunkLength = 0;
             while (true) {
-                const cont = chats[spiceLen];
+                const cont = chats[chunkLength];
                 if (!cont) {
+                    // Consuming the entire history would leave no cursor. Try consolidating existing
+                    // memory once, then reduce the chunk limit until a boundary fits or we must stop.
                     currentTokens = beforeToken;
                     stringlizedChat = "";
                     chunkSize = 0;
-                    spiceLen = 0;
-                    if (summarized) {
+                    chunkLength = 0;
+                    if (summarized || !supaMemory) {
                         if (maxChunkSize < 500) {
                             return {
                                 currentTokens: currentTokens,
@@ -367,24 +365,23 @@ export async function supaMemory(
                     continue;
                 }
                 const tokens = await tokenizer.tokenizeChat(cont);
-                if (chunkSize + tokens > maxChunkSize) {
-                    if (stringlizedChat === "") {
-                        if (cont.role !== "function" && cont.role !== "system") {
-                            stringlizedChat += `${cont.role === "assistant" ? char.name : host.userName()}: ${cont.content}\n\n`;
-                            spiceLen += 1;
-                            currentTokens -= tokens;
-                            chunkSize += tokens;
-                        }
-                    }
-                    lastId = cont.memo as string;
+                // A chunk must advance even when its first entry alone is oversized. Keep the greeting
+                // and other prompt-only entries in the chunk until a remaining message can serve as cursor.
+                if (
+                    chunkLength > 0 &&
+                    chunkSize + tokens > maxChunkSize &&
+                    cont.memo &&
+                    (!durablePositions || durablePositions.has(cont.memo))
+                ) {
+                    lastId = cont.memo;
                     break;
                 }
                 stringlizedChat += `${cont.role === "assistant" ? char.name : host.userName()}: ${cont.content}\n\n`;
-                spiceLen += 1;
+                chunkLength += 1;
                 currentTokens -= tokens;
                 chunkSize += tokens;
             }
-            chats.splice(0, spiceLen);
+            chats.splice(0, chunkLength);
 
             if (stringlizedChat !== "") {
                 const result = await summarize(model, stringlizedChat);

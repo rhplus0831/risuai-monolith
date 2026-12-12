@@ -756,6 +756,38 @@ describe("the context report", () => {
         expect((await run()).report.lore).toEqual({ ...lore, active: 0 });
     });
 
+    it.each([true, false])(
+        "resumes after an oversized SupaMemory greeting with trimStartNewChat=%s",
+        async (trimStartNewChat) => {
+            const greeting = "Welcome to the city. ".repeat(15);
+            const request = vi.fn(async () => ({ type: "success" as const, result: "The arrival." }));
+            const { run, chat } = contextAssembly({
+                character: { supaMemory: true },
+                db: { supaModelType: "subModel", supaMemoryPrompt: "", maxSupaChunkSize: 50 },
+                promptSettings: { trimStartNewChat },
+                greeting,
+                messages: [{ chatId: "next", data: "I enter." }],
+                maxContext: 200,
+                storeMemory: true,
+                request,
+            });
+
+            await run();
+            expect(chat).toMatchObject({ supaMemoryData: "next\nThe arrival.", lastMemory: "next" });
+            const { texts } = await run();
+            expect(texts.join("\n")).toContain("The arrival.");
+            expect(texts).toContain("I enter.");
+            expect(request).toHaveBeenCalledTimes(1);
+            expect(request).toHaveBeenCalledWith(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        content: expect.stringContaining(greeting),
+                    }),
+                ]),
+            );
+        },
+    );
+
     describe("the no-memory trim question", () => {
         it("asks nothing when the dropped history prefix is entirely blank after editprocess", async () => {
             const { run, host } = contextAssembly({

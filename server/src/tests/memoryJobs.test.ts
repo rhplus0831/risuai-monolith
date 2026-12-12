@@ -570,6 +570,7 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
         async () => {
             await patchSettings({ supaModelType: "subModel" });
             const chaId = await seedCharacter();
+            state.summaries = [{ content: "Summary 1: events happened.", reasoning_content: "Private deliberation." }];
             state.mainStatus = 500;
             const { terminal } = await job("send", chaId, { input: "Hello Supa", userMessageId: "u1" });
             expect(terminal).toMatchObject({ type: "error", status: 500 });
@@ -584,12 +585,14 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
             const chat = await readChat(chaId);
             expect(typeof chat.data.supaMemoryData).toBe("string");
             expect(chat.data.supaMemoryData).toContain("Summary 1: events happened.");
+            expect(chat.data.supaMemoryData).not.toContain("Private deliberation.");
             expect(chat.data.supaMemoryData.split("\n")[0]).toBe(chat.data.lastMemory);
             expect(chat.data.lastMemory).toMatch(/^m\d+$/);
             // The card leads the prompt the provider got.
             expect(
                 mains()[0].body.messages.some((m: any) => String(m.content).includes("Summary 1: events happened.")),
             ).toBe(true);
+            expect(JSON.stringify(mains()[0].body.messages)).not.toContain("Private deliberation.");
         },
         SLOW,
     );

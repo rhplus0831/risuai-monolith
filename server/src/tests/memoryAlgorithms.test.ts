@@ -687,6 +687,113 @@ describe("what the server adds to the algorithms", () => {
         expect(world.log.requests).toEqual([]);
     });
 
+    describe("SupaMemory chunks", () => {
+        const cold = scenarios.find(({ name }) => name === "supa-cold-overflow")!;
+
+        it("writes no cursor if dropping the examples alone makes history fit exactly", async () => {
+            const example: OpenAIChat = { role: "assistant", content: "Example dialogue. ".repeat(10) };
+            const outcome = await runServer({
+                ...cold,
+                currentTokens: cold.maxContextTokens + (await tokenizeChat(example)) - 10,
+                chats: [example, { role: "system", memo: "NewChat", content: "[Start a new chat]" }, ...cold.chats],
+            });
+            expect(outcome.result).toMatchObject({ currentTokens: cold.maxContextTokens });
+            expect(outcome.result).not.toHaveProperty("memory");
+            expect(outcome.requests).toEqual([]);
+        });
+
+        it.each(["system", "function", "assistant", "user"] as const)(
+            "summarizes an oversized %s entry once and leaves the cursor at the next message",
+            async (role) => {
+                const head = { role, memo: "large", content: "Long text. ".repeat(120) };
+                const tail: OpenAIChat = { role: "user", memo: "next", content: "I enter." };
+                const scenario = { ...cold, chats: [head, tail], summaries: ["The arrival."] };
+                const world = createWorld(scenario);
+                let counts = 0;
+                const result = await supaMemory(
+                    hostOf(scenario, world),
+                    [head, tail],
+                    await defaultCurrentTokens(scenario.chats),
+                    300,
+                    {} as Chat,
+                    scenario.char,
+                    {
+                        tokenizeChat: async (chat) => {
+                            if (++counts > 10) throw new Error("Chunk did not advance");
+                            return tokenizeChat(chat);
+                        },
+                    },
+                );
+                expect(result.error).toBeUndefined();
+                expect(result.lastId).toBe("next");
+                expect(result.memory).toBe("next\nThe arrival.");
+                expect(result.chats.slice(1)).toEqual([tail]);
+                expect(world.log.requests.map((messages) => messages[0].content)).toEqual([
+                    expect.stringContaining(head.content),
+                ]);
+            },
+        );
+
+        it("refuses to summarize the last oversized message when no cursor would remain", async () => {
+            const outcome = await runServer({
+                ...cold,
+                chats: [{ role: "user", memo: "only", content: "Long text. ".repeat(180) }],
+            });
+            expect(outcome.result).toMatchObject({ error: "Not Enough Tokens to summarize in SupaMemory" });
+            expect(outcome.result).not.toHaveProperty("memory");
+            expect(outcome.requests).toEqual([]);
+        });
+
+        const previous = ["Journey.", "Promise.", "Map.", "Alliance."].join("\n\n");
+        const thoughts = "<Thoughts>\nprivate <Thoughts>detail</Thoughts> reasoning\n</Thoughts>\n";
+        it.each(["supa", "hyper"] as const)(
+            "keeps only visible text from %s chunk and consolidation answers",
+            async (algorithm) => {
+                const supaMemoryData =
+                    algorithm === "supa"
+                        ? `m0\n${previous}`
+                        : `hypa:\n${JSON.stringify([{ id: "m0", supa: previous, hypa: [] }])}`;
+                const outcome = await runServer({
+                    ...cold,
+                    algorithm,
+                    room: { supaMemoryData },
+                    summaries: [`${thoughts}Recent.`, `${thoughts}Earlier.${thoughts}`],
+                });
+                const result = outcome.result as Awaited<ReturnType<typeof supaMemory>>;
+                expect(outcome.requests).toHaveLength(2);
+                expect(result.chats[0].content).toBe("Earlier.\n\nRecent.");
+                if (algorithm === "hyper") {
+                    expect(JSON.parse(result.memory!.slice("hypa:\n".length))[0]).toEqual({
+                        id: "m5",
+                        supa: "Earlier.\n\nRecent.",
+                        hypa: ["Recent."],
+                    });
+                } else {
+                    expect(result.memory).toBe("m5\nEarlier.\n\nRecent.");
+                }
+            },
+        );
+
+        it.each([
+            { stage: "chunk", summaries: [thoughts] },
+            { stage: "consolidation", summaries: ["Recent.", thoughts] },
+        ])(
+            "rejects a reasoning-only $stage without returning a write or exposing the reasoning",
+            async ({ summaries }) => {
+                const outcome = await runServer({
+                    ...cold,
+                    room: { supaMemoryData: `m0\n${previous}` },
+                    summaries,
+                });
+                expect(outcome.result).toMatchObject({ error: expect.stringMatching(/^SupaMemory: HTTP: /) });
+                expect(outcome.result).not.toHaveProperty("memory");
+                expect(outcome.result).not.toHaveProperty("lastId");
+                expect(JSON.stringify(outcome.result)).not.toContain("private");
+                expect(outcome.requests).toHaveLength(summaries.length);
+            },
+        );
+    });
+
     describe.each([false, true])("saved cursor with asHyper=%s", (asHyper) => {
         async function resume(exhausted: boolean) {
             const summary = "Human-edited memory.";
@@ -1155,6 +1262,7 @@ describe("what the server adds to the algorithms", () => {
     it.each([
         { model: "subModel", stage: "consolidation", answer: "" },
         { model: "subModel", stage: "consolidation", answer: " \n\t " },
+        { model: "subModel", stage: "consolidation", answer: "<Thoughts>reasoning only</Thoughts>" },
         { model: "distilbart", stage: "history summarization", answer: " \n\t " },
     ])(
         "rejects blank $model answers during $stage without replacing stored memory (%j)",

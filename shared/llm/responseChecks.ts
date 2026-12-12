@@ -73,7 +73,7 @@ const INLAY_MARKER =
  * stays), and a tag without a partner stays as text. Pairing every closing tag with the nearest open one still
  * waiting gives the same pairs in one pass over the tags.
  */
-function removeThoughtsBlocks(text: string): string {
+export function removeThoughtsBlocks(text: string): string {
     if (!text.includes("</Thoughts>")) {
         return text;
     }

@@ -36,7 +36,7 @@ export const EMBED_KEY = 'emb-KEY"quoted&url=1 x';
 type Upstream = { body: any; summary: boolean; chatAtRequest?: any };
 export const upstream: Upstream[] = [];
 export const state = {
-    summaries: [] as (string | { fail: string })[],
+    summaries: [] as (string | { fail: string } | { content: string; reasoning_content: string })[],
     summaryIndex: 0,
     /** Awaited before a summary is answered (a delayed summary). */
     holdSummary: null as null | (() => Promise<void>),
@@ -64,7 +64,7 @@ const provider = http.createServer(async (req, res) => {
         const answer =
             state.summaries[state.summaryIndex++] ??
             `Summary ${state.summaryIndex}: events happened.\n\nPart two of ${state.summaryIndex}.`;
-        if (typeof answer !== "string") {
+        if (typeof answer !== "string" && "fail" in answer) {
             // A failure stays: the request layer retries a failed request, and every retry must fail too.
             state.summaryIndex--;
             res.writeHead(500, { "content-type": "application/json" });
@@ -72,7 +72,8 @@ const provider = http.createServer(async (req, res) => {
             return;
         }
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: answer } }] }));
+        const message = typeof answer === "string" ? { content: answer } : answer;
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", ...message } }] }));
         return;
     }
     if (state.onMain) {
