@@ -27,16 +27,11 @@ import { localSendRefusal } from "../../plugins/devicePlugins";
  * Media storage goes through `src/ts/process/files/inlays.ts`; text, PDF, and XML retrieval uses
  * `HypaProcesser`. PO entries send sequentially to one captured chat, stopping without a download
  * when a send fails or its chat is unavailable, busy, unbound, or has orphaned lore overrides, or while a
- * plugin is withheld here (`localSendRefusal`, alerted before the entry's message). Failed media
- * uploads are alerted and skipped so later files can still be processed.
+ * plugin is withheld here (`localSendRefusal`, alerted before the entry's message). Failed uploads
+ * and retrievals are alerted and skipped so later files can still be processed.
  */
 
-type sendFileArg = {
-    file: string;
-    query: string;
-};
-
-async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string | undefined) {
+async function sendPofile(file: string, ref: ChatRef | null, owner: string | undefined) {
     let result = "";
     let msgId = "";
     let note = "";
@@ -55,8 +50,8 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
     if (chatWindow(ref)?.hasNewer && (!(await loadChatWindow(ref)) || chatOwnerToken(ref.chaId) !== owner)) {
         return;
     }
-    const newline = arg.file.match(/\r?\n/)?.[0] ?? "\n";
-    const lines = arg.file.split("\n");
+    const newline = file.match(/\r?\n/)?.[0] ?? "\n";
+    const lines = file.split("\n");
     const notePrefix = "#. Note =";
     // EOF also finishes an entry, even if the file has no final blank line.
     for (let i = 0; i <= lines.length; i++) {
@@ -157,71 +152,49 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
     await downloadFile("translated.po", result);
 }
 
-async function sendPDFFile(arg: sendFileArg) {
+async function readPDFTexts(data: Uint8Array) {
     const pdfjsLib = await import("pdfjs-dist");
     const pdfjsWorker = await import("pdfjs-dist/build/pdf.worker?worker&url");
     pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker.default;
-    const pdf = await pdfjsLib.getDocument({ data: arg.file }).promise;
+    const pdf = await pdfjsLib.getDocument({ data }).promise;
     const texts: string[] = [];
     for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i);
         const content = await page.getTextContent();
-        const items = content.items as { str: string }[];
-        for (const item of items) {
-            texts.push(item.str);
+        for (const item of content.items) {
+            if ("str" in item && item.str) texts.push(item.str);
         }
     }
-    const hypa = new HypaProcesser();
-    await hypa.addText(texts);
-    const result = await hypa.similaritySearch(arg.query);
-    let message = "";
-    for (let i = 0; i < result.length; i++) {
-        message += "\n" + result[i];
-        if (i > 5) {
-            break;
-        }
-    }
-    return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
+    return texts;
 }
 
-// Reading is bounded in bytes, but each nonempty line also costs a vector lookup and potentially
-// a document embedding. One file at the line limit fills four 50-text batches.
+function readXMLTexts(file: string) {
+    const xmlDoc = new DOMParser().parseFromString(file, "text/xml");
+    const texts: string[] = [];
+    for (const node of xmlDoc.getElementsByTagName("*")) {
+        const text = node.textContent;
+        if (text) texts.push(text);
+    }
+    return texts;
+}
+
+// With a query, each nonempty TXT line costs a vector lookup and potentially a document embedding.
+// One file at the line limit fills four 50-text batches.
 const TXT_KIB = 128;
 const TXT_LINES = 200;
 
-async function sendTxtFile(lines: string[], query: string) {
-    if (!lines.length) return Buffer.from("<File>\n\n</File>\n").toString("base64");
-    const hypa = new HypaProcesser();
-    await hypa.addText(lines);
-    const result = await hypa.similaritySearch(query);
-    let message = "";
-    for (let i = 0; i < result.length; i++) {
-        message += "\n" + result[i];
-        if (i > 5) {
-            break;
-        }
+async function fileExcerpt(texts: string[], query: string) {
+    // Without a search term, keep the file's order and avoid submitting an empty embedding input.
+    let matches = texts;
+    if (query.trim() && texts.length) {
+        const hypa = new HypaProcesser();
+        await hypa.addText(texts);
+        matches = await hypa.similaritySearch(query);
     }
-    return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
-}
-
-async function sendXMLFile(arg: sendFileArg) {
-    const hypa = new HypaProcesser();
-    let nodeTexts: string[] = [];
-    const parser = new DOMParser();
-    const xmlDoc = parser.parseFromString(arg.file, "text/xml");
-    const nodes = xmlDoc.getElementsByTagName("*");
-    for (const node of nodes) {
-        nodeTexts.push(node.textContent);
-    }
-    await hypa.addText(nodeTexts);
-    const result = await hypa.similaritySearch(arg.query);
-    let message = "";
-    for (let i = 0; i < result.length; i++) {
-        message += "\n" + result[i];
-        if (i > 5) {
-            break;
-        }
-    }
+    const message = matches
+        .slice(0, 7)
+        .map((text) => "\n" + text)
+        .join("");
     return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
 }
 
@@ -245,9 +218,9 @@ type postFileResultText = {
  * Turns files into composer attachments, by extension: images, audio, and video become inlays
  * (`postInlayAsset`; its id as `asset`), `txt`, `pdf`, and `xml` become `text` for the caller to append
  * as a `{{file::name::data}}` tag, and a `po` file runs its translation sends and download (`void`);
- * any other extension adds nothing. Failed reads and inlay writes show an error and skip that file, continuing
- * with the remaining files. TXT files share byte and line limits per selection. Files that do not
- * fit are skipped whole with a notice. A string `query` opens the file picker and ranks retrieved text.
+ * any other extension adds nothing. Failed reads, text conversions and inlay writes show an error and skip
+ * that file. TXT files share byte and line limits per selection. Files that do not fit are skipped whole
+ * with a notice. A string `query` opens the picker and ranks retrieved text when nonblank.
  * The picker offers only media extensions stored by `postInlayAsset`, plus `po`
  * and `txt`. The picker's own list offers no `pdf` or `xml`, and the screen's other
  * caller passes only pasted images, so those arrive only when the picker accepts every extension
@@ -324,39 +297,33 @@ export async function postChatFile(
 
             switch (extension) {
                 case "po": {
-                    await sendPofile(
-                        {
-                            file: BufferToText(file.data),
-                            query: xquery,
-                        },
-                        ref,
-                        owner,
-                    );
-                    results.push({
-                        type: "void",
-                    });
+                    await sendPofile(BufferToText(data), ref, owner);
+                    results.push({ type: "void" });
                     break;
                 }
-                case "pdf": {
-                    results.push({
-                        type: "text",
-                        data: await sendPDFFile({
-                            file: BufferToText(file.data),
-                            query: xquery,
-                        }),
-                        name: file.name,
-                    });
-                    break;
-                }
-                case "xml": {
-                    results.push({
-                        type: "text",
-                        data: await sendXMLFile({
-                            file: BufferToText(file.data),
-                            query: xquery,
-                        }),
-                        name: file.name,
-                    });
+                case "pdf":
+                case "xml":
+                case "txt": {
+                    try {
+                        let texts: string[];
+                        if (extension === "pdf") {
+                            texts = await readPDFTexts(data);
+                        } else if (extension === "xml") {
+                            texts = readXMLTexts(BufferToText(data));
+                        } else {
+                            // Charge the read even if this file later exceeds the remaining line count.
+                            bytesLeft -= data.byteLength;
+                            texts = BufferToText(data).split(/\r?\n/).filter(Boolean);
+                            if (texts.length > linesLeft) {
+                                warnTextLimit();
+                                continue;
+                            }
+                            linesLeft -= texts.length;
+                        }
+                        results.push({ type: "text", data: await fileExcerpt(texts, xquery), name: file.name });
+                    } catch (error) {
+                        alertError(error instanceof Error ? error : String(error));
+                    }
                     break;
                 }
 
@@ -394,22 +361,6 @@ export async function postChatFile(
                     results.push({
                         data: postData,
                         type: "asset",
-                    });
-                    break;
-                }
-                case "txt": {
-                    // Charge the read even if this file later exceeds the remaining line count.
-                    bytesLeft -= file.data.byteLength;
-                    const lines = BufferToText(file.data).split(/\r?\n/).filter(Boolean);
-                    if (lines.length > linesLeft) {
-                        warnTextLimit();
-                        continue;
-                    }
-                    linesLeft -= lines.length;
-                    results.push({
-                        type: "text",
-                        data: await sendTxtFile(lines, xquery),
-                        name: file.name,
                     });
                     break;
                 }

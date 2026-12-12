@@ -14,14 +14,13 @@ import * as assetClient from "src/ts/storage/assetClient";
 import * as serverAuth from "src/ts/storage/serverAuth";
 import { getResourceEpoch, setResourceEpoch } from "src/ts/storage/resourceClient";
 import * as util from "src/ts/util";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { postInlayAsset } from "../inlays";
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../../shared/llmSecrets.ts";
 
-// File retrieval (`postChatFile`'s TXT and XML branches) over the tab's `HypaProcesser` with an API embedding
-// model: the keyed embedding request (`auxFetchJson`, the stored Voyage key added by the server) and the
-// vector store (LocalForage) are faked. The
-// search must rank the file's lines, which are embedded before the query is searched.
+// File retrieval uses the tab's real `HypaProcesser` with fake embedding responses and vector storage.
+// Nonempty queries rank extracted text. The fake OpenAI endpoint refuses an empty query.
 
 vi.mock("src/ts/plugins/plugins.svelte", async () =>
     (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
@@ -30,6 +29,9 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 const requests = vi.hoisted(() => [] as { input_type: string; input: string[] | string }[]);
 const cacheRead = vi.hoisted(() => vi.fn(async () => null));
 const sends = vi.hoisted(() => [] as boolean[]);
+const getDocument = vi.hoisted(() => vi.fn());
+vi.mock("pdfjs-dist", () => ({ GlobalWorkerOptions: {}, getDocument }));
+vi.mock("pdfjs-dist/build/pdf.worker?worker&url", () => ({ default: "pdf.worker.js" }));
 
 function gate<T>() {
     let resolve!: (value: T) => void;
@@ -48,8 +50,11 @@ vi.mock("src/ts/network/auxFetch", () => ({
         _url: string,
         init: { body: { input: string[] | string; input_type: string } },
     ) => {
-        if (op !== "voyage-embeddings") throw new Error(`unexpected operation ${op}`);
+        if (op !== "voyage-embeddings" && op !== "openai-embeddings") throw new Error(`unexpected operation ${op}`);
         requests.push(init.body);
+        if (op === "openai-embeddings" && typeof init.body.input === "string" && !init.body.input.trim()) {
+            return { ok: false, status: 400, data: "Empty query" };
+        }
         const inputs = Array.isArray(init.body.input) ? init.body.input : [init.body.input];
         return { ok: true, status: 200, data: { data: inputs.map((text) => ({ embedding: [1, text.length] })) } };
     },
@@ -77,9 +82,9 @@ beforeEach(() => {
 });
 
 describe("postChatFile", () => {
-    async function pick(files: File[]) {
+    async function pick(files: File[], query = "find a line") {
         const { postChatFile } = await import("../multisend");
-        const pending = postChatFile("find a line");
+        const pending = postChatFile(query);
         const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
         Object.defineProperty(input, "files", { value: files });
         input.dispatchEvent(new Event("change"));
@@ -148,10 +153,35 @@ describe("postChatFile", () => {
         expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
     });
 
+    it("passes the original binary PDF to the parser and ranks its extracted text", async () => {
+        settings.ui.allowAllExtentionFiles = true;
+        const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0xc3, 0xa9, 0xff]);
+        getDocument.mockReturnValueOnce({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => ({ getTextContent: async () => ({ items: [{ str: "excerpt" }] }) }),
+            }),
+        });
+        const results = await pick([new File([bytes], "pages.PDF")]);
+        expect(getDocument).toHaveBeenCalledWith({ data: bytes });
+        expect(results).toMatchObject([{ type: "text", name: "pages.PDF" }]);
+        expect(requests.map((request) => request.input)).toEqual([["excerpt"], "find a line"]);
+    });
+
+    it.each(["", "  "])("uses the first seven lines without embedding a blank query (%j)", async (query) => {
+        installFlatDatabase({ hypaModel: "openai3small" }, "multisend-preset");
+        const [result] = await pick([new File(["a\nb\nc\nd\ne\nf\ng\nh"], "notes.txt")], query);
+        expect(result.type).toBe("text");
+        expect(Buffer.from((result as { data: string }).data, "base64").toString()).toBe(
+            "<File>\n\na\nb\nc\nd\ne\nf\ng\n</File>\n",
+        );
+        expect(cacheRead).not.toHaveBeenCalled();
+        expect(requests).toEqual([]);
+        expect(alertError).not.toHaveBeenCalled();
+    });
+
     it("embeds a text file's lines before it searches them", async () => {
-        const { postChatFile } = await import("../multisend");
-        const data = new TextEncoder().encode("alpha line\nbeta");
-        const [result] = await postChatFile({ name: "notes.txt", data });
+        const [result] = await pick([new File(["alpha line\nbeta"], "notes.txt")]);
         expect(requests.map((request) => request.input_type)).toEqual(["document", "query"]);
         expect(result.type).toBe("text");
         const text = Buffer.from((result as { data: string }).data, "base64").toString();
@@ -160,9 +190,8 @@ describe("postChatFile", () => {
     });
 
     it("embeds an XML file's node texts before it searches them", async () => {
-        const { postChatFile } = await import("../multisend");
-        const data = new TextEncoder().encode("<root><item>gamma</item></root>");
-        const [result] = await postChatFile({ name: "notes.xml", data });
+        settings.ui.allowAllExtentionFiles = true;
+        const [result] = await pick([new File(["<root><item>gamma</item></root>"], "notes.xml")]);
         expect(requests.map((request) => request.input_type)).toEqual(["document", "query"]);
         const text = Buffer.from((result as { data: string }).data, "base64").toString();
         expect(text).toContain("gamma");
@@ -272,6 +301,24 @@ describe("postChatFile with inlays", () => {
         await expect(postChatFile("attachment query")).resolves.toEqual([]);
         expect(alertError).toHaveBeenCalledExactlyOnceWith(language.attachmentTooLarge);
         expect(server.records.size).toBe(0);
+    });
+
+    it.each(["txt", "xml", "pdf"])("keeps media before and after a failed %s conversion", async (extension) => {
+        const { postChatFile } = await import("../multisend");
+        const error = new Error("Conversion failed");
+        if (extension === "pdf") getDocument.mockImplementationOnce(() => ({ promise: Promise.reject(error) }));
+        else cacheRead.mockRejectedValueOnce(error);
+        vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce([
+            new File(["first"], "before.mp3"),
+            new File(["<root>document</root>"], `broken.${extension}`),
+            new File(["last"], "after.mp3"),
+        ]);
+
+        const results = await postChatFile("attachment query");
+        expect(
+            results.map((result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data)?.name),
+        ).toEqual(["before.mp3", "after.mp3"]);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
     });
 
     it("reports a picked media write failure and returns attachments before and after it", async () => {
