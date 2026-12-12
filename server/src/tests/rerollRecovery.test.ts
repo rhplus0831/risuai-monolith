@@ -96,6 +96,30 @@ describe("durable in-place reroll recovery", () => {
         expect(reply(h.reopen())).toEqual(h.original);
     });
 
+    it.each([false, true])(
+        "refuses to open missing metadata even with a fresh summary (pending reroll %s)",
+        (pending) => {
+            const h = durableAttempt();
+            if (pending) h.begin();
+            const db = new DatabaseSync(h.file);
+            try {
+                const journal = () => db.prepare("SELECT * FROM chatRerollAttempts").all();
+                const original = journal();
+                expect(original).toHaveLength(pending ? 1 : 0);
+                const meta = db.prepare("SELECT chatSeq, meta FROM chatMetadata").get()!;
+                db.exec("DELETE FROM chatMetadata");
+                expect(h.reopen).toThrow(/missing metadata/i);
+                expect(journal()).toEqual(original);
+                db.prepare("INSERT INTO chatMetadata (chatSeq, meta) VALUES (?, ?)").run(meta.chatSeq, meta.meta);
+            } finally {
+                db.close();
+            }
+            const recovered = createResourceStore({ file: h.file, kinds });
+            stores.push(recovered);
+            expect(reply(recovered)).toEqual(h.original);
+        },
+    );
+
     it("restores the complete reply and attempt-owned variables together on reopen, retaining foreign writes", () => {
         const h = durableAttempt();
         h.begin();

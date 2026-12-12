@@ -685,7 +685,9 @@ describe("persisted reply candidates", () => {
         write(store, [{ op: "meta", set: { scriptstate: checkpoint.after } }]);
         const db = new DatabaseSync(file);
         try {
-            db.exec("UPDATE chats SET meta = json_set(meta, '$.memos', json('[]')) WHERE id = 'k'");
+            db.exec(
+                "UPDATE chatMetadata SET meta = json_set(meta, '$.memos', json('[]')) WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k')",
+            );
         } finally {
             db.close();
         }

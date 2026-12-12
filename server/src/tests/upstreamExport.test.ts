@@ -1114,7 +1114,7 @@ describe("Structured Memory export", () => {
         expect(excluded(fallback.report, "memory-unreadable")).toBeDefined();
         expect(converted(fallback.report, "memory-projected")).toBeUndefined();
         await expect(
-            memorySnapshot("structuredMemory", (db) => db.exec("UPDATE chats SET meta = 'null'")),
+            memorySnapshot("structuredMemory", (db) => db.exec("UPDATE chatMetadata SET meta = 'null'")),
         ).rejects.toThrow();
     });
 });

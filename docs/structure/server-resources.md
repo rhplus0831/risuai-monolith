@@ -303,18 +303,19 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
 
 ### Store tables
 
-`data/resources.sqlite` holds the resource and chat records at schema version 3.
+`data/resources.sqlite` uses schema version 4. `openChatSchema` moves version 3's inline chat metadata into
+`chatMetadata(chatSeq, meta)` in the projection rebuild transaction. Revisions and trash marks stay in `chats`, so
+message-only writes leave metadata untouched. Missing metadata stops open and preserves recovery journals. Older servers
+refuse version 4.
 
-- `server/src/data/resourceStore.ts` `STORE_TABLES_SQL` defines resources and metadata, including the epoch,
-  normalization stamp, summary projection version and `durableWriteCount`, the committed-write total that periodic
-  [snapshots](server-backups.md#snapshots-and-archives) compare. `server/src/data/chatStore.ts` defines chats, ordered
-  messages, generation fences, chat orders and the indexes used for by-id edits, last-message reads, character-scoped
-  search and checkpoint cleanup.
+- `resourceStore.ts` `STORE_TABLES_SQL` defines resources and metadata, including the epoch, normalization stamp,
+  summary projection version and `durableWriteCount` for periodic [snapshots](server-backups.md#snapshots-and-archives).
+  `chatStore.ts` defines chats, ordered messages, generation fences, chat orders and their indexes.
 - `initialize` makes `resources_kind_seq` on `resources (kind, seq)` at every open, before startup normalization, on
   existing databases as well as new ones, so by-kind reads in storage order sort nothing. The index is outside the
   snapshot layout (the header check reads tables only) and needs no schema version change.
-- `chats.trashedAt INTEGER` holds server-clock milliseconds or null for active chats. `openChatSchema` adds it if
-  missing (`PRAGMA table_xinfo`). Ordinary writes preserve it, and `meta.trashedAt` is custom metadata.
+- `chats.trashedAt` holds server-clock milliseconds or null for active chats. `openChatSchema` adds it if missing and
+  indexes marked chats for expiry. Ordinary writes preserve it. `meta.trashedAt` is custom metadata.
 - The store records revision refs and tombstones in `changes` in the write's transaction. Open-time maintenance bypasses
   the log. Reconnect reads it through `listChanges`; a whole-store replacement drops its entries while preserving the
   cursor sequence. Snapshot copies include the log, and restore ignores it.
@@ -334,17 +335,14 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
 
 ### Summary projection
 
-- `chatSummaries` is derived from `chats.meta`. See `chatStore.ts` `CHAT_SUMMARY_TABLE_SQL` and `summaryText` for its
-  layout, freshness and snapshot rules. The stored text holds no last-message time, preview or trash mark;
-  `summaryWithHead` adds the time and preview from `lastMessageHead` and the mark from the column at read and publish
-  time.
-- Reads add `ChatSummary.trashedAt` from the column when marked. `ChatRecord.trashedAt` carries the nullable mark.
-- `advanceSummary` moves the projection's revision only when it matches the chat's previous revision, so a chat write
-  cannot make stale projection text fresh. See [Invariants](#invariants) for metadata writers.
-- `openChatSchema` runs in its own transaction after the normalization pass and before any chat statement is prepared:
-  it rebuilds missing and stale rows, and every row when `summaryProjectionVersion` differs from
-  `SUMMARY_PROJECTION_VERSION` (bump it when the shape changes). A `meta` that cannot be projected rolls that
-  transaction back and closes the store, stopping the open.
+- `chatSummaries` projects `chatMetadata.meta` (`CHAT_SUMMARY_TABLE_SQL`, `summaryText`). At read and publish time
+  `summaryWithHead` adds time and preview from `lastMessageHead` and any trash mark from `chats.trashedAt`.
+  `ChatRecord.trashedAt` carries the nullable mark.
+- `advanceSummary` advances only from the previous chat revision, keeping stale projections stale. See
+  [Invariants](#invariants) for metadata writers.
+- After normalization, `openChatSchema` rebuilds missing and stale rows or all rows when `summaryProjectionVersion`
+  differs from `SUMMARY_PROJECTION_VERSION` (bump it for shape changes). A projection failure rolls back the schema
+  transaction and closes the store.
 - For summary-shape changes, follow [Boot cache](resource-sync.md#boot-cache) and the `CHAT_SUMMARY_FORMAT` contract in
   `shared/chats.ts` as well as the stored projection version.
 - See `chatStore.ts` `freshSummaryText` for the read fallback and its transaction guard.

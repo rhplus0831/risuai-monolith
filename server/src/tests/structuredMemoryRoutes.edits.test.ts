@@ -245,11 +245,9 @@ it("persists event corrections and releases without reading poisoned chat data a
     const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
     try {
         // A chat-source read must fail, but event text writes need only the stored event.
-        db.prepare("UPDATE chats SET meta = ? WHERE characterId = ? AND id = ?").run(
-            "invalid JSON",
-            characterId,
-            chatId,
-        );
+        db.prepare(
+            "UPDATE chatMetadata SET meta = ? WHERE chatSeq = (SELECT seq FROM chats WHERE characterId = ? AND id = ?)",
+        ).run("invalid JSON", characterId, chatId);
         expect(() => s.store.readChatSource(characterId, chatId)).toThrow(SyntaxError);
         const edit = { kind: "eventText", eventId: "e", title: "  Gate closed  ", summary: "\nIt stayed shut.\n" };
         const corrected = { ...original, title: "Gate closed", summary: "\nIt stayed shut.\n", userCorrected: true };

@@ -695,7 +695,11 @@ describe("the server wiring", () => {
         await w.context.dispose();
         const db = new DatabaseSync(path.join(w.rootDir, "save", "data", "resources.sqlite"), { readOnly: true });
         try {
-            const row = db.prepare("SELECT meta FROM chats WHERE characterId = 'c' AND id = 'k1'").get() as {
+            const row = db
+                .prepare(
+                    "SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = 'c' AND id = 'k1'",
+                )
+                .get() as {
                 meta: string;
             };
             expect((JSON.parse(row.meta) as Chat).hypaV3Data).toBeUndefined();

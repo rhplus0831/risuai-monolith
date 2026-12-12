@@ -870,7 +870,9 @@ it("charges only the Structured chat's event bytes for individual and collection
         "SELECT octet_length(data) AS bytes FROM resources WHERE kind = 'characters' AND id = 'sentinel'",
     );
     const chatBytes =
-        size("SELECT SUM(octet_length(meta)) AS bytes FROM chats WHERE characterId = 'c'") +
+        size(
+            "SELECT SUM(octet_length(meta)) AS bytes FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = 'c'",
+        ) +
         size(
             "SELECT SUM(octet_length(m.data)) AS bytes FROM messages m JOIN chats c ON c.seq = m.chatSeq WHERE c.characterId = 'c'",
         );

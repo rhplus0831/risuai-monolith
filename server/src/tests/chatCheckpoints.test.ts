@@ -498,7 +498,11 @@ describe("chat checkpoints", () => {
             groups: string[][],
         ) => {
             const texts = new Set(rowTexts(db));
-            const { meta } = db.prepare("SELECT meta FROM chats WHERE characterId = 'c' AND id = 'k'").get() as {
+            const { meta } = db
+                .prepare(
+                    "SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = 'c' AND id = 'k'",
+                )
+                .get() as {
                 meta: string;
             };
             const parse = vi.spyOn(JSON, "parse");

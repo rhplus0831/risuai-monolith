@@ -290,7 +290,7 @@ it("marks decoded live text, every memory table, and named checkpoint pages with
     writeMemory(f.store, "alice", "checkpoint", memoryRecords(["saved"], checkpointKey));
     f.store.checkpoints.save("alice", "checkpoint", "Saved", "manual");
     f.db.exec(
-        "DELETE FROM memory_pages WHERE id = 'saved'; DELETE FROM memory_events WHERE id = 'saved'; DELETE FROM memory_threads WHERE id = 'saved'; DELETE FROM memory_runs WHERE id = 'saved'; UPDATE chats SET meta = '{}' WHERE id = 'checkpoint'",
+        "DELETE FROM memory_pages WHERE id = 'saved'; DELETE FROM memory_events WHERE id = 'saved'; DELETE FROM memory_threads WHERE id = 'saved'; DELETE FROM memory_runs WHERE id = 'saved'; UPDATE chatMetadata SET meta = '{}' WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'checkpoint')",
     );
     f.asset("assets/unreferenced");
     const untouched = new Map(
@@ -1076,14 +1076,20 @@ it("excludes claimed and targeted-read inlays from orphan scans while bulk and b
 function captureOnlyNote(f: ReturnType<typeof fixture>, note: string) {
     // Use the fixture's SQL connection so only the history counter advances. A live-store
     // write would also trigger a re-mark and hide a missing history freshness check.
-    const original = f.db.prepare("SELECT meta FROM chats WHERE id = 'chat'").get()!.meta;
+    const original = f.db.prepare("SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE id = 'chat'").get()!
+        .meta;
     try {
         f.db
-            .prepare("UPDATE chats SET meta = json_set(meta, '$.note', ?), revision = revision + 1 WHERE id = 'chat'")
+            .prepare(
+                "UPDATE chatMetadata SET meta = json_set(meta, '$.note', ?) WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'chat')",
+            )
             .run(note);
+        f.db.exec("UPDATE chats SET revision = revision + 1 WHERE id = 'chat'");
         captureHistory(f.history!);
     } finally {
-        f.db.prepare("UPDATE chats SET meta = ? WHERE id = 'chat'").run(original);
+        f.db
+            .prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'chat')")
+            .run(original);
     }
 }
 

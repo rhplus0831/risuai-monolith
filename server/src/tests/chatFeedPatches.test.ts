@@ -1003,7 +1003,9 @@ function storedMetadata() {
         return prepare.call(this, sql);
     });
     return (id: string) => {
-        const row = connection.prepare("SELECT meta FROM chats WHERE characterId = ? AND id = ?").get("c", id);
+        const row = connection
+            .prepare("SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ? AND id = ?")
+            .get("c", id);
         if (typeof row?.meta !== "string") throw new Error("The fixture chat must have stored metadata");
         return row.meta;
     };
@@ -1185,7 +1187,7 @@ describe("a writer's own chat changes", () => {
         try {
             db.exec(CHAT_TABLES_SQL);
             db.prepare(
-                "INSERT INTO chats (seq, characterId, id, revision, schemaVersion, meta) VALUES (1, 'c', 'k', 1, 1, '{}')",
+                "INSERT INTO chats (seq, characterId, id, revision, schemaVersion) VALUES (1, 'c', 'k', 1, 1)",
             ).run();
             const insert = db.prepare("INSERT INTO messages (chatSeq, id, position, data) VALUES (1, ?, ?, ?)");
             db.exec("BEGIN");

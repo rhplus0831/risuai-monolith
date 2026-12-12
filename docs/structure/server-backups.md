@@ -115,7 +115,8 @@ answers report a nonzero count as `omittedStagedRebuilds`.
 Snapshots and v2 archives copy the chat trash mark, and `walkChatSnapshot` validates and replays any unfinished
 `chatRerollAttempts` journals across snapshot restore, version-2 import, and upstream `.bin` export (applying rollback
 variables and interrupted message text before install so restored chats start settled with an empty attempt table).
-`assertSnapshotHeader` and `walkChatSnapshot` accept the older layout as active chats. `copyStagedChats` restores a
+`assertSnapshotHeader` and `walkChatSnapshot` read version 3's inline metadata or version 4's one `chatMetadata` row per
+chat. A missing trash column means all chats are active. `copyStagedChats` remaps metadata by chat seq, restores a
 character's most recently trashed chat if all were trashed and restamps remaining trash at one install time. Character
 trash marks restart at the restore time too
 ([character trash store side](server-resources.md#character-trash-store-side)). Chapter rows are checked as their own

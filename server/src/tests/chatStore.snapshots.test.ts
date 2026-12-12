@@ -55,22 +55,26 @@ describe("snapshots", () => {
         await store.backupTo(file);
         const legacy = new DatabaseSync(file);
         try {
-            const { meta } = legacy.prepare("SELECT meta FROM chats WHERE id = 'k'").get() as { meta: string };
-            legacy.prepare("UPDATE chats SET meta = ? WHERE id = 'k'").run(
-                JSON.stringify({
-                    ...JSON.parse(meta),
-                    memos: {
-                        valid: { text: "Valid", createdAt: 1, updatedAt: 2, pinned: true },
-                        missing: { text: "Legacy" },
-                        repaired: { text: "Recoverable", createdAt: 3, updatedAt: "yesterday" },
-                        updatedOnly: { text: "Updated only", updatedAt: 4 },
-                        corrupt: { text: 5 },
-                        scalar: "invalid",
-                        array: [],
-                        empty: null,
-                    },
-                }),
-            );
+            const { meta } = legacy
+                .prepare("SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE id = 'k'")
+                .get() as { meta: string };
+            legacy
+                .prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k')")
+                .run(
+                    JSON.stringify({
+                        ...JSON.parse(meta),
+                        memos: {
+                            valid: { text: "Valid", createdAt: 1, updatedAt: 2, pinned: true },
+                            missing: { text: "Legacy" },
+                            repaired: { text: "Recoverable", createdAt: 3, updatedAt: "yesterday" },
+                            updatedOnly: { text: "Updated only", updatedAt: 4 },
+                            corrupt: { text: 5 },
+                            scalar: "invalid",
+                            array: [],
+                            empty: null,
+                        },
+                    }),
+                );
         } finally {
             legacy.close();
         }
@@ -216,7 +220,7 @@ describe("snapshots", () => {
 
         const file = tamper(
             await snapshotOf(dir, store),
-            `UPDATE chats SET meta = json_set(meta, '$.firstMessageDisabled', NULL) WHERE id = 'k'`,
+            `UPDATE chatMetadata SET meta = json_set(meta, '$.firstMessageDisabled', NULL) WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k')`,
             "legacy-greeting.sqlite",
         );
         await installSnapshot(store, file, kinds);
@@ -452,15 +456,21 @@ describe("snapshots", () => {
                 "UPDATE chats SET schemaVersion = 2 WHERE id = 'k2'",
                 "chat row 2: unsupported schema version",
             ],
-            ["chat meta not JSON", "UPDATE chats SET meta = '{' WHERE id = 'k2'", "chat row 2: meta is not JSON"],
+            ["missing chat metadata", "DELETE FROM chatMetadata WHERE chatSeq = 2", "chat row 2: missing metadata"],
+            ["orphan chat metadata", "INSERT INTO chatMetadata VALUES (99, '{}')", "Unexpected chat metadata rows"],
+            [
+                "chat meta not JSON",
+                "UPDATE chatMetadata SET meta = '{' WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k2')",
+                "chat row 2: meta is not JSON",
+            ],
             [
                 "chat meta id mismatch",
-                `UPDATE chats SET meta = '{"id":"other"}' WHERE id = 'k2'`,
+                `UPDATE chatMetadata SET meta = '{"id":"other"}' WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k2')`,
                 "chat row 2: chat.id must equal the chat id",
             ],
             [
                 "chat meta bad name",
-                `UPDATE chats SET meta = '{"name":1}' WHERE id = 'k2'`,
+                `UPDATE chatMetadata SET meta = '{"name":1}' WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k2')`,
                 "chat row 2: chat.name and chat.note must be strings",
             ],
             [
@@ -579,9 +589,9 @@ describe("snapshots", () => {
         const loose = tamper(
             file,
             `CREATE TABLE chats2 AS SELECT * FROM chats; DROP TABLE chats;
-             CREATE TABLE chats (seq INTEGER, characterId TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, schemaVersion INTEGER NOT NULL, meta TEXT NOT NULL, trashedAt INTEGER);
+             CREATE TABLE chats (seq INTEGER, characterId TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, schemaVersion INTEGER NOT NULL, trashedAt INTEGER);
              INSERT INTO chats SELECT * FROM chats2; DROP TABLE chats2;
-             INSERT INTO chats VALUES (3, 'c', 'k', 1, 1, '{}', NULL);`,
+             INSERT INTO chats VALUES (3, 'c', 'k', 1, 1, NULL);`,
         );
         rejects(() => store.readSnapshot(loose), "chat row 3: duplicate chat");
         // A non-integer position needs a table without STRICT.
@@ -848,7 +858,9 @@ describe("summary reads in transactions", () => {
         const db = new DatabaseSync(path.join(dir, "live.sqlite"));
         try {
             const old = db.prepare("SELECT * FROM chatSummaries").all();
-            db.exec("UPDATE chats SET revision = revision + 1, meta = json_set(meta, '$.name', 'Current')");
+            db.exec(
+                "UPDATE chats SET revision = revision + 1; UPDATE chatMetadata SET meta = json_set(meta, '$.name', 'Current')",
+            );
             // A failed derived write may roll SQLite's whole transaction back. A summary read
             // must not attempt it, or subsequent batch writes could escape into autocommit.
             db.exec(`CREATE TRIGGER refuse_summary_repair BEFORE INSERT ON chatSummaries

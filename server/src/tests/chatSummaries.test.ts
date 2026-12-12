@@ -496,7 +496,9 @@ function storedProjection(db: DatabaseSync, id = "k") {
         .get(id);
 }
 function expectStoredProjection(db: DatabaseSync, id = "k") {
-    const chat = db.prepare("SELECT revision, meta FROM chats WHERE id = ?").get(id) as {
+    const chat = db
+        .prepare("SELECT revision, meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE id = ?")
+        .get(id) as {
         revision: number;
         meta: string;
     };
@@ -510,8 +512,9 @@ function editProjection(store: ResourceStore, ops: ChatOp[]) {
     return store.applyChanges({ chats: [{ ...group("k", ops), baseRevision: store.chatRevision("c", "k") }] });
 }
 function olderWriter(db: DatabaseSync, id = "k") {
+    db.prepare("UPDATE chats SET revision = revision + 1 WHERE id = ?").run(id);
     db.prepare(
-        "UPDATE chats SET revision = revision + 1, meta = json_set(meta, '$.name', 'Older writer', '$.folderId', 'moved') WHERE id = ?",
+        "UPDATE chatMetadata SET meta = json_set(meta, '$.name', 'Older writer', '$.folderId', 'moved') WHERE chatSeq = (SELECT seq FROM chats WHERE id = ?)",
     ).run(id);
 }
 
@@ -525,7 +528,7 @@ function watchMetadataReads() {
         const selectsMetadata = selected
             ?.split(",")
             .some((column) => /^\s*(?:\w+\.)?(?:meta|\*)(?:\s+(?:AS\s+)?\w+)?\s*$/i.test(column));
-        if (selectsMetadata && /\b(?:FROM|JOIN)\s+chats\b/i.test(sql)) {
+        if (selectsMetadata && /\b(?:FROM|JOIN)\s+(?:chats|chatMetadata)\b/i.test(sql)) {
             const { all, get, iterate } = statement;
             statement.all = function (...args) {
                 reads.push(sql);
@@ -576,7 +579,11 @@ describe("stored summary projections", () => {
                     }).status,
                 ).toBe(200);
                 const meta = JSON.parse(
-                    (db.prepare("SELECT meta FROM chats WHERE id = 'k'").get() as { meta: string }).meta,
+                    (
+                        db
+                            .prepare("SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE id = 'k'")
+                            .get() as { meta: string }
+                    ).meta,
                 );
                 expect(meta).toMatchObject({ name: "Current name", fmIndex: 2 });
             } else if (write === "message op") {
@@ -738,8 +745,14 @@ describe("stored summary projections", () => {
         const { store, db, open } = summaryFile();
         seedProjection(store, ["k", "j"]);
         store.close();
-        const saved = (db.prepare("SELECT meta FROM chats WHERE id = 'j'").get() as { meta: string }).meta;
-        db.exec("DROP TABLE chatSummaries; UPDATE chats SET meta = 'invalid json' WHERE id = 'j'");
+        const saved = (
+            db.prepare("SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE id = 'j'").get() as {
+                meta: string;
+            }
+        ).meta;
+        db.exec(
+            "DROP TABLE chatSummaries; UPDATE chatMetadata SET meta = 'invalid json' WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'j')",
+        );
         const oldVersion = String(SUMMARY_PROJECTION_VERSION + 1);
         db.prepare("UPDATE meta SET value = ? WHERE key = 'summaryProjectionVersion'").run(oldVersion);
         // Reopening a SQLite file alone does not prove that the failed opener released its handle.
@@ -751,7 +764,9 @@ describe("stored summary projections", () => {
         expect(db.prepare("SELECT value FROM meta WHERE key = 'summaryProjectionVersion'").get()).toEqual({
             value: oldVersion,
         });
-        db.prepare("UPDATE chats SET meta = ? WHERE id = 'j'").run(saved);
+        db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'j')").run(
+            saved,
+        );
         open();
         for (const id of ["k", "j"]) expectStoredProjection(db, id);
     });

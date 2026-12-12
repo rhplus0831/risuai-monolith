@@ -56,13 +56,8 @@ function fixture() {
             revision,
             JSON.stringify({ chaId: id }),
         );
-        db.prepare("INSERT INTO chats VALUES (?, ?, ?, ?, 1, ?, NULL)").run(
-            seq,
-            id,
-            id,
-            revision + 3,
-            JSON.stringify(meta(id)),
-        );
+        db.prepare("INSERT INTO chats VALUES (?, ?, ?, ?, 1, NULL)").run(seq, id, id, revision + 3);
+        db.prepare("INSERT INTO chatMetadata VALUES (?, ?)").run(seq, JSON.stringify(meta(id)));
         db.prepare("INSERT INTO messages VALUES (?, 'same', 40, ?, 'generation', 7, 1, ?)").run(
             seq,
             JSON.stringify(message),
@@ -189,7 +184,12 @@ it("stages and installs source revisions, order, fences and exact checkpoint byt
                 { id: "z", revision: 17, data: '{"chaId":"z"}' },
                 { id: "a", revision: 23, data: '{"chaId":"a"}' },
             ]);
-            expect(rows(checked, "SELECT id, revision, schemaVersion, meta FROM chats ORDER BY seq")).toEqual([
+            expect(
+                rows(
+                    checked,
+                    "SELECT id, revision, schemaVersion, meta FROM chats JOIN chatMetadata ON chatSeq = seq ORDER BY seq",
+                ),
+            ).toEqual([
                 { id: "z", revision: 20, schemaVersion: 1, meta: JSON.stringify(meta("z")) },
                 { id: "a", revision: 26, schemaVersion: 1, meta: JSON.stringify(meta("a")) },
             ]);

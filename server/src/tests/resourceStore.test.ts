@@ -851,9 +851,9 @@ describe("snapshots", () => {
         }
         return file;
     }
-    /** The version-3 layout: `resources`, `meta`, and the chat tables (the same tables as version 2). */
+    /** The current layout of the resource and chat tables. */
     const layout = `
-        PRAGMA user_version = 3;
+        PRAGMA user_version = 4;
         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
         CREATE TABLE resources (
             seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL,
@@ -903,12 +903,12 @@ describe("snapshots", () => {
             ],
             [
                 "version 1 (chats inside characters)",
-                craft(dir, "v1.sqlite", layout.replace("user_version = 3", "user_version = 1")),
+                craft(dir, "v1.sqlite", layout.replace("user_version = 4", "user_version = 1")),
                 new ResourceValidationError("Unsupported resource database version 1"),
             ],
             [
                 "other version (2: settings in a root record)",
-                craft(dir, "v2.sqlite", layout.replace("user_version = 3", "user_version = 2")),
+                craft(dir, "v2.sqlite", layout.replace("user_version = 4", "user_version = 2")),
                 new ResourceValidationError("Unsupported resource database version 2"),
             ],
             [

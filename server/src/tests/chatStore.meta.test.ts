@@ -332,7 +332,9 @@ describe("meta merge", () => {
         seed(store);
         const db = new DatabaseSync(path.join(dir, "live.sqlite"));
         try {
-            db.exec("UPDATE chats SET meta = json_set(meta, '$.memos', json('[]')) WHERE id = 'k'");
+            db.exec(
+                "UPDATE chatMetadata SET meta = json_set(meta, '$.memos', json('[]')) WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k')",
+            );
         } finally {
             db.close();
         }

@@ -91,7 +91,7 @@ it("opens a pre-trash database and keeps plugin trashedAt metadata separate acro
     original.close();
     const db = new DatabaseSync(path.join(dir, "live.sqlite"));
     try {
-        db.exec("DROP INDEX IF EXISTS chats_active_character_seq");
+        db.exec("DROP INDEX IF EXISTS chats_active_character_seq; DROP INDEX IF EXISTS chats_trashed");
         db.exec("ALTER TABLE chats DROP COLUMN trashedAt");
     } finally {
         db.close();

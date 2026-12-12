@@ -99,7 +99,7 @@ try {
             }
             const needles = ["assets/", "/api/asset/", "/sw/img/", "\\u", "\\/"];
             const scanTables: [string, string][] = [
-                ["chats", "meta"],
+                ["chatMetadata", "meta"],
                 ["messages", "data"],
             ];
             if (

@@ -1298,7 +1298,11 @@ it.each([false, true])(
                 .prepare("SELECT data FROM resources WHERE kind = 'characterVersions' AND id = 'v1'")
                 .get() as { data: string };
             expect(JSON.parse(row.data)).toEqual(version);
-            const chat = db.prepare("SELECT meta FROM chats WHERE characterId = 'c' AND id = 'k'").get() as {
+            const chat = db
+                .prepare(
+                    "SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = 'c' AND id = 'k'",
+                )
+                .get() as {
                 meta: string;
             };
             expect(JSON.parse(chat.meta)).toHaveProperty("characterVersionId", "v1");
@@ -1348,7 +1352,11 @@ it("recovers unfinished reroll journals on snapshot restore and full v2 archive 
     // Seed an active mid-reroll DB state (cleared message, generationFinal = 0, dirty scriptstate, journal row).
     const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
     try {
-        const chatRow = db.prepare("SELECT seq, meta FROM chats WHERE characterId = 'c' AND id = 'k'").get() as {
+        const chatRow = db
+            .prepare(
+                "SELECT seq, meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = 'c' AND id = 'k'",
+            )
+            .get() as {
             seq: number;
             meta: string;
         };
@@ -1360,7 +1368,7 @@ it("recovers unfinished reroll journals on snapshot restore and full v2 archive 
             $new: "attempt",
             $unrelated: "foreign",
         };
-        db.prepare("UPDATE chats SET meta = ? WHERE seq = ?").run(JSON.stringify(meta), chatRow.seq);
+        db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?").run(JSON.stringify(meta), chatRow.seq);
         db.prepare(
             "UPDATE messages SET data = ?, generationId = 'g1', generationSeq = 1, generationFinal = 0 WHERE chatSeq = ? AND id = 'r'",
         ).run(JSON.stringify({ role: "char", chatId: "r", data: "" }), chatRow.seq);

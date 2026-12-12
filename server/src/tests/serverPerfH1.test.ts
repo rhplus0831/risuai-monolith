@@ -700,12 +700,19 @@ it.each(["store", "history"] as const)(
                 .prepare("UPDATE resources SET data = ? WHERE kind = 'pluginStorage'")
                 .run(JSON.stringify({ note }).replaceAll("/", "\\/"));
         } else {
-            const original = f.db.prepare("SELECT meta FROM chats WHERE id = 'k'").get()!.meta;
+            const original = f.db
+                .prepare("SELECT meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE id = 'k'")
+                .get()!.meta;
             f.db
-                .prepare("UPDATE chats SET meta = json_set(meta, '$.note', ?), revision = revision + 1 WHERE id = 'k'")
+                .prepare(
+                    "UPDATE chatMetadata SET meta = json_set(meta, '$.note', ?) WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k')",
+                )
                 .run(note);
+            f.db.exec("UPDATE chats SET revision = revision + 1 WHERE id = 'k'");
             expect(h.examine("c", "k", "timed").outcome).toBe("captured");
-            f.db.prepare("UPDATE chats SET meta = ? WHERE id = 'k'").run(original);
+            f.db
+                .prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'k')")
+                .run(original);
         }
         const live = vi.spyOn(f.store, "readAssetReferenceText");
         const historical = vi.spyOn(h, "readReferenceChunk");

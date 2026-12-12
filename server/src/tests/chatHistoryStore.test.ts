@@ -478,7 +478,7 @@ describe("chat history store", () => {
         store.put(characters, "c", { ...(character.data as object), name: "Renamed" }, character.revision);
         const reads = sourceReads();
         capture(history);
-        expect(reads.filter((sql) => /FROM messages|SELECT meta FROM chats/.test(sql))).toEqual([]);
+        expect(reads.filter((sql) => /FROM messages|SELECT meta FROM chatMetadata/.test(sql))).toEqual([]);
         expect(reads.filter((sql) => sql.includes("json_extract(data, '$.name')"))).toHaveLength(1);
         expectColdCapture(file, databaseFile, history, baseline);
     });

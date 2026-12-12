@@ -1415,27 +1415,27 @@ export function createMemoryTables(
     // The shared chatMemoryAlgorithm rule in SQL: only the two valid modes override Legacy.
     // CASE keeps absent and null modes in the fallback, like every other malformed value.
     const projectsMode =
-        "CASE json_extract(c.meta, '$.memoryMode') " + "WHEN 'structuredMemory' THEN 1 WHEN 'hypaV3' THEN 0 ELSE ? END";
+        "CASE json_extract(m.meta, '$.memoryMode') " + "WHEN 'structuredMemory' THEN 1 WHEN 'hypaV3' THEN 0 ELSE ? END";
     // A budgeted read's charges for eligible chats' events: stored sizes only.
     const sumChatEventBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(e.data)), 0) AS bytes FROM memory_events e " +
-            "JOIN chats c ON c.seq = e.chatSeq WHERE c.characterId = ? AND c.id = ? AND " +
+            "JOIN chats c ON c.seq = e.chatSeq JOIN chatMetadata m ON m.chatSeq = c.seq WHERE c.characterId = ? AND c.id = ? AND " +
             projectsMode,
     );
     const sumCharacterEventBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(e.data)), 0) AS bytes FROM memory_events e " +
-            "JOIN chats c ON c.seq = e.chatSeq WHERE c.characterId = ? AND " +
+            "JOIN chats c ON c.seq = e.chatSeq JOIN chatMetadata m ON m.chatSeq = c.seq WHERE c.characterId = ? AND " +
             projectsMode,
     );
     // The revision of a chat a whole read projects, with no message read. `json_array_length` mirrors
     // `hypaV3DataHoldsSummaries` on the stored metadata: NULL for a value without the list, 0 for a
     // `summaries` that is no list, so both own nothing.
     const selectProjectionRevision = db.prepare(
-        "SELECT c.seq AS seq, COALESCE(s.revision, 0) AS revision FROM chats c " +
+        "SELECT c.seq AS seq, COALESCE(s.revision, 0) AS revision FROM chats c JOIN chatMetadata m ON m.chatSeq = c.seq " +
             "LEFT JOIN memory_state s ON s.chatSeq = c.seq " +
             "WHERE c.characterId = ? AND c.id = ? " +
             "AND EXISTS (SELECT 1 FROM memory_events e WHERE e.chatSeq = c.seq) " +
-            "AND COALESCE(json_array_length(c.meta, '$.hypaV3Data.summaries'), 0) = 0 AND " +
+            "AND COALESCE(json_array_length(m.meta, '$.hypaV3Data.summaries'), 0) = 0 AND " +
             projectsMode,
     );
     // The health facts, with no record parsed in JavaScript and no body leaving SQLite: the runs' results

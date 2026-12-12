@@ -42,7 +42,7 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * leaves it as it is.
  *
  * What a capture holds: the chat's message rows as stored, in position order; every top-level field of
- * its stored metadata (`chats.meta`), each as a page of its own, so a capture stands without its chat;
+ * its stored metadata (`chatMetadata.meta`), each as a page of its own, so a capture stands without its chat;
  * and its structured memory pages (including trashed pages, which a chat export leaves out), events,
  * threads, and facts in chunks listed on a manifest page. As in a checkpoint, each chunk is a JSON
  * array of strings containing the rows' stored text. A capture also
@@ -702,7 +702,7 @@ function prepareSource(db: DatabaseSync) {
     return {
         epoch: db.prepare("SELECT value FROM meta WHERE key = 'epoch'"),
         chat: db.prepare("SELECT seq, revision, trashedAt FROM chats WHERE characterId = ? AND id = ?"),
-        chatMeta: db.prepare("SELECT meta FROM chats WHERE seq = ?"),
+        chatMeta: db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?"),
         memoryRevision: db.prepare("SELECT revision FROM memory_state WHERE chatSeq = ?"),
         // The (chatSeq, position) index supplies the order, so no message text is sorted.
         messages: db.prepare("SELECT id, data FROM messages WHERE chatSeq = ? ORDER BY position"),

@@ -71,8 +71,9 @@ function seedFindings(db: DatabaseSync, savePath: string) {
     writeFileSync(path.join(savePath, "assets", "empty.png"), "");
 
     db.exec(`
-        INSERT INTO chats (characterId, id, revision, schemaVersion, meta)
-            VALUES ('c', 'live', 1, 1, '{}'), ('gone', 'orphan', 1, 1, '{}');
+        INSERT INTO chats (characterId, id, revision, schemaVersion)
+            VALUES ('c', 'live', 1, 1), ('gone', 'orphan', 1, 1);
+        INSERT INTO chatMetadata (chatSeq, meta) SELECT seq, '{}' FROM chats;
         INSERT INTO chatOrders (characterId, revision, ids)
             VALUES ('c', 1, '["dangling"]'), ('gone', 1, '["orphan"]');
         INSERT INTO chatSummaries (chatSeq, revision, text)
@@ -84,10 +85,16 @@ function seedFindings(db: DatabaseSync, savePath: string) {
 
 function contents(db: DatabaseSync) {
     return Object.fromEntries(
-        ["resources", "chats", "chatOrders", "chatSummaries", "chatMemoryWrites", "changes", "meta"].map((table) => [
-            table,
-            db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
-        ]),
+        [
+            "resources",
+            "chats",
+            "chatMetadata",
+            "chatOrders",
+            "chatSummaries",
+            "chatMemoryWrites",
+            "changes",
+            "meta",
+        ].map((table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
     );
 }
 
@@ -366,11 +373,11 @@ it("snapshots the original rows, commits only selected repairs, and publishes th
     });
     onTestFinished(() => snapshot.close());
     const preserved = contents(snapshot);
-    for (const table of ["chats", "chatOrders", "chatSummaries", "chatMemoryWrites"]) {
+    for (const table of ["chats", "chatMetadata", "chatOrders", "chatSummaries", "chatMemoryWrites"]) {
         expect(preserved[table]).toEqual(before[table]);
     }
 
-    for (const table of ["chatSummaries", "chatMemoryWrites"]) {
+    for (const table of ["chatMetadata", "chatSummaries", "chatMemoryWrites"]) {
         expect(db.prepare(`SELECT chats.id FROM ${table} LEFT JOIN chats ON chats.seq = chatSeq`).all()).toEqual([
             { id: "live" },
         ]);

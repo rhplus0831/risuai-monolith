@@ -282,8 +282,16 @@ function inspectCopy() {
                 .all()
                 .map((row) => row.name),
         );
+        // Inspection precedes server startup and its schema migration.
+        const mark = db
+            .prepare("PRAGMA table_info(chats)")
+            .all()
+            .some(({ name }) => name === "trashedAt")
+            ? "trashedAt"
+            : "NULL AS trashedAt";
+        const join = tables.has("chatMetadata") ? " JOIN chatMetadata ON chatSeq = seq" : "";
         const chat = db
-            .prepare("SELECT seq, meta, trashedAt FROM chats WHERE characterId = ? AND id = ?")
+            .prepare(`SELECT seq, meta, ${mark} FROM chats${join} WHERE characterId = ? AND id = ?`)
             .get(CHARACTER_ID, CHAT_ID);
         if (!chat) throw new Error("The chat was not found in the copy: check --character and --chat");
         const meta = JSON.parse(chat.meta);

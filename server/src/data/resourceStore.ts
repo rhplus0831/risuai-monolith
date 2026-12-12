@@ -157,9 +157,9 @@ import {
 /**
  * Version of the resource database, kept in `PRAGMA user_version`. Version 2 added the chat tables;
  * version 3 has the same tables and holds the settings sections and collections instead of
- * a `root` record.
+ * a `root` record. Version 4 separates chat metadata from the frequently updated revision.
  */
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 /** The store's own tables; `initialize` and a staged store's writer create them with the chat tables. */
 const STORE_TABLES_SQL = `
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -1200,9 +1200,6 @@ export function createResourceStore(options: {
     const selectMemoryAlgorithm = db.prepare(
         "SELECT json_extract(data, '$.memoryAlgorithmType') AS algorithm FROM resources WHERE kind = ? AND id = ?",
     );
-    const selectChatMemoryMode = db.prepare(
-        "SELECT json_extract(meta, '$.memoryMode') AS memoryMode FROM chats WHERE characterId = ? AND id = ?",
-    );
     const insert = db.prepare(
         "INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES (?, ?, 1, ?, ?) " +
             "ON CONFLICT (kind, id) DO NOTHING",
@@ -1369,7 +1366,7 @@ export function createResourceStore(options: {
                 : normalizeStoredRecords();
         if (hadRecords && writeCount > 0) addDurableWrites.run(writeCount);
         db.exec("COMMIT");
-        openChatSchema(db);
+        openChatSchema(db, SCHEMA_VERSION);
         // Reconnect history is created on every open, outside the snapshot layout and restore copy.
         // Open-time normalization deliberately bypasses it; a changed digest forces a full listing.
         db.exec(`CREATE TABLE IF NOT EXISTS changes (
@@ -1386,6 +1383,9 @@ export function createResourceStore(options: {
         db.close();
         throw error;
     }
+    const selectChatMemoryMode = db.prepare(
+        "SELECT json_extract(meta, '$.memoryMode') AS memoryMode FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ? AND id = ?",
+    );
     const insertChange = db.prepare("INSERT INTO changes (kind, characterId, id, revision) VALUES (?, ?, ?, ?)");
     // AUTOINCREMENT inserts and their sequence allocations roll back together; deletes remove only a prefix or all rows.
     // Retained cursors stay contiguous, so the newest cursor minus the limit is the retention cutoff.
@@ -2940,7 +2940,7 @@ export function createResourceStore(options: {
             assertOpen();
             const columns: [string, string, boolean][] = [
                 ["resources", "data", true],
-                ["chats", "meta", true],
+                ["chatMetadata", "meta", true],
                 ["messages", "data", true],
                 ["memory_chapters", "data", true],
                 ["chatRerollAttempts", "payload", true],
@@ -5269,16 +5269,22 @@ function snapshotTableColumns(): Record<string, readonly string[]> {
 /**
  * Requires this store's schema version and the layout `initialize` creates: `resources`, `meta`, and
  * the chat tables are ordinary tables (a view or a virtual table could answer the row query with
- * anything), and `meta` holds an epoch string. A source may predate the trash column. Return its
+ * anything), and `meta` holds an epoch string. A source may have inline metadata or predate trash. Return its
  * matched chat layout for the row walk. Our staged output always has the current layout.
  */
 function assertSnapshotHeader(source: DatabaseSync, kind: "source" | "staged"): readonly string[] {
     const { user_version: version } = source.prepare("PRAGMA user_version").get() as { user_version: number };
-    if (version !== SCHEMA_VERSION) {
+    const inlineMeta = kind === "source" && version === 3;
+    if (version !== SCHEMA_VERSION && !inlineMeta) {
         throw new ResourceValidationError(`Unsupported resource database version ${version}`);
     }
-    let chatColumns = CHAT_TABLE_COLUMNS.chats;
-    for (const [table, columns] of Object.entries(snapshotTableColumns())) {
+    const tables = snapshotTableColumns();
+    if (inlineMeta) {
+        tables.chats = ["seq", "characterId", "id", "revision", "schemaVersion", "meta", "trashedAt"];
+        delete tables.chatMetadata;
+    }
+    let chatColumns = tables.chats;
+    for (const [table, columns] of Object.entries(tables)) {
         const objects = source.prepare("SELECT type, sql FROM sqlite_schema WHERE name = ?").all(table) as {
             type: string;
             sql: string | null;
@@ -5440,7 +5446,7 @@ function initialize(db: DatabaseSync, file: string, synchronous: "full" | "norma
                 "this server no longer reads. It is disposable alpha data: move it away or delete it and " +
                 "restart to begin with an empty database.",
         );
-    } else if (version !== SCHEMA_VERSION) {
+    } else if (version !== 3 && version !== SCHEMA_VERSION) {
         throw new Error(`Unsupported resource database version ${version}`);
     }
     const row = db.prepare("SELECT value FROM meta WHERE key = 'epoch'").get() as { value: string } | undefined;

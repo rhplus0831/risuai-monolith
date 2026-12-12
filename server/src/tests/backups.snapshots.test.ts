@@ -308,7 +308,7 @@ describe("POST /api/backups/:id/restore", () => {
         const badRow = "resources-20300101T000000000Z-00000002";
         const db = new DatabaseSync(path.join(backupsDir(s), `${badRow}.sqlite`));
         db.exec(`
-            PRAGMA user_version = 3;
+            PRAGMA user_version = 4;
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
             CREATE TABLE resources (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL,
                 revision INTEGER NOT NULL, schemaVersion INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE (kind, id)) STRICT;

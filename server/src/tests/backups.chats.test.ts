@@ -108,7 +108,7 @@ describe("chats in snapshots and archives", () => {
         const snapshot = await s.context.snapshots.snapshotNow();
         const db = new DatabaseSync(path.join(backupsDir(s), `${snapshot.id}.sqlite`));
         try {
-            db.exec("DROP INDEX IF EXISTS chats_active_character_seq");
+            db.exec("DROP INDEX IF EXISTS chats_active_character_seq; DROP INDEX IF EXISTS chats_trashed");
             db.exec("ALTER TABLE chats DROP COLUMN trashedAt");
         } finally {
             db.close();
@@ -418,14 +418,14 @@ describe("chats in snapshots and archives", () => {
         }
     });
 
-    it("refuses a schema-version-2 database (a root record) as an archive, as a snapshot, and at startup; a fresh store is version 3", async () => {
+    it("refuses a schema-version-2 database (a root record) as an archive, as a snapshot, and at startup; a fresh store is version 4", async () => {
         // The `root` kind is gone, so a version-2 file (whose tables are those of
         // version 3) is refused everywhere a database enters, without touching the live data.
         const s = await defaultServer();
         const revision = await s.create("characters", "a", character("a"));
         const epoch = s.epoch;
         const live = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"), { readOnly: true });
-        expect(live.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+        expect(live.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
         live.close();
 
         const v2 = path.join(s.rootDir, "v2.sqlite");

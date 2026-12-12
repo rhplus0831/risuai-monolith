@@ -66,7 +66,7 @@ import {
 } from "./resourceStore.ts";
 
 /**
- * The chat tables of the resource database: chat metadata (`chats`), one row per message (`messages`,
+ * Chat identities and revisions (`chats`), metadata (`chatMetadata`), one row per message (`messages`,
  * keyed by the chat's incarnation `seq` and `Message.chatId`, ordered by `position`), each
  * character's chat order (`chatOrders`), and each chat's stored summary projection (`chatSummaries`).
  * The resource store owns the connection, the epoch, and the transactions; this module prepares,
@@ -81,6 +81,14 @@ import {
  * SQLite checks a unique index row by row while an `UPDATE` shifts them.
  */
 
+// A message-only revision bump must not read or rebuild a large JSON record.
+const CHAT_METADATA_SQL = `
+    CREATE TABLE chatMetadata (
+        chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
+        meta TEXT NOT NULL
+    ) STRICT;
+`;
+
 export const CHAT_TABLES_SQL = `
     CREATE TABLE chats (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,10 +96,10 @@ export const CHAT_TABLES_SQL = `
         id TEXT NOT NULL,
         revision INTEGER NOT NULL,
         schemaVersion INTEGER NOT NULL,
-        meta TEXT NOT NULL,
         trashedAt INTEGER,
         UNIQUE (characterId, id)
     ) STRICT;
+    ${CHAT_METADATA_SQL}
     CREATE TABLE messages (
         chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
         id TEXT NOT NULL,
@@ -123,7 +131,8 @@ export const TOUCHED_ROWS_SQL = `
 
 /** Column names of the chat tables, in `PRAGMA table_info` order (snapshot layout check). */
 export const CHAT_TABLE_COLUMNS: Record<string, readonly string[]> = {
-    chats: ["seq", "characterId", "id", "revision", "schemaVersion", "meta", "trashedAt"],
+    chats: ["seq", "characterId", "id", "revision", "schemaVersion", "trashedAt"],
+    chatMetadata: ["chatSeq", "meta"],
     messages: [
         "chatSeq",
         "id",
@@ -421,8 +430,9 @@ const MESSAGE_CHECKPOINT_PREDICATE_SQL = `(instr(data, '"scriptstateCheckpoint":
  */
 const MESSAGE_CHECKPOINT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS messages_checkpoints ON messages (chatSeq) WHERE ${MESSAGE_CHECKPOINT_PREDICATE_SQL};`;
 
-/** Lets character-scoped search seek active chats in descending seq order. */
-const CHATS_ACTIVE_CHARACTER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS chats_active_character_seq ON chats (characterId, seq) WHERE trashedAt IS NULL;`;
+/** Seek active chats in descending seq order and expired trash in retention order. */
+const CHAT_TRASH_INDEXES_SQL = `CREATE INDEX IF NOT EXISTS chats_active_character_seq ON chats (characterId, seq) WHERE trashedAt IS NULL;
+    CREATE INDEX IF NOT EXISTS chats_trashed ON chats (trashedAt, seq) WHERE trashedAt IS NOT NULL;`;
 
 /**
  * Lets reads of live memory pages, events, threads, and runs seek within a chat in storage order
@@ -440,7 +450,7 @@ const MEMORY_ROUND_INDEXES_SQL = `
  * What `openChatSchema` adds to `CHAT_TABLES_SQL`, each created when missing, and a staged store's
  * writer too, so a staged file has the live schema.
  */
-export const CHAT_OPEN_SCHEMA_SQL = `${CHAT_GROUP_TABLE_SQL}${CHAT_MEMORY_WRITES_SQL}${CHAT_SUMMARY_TABLE_SQL}${MEMORY_TABLES_SQL}${MEMORY_REBUILD_TABLES_SQL}${MEMORY_EVENT_SOURCES_SQL}${MEMORY_CHAPTERS_SQL}${MESSAGE_ROLE_INDEX_SQL}${MESSAGE_CHECKPOINT_INDEX_SQL}${CHATS_ACTIVE_CHARACTER_INDEX_SQL}${MEMORY_ROUND_INDEXES_SQL}`;
+export const CHAT_OPEN_SCHEMA_SQL = `${CHAT_GROUP_TABLE_SQL}${CHAT_MEMORY_WRITES_SQL}${CHAT_SUMMARY_TABLE_SQL}${MEMORY_TABLES_SQL}${MEMORY_REBUILD_TABLES_SQL}${MEMORY_EVENT_SOURCES_SQL}${MEMORY_CHAPTERS_SQL}${MESSAGE_ROLE_INDEX_SQL}${MESSAGE_CHECKPOINT_INDEX_SQL}${CHAT_TRASH_INDEXES_SQL}${MEMORY_ROUND_INDEXES_SQL}`;
 
 /** A chat's user messages, answered from `messages_role` alone: no message row is read. */
 export const COUNT_USER_TURNS_SQL = `SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND ${MESSAGE_ROLE_SQL} = 'user'`;
@@ -1464,7 +1474,7 @@ type ChatSummaryRow = {
 /** A `chatSummaries` row's columns, as `freshSummaryText` compares them. */
 type StoredSummary = { revision: number | null; text: string | null };
 /**
- * One write of `chats.meta` (`writeChatMeta`): a new chat, whose revision starts at 0, or new metadata
+ * One write of `chatMetadata.meta` (`writeChatMeta`): a new chat, whose revision starts at 0, or new metadata
  * on a stored chat, at its revision before the group's bump.
  */
 type ChatMetaWrite =
@@ -1565,7 +1575,7 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
  * the columns already present. When the live citation relation was absent, both relations are backfilled from
  * stored event texts in this transaction, skipping text SQLite cannot parse. Before rebuilding summaries,
  * recovers each matching unfinished reroll from `chatRerollAttempts`, rewriting the message row,
- * restoring owned variables in `chats.meta` and advancing the chat revision. Clears the journal.
+ * restoring owned variables in `chatMetadata.meta` and advancing the chat revision. Clears the journal.
  * Rebuilds every chat's projection when the `meta` table's `summaryProjectionVersion` is missing
  * or differs from `SUMMARY_PROJECTION_VERSION`. Otherwise only missing or stale rows need rebuilding.
  * An open with nothing to create, migrate, recover or rebuild writes nothing.
@@ -1574,7 +1584,7 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
  * derived data, not store writes. A metadata value that cannot be projected throws, naming the chat,
  * with the transaction left for the caller to roll back.
  */
-export function openChatSchema(db: DatabaseSync): void {
+export function openChatSchema(db: DatabaseSync, schemaVersion: number): void {
     db.exec("BEGIN IMMEDIATE");
     const hadEventSources = db
         .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_event_sources'")
@@ -1582,6 +1592,16 @@ export function openChatSchema(db: DatabaseSync): void {
     const chatColumns = db.prepare("PRAGMA table_xinfo(chats)").all() as { name: string }[];
     if (!chatColumns.some(({ name }) => name === "trashedAt")) {
         db.exec("ALTER TABLE chats ADD COLUMN trashedAt INTEGER");
+    }
+    // Keep the migration and the projection rebuild in one transaction. Upgrade the file
+    // version too so an older writer cannot open a store with split metadata.
+    if (db.prepare("PRAGMA user_version").get()?.user_version === 3) {
+        db.exec(`
+            ${CHAT_METADATA_SQL}
+            INSERT INTO chatMetadata (chatSeq, meta) SELECT seq, meta FROM chats;
+            ALTER TABLE chats DROP COLUMN meta;
+            PRAGMA user_version = ${schemaVersion};
+        `);
     }
     db.exec(CHAT_OPEN_SCHEMA_SQL);
     db.exec(`CREATE TABLE IF NOT EXISTS chatRerollAttempts (
@@ -1603,9 +1623,10 @@ export function openChatSchema(db: DatabaseSync): void {
             .prepare("SELECT data, generationId, generationFinal FROM messages WHERE chatSeq = ? AND id = ?")
             .get(attempt.chatSeq, attempt.messageId) as
             { data: string; generationId: string | null; generationFinal: number | null } | undefined;
-        const chat = db.prepare("SELECT meta FROM chats WHERE seq = ?").get(attempt.chatSeq) as
+        const chat = db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?").get(attempt.chatSeq) as
             { meta: string } | undefined;
-        if (row && chat && row.generationId === attempt.generationId && row.generationFinal !== 1) {
+        if (!chat) throw new Error(`Stored chat ${attempt.chatSeq} has missing metadata for reroll recovery`);
+        if (row && row.generationId === attempt.generationId && row.generationFinal !== 1) {
             const saved = JSON.parse(attempt.payload) as DurableRerollAttempt;
             const meta = JSON.parse(chat.meta);
             restoreAttemptVariables(meta, saved.entries);
@@ -1614,10 +1635,8 @@ export function openChatSchema(db: DatabaseSync): void {
                 attempt.chatSeq,
                 attempt.messageId,
             );
-            db.prepare("UPDATE chats SET meta = ?, revision = revision + 1 WHERE seq = ?").run(
-                serialize(meta).text,
-                attempt.chatSeq,
-            );
+            db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?").run(serialize(meta).text, attempt.chatSeq);
+            db.prepare("UPDATE chats SET revision = revision + 1 WHERE seq = ?").run(attempt.chatSeq);
         }
         db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?").run(attempt.chatSeq);
     }
@@ -1653,18 +1672,25 @@ export function openChatSchema(db: DatabaseSync): void {
     const stored = db.prepare("SELECT value FROM meta WHERE key = 'summaryProjectionVersion'").get() as
         { value: string } | undefined;
     const sameVersion = stored?.value === version;
+    // The foreign key prevents orphan metadata but cannot require every chat to have it.
+    // Check the key alongside summary freshness without reading the JSON.
     const rebuilt = db
         .prepare(
             sameVersion
                 ? "SELECT c.seq FROM chats c LEFT JOIN chatSummaries s ON s.chatSeq = c.seq " +
-                      "WHERE s.revision IS NOT c.revision ORDER BY c.seq"
+                      "LEFT JOIN chatMetadata m ON m.chatSeq = c.seq " +
+                      "WHERE m.chatSeq IS NULL OR s.revision IS NOT c.revision ORDER BY c.seq"
                 : "SELECT seq FROM chats ORDER BY seq",
         )
         .all() as { seq: number }[];
-    const selectChat = db.prepare("SELECT characterId, id, revision, meta FROM chats WHERE seq = ?");
+    const selectChat = db.prepare(
+        "SELECT characterId, id, revision, meta FROM chats JOIN chatMetadata ON chatSeq = seq WHERE seq = ?",
+    );
     const upsertSummary = db.prepare(UPSERT_CHAT_SUMMARY_SQL);
     for (const { seq } of rebuilt) {
-        const chat = selectChat.get(seq) as { characterId: string; id: string; revision: number; meta: string };
+        const chat = selectChat.get(seq) as
+            { characterId: string; id: string; revision: number; meta: string } | undefined;
+        if (!chat) throw new Error(`Stored chat ${seq} has missing metadata`);
         let text: string;
         try {
             text = summaryText(JSON.parse(chat.meta) as Record<string, unknown>);
@@ -1912,7 +1938,9 @@ export function createChatTables(
             "AS oldest FROM chatGroups WHERE chatSeq = ?1",
     );
     const characterExists = db.prepare("SELECT 1 AS found FROM resources WHERE kind = ? AND id = ?");
-    const selectChat = db.prepare("SELECT seq, revision, meta, trashedAt FROM chats WHERE characterId = ? AND id = ?");
+    const selectChat = db.prepare(
+        "SELECT seq, revision, meta, trashedAt FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ? AND id = ?",
+    );
     const selectChatRevision = db.prepare(
         "SELECT seq, revision, trashedAt FROM chats WHERE characterId = ? AND id = ?",
     );
@@ -1928,20 +1956,20 @@ export function createChatTables(
             "ON CONFLICT (chatSeq, field) DO UPDATE SET revision = excluded.revision",
     );
     const selectRestoreFloor = db.prepare("SELECT revision FROM chatRestoreFloors WHERE chatSeq = ?");
-    const insertChat = db.prepare(
-        "INSERT INTO chats (characterId, id, revision, schemaVersion, meta) VALUES (?, ?, 0, ?, ?)",
-    );
+    const insertChat = db.prepare("INSERT INTO chats (characterId, id, revision, schemaVersion) VALUES (?, ?, 0, ?)");
     const setChatTrash = db.prepare("UPDATE chats SET trashedAt = ?, revision = ? WHERE seq = ?");
     const otherActiveChat = db.prepare(
         "SELECT 1 FROM chats WHERE characterId = ? AND id != ? AND trashedAt IS NULL LIMIT 1",
     );
-    const setChatMeta = db.prepare("UPDATE chats SET meta = ?, schemaVersion = ? WHERE seq = ?");
+    const insertChatMeta = db.prepare("INSERT INTO chatMetadata (chatSeq, meta) VALUES (?, ?)");
+    const setChatMeta = db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?");
+    const setChatSchema = db.prepare("UPDATE chats SET schemaVersion = ? WHERE seq = ? AND schemaVersion != ?");
     const bumpChat = db.prepare("UPDATE chats SET revision = revision + ? WHERE seq = ?");
     // Compare-and-set: a row an older writer left behind stays stale and never turns fresh with old text.
     const advanceSummary = db.prepare("UPDATE chatSummaries SET revision = ? WHERE chatSeq = ? AND revision = ?");
     const upsertSummary = db.prepare(UPSERT_CHAT_SUMMARY_SQL);
     const selectSummary = db.prepare("SELECT revision, text FROM chatSummaries WHERE chatSeq = ?");
-    const selectChatMeta = db.prepare("SELECT meta FROM chats WHERE seq = ?");
+    const selectChatMeta = db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?");
     const deleteChat = db.prepare("DELETE FROM chats WHERE seq = ?");
     const deleteCharacterChats = db.prepare("DELETE FROM chats WHERE characterId = ?");
     const selectMessage = db.prepare(
@@ -2007,7 +2035,9 @@ export function createChatTables(
     const insertOrder = db.prepare("INSERT INTO chatOrders (characterId, revision, ids) VALUES (?, 1, '[]')");
     const updateOrder = db.prepare("UPDATE chatOrders SET revision = revision + 1, ids = ? WHERE seq = ?");
     const deleteOrder = db.prepare("DELETE FROM chatOrders WHERE characterId = ?");
-    const selectAllChats = db.prepare("SELECT seq, characterId, id, revision, meta, trashedAt FROM chats ORDER BY seq");
+    const selectAllChats = db.prepare(
+        "SELECT seq, characterId, id, revision, meta, trashedAt FROM chats JOIN chatMetadata ON chatSeq = seq ORDER BY seq",
+    );
     // Summary reads take the stored projection and never select the potentially large metadata.
     const summaryRead =
         "SELECT c.seq, c.characterId, c.id, c.revision, c.trashedAt, s.revision AS summaryRevision, s.text AS summaryText " +
@@ -2034,7 +2064,7 @@ export function createChatTables(
     const countUserTurns = db.prepare(COUNT_USER_TURNS_SQL);
     const selectPatchMessages = db.prepare(TOUCHED_ROWS_SQL);
     const selectCharacterChats = db.prepare(
-        "SELECT seq, id, revision, meta, trashedAt FROM chats WHERE characterId = ? ORDER BY seq",
+        "SELECT seq, id, revision, meta, trashedAt FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ? ORDER BY seq",
     );
     // Each field's JSON type and JSON text, so the whole metadata never crosses the SQLite boundary.
     const selectCardChats = db.prepare(
@@ -2044,7 +2074,7 @@ export function createChatTables(
                     `json_type(meta, '$.${field}') AS ${field}Type, ` +
                     `json_quote(json_extract(meta, '$.${field}')) AS ${field}`,
             )
-            .join(", ")} FROM chats WHERE characterId = ? ORDER BY seq`,
+            .join(", ")} FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ? ORDER BY seq`,
     );
     const selectAllOrders = db.prepare("SELECT seq, characterId, revision, ids FROM chatOrders ORDER BY seq");
     const selectUncachedOrders = db.prepare(
@@ -2064,7 +2094,7 @@ export function createChatTables(
     const searchChatLabel = db.prepare(
         "SELECT json_extract(meta, '$.name') AS name, " +
             "CASE json_type(meta, '$.characterVersionId') WHEN 'text' THEN json_extract(meta, '$.characterVersionId') END " +
-            "AS characterVersionId FROM chats WHERE seq = ?",
+            "AS characterVersionId FROM chatMetadata WHERE chatSeq = ?",
     );
     const searchAnchor = db.prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?");
     // Normalize the searchable text just like the query and snippet. The stored JSON still sets the byte charge.
@@ -2079,7 +2109,7 @@ export function createChatTables(
     );
     // A budgeted read's charges: stored sizes only, so no row text leaves SQLite for an entry left out.
     const selectChatBytes = db.prepare(
-        "SELECT seq, revision, octet_length(meta) AS bytes FROM chats WHERE characterId = ? AND id = ?",
+        "SELECT seq, revision, octet_length(meta) AS bytes FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ? AND id = ?",
     );
     const sumNamedMessageBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM messages " +
@@ -2121,7 +2151,7 @@ export function createChatTables(
     );
     const selectOrderBytes = db.prepare("SELECT octet_length(ids) AS bytes FROM chatOrders WHERE characterId = ?");
     const sumCharacterMetaBytes = db.prepare(
-        "SELECT COALESCE(SUM(octet_length(meta)), 0) AS bytes FROM chats WHERE characterId = ?",
+        "SELECT COALESCE(SUM(octet_length(meta)), 0) AS bytes FROM chats JOIN chatMetadata ON chatSeq = seq WHERE characterId = ?",
     );
     const sumCharacterMessageBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(m.data)), 0) AS bytes FROM messages m " +
@@ -2135,7 +2165,7 @@ export function createChatTables(
     // One statement for all paths so SQLite can reuse the parsed document. The JSON arrow
     // distinguishes absent fields (SQL NULL) from JSON null and preserves booleans as JSON.
     const selectMetaFields = db.prepare(
-        "SELECT path.key, meta -> path.value AS value FROM chats CROSS JOIN json_each(?) path WHERE seq = ?",
+        "SELECT path.key, meta -> path.value AS value FROM chatMetadata CROSS JOIN json_each(?) path WHERE chatSeq = ?",
     );
     const metaPath = (key: string) => `$.${JSON.stringify(key)}`;
     function readMetaFields(seq: number, names: readonly string[]): Record<string, unknown> {
@@ -2149,7 +2179,7 @@ export function createChatTables(
         return fields;
     }
     const selectToolCall = db.prepare(
-        "SELECT json_type(meta, '$.toolCalls') AS type, meta -> ? AS value FROM chats WHERE seq = ?",
+        "SELECT json_type(meta, '$.toolCalls') AS type, meta -> ? AS value FROM chatMetadata WHERE chatSeq = ?",
     );
     const toolCallPath = (id: string) => `$.toolCalls.${JSON.stringify(id)}`;
 
@@ -2171,10 +2201,10 @@ export function createChatTables(
         ["oocLog", "'$.oocLog'"],
     ] as const;
     /** The entry counts of the omissible fields, read in SQL so an omitted field is never loaded. */
-    const WINDOW_META_COUNTS = `CASE WHEN json_type(chats.meta, '$.memos') = 'object'
-                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.memos')) ELSE 0 END AS memoCount,
-                            CASE WHEN json_type(chats.meta, '$.oocLog') = 'object'
-                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.oocLog')) ELSE 0 END AS oocCount`;
+    const WINDOW_META_COUNTS = `CASE WHEN json_type(chatMetadata.meta, '$.memos') = 'object'
+                                THEN (SELECT COUNT(*) FROM json_each(chatMetadata.meta, '$.memos')) ELSE 0 END AS memoCount,
+                            CASE WHEN json_type(chatMetadata.meta, '$.oocLog') = 'object'
+                                THEN (SELECT COUNT(*) FROM json_each(chatMetadata.meta, '$.oocLog')) ELSE 0 END AS oocCount`;
 
     const windowPosition = db.prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?");
     const windowIndex = db.prepare("SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND position < ?");
@@ -2185,7 +2215,7 @@ export function createChatTables(
         "SELECT data FROM messages WHERE chatSeq = ? AND position >= ? AND position <= ? ORDER BY position",
     );
     const fieldBytes = db.prepare(
-        "SELECT COALESCE(octet_length(json_quote(json_extract(meta, ?))), 0) AS bytes FROM chats WHERE seq = ?",
+        "SELECT COALESCE(octet_length(json_quote(json_extract(meta, ?))), 0) AS bytes FROM chatMetadata WHERE chatSeq = ?",
     );
     const hasRerollAttempt = db.prepare("SELECT 1 FROM chatRerollAttempts WHERE chatSeq = ?");
     const deleteRerollAttempt = db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?");
@@ -2268,9 +2298,9 @@ export function createChatTables(
         const metaBytes = skipAllMeta
             ? 0
             : (
-                  fieldStatement(`SELECT octet_length(${metaExpression}) AS bytes FROM chats WHERE seq = ?`).get(
-                      row.seq,
-                  ) as { bytes: number }
+                  fieldStatement(
+                      `SELECT octet_length(${metaExpression}) AS bytes FROM chatMetadata WHERE chatSeq = ?`,
+                  ).get(row.seq) as { bytes: number }
               ).bytes;
         let bytes = metaBytes;
         const center = Math.max(0, Math.min(sizes.length - 1, first));
@@ -2290,7 +2320,7 @@ export function createChatTables(
                 const meta = fieldStatement(
                     `SELECT ${skipAllMeta ? "" : `${metaExpression} AS meta, `}trashedAt,
                             ${WINDOW_META_COUNTS}
-                         FROM chats WHERE seq = ?`,
+                         FROM chats JOIN chatMetadata ON chatSeq = seq WHERE seq = ?`,
                 ).get(row.seq) as { meta?: string; trashedAt: number | null; memoCount: number; oocCount: number };
                 const messages = sizes.length
                     ? (windowMessages.all(row.seq, sizes[lo].position, sizes[hi].position) as { data: string }[]).map(
@@ -2387,7 +2417,7 @@ export function createChatTables(
     }
 
     /**
-     * The one writer of `chats.meta` on a live write: the only caller of the statements that write it.
+     * The one writer of `chatMetadata.meta` on a live write: the only caller of the statements that write it.
      * Stores the metadata and its projection together in the caller's transaction, so no write leaves
      * the projection behind. `summary` is the metadata's `summaryText`, from the caller; nothing is
      * parsed here. Returns the chat's seq. A restore writes both tables its own way: the staged store's
@@ -2398,7 +2428,8 @@ export function createChatTables(
         let seq: number;
         let revision = 0;
         if (write.kind === "create") {
-            seq = Number(insertChat.run(write.characterId, write.id, CHAT_SCHEMA_VERSION, write.meta).lastInsertRowid);
+            seq = Number(insertChat.run(write.characterId, write.id, CHAT_SCHEMA_VERSION).lastInsertRowid);
+            insertChatMeta.run(seq, write.meta);
             setMessageCount(seq, 0);
         } else {
             if (write.kind === "fields") {
@@ -2420,12 +2451,12 @@ export function createChatTables(
                         else parameters.push(metaPath(key), JSON.stringify(value));
                     }
                 }
-                fieldStatement(`UPDATE chats SET meta = ${expression}, schemaVersion = ? WHERE seq = ?`).run(
+                fieldStatement(`UPDATE chatMetadata SET meta = ${expression} WHERE chatSeq = ?`).run(
                     ...parameters,
-                    CHAT_SCHEMA_VERSION,
                     write.seq,
                 );
-            } else setChatMeta.run(write.meta, CHAT_SCHEMA_VERSION, write.seq);
+            } else setChatMeta.run(write.meta, write.seq);
+            setChatSchema.run(CHAT_SCHEMA_VERSION, write.seq, CHAT_SCHEMA_VERSION);
             ({ seq, revision } = write);
         }
         upsertSummary.run(seq, revision, summary);
@@ -4124,7 +4155,7 @@ export function createChatTables(
                     : {}),
             };
             if (meta.length === 0) return result;
-            const stored = readMetaFields(current.seq, meta);
+            const stored = readMetaFields(current.seq, [...new Set(meta)]);
             const metaFields: ChatMetaFields = {
                 set: Object.fromEntries(
                     meta.filter((name) => Object.hasOwn(stored, name)).map((name) => [name, stored[name]]),
@@ -4960,10 +4991,12 @@ export function walkChatSnapshot(
     const chatKeys = new Set<string>();
     const chatIds = new Map<number, string>();
     const chatsByCharacter = new Map<string, Set<string>>();
+    const splitMeta = !chatColumns.includes("meta");
+    const metadataJoin = splitMeta ? " LEFT JOIN chatMetadata ON chatSeq = seq" : "";
     let repairedGreetingFlags = 0;
     for (const [row, number] of snapshotRows(
         source,
-        `SELECT seq, characterId, id, revision, schemaVersion, meta, ${chatColumns.includes("trashedAt") ? "trashedAt" : "NULL AS trashedAt"} FROM chats ORDER BY seq`,
+        `SELECT seq, characterId, id, revision, schemaVersion, meta, ${chatColumns.includes("trashedAt") ? "trashedAt" : "NULL AS trashedAt"} FROM chats${metadataJoin} ORDER BY seq`,
         NOT_A_RESOURCE_DATABASE,
         signal,
     )) {
@@ -4989,6 +5022,7 @@ export function walkChatSnapshot(
         if (row.schemaVersion !== CHAT_SCHEMA_VERSION) {
             throw new ResourceValidationError(`${where}: unsupported schema version`);
         }
+        if (splitMeta && typeof row.meta !== "string") throw new ResourceValidationError(`${where}: missing metadata`);
         let parsed: unknown;
         try {
             parsed = JSON.parse(String(row.meta));
@@ -5062,6 +5096,8 @@ export function walkChatSnapshot(
         }
     }
 
+    if (splitMeta && source.prepare("SELECT COUNT(*) AS n FROM chatMetadata").get()?.n !== chatIds.size)
+        throw new ResourceValidationError("Unexpected chat metadata rows");
     let currentChat: number | null = null;
     const messageIds = new Set<string>();
     const positions = new Set<unknown>();
@@ -5222,8 +5258,9 @@ export function walkChatSnapshot(
  */
 export function createChatStagingSink(db: DatabaseSync): ChatSnapshotSink {
     const insertChat = db.prepare(
-        "INSERT INTO chats (seq, characterId, id, revision, schemaVersion, meta, trashedAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO chats (seq, characterId, id, revision, schemaVersion, trashedAt) VALUES (?, ?, ?, ?, ?, ?)",
     );
+    const insertChatMeta = db.prepare("INSERT INTO chatMetadata (chatSeq, meta) VALUES (?, ?)");
     const upsertSummary = db.prepare(UPSERT_CHAT_SUMMARY_SQL);
     const insertMessage = db.prepare(
         "INSERT INTO messages (chatSeq, id, position, data, generationId, generationSeq, generationFinal, " +
@@ -5232,7 +5269,8 @@ export function createChatStagingSink(db: DatabaseSync): ChatSnapshotSink {
     const insertOrder = db.prepare("INSERT INTO chatOrders (characterId, revision, ids) VALUES (?, ?, ?)");
     return {
         chat(row, meta) {
-            insertChat.run(row.seq, row.characterId, row.id, row.revision, row.schemaVersion, row.meta, row.trashedAt);
+            insertChat.run(row.seq, row.characterId, row.id, row.revision, row.schemaVersion, row.trashedAt);
+            insertChatMeta.run(row.seq, row.meta);
             upsertSummary.run(row.seq, row.revision, summaryText(meta));
         },
         message(row) {
@@ -5261,7 +5299,7 @@ export const STAGED_CHAT_SEQS = "temp.stagedChatSeqs";
  * staged store attached as `staged` (`replaceAll`): chats by staged seq, so the live `AUTOINCREMENT`
  * gives each a fresh seq and a later delete and recreate cannot reuse an incarnation; then, through
  * `STAGED_CHAT_SEQS`, their messages, orders, and projections. The staging walk checked each row, so
- * the install copies `chats.meta` and its projection directly without parsing either one.
+ * the install copies `chatMetadata.meta` and its projection directly without parsing either one.
  */
 export function copyStagedChats(db: DatabaseSync): void {
     // Choose a survivor using the original marks, before the other trashed chats get a fresh retention period.
@@ -5272,8 +5310,8 @@ export function copyStagedChats(db: DatabaseSync): void {
                     ORDER BY c.trashedAt DESC, c.seq DESC LIMIT 1) AS seq
             FROM staged.chats s GROUP BY s.characterId HAVING COUNT(s.trashedAt) = COUNT(*)
         )
-        INSERT INTO main.chats (characterId, id, revision, schemaVersion, meta, trashedAt)
-            SELECT characterId, id, revision, schemaVersion, meta,
+        INSERT INTO main.chats (characterId, id, revision, schemaVersion, trashedAt)
+            SELECT characterId, id, revision, schemaVersion,
                 CASE WHEN trashedAt IS NULL OR seq IN (SELECT seq FROM survivors) THEN NULL ELSE ? END
             FROM staged.chats ORDER BY seq
     `,
@@ -5283,6 +5321,9 @@ export function copyStagedChats(db: DatabaseSync): void {
         INSERT INTO ${STAGED_CHAT_SEQS} (stagedSeq, liveSeq)
             SELECT s.seq, l.seq FROM staged.chats s
                 JOIN main.chats l ON l.characterId = s.characterId AND l.id = s.id;
+        INSERT INTO main.chatMetadata (chatSeq, meta)
+            SELECT seqs.liveSeq, m.meta FROM staged.chatMetadata m
+                JOIN ${STAGED_CHAT_SEQS} seqs ON seqs.stagedSeq = m.chatSeq;
         INSERT INTO main.messages (chatSeq, id, position, data, generationId, generationSeq, generationFinal,
                 generationHistory)
             SELECT seqs.liveSeq, m.id, m.position, m.data, m.generationId, m.generationSeq, m.generationFinal,

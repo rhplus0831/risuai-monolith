@@ -38,7 +38,7 @@ function setup() {
         const field =
             sql === "SELECT data FROM messages WHERE chatSeq = ? ORDER BY position"
                 ? "messages"
-                : /^SELECT\b.*\bmeta\b.*\bFROM chats\b/i.test(sql)
+                : /^SELECT\b.*\bmeta\b.*\bFROM (?:chats|chatMetadata)\b/i.test(sql)
                   ? "metadata"
                   : null;
         if (field) {

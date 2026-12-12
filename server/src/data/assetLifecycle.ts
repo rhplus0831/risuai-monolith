@@ -627,11 +627,13 @@ export function createAssetLifecycle(
                     .all()
                     .map((row) => String(row.name)),
             );
+            const inlineMeta = snapshotId && db.prepare("PRAGMA user_version").get()?.user_version === 3;
             const required = snapshotId
-                ? ["resources", "chats", "messages"]
+                ? ["resources", "chats", "messages", ...(inlineMeta ? [] : ["chatMetadata"])]
                 : [
                       "resources",
                       "chats",
+                      "chatMetadata",
                       "messages",
                       ...CHECKPOINT_TABLES,
                       ...MEMORY_TABLES,
@@ -753,8 +755,10 @@ export function createAssetLifecycle(
                     }
                 },
             );
-            await rows("chats", "seq, meta", contentFilter("meta"), (row) =>
-                walkJson(parse("chats", row.scanRowid, row.meta), sink(chatCharacters.get(Number(row.seq)))),
+            // Older snapshots keep metadata on the chat row.
+            const metadata = inlineMeta ? "chats" : "chatMetadata";
+            await rows(metadata, inlineMeta ? "seq, meta" : "chatSeq AS seq, meta", contentFilter("meta"), (row) =>
+                walkJson(parse(metadata, row.scanRowid, row.meta), sink(chatCharacters.get(Number(row.seq)))),
             );
             await rows("messages", "chatSeq, data", contentFilter("data"), (row) =>
                 walkJson(parse("messages", row.scanRowid, row.data), sink(chatCharacters.get(Number(row.chatSeq)))),

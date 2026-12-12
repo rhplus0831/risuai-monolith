@@ -108,5 +108,5 @@ it("reuses prepared statements across repeated windows, row reads and metadata e
     run();
     const statements = vi.spyOn(DatabaseSync.prototype, "prepare");
     run();
-    expect(statements.mock.calls.filter(([sql]) => /\b(chats|messages)\b/.test(sql))).toHaveLength(0);
+    expect(statements.mock.calls.filter(([sql]) => /\b(chats|chatMetadata|messages)\b/.test(sql))).toHaveLength(0);
 });
