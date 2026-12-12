@@ -109,8 +109,9 @@ describe("resolveBuildInfo", () => {
             GIT_AUTHOR_EMAIL: "t@example.invalid",
             GIT_COMMITTER_NAME: "t",
             GIT_COMMITTER_EMAIL: "t@example.invalid",
-            // Late on the 26th at +09:00 is the 26th for `%cs` on any machine (the 26th 14:30 UTC).
-            GIT_COMMITTER_DATE: "2026-10-26T23:30:00+09:00",
+            // The committer's 26th is the 25th in UTC and distinct from the author's 27th.
+            GIT_COMMITTER_DATE: "2026-10-26T00:30:00+09:00",
+            GIT_AUTHOR_DATE: "2026-10-27T12:00:00+09:00",
         };
         const run = (...args: string[]) =>
             execFileSync("git", args, { cwd: dir, env, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" });
