@@ -63,7 +63,8 @@ async function openPlayground(mode: "manual" | "auto") {
         flushSync();
     };
     flushSync();
-    if (mode === "manual") {
+    const switchMode = (next: typeof mode) => {
+        mode = next;
         const select = target.querySelector("select")!;
         select.value = mode;
         // Svelte reads :checked during change, which happy-dom does not match for an option.
@@ -76,23 +77,23 @@ async function openPlayground(mode: "manual" | "auto") {
         select.dispatchEvent(new Event("change", { bubbles: true }));
         selected.mockRestore();
         flushSync();
+    };
+    const canvas = target.querySelector("canvas")!;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 400));
+    const drag = (...points: [number, number][]) => {
+        points.forEach(([clientX, clientY], index) => {
+            canvas.dispatchEvent(
+                new PointerEvent(index ? "pointermove" : "pointerdown", { bubbles: true, clientX, clientY }),
+            );
+        });
+        canvas.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        flushSync();
+    };
+    if (mode === "manual") {
+        switchMode(mode);
         button(language.image)!.click();
         await settle();
-        const canvas = target.querySelector("canvas")!;
-        vi.spyOn(canvas.nextElementSibling!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 400));
-        for (const [event, coordinate] of [
-            ["pointerdown", 0],
-            ["pointermove", 400],
-            ["pointerup", 400],
-        ] as const) {
-            canvas.dispatchEvent(
-                new PointerEvent(event, {
-                    bubbles: true,
-                    clientX: coordinate,
-                    clientY: coordinate,
-                }),
-            );
-        }
+        drag([0, 0], [400, 400]);
     }
     const output = () => target.querySelectorAll("textarea")[1]?.value;
     const run = async (response: Awaited<ReturnType<typeof requestChatData>>) => {
@@ -114,7 +115,7 @@ async function openPlayground(mode: "manual" | "auto") {
         expect(button("loading")).toBeUndefined();
     };
     const succeed = () => run({ type: "success", result: JSON.stringify(mode === "auto" ? [row] : row) });
-    return { run, output, succeed, canvasContext };
+    return { run, output, succeed, canvasContext, button, settle, target, switchMode, canvas, drag };
 }
 
 it.each(["manual", "auto"] as const)("alerts once and releases loading after a failed %s translation", async (mode) => {
@@ -138,7 +139,7 @@ it.each(["manual", "auto"] as const)("keeps malformed %s translation JSON out of
 
     await playground.run({ type: "success", result: "{malformed" });
 
-    expect(alertError).toHaveBeenCalledOnce();
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(expect.any(SyntaxError));
     expect(playground.output()).toBe(mode === "manual" ? previousOutput : undefined);
 });
 
@@ -159,3 +160,76 @@ it.each(["manual", "auto"] as const)(
         expect(alertError).not.toHaveBeenCalled();
     },
 );
+
+it("cancels an auto pick without encoding or submitting the previous image", async () => {
+    const { succeed, output, button, settle } = await openPlayground("auto");
+    await succeed();
+    const previous = output();
+    vi.mocked(selectSingleFile).mockResolvedValueOnce(null);
+    button(language.imageTranslation)!.click();
+    await settle();
+
+    expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledOnce();
+    expect(requestChatData).toHaveBeenCalledOnce();
+    expect(output()).toBe(previous);
+    expect(button(language.imageTranslation)).toBeDefined();
+    expect(alertError).not.toHaveBeenCalled();
+});
+
+it("reports a decode failure without submitting the canvas", async () => {
+    const { button, settle } = await openPlayground("auto");
+    const failure = new DOMException("Cannot decode this image", "EncodingError");
+    vi.mocked(HTMLImageElement.prototype.decode).mockRejectedValueOnce(failure);
+    button(language.imageTranslation)!.click();
+    await settle();
+
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(requestChatData).not.toHaveBeenCalled();
+    expect(button(language.imageTranslation)).toBeDefined();
+});
+
+it("keeps prompt edits when changing the font and output after a mode switch", async () => {
+    const { succeed, switchMode, target, button, settle, output } = await openPlayground("auto");
+    await succeed();
+    const [prompt, result] = target.querySelectorAll("textarea");
+    const previous = prompt.value;
+    switchMode("manual");
+    expect(prompt.value).not.toBe(previous);
+
+    const edit = (field: HTMLTextAreaElement | HTMLInputElement, value: string) => {
+        field.value = value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+    };
+    edit(prompt, "Custom prompt");
+    edit(target.querySelectorAll("input")[1], "serif");
+    expect.soft(prompt.value).toBe("Custom prompt");
+    edit(result, JSON.stringify([row]));
+    expect.soft(prompt.value).toBe("Custom prompt");
+
+    button(language.image)!.click();
+    await settle();
+    expect(output()).toBeUndefined();
+    expect(prompt.value).toBe("Custom prompt");
+    expect(alertError).not.toHaveBeenCalled();
+});
+
+it("encodes only the selected source pixels and places the overlay in the same bounds", async () => {
+    const { drag, canvas, canvasContext, succeed, output } = await openPlayground("manual");
+    vi.mocked(canvas.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 200, 200));
+    drag([25, 50], [125, 75]);
+    await succeed();
+
+    const encoded = vi.mocked(HTMLCanvasElement.prototype.toDataURL).mock.contexts[0] as HTMLCanvasElement;
+    expect([encoded.width, encoded.height]).toEqual([200, 50]);
+    expect(canvasContext.drawImage).toHaveBeenCalledWith(expect.any(Image), 50, 100, 200, 50, 0, 0, 200, 50);
+    expect(JSON.parse(output()!)[0]).toMatchObject({ x_min: 0.125, x_max: 0.625, y_min: 0.25, y_max: 0.375 });
+});
+
+it("keeps the drag origin across consecutive leftward and upward moves", async () => {
+    const { drag, canvas } = await openPlayground("manual");
+    drag([300, 250], [250, 230], [200, 100]);
+    const { left, top, width, height } = (canvas.nextElementSibling as HTMLDivElement).style;
+    expect([left, top, width, height]).toEqual(["200px", "100px", "100px", "150px"]);
+});

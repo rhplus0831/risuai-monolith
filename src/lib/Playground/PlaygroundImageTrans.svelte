@@ -30,27 +30,24 @@
     let mode: "auto" | "manual" = $state("auto");
     let fontSize = $state(0);
     let selLang = $state("en");
-    let prompt = $state(autoPrompt);
+    let prompt = $derived(mode === "auto" ? autoPrompt : manualPrompt);
     let canvas: HTMLCanvasElement;
     let ctx: CanvasRenderingContext2D;
     let inputImage: HTMLImageElement;
     let output = $state("");
     let loading = $state(false);
-    let aspectRatio = 1;
+    let dragStart: { x: number; y: number } | null = null;
+    let selection = $state({ left: 0, top: 0, width: 0, height: 0 });
     let fontFamily = $state("Arial");
 
     async function selectFile() {
         const file = await selectSingleFile(["png", "jpg", "jpeg", "gif", "webp", "avif"]);
-        if (!file) {
-            loading = false;
-            return;
-        }
+        if (!file) return false;
 
         if (!ctx) {
             ctx = canvas.getContext("2d");
         }
         const img = new Image();
-        inputImage = img;
         //@ts-expect-error Uint8Array buffer type (ArrayBufferLike) is incompatible with BlobPart's ArrayBuffer
         const url = URL.createObjectURL(new Blob([file.data]));
         img.src = url;
@@ -60,24 +57,25 @@
         } finally {
             URL.revokeObjectURL(url);
         }
-        aspectRatio = img.width / img.height;
         canvas.width = img.width;
         canvas.height = img.height;
-
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
+        inputImage = img;
+        dragStart = null;
+        selection = { left: 0, top: 0, width: 0, height: 0 };
         output = "";
+        return true;
     }
 
-    async function imageTranslate(type: number = 0) {
+    async function run(action: "open" | "translate") {
         if (loading) {
             return;
         }
         loading = true;
         try {
-            if (mode === "auto") {
-                await selectFile();
+            if (action === "open" || mode === "auto") {
+                const selected = await selectFile();
+                if (!selected || action === "open") return;
             }
 
             let data: string = "";
@@ -86,35 +84,30 @@
             if (mode === "auto") {
                 data = canvas.toDataURL("image/png");
             } else {
-                if (!inputImage) {
-                    return alertError("Please select an image first");
-                }
+                const rect = canvas.getBoundingClientRect();
+                if (!inputImage || !rect.width || !rect.height) return;
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                const left = Math.round(selection.left * scaleX);
+                const top = Math.round(selection.top * scaleY);
+                const right = Math.round((selection.left + selection.width) * scaleX);
+                const bottom = Math.round((selection.top + selection.height) * scaleY);
+                const width = right - left;
+                const height = bottom - top;
+                if (width <= 0 || height <= 0) return;
+                x_min = left / canvas.width;
+                y_min = top / canvas.height;
+                x_max = right / canvas.width;
+                y_max = bottom / canvas.height;
+
                 const slicedCanvas = document.createElement("canvas");
-                slicedCanvas.width = canvas.width;
-                slicedCanvas.height = canvas.height;
+                slicedCanvas.width = width;
+                slicedCanvas.height = height;
                 const slicedCtx = slicedCanvas.getContext("2d");
                 if (!slicedCtx) {
                     return alertError("Failed to create canvas context");
                 }
-                const selectionRect = selection.getBoundingClientRect();
-                const canvasRect = canvas.getBoundingClientRect();
-                x_min = (selectionRect.left - canvasRect.left) / canvas.width;
-                y_min = (selectionRect.top - canvasRect.top) / canvas.height;
-                x_max = (selectionRect.right - canvasRect.left) / canvas.width;
-                y_max = (selectionRect.bottom - canvasRect.top) / canvas.height;
-                const width = x_max - x_min;
-                const height = y_max - y_min;
-                slicedCtx.drawImage(
-                    inputImage,
-                    x_min * canvas.width,
-                    y_min * canvas.height,
-                    width * canvas.width,
-                    height * canvas.height,
-                    0,
-                    0,
-                    slicedCanvas.width,
-                    slicedCanvas.height,
-                );
+                slicedCtx.drawImage(inputImage, left, top, width, height, 0, 0, width, height);
                 data = slicedCanvas.toDataURL("image/png");
             }
 
@@ -208,7 +201,6 @@
             );
 
             if (d.type === "streaming" || d.type === "multiline") {
-                loading = false;
                 return alertError("This model is not supported in the playground");
             }
 
@@ -237,33 +229,30 @@
                     fontSize: fontSize, //0 = auto
                 });
                 output = JSON.stringify(outputObj, null, 2);
-                loading = false;
-                render();
-                return;
             } else {
                 output = JSON.stringify(resultParsed, null, 2);
-                loading = false;
-                render();
             }
+            render();
         } catch (error) {
-            alertError(JSON.stringify(error));
+            alertError(error instanceof Error ? error : String(error));
         } finally {
             loading = false;
         }
     }
 
-    async function render() {
-        if (!inputImage) {
-            return;
+    function render() {
+        if (!inputImage) return;
+        try {
+            drawOverlay();
+        } catch (error) {
+            alertError(error instanceof Error ? error : String(error));
         }
-        if (!ctx) {
-            ctx = canvas.getContext("2d");
-        }
+    }
 
+    function drawOverlay() {
+        const data = output.trim() ? JSON.parse(output) : [];
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(inputImage, 0, 0, canvas.width, canvas.height);
-
-        const data = JSON.parse(output);
 
         for (const item of data) {
             let [x_min, y_min, x_max, y_max] = [item.x_min, item.y_min, item.x_max, item.y_max];
@@ -341,20 +330,16 @@
         }
     }
 
-    $effect(() => {
-        if (mode === "auto") {
-            prompt = autoPrompt;
-        } else {
-            prompt = manualPrompt;
-        }
-        render();
-    });
-
-    let selection: HTMLDivElement;
-    let mouseDown = false;
+    function canvasPoint(event: PointerEvent) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+            x: Math.max(0, Math.min(rect.width, event.clientX - rect.left)),
+            y: Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
+        };
+    }
 </script>
 
-<SelectInput bind:value={mode} className="w-1/2">
+<SelectInput bind:value={mode} disabled={loading} className="w-1/2">
     <option value="auto">{"auto"}</option>
     <option value="manual">{"manual"}</option>
 </SelectInput>
@@ -366,18 +351,22 @@
 <TextAreaInput bind:value={prompt} />
 
 <span class="text-textcolor text-lg mt-4">{language.font}</span>
-<TextInput bind:value={fontFamily} />
+<TextInput bind:value={fontFamily} onchange={render} />
 
 <span class="text-textcolor text-lg mt-4">fontSize</span>
 <NumberInput bind:value={fontSize} />
 
 {#if mode === "manual"}
-    <Button className="mt-4" onclick={selectFile}>
+    <Button className="mt-4" disabled={loading} onclick={() => run("open")}>
         {language.image}
     </Button>
 {/if}
 
-<Button className="mt-4" onclick={() => imageTranslate(0)}>
+<Button
+    className="mt-4"
+    disabled={loading || (mode === "manual" && (!selection.width || !selection.height))}
+    onclick={() => run("translate")}
+>
     {loading ? "loading" : language.imageTranslation}
 </Button>
 
@@ -390,47 +379,32 @@
     <canvas
         bind:this={canvas}
         class:blur-effect={loading && mode === "auto"}
-        onpointerdown={(e) => {
-            if (mode === "manual") {
-                mouseDown = true;
-                selection.classList.remove("hidden");
-                selection.style.width = "0px";
-                selection.style.height = "0px";
-                selection.style.left = "0px";
-                selection.style.top = "0px";
-                const rect = canvas.getBoundingClientRect();
-
-                const startX = e.clientX - rect.left;
-                const startY = e.clientY - rect.top;
-
-                selection.style.left = `${startX}px`;
-                selection.style.top = `${startY}px`;
-            }
+        onpointerdown={(event) => {
+            if (mode !== "manual" || loading || !inputImage) return;
+            canvas.setPointerCapture(event.pointerId);
+            dragStart = canvasPoint(event);
+            selection = { left: dragStart.x, top: dragStart.y, width: 0, height: 0 };
         }}
-        onpointermove={(e) => {
-            if (mode === "manual" && mouseDown) {
-                const rect = canvas.getBoundingClientRect();
-                const currentX = e.clientX - rect.left;
-                const currentY = e.clientY - rect.top;
-
-                const width = currentX - parseFloat(selection.style.left);
-                const height = currentY - parseFloat(selection.style.top);
-
-                selection.style.width = `${Math.abs(width)}px`;
-                selection.style.height = `${Math.abs(height)}px`;
-                selection.style.left = `${Math.min(currentX, parseFloat(selection.style.left))}px`;
-                selection.style.top = `${Math.min(currentY, parseFloat(selection.style.top))}px`;
-            }
+        onpointermove={(event) => {
+            if (!dragStart) return;
+            const { x, y } = canvasPoint(event);
+            selection = {
+                left: Math.min(x, dragStart.x),
+                top: Math.min(y, dragStart.y),
+                width: Math.abs(x - dragStart.x),
+                height: Math.abs(y - dragStart.y),
+            };
         }}
-        onpointerup={() => {
-            if (mode === "manual") {
-                mouseDown = false;
-            }
-        }}
+        onpointerup={() => (dragStart = null)}
+        onpointercancel={() => (dragStart = null)}
     ></canvas>
     <div
-        bind:this={selection}
-        class="absolute top-0 left-0 w-0 h-0 pointer-events-none z-10 opacity-50 bg-blue-500"
+        class="absolute pointer-events-none z-10 opacity-50 bg-blue-500"
+        class:hidden={mode !== "manual"}
+        style:left="{selection.left}px"
+        style:top="{selection.top}px"
+        style:width="{selection.width}px"
+        style:height="{selection.height}px"
         class:backdrop-blur={loading && mode === "manual"}
     ></div>
 </div>

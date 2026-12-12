@@ -58,6 +58,9 @@ aux-model selector, and playground tools.
 | `PlaygroundInlayExplorer` | browse and delete inlays; audio and video load on Preview       |
 | `ToolConversion`          | SillyTavern prompt JSON → presets (`promptConvertion`)          |
 
+`PlaygroundImageTrans` sends a newly picked image in auto mode, or the selected source pixels at their original
+dimensions in manual mode. Cancelling the picker preserves the current image and sends no request.
+
 ### Settings
 
 - `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`: the model preset's `seperateModelsForAxModels` toggle and the
