@@ -313,10 +313,11 @@ describe("the modal's contextual summary vectors", () => {
 
 describe("the summary requests carry the send's or the action's context", () => {
     const byName = (name: string) => scenarios.find((scenario) => scenario.name === name)!;
+    const chatRef = { chaId: "c-1", chatId: "k-1" };
     const context = {
-        chatRef: { chaId: "c-1", chatId: "k-1" },
-        pluginContext: { presetId: "p-1", modelPresetId: "m-1", personaId: "u-1" },
-    } as never;
+        chatRef,
+        pluginContext: { chatRef, presetId: "p-1", modelPresetId: "m-1", personaId: "u-1" },
+    };
 
     async function runV3(scenario: Scenario, ctx?: unknown) {
         const world = createWorld(scenario);
