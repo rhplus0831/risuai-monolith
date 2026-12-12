@@ -108,7 +108,8 @@ function batches(): TransformStream<Uint8Array, Uint8Array> {
     let held: Uint8Array[] = [];
     let bytes = 0;
     const take = () => {
-        const batch = Buffer.concat(held, bytes);
+        // An exchange or page can already fill a batch. Its producer never reuses its buffer.
+        const batch = held.length === 1 ? held[0] : Buffer.concat(held, bytes);
         held = [];
         bytes = 0;
         return batch;

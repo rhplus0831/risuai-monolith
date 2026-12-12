@@ -62,9 +62,10 @@ strictly checks the server and `shared/`.
 - `server/src/http/compressedJson.ts` `compressedJson`, `COMPRESS_MIN_BYTES`: zstd or gzip for large JSON answers. Route
   modules opt in per answer
   ([measured](../reports/measurements/client/transport-traffic-remediation-2026-12-10.md#http-route-compression-slice-1)).
-  `compressedStream` compresses the [chat history download](chat-history.md#routes-and-client) after `pickEncoding`;
-  other streams, sockets and proxies never use it. `server/src/http/staticCache.ts` the client and `dist/` caching:
-  `createStaticCache`, `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
+  Only [chat history downloads](chat-history.md#routes-and-client) and large
+  [request details](diagnostics.md#history-and-checked-failures) use `pickEncoding` with `compressedStream`.
+- `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`, `serveCachedIndex`,
+  `STATIC_COMPRESSIBLE_EXTENSIONS`.
 - `server/src/http/diskSpace.ts` `freeBytes`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `vacuumMetrics`, `storageMetrics`.

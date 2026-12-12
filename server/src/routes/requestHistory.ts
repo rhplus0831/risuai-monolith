@@ -12,7 +12,12 @@ import {
     SHARE_REQUEST_ID,
 } from "../../../shared/requestHistory.ts";
 import { isValidResourceId } from "../../../shared/resources.ts";
-import type { RequestHistory, RequestHistoryJobListQuery, RequestHistoryShareQuery } from "../data/requestHistory.ts";
+import {
+    REQUEST_HISTORY_STREAM_BYTES,
+    type RequestHistory,
+    type RequestHistoryJobListQuery,
+    type RequestHistoryShareQuery,
+} from "../data/requestHistory.ts";
 import type { RequestShares } from "../diagnostics/share.ts";
 import { compressedJson, compressedStream, pickEncoding } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
@@ -54,18 +59,25 @@ function parseShareBody(text: string): (RequestHistoryShareQuery & { shared: boo
 }
 /** Keep one synchronous SQLite snapshot. Encode a large detail one exchange per turn as it drains. */
 function detailResponse(c: Context, record: RequestHistoryRecord) {
-    if (record.bytes < 1024 * 1024 || !record.exchanges?.length) return compressedJson(c, record);
+    if (record.bytes < REQUEST_HISTORY_STREAM_BYTES || !record.exchanges?.length) return compressedJson(c, record);
     const { exchanges, truncation, ...metadata } = record;
     const signal = c.req.raw.signal;
     let index = -1;
+    let cancelled = false;
     const source = new ReadableStream<Uint8Array>({
+        cancel() {
+            cancelled = true;
+            exchanges.length = 0;
+        },
         async pull(controller) {
             await setImmediate();
+            if (cancelled) return;
             signal.throwIfAborted();
             if (index < 0) {
                 controller.enqueue(Buffer.from(JSON.stringify(metadata).slice(0, -1) + ',"exchanges":['));
-            } else if (index < exchanges.length) {
-                controller.enqueue(Buffer.from((index ? "," : "") + JSON.stringify(exchanges[index])));
+            } else if (exchanges.length) {
+                // This response owns the snapshot. Release each payload as it drains.
+                controller.enqueue(Buffer.from((index ? "," : "") + JSON.stringify(exchanges.shift())));
             } else {
                 controller.enqueue(Buffer.from('],"truncation":' + JSON.stringify(truncation) + "}"));
                 controller.close();

@@ -33,9 +33,10 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - `server/src/routes/requestHistory.ts` `registerRequestHistoryRoutes` documents query shapes, status codes and write
   order. Client entrypoints in `src/ts/network/requestHistory.ts`: `listRequestHistory`, `readRequestHistory`,
   `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`, `RequestHistoryError`,
-  `listRequestHistoryJobs`, `readRequestHistoryJob`. Lists and request details negotiate zstd or gzip through
-  `server/src/http/compressedJson.ts`. `detailResponse` streams large details one exchange at a time from one in-memory
-  read.
+  `listRequestHistoryJobs`, `readRequestHistoryJob`. Lists and details negotiate zstd or gzip through
+  `server/src/http/compressedJson.ts`.
+- At `REQUEST_HISTORY_STREAM_BYTES`, `detailResponse` streams one exchange per turn from one in-memory snapshot. UTF-8
+  bodies and responses are decoded as each exchange drains.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

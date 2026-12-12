@@ -250,6 +250,16 @@ export type RequestHistory = {
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
+/** From this stored size, the viewer response decodes and serializes one exchange per turn. */
+export const REQUEST_HISTORY_STREAM_BYTES = MIB;
+
+// A leading U+FEFF belongs to the captured field. Preserve it just like SQLite's TEXT conversion.
+const exchangeDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function exchangeText(value: string | Uint8Array): string {
+    return typeof value === "string" ? value : exchangeDecoder.decode(value);
+}
+
 /** The default logical stored-byte cap, including row and exchange overhead rather than SQLite file size. */
 export const REQUEST_HISTORY_MAX_BYTES = 512 * MIB;
 /** The row cap when no finite numeric setting is supplied. */
@@ -593,6 +603,17 @@ export function createRequestHistory(options: {
     }
 
     function prepare(open: DatabaseSync) {
+        const exchangeRows = (fields: string) =>
+            open.prepare(
+                `SELECT url, header, ${fields}, success, status, date, response_type FROM exchanges WHERE request_seq = ? ORDER BY idx`,
+            );
+        const exchanges = exchangeRows("body, response");
+        // CAST uses the file encoding. Leave non-UTF-8 files to SQLite's own conversion.
+        const largeExchanges =
+            open.prepare("PRAGMA encoding").get()?.encoding === "UTF-8"
+                ? exchangeRows("CAST(body AS BLOB) AS body, CAST(response AS BLOB) AS response")
+                : exchanges;
+
         // At most 32 request and 8 job shapes, each bound to this connection's lifetime.
         function filteredList(table: "requests" | "jobs", columns: string) {
             const cache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
@@ -661,9 +682,8 @@ export function createRequestHistory(options: {
             ),
             list: filteredList("requests", SUMMARY_COLUMNS),
             get: open.prepare(`SELECT ${RECORD_COLUMNS} FROM requests WHERE id = ?`),
-            exchanges: open.prepare(
-                "SELECT url, header, body, response, success, status, date, response_type FROM exchanges WHERE request_seq = ? ORDER BY idx",
-            ),
+            exchanges,
+            largeExchanges,
             deleteAll: open.prepare("DELETE FROM requests"),
             insertJob: open.prepare(
                 "INSERT INTO jobs (id, kind, cha_id, chat_id, started_at, status) " +
@@ -922,16 +942,18 @@ export function createRequestHistory(options: {
 
     type RecordRow = SummaryRow & { error: string | null; prompt: string | null };
 
-    /** A row with its content (the exchanges read here). */
+    /** Take one snapshot. Defer decoding large payloads to the turn that consumes each exchange. */
     function toRecord(row: RecordRow): RequestHistoryRecord {
         const summary = toSummary(row);
+        const query =
+            summary.bytes >= REQUEST_HISTORY_STREAM_BYTES ? statements!.largeExchanges : statements!.exchanges;
         const exchanges: RequestHistoryExchange[] | null = summary.content
             ? (
-                  statements!.exchanges.all(row.seq) as {
+                  query.all(row.seq) as {
                       url: string;
                       header: string;
-                      body: string;
-                      response: string;
+                      body: string | Uint8Array;
+                      response: string | Uint8Array;
                       success: number | bigint;
                       status: number | bigint | null;
                       date: string;
@@ -940,8 +962,18 @@ export function createRequestHistory(options: {
               ).map((exchange) => ({
                   url: exchange.url,
                   header: exchange.header,
-                  body: exchange.body,
-                  response: exchange.response,
+                  get body() {
+                      return (exchange.body = exchangeText(exchange.body));
+                  },
+                  set body(value: string) {
+                      exchange.body = value;
+                  },
+                  get response() {
+                      return (exchange.response = exchangeText(exchange.response));
+                  },
+                  set response(value: string) {
+                      exchange.response = value;
+                  },
                   success: Number(exchange.success) === 1,
                   status: nullableNumber(exchange.status),
                   date: exchange.date,
