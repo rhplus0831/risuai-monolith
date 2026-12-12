@@ -854,23 +854,35 @@ describe("generation ownership handoffs", () => {
         expect(write).not.toHaveBeenCalled();
     });
 
-    it("sends an oversized whole-chat recovery on an empty queue but terminates with a backlog", async () => {
-        clock();
-        const h = setup();
-        const entered = withResolvers<RunningJob>();
-        h.run(async (job) => {
-            entered.resolve(job);
-            await aborted(job);
+    /** Simulate a large snapshot with a pending write, keeping the real upgrade and job event paths. */
+    async function recoverySocket(h: Awaited<ReturnType<typeof live>>, query: string) {
+        const limit = 4 * 1024 * 1024;
+        const isSnapshot = (text: string) => text.includes('"kind":"chats"') || text.includes('"type":"chatWindow"');
+        const byteLength = Buffer.byteLength;
+        const measured = vi.spyOn(Buffer, "byteLength").mockImplementation((text, encoding) => {
+            if (typeof text === "string") {
+                if (isSnapshot(text)) return limit + 1;
+                if (text.includes('"type":"progress"')) return limit;
+            }
+            return byteLength(text, encoding);
         });
-        const id = h.create();
-        await entered.promise;
-        // Fake only the transport and measured frame size: exercise the upgrade and resync
-        // handler with a small real chat, without a listener or a multi-megabyte allocation.
+        cleanups.push(() => measured.mockRestore());
+
+        let complete: (() => void) | undefined;
+        const frames: GenerationEvent[] = [];
         const ws = Object.assign(new EventEmitter(), {
             OPEN: WsClient.OPEN,
             readyState: WsClient.OPEN as number,
             bufferedAmount: 0,
-            send: vi.fn<(text: string) => void>(),
+            send(text: string, done?: () => void) {
+                frames.push(JSON.parse(text));
+                if (isSnapshot(text)) {
+                    this.bufferedAmount = limit + 1;
+                    complete = done;
+                } else if (this.bufferedAmount) {
+                    this.bufferedAmount += Buffer.byteLength(text);
+                }
+            },
             close: vi.fn(() => {
                 ws.readyState = WsClient.CLOSED;
                 ws.emit("close");
@@ -880,17 +892,12 @@ describe("generation ownership handoffs", () => {
                 ws.emit("close");
             }),
         });
-        const transport = new Duplex({
-            read() {},
-            write(_data, _encoding, done) {
-                done();
-            },
-        });
+        const transport = new Duplex();
         const attached = withResolvers<void>();
         const upgrade = vi
             .spyOn(WebSocketServer.prototype, "handleUpgrade")
-            .mockImplementationOnce((_req, _socket, _head, callback) => {
-                callback(ws as unknown as WsClient, _req);
+            .mockImplementationOnce((req, _socket, _head, callback) => {
+                callback(ws as unknown as WsClient, req);
                 attached.resolve();
             });
         cleanups.push(() => {
@@ -898,40 +905,75 @@ describe("generation ownership handoffs", () => {
             ws.close();
             transport.destroy();
         });
-        expect(
-            h.jobs.handleUpgrade(
-                { url: `/api/generations/${id}/ws?clientId=tab&hydration=patch`, headers: {} } as Parameters<
-                    typeof h.jobs.handleUpgrade
-                >[0],
-                transport,
-                Buffer.alloc(0),
-            ),
-        ).toBe(true);
+        const req = {
+            url: `/api/generations/${h.job.id}/ws?clientId=tab&hydration=patch${query}`,
+            headers: {},
+        } as Parameters<typeof h.jobs.handleUpgrade>[0];
+        expect(h.jobs.handleUpgrade(req, transport, Buffer.alloc(0))).toBe(true);
         await attached.promise;
-        ws.send.mockClear();
-        const byteLength = Buffer.byteLength;
-        const measured = vi
-            .spyOn(Buffer, "byteLength")
-            .mockImplementation((text, encoding) =>
-                typeof text === "string" && text.includes('"kind":"chats"')
-                    ? 4 * 1024 * 1024 + 1
-                    : byteLength(text, encoding),
-            );
-        cleanups.push(() => measured.mockRestore());
+        expect(transport.listenerCount("error")).toBe(0);
+        return {
+            ws,
+            frames,
+            drain() {
+                ws.bufferedAmount = 0;
+                complete?.();
+                complete = undefined;
+            },
+        };
+    }
 
+    it("sends an oversized whole-chat recovery on an empty queue but terminates with a backlog", async () => {
+        const h = await live();
+        const { ws, frames, drain } = await recoverySocket(h, `&chatRevision=${h.revision()}`);
+        frames.length = 0;
         ws.emit("message", JSON.stringify({ type: "resync" }));
         expect(ws.terminate).not.toHaveBeenCalled();
         expect(ws.readyState).toBe(WsClient.OPEN);
-        const frames = ws.send.mock.calls.map(([text]) => JSON.parse(text as string));
         expect(frames).toEqual([expect.objectContaining({ type: "resource", kind: "chats", id: "k" })]);
-        expect(frames[0].data.message).toEqual([m("u", "hi"), m("r", "", "char")]);
+        expect(frames[0]).toMatchObject({ data: { message: [m("u", "hi"), m("r", "", "char")] } });
 
+        drain();
         ws.bufferedAmount = 1;
         ws.emit("message", JSON.stringify({ type: "resync" }));
         expect(ws.terminate).toHaveBeenCalledOnce();
         expect(ws.readyState).toBe(WsClient.CLOSED);
-        expect(ws.send).toHaveBeenCalledTimes(1);
+        expect(frames).toHaveLength(1);
     });
+
+    it.each(["full", "tail"])(
+        "allows bounded progress after a large %s snapshot during attach and resync",
+        async (view) => {
+            const h = await live();
+            h.job.write(() => ({ chats: [group(h.revision(), [begin("r", "g1")])] }));
+            h.job.emit({
+                type: "accepted",
+                jobId: h.job.id,
+                messageId: "r",
+                generationId: "g1",
+                text: "",
+                revision: h.revision(),
+            });
+            h.job.emit({ type: "stage", stage: "generating" });
+            const { ws, frames, drain } = await recoverySocket(h, `&chatRevision=older&chatView=${view}`);
+            const snapshot = view === "full" ? "resource" : "chatWindow";
+            expect(frames.map((event) => event.type)).toEqual(["handoff", snapshot, "stage", "accepted"]);
+            h.job.emit({ type: "chunk", messageId: "r", generationId: "g1", seq: 1, text: "visible" });
+            expect(frames.at(-1)).toMatchObject({ type: "chunk", text: "visible" });
+            expect(ws.terminate).not.toHaveBeenCalled();
+
+            drain();
+            frames.length = 0;
+            ws.emit("message", JSON.stringify({ type: "resync" }));
+            expect(frames.map((event) => event.type)).toEqual([snapshot, "accepted"]);
+            expect(frames[1]).toMatchObject({ text: "visible" });
+            expect(ws.terminate).not.toHaveBeenCalled();
+            // Behind the second snapshot, the accepted reply already uses a part of the normal budget.
+            h.job.emit({ type: "progress", payload: { text: "at the limit" } });
+            expect(ws.terminate).toHaveBeenCalledOnce();
+            expect(frames).toHaveLength(2);
+        },
+    );
 
     it("admits a frame at exactly 4 MiB and terminates the owner one UTF-8 byte over", async () => {
         const h = await live();

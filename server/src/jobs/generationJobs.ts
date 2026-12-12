@@ -1333,23 +1333,39 @@ export function createGenerationJobs(options: {
     }
 
     /**
-     * An empty queue can take one oversized snapshot so whole-chat or window recovery remains possible.
-     * Otherwise the queue plus the frame's UTF-8 bytes must stay within MAX_BUFFERED_BYTES.
+     * An empty queue can take one oversized chat snapshot. Until its write completes,
+     * count the subsequent frames against the normal limit separately: bufferedAmount
+     * includes the snapshot itself. Never grant a second exception while one is pending.
      */
-    function sendSocket(job: Job, ws: WebSocket, text: string, bytes = Buffer.byteLength(text)): boolean {
+    const bytesAfterSnapshot = new WeakMap<WebSocket, number>();
+    function sendSocket(
+        job: Job,
+        ws: WebSocket,
+        text: string,
+        bytes = Buffer.byteLength(text),
+        snapshot = false,
+    ): boolean {
         try {
-            if (ws.readyState === ws.OPEN) {
-                if (ws.bufferedAmount > 0 && ws.bufferedAmount + bytes > MAX_BUFFERED_BYTES) {
-                    ws.terminate();
-                    return false;
-                }
-                ws.send(text);
-                return true;
+            if (ws.readyState !== ws.OPEN) return false;
+            const following = bytesAfterSnapshot.get(ws);
+            const buffered = following ?? ws.bufferedAmount;
+            if ((following !== undefined || buffered > 0) && buffered + bytes > MAX_BUFFERED_BYTES) {
+                ws.terminate();
+                return false;
             }
+            if (snapshot && bytes > MAX_BUFFERED_BYTES) {
+                bytesAfterSnapshot.set(ws, 0);
+                ws.send(text, () => bytesAfterSnapshot.delete(ws));
+            } else {
+                if (following !== undefined) bytesAfterSnapshot.set(ws, following + bytes);
+                ws.send(text);
+            }
+            return true;
         } catch (error) {
+            bytesAfterSnapshot.delete(ws);
             logEvent("generation.socketSend", { job: job.id }, error, diagnostics);
+            return false;
         }
-        return false;
     }
 
     /**
@@ -1986,7 +2002,8 @@ export function createGenerationJobs(options: {
                 const text = JSON.stringify(event);
                 frames.set(event, (frame = { text, bytes: Buffer.byteLength(text) }));
             }
-            return sendSocket(job, ws, frame.text, frame.bytes);
+            const snapshot = event.type === "chatWindow" || (event.type === "resource" && event.kind === "chats");
+            return sendSocket(job, ws, frame.text, frame.bytes, snapshot);
         };
         let delivered: { baseline: ChatBaseline | null; streaming: readonly StreamingMessage[] } | null = null;
         let result: GenerationEvent | null = null;
@@ -2112,7 +2129,7 @@ export function createGenerationJobs(options: {
             ) {
                 return;
             }
-            if (sendSocket(job, ws, JSON.stringify(tailWindow.event))) {
+            if (sendSocket(job, ws, JSON.stringify(tailWindow.event), undefined, true)) {
                 socketChats.set(ws, {
                     baseline: null,
                     streaming: JSON.stringify(tailWindow.event.streaming),

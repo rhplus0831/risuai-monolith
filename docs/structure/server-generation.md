@@ -245,8 +245,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
   publishes immediately with the latest count. A late count cannot reopen an ended job. For the tab's progress store see
   [live updates](live-updates.md#files).
 
-- `sendSocket` documents the queue limit and its exception for one whole-chat or window snapshot. Termination at that
-  limit follows the usual socket drop path.
+- `sendSocket` allows one oversized chat or window snapshot on an empty queue. Later frames use the normal limit while
+  it writes. Overflow drops the socket.
 - `provider` callbacks offer `chunks: "append"`: `handleMessage` joins appends for `onChunk`, asks `chunkResync` on gaps
   and holds success for the final `seq`.
 - Owner absence bounds only questions and callbacks. Background memory tasks, queued `memoryRecord`, rebuild and the
