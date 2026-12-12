@@ -37,20 +37,41 @@ type TranslationRun = {
 /** Publishes a translation only while its source, destination draft, and chat still belong to the run. */
 export function createInputTranslation(deps: InputTranslationDependencies) {
     let active: TranslationRun | undefined;
-    let retryReverse: (() => boolean) | undefined;
+    // A chat switch stashes both fields. Keep only their values for an explicit retry, never a send callback.
+    const retryReverse = new Map<string | null, { source: string; destination: string }>();
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
 
-    function invalidate() {
+    function cancel() {
         const previous = active;
         active = undefined;
-        retryReverse = undefined;
         previous?.flush?.();
         previous?.controller.abort();
     }
 
+    function invalidate() {
+        cancel();
+        retryReverse.delete(deps.getChatKey());
+    }
+
+    function forget(matches: (key: string) => boolean) {
+        const current = deps.getChatKey();
+        if (current && matches(current)) cancel();
+        for (const key of retryReverse.keys()) {
+            if (key && matches(key)) retryReverse.delete(key);
+        }
+    }
+
     /** Skip the remaining delay or join the pending reverse request. A failed draft retries on the next press. */
     function sendTranslated(send: () => unknown) {
-        if (!active && retryReverse?.()) void run(true);
+        const retry = retryReverse.get(deps.getChatKey());
+        if (
+            !active &&
+            retry &&
+            deps.getText("translation") === retry.source &&
+            deps.getText("main") === retry.destination
+        ) {
+            void run(true);
+        }
         if (!active?.reverse) return send();
         active.send ??= send;
         active.flush?.();
@@ -89,7 +110,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             deps.getText(sourceField) === source &&
             deps.getText(destinationField) === destination;
         const ownsDraft = () => active === work && unchanged() && !composing[destinationField];
-        if (reverse) retryReverse = unchanged;
+        if (reverse) retryReverse.set(chatKey, { source, destination });
 
         try {
             await new Promise<void>((resolve) => {
@@ -104,7 +125,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             const failure = { failed: false };
             const translated = await deps.translate(source, reverse, work.controller.signal, failure);
             if (translated && !failure.failed && ownsDraft()) {
-                retryReverse = undefined;
+                retryReverse.delete(chatKey);
                 deps.setText(destinationField, translated);
                 if (!composing[sourceField]) work.send?.();
             }
@@ -115,7 +136,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
     }
 
-    return { run, invalidate, sendTranslated, compositionStart, compositionEnd };
+    return { run, cancel, invalidate, forget, sendTranslated, compositionStart, compositionEnd };
 }
 
 type ComposerKeydownOptions = {

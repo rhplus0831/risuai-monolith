@@ -74,10 +74,10 @@ reports and prompt editing.
 - `src/ts/process/composerDrafts.svelte.ts`: the screen's per-chat composer and browser journal (`createComposer`,
   `beginSend`, `settleSend`, `placeSend`, `restore`). See `ComposerDraft` and `textRevision` for hook invalidation.
 - `src/ts/process/inputTranslation.svelte.ts`: input auto-translation (`createInputTranslation`) and the composer keys
-  (`handleMainComposerKeydown`, `handleTranslationComposerKeydown`). Send and the translation box's shortcut call
-  `sendTranslated` to flush or join pending reverse translation, retrying a failure on the next press. Changes to the
-  displayed chat, drafts, binding or attachments cancel that send. See
-  [input translation](translation.md#input-translation).
+  (`handleMainComposerKeydown`, `handleTranslationComposerKeydown`). Send and either field's shortcut call
+  `sendTranslated` to flush or join pending reverse translation. Changes to the displayed chat, drafts, binding or
+  attachments cancel that send. After a chat switch or provider failure, an unchanged draft retries only on a new send.
+  See [input translation](translation.md#input-translation).
 - `sendsOnEnter` maps each `SendKeyMode`: `enter` sends on Enter without Shift or Alt, `ctrlEnter` on Ctrl or Cmd+Enter
   without Shift or Alt, `shiftEnter` on Shift+Enter without Ctrl, Cmd or Alt, and `buttonOnly` never. The main box uses
   `handleMainComposerKeydown`, the Draft and translation boxes `handleTranslationComposerKeydown`; both skip IME

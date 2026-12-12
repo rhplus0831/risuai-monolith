@@ -65,9 +65,16 @@ async function reverseComposer(provider: "google" | "deepl" = "google") {
     const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
     box.value = "새 초안";
     box.dispatchEvent(new Event("input", { bubbles: true }));
-    const press = async (button = false) => {
-        if (button) ui.click(ui.target.querySelector(".button-icon-send"));
-        else box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const press = async (target: "main" | "button" | "translation" = "translation") => {
+        if (target === "button") ui.click(ui.target.querySelector(".button-icon-send"));
+        else {
+            const field =
+                target === "main"
+                    ? ui.input()
+                    : ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+            field.focus();
+            field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        }
         await vi.advanceTimersByTimeAsync(0);
         flushSync();
     };
@@ -83,19 +90,62 @@ async function reverseComposer(provider: "google" | "deepl" = "google") {
     return { ui, settings, box, press, finish, replies };
 }
 
-it.each(["waiting", "in flight", "button"])("sends the pending reverse translation once (%s)", async (stage) => {
-    const { ui, box, press, finish, replies } = await reverseComposer();
-    if (stage === "in flight") await vi.advanceTimersByTimeAsync(300);
-    await press(stage === "button");
-    await press(stage === "button");
-    expect(replies).toHaveLength(1);
-    expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
-    expect(io.createJob).not.toHaveBeenCalled();
-    await finish();
-    await until(() => io.createJob.mock.calls.length > 0);
-    expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
-    expect([ui.input().value, box.value]).toEqual(["", ""]);
-});
+it.each(["waiting", "in flight", "button", "main"] as const)(
+    "sends the pending reverse translation once (%s)",
+    async (stage) => {
+        const { ui, box, press, finish, replies } = await reverseComposer();
+        if (stage === "in flight") await vi.advanceTimersByTimeAsync(300);
+        const target = stage === "button" || stage === "main" ? stage : "translation";
+        await press(target);
+        expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
+        await press(target);
+        expect(replies).toHaveLength(1);
+        expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
+        expect(io.createJob).not.toHaveBeenCalled();
+        await finish();
+        await until(() => io.createJob.mock.calls.length > 0);
+        expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
+        expect([ui.input().value, box.value]).toEqual(["", ""]);
+    },
+);
+
+it.each(["pending", "failed", "main edit"])(
+    "revisits an untranslated draft without resuming a send (%s)",
+    async (stage) => {
+        const { ui, press, finish, replies } = await reverseComposer();
+        await press();
+        if (stage === "failed") {
+            replies[0].resolve(Response.json({}, { status: 400 }));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(io.alertError).toHaveBeenCalledOnce();
+        }
+        selectChat("c", "b");
+        flushSync();
+        await until(() => ui.input().value === "B from a previous page");
+        if (stage !== "failed") await finish();
+        ui.type("Different chat");
+        selectChat("c", "a");
+        flushSync();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(ui.input().value).toBe("Older translation");
+        expect(replies).toHaveLength(1);
+        expect(io.createJob).not.toHaveBeenCalled();
+        if (stage === "main edit") {
+            ui.type("Deliberate main edit");
+            await press("main");
+            expect(replies).toHaveLength(1);
+        } else {
+            await press();
+            expect(replies).toHaveLength(2);
+            expect(io.createJob).not.toHaveBeenCalled();
+            await finish();
+        }
+        await until(() => io.createJob.mock.calls.length > 0);
+        expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual([
+            stage === "main edit" ? "Deliberate main edit" : "New draft",
+        ]);
+    },
+);
 
 it.each(["switch chat", "change persona", "add attachment"])(
     "drops a deferred send after a user change (%s)",

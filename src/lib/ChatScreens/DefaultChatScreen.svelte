@@ -74,6 +74,7 @@
         chatWindow,
         loadChatWindow,
         findChat,
+        onChatRemoved,
         pinChat,
         retrySelectedChatLoad,
         setChatMeta,
@@ -390,10 +391,17 @@
         },
         getChatKey: () => chatKey,
     });
-    onDestroy(() => inputTranslation.invalidate());
+    onDestroy(() => inputTranslation.cancel());
+    onDestroy(
+        onChatRemoved(({ chaId, chatId }) => {
+            inputTranslation.forget((key) =>
+                chatId === null ? key.startsWith(chaId + "\u0000") : key === chatKeyOf({ chaId, chatId }),
+            );
+        }),
+    );
     $effect(() => {
         if (!chatShown || !settings.memoryTranslateMedia.useAutoTranslateInput) {
-            inputTranslation.invalidate();
+            inputTranslation.cancel();
         }
     });
     /**
@@ -450,7 +458,7 @@
     });
     $effect(() => {
         chatKey;
-        inputTranslation.invalidate();
+        inputTranslation.cancel();
         untrack(() => {
             composer.switchTo(chatKey);
             const ref = currentChatRef();
@@ -2618,7 +2626,7 @@
                             handleMainComposerKeydown(e, {
                                 sendWithEnter: settings.ui.sendWithEnter,
                                 sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
-                                send,
+                                send: sendTranslated,
                                 reroll,
                             })}
                         onpaste={(e) => {
