@@ -289,9 +289,3 @@ export function cachedDetachedChat(ref: ChatRef): DetachedChatCacheHit | undefin
     const hit = { entry, invalidation };
     return detachedChatCacheHitCurrent(ref, hit) ? hit : undefined;
 }
-
-/** Number of retained copies, after dropping any previous epoch. */
-export function detachedChatCacheSize(): number {
-    checkEpoch();
-    return entries.size;
-}

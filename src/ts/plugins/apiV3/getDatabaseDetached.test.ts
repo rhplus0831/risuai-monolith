@@ -5,6 +5,7 @@ import type { Chat, character } from "../../../../shared/database.ts";
 import { parseRevisionToken, RESOURCE_KIND } from "../../../../shared/resources.ts";
 import {
     isSealedHypaV3Data,
+    MEMORY_REFRESH_DEADLINE_MS,
     sealedHypaV3DataIntact,
     sealedHypaV3DataRevision,
     STRUCTURED_MEMORY_PATH,
@@ -1566,15 +1567,11 @@ it("evicts the oldest insertion above 64 MiB of JSON UTF-8 even if it was recent
     };
     const retained = (id: string) => cache.cachedDetachedChat(ref("c", id)) !== undefined;
     for (const id of ids.slice(0, 64)) insert(id);
-    expect(cache.detachedChatCacheSize()).toBe(64);
-    expect(retained(ids[63])).toBe(true);
+    expect(ids.filter(retained)).toEqual(ids.slice(0, 64));
+    // Reuse the oldest entry last so a cache that evicts by recency would keep it.
     expect(retained(ids[0])).toBe(true);
     insert(ids[64]);
-    expect(cache.detachedChatCacheSize()).toBe(64);
-    expect(retained(ids[0])).toBe(false);
-    expect(retained(ids[1])).toBe(true);
-    expect(retained(ids[63])).toBe(true);
-    expect(retained(ids[64])).toBe(true);
+    expect(ids.filter(retained)).toEqual(ids.slice(1));
 });
 
 it("under structured memory reuses only stored unsealed summaries and re-reads changing projections", async () => {
@@ -1812,7 +1809,11 @@ it("evicts the oldest cached chat when a refreshed projection crosses the byte b
         note: "x".repeat(mib - JSON.stringify(projected).length - projectionBytes - 256),
         hypaV3Data: initial,
     });
-    expect(cache.detachedChatCacheSize()).toBe(64);
+    const refs = [...fillers, projected].map(({ id }) => ref("c", id));
+    const hits = await cache.cachedDetachedChatsForRead(refs, MEMORY_REFRESH_DEADLINE_MS);
+    expect(hits.size).toBe(64);
+    expect(fake.requests.map(({ path }) => path)).toEqual([revisionPath]);
+    fake.requests.length = 0;
 
     const summary = "Updated memory. ".repeat(64);
     remember(fake, "c", projected.id, summary);
