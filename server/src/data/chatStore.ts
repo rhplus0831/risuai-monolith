@@ -544,6 +544,7 @@ export type PreparedChatGroup = {
     groupId: string | null;
     /** A resend of a group whose answer was lost (`ChatGroup.retry`). */
     retry: boolean;
+    omitUnchangedMessageIds: boolean;
 };
 
 type PreparedChatOrder = { characterId: string; baseRevision: string; ids: string[] };
@@ -1403,6 +1404,7 @@ export function prepareChatGroups(raw: unknown): PreparedChatGroup[] {
             needsCurrent,
             groupId: (entry.groupId as string | undefined) ?? null,
             retry: entry.retry === true,
+            omitUnchangedMessageIds: entry.omitUnchangedMessageIds === true,
         };
     });
 }
@@ -2817,11 +2819,11 @@ export function createChatTables(
         if (remembered.stale) {
             result.stale = true;
         }
-        const whole = [...group.ops].reverse().find((op) => op.op === "create" || op.op === "replace");
         if (remembered.messageIds) {
             result.messageIds = remembered.messageIds;
-        } else if (whole) {
-            result.messageIds = whole.messages.map((message) => message.id);
+        } else if (!group.omitUnchangedMessageIds) {
+            const whole = group.ops.findLast((op) => op.op === "create" || op.op === "replace");
+            if (whole) result.messageIds = whole.messages.map((message) => message.id);
         }
         if (remembered.checkpoints) {
             result.checkpoints = Array.from({ length: remembered.checkpoints }, () => "duplicate" as const);
@@ -3135,9 +3137,12 @@ export function createChatTables(
                     ids.splice(Math.min(op.index ?? ids.length, ids.length), 0, chatId);
                     writeOrder(order, ids);
                     changedOrders.add(characterId);
-                    messageIds = op.messages.map((message) => message.id);
+                    messageIds =
+                        op.renamed || !group.omitUnchangedMessageIds
+                            ? op.messages.map((message) => message.id)
+                            : undefined;
                     messageIdsRenamed = op.renamed;
-                    messageIds.forEach((id) => insertedHere.add(id));
+                    for (const message of op.messages) insertedHere.add(message.id);
                     row = { seq, revision: 0, meta: op.meta, trashedAt: null };
                     applied += 1;
                     break;
@@ -3200,7 +3205,10 @@ export function createChatTables(
                         }
                     }
                     row = { ...row!, meta };
-                    messageIds = op.messages.map((message) => message.id);
+                    messageIds =
+                        op.renamed || !group.omitUnchangedMessageIds
+                            ? op.messages.map((message) => message.id)
+                            : undefined;
                     messageIdsRenamed = op.renamed;
                     invalidated = true;
                     applied += 1;
@@ -4007,7 +4015,10 @@ export function createChatTables(
         /** Stage provenance and counts alongside SQLite, including later callbacks in the transaction. */
         beginTransaction() {
             for (const attempt of attempts.values()) liveAttempt(attempt.characterId, attempt.chatId);
-            stagedAttempts = structuredClone(attempts);
+            // Only variable provenance is mutable. Retain the immutable serialized reply.
+            stagedAttempts = new Map();
+            for (const [key, attempt] of attempts)
+                stagedAttempts.set(key, { ...attempt, entries: structuredClone(attempt.entries) });
             stagedMessageCounts = new Map();
         },
         commitTransaction() {

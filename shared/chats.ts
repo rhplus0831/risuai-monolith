@@ -173,6 +173,8 @@ export type ChatGroup = {
     ops: ChatOp[];
     groupId?: string;
     retry?: true;
+    /** Omit the create or replace id list when every sent id was kept, also on replay. */
+    omitUnchangedMessageIds?: true;
 };
 
 /** A reorder: `ids` must be a permutation of the character's chats. */
@@ -210,7 +212,7 @@ export type ChatGroupResult = {
     id: string;
     /** The chat's token after the group, or null when the group deleted it. */
     revision: string | null;
-    /** For `create` and `replace` (the last one in the group): the stored message ids, by position of the sent list. */
+    /** Stored ids by position for the last create or replace, subject to `ChatGroup.omitUnchangedMessageIds`. */
     messageIds?: string[];
     /** One entry per op carrying a `generation`, in op order. */
     checkpoints?: CheckpointOutcome[];

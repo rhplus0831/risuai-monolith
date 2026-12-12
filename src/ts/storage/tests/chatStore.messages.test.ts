@@ -37,6 +37,25 @@ function applyWithRename(chat: ChatModule, server: StoreBackedServer, work: Para
     return server.store.applyChanges({ chats: [group] });
 }
 
+it("skips unchanged message ids in create and replace receipts, including replays", async () => {
+    const { chat, server } = await boot();
+    const messages = [m("x", "X"), m("y", "Y")];
+    chat.createChat("c", { id: "j", name: "J", message: messages } as never);
+    const created = JSON.parse(chat.chatWorkBody(chat.takeChatWork(new Set())).chats[0]);
+    const first = server.store.applyChanges({ chats: [created] }).chats[0];
+    const replay = server.store.applyChanges({ chats: [{ ...created, retry: true }] }).chats[0];
+    expect(replay).toEqual(first);
+    const replace = {
+        ...created,
+        groupId: "replace",
+        baseRevision: first.revision,
+        ops: [{ op: "replace", chat: created.ops[0].chat }],
+    };
+    const second = server.store.applyChanges({ chats: [replace] }).chats[0];
+    expect([first, second].map((result) => result.messageIds?.length ?? 0)).toEqual([0, 0]);
+    expect(server.chat("c", "j")?.data.message.map((message) => message.chatId)).toEqual(["x", "y"]);
+});
+
 describe("streaming message identity", () => {
     it("locks the generating message in its own chat only, not its copy in a branched chat that kept the message ids", async () => {
         const { chat, ref } = await boot();

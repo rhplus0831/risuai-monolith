@@ -81,6 +81,21 @@ function durableAttempt(text = "Original reply") {
 const reply = (store: ResourceStore) => chat(store, "k")!.data.message[0];
 
 describe("durable in-place reroll recovery", () => {
+    it("does not clone the immutable reply during unrelated writes", () => {
+        const h = durableAttempt("unchanged reply".repeat(1000));
+        h.begin();
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        h.write([{ op: "meta", set: { note: "new" } }]);
+        expect(
+            clone.mock.calls.filter(
+                ([value]) =>
+                    value instanceof Map &&
+                    [...value.values()].some((attempt) => attempt?.message?.includes("unchanged reply")),
+            ),
+        ).toHaveLength(0);
+        expect(reply(h.reopen())).toEqual(h.original);
+    });
+
     it("restores the complete reply and attempt-owned variables together on reopen, retaining foreign writes", () => {
         const h = durableAttempt();
         h.begin();

@@ -7263,6 +7263,9 @@ export function chatWorkBody(work: ChatWork): { chats: string[]; chatOrders: str
                 baseRevision: group.baseRevision,
                 groupId: group.groupId,
                 ...(group.inDoubt ? { retry: true } : {}),
+                ...(group.ops.some((op) => op.op === "create" || op.op === "replace")
+                    ? { omitUnchangedMessageIds: true }
+                    : {}),
                 ops: group.ops,
             }),
         ),

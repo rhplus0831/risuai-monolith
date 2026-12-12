@@ -59,6 +59,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   stored entry it omits. Consecutive edits to the same entries can fold when order and required stored ids stay the
   same. The journal stores the whole-value op (`journalForm`). An unanswered compact resend is journaled as refused work
   for explicit recovery, since an unconditional replay could overwrite text or bring back lore another writer removed.
+- `chatWorkBody` requests `omitUnchangedMessageIds` for create and replace groups. A rename always returns every id by
+  position, including on replay, so `adoptMessageIds` can update the mirror and queued edits.
 - `validateChatInput` checks every imported chat before writes. `prepareMessages` assigns missing, invalid and duplicate
   ids. Whole-chat writers share [metadata checks](chat-metadata.md#files) with the server. `applyChatResult` validates
   the changes left after conflict resolution before editing the mirror. See

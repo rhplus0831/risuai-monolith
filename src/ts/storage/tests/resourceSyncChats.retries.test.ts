@@ -471,6 +471,7 @@ describe("a deletion that fails after a lost chat group keeps the group for a sa
                 chatId: "x",
                 baseRevision: landed,
                 groupId: expect.any(String),
+                omitUnchangedMessageIds: true,
                 ops: [{ op: "replace", chat: expect.objectContaining({ id: "x" }) }],
             },
         ]);
