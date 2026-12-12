@@ -2,6 +2,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { StructuredMemoryFindHit } from "../../../shared/structuredMemory.ts";
 import {
+    answer,
     base,
     bindChat,
     characterId,
@@ -93,17 +94,25 @@ it("reads a Timeline window without returning unrecorded writer runs when events
         runs: ["failed", "pending"].map((id) => ({ ...run(id), input: "x".repeat(512) })),
     });
     const { reads } = await tab(s);
-    const result = await reads.readStructuredMemoryCoverageWindow(ref, {
-        direction: "desc",
-        limit: 1,
-        eventsOnly: true,
-    });
+    const options = { direction: "desc", limit: 1, eventsOnly: true } as const;
+    const result = await reads.readStructuredMemoryCoverageWindow(ref, options);
     expect(result).toMatchObject({
         outcome: "ok",
         value: { revision, events: [{ id: "newer" }], next: expect.any(Number) },
     });
     expect(fetchMemory).toHaveBeenCalledTimes(1);
     expect(result.value).toMatchObject({ runs: [], runsNext: null });
+
+    // The tab strips run continuations even if the server ignores eventsOnly. Check its actual URL at the route.
+    const [url] = fetchMemory.mock.calls[0];
+    expect(await answer(await s.request(url))).toMatchObject({ revision, runs: [], runsNext: null });
+    const ordinary = await answer(await s.request(`${base}/coverage?direction=desc&limit=1`));
+    expect(ordinary).toMatchObject({ revision, events: [{ id: "newer" }], runsNext: 0 });
+
+    // An older server returns ordinary coverage. The tab still must not request its next run page.
+    fetchMemory.mockResolvedValueOnce(Response.json(ordinary));
+    expect(await reads.readStructuredMemoryCoverageWindow(ref, options)).toEqual(result);
+    expect(fetchMemory).toHaveBeenCalledTimes(2);
 });
 
 it("probes chat-file records via view=export and includes trashed pages", async () => {
