@@ -1087,7 +1087,7 @@ export function createMemoryTasks(deps: {
                 publishRunning(task);
             },
             checkpoint: checkpointOf(task, input, shouldStop),
-            validate: createHypaV3SourceValidator(input.sources, () => readCurrent(input)),
+            beginValidation: () => createHypaV3SourceValidator(input.sources, readCurrent(input)),
         });
         live(task);
         if (shouldStop()) {

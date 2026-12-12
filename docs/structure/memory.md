@@ -140,9 +140,11 @@ uncovered history without asking to generate summaries or forecasting background
 
 ### Summary writers
 
-Jobs and tasks share one per-chat summary writer lease. Each accepted V3 summary is committed separately after checking
-its source window against the chat as stored; a failed window and later windows are dropped. The source comments own the
-write-skipped and retry outcomes. Decision: HypaV3 Background Memory D15 and D16, [archive](../archived-plan/README.md).
+Jobs and tasks share one per-chat summary writer lease. Before accepting each V3 window, including token-only windows,
+`beginValidation` reads and indexes the current chat once. The executor checks the accepted prefix and the new window
+against this view. It drops the first invalid window and all later windows from the execution. Each summary commits
+separately. The source comments own the write-skipped and retry outcomes. See HypaV3 Background Memory D15 and D16 in
+the [archive](../archived-plan/README.md).
 
 ### Background memory task
 

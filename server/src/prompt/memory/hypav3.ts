@@ -345,8 +345,8 @@ export interface HypaV3ExecutionHooks {
      * baseline; `"skipped"` ends the execution with `writeSkipped`.
      */
     checkpoint?(write: HypaV3Checkpoint): "committed" | "skipped";
-    /** Rechecks the accepted prefix and current window before acceptance (token-only windows too). */
-    validate?(window: HypaV3PlannedWindow): boolean;
+    /** One fresh source view for each synchronous check of the prefix and next window (token-only too). */
+    beginValidation?(): (window: HypaV3PlannedWindow) => boolean;
     /** Checked before each window starts and before a queued request starts: true ends with `stopped`. */
     shouldStop?(): boolean;
     /** Experimental: one summary request at a time, each window saved before the next starts. */
@@ -1263,9 +1263,10 @@ function settleWindow(
     index: number,
     executed: HypaV3ExecutedWindow,
 ): HypaV3EarlyEnd | undefined {
-    if (hooks.validate) {
+    const validate = hooks.beginValidation?.();
+    if (validate) {
         for (let i = 0; i <= state.completed.length; i++) {
-            const valid = hooks.validate((state.completed[i] ?? executed).window);
+            const valid = validate((state.completed[i] ?? executed).window);
             host.fence();
             if (!valid) {
                 const retained = state.completed.slice(0, i);
@@ -2434,8 +2435,8 @@ export function hypaV3SourceHash(text: string): string {
 }
 
 /**
- * A `validate` hook: whether a window's source is unchanged in the chat `readCurrent` reads (null:
- * the chat is gone). The chat's history is the prompt's (the greeting unless a message resets the
+ * Index the current chat (null when gone) once per settlement. Reuse that index for every window
+ * checked before the write. The chat's history is the prompt's (the greeting unless a message resets the
  * history, then the enabled messages after the last `allBefore`). The window's history entries,
  * after the history entry before the window (when there is one; else from the history's start),
  * must follow one another there with nothing between them, so a message inserted or re-enabled in
@@ -2445,8 +2446,46 @@ export function hypaV3SourceHash(text: string): string {
  */
 export function createHypaV3SourceValidator(
     sources: readonly HypaV3EntrySource[],
-    readCurrent: () => HypaV3CurrentSource | null,
+    current: HypaV3CurrentSource | null,
 ): (window: HypaV3PlannedWindow) => boolean {
+    if (!current) {
+        return () => false;
+    }
+
+    // `makeMs` of `assemblePrompt`: the enabled messages after the last reset.
+    const active: Pick<Message, "chatId" | "data" | "disabled">[] = [];
+    let reset = false;
+    for (let i = current.messages.length - 1; i >= 0; i--) {
+        const message = current.messages[i];
+        if (message.disabled === true) {
+            continue;
+        }
+        if (message.disabled === "allBefore") {
+            reset = true;
+            break;
+        }
+        active.push(message);
+    }
+    active.reverse();
+    const greetingPosition = !reset && current.greeting !== undefined ? 0 : -1;
+    const firstMessagePosition = greetingPosition + 1;
+    const positionOf = new Map<string, number>();
+    for (const [index, message] of active.entries()) {
+        if (message.chatId === undefined) {
+            continue;
+        }
+        if (positionOf.has(message.chatId)) {
+            return () => false;
+        }
+        positionOf.set(message.chatId, firstMessagePosition + index);
+    }
+    const locate = (source: HypaV3EntrySource): number =>
+        source.kind === "greeting"
+            ? greetingPosition
+            : source.kind === "message" && source.id !== undefined
+              ? (positionOf.get(source.id) ?? -1)
+              : -1;
+
     return (window) => {
         if (
             !Number.isInteger(window.scanStart) ||
@@ -2458,44 +2497,6 @@ export function createHypaV3SourceValidator(
         ) {
             return false;
         }
-        const current = readCurrent();
-        if (!current) {
-            return false;
-        }
-
-        // `makeMs` of `assemblePrompt`: the enabled messages after the last reset.
-        const active: Pick<Message, "chatId" | "data" | "disabled">[] = [];
-        let reset = false;
-        for (let i = current.messages.length - 1; i >= 0; i--) {
-            const message = current.messages[i];
-            if (message.disabled === true) {
-                continue;
-            }
-            if (message.disabled === "allBefore") {
-                reset = true;
-                break;
-            }
-            active.push(message);
-        }
-        active.reverse();
-        const greetingPosition = !reset && current.greeting !== undefined ? 0 : -1;
-        const firstMessagePosition = greetingPosition + 1;
-        const positionOf = new Map<string, number>();
-        for (const [index, message] of active.entries()) {
-            if (message.chatId === undefined) {
-                continue;
-            }
-            if (positionOf.has(message.chatId)) {
-                return false;
-            }
-            positionOf.set(message.chatId, firstMessagePosition + index);
-        }
-        const locate = (source: HypaV3EntrySource): number =>
-            source.kind === "greeting"
-                ? greetingPosition
-                : source.kind === "message" && source.id !== undefined
-                  ? (positionOf.get(source.id) ?? -1)
-                  : -1;
 
         let expected = 0;
         for (let i = window.scanStart - 1; i >= 0; i--) {

@@ -822,7 +822,8 @@ async function hypaV3Step(
             : null;
     // Why an input job's summaries must run inside it; a task refuses such a chat (`memoryTasks.ts`).
     const blockingReason = job?.tasks && !job.preview && job.input ? job.blockingReason() : null;
-    const validate = job && arg.sources ? createHypaV3SourceValidator(arg.sources, () => job.readSource()) : undefined;
+    const sources = arg.sources;
+    const beginValidation = job && sources ? () => createHypaV3SourceValidator(sources, job.readSource()) : undefined;
 
     const part = async <T>(run: () => Promise<T>): Promise<T> => {
         try {
@@ -897,7 +898,7 @@ async function hypaV3Step(
     const hooks = (run: AssemblyMemoryRun | null, extra: HypaV3ExecutionHooks = {}): HypaV3ExecutionHooks => ({
         progress: (done, total) => run?.update({ done, total }),
         checkpoint,
-        ...(validate ? { validate } : {}),
+        ...(beginValidation ? { beginValidation } : {}),
         ...extra,
     });
     /** The final write: the selection and the orphan removals placed onto the value stored now. */

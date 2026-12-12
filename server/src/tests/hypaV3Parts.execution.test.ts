@@ -306,7 +306,8 @@ describe("execution with hooks: source validation", () => {
     /** The validator over the scenario's chats as the stored messages, which the test can change. */
     const validatorOf = (chats: OpenAIChat[]) => {
         const messages = messagesOf(chats);
-        return { messages, validate: createHypaV3SourceValidator(messageSources(messages), () => currentOf(messages)) };
+        const sources = messageSources(messages);
+        return { messages, beginValidation: () => createHypaV3SourceValidator(sources, currentOf(messages)) };
     };
 
     it("revalidates an accepted token-only window before a later checkpoint: a message edited after its acceptance ends with sourceInvalid and nothing saved", async () => {
@@ -316,7 +317,7 @@ describe("execution with hooks: source validation", () => {
             preset: { ...HOOKED_PRESET, maxChatsPerSummary: 1, doNotSummarizeUserMessage: true },
             chats: makeChats(8),
         });
-        const { messages, validate } = validatorOf(scenario.chats);
+        const { messages, beginValidation } = validatorOf(scenario.chats);
         const { world, host, prepared, plan } = await setUp(scenario, {
             // While window 2's summary request waits, the message of window 1 gets other text.
             hold: async () => {
@@ -325,7 +326,7 @@ describe("execution with hooks: source validation", () => {
         });
         expect(plan.windows.map((window) => window.needsLlm)).toEqual([false, true, false, true]);
         const { store, checkpoint } = fakeStore(prepared.snapshot);
-        const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint, validate });
+        const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint, beginValidation });
         expect(execution.endReason).toBe("sourceInvalid");
         if (execution.endReason !== "sourceInvalid") throw new Error("unreachable");
         expect(execution.window).toBe(0);
@@ -343,7 +344,7 @@ describe("execution with hooks: source validation", () => {
         const chats = makeChats(14);
         chats[1].content = "";
         const scenario = flatScenario("v3-trailing-blank-edited", 190, { chats });
-        const { messages, validate } = validatorOf(scenario.chats);
+        const { messages, beginValidation } = validatorOf(scenario.chats);
         const { world, host, prepared, plan } = await setUp(scenario, {
             hold: async (index) => {
                 if (index === 1) {
@@ -354,7 +355,7 @@ describe("execution with hooks: source validation", () => {
         expect(plan.windows[0].includedMemos).toEqual(["m0"]);
         expect(plan.windows[0].scannedIds).toEqual(["m0", "m1"]);
         const { store, checkpoint } = fakeStore(prepared.snapshot);
-        const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint, validate });
+        const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint, beginValidation });
         expect(execution.endReason).toBe("sourceInvalid");
         if (execution.endReason !== "sourceInvalid") throw new Error("unreachable");
         expect(execution.window).toBe(0);
@@ -374,7 +375,7 @@ describe("execution with hooks: source validation", () => {
             algorithm: "v3exp",
             preset: { ...EXPERIMENTAL_TWO_WINDOWS, summarizationMaxConcurrent: 2 },
         });
-        const { messages, validate } = validatorOf(scenario.chats);
+        const { messages, beginValidation } = validatorOf(scenario.chats);
         const { hold, allStarted, release } = holds(2);
         const { world, host, prepared, plan } = await setUp(scenario, { hold });
         expect(plan.windows.map((window) => window.scannedIds)).toEqual([
@@ -382,7 +383,7 @@ describe("execution with hooks: source validation", () => {
             ["m2", "m3"],
         ]);
         const { store, checkpoint } = fakeStore(prepared.snapshot);
-        const running = executeHypaV3Plan(host, prepared, plan, { checkpoint, validate });
+        const running = executeHypaV3Plan(host, prepared, plan, { checkpoint, beginValidation });
         await allStarted;
         messages.splice(1, 1);
         await release(1);
@@ -423,28 +424,24 @@ describe("execution with hooks: source validation", () => {
 
         it("accepts an unchanged window with the greeting and rejects a changed greeting, index, or edited message", () => {
             const { messages, sources, current, windowOf } = history();
-            const validate = createHypaV3SourceValidator(sources, () => current);
+            const validate = createHypaV3SourceValidator(sources, current);
             expect(validate(windowOf(0, 3))).toBe(true);
             expect(validate(windowOf(3, 5))).toBe(true);
-            expect(createHypaV3SourceValidator(sources, () => ({ ...current, greeting: "Hi." }))(windowOf(0, 3))).toBe(
-                false,
-            );
-            expect(createHypaV3SourceValidator(sources, () => ({ ...current, fmIndex: 0 }))(windowOf(0, 3))).toBe(
-                false,
-            );
+            expect(createHypaV3SourceValidator(sources, { ...current, greeting: "Hi." })(windowOf(0, 3))).toBe(false);
+            expect(createHypaV3SourceValidator(sources, { ...current, fmIndex: 0 })(windowOf(0, 3))).toBe(false);
             // A window after the greeting does not read it; one anchored on the greeting needs it.
-            expect(createHypaV3SourceValidator(sources, () => ({ ...current, fmIndex: 0 }))(windowOf(3, 5))).toBe(true);
-            const noGreeting = createHypaV3SourceValidator(sources, () => ({ ...current, greeting: undefined }));
+            expect(createHypaV3SourceValidator(sources, { ...current, fmIndex: 0 })(windowOf(3, 5))).toBe(true);
+            const noGreeting = createHypaV3SourceValidator(sources, { ...current, greeting: undefined });
             expect(noGreeting(windowOf(3, 5))).toBe(true);
             expect(noGreeting(windowOf(1, 3))).toBe(false);
             // An edit inside the window fails, outside it does not; a blank message's edit counts too.
             const edited = messages.map((message) => ({ ...message }));
             edited[3].data = "Message 2, rewritten.";
-            const validateEdited = createHypaV3SourceValidator(sources, () => currentOf(edited, greeting));
+            const validateEdited = createHypaV3SourceValidator(sources, currentOf(edited, greeting));
             expect(validateEdited(windowOf(3, 5))).toBe(false);
             expect(validateEdited(windowOf(0, 3))).toBe(true);
             // The chat is gone.
-            expect(createHypaV3SourceValidator(sources, () => null)(windowOf(0, 3))).toBe(false);
+            expect(createHypaV3SourceValidator(sources, null)(windowOf(0, 3))).toBe(false);
         });
 
         it("rejects a message inserted, deleted, re-enabled, or duplicated in or right before the window, not one before its anchor", () => {
@@ -452,35 +449,27 @@ describe("execution with hooks: source validation", () => {
             // Inserted between m2 and m3: inside the window scanning them, right before the window
             // starting at m3, and of no concern to the windows before it.
             const inserted = [...messages.slice(0, 3), { chatId: "x", data: "inserted" }, ...messages.slice(3)];
-            const withInsertion = createHypaV3SourceValidator(sources, () => currentOf(inserted, greeting));
+            const withInsertion = createHypaV3SourceValidator(sources, currentOf(inserted, greeting));
             expect(withInsertion(windowOf(3, 5))).toBe(false);
             expect(withInsertion(windowOf(4, 6))).toBe(false);
             expect(withInsertion(windowOf(0, 3))).toBe(true);
             expect(withInsertion(windowOf(5, 7))).toBe(true);
             const deleted = messages.filter((message) => message.chatId !== "m3");
-            expect(createHypaV3SourceValidator(sources, () => currentOf(deleted, greeting))(windowOf(3, 5))).toBe(
-                false,
-            );
+            expect(createHypaV3SourceValidator(sources, currentOf(deleted, greeting))(windowOf(3, 5))).toBe(false);
             // A message disabled at the capture was not an entry; enabling it inserts one.
             const disabled = [
                 ...messages.slice(0, 3),
                 { chatId: "d", data: "hidden", disabled: true },
                 ...messages.slice(3),
             ];
-            expect(createHypaV3SourceValidator(sources, () => currentOf(disabled, greeting))(windowOf(3, 5))).toBe(
-                true,
-            );
+            expect(createHypaV3SourceValidator(sources, currentOf(disabled, greeting))(windowOf(3, 5))).toBe(true);
             disabled[3].disabled = false;
-            expect(createHypaV3SourceValidator(sources, () => currentOf(disabled, greeting))(windowOf(3, 5))).toBe(
-                false,
-            );
+            expect(createHypaV3SourceValidator(sources, currentOf(disabled, greeting))(windowOf(3, 5))).toBe(false);
             const duplicated = [...messages, { ...messages[2] }];
-            expect(createHypaV3SourceValidator(sources, () => currentOf(duplicated, greeting))(windowOf(3, 5))).toBe(
-                false,
-            );
+            expect(createHypaV3SourceValidator(sources, currentOf(duplicated, greeting))(windowOf(3, 5))).toBe(false);
             // A deletion before the anchor leaves the window's interval as it was.
             const earlier = messages.filter((message) => message.chatId !== "m0");
-            expect(createHypaV3SourceValidator(sources, () => currentOf(earlier, greeting))(windowOf(3, 5))).toBe(true);
+            expect(createHypaV3SourceValidator(sources, currentOf(earlier, greeting))(windowOf(3, 5))).toBe(true);
             expect(current.messages).toHaveLength(6);
         });
 
@@ -494,20 +483,21 @@ describe("execution with hooks: source validation", () => {
             // Captured after the reset: the history is m2..m5, no greeting.
             const chats = makeChats(6).slice(2);
             const sources = messageSources(messagesOf(chats));
-            const validate = createHypaV3SourceValidator(sources, () => currentOf(reset, greeting));
+            const validate = createHypaV3SourceValidator(sources, currentOf(reset, greeting));
             expect(validate(windowOf(0, 2, chats))).toBe(true);
             // The reset undone: the greeting and two messages come before the window's first entry.
             reset[2].disabled = undefined;
-            expect(validate(windowOf(0, 2, chats))).toBe(false);
+            const afterReset = createHypaV3SourceValidator(sources, currentOf(reset, greeting));
+            expect(afterReset(windowOf(0, 2, chats))).toBe(false);
         });
 
         it("rejects sources misaligned with the window, a message without an id, and keeps example entries by their memo", () => {
             const { sources, current, windowOf } = history();
-            const validate = createHypaV3SourceValidator(sources, () => current);
+            const validate = createHypaV3SourceValidator(sources, current);
             expect(validate({ ...windowOf(0, 3), scannedIds: [undefined, "m0"] })).toBe(false);
             expect(validate({ ...windowOf(0, 3), scannedIds: ["m0", "m0", "m1"] })).toBe(false);
             expect(validate(windowOf(5, 8))).toBe(false);
-            expect(createHypaV3SourceValidator(sources.slice(0, 2), () => current)(windowOf(0, 3))).toBe(false);
+            expect(createHypaV3SourceValidator(sources.slice(0, 2), current)(windowOf(0, 3))).toBe(false);
             // An example and the new-chat marker before the history: entries without a stored message.
             const prelude: OpenAIChat[] = [
                 { role: "user", name: "example_user", content: "An example." },
@@ -520,14 +510,14 @@ describe("execution with hooks: source validation", () => {
                 { kind: "other", memo: "NewChat" },
                 ...messageSources(messages),
             ];
-            const withPrelude = createHypaV3SourceValidator(preludeSources, () => currentOf(messages));
+            const withPrelude = createHypaV3SourceValidator(preludeSources, currentOf(messages));
             expect(withPrelude(windowOf(0, 4, chats))).toBe(true);
             expect(withPrelude({ ...windowOf(0, 4, chats), scannedIds: [undefined, undefined, "m0", "m1"] })).toBe(
                 false,
             );
             const noId = createHypaV3SourceValidator(
                 [...preludeSources.slice(0, 2), { kind: "message", id: undefined, textHash: hypaV3SourceHash("x") }],
-                () => currentOf([{ chatId: undefined, data: "x" }]),
+                currentOf([{ chatId: undefined, data: "x" }]),
             );
             expect(noId({ ...windowOf(0, 3, chats), scannedIds: [undefined, "NewChat", undefined] })).toBe(false);
         });

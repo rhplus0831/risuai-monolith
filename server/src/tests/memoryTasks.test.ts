@@ -133,6 +133,37 @@ describe("a task's chat memory connection", () => {
 });
 
 describe("a hand-off's run", () => {
+    it.each([false, true])(
+        "reads the full chat once per window when rechecking the accepted prefix (early edit: %s)",
+        async (editFirst) => {
+            const t = harness();
+            const terminal = t.nextTerminal("k1");
+            handOff(t, "k1");
+            // Leave out the job scope load at admission.
+            await t.provider.request(0);
+            const reads = vi.spyOn(t.store, "readRefs");
+            await answerAll(t, 3);
+            const fourth = await t.provider.request(3);
+            const committed = t.revision("k1");
+            if (editFirst) {
+                t.write("k1", [{ op: "setText", id: "m1", text: "Edited after the third summary" }]);
+            }
+            fourth.answer("Summary 4");
+            const { status } = await terminal;
+            expect(status).toMatchObject({
+                ...(editFirst
+                    ? { state: "skipped", reason: "sourceInvalid", done: 3, lastCommittedRevision: committed }
+                    : { state: "done", done: 4 }),
+                total: 4,
+                terminalRevision: t.revision("k1"),
+            });
+            expect(t.summaries("k1")).toEqual(
+                ["Summary 1", "Summary 2", "Summary 3", "Summary 4"].slice(0, status.done),
+            );
+            expect(reads.mock.calls.filter(([, options]) => options?.chats?.length)).toHaveLength(4);
+        },
+    );
+
     it("defaults invalid imported concurrency so experimental summaries, warming and selection can start", async () => {
         const t = harness({
             hypaSettings: {
