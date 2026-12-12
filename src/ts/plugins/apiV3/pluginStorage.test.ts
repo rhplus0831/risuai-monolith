@@ -173,7 +173,16 @@ describe("v3 pluginStorage without cold storage", () => {
         };
         const first = await api._keysPluginStorage();
         expect(first).toEqual(["own", "shadow", "legacy", "tail"]);
-        for (const [index, key] of first.entries()) expect(await api._keyPluginStorage(index)).toBe(key);
+        // Each ownedPluginStorageKeys call copies the full list, even when the store index is warm.
+        // Allow one copy across an indexed traversal. A copy at each step makes it quadratic.
+        const copies = vi.spyOn(pluginStorageStore, "ownedPluginStorageKeys");
+        for (const [index, key] of first.entries()) {
+            expect(await api._lengthPluginStorage()).toBe(first.length);
+            expect(await api._keyPluginStorage(index)).toBe(key);
+        }
+        expect(copies.mock.calls.length).toBeLessThanOrEqual(1);
+        copies.mockRestore();
+
         first.splice(0, first.length, "phantom");
         expect(await api._lengthPluginStorage()).toBe(4);
         expect(await api._keyPluginStorage(0)).toBe("own");
