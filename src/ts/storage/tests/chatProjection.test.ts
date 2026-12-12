@@ -1,7 +1,17 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { isRecordWrapper } from "../records.svelte";
+import { deferred } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
-import { bootMutations, mutationSync, m, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
+import type { StoreBackedServer } from "./storeBackedServer";
+import {
+    bootMutations,
+    m,
+    mutationSync,
+    refJ,
+    refK,
+    SAVE_DEBOUNCE_MS,
+    warmMutationGraph,
+} from "./mutationStoresHarness";
 
 // The chats live in the chat module's own store, not in the character records. Against the real
 // save adapter and server store (`storeBackedServer.ts`): character `c` with chats `k` (messages A,
@@ -48,18 +58,21 @@ vi.mock("../../translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("../../process/inlayScreen", () => ({ updateInlayScreen: vi.fn() }));
 vi.mock("../../tokenizer", () => ({ tokenize: vi.fn(async () => 0) }));
 
-/** A promise the test resolves itself. */
-function gate() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
-    return { promise, resolve };
+/** Hold the captured server answer so a change of owner or epoch can overtake it. */
+function holdRead(fake: StoreBackedServer) {
+    const entered = deferred();
+    const release = deferred();
+    const fetch = fake.fetch;
+    vi.spyOn(fake, "fetch").mockImplementation(async (path, init) => {
+        const response = await fetch(path, init);
+        if (path === "/api/resources/read") {
+            entered.resolve();
+            await release.promise;
+        }
+        return response;
+    });
+    return { entered: entered.promise, release: release.resolve };
 }
-
-const settleMicrotasks = async () => {
-    for (let i = 0; i < 10; i++) {
-        await Promise.resolve();
-    }
-};
 
 const newChat = (id: string, name: string, texts: string[] = []) => ({
     id,
@@ -108,10 +121,18 @@ async function boot() {
     };
 }
 
-beforeAll(async () => {
-    await import("../../stores.svelte");
-    await import("../database.svelte");
-}, 60_000);
+beforeAll(
+    () =>
+        warmMutationGraph(() =>
+            Promise.all([
+                import("../chatEdits"),
+                import("../exportAsDataset"),
+                import("../../checkpoints/chatTrash"),
+                import("./reactiveProbe.svelte"),
+            ]),
+        ),
+    60_000,
+);
 
 beforeEach(() => {
     localStorage.clear();
@@ -318,29 +339,24 @@ describe("loading", () => {
         expect(await chat.loadChat({ chaId: "c", chatId: "nope" })).toBeUndefined();
     });
 
-    it("a load never applies across its owner's retirement: the chat of the character installed again meanwhile is kept", async () => {
+    it("a loaded chat read resolves to undefined when its owner is replaced with the same ids", async () => {
         const { fake, chat, characterStore } = await boot();
-        const held = gate();
-        const direct = fake;
-        server.current = {
-            fetch: async (path: string, init?: RequestInit) => {
-                if (path.includes("/api/resources/read")) {
-                    await held.promise;
-                }
-                return direct.fetch(path, init);
-            },
-        };
+        const held = holdRead(fake);
         const running = chat.loadChat(refK);
-        await settleMicrotasks();
-        characterStore.removeCharacter("c");
-        characterStore.addCharacter({ chaId: "c", name: "C again", chats: [newChat("k", "fresh")] });
-        expect(chat.findChat(refK)!.name).toBe("fresh");
-        held.resolve();
-        await running;
-        expect(chat.findChat(refK)!.name).toBe("fresh");
-        expect(chat.findChat(refK)!.message).toEqual([]);
-        expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["k"]);
-        server.current = direct;
+        try {
+            await held.entered;
+            characterStore.removeCharacter("c");
+            characterStore.addCharacter({ chaId: "c", name: "C again", chats: [newChat("k", "fresh")] });
+            expect(chat.findChat(refK)!.name).toBe("fresh");
+            held.release();
+            expect(await running).toBeUndefined();
+            expect(chat.findChat(refK)!.name).toBe("fresh");
+            expect(chat.findChat(refK)!.message).toEqual([]);
+            expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["k"]);
+        } finally {
+            held.release();
+            await Promise.allSettled([running]);
+        }
     });
 
     it("pins count per lifetime: a release from before a reset never takes a later pin, and a release is idempotent", async () => {
@@ -463,25 +479,13 @@ describe("detached reads", () => {
         const client = await import("../resourceClient");
         const { alertTerminal } = await import("../../alert");
         const reload = vi.spyOn(location, "reload").mockImplementation(() => {});
-        const notice = gate();
+        const notice = deferred();
         vi.mocked(alertTerminal).mockImplementationOnce(() => notice.promise);
-        const entered = gate();
-        const release = gate();
-        server.current = {
-            fetch: async (path: string, init?: RequestInit) => {
-                // The answer belongs to the old epoch even though it is delivered after the halt.
-                const response = await fake.fetch(path, init);
-                if (path === "/api/resources/read") {
-                    entered.resolve();
-                    await release.promise;
-                }
-                return response;
-            },
-        };
+        const held = holdRead(fake);
         const reading = chatEdits.readChatsDetached(["c"]);
         const rejected = expect(reading).rejects.toThrow(/restored/);
         try {
-            await entered.promise;
+            await held.entered;
             fake.failNext = {
                 status: 412,
                 body: { error: "EpochMismatch", epoch: "restored-epoch" },
@@ -492,14 +496,13 @@ describe("detached reads", () => {
             expect(alertTerminal).toHaveBeenCalledTimes(1);
             expect(reload).not.toHaveBeenCalled();
 
-            release.resolve();
+            held.release();
             await rejected;
             await expect(chatEdits.readChatsDetached(["c"])).rejects.toThrow(/restored/);
             expect(reload).not.toHaveBeenCalled();
         } finally {
-            release.resolve();
+            held.release();
             await Promise.allSettled([rejected]);
-            server.current = fake;
             notice.resolve();
         }
     });
@@ -541,29 +544,39 @@ describe("detached reads", () => {
         expect(fake.requests).toEqual([]);
     });
 
-    it("readChatsDetached refuses after a discard of a requested character's chat (not another's), and after a failed save", async () => {
+    it("readChatsDetached rejects a discard for a requested chat, ignores unrelated discards and rejects a failed save", async () => {
         const { chat, characterStore, chatEdits, fake, sync } = await boot();
-        characterStore.addCharacter({ chaId: "d", name: "D", chats: [newChat("kd", "KD")] });
+        characterStore.addCharacter({ chaId: "d", name: "D", chats: [newChat("kd", "KD", ["from d"])] });
         await sync.flushResources();
-        // Another tab changed `k`; the local bulk removal needs the current revision, conflicts, and is discarded.
-        fake.chatBatch([
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: fake.chat("c", "k")!.revision,
-                ops: [{ op: "meta", set: { note: "remote" } }],
-            },
-        ]);
-        chat.removeMessages(refK, ["b", "c"]);
-        // Another tab replaced `d`; the local edit conflicts and is discarded too.
+        // The local bulk removal needs the current revision, so it loses to another tab's edit.
+        const queueConflict = (note: string) => {
+            fake.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: fake.chat("c", "k")!.revision,
+                    ops: [{ op: "meta", set: { note } }],
+                },
+            ]);
+            chat.removeMessages(refK, ["b", "c"]);
+        };
+
+        // Discards are reported only to the flush in which they happen.
+        queueConflict("remote");
+        const read = await chatEdits.readChatsDetached(["d"]);
+        expect(chat.findChat(refK)!.note).toBe("remote");
+        expect(read.get("d")).toMatchObject([{ id: "kd", data: { message: [{ data: "from d" }] } }]);
+
+        queueConflict("remote again");
         fake.set("characters", "d", { ...fake.record("characters", "d")!.data, name: "D remote" });
         characterStore.updateCharacter("d", { name: "D local" });
-        await expect(chatEdits.readChatsDetached(["c"])).rejects.toThrow(/discarded.*chats\/c\/k/);
+        const rejected = chatEdits.readChatsDetached(["c"]);
+        await expect(rejected).rejects.toThrow(/discarded.*chats\/c\/k/);
+        await expect(rejected).rejects.not.toThrow(/characters\/d/);
         expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
-        // Only the requested characters' discards refuse: `d`'s was reported by that same save.
         expect(alerts.error).not.toHaveBeenCalled();
-        const read = await chatEdits.readChatsDetached(["d"]);
-        expect(read.get("d")!.map((entry) => entry.id)).toEqual(["kd"]);
+        // The earlier discard of d's edit no longer blocks a fresh read.
+        expect((await chatEdits.readChatsDetached(["d"])).get("d")).toEqual(read.get("d"));
 
         // The save fails and the flush's resend stays unanswered: the read is refused at the save
         // deadline, and nothing is read.
@@ -576,6 +589,7 @@ describe("detached reads", () => {
         expect(fake.releaseBatch).not.toBeNull();
         expect(fake.requests.filter((request) => (request.body as any)?.chatCollections)).toEqual([]);
         fake.releaseBatch!();
+        await settleFlush(sync.flushResources());
     });
 
     it("readChatsDetached refuses while a requested character's chat or chat order stays refused from an earlier save (not another's), and reads again once the draft is discarded", async () => {
