@@ -10,21 +10,28 @@
 // Runs `vitest run --tags-filter=!slow` (`--all` drops the tag filter, like `pnpm test:all`) with
 // `util/agentTestReporter.ts` (failures and one summary line only, on stdout, and a warning listing the
 // passed tests slower than DEFAULT_SLOW_TESTS_MS; `--slow-tests[=<ms>]` lowers that threshold to <ms>,
-// default 1000) and caches the output under `node_modules/.cache/agent-test/` keyed by the working tree.
-// A passing run that took much longer than the previous passing run with the same arguments (the
-// entry it replaces) ends with a SLOWER warning (`slowerLine`). Everything the run writes to stderr (Node warnings, worker-thread traces from
+// default 1000) and caches results in `<git common dir>/agent-test-cache/<key>.json` shared across
+// every worktree of the repository (entries older than MAX_AGE_MS are pruned on store). A per-arguments
+// duration baseline (`last-<argsHash>.json` in the same directory) tracks the previous run so a passing
+// run that took much longer than the previous passing run with the same arguments ends with a SLOWER
+// warning (`slowerLine`). Everything the run writes to stderr (Node warnings, worker-thread traces from
 // passing tests) is held back: a passing run reports only its line count, a failing run prints the
 // last STDERR_TAIL lines after the report, and `--verbose` prints all of it either way. The key
-// uses the working-tree files and the git-ignored files in the type-check cache's source roots,
-// plus the Node and test tool versions and the arguments. An unchanged key replays the stored
-// output and exit code. A result (including failure) is saved only when its key still matches
-// after the run. `--force` runs anyway and replaces the entry if the inputs stayed the same.
-// A whole-suite run (no file filter: the gate, `--tags-filter=slow`, `--all`) first takes a
-// machine-wide lock (GATE_LOCK_PORT) that every checkout and worktree sees, so such runs queue
-// instead of sharing the CPUs: the suite is compute-bound, and three at once each take about
-// two and a half times as long as one, while queued they finish one after another in the single
-// run's time. A filtered run never waits. `--no-lock` skips the lock (`test:overload` passes it:
-// its runs are pinned to one CPU and meant to run under load).
+// uses the working-tree files (omitting doc-inert files such as root Markdown, `docs/`/`handover/`
+// Markdown, and planning/report/backlog/IDE directories, while keeping `docs/structure/ownership.json`
+// and code-tree `.md` fixtures) and the git-ignored files in the type-check cache's source roots,
+// plus the Node and test tool versions, the arguments, and when `--changed` is active the resolved
+// `HEAD` and optional base commit SHAs (so committing invalidates cached `--changed` results). An
+// unchanged key replays the stored output and exit code. A result (including failure) is saved only
+// when its key still matches after the run. `--force` runs anyway and replaces the entry if the inputs
+// stayed the same.
+// A whole-suite run (no file filter and no `--changed` or `--related` selection: the gate,
+// `--tags-filter=slow`, `--all`) first takes a machine-wide lock (GATE_LOCK_PORT) that every checkout
+// and worktree sees, so such runs queue instead of sharing the CPUs: the suite is compute-bound, and
+// three at once each take about two and a half times as long as one, while queued they finish one
+// after another in the single run's time. Filtered, `--changed`, and `--related` runs never wait.
+// `--no-lock` skips the lock (`test:overload` passes it: its runs are pinned to one CPU and meant to
+// run under load).
 // An explicit `--tags-filter` replaces the default one. The child gets `AGENT_TEST=1`, which is what
 // lets it through the human gate in `vitest.config.ts` (`util/requireHuman.mjs`).
 // When a run fails in at most MAX_RERUN_FILES files with no unhandled or shutdown errors, each file
@@ -45,7 +52,17 @@
 // See `docs/structure/test-harness.md`.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+    appendFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    renameSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -64,12 +81,21 @@ import {
 } from "./agentTestResults.mjs";
 import { E2E_SERVER_PORT, E2E_VITE_PORT } from "./playwright/globalSetup.mjs";
 import { programKey, workingTreeFiles } from "./typeCheckCache.mjs";
+import { git } from "./workingTree.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const cacheDir = join(root, "node_modules", ".cache", "agent-test");
+const localCacheDir = join(root, "node_modules", ".cache", "agent-test");
 const vitestBin = join(root, "node_modules", "vitest", "vitest.mjs");
 const playwrightCli = join(root, "node_modules", "@playwright", "test", "cli.js");
 const reporter = join(root, "util", "agentTestReporter.ts");
+const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+/** Files whose edits cannot affect test results; omitted from the cache key. */
+const TEST_INERT = [
+    /^[^/]+\.md$/i,
+    /^(?:docs|handover)\/.*\.md$/i,
+    /^(?:docs\/(?:plan|archived-plan|reports|backlog)|handover|\.claude|\.github|\.vscode|\.idea)\//,
+];
+const isTestInert = (file) => TEST_INERT.some((pattern) => pattern.test(file));
 /**
  * Held (listened on) by the e2e run in progress: a machine-wide lock that every checkout and worktree
  * sees, released by the kernel when the process ends.
@@ -91,7 +117,7 @@ const E2E_PORTS_WAIT_MS = 2 * 60_000;
 const SLOW_TESTS_ENV = "RISU_REPORT_SLOW_TESTS_MS";
 const STDERR_TAIL = 60;
 /** One JSON line per test that failed in a full run and passed when its file ran alone. */
-const FLAKY_LOG = join(cacheDir, "flaky.jsonl");
+const FLAKY_LOG = join(localCacheDir, "flaky.jsonl");
 
 const SLOW_TESTS_DEFAULT_MS = 1000;
 
@@ -308,10 +334,11 @@ async function acquireLock(port, waitMs, what) {
     }
 }
 
-/** A whole-suite run has no file filter according to Vitest's `parseCLI`, regardless of tag filters. */
+/** A whole-suite run has no file filter and no `--changed` or `--related` selection, regardless of tag filters. */
 async function wholeSuite() {
     const { parseCLI } = await import("vitest/node");
-    return (parseCLI(["vitest", "run", ...vitestArgs]).filter ?? []).length === 0;
+    const parsed = parseCLI(["vitest", "run", ...vitestArgs]);
+    return (parsed.filter ?? []).length === 0 && !parsed.options?.changed && !parsed.options?.related;
 }
 
 function portAnswers(port) {
@@ -435,22 +462,72 @@ function printStderr(stderr, exitCode) {
     }
 }
 
+/** Active `--changed` selection in `argv`, or null when `--changed` is off or turned off by `--no-changed`. */
+function changedArg(argv) {
+    let active = null;
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        if (arg === "--no-changed") {
+            active = null;
+        } else if (arg.startsWith("--changed=")) {
+            const since = arg.slice("--changed=".length);
+            active = { since: since || null };
+        } else if (arg === "--changed") {
+            const next = argv[i + 1];
+            if (next !== undefined && !next.startsWith("-")) {
+                active = { since: next };
+                i++;
+            } else {
+                active = { since: null };
+            }
+        }
+    }
+    return active;
+}
+
+/** Shared across every worktree of the repository at `root`, or null outside git. */
+function resultCacheDirectory() {
+    const common = git(root, ["rev-parse", "--git-common-dir"]);
+    return common.status === 0 ? join(resolve(root, common.stdout.trim()), "agent-test-cache") : null;
+}
+
 function cacheInputs() {
     const inputs = workingTreeFiles(root);
     if (inputs === null) return null;
     const settings = { node: process.version, tool: packageVersion(toolPackage) };
-    return { tree: inputs.tree, key: programKey(keyArgs, settings, inputs.files, () => true) };
+    const changed = e2e ? null : changedArg(vitestArgs);
+    if (changed !== null) {
+        const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        if (head.status !== 0) return null;
+        let sinceCommit = null;
+        if (changed.since !== null) {
+            const rev = git(root, ["rev-parse", "--verify", `${changed.since}^{commit}`]);
+            if (rev.status !== 0) return null;
+            sinceCommit = rev.stdout.trim();
+        }
+        settings.changed = { head: head.stdout.trim(), since: sinceCommit };
+    }
+    return { tree: inputs.tree, key: programKey(keyArgs, settings, inputs.files, (file) => !isTestInert(file)) };
 }
 
+function writeAtomic(target, data) {
+    // Written beside the entry and renamed, so another checkout never reads half a file.
+    const partial = `${target}.${process.pid}.partial`;
+    writeFileSync(partial, JSON.stringify(data, null, 2));
+    renameSync(partial, target);
+}
+
+const resultCacheDir = resultCacheDirectory();
 const inputs = cacheInputs();
 if (inputs === null) log("cache inputs unavailable, running without the cache");
 const argsHash = createHash("sha256").update(JSON.stringify(keyArgs)).digest("hex").slice(0, 16);
-const entryFile = join(cacheDir, `${argsHash}.json`);
+const entryFile = resultCacheDir && inputs ? join(resultCacheDir, `${inputs.key}.json`) : null;
+const baselineFile = resultCacheDir ? join(resultCacheDir, `last-${argsHash}.json`) : null;
 
-/** The last result for these arguments, whatever tree it ran on: the replay's source and the SLOWER warning's baseline. */
-const previous = inputs === null ? null : readEntry(entryFile);
+/** The last result for these arguments, whatever tree it ran on: the SLOWER warning's baseline. */
+const previous = baselineFile ? readEntry(baselineFile) : null;
 /** Cache replays start with `[agent-test] cached result ...` and finish before either lock is acquired. */
-const cached = force ? null : previous;
+const cached = !force && inputs && entryFile ? readEntry(entryFile) : null;
 if (inputs && cached?.key === inputs.key && typeof cached.exitCode === "number") {
     log(
         `cached result from ${ago(cached.finishedAt)}: cache inputs unchanged (tree ${inputs.tree.slice(0, 7)}). ` +
@@ -516,7 +593,7 @@ async function rerunFailedFiles(full) {
     }
     const merged = mergeRerun(full.report, reruns, Date.now() - startedAt);
     if (merged.flaky.length > 0) {
-        mkdirSync(cacheDir, { recursive: true });
+        mkdirSync(localCacheDir, { recursive: true });
         const at = new Date().toISOString();
         const tree = inputs?.tree ?? null;
         appendFileSync(
@@ -546,26 +623,34 @@ const slower = e2e ? "" : slowerLine(previous, code, durationMs);
 const stdout = slower ? `${finished.stdout}${slower}\n` : finished.stdout;
 process.stdout.write(stdout);
 printStderr(stderr, code);
-if (inputs && cacheInputs()?.key === inputs.key) {
-    mkdirSync(cacheDir, { recursive: true });
-    writeFileSync(
-        entryFile,
-        JSON.stringify(
-            {
-                ...inputs,
-                args: keyArgs,
-                exitCode: code,
-                finishedAt: new Date().toISOString(),
-                durationMs,
-                stdout,
-                stderr,
-            },
-            null,
-            2,
-        ),
-    );
-    log(`cached (tree ${inputs.tree.slice(0, 7)}); the next run with these inputs replays this output`);
-} else if (inputs) {
+if (resultCacheDir && inputs && cacheInputs()?.key === inputs.key) {
+    try {
+        mkdirSync(resultCacheDir, { recursive: true });
+        const now = Date.now();
+        for (const name of readdirSync(resultCacheDir)) {
+            const file = join(resultCacheDir, name);
+            try {
+                if (now - statSync(file).mtimeMs > MAX_AGE_MS) rmSync(file, { force: true });
+            } catch {
+                // Another checkout removed it first.
+            }
+        }
+        const finishedAt = new Date(now).toISOString();
+        writeAtomic(entryFile, {
+            ...inputs,
+            args: keyArgs,
+            exitCode: code,
+            finishedAt,
+            durationMs,
+            stdout,
+            stderr,
+        });
+        writeAtomic(baselineFile, { exitCode: code, durationMs, finishedAt });
+        log(`cached (tree ${inputs.tree.slice(0, 7)}); the next run with these inputs replays this output`);
+    } catch {
+        // A cache that cannot be written is not a failed test run.
+    }
+} else if (resultCacheDir && inputs) {
     log("cache inputs changed during the run, result was not saved");
 }
 process.exit(code);

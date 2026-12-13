@@ -27,9 +27,8 @@ See `package.json` for commands and [test-harness](test-harness.md#recipes) for 
 
 ### Changed-file checks
 
-- `util/changedChecks.mjs` implements `format` and `types`. See its header and `resolveBase` for the changed set and
-  `--base <ref>`, `isInert` and `typeCheckTargets` for whole-program selection, `ownersLine` for the ownership lookup,
-  and `typeCheckVerdict` for the final result after the parallel output blocks.
+- `util/changedChecks.mjs` implements `format` and `types`. See its header and `resolveBase` (`stage`/`origin/stage`,
+  else `dev`/`origin/dev`, or `--base <ref>`), `isInert` and `typeCheckTargets`, `ownersLine`, and `typeCheckVerdict`.
 - `pnpm check` selects all four programs (`svelte-check`, `tsc server`, `tsc e2e`, and `tsc util`). It uses Git for
   result-cache keys and omits the changed-path lookup and owner line. `pnpm check:changed` selects `tsc util` for
   tooling, server, shared, dependency, and other non-inert changes outside `src/`, `e2e/`, and `public/`. Run
@@ -39,8 +38,8 @@ See `package.json` for commands and [test-harness](test-harness.md#recipes) for 
   `util/changedChecks.mjs` computes the complete input key again after a run, including git-ignored source inputs.
   `tsc util` also hashes its `--listFilesOnly` inputs (`compilerInputsDigest`), so edits to installed declarations
   invalidate its result. [Type-check measurements](../reports/measurements/toolchain/type-check-time-2026-11-12.md).
-- `util/agentTest.mjs` keys its own result cache with `workingTreeFiles` and `programKey`, and `util/workingTree.mjs`
-  `workingTreeId` serves both caches. A change to either key reaches the [test wrapper](test-harness.md#test-wrapper).
+- `util/agentTest.mjs` shares its cache in `<git common dir>/agent-test-cache/` via `workingTreeFiles` and `programKey`,
+  and `util/workingTree.mjs` `workingTreeId` serves both caches ([test wrapper](test-harness.md#test-wrapper)).
 
 ### Documentation check
 

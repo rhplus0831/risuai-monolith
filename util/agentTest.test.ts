@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -116,6 +117,147 @@ describe("the agent test result cache", () => {
         expect(restored.status).toBe(0);
         expect(restored.stdout).not.toContain("[agent-test] cached result");
         expect(mutated.stdout).toContain("cache inputs changed during the run, result was not saved");
+    });
+
+    it("replays across doc-inert edits and invalidates on non-inert documentation or code-tree markdown edits", () => {
+        const { run, write } = project();
+        expect(run().status).toBe(0);
+
+        for (const doc of ["docs/structure/guide.md", "docs/plan/notes.md", "STRUCTURE.md"]) {
+            write(doc, `# updated ${doc}\n`);
+            const replay = run();
+            expect(replay.status).toBe(0);
+            expect(replay.stdout).toContain("[agent-test] cached result");
+        }
+
+        write("docs/structure/ownership.json", '{"guides": {}}\n');
+        const ownershipChange = run();
+        expect(ownershipChange.status).toBe(0);
+        expect(ownershipChange.stdout).not.toContain("[agent-test] cached result");
+
+        write("src/fixtures/sample.md", "# fixture\n");
+        const fixtureChange = run();
+        expect(fixtureChange.status).toBe(0);
+        expect(fixtureChange.stdout).not.toContain("[agent-test] cached result");
+    });
+
+    it("keeps multiple cache entries and replays across linked git worktrees", () => {
+        const { root, run, write, git } = project();
+        write("src/state.ts", "export const state = 'state-A';\n");
+        git("add", "--all");
+        git("commit", "--quiet", "--message", "state A");
+
+        const firstA = run();
+        expect(firstA.status).toBe(0);
+        expect(firstA.stdout).not.toContain("[agent-test] cached result");
+
+        write("src/state.ts", "export const state = 'state-BB';\n");
+        const firstB = run();
+        expect(firstB.status).toBe(0);
+        expect(firstB.stdout).not.toContain("[agent-test] cached result");
+
+        write("src/state.ts", "export const state = 'state-A';\n");
+        const replayA = run();
+        expect(replayA.status).toBe(0);
+        expect(replayA.stdout).toContain("[agent-test] cached result");
+
+        const wtContainer = mkdtempSync(path.join(tmpdir(), "agent-test-worktree-"));
+        const wtRoot = path.join(wtContainer, "wt");
+        onTestFinished(() => rmSync(wtContainer, { recursive: true, force: true }));
+        git("worktree", "add", "--quiet", "--detach", wtRoot, "HEAD");
+
+        // Give the linked worktree its own node_modules so replay cannot come from a shared local cache directory.
+        mkdirSync(path.join(wtRoot, "node_modules"), { recursive: true });
+        symlinkSync(path.join(root, "node_modules/vitest"), path.join(wtRoot, "node_modules/vitest"), "dir");
+        symlinkSync(path.join(root, "node_modules/typescript"), path.join(wtRoot, "node_modules/typescript"), "dir");
+        writeFileSync(path.join(wtRoot, fixture), "pass");
+
+        const wtReplay = spawnSync(
+            process.execPath,
+            ["util/agentTest.mjs", "input.test.ts", "--no-rerun", "--maxWorkers=4", "--no-lock"],
+            {
+                cwd: wtRoot,
+                encoding: "utf8",
+                env: {
+                    ...process.env,
+                    CI: "",
+                    GIT_CONFIG_GLOBAL: devNull,
+                    GIT_CONFIG_NOSYSTEM: "1",
+                    AGENT_TEST_FIXTURE_MUTATE: "0",
+                },
+            },
+        );
+        expect(wtReplay.status).toBe(0);
+        expect(wtReplay.stdout).toContain("[agent-test] cached result");
+    });
+
+    it("invalidates cached --changed results when HEAD advances by committing", () => {
+        const { wrapper, write, git } = project("vitest");
+        write("a.ts", "export const value = 1;\n");
+        write(
+            "a.test.ts",
+            'import { expect, it } from "vitest"; import { value } from "./a"; it("reads value", () => { expect(value).toBeGreaterThan(0); });\n',
+        );
+        git("add", "--all");
+        git("commit", "--quiet", "--message", "base");
+
+        write("a.ts", "export const value = 200;\n");
+        const runChanged = () => wrapper(["--changed", "--no-lock", "--maxWorkers=1"]);
+
+        const first = runChanged();
+        expect(first.status).toBe(0);
+        expect(first.stdout).toContain("OK 1 passed");
+        expect(first.stdout).not.toContain("[agent-test] cached result");
+
+        const replay = runChanged();
+        expect(replay.status).toBe(0);
+        expect(replay.stdout).toContain("[agent-test] cached result");
+        expect(replay.stdout).toContain("OK 1 passed");
+
+        git("add", "--all");
+        git("commit", "--quiet", "--message", "commit change");
+
+        const afterCommit = runChanged();
+        expect(afterCommit.status).toBe(0);
+        expect(afterCommit.stdout).not.toContain("[agent-test] cached result");
+        expect(afterCommit.stdout).toContain("EMPTY");
+    });
+
+    it("skips the whole-suite lock when --changed is passed", async () => {
+        const { root, wrapper, write, git } = project();
+        const blocker = createServer();
+        const port = await new Promise<number>((done, fail) => {
+            blocker.once("error", fail);
+            blocker.listen(0, "127.0.0.1", () => {
+                const address = blocker.address();
+                done(typeof address === "object" && address ? address.port : 0);
+            });
+        });
+        onTestFinished(() => new Promise<void>((done) => blocker.close(() => done())));
+
+        // Point the temp copy of the wrapper at the ephemeral blocker port with a tiny timeout so
+        // taking the lock is observable without touching the real GATE_LOCK_PORT (6198).
+        const wrapperPath = path.join(root, "util/agentTest.mjs");
+        const wrapperSource = readFileSync(wrapperPath, "utf8")
+            .replace("const GATE_LOCK_PORT = 6198;", `const GATE_LOCK_PORT = ${port};`)
+            .replace("const GATE_LOCK_WAIT_MS = 15 * 60_000;", "const GATE_LOCK_WAIT_MS = 50;")
+            .replace("await sleep(2000);", "await sleep(10);");
+        writeFileSync(wrapperPath, wrapperSource);
+
+        write(
+            "node_modules/vitest/node.mjs",
+            `export const parseCLI = (argv) => ({ filter: [], options: { changed: argv.includes("--changed") } });`,
+        );
+        git("add", "--all");
+        git("commit", "--quiet", "--message", "base");
+
+        const withChanged = wrapper(["--changed"]);
+        expect(withChanged.status).toBe(0);
+        expect(withChanged.stdout).not.toContain(`port ${port} held`);
+
+        const wholeRun = wrapper([]);
+        expect(wholeRun.status).toBe(0);
+        expect(wholeRun.stdout).toContain(`port ${port} held`);
     });
 });
 

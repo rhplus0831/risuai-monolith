@@ -86,14 +86,16 @@ See [Recipes](#recipes) for commands, `util/agentTest.mjs` for flags and
 The Vitest wrapper calls `gateScope` when there are no Vitest arguments and neither `--all` nor `--whole`. Wrapper flags
 such as `--force` and `--no-rerun` still allow narrowing. A change confined to `src/` or `server/` can skip tests on the
 other side. Tests that read the changed side, including through test helpers, stay. See `util/agentTestScope.mjs` for
-what counts since the merge base with `dev` (else `origin/dev`). On `dev`, in CI, or when Git cannot read the change,
-the gate runs whole. The wrapper prints the scope and keys the cache by it. `--whole` forces every gate test and rejects
-Vitest arguments and `--all`.
+what counts since the merge base with `stage` (`origin/stage`, else `dev` or `origin/dev`). On the active base branch,
+in CI, or when Git cannot read the change, the gate runs whole. The wrapper prints the scope and keys the cache by it.
+`--whole` forces every gate test and rejects Vitest arguments and `--all`.
 
-1. The wrapper uses `workingTreeFiles` and `programKey` from `util/typeCheckCache.mjs`. Every listed file counts,
-   including docs and untracked files. A hit replays before either lock. The key must still match to cache a new run.
-2. Vitest runs without a file filter, including a narrowed gate, wait up to 15 minutes for the machine-wide lock
-   (`acquireLock`), then proceed without it. `--no-lock` skips the wait. See the
+1. The wrapper uses `workingTreeFiles` and `programKey` from `util/typeCheckCache.mjs`. Inert docs and Markdown outside
+   code/fixture roots do not invalidate the key (`docs/structure/ownership.json` stays in the key). `--changed` runs
+   also key by resolved `HEAD` (and `<rev>` when given). A hit replays before either lock, and the key must still match
+   to cache a new run.
+2. Vitest runs without a file filter, `--changed`, or `--related` (including a narrowed gate) wait up to 15 minutes for
+   the machine-wide lock (`acquireLock`), then proceed without it. `--no-lock` skips the wait. See the
    [parallel run timings](../reports/measurements/toolchain/test-suite-lock-2026-10-30.md).
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
    `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`. The wrapper waits for the child exit code to print the
@@ -117,12 +119,13 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 ## State
 
-- `node_modules/.cache/agent-test/<args hash>.json` holds the last result for those arguments, including failures. The
-  wrapper replays it only for a matching key.
+- `<git common dir>/agent-test-cache/<key>.json` shares cached run results (including failures) across worktrees with a
+  14-day retention window, and `last-<args hash>.json` keeps the last duration baseline for `slowerLine`. Cache writes
+  are atomic and non-fatal when the cache directory is read-only.
 - `node_modules/.cache/agent-test/flaky.jsonl` (`FLAKY_LOG`) holds one JSON line per reported failure from a file that
   passed on rerun. Its tree is `null` when the wrapper cannot compute cache inputs.
 - The wrapper listens on port 6198 (`GATE_LOCK_PORT`) while it holds the machine-wide lock for a run without a file
-  filter.
+  filter, `--changed`, or `--related`.
 
 ## Coupling
 
@@ -147,21 +150,23 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 
 ## Recipes
 
-| Need                | Agent command                                         |
-| ------------------- | ----------------------------------------------------- |
-| Default gate        | `pnpm --silent test:agent`                            |
-| Focused gate tests  | `pnpm --silent test:agent <files or directories>`     |
-| Expected failure    | `pnpm --silent test:agent --force --no-rerun <file>`  |
-| Entire gate         | `pnpm --silent test:agent --whole`                    |
-| Affected slow tests | `pnpm --silent test:agent --tags-filter=slow <files>` |
-| Fast and slow tests | `pnpm --silent test:agent --all [files]`              |
-| Browser specs       | [Browser commands](playwright-harness.md#recipes)     |
-| CPU load on Linux   | `pnpm --silent test:overload <files>`                 |
-| Test inventory      | `pnpm check:tests`                                    |
-| Test file sizes     | `pnpm check:tests --report`                           |
+| Need                  | Agent command                                         |
+| --------------------- | ----------------------------------------------------- |
+| Default gate          | `pnpm --silent test:agent`                            |
+| Focused gate tests    | `pnpm --silent test:agent <files or directories>`     |
+| Uncommitted / changed | `pnpm --silent test:agent --changed`                  |
+| Expected failure      | `pnpm --silent test:agent --force --no-rerun <file>`  |
+| Entire gate           | `pnpm --silent test:agent --whole`                    |
+| Affected slow tests   | `pnpm --silent test:agent --tags-filter=slow <files>` |
+| Fast and slow tests   | `pnpm --silent test:agent --all [files]`              |
+| Browser specs         | [Browser commands](playwright-harness.md#recipes)     |
+| CPU load on Linux     | `pnpm --silent test:overload <files>`                 |
+| Test inventory        | `pnpm check:tests`                                    |
+| Test file sizes       | `pnpm check:tests --report`                           |
 
-- [V1](../../STRUCTURE.md#verification) requires the bare gate after source edits. `--force` bypasses replay.
-  `--verbose` includes held stderr. See [Human gate](#human-gate) for direct access.
+- [V1](../../STRUCTURE.md#verification) requires the bare gate after source edits (`--changed` follows static imports
+  for fast iteration and does not replace V1). `--force` bypasses replay. `--verbose` includes held stderr. See
+  [Human gate](#human-gate) for direct access.
 - In a fresh worktree with a populated pnpm store, `pnpm install --frozen-lockfile --offline --ignore-scripts` suffices
   for `test:agent`.
 - Before tagging a [slow test](#slow-tests), try a test-specific limit such as `createScriptWorkerPool`'s
@@ -390,6 +395,7 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
   tier. See `src/ts/storage/tests/resourceSyncHydration.test.ts`.
 - Read the assertions in `docs/reports/audits/*/*/probes/`. Some probes pass when the bug is present. Others only record
   measurements.
-- The wrapper keeps its cache in `node_modules/.cache/agent-test/` and `workingTreeId` uses a temporary index outside
-  the checkout. A read-only review brief can allow those writes.
+- The wrapper keeps shared results in `<git common dir>/agent-test-cache/`, `flaky.jsonl` in
+  `node_modules/.cache/agent-test/`, and `workingTreeId` uses a temporary index outside the checkout. A read-only review
+  brief can allow those writes (cache store failures are non-fatal).
 - Stop a background run by its PID. Matching the command text can also stop the calling shell or another worktree's run.

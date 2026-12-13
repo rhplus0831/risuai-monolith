@@ -58,6 +58,9 @@ describe("withoutFilters", () => {
         ["src", "-t", "src", "--tags-filter=!slow"],
         ["--shard=1/2", "path", "server", "-t", "src", "--tags-filter=!slow"],
         ["--shard", "1/2", "src", "-t", "src", "src", "--tags-filter=!slow"],
+        ["--changed", "-t", "src", "--tags-filter=!slow"],
+        ["--changed=HEAD~1", "-t", "src", "--tags-filter=!slow"],
+        ["--changed", "HEAD~1", "-t", "src", "--tags-filter=!slow"],
     ])("preserves the test name and tags for a single file retry of %j", (...args) => {
         const { options } = withoutFilters(args, parseCLI);
         const retry = parseCLI(["vitest", "run", ...options, "src/suite.test.ts"]);
@@ -65,6 +68,7 @@ describe("withoutFilters", () => {
         expect(retry.options.testNamePattern).toBe("src");
         expect(retry.options.tagsFilter).toEqual(["!slow"]);
         expect(retry.options.shard).toBeUndefined();
+        expect(retry.options.changed).toBeUndefined();
     });
 });
 

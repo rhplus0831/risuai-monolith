@@ -90,7 +90,7 @@ export function planRerun(report, maxFiles = MAX_RERUN_FILES) {
 }
 
 /**
- * Retain Vitest options for a single-file retry. Sharding already selected the file.
+ * Retain Vitest options for a single-file retry. Sharding and `--changed` already selected the file.
  * If a file filter also occurs as an option value, ask Vitest which position is positional.
  */
 export function withoutFilters(args, parseCLI) {
@@ -98,7 +98,16 @@ export function withoutFilters(args, parseCLI) {
     const filters = filtersOf(args);
     let removed = 0;
     const options = args.filter((arg, index) => {
-        if (arg === "--shard" || arg.startsWith("--shard=") || args[index - 1] === "--shard") return false;
+        if (
+            arg === "--shard" ||
+            arg.startsWith("--shard=") ||
+            args[index - 1] === "--shard" ||
+            arg === "--changed" ||
+            arg.startsWith("--changed=") ||
+            (args[index - 1] === "--changed" && !arg.startsWith("-"))
+        ) {
+            return false;
+        }
         if (arg !== filters[removed]) return true;
         if (args.includes(arg, index + 1) && filtersOf(args.slice(0, index + 1)).length === removed) return true;
         removed++;

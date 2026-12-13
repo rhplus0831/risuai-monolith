@@ -6,11 +6,12 @@
 // the root) always run.
 //
 // The change is what `pnpm check:changed` counts, found here with this module's own base (`changeBase`)
-// and filter: every path that differs between the merge base with `dev` (else `origin/dev`) and the
-// working tree, plus untracked files. Paths under NEUTRAL are not counted. The whole suite
-// runs when the change has a counted path outside both sides (`shared/`, `public/`, `util/`, a root
-// file), touches both sides, or is empty; on `dev` itself, where a commit moves the base and so drops
-// out of the change; with no `dev` to compare with; and under `CI`.
+// and filter: every path that differs between the merge base with `stage` (else `origin/stage`, falling
+// back to `dev` then `origin/dev` when no `stage` ref exists) and the working tree, plus untracked files.
+// Paths under NEUTRAL are not counted. The whole suite runs when the change has a counted path outside
+// both sides (`shared/`, `public/`, `util/`, a root file), touches both sides, or is empty; on the active
+// base branch (`stage`, or `dev` when no `stage` ref exists), where a commit moves the base and so drops
+// out of the change; with no `stage` or `dev` ref to compare with; and under `CI`.
 //
 // A test of the left-out side stays when a string literal in it names a path of the changed side (an
 // import, a fixture path, a source file read as text), or when it reaches such a file through test
@@ -173,18 +174,25 @@ function changeBase(root) {
     try {
         branch = git(root, ["symbolic-ref", "--quiet", "HEAD"]).trim();
     } catch {
-        // A detached HEAD: its own commits still differ from `dev`.
+        // A detached HEAD: its own commits still differ from the base branch.
     }
-    if (branch === "refs/heads/dev") return { whole: "on dev, where earlier commits are not part of the change" };
-    // Full ref names, as `resolveBase` in `changedChecks.mjs` uses them.
-    for (const ref of ["refs/heads/dev", "refs/remotes/origin/dev"]) {
-        try {
-            return { base: git(root, ["merge-base", "HEAD", ref]).trim() };
-        } catch {
-            // No such ref, or no common history with it: try the next base.
+    for (const [localRef, remoteRef, name] of [
+        ["refs/heads/stage", "refs/remotes/origin/stage", "stage"],
+        ["refs/heads/dev", "refs/remotes/origin/dev", "dev"],
+    ]) {
+        for (const ref of [localRef, remoteRef]) {
+            try {
+                const base = git(root, ["merge-base", "HEAD", ref]).trim();
+                if (branch === localRef) {
+                    return { whole: `on ${name}, where earlier commits are not part of the change` };
+                }
+                return { base };
+            } catch {
+                // No such ref, or no common history with it: try the next base.
+            }
         }
     }
-    return { whole: "no dev branch to measure the change from" };
+    return { whole: "no stage or dev branch to measure the change from" };
 }
 
 /**

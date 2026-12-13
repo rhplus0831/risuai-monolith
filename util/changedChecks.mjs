@@ -2,9 +2,10 @@
 // narrowed to what git says changed.
 // The changed set is every path that differs between the base and the working tree (committed, staged,
 // or not), plus untracked files that `.gitignore` does not hide. The base defaults to the merge base of
-// HEAD and the local `dev` branch (`resolveBase`), so a branch's own commits count and the commits `dev`
-// holds do not, pushed or not. On `dev` itself the base is HEAD: only uncommitted work counts. With no
-// local `dev` it is the merge base with `origin/dev`, and with neither it is HEAD.
+// HEAD and local `stage` (`resolveBase`), with `origin/stage` next, falling back to local `dev` (then
+// `origin/dev`) when no `stage` ref exists, so commits since the base branch count and commits the base
+// holds do not, pushed or not. On the base branch itself, or with none of those refs, the base is HEAD:
+// only uncommitted work counts.
 //   - `format [--write]`: Prettier on the changed files that still exist, `--check` unless `--write`, with
 //     the same cache as `pnpm format:check`. `.prettierignore` still applies, and files Prettier cannot
 //     parse are skipped.
@@ -146,8 +147,8 @@ function git(root, args) {
 
 export function resolveBase(root, base) {
     if (base) return git(root, ["rev-parse", "--verify", `${base}^{commit}`]).trim();
-    // Full ref names: a tag or another ref named `dev` is not the branch.
-    for (const ref of ["refs/heads/dev", "refs/remotes/origin/dev"]) {
+    // Full ref names: a tag or another ref named `stage` or `dev` is not the branch.
+    for (const ref of ["refs/heads/stage", "refs/remotes/origin/stage", "refs/heads/dev", "refs/remotes/origin/dev"]) {
         try {
             return git(root, ["merge-base", "HEAD", ref]).trim();
         } catch {

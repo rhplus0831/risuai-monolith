@@ -226,6 +226,39 @@ describe("resolveBase", () => {
         expect(resolveBase(root, undefined)).toBe(local);
     });
 
+    it("prefers local stage over origin/stage and origin/stage over local dev", () => {
+        const root = mkdtempSync(path.join(os.tmpdir(), "risu-changed-checks-"));
+        roots.push(root);
+        git(root, "init", "--quiet", "--initial-branch=dev");
+        const originStage = commit(root, "origin-stage");
+        git(root, "update-ref", "refs/remotes/origin/stage", originStage);
+        const localStage = commit(root, "local-stage");
+        git(root, "branch", "--quiet", "stage", localStage);
+        const dev = commit(root, "dev");
+        git(root, "checkout", "--quiet", "-b", "work");
+        commit(root, "work");
+
+        expect(resolveBase(root, undefined)).toBe(localStage);
+
+        git(root, "checkout", "--quiet", "dev");
+        expect(resolveBase(root, undefined)).toBe(localStage);
+
+        git(root, "branch", "--quiet", "-D", "stage");
+        expect(resolveBase(root, undefined)).toBe(originStage);
+        git(root, "checkout", "--quiet", "work");
+        expect(resolveBase(root, undefined)).toBe(originStage);
+
+        git(root, "update-ref", "-d", "refs/remotes/origin/stage");
+        expect(resolveBase(root, undefined)).toBe(dev);
+    });
+
+    it("does not take a tag named stage for the branch", () => {
+        const { root, pushed, local } = repository();
+
+        git(root, "tag", "stage", pushed);
+        expect(resolveBase(root, undefined)).toBe(local);
+    });
+
     it("resolves an explicit base to its commit", () => {
         const { root, pushed, work } = repository();
 

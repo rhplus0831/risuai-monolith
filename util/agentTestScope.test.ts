@@ -202,6 +202,44 @@ describe("gateScope", () => {
 
         commit("work");
         git("branch", "--quiet", "-D", "dev");
-        whole(/^scope: whole suite \(no dev branch to measure the change from\)$/);
+        whole(/^scope: whole suite \(no stage or dev branch to measure the change from\)$/);
+    });
+
+    it("measures changes on dev against stage when stage exists, and runs the whole suite on stage itself", () => {
+        const { root, git, write, commit } = repository();
+        git("branch", "--quiet", "stage");
+
+        // On `dev` at the same commit as `stage`, an uncommitted client edit narrows to the client side.
+        write("src/ts/feature.ts", "export const feature = 2;\n");
+        expect(gateScope(root, {})).toMatchObject({
+            excludes: ["--exclude=server/src/tests/store.test.ts"],
+            key: ["--scope=without-server"],
+        });
+
+        // A committed server edit plus an uncommitted client edit on `dev` spans both sides since `stage`.
+        git("checkout", "--", "src/ts/feature.ts");
+        write("server/src/store.ts", "export const store = 2;\n");
+        commit("server change on dev");
+        write("src/ts/feature.ts", "export const feature = 2;\n");
+        const bothSides = gateScope(root, {});
+        expect(bothSides).toMatchObject({ excludes: [], key: [] });
+        expect(bothSides.line).toMatch(
+            /^scope: whole suite \(the change touches both src\/ and server\/; the change since [0-9a-f]{9}\)$/,
+        );
+
+        // Once `stage` fast-forwards to `dev`, a fresh uncommitted server edit on `dev` narrows to the server side.
+        commit("client change on dev");
+        git("branch", "--quiet", "-f", "stage", "dev");
+        write("server/src/store.ts", "export const store = 3;\n");
+        expect(gateScope(root, {})).toMatchObject({
+            excludes: ["--exclude=src/ts/feature.test.ts"],
+            key: ["--scope=without-src"],
+        });
+
+        // On `stage` directly, even a one-sided uncommitted edit runs the whole suite.
+        git("checkout", "--quiet", "stage");
+        const onStage = gateScope(root, {});
+        expect(onStage).toMatchObject({ excludes: [], key: [] });
+        expect(onStage.line).toMatch(/^scope: whole suite \(on stage, /);
     });
 });
