@@ -193,16 +193,19 @@ start the send and handle its callbacks.
 - Install the waiter before posting with request id as command id. Retry on the original connected host with `uncertain`
   for `requestUncertain`. To keep retry identity stable, `parsePost` in `server/src/routes/remoteCommands.ts` rejects
   [ineffective fields](self-host-server.md#remote-command-routes).
-- `waitForHost` checks status after each hello. It polls every `REMOTE_COMMAND_PICKUP_MS` or, while `liveFeedCurrent()`,
-  at twice that interval backing off to 120 s. Any frame resets backoff. A repost answered `uncertain` without a frame
-  gets one pickup interval before status can settle it as uncertain.
+- `waitForHost` checks status after each hello and polls every `REMOTE_COMMAND_PICKUP_MS` (backing off to 120 s while
+  `liveFeedCurrent()`). Any frame resets backoff and status failures. Status 404s while the initial post is pending are
+  ignored. Transient status errors (network, 429, 5xx) retry up to `MAX_VISIBLE_STATUS_FAILURES` while visible (5 s
+  after `done`, `REMOTE_COMMAND_PICKUP_MS` otherwise); hidden failures reconcile on visible. A repost answered
+  `uncertain` without a frame gets one pickup interval first.
 - A `done` frame coalesces status reads. An `uncertain` frame forces a fresh read for reports and rules out later
   success. Refused, expired, cancelled or forgotten frames settle directly. A missing or unknown
   `RemoteSendResult.outcome` leaves even `done` uncertain.
-- Only a missing host or definite relay refusal allows `sendChatOnServer` fallback with the same ids. Require fallback
-  enabled, no Stop, no prior uncertainty and no plugin withheld here. Otherwise report the reason unless stopped.
-  `commandChanged` keeps uncertainty. So do `forgotten`, `unknownCommand`, unanswered posts or reads, `cancelled`
-  without Stop and 60 s of continuous host absence.
+- Only a missing host or definite relay refusal allows `sendChatOnServer` fallback with the same ids (fallback on, no
+  Stop, no prior uncertainty, no withheld plugin). Otherwise report the reason unless stopped. `commandChanged`,
+  `forgotten`, post-settled `unknownCommand`, unanswered posts, exhausted status reads, `cancelled` without Stop and 60
+  s of continuous host absence while `feedConnected` stay uncertain. Skip the uncertain toast when a non-preview foreign
+  generation or chat write lock already indicates progress.
 - With a host result, skip `readRecoveringChat` only when `holdsHostReply` confirms a settled success on a current feed,
   without Stop or uncertainty. The loaded idle chat must cover the tail and hold `sendChat.onEnd`'s `chatRevision` or
   newer in the same incarnation. A failed result plus failed read stays uncertain.
@@ -385,9 +388,9 @@ start the send and handle its callbacks.
 - A tab duplicated between `pagehide` and the next page's claim can share the released job owner id. A killed tab
   without `pagehide` or `wasDiscarded` mints a new id on return and loses saved job recovery. Decision: U1,
   [audit](../reports/audits/finished-plans/job-protocol-2026-10-29.md).
-- A remote send ends uncertain whenever its state cannot be established (a status read that races the post, the sender's
-  own feed down for 60 s, a host result after the end). An ordinary input draft keeps its ids to re-post on Send. A Stop
-  whose chat has left the list sends no generation cancel. Decision: Remote Host plan (slice 4).
+- A remote send ends uncertain whenever its state cannot be established (an unanswered post, exhausted status reads, a
+  host absent from a connected feed for 60 s, or a host result after the end). An ordinary input draft keeps its ids to
+  re-post on Send. A Stop whose chat has left the list sends no generation cancel. Decision: Remote Host plan (slice 4).
 - A host whose command read reached the relay but whose answer was lost runs nothing and reports nothing: the command
   stays `delivered` until the host's next registration notifies it again. Decision: Remote Host plan (slice 3).
 - A notification click whose route is `/` (a payload without a chat route, `safeRoute` in `public/sw.js`) focuses an

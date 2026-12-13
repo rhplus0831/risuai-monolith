@@ -497,6 +497,13 @@ it.each(["uncertain", "forgotten", "unknownCommand", "unanswered post", "unanswe
             } else if (answer !== "unanswered post") {
                 frame("done");
             }
+            if (answer === "unanswered status") {
+                await drain();
+                expect(sending.onEnd).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(5_000);
+                expect(sending.onEnd).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(5_000);
+            }
             await ended(sending, false, endUncertain, true);
             expect(stubs.local).not.toHaveBeenCalled();
             expect(stubs.toast).toHaveBeenCalledExactlyOnceWith(
@@ -1252,25 +1259,39 @@ it("forgets a non-retryable action's host after an uncertain result or a thrown 
 });
 
 it("ends uncertain only after the host has been continuously absent for sixty seconds", async () => {
-    for (const fallback of [false, true]) {
-        clearCalls();
-        remote.remoteSendFallback.set(fallback);
-        handoff.replaceConnectedClients([hostClient]);
-        const sending = start();
+    const feed = await import("./eventFeed");
+    const stopFeed = startTestFeed(feed);
+    try {
         await drain();
-        expect(posts()).toHaveLength(1);
-        handoff.replaceConnectedClients([]);
-        await vi.advanceTimersByTimeAsync(59_999);
-        expect(sending.onEnd).not.toHaveBeenCalled();
-        handoff.replaceConnectedClients([hostClient]);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(sending.onEnd).not.toHaveBeenCalled();
-        handoff.replaceConnectedClients([]);
-        await vi.advanceTimersByTimeAsync(59_999);
-        expect(sending.onEnd).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        await ended(sending, false, endUncertain, true);
-        expect(stubs.local).not.toHaveBeenCalled();
+        const socket = FakeSocket.instances.at(-1)!;
+        socket.open();
+        socket.frame({ type: "hello", epoch: EPOCH, streaming: [], memoryTasks: [], clients: [hostClient] });
+        await drain();
+        for (const fallback of [false, true]) {
+            clearCalls();
+            remote.remoteSendFallback.set(fallback);
+            socket.frame({ type: "clients", clients: [hostClient] });
+            const sending = start();
+            await drain();
+            expect(posts()).toHaveLength(1);
+            socket.frame({ type: "clients", clients: [] });
+            for (let at = 15_000; at < 60_000; at += 15_000) setTimeout(() => socket.frame({ type: "ping" }), at);
+            await vi.advanceTimersByTimeAsync(59_999);
+            expect(sending.onEnd).not.toHaveBeenCalled();
+            socket.frame({ type: "clients", clients: [hostClient] });
+            await vi.advanceTimersByTimeAsync(1);
+            expect(sending.onEnd).not.toHaveBeenCalled();
+            socket.frame({ type: "clients", clients: [] });
+            for (let at = 15_000; at < 60_000; at += 15_000) setTimeout(() => socket.frame({ type: "ping" }), at);
+            await vi.advanceTimersByTimeAsync(59_999);
+            expect(sending.onEnd).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            await ended(sending, false, endUncertain, true);
+            expect(stubs.local).not.toHaveBeenCalled();
+        }
+    } finally {
+        stopFeed();
+        vi.unstubAllGlobals();
     }
 });
 
@@ -1348,3 +1369,176 @@ it.each(definiteAnswers)(
         }
     },
 );
+
+it("retries transient status poll errors and ignores 404 while the initial post is still in flight", async () => {
+    const post = deferred<Response>();
+    postAnswer = () => post.promise;
+    let statusCalls = 0;
+    statusAnswer = () => {
+        statusCalls++;
+        if (statusCalls === 1) return Response.json({ error: "unknownCommand" }, { status: 404 });
+        if (statusCalls === 2) return Promise.reject(new Error("offline"));
+        if (statusCalls === 3) return Response.json({ error: "unavailable" }, { status: 503 });
+        if (statusCalls === 4) return Response.json(state("running"));
+        if (statusCalls === 5) return Response.json({ error: "rate limited" }, { status: 429 });
+        return Response.json(state("done", success));
+    };
+    const sending = start();
+    await drain();
+    expect(posts()).toHaveLength(1);
+
+    // A hello-triggered status read racing the in-flight POST gets 404 and must not fail the send.
+    remote.reconcileRemoteSends(EPOCH);
+    await drain();
+    expect(statusReads()).toHaveLength(1);
+    expect(sending.onEnd).not.toHaveBeenCalled();
+
+    post.resolve(Response.json(state("queued")));
+    await drain();
+
+    // Two consecutive transient visible status errors (network error + 503) do not settle as uncertain.
+    await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
+    expect(statusReads()).toHaveLength(2);
+    expect(sending.onEnd).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
+    expect(statusReads()).toHaveLength(3);
+    expect(sending.onEnd).not.toHaveBeenCalled();
+
+    // A healthy status resets the failure streak; a later transient 429 on `done` retries promptly.
+    await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
+    expect(statusReads()).toHaveLength(4);
+    expect(sending.onEnd).not.toHaveBeenCalled();
+
+    frame("done");
+    await drain();
+    expect(statusReads()).toHaveLength(5);
+    expect(sending.onEnd).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusReads()).toHaveLength(6);
+    await ended(sending, true, endSuccess);
+    silent();
+});
+
+it("does not burn status failure retries while hidden and reconciles immediately on return to visible", async () => {
+    let visibility: DocumentVisibilityState = "hidden";
+    const visSpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    try {
+        statusAnswer = () => Promise.reject(new Error("suspended"));
+        const sending = start();
+        await drain();
+        for (let i = 0; i < 4; i++) {
+            await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
+            expect(sending.onEnd).not.toHaveBeenCalled();
+        }
+        expect(statusReads()).toHaveLength(4);
+
+        statusAnswer = () => Response.json(state("done", success));
+        visibility = "visible";
+        document.dispatchEvent(new Event("visibilitychange"));
+        await ended(sending, true, endSuccess);
+        expect(statusReads()).toHaveLength(5);
+        silent();
+    } finally {
+        visSpy.mockRestore();
+    }
+});
+
+it("does not count sender feed disconnection toward the 60-second host absence timeout", async () => {
+    const feed = await import("./eventFeed");
+    const stopFeed = startTestFeed(feed);
+    try {
+        await drain();
+        const socket = FakeSocket.instances.at(-1)!;
+        socket.open();
+        socket.frame({ type: "hello", epoch: EPOCH, streaming: [], memoryTasks: [], clients: [hostClient] });
+        await drain();
+
+        const sending = start();
+        await drain();
+        expect(posts()).toHaveLength(1);
+
+        // Sender's own feed disconnects, wiping connectedClients while feedConnected becomes false.
+        socket.close();
+        await drain();
+        expect(sending.onEnd).not.toHaveBeenCalled();
+
+        // Staying disconnected past HOST_ABSENCE_MS keeps waiting instead of falsely ending uncertain.
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(sending.onEnd).not.toHaveBeenCalled();
+
+        // Reconnect hello reconciles and settles the completed command cleanly.
+        statusAnswer = () => Response.json(state("done", success));
+        window.dispatchEvent(new Event("online"));
+        await vi.advanceTimersByTimeAsync(250);
+        await drain();
+        const reconnected = FakeSocket.instances.at(-1)!;
+        reconnected.open();
+        reconnected.frame({ type: "hello", epoch: EPOCH, streaming: [], memoryTasks: [], clients: [hostClient] });
+        await ended(sending, true, endSuccess);
+        silent();
+    } finally {
+        stopFeed();
+        vi.unstubAllGlobals();
+    }
+});
+
+it("suppresses the uncertain toast when a non-preview foreign generation or chat lock is active", async () => {
+    const progress = await import("../process/generationProgress.svelte");
+    const chats = await import("../storage/chatStore.svelte");
+    const remoteSendText = languageEnglish.serverJob.remoteSend;
+
+    try {
+        // Active non-preview foreign generation on this chat suppresses the redundant uncertain toast.
+        progress.noteGenerationFrame({
+            state: "running",
+            jobId: "job-1",
+            characterId: target.chaId,
+            chatId: target.chatId,
+            clientId: hostClient.clientId,
+            kind: "send",
+            startedAt: 100,
+            at: 100,
+        });
+        postAnswer = () => Promise.reject(new Error("post answer lost"));
+        await ended(start(), false, endUncertain, true);
+        expect(stubs.local).not.toHaveBeenCalled();
+        silent();
+
+        // Preview-only or another chat's foreign job still shows the uncertain toast.
+        clearCalls();
+        progress.resetGenerationProgress();
+        progress.noteGenerationFrame({
+            state: "running",
+            jobId: "job-preview",
+            characterId: target.chaId,
+            chatId: target.chatId,
+            clientId: hostClient.clientId,
+            kind: "preview",
+            startedAt: 100,
+            at: 100,
+        });
+        progress.noteGenerationFrame({
+            state: "running",
+            jobId: "job-other",
+            characterId: target.chaId,
+            chatId: "other-chat",
+            clientId: hostClient.clientId,
+            kind: "send",
+            startedAt: 100,
+            at: 100,
+        });
+        await ended(start(), false, endUncertain, true);
+        expect(stubs.toast).toHaveBeenCalledExactlyOnceWith(`Remote send through Desk: ${remoteSendText.uncertain}`);
+
+        // A server generation write lock on this chat also suppresses the uncertain toast.
+        clearCalls();
+        progress.resetGenerationProgress();
+        vi.mocked(chats.lockedChatKeys).mockReturnValueOnce(new Set([`${target.chaId}\u0000${target.chatId}`]));
+        await ended(start(), false, endUncertain, true);
+        silent();
+    } finally {
+        progress.resetGenerationProgress();
+    }
+});

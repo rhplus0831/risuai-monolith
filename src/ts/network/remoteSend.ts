@@ -18,7 +18,7 @@ import { connectedClients, hostTargets } from "./handoff";
 import { preference } from "./preference";
 import { pluginsWithheldHere } from "../plugins/devicePlugins";
 import { hostMode } from "./remoteHost";
-import { liveFeedCurrent } from "./eventFeed";
+import { feedConnected, liveFeedCurrent } from "./eventFeed";
 
 /**
  * Routes composer sends, Continue and in-place rerolls with caller-owned request ids through a host
@@ -26,8 +26,12 @@ import { liveFeedCurrent } from "./eventFeed";
  * stays pinned through preflight, relay reconciliation and any definite-failure fallback, which never runs while a
  * plugin is withheld here (`devicePlugins.ts`): this tab would send without it. Progress
  * frames keep the wait live; result-bearing terminal frames wake HTTP status reads, while frame-only
- * terminal states settle directly. An uncertain transition cannot be upgraded by a later result. Stop cancels both the command and the generation request without creating a local job.
- * Send, store and alert modules load only inside the adapter, keeping the feed's import graph light.
+ * terminal states settle directly. Transient status-read errors retry across brief blips and hidden-tab
+ * pauses, and host absence counts only while this tab's own feed is connected. An uncertain transition
+ * cannot be upgraded by a later result, and its toast is skipped when a foreign generation or chat lock
+ * already indicates active progress. Stop cancels both the command and the generation request without
+ * creating a local job. Send, store and alert modules load only inside the adapter, keeping the feed's
+ * import graph light.
  */
 export const remoteSend = preference<boolean>("risu-remote-send", false);
 export const remoteSendHost = preference<string>("risu-remote-send-host", "");
@@ -35,6 +39,8 @@ export const remoteSendFallback = preference<boolean>("risu-remote-send-fallback
 
 const REQUEST_DEADLINE_MS = 15_000;
 const HOST_ABSENCE_MS = 60_000;
+const MAX_VISIBLE_STATUS_FAILURES = 3;
+const DONE_RETRY_MS = 5_000;
 type EligibleSend = ServerSendArg & { requestId: string };
 type StateFrame = Extract<EventFeedFrame, { type: "remoteCommandState" }>;
 type Waiter = { epoch: string; frame: (frame: StateFrame) => void; reconcile: () => void };
@@ -71,9 +77,10 @@ export function reconcileRemoteSends(epoch: string): void {
 }
 
 async function loadSend() {
-    const [generation, jobs, chats, auth, transport, alerts] = await Promise.all([
+    const [generation, jobs, progress, chats, auth, transport, alerts] = await Promise.all([
         import("../process/serverGeneration"),
         import("../process/serverCommands"),
+        import("../process/generationProgress.svelte"),
         import("../storage/chatStore.svelte"),
         import("../storage/serverAuth"),
         import("./generationJobs"),
@@ -83,6 +90,7 @@ async function loadSend() {
         sendChatOnServer: generation.sendChatOnServer,
         prepareServerJob: jobs.prepareServerJob,
         readRecoveringChat: jobs.readRecoveringChat,
+        runningGenerations: progress.runningGenerations,
         chats,
         authFetch: auth.authFetch,
         clientId: transport.generationClientId(),
@@ -201,6 +209,7 @@ async function waitForHost(
     let repostUntil = post && arg.requestUncertain ? dispatchedAt + REMOTE_COMMAND_PICKUP_MS : 0;
     let heldUncertain: RemoteCommandStatusAnswer | undefined;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let doneRetryTimer: ReturnType<typeof setTimeout> | undefined;
     let absenceTimer: ReturnType<typeof setTimeout> | undefined;
     let stopping: Promise<ServerSendResult> | undefined;
     let wake: (() => void) | undefined;
@@ -214,6 +223,8 @@ async function waitForHost(
     let statusQueued = false;
     let doneObserved = false;
     let pollStep = 0;
+    let statusFailures = 0;
+    let retryOnVisible = false;
     const readStatus = (transition = false): Promise<RelayReply> => {
         // Uncertainty owns a fresh read at that transition, even when another read is pending.
         if (!transition && statusRead) return statusRead;
@@ -228,6 +239,8 @@ async function waitForHost(
     };
     const reconcile = () => {
         if (ended || statusQueued || uncertainFrame) return;
+        clearTimeout(doneRetryTimer);
+        doneRetryTimer = undefined;
         statusQueued = true;
         enqueue({ kind: "status", reply: readStatus() });
     };
@@ -236,8 +249,9 @@ async function waitForHost(
         reconcile,
         frame: (frame) => {
             frameSeen = true;
+            statusFailures = 0;
+            retryOnVisible = false;
             pollStep = 0;
-            clearTimeout(pollTimer);
             poll();
             if (frame.state === "uncertain") {
                 if (uncertainFrame) return;
@@ -256,15 +270,37 @@ async function waitForHost(
             }
         },
     };
-    const poll = () => {
-        const delay = liveFeedCurrent()
-            ? Math.min(REMOTE_COMMAND_PICKUP_MS * 2 ** (pollStep + 1), 120_000)
-            : REMOTE_COMMAND_PICKUP_MS;
+    const poll = (nextDelay?: number) => {
+        clearTimeout(pollTimer);
+        const delay =
+            nextDelay ??
+            (liveFeedCurrent()
+                ? Math.min(REMOTE_COMMAND_PICKUP_MS * 2 ** (pollStep + 1), 120_000)
+                : REMOTE_COMMAND_PICKUP_MS);
         pollTimer = setTimeout(() => {
             pollStep = Math.min(pollStep + 1, 2);
             reconcile();
             poll();
         }, delay);
+    };
+    const retryTransientStatus = (): boolean => {
+        if (arg.signal?.aborted) return false;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+            retryOnVisible = true;
+            return true;
+        }
+        if (++statusFailures >= MAX_VISIBLE_STATUS_FAILURES) return false;
+        if (doneObserved) {
+            clearTimeout(doneRetryTimer);
+            doneRetryTimer = setTimeout(() => {
+                doneRetryTimer = undefined;
+                reconcile();
+            }, DONE_RETRY_MS);
+        } else {
+            pollStep = 0;
+            poll(REMOTE_COMMAND_PICKUP_MS);
+        }
+        return true;
     };
     let finishStopped: (end: RelayEnd) => void;
     const stopped = new Promise<RelayEnd>((resolve) => {
@@ -321,7 +357,10 @@ async function waitForHost(
             }
             if (ended) break;
             if ("error" in reply) {
-                return { kind: reply.error instanceof ResourceEpochMismatchError ? "epoch" : "uncertain" };
+                if (reply.error instanceof ResourceEpochMismatchError) return { kind: "epoch" };
+                if (uncertainFrame && frame !== uncertainFrame) continue;
+                if (event.kind === "status" && !frame && retryTransientStatus()) continue;
+                return { kind: "uncertain" };
             }
             if (uncertainFrame && frame !== uncertainFrame) continue;
             if (event.kind === "post") postPending = false;
@@ -337,8 +376,15 @@ async function waitForHost(
                 )
                     return { kind: "definite", reason: answer.error };
             }
+            if (event.kind === "status" && !frame && !reply.ok) {
+                // A hello-triggered status read can reach the relay before the initial POST does.
+                if (postPending && reply.status === 404) continue;
+                if ((reply.status === 429 || reply.status >= 500) && retryTransientStatus()) continue;
+            }
             if (!reply.ok || !isPlainObject(answer) || !REMOTE_COMMAND_STATES.some((state) => state === answer.state))
                 return { kind: "uncertain" };
+            statusFailures = 0;
+            retryOnVisible = false;
             const status = answer as RemoteCommandStatusAnswer;
             if (frame?.state === "uncertain") {
                 // The read is for this transition's reports, never for a later successful outcome.
@@ -370,13 +416,27 @@ async function waitForHost(
     };
     // Install before dispatch: the host's first frame may beat the POST response.
     waiters.set(arg.requestId, waiter);
-    const unsubscribe = connectedClients.subscribe((clients) => {
-        const present = clients.some((client) => client.clientId === remembered.hostId && client.host === true);
+    const syncHostPresence = () => {
+        // Sender feed retirement clears connectedClients; only count host absence while our feed is connected.
+        const present =
+            !get(feedConnected) ||
+            get(connectedClients).some((client) => client.clientId === remembered.hostId && client.host === true);
         if (present) {
             clearTimeout(absenceTimer);
             absenceTimer = undefined;
-        } else absenceTimer ??= setTimeout(() => enqueue({ kind: "absent" }), HOST_ABSENCE_MS);
-    });
+        } else {
+            absenceTimer ??= setTimeout(() => enqueue({ kind: "absent" }), HOST_ABSENCE_MS);
+        }
+    };
+    const unsubscribeClients = connectedClients.subscribe(syncHostPresence);
+    const unsubscribeFeed = feedConnected.subscribe(syncHostPresence);
+    const onVisibilityChange = () => {
+        if (document.visibilityState === "visible" && (retryOnVisible || doneObserved)) {
+            retryOnVisible = false;
+            reconcile();
+        }
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
     arg.signal?.addEventListener("abort", onAbort, { once: true });
     try {
         if (post)
@@ -397,8 +457,11 @@ async function waitForHost(
         ended = true;
         wake?.();
         clearTimeout(pollTimer);
+        clearTimeout(doneRetryTimer);
         clearTimeout(absenceTimer);
-        unsubscribe();
+        unsubscribeClients();
+        unsubscribeFeed();
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
         arg.signal?.removeEventListener("abort", onAbort);
         if (waiters.get(arg.requestId) === waiter) waiters.delete(arg.requestId);
     }
@@ -414,6 +477,24 @@ export async function sendChatRemotely(arg: EligibleSend): Promise<ServerSendRes
         // These actions get a fresh request id on each press, whatever their previous outcome.
         if (!arg.input || arg.continue === true) commands.delete(arg.requestId);
     }
+}
+
+/** Whether a non-preview foreign generation or server write lock already shows active progress for this chat. */
+function chatHasRunningForeignJob(modules: SendModules, ref: ChatRef): boolean {
+    if (
+        modules
+            .runningGenerations()
+            .some(
+                (entry) =>
+                    entry.characterId === ref.chaId &&
+                    entry.chatId === ref.chatId &&
+                    entry.clientId !== modules.clientId &&
+                    entry.kind !== "preview" &&
+                    entry.kind !== "previewPrompt",
+            )
+    )
+        return true;
+    return modules.chats.lockedChatKeys().has(`${ref.chaId}\u0000${ref.chatId}`);
 }
 
 /** A current feed may already have installed the reply in this chat's full or tail view. */
@@ -554,7 +635,7 @@ async function runRemoteSend(arg: EligibleSend): Promise<ServerSendResult> {
         }
         if (end.kind === "definite") return await definite(end.reason);
         if (end.kind === "uncertain") {
-            toast(language.serverJob.remoteSend.uncertain);
+            if (!chatHasRunningForeignJob(modules, ref)) toast(language.serverJob.remoteSend.uncertain);
             return uncertain();
         }
         const result = end.result;
