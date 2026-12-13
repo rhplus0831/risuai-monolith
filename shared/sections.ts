@@ -323,6 +323,8 @@ export const SECTION_FIELDS = {
         "contextMeterLookahead",
         "loreBudgetStop",
         "generationProgressWindow",
+        "progressIndicatorPosition",
+        "chatNavStyle",
     ],
 } as const satisfies Record<SectionKind, readonly (keyof Database)[]>;
 

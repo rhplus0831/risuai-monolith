@@ -67,6 +67,7 @@ for (const child of [
 import { language } from "src/lang";
 import { selectChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { hypaV3ProgressStore, memoryProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
 
@@ -316,5 +317,24 @@ describe("the memory progress overlay in App", () => {
         // A blocking run of the same job has no stop control.
         setRuns(run("A", "r3", chatK, { done: 1, total: 4 }));
         expect(stopButton()).toBeNull();
+    });
+
+    it("positions the collapsed memory pill at bottom-right by default and follows progressIndicatorPosition", () => {
+        setRuns(run("A", "r1", chatK, { done: 1, total: 3 }));
+        expect(collapsed()?.dataset.progressPosition).toBe("bottom-right");
+        expect(collapsed()?.className).toContain("bottom-20");
+        expect(collapsed()?.className).toContain("right-4");
+
+        settings.ui.progressIndicatorPosition = "bottom-left";
+        flushSync();
+        expect(collapsed()?.dataset.progressPosition).toBe("bottom-left");
+        expect(collapsed()?.className).toContain("bottom-20");
+        expect(collapsed()?.className).toContain("left-4");
+
+        settings.ui.progressIndicatorPosition = "top-right";
+        flushSync();
+        expect(collapsed()?.dataset.progressPosition).toBe("top-right");
+        expect(collapsed()?.className).toContain("top-4");
+        expect(collapsed()?.className).toContain("right-4");
     });
 });

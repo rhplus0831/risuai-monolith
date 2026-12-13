@@ -508,7 +508,11 @@ export const languageEnglish = {
         loreBudgetStop:
             "Pauses chat-screen sends, continues, and rerolls before calling the model if the lorebook token limit drops activated entries. Plugins, auto mode, commands, and `@@ignore_on_max_context` entries are never paused.",
         generationProgressWindow:
-            "Shows a small floating window at the top right listing replies currently generating on the server, including stage, elapsed time, and streaming token count/speed.",
+            "Shows a small floating window listing replies currently generating on the server, including stage, elapsed time, and streaming token count/speed.",
+        progressIndicatorPosition:
+            "Choose where the generation progress window and memory progress indicator appear on screen.",
+        chatNavStyle:
+            "Choose where and how the chat message navigation bar (top, previous, turn, next, bottom) is arranged.",
         halfStreaming:
             "Requests streaming in the background even when Response Streaming is off, so the progress window can show token count and speed while still revealing the reply only once complete.\n\n" +
             "Like Response Streaming, plugin after-request replacers do not run, but banned-script and minimum-length checks still retry within your retry count. Non-streaming models work as usual.",
@@ -2378,6 +2382,17 @@ export const languageEnglish = {
     contextMeterLookahead: "Mark the Background Summary Point",
     loreBudgetStop: "Stop a send when lorebook entries are left out",
     generationProgressWindow: "Show the generation progress window",
+    progressIndicatorPosition: "Progress Indicator Position",
+    progressIndicatorPositions: {
+        "bottom-right": "Bottom right",
+        "top-right": "Top right",
+        "bottom-left": "Bottom left",
+    },
+    chatNavStyle: "Chat Navigation Bar Layout",
+    chatNavStyles: {
+        "top-right": "Top right (horizontal)",
+        "right-middle": "Right center (vertical)",
+    },
     generationProgress: {
         collapse: "Collapse generation progress",
         expand: "Expand generation progress",

@@ -360,6 +360,24 @@ describe("settings page sections", () => {
         expect(item?.condition).toBeUndefined();
     });
 
+    it("offers progress indicator position and chat nav layout selects on the Interaction page", () => {
+        const inputItems = interactionSettingsSections.find((entry) => entry.id === "interaction.input")!.items;
+        const position = inputItems.find((entry) => entry.id === "interaction.progressIndicatorPosition");
+        expect(position).toMatchObject({ type: "select", bindKey: "progressIndicatorPosition" });
+        expect(position?.condition).toBeUndefined();
+        expect(position?.options?.selectOptions?.map(({ value }) => value)).toEqual([
+            "bottom-right",
+            "top-right",
+            "bottom-left",
+        ]);
+
+        const navItems = interactionSettingsSections.find((entry) => entry.id === "interaction.chatNavigation")!.items;
+        const navStyle = navItems.find((entry) => entry.id === "interaction.chatNavStyle");
+        expect(navStyle).toMatchObject({ type: "select", bindKey: "chatNavStyle" });
+        expect(navStyle?.condition).toBeUndefined();
+        expect(navStyle?.options?.selectOptions?.map(({ value }) => value)).toEqual(["top-right", "right-middle"]);
+    });
+
     it("offers the lore budget checkbox in Interaction input independently of the context meter", () => {
         const section = interactionSettingsSections.find((entry) => entry.id === "interaction.input")!;
         const item = section.items.find((entry) => entry.id === "interaction.loreBudgetStop");

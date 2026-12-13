@@ -170,6 +170,24 @@ export function resolveSendKeyMode(
     return (isMobile ? ui.sendKeyMobile : ui.sendKeyDesktop) ?? (ui.sendWithEnter === false ? "shiftEnter" : "enter");
 }
 
+export const PROGRESS_INDICATOR_POSITIONS = ["bottom-right", "top-right", "bottom-left"] as const;
+export type ProgressIndicatorPosition = (typeof PROGRESS_INDICATOR_POSITIONS)[number];
+export const DEFAULT_PROGRESS_INDICATOR_POSITION: ProgressIndicatorPosition = "bottom-right";
+
+export function resolveProgressIndicatorPosition(value: unknown): ProgressIndicatorPosition {
+    return PROGRESS_INDICATOR_POSITIONS.includes(value as ProgressIndicatorPosition)
+        ? (value as ProgressIndicatorPosition)
+        : DEFAULT_PROGRESS_INDICATOR_POSITION;
+}
+
+export const CHAT_NAV_STYLES = ["top-right", "right-middle"] as const;
+export type ChatNavStyle = (typeof CHAT_NAV_STYLES)[number];
+export const DEFAULT_CHAT_NAV_STYLE: ChatNavStyle = "top-right";
+
+export function resolveChatNavStyle(value: unknown): ChatNavStyle {
+    return CHAT_NAV_STYLES.includes(value as ChatNavStyle) ? (value as ChatNavStyle) : DEFAULT_CHAT_NAV_STYLE;
+}
+
 /**
  * The legacy flat view assembled from settings, content records, and chat state for plugins and
  * server jobs. `shared/sections.ts` defines field ownership and forwarding; tab snapshots built by
@@ -722,8 +740,12 @@ export interface Database {
      * it off for that chat; both are read through `wantsLoreBudgetStop`.
      */
     loreBudgetStop: boolean;
-    /** Whether the top-right window lists running server replies and their generation progress. */
+    /** Whether the floating window lists running server replies and their generation progress. */
     generationProgressWindow: boolean;
+    /** Screen corner for the generation progress window and memory progress indicator. */
+    progressIndicatorPosition: ProgressIndicatorPosition;
+    /** Placement and orientation of the floating chat navigation bar (`data-chat-nav`). */
+    chatNavStyle: ChatNavStyle;
 }
 
 /** Parameter fields retained in saved `seperateParameters` records and preset files. */

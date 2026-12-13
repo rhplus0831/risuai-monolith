@@ -179,8 +179,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   [terminal and reload notices](global-api.md#terminal-and-reload-notices). See
   [headless host](build-test-platforms.md#headless-host).
 - `src/lib/Others/GenerationProgressWindow.svelte`: the [live feed](live-updates.md#feed-connection)'s non-preview jobs.
-  Its header covers settings, ordering and navigation. `App` passes `memoryProgressShown` for placement below the memory
-  progress overlay.
+  Its header covers settings, ordering and navigation. Both it and `HypaV3Progress.svelte` follow
+  `settings.ui.progressIndicatorPosition` (`bottom-right` by default, or `top-right` / `bottom-left`), and `App` passes
+  `memoryProgressShown` so the two stack without overlapping.
 - `src/ts/gui/lazyComponent.svelte.ts` (`lazyComponent`): a component whose import starts on first read and stays
   cached. A failed import is logged and retried on the next read. `App`, `ChatScreen`, `Sidebar`, `AlertComp`,
   `Settings.svelte`, and the playground menu mount rarely used screens through it.

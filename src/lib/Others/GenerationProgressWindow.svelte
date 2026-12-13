@@ -16,6 +16,7 @@
     import { chatEntry, currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
+    import { resolveProgressIndicatorPosition } from "../../../shared/database.ts";
     import type { GenerationProgressEntry } from "../../../shared/events.ts";
 
     /**
@@ -25,7 +26,9 @@
      * other-device name, output token count, and speed. A row opens its chat through `openPinnedChat`;
      * there is no Stop button here.
      *
-     * `memoryProgressShown` moves this window below the memory pill so the two never overlap.
+     * Placement follows `settings.ui.progressIndicatorPosition` (defaulting to bottom-right, cleared
+     * above the composer's bottom action row). `memoryProgressShown` stacks this window next to the
+     * memory progress pill so the two never overlap.
      * Collapsed state lives only in component memory and starts collapsed below 768 px at mount.
      */
     let { memoryProgressShown = false }: { memoryProgressShown?: boolean } = $props();
@@ -47,6 +50,22 @@
     });
     const shown = $derived(settings.ui.generationProgressWindow && listed.length > 0);
     const serverNow = $derived(generationServerNow(now));
+    const position = $derived(resolveProgressIndicatorPosition(settings.ui.progressIndicatorPosition));
+    const isBottom = $derived(position !== "top-right");
+    const positionClass = $derived(
+        position === "top-right"
+            ? memoryProgressShown
+                ? "right-4 top-[4.5rem]"
+                : "right-4 top-4"
+            : `${position === "bottom-left" ? "left-4" : "right-4"} ${memoryProgressShown ? "bottom-[8.5rem]" : "bottom-20"}`,
+    );
+    const listMaxHeightClass = $derived(
+        isBottom
+            ? memoryProgressShown
+                ? "max-h-[min(24rem,calc(100dvh-12rem))]"
+                : "max-h-[min(24rem,calc(100dvh-8.5rem))]"
+            : "max-h-[min(24rem,calc(100dvh-8rem))]",
+    );
 
     $effect(() => {
         if (!shown) return;
@@ -74,9 +93,10 @@
 {#if shown}
     <aside
         aria-label={language.generationProgress.windowLabel}
-        class="fixed right-4 z-40 max-w-[calc(100vw-2rem)] border border-darkborderc bg-darkbg text-textcolor shadow-lg {collapsed
+        data-progress-position={position}
+        class="fixed z-40 max-w-[calc(100vw-2rem)] border border-darkborderc bg-darkbg text-textcolor shadow-lg {positionClass} {collapsed
             ? 'rounded-full'
-            : 'rounded-lg'} {memoryProgressShown ? 'top-[4.5rem]' : 'top-4'}"
+            : 'rounded-lg'}"
     >
         {#if collapsed}
             <button
@@ -88,7 +108,11 @@
             >
                 <span>{language.generationProgress.jobs.replace("{count}", () => String(listed.length))}</span>
                 <span class="tabular-nums text-textcolor2">{elapsed(listed[0])}</span>
-                <ChevronDownIcon size={16} />
+                {#if isBottom}
+                    <ChevronUpIcon size={16} />
+                {:else}
+                    <ChevronDownIcon size={16} />
+                {/if}
             </button>
         {:else}
             <div class="w-72 max-w-full">
@@ -103,10 +127,14 @@
                         aria-expanded="true"
                         onclick={() => (collapsed = true)}
                     >
-                        <ChevronUpIcon size={16} />
+                        {#if isBottom}
+                            <ChevronDownIcon size={16} />
+                        {:else}
+                            <ChevronUpIcon size={16} />
+                        {/if}
                     </button>
                 </div>
-                <div class="max-h-[min(24rem,calc(100dvh-8rem))] overflow-y-auto">
+                <div class="{listMaxHeightClass} overflow-y-auto">
                     {#each listed as entry (entry.jobId)}
                         {@const ref = { chaId: entry.characterId, chatId: entry.chatId }}
                         {@const speed = generationTokensPerSecond(generationSamples(entry.jobId))}

@@ -171,3 +171,35 @@ it("shows selected-chat progress first, names and output when known, and a ticki
     flushSync();
     expect(rows()).toHaveLength(3);
 });
+
+it("defaults to bottom-right, follows progressIndicatorPosition, and stacks away from the memory pill", async () => {
+    replaceGenerations([selected]);
+    flushSync();
+    expect(aside()?.dataset.progressPosition).toBe("bottom-right");
+    expect(aside()?.className).toContain("bottom-20");
+    expect(aside()?.className).toContain("right-4");
+
+    settings.ui.progressIndicatorPosition = "bottom-left";
+    flushSync();
+    expect(aside()?.dataset.progressPosition).toBe("bottom-left");
+    expect(aside()?.className).toContain("bottom-20");
+    expect(aside()?.className).toContain("left-4");
+
+    settings.ui.progressIndicatorPosition = "top-right";
+    flushSync();
+    expect(aside()?.dataset.progressPosition).toBe("top-right");
+    expect(aside()?.className).toContain("top-4");
+    expect(aside()?.className).toContain("right-4");
+
+    await unmount(component);
+    settings.ui.progressIndicatorPosition = "bottom-right";
+    component = mount(GenerationProgressWindow, { target, props: { memoryProgressShown: true } });
+    flushSync();
+    expect(aside()?.className).toContain("bottom-[8.5rem]");
+    expect(aside()?.className).toContain("right-4");
+
+    settings.ui.progressIndicatorPosition = "top-right";
+    flushSync();
+    expect(aside()?.className).toContain("top-[4.5rem]");
+    expect(aside()?.className).toContain("right-4");
+});

@@ -1,13 +1,16 @@
 <script lang="ts">
     import { language } from "src/lang";
+    import { settings } from "src/ts/storage/settingsViews.svelte";
     import { hypaV3ProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
+    import { resolveProgressIndicatorPosition } from "../../../shared/database.ts";
 
     /**
      * The memory progress overlay. `App.svelte` passes the selected chat's `memoryProgress` entry (from
      * `memoryProgressStore`); without one it shows the legacy `hypaV3ProgressStore` text. An initial
      * run shows "Stop here and continue", which asks the job (`stopMemoryRun` in
      * `src/ts/network/jobChannel.ts`) to stop the run the button was shown for; it is disabled once a
-     * stop was requested.
+     * stop was requested. The collapsed pill shares `settings.ui.progressIndicatorPosition` with
+     * `GenerationProgressWindow.svelte`.
      */
 
     interface Props {
@@ -50,6 +53,14 @@
     );
     const mini = $derived(
         entry ? (counts ? `${counts.done}/${counts.total}` : "") : $hypaV3ProgressStore.miniMsg || "",
+    );
+    const position = $derived(resolveProgressIndicatorPosition(settings.ui.progressIndicatorPosition));
+    const positionClass = $derived(
+        position === "top-right"
+            ? "top-4 right-4"
+            : position === "bottom-left"
+              ? "bottom-20 left-4"
+              : "bottom-20 right-4",
     );
 
     const stop = () => {
@@ -119,7 +130,8 @@
     </div>
 {:else}
     <button
-        class="fixed top-4 right-4 z-40 bg-darkbg p-2 rounded-full shadow-lg transition-all duration-300 flex items-center justify-center"
+        data-progress-position={position}
+        class="fixed {positionClass} z-40 bg-darkbg p-2 rounded-full shadow-lg transition-all duration-300 flex items-center justify-center"
         type="button"
         style="opacity: 0.8;"
         aria-expanded="false"

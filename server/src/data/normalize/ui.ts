@@ -14,6 +14,8 @@ import {
     CHAT_TRASH_DAYS,
     COMPLETION_WAIT_MAX_SECONDS,
     CONTEXT_METER_FIXED_WARN,
+    DEFAULT_CHAT_NAV_STYLE,
+    DEFAULT_PROGRESS_INDICATOR_POSITION,
     SEND_KEY_MODES,
     STRUCTURED_MEMORY_MODAL_WIDTH,
     type SendKeyMode,
@@ -21,6 +23,8 @@ import {
     normalizeChatHistoryMaxMb,
     normalizeChatHistoryMinutes,
     normalizeChatTrashDays,
+    resolveChatNavStyle,
+    resolveProgressIndicatorPosition,
 } from "../../../../shared/database.ts";
 import type { SectionResource } from "../../../../shared/resources.ts";
 import { isPlainObject, normalizeSection, plainClone, type SectionSpec } from "./shared.ts";
@@ -164,6 +168,8 @@ const spec: SectionSpec<"ui"> = {
     contextMeterLookahead: ["boolean", true],
     loreBudgetStop: ["boolean", true],
     generationProgressWindow: ["boolean", true],
+    progressIndicatorPosition: ["string", DEFAULT_PROGRESS_INDICATOR_POSITION],
+    chatNavStyle: ["string", DEFAULT_CHAT_NAV_STYLE],
 };
 
 export function normalizeUi(input: unknown): SectionResource<"ui"> {
@@ -192,6 +198,8 @@ export function normalizeUi(input: unknown): SectionResource<"ui"> {
     if (record.contextMeterTurnUnit !== "message") {
         record.contextMeterTurnUnit = "user";
     }
+    record.progressIndicatorPosition = resolveProgressIndicatorPosition(record.progressIndicatorPosition);
+    record.chatNavStyle = resolveChatNavStyle(record.chatNavStyle);
     // The kind check already replaced a non-finite number with the default.
     record.contextMeterFixedWarn = Math.min(
         CONTEXT_METER_FIXED_WARN.max,

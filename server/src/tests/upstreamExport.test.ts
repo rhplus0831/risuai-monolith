@@ -253,12 +253,19 @@ describe("buildUpstreamDatabase: settings", () => {
         expect(excluded(report, "plugin-storage")).toMatchObject({ count: 5 });
     });
 
-    it("omits the generation progress window setting from upstream exports even when disabled", async () => {
+    it("omits the generation progress window and layout placement settings from upstream exports", async () => {
         const snapshot = await snapshotOf((writer) => {
             seedLibrary(writer);
-            writer.put(SECTION_KIND.ui, "main", { generationProgressWindow: false });
+            writer.put(SECTION_KIND.ui, "main", {
+                generationProgressWindow: false,
+                progressIndicatorPosition: "top-right",
+                chatNavStyle: "right-middle",
+            });
         });
-        expect(exportOf(snapshot).db).not.toHaveProperty("generationProgressWindow");
+        const { db } = exportOf(snapshot);
+        expect(db).not.toHaveProperty("generationProgressWindow");
+        expect(db).not.toHaveProperty("progressIndicatorPosition");
+        expect(db).not.toHaveProperty("chatNavStyle");
     });
 
     it("omits Half Streaming from upstream exports for either stored preference", async () => {

@@ -458,7 +458,9 @@ export const languageKorean = {
         loreBudgetStop:
             "로어북 토큰 한도 때문에 활성화된 항목이 제외되면, 모델 호출 전에 전송·이어쓰기·리롤을 멈추고 선택할 수 있게 합니다. 플러그인·자동 모드·명령어 및 `@@ignore_on_max_context` 항목은 멈추지 않으며 채팅별로 끌 수 있습니다.",
         generationProgressWindow:
-            "오른쪽 위에 작은 창을 띄워 서버에서 생성 중인 응답의 진행 단계, 경과 시간, 스트리밍 토큰 수와 속도를 보여 줍니다.",
+            "작은 플로팅 창으로 서버에서 생성 중인 응답의 진행 단계, 경과 시간, 스트리밍 토큰 수와 속도를 보여 줍니다.",
+        progressIndicatorPosition: "생성 진행 창과 메모리 진행 인디케이터가 화면에 표시되는 위치를 선택합니다.",
+        chatNavStyle: "채팅 화면의 메시지 이동 바(맨 위·이전·턴·다음·맨 아래)의 위치와 배치 방향을 선택합니다.",
         halfStreaming:
             "응답 스트리밍이 꺼져 있어도 지원하는 모델에는 백그라운드로 스트리밍을 요청해 진행 창에 토큰 수와 속도를 표시하고, 응답은 완료된 뒤 한 번에 보여 줍니다.\n\n" +
             "응답 스트리밍을 켰을 때와 마찬가지로 플러그인의 요청 후 치환은 실행되지 않지만, 금지된 스크립트와 최소 길이 검사는 '실패 시 재요청 횟수' 안에서 재시도합니다. 스트리밍을 지원하지 않는 모델은 평소와 같이 동작합니다.",
@@ -1716,6 +1718,17 @@ export const languageKorean = {
     contextMeterLookahead: "백그라운드 사전 요약 지점 표시",
     loreBudgetStop: "로어북 항목이 제외되면 전송 중단",
     generationProgressWindow: "생성 진행 창 표시",
+    progressIndicatorPosition: "진행 인디케이터 위치",
+    progressIndicatorPositions: {
+        "bottom-right": "오른쪽 아래",
+        "top-right": "오른쪽 위",
+        "bottom-left": "왼쪽 아래",
+    },
+    chatNavStyle: "채팅 이동 바 위치 및 형태",
+    chatNavStyles: {
+        "top-right": "오른쪽 위 (가로 배치)",
+        "right-middle": "오른쪽 중앙 (세로 배치)",
+    },
     generationProgress: {
         collapse: "생성 진행 창 접기",
         expand: "생성 진행 창 펼치기",

@@ -53,7 +53,7 @@
         nextGreetingIndex,
         previousGreetingIndex,
     } from "../../../shared/greetings.ts";
-    import { resolveSendKeyMode } from "../../../shared/database.ts";
+    import { resolveChatNavStyle, resolveSendKeyMode } from "../../../shared/database.ts";
     import { continueTurn } from "../../../shared/eligibleHistory.ts";
     import { GENERATION_STAGES } from "../../../shared/jobs.ts";
     import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
@@ -2508,10 +2508,15 @@
         {/if}
         <!-- Anchor the floating controls to the transcript row so the banners can wrap above them. -->
         {#if !screenshotSelecting}
+            {@const chatNavStyle = resolveChatNavStyle(settings.ui.chatNavStyle)}
             <nav
                 data-chat-nav
+                data-chat-nav-style={chatNavStyle}
                 aria-label={language.chatNav.label}
-                class="absolute col-start-1 col-end-2 row-start-2 row-end-3 right-3 top-3 z-30 flex items-center gap-0.5 rounded-full border border-darkborderc bg-bgcolor/95 p-1 text-textcolor shadow-md"
+                class="absolute col-start-1 col-end-2 row-start-2 row-end-3 right-3 z-30 flex items-center gap-0.5 rounded-full border border-darkborderc bg-bgcolor/95 p-1 text-textcolor shadow-md {chatNavStyle ===
+                'right-middle'
+                    ? 'top-1/2 -translate-y-1/2 flex-col'
+                    : 'top-3 flex-row'}"
             >
                 <button
                     type="button"

@@ -136,6 +136,8 @@ const METATRON_ONLY_SETTINGS = [
     "chatScreenWidth",
     "structuredMemoryModalWidth",
     "generationProgressWindow",
+    "progressIndicatorPosition",
+    "chatNavStyle",
     "halfStreaming",
     "googleSearchCredentials",
     "irisDialogue",

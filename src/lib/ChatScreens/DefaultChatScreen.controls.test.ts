@@ -485,7 +485,19 @@ it("navigates loaded messages and hides navigation during screenshot selection",
     expect(ui.target.querySelector("[data-chat-nav]")).toBeNull();
     const toolbar = ui.target.querySelector("[data-screenshot-selection-bar]")!;
     ui.click([...toolbar.querySelectorAll("button")].find((button) => button.textContent?.trim() === language.cancel)!);
-    expect(ui.target.querySelector("[data-chat-nav]")).not.toBeNull();
+    const navBar = ui.target.querySelector<HTMLElement>("[data-chat-nav]")!;
+    expect(navBar).not.toBeNull();
+    expect(navBar.dataset.chatNavStyle).toBe("top-right");
+    expect(navBar.className).toContain("top-3");
+    expect(navBar.className).toContain("flex-row");
+
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.chatNavStyle = "right-middle";
+    flushSync();
+    expect(navBar.dataset.chatNavStyle).toBe("right-middle");
+    expect(navBar.className).toContain("top-1/2");
+    expect(navBar.className).toContain("-translate-y-1/2");
+    expect(navBar.className).toContain("flex-col");
 });
 
 it("loads the neighboring, numbered, oldest, and latest windows from chat navigation", async () => {

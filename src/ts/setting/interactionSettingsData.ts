@@ -12,12 +12,34 @@ import { batchRecordWrites } from "src/ts/storage/records.svelte";
 import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
 import { DEFAULT_NEW_CHAT_BINDING } from "../../../shared/chatBinding.ts";
-import { CONTEXT_METER_FIXED_WARN, resolveSendKeyMode, SEND_KEY_MODES } from "../../../shared/database.ts";
+import {
+    CHAT_NAV_STYLES,
+    CONTEXT_METER_FIXED_WARN,
+    PROGRESS_INDICATOR_POSITIONS,
+    resolveChatNavStyle,
+    resolveProgressIndicatorPosition,
+    resolveSendKeyMode,
+    SEND_KEY_MODES,
+} from "../../../shared/database.ts";
 
 const sendKeyOptions = SEND_KEY_MODES.map((value) => ({
     value,
     get label() {
         return language.sendKey[value];
+    },
+}));
+
+const progressIndicatorPositionOptions = PROGRESS_INDICATOR_POSITIONS.map((value) => ({
+    value,
+    get label() {
+        return language.progressIndicatorPositions[value];
+    },
+}));
+
+const chatNavStyleOptions = CHAT_NAV_STYLES.map((value) => ({
+    value,
+    get label() {
+        return language.chatNavStyles[value];
     },
 }));
 
@@ -74,6 +96,19 @@ export const interactionSettingsItems: SettingItem[] = [
         helpKey: "generationProgressWindow",
         bindKey: "generationProgressWindow",
         keywords: ["generation", "progress", "window", "server", "tokens", "speed"],
+    },
+    {
+        id: "interaction.progressIndicatorPosition",
+        type: "select",
+        labelKey: "progressIndicatorPosition",
+        helpKey: "progressIndicatorPosition",
+        bindKey: "progressIndicatorPosition",
+        getValue: (ctx) => resolveProgressIndicatorPosition(ctx.settings.ui.progressIndicatorPosition),
+        setValue: (value, ctx) => {
+            if (PROGRESS_INDICATOR_POSITIONS.includes(value)) ctx.settings.ui.progressIndicatorPosition = value;
+        },
+        options: { selectOptions: progressIndicatorPositionOptions },
+        keywords: ["progress", "indicator", "generation", "memory", "position", "corner", "진행", "인디케이터", "위치"],
     },
     {
         id: "acc.clickToEdit",
@@ -199,6 +234,32 @@ export const interactionSettingsItems: SettingItem[] = [
     },
     { id: "adv.bookmark", type: "check", labelKey: "bookmark", bindKey: "enableBookmark" },
     {
+        id: "interaction.chatNavStyle",
+        type: "select",
+        labelKey: "chatNavStyle",
+        helpKey: "chatNavStyle",
+        bindKey: "chatNavStyle",
+        getValue: (ctx) => resolveChatNavStyle(ctx.settings.ui.chatNavStyle),
+        setValue: (value, ctx) => {
+            if (CHAT_NAV_STYLES.includes(value)) ctx.settings.ui.chatNavStyle = value;
+        },
+        options: { selectOptions: chatNavStyleOptions },
+        keywords: [
+            "chat",
+            "navigation",
+            "bar",
+            "scroll",
+            "jump",
+            "position",
+            "vertical",
+            "horizontal",
+            "이동",
+            "위치",
+            "세로",
+            "가로",
+        ],
+    },
+    {
         id: "interaction.contextMeterEnabled",
         type: "check",
         labelKey: "contextMeter",
@@ -259,6 +320,7 @@ export const interactionSettingsSections: SettingSection[] = [
             "interaction.sendKeyMobile",
             "interaction.loreBudgetStop",
             "interaction.generationProgressWindow",
+            "interaction.progressIndicatorPosition",
         ]),
     },
     {
@@ -288,6 +350,7 @@ export const interactionSettingsSections: SettingSection[] = [
             "acc.newChatBinding",
             "adv.scrollToActive",
             "adv.bookmark",
+            "interaction.chatNavStyle",
         ]),
     },
     {

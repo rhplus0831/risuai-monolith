@@ -106,6 +106,16 @@ describe("every section normalizer", () => {
         expect(normalizeUi({ loreBudgetStop: false }).loreBudgetStop).toBe(false);
     });
 
+    it("normalizes progress indicator position and chat navigation bar layout to valid choices", () => {
+        expect(normalizeUi(undefined).progressIndicatorPosition).toBe("bottom-right");
+        expect(normalizeUi({ progressIndicatorPosition: "top-right" }).progressIndicatorPosition).toBe("top-right");
+        expect(normalizeUi({ progressIndicatorPosition: "bottom-left" }).progressIndicatorPosition).toBe("bottom-left");
+        expect(normalizeUi({ progressIndicatorPosition: "invalid" }).progressIndicatorPosition).toBe("bottom-right");
+        expect(normalizeUi(undefined).chatNavStyle).toBe("top-right");
+        expect(normalizeUi({ chatNavStyle: "right-middle" }).chatNavStyle).toBe("right-middle");
+        expect(normalizeUi({ chatNavStyle: "invalid" }).chatNavStyle).toBe("top-right");
+    });
+
     it("materializes `undefined`, and fills `{}`, as the fresh-boot values of its fields, in SECTION_FIELDS order, and nothing else", () => {
         for (const section of sections) {
             const expected = bootDefaults(section);
@@ -149,6 +159,7 @@ describe("every section normalizer", () => {
                 const value = defaults[field];
                 // An enum field keeps only its own values: its valid alternate stands in for the
                 // generated string (`ui.newChatBinding`, `ui.contextMeterTurnUnit`,
+                // `ui.progressIndicatorPosition`, `ui.chatNavStyle`,
                 // `memoryTranslateMedia.llmTranslationTarget`; the invalid strings are covered under
                 // their sections). A clamped number takes a value inside its range
                 // (`ui.contextMeterFixedWarn`, 10–95; `ui.completionWaitMaxSeconds`, 10–600;
@@ -159,9 +170,13 @@ describe("every section normalizer", () => {
                             ? "empty"
                             : field === "contextMeterTurnUnit"
                               ? "message"
-                              : field === "llmTranslationTarget"
-                                ? "rendered"
-                                : `changed-${field}`
+                              : field === "progressIndicatorPosition"
+                                ? "top-right"
+                                : field === "chatNavStyle"
+                                  ? "right-middle"
+                                  : field === "llmTranslationTarget"
+                                    ? "rendered"
+                                    : `changed-${field}`
                         : valueKindOf(value) === "number"
                           ? field === "contextMeterFixedWarn"
                               ? 75
