@@ -82,7 +82,7 @@
                 },
                 {
                     name: "Dusk Atelier",
-                    description: () => language.creditsPage.references.memorySystem,
+                    description: () => language.creditsPage.references.duskAtelier,
                     url: "https://github.com/Pyser08/Dusk-Atelier",
                 },
                 {

@@ -4951,6 +4951,8 @@ export const languageEnglish = {
             risuNest:
                 "The alert queue, plugin safe mode, asset cleanup with a storage dashboard, and the network guard for unit tests.",
             memorySystem: "A community memory system, studied for the structured memory.",
+            duskAtelier:
+                "A community memory system, studied for the structured memory. Referenced v1.8.0 (a revision prior to Nov 30, 2026), analyzed on Nov 1, 2026 before the Nov 30, 2026 license change.",
         },
         license:
             "Risuai Metatron keeps the license of Risuai, the GNU General Public License version 3. You may use, change, and share it under that license.",

@@ -70,4 +70,14 @@ describe("CreditsPage", () => {
         expect(row?.querySelector("a")).toBeNull();
         expect(row?.textContent).toContain(language.creditsPage.references.memorySystem);
     });
+
+    it("marks Dusk Atelier with the pre-Nov 30, 2026 v1.8.0 revision and analysis date", () => {
+        const page = render();
+        const rows = [...page.querySelectorAll('[data-credits-group="references"] li')];
+        const row = rows.find((item) => item.textContent?.includes("Dusk Atelier"));
+        expect(row).toBeDefined();
+        expect(row?.textContent).toContain(language.creditsPage.references.duskAtelier);
+        expect(row?.textContent).toContain("v1.8.0");
+        expect(row?.textContent).toContain("Nov 30, 2026");
+    });
 });

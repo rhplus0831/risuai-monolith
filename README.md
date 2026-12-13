@@ -169,6 +169,6 @@ Risuai Metatron was planned with other Risuai forks and community plugins open b
 - [RisuBard](https://github.com/rpaddict/RisuBard), a fork of PocketRisu: script state per reroll, named chat checkpoints, OOC turns, and turn markers in memory.
 - [HaejeokRisuai](https://github.com/nevaeh5379/HaejeokRisuai): message search across chats, Korean-aware fuzzy matching, server-made thumbnails, and stopping a generation from another device.
 - [RisuNest](https://github.com/rsyumi/RisuNest): the alert queue, plugin safe mode, asset cleanup with a storage dashboard, and the network guard for unit tests.
-- [Archive Center](https://github.com/Flazer31/archive-center), [Dusk Atelier](https://github.com/Pyser08/Dusk-Atelier), and HypaPlus-R: community memory systems, studied for the structured memory.
+- [Archive Center](https://github.com/Flazer31/archive-center), [Dusk Atelier](https://github.com/Pyser08/Dusk-Atelier) (v1.8.0, a revision prior to Nov 30, 2026; analyzed on Nov 1, 2026 before the Nov 30, 2026 license change), and HypaPlus-R: community memory systems, studied for the structured memory.
 
 The [fork feature ledger](docs/backlog/fork-feature-ledger.md) records what became of each idea, and the app lists these projects under Settings › Advanced & about › Source & credits. Thank you to the authors of these projects.
