@@ -3,6 +3,7 @@
 import { toolInputJson } from "../toolHistory.ts";
 import { messages as language } from "../messages.ts";
 import { LLMFlags, LLMFormat, LLMProvider } from "../../../../shared/llm.ts";
+import { parseOpenAIUsage } from "../../../../shared/llm/usage.ts";
 import {
     NANOGPT_LEGACY_ENDPOINT,
     NANOGPT_SUBSCRIPTION_LEGACY_ENDPOINT,
@@ -853,6 +854,10 @@ export async function requestHTTPOpenAI(
     const dat = res.data as any;
 
     if (res.ok && !dat?.error) {
+        if (dat?.usage) {
+            const parsedUsage = parseOpenAIUsage(dat.usage);
+            if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+        }
         try {
             // Collect all tool_calls from all choices
             let allToolCalls: ToolCall[] = [];
@@ -1196,6 +1201,8 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
                 }
                 if (event.usage && typeof event.usage === "object") {
                     readed["__usage"] = JSON.stringify(event.usage);
+                    const parsedUsage = parseOpenAIUsage(event.usage);
+                    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
                 }
                 for (const choice of event.choices ?? []) {
                     const delta = choice.delta;

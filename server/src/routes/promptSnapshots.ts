@@ -1,0 +1,267 @@
+import type { Context, Hono, MiddlewareHandler } from "hono";
+import type { Chat, Message } from "../../../shared/database.ts";
+import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
+import {
+    PROMPT_SNAPSHOTS_CHAT_PATH,
+    PROMPT_SNAPSHOTS_PATH,
+    type ChatPromptSnapshotsResponse,
+    type ChatUsageTotals,
+    type PromptSnapshotSummary,
+} from "../../../shared/promptSnapshots.ts";
+import { isValidResourceId } from "../../../shared/resources.ts";
+import type { PromptSnapshots } from "../data/promptSnapshots.ts";
+import type { ResourceStore } from "../data/resourceStore.ts";
+import { compressedJson } from "../http/compressedJson.ts";
+import type { AppEnv } from "../types.ts";
+import type { AuthStore } from "./auth.ts";
+
+/** Short single-line snippet of a reply for inspector dropdowns and tables. */
+function previewOf(text: string | undefined): string | null {
+    if (typeof text !== "string") return null;
+    const compact = text.replace(/\s+/g, " ").trim();
+    if (!compact) return null;
+    return compact.length > 90 ? `${compact.slice(0, 90)}…` : compact;
+}
+
+/**
+ * Merges durable prompt snapshots (`save/data/prompt-snapshots.sqlite`) with the chat's stored
+ * messages (`Message.generationInfo`) so:
+ * 1. Every snapshot linked to a live message receives its current `messageIndex` and `replyPreview`.
+ * 2. Chat replies whose wire snapshot was pruned (or created before snapshot capture) still appear
+ *    in the session cost/cache overview using their persisted `generationInfo.usage` and `cost`.
+ * 3. `totals` aggregates the live chat's turns accurately even when the browser only loaded a window.
+ */
+function buildChatSnapshotsResponse(
+    chaId: string,
+    chatId: string,
+    snapshots: PromptSnapshotSummary[],
+    chat: Chat | null,
+): ChatPromptSnapshotsResponse {
+    const messages = Array.isArray(chat?.message) ? chat.message : [];
+    const messageById = new Map<string, { message: Message; index: number }>();
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        if (msg?.chatId) messageById.set(msg.chatId, { message: msg, index: i });
+    }
+
+    const byRequestId = new Map<string, PromptSnapshotSummary>();
+    const byMessageId = new Map<string, PromptSnapshotSummary[]>();
+    for (const snap of snapshots) {
+        byRequestId.set(snap.requestId, snap);
+        if (snap.messageId) {
+            const list = byMessageId.get(snap.messageId) ?? [];
+            list.push(snap);
+            byMessageId.set(snap.messageId, list);
+        }
+    }
+
+    const items: PromptSnapshotSummary[] = [];
+    const liveItems: PromptSnapshotSummary[] = [];
+    const includedRequestIds = new Set<string>();
+
+    // First walk live chat messages in chronological order so turn order matches the transcript.
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        if (!msg || msg.role !== "char") continue;
+        const gen = msg.generationInfo;
+        const msgId = msg.chatId ?? null;
+
+        let matchedSnap: PromptSnapshotSummary | undefined;
+        if (gen?.requestId) {
+            matchedSnap = byRequestId.get(gen.requestId);
+        }
+        if (!matchedSnap && msgId) {
+            const candidates = byMessageId.get(msgId);
+            // Prefer the newest snapshot with a wire body (or newest overall for rerolls).
+            matchedSnap = candidates?.findLast((c) => c.hasWireBody) ?? candidates?.at(-1);
+        }
+
+        if (matchedSnap) {
+            includedRequestIds.add(matchedSnap.requestId);
+            const usage = gen?.usage ?? matchedSnap.usage;
+            const modelId = matchedSnap.modelId ?? gen?.model ?? null;
+            const cost = gen?.cost ?? matchedSnap.cost ?? calculateGenerationCost(modelId, usage) ?? null;
+            const entry: PromptSnapshotSummary = {
+                ...matchedSnap,
+                messageId: msgId ?? matchedSnap.messageId,
+                messageIndex: i,
+                replyPreview: previewOf(msg.data),
+                modelId,
+                usage,
+                cost,
+            };
+            items.push(entry);
+            liveItems.push(entry);
+        } else if (gen?.usage || gen?.cost || gen?.model) {
+            const usage = gen.usage ?? null;
+            const modelId = gen.model ?? null;
+            const cost = gen.cost ?? calculateGenerationCost(modelId, usage) ?? null;
+            const entry: PromptSnapshotSummary = {
+                id: gen.requestId ?? `msg:${msgId ?? i}`,
+                requestId: gen.requestId ?? `msg:${msgId ?? i}`,
+                jobId: null,
+                chaId,
+                chatId,
+                messageId: msgId,
+                messageIndex: i,
+                replyPreview: previewOf(msg.data),
+                modelId,
+                provider: null,
+                endpoint: null,
+                createdAt: typeof msg.time === "number" && Number.isFinite(msg.time) ? msg.time : 0,
+                usage,
+                cost,
+                hasWireBody: false,
+                wireBodyBytes: 0,
+                truncated: false,
+            };
+            items.push(entry);
+            liveItems.push(entry);
+        }
+    }
+
+    // Also include remaining snapshots for this chat (e.g., rerolls / removed turns that still have wire bodies)
+    // so users can compare against previous rerolls if they want.
+    for (const snap of snapshots) {
+        if (includedRequestIds.has(snap.requestId)) continue;
+        const live = snap.messageId ? messageById.get(snap.messageId) : undefined;
+        items.push({
+            ...snap,
+            messageIndex: live?.index ?? null,
+            replyPreview: live ? previewOf(live.message.data) : null,
+            cost: snap.cost ?? calculateGenerationCost(snap.modelId, snap.usage) ?? null,
+        });
+    }
+
+    items.sort((a, b) => {
+        if (a.messageIndex !== null && b.messageIndex !== null && a.messageIndex !== b.messageIndex) {
+            return a.messageIndex - b.messageIndex;
+        }
+        return a.createdAt - b.createdAt;
+    });
+
+    // Aggregate totals across live message rows (falling back to snapshots if chat is unavailable).
+    const totals: ChatUsageTotals = {
+        turns: 0,
+        turnsWithUsage: 0,
+        turnsWithSnapshot: 0,
+        inputTokens: 0,
+        uncachedInputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 0,
+        totalUsd: 0,
+        savedUsd: 0,
+        avgCacheHitRate: null,
+    };
+
+    const counted = liveItems.length > 0 ? liveItems : items;
+    for (const item of counted) {
+        totals.turns += 1;
+        if (item.hasWireBody) totals.turnsWithSnapshot += 1;
+        if (item.usage) {
+            totals.turnsWithUsage += 1;
+            totals.inputTokens += item.usage.inputTokens;
+            totals.uncachedInputTokens += item.usage.uncachedInputTokens;
+            totals.cacheReadTokens += item.usage.cacheReadTokens;
+            totals.cacheWriteTokens += item.usage.cacheWriteTokens ?? 0;
+            totals.outputTokens += item.usage.outputTokens;
+            totals.reasoningTokens += item.usage.reasoningTokens ?? 0;
+            totals.totalTokens += item.usage.totalTokens;
+        }
+        if (item.cost) {
+            totals.totalUsd += item.cost.totalUsd;
+            totals.savedUsd += item.cost.savedUsd ?? 0;
+        }
+    }
+    totals.totalUsd = Math.round(totals.totalUsd * 1e9) / 1e9;
+    totals.savedUsd = Math.round(totals.savedUsd * 1e9) / 1e9;
+    totals.avgCacheHitRate = totals.inputTokens > 0 ? totals.cacheReadTokens / totals.inputTokens : null;
+
+    return { chaId, chatId, items, totals };
+}
+
+/**
+ * Routes for per-chat prompt snapshots & cost/cache overview:
+ * - `GET /api/prompt-snapshots/chat/:chaId/:chatId`: chronological turn list + full-chat totals
+ * - `GET /api/prompt-snapshots/:id`: single snapshot with wire body JSON
+ * - `DELETE /api/prompt-snapshots/chat/:chaId/:chatId`: clear snapshots for one chat
+ * - `DELETE /api/prompt-snapshots`: clear all snapshots
+ */
+export function registerPromptSnapshotRoutes(
+    app: Hono<AppEnv>,
+    arg: {
+        snapshots: PromptSnapshots;
+        store: ResourceStore;
+        auth: AuthStore;
+        limiter: MiddlewareHandler<AppEnv>;
+        shuttingDown: () => boolean;
+    },
+) {
+    const { snapshots, store, auth, limiter, shuttingDown } = arg;
+    const authenticated: MiddlewareHandler<AppEnv> = async (c, next) => {
+        const denied = await auth.checkAuth(c);
+        if (denied) return denied;
+        await next();
+    };
+    const unavailable = (c: Context<AppEnv>) => {
+        c.header("Retry-After", "5");
+        return c.json({ error: "Prompt snapshots are unavailable" }, 503);
+    };
+    const closing = (c: Context<AppEnv>) => {
+        c.header("Retry-After", "5");
+        return c.json({ error: "The server is shutting down" }, 503);
+    };
+
+    // Registered before `/:id` so `/chat/:chaId/:chatId` is never captured as an id.
+    app.get(`${PROMPT_SNAPSHOTS_CHAT_PATH}/:chaId/:chatId`, limiter, authenticated, (c) => {
+        const chaId = c.req.param("chaId");
+        const chatId = c.req.param("chatId");
+        if (!isValidResourceId(chaId) || !isValidResourceId(chatId)) {
+            return c.json({ error: "Invalid chaId or chatId" }, 400);
+        }
+        const stored = snapshots.available() ? snapshots.listByChat(chaId, chatId) : [];
+        let chat: Chat | null = null;
+        try {
+            chat = (store.readChatSource(chaId, chatId).data as Chat | null) ?? null;
+        } catch {
+            chat = null;
+        }
+        return compressedJson(c, buildChatSnapshotsResponse(chaId, chatId, stored, chat));
+    });
+
+    app.get(`${PROMPT_SNAPSHOTS_PATH}/:id`, limiter, authenticated, (c) => {
+        const id = c.req.param("id");
+        if (!isValidResourceId(id)) {
+            return c.json({ error: "Invalid snapshot id" }, 400);
+        }
+        if (!snapshots.available()) {
+            return unavailable(c);
+        }
+        const record = snapshots.get(id);
+        return record ? compressedJson(c, record) : c.json({ error: "No such prompt snapshot" }, 404);
+    });
+
+    app.delete(`${PROMPT_SNAPSHOTS_CHAT_PATH}/:chaId/:chatId`, limiter, authenticated, (c) => {
+        const chaId = c.req.param("chaId");
+        const chatId = c.req.param("chatId");
+        if (!isValidResourceId(chaId) || !isValidResourceId(chatId)) {
+            return c.json({ error: "Invalid chaId or chatId" }, 400);
+        }
+        if (shuttingDown()) return closing(c);
+        if (!snapshots.available()) return unavailable(c);
+        const removed = snapshots.deleteByChat(chaId, chatId);
+        if (removed === null) return c.json({ error: "Could not clear prompt snapshots" }, 500);
+        return c.body(null, 204);
+    });
+
+    app.delete(PROMPT_SNAPSHOTS_PATH, limiter, authenticated, (c) => {
+        if (shuttingDown()) return closing(c);
+        if (!snapshots.available()) return unavailable(c);
+        const removed = snapshots.deleteAll();
+        if (removed === null) return c.json({ error: "Could not clear prompt snapshots" }, 500);
+        return c.body(null, 204);
+    });
+}

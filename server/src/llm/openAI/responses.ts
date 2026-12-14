@@ -2,6 +2,7 @@
 import { toolInputJson } from "../toolHistory.ts";
 import { messages as language } from "../messages.ts";
 import { LLMFlags } from "../../../../shared/llm.ts";
+import { parseOpenAIUsage } from "../../../../shared/llm/usage.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { NANOGPT_RESPONSES_ENDPOINT } from "../../../../shared/llm/providers/nanogpt.ts";
 
@@ -640,6 +641,11 @@ async function fetchResponsesRound(
         return { kind: "fail", response: { type: "fail", result: error.message, noRetry: true } };
     }
 
+    if (data?.usage) {
+        const parsedUsage = parseOpenAIUsage(data.usage);
+        if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+    }
+
     const calls = extractResponsesFunctionCalls(data);
     if (calls.length > 0) {
         return { kind: "calls", data, calls };
@@ -829,6 +835,10 @@ function getResponsesTranStream(
         } else if (type === "response.incomplete" || event.response?.status === "incomplete") {
             throw await incompleteResponseError(event.response, arg, text);
         } else if (type === "response.completed") {
+            if (event.response?.usage) {
+                const parsedUsage = parseOpenAIUsage(event.response.usage);
+                if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+            }
             for (const [index, item] of (event.response?.output ?? []).entries()) retainOutput(item, index);
             // Preserve the full answer like the deltas above. Only emit applies the JSON path.
             const finalText = await extractResponsesText(event.response, { ...arg, extractJson: undefined });

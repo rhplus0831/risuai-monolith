@@ -4,6 +4,7 @@ import { Sha256 } from "@aws-crypto/sha256-js";
 import { HttpRequest } from "@smithy/protocol-http";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
+import { parseAnthropicUsage } from "../../../shared/llm/usage.ts";
 import { resolveClaudeThinkingType } from "../../../shared/llm/thinkingResolver.ts";
 import { NANOGPT_MESSAGES_ENDPOINT } from "../../../shared/llm/providers/nanogpt.ts";
 import { defaultCredentialKey } from "./credentials.ts";
@@ -1126,7 +1127,11 @@ async function requestClaudeHTTP(
                     controller.enqueue({ "0": text });
                 }
                 // Flush follows clean EOF, so registration happens before the consumer ends the request.
-                if (completed && !failed) registerCache(usage);
+                if (completed && !failed) {
+                    const parsedUsage = parseAnthropicUsage(usage);
+                    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+                    registerCache(usage);
+                }
             },
         });
         // Body errors reach the readable side; cancellation reaches the upstream body.
@@ -1200,6 +1205,8 @@ async function requestClaudeHTTP(
             }
         }
 
+        const parsedBufferedUsage = parseAnthropicUsage(res.data?.usage);
+        if (parsedBufferedUsage) arg.ctx.reportUsage?.(parsedBufferedUsage);
         const contents = res.data.content;
         let resText = "";
         let thinking = false;

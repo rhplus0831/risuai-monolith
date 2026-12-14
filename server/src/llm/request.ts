@@ -1,6 +1,7 @@
 import { Ollama } from "ollama";
 import type { ModelProfile } from "../../../shared/database.ts";
 import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
+import type { MessageGenerationCost, MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { applyRequestInterceptions } from "../../../shared/llm/interception.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { resolveSlotProfile } from "../../../shared/llm/modelSlots.ts";
@@ -77,7 +78,14 @@ export interface RequestDataArgumentExtended extends RequestArgs {
  * A job's admitted request (`runInJob`): its id in the request history and, for a failure, the
  * provider's error code. Plain data.
  */
-export type JobRequestInfo = { id: string; providerCode: string | null };
+export type JobRequestInfo = {
+    id: string;
+    providerCode: string | null;
+    /** Aggregated provider token usage across all exchanges in this request, once available. */
+    usage?: () => MessageTokenUsage | undefined;
+    /** Computed USD cost for this request's aggregated usage, once available. */
+    cost?: () => MessageGenerationCost | undefined;
+};
 
 /**
  * A buffered answer/failure or a live stream of cumulative snapshots, optionally carrying its admitted job request's

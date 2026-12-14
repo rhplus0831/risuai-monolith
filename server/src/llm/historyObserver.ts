@@ -1,33 +1,31 @@
 import { diagnosticModel } from "../../../shared/diagnostics.ts";
+import type { PromptSnapshots } from "../data/promptSnapshots.ts";
 import type { RequestHistory } from "../data/requestHistory.ts";
 import { type DiagnosticsRecorder, recordSafely } from "../diagnostics/log.ts";
 import type { RequestObserver } from "./requests.ts";
 import type { ExchangeDetail } from "./transport.ts";
 
 /**
- * The request layer's observer that writes the request history: a row at admission, its prompt
- * and model, every exchange, the first byte, and its end with the error text, the provider's
- * error code, the last exchange's HTTP status, and the bytes sent and received (counted before
- * any redaction or cut, also when content is off). `content` is read at admission: with it off,
- * `begin` asks for status and byte counts only (no prompt or exchanges). A throw counts as off,
- * so the row is still written. Once the store has kept its exchange limit, further exchanges
- * use the same summary path and increment only the stored count.
+ * The request layer's observer that writes the request history (`request-history.sqlite`) and
+ * optional per-chat prompt snapshots (`prompt-snapshots.sqlite`).
  *
- * What the layer hands over is already redacted. The per-request totals live only while the
- * request does: they are dropped at its end, so a late exchange (a body flushed after the end)
- * reaches the store but not the totals.
+ * `content` (`providers.requestHistoryContent`) controls whether `request-history.sqlite` stores
+ * prompts and exchanges. Independently, when `promptSnapshots` is supplied and available, chat
+ * send requests (`source === "send"` with a `chatRef`) capture only the first exchange's redacted
+ * wire request body plus normalized usage and cost into `prompt-snapshots.sqlite` without leaking
+ * content into `request-history.sqlite` when `content` is off.
  *
- * With `diagnostics`, every end is also a content-free `request` event: its ids, source,
- * outcome, provider (the `LLMFormat` name), model (a catalog id, else `custom`: `diagnosticModel`),
- * the last HTTP status, the provider code, its duration, and its bytes.
+ * With `diagnostics`, every end is also a content-free `request` event.
  */
 export function createHistoryObserver(
     history: RequestHistory,
-    options: { content: () => boolean; diagnostics?: DiagnosticsRecorder },
+    options: { content: () => boolean; diagnostics?: DiagnosticsRecorder; promptSnapshots?: PromptSnapshots },
 ): RequestObserver {
     type Live = {
         content: boolean;
         full: boolean;
+        captureSnapshot: boolean;
+        snapshotCaptured: boolean;
         requestBytes: number;
         responseBytes: number;
         httpStatus: number | null;
@@ -52,9 +50,13 @@ export function createHistoryObserver(
             } catch (error) {
                 console.warn("[RequestHistory] Could not read the content setting:", error);
             }
+            const captureSnapshot =
+                Boolean(options.promptSnapshots?.available()) && request.source === "send" && request.chatRef !== null;
             const total: Live = {
                 content,
                 full: false,
+                captureSnapshot,
+                snapshotCaptured: false,
                 requestBytes: 0,
                 responseBytes: 0,
                 httpStatus: null,
@@ -76,12 +78,26 @@ export function createHistoryObserver(
                 startedAt: request.startedAt,
                 content,
             });
-            if (!content) return { summarize: (status, detail) => summarize(total, status, detail) };
+            if (captureSnapshot && request.chatRef) {
+                options.promptSnapshots?.begin({
+                    requestId: request.requestId,
+                    jobId: request.jobId,
+                    chaId: request.chatRef.chaId,
+                    chatId: request.chatRef.chatId,
+                    messageId: request.messageId,
+                    createdAt: request.startedAt,
+                });
+            }
+            if (!content && !captureSnapshot) {
+                return { summarize: (status, detail) => summarize(total, status, detail) };
+            }
             return {
-                full: () => total.full,
+                // When requestHistoryContent is off, switch back to lightweight summaries right after
+                // capturing the first exchange's wire body for prompt snapshots.
+                full: () => (total.content ? total.full : total.snapshotCaptured),
                 summarize(status, detail) {
                     if (totals.has(request.requestId)) summarize(total, status, detail);
-                    history.countOverflow(request.requestId);
+                    if (total.content) history.countOverflow(request.requestId);
                 },
             };
         },
@@ -93,6 +109,12 @@ export function createHistoryObserver(
             if (total) {
                 total.modelId = model.modelId;
                 total.provider = model.provider;
+                if (total.captureSnapshot) {
+                    options.promptSnapshots?.describe(requestId, {
+                        modelId: model.modelId,
+                        provider: model.provider,
+                    });
+                }
             }
             history.describe(requestId, model);
         },
@@ -103,10 +125,25 @@ export function createHistoryObserver(
             const total = totals.get(requestId);
             if (total) {
                 summarize(total, entry.status, detail);
+                if (
+                    total.captureSnapshot &&
+                    !total.snapshotCaptured &&
+                    typeof entry.body === "string" &&
+                    entry.body.length > 0
+                ) {
+                    options.promptSnapshots?.setWireBody(requestId, entry.body, entry.url);
+                    total.snapshotCaptured = true;
+                }
                 if (!total.content) return;
             }
             const full = history.exchange(requestId, entry, detail.cuts);
             if (total && full) total.full = true;
+        },
+        usage(requestId, usage, cost) {
+            const total = totals.get(requestId);
+            if (total?.captureSnapshot) {
+                options.promptSnapshots?.setUsage(requestId, usage, cost);
+            }
         },
         finish(requestId, end, detail) {
             const total = totals.get(requestId);

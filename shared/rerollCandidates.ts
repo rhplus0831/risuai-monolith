@@ -1,5 +1,6 @@
 import { parseContextReport } from "./contextReport.ts";
 import type { Chat, Message, MessageCandidate, ScriptstateSnapshot } from "./database.ts";
+import { isMessageGenerationCost, isMessageTokenUsage } from "./llm/usage.ts";
 import { isMessageTranslation } from "./translation/messageTranslation.ts";
 
 /** Pure candidate copies, size bounds, optional-field validation, and per-key variable restoration. */
@@ -37,8 +38,10 @@ export function isScriptstateSnapshot(value: unknown): value is ScriptstateSnaps
 function generationInfo(value: unknown): boolean {
     return (
         plain(value) &&
-        ["model", "generationId"].every((key) => optional(value, key, string)) &&
+        ["model", "generationId", "requestId"].every((key) => optional(value, key, string)) &&
         ["inputTokens", "outputTokens", "maxContext"].every((key) => optional(value, key, finite)) &&
+        optional(value, "usage", isMessageTokenUsage) &&
+        optional(value, "cost", isMessageGenerationCost) &&
         optional(value, "context", (context) => parseContextReport(context) !== null) &&
         optional(
             value,

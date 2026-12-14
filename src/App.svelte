@@ -22,6 +22,7 @@
     const listedPersonaScreen = lazyComponent(() => import("./lib/Setting/listedPersona.svelte"));
     const realmPopUpScreen = lazyComponent(() => import("./lib/UI/Realm/RealmPopUp.svelte"));
     const unsavedEditorDraftsScreen = lazyComponent(() => import("./lib/Others/UnsavedEditorDrafts.svelte"));
+    const promptCacheInspectorScreen = lazyComponent(() => import("./lib/Others/PromptCacheInspectorModal.svelte"));
     import { createKeepAliveAudio } from "./ts/keepAliveAudio";
 
     const keepAliveAudio = createKeepAliveAudio();
@@ -29,6 +30,7 @@
 
 <script lang="ts">
     import { chatMemoryAlgorithm } from "../shared/chatMemory.ts";
+    import { promptInspectorState } from "src/ts/promptInspector.svelte";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
@@ -316,6 +318,11 @@
     </div>
     {#if $alertStore.type !== "none"}
         <AlertComp />
+    {/if}
+    {#if promptInspectorState.active}
+        {#if promptCacheInspectorScreen.component}
+            <promptCacheInspectorScreen.component request={promptInspectorState.active} />
+        {/if}
     {/if}
     {#if locked}
         {#if remoteHostView.component}

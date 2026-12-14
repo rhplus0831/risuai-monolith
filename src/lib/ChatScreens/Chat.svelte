@@ -133,6 +133,8 @@
     import { onDestroy, onMount, untrack } from "svelte";
     import { v4 as uuidv4, v4 } from "uuid";
     import { language } from "../../lang";
+    import { formatUsd } from "../../../shared/llm/pricing.ts";
+    import { cacheHitRate } from "../../../shared/llm/usage.ts";
     import { isChatBusy } from "src/ts/process/chatStatus.svelte";
     import { alertConfirm, alertSelect, alertError, alertInput, alertNormal, alertRequestData } from "../../ts/alert";
     import {
@@ -2068,6 +2070,7 @@
                         genInfo: currentGenerationInfo,
                         idx: idx,
                         message: message ? $state.snapshot(message) : undefined,
+                        chatRef: displayedChat ?? undefined,
                     });
                 }}
             >
@@ -2075,6 +2078,26 @@
                 <span class="ml-1">
                     {capitalize(getModelInfo(messageGenerationInfo.model).shortName)}
                 </span>
+                {#if messageGenerationInfo.usage || messageGenerationInfo.cost}
+                    {@const hit = cacheHitRate(messageGenerationInfo.usage)}
+                    {@const tone =
+                        hit === null
+                            ? "text-textcolor2"
+                            : hit >= 0.7
+                              ? "text-emerald-400"
+                              : hit > 0
+                                ? "text-amber-400"
+                                : "text-rose-400"}
+                    <span class="ml-1.5 text-xs tabular-nums opacity-90" data-geninfo-usage-badge>
+                        {#if hit !== null}
+                            <span class={tone}>{Math.round(hit * 100)}%</span>
+                        {/if}
+                        {#if messageGenerationInfo.cost}
+                            {#if hit !== null}<span class="mx-0.5 text-textcolor2">·</span>{/if}
+                            <span>{formatUsd(messageGenerationInfo.cost.totalUsd)}</span>
+                        {/if}
+                    </span>
+                {/if}
             </button>
         {/if}
         {@render memoryReceipt()}

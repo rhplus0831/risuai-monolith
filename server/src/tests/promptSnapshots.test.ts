@@ -1,0 +1,267 @@
+// @vitest-environment node
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Hono } from "hono";
+import { afterEach, describe, expect, it } from "vitest";
+import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
+import { parseGeminiUsageMetadata } from "../../../shared/llm/usage.ts";
+import {
+    PROMPT_SNAPSHOTS_CHAT_PATH,
+    PROMPT_SNAPSHOTS_PATH,
+    type ChatPromptSnapshotsResponse,
+    type PromptSnapshotRecord,
+} from "../../../shared/promptSnapshots.ts";
+import { createPromptSnapshots } from "../data/promptSnapshots.ts";
+import { createRequestHistory } from "../data/requestHistory.ts";
+import { createHistoryObserver } from "../llm/historyObserver.ts";
+import { registerPromptSnapshotRoutes } from "../routes/promptSnapshots.ts";
+import type { AppEnv } from "../types.ts";
+
+const tempDirs: string[] = [];
+
+function tempFile(name: string): string {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "risu-prompt-snaps-"));
+    tempDirs.push(dir);
+    return path.join(dir, name);
+}
+
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+});
+
+describe("server/src/data/promptSnapshots", () => {
+    it("persists first wire body, usage, and cost, and enforces per-chat retention without evicting other chats", () => {
+        const snapshots = createPromptSnapshots({
+            filePath: tempFile("prompt-snapshots.sqlite"),
+            perChatLimit: 2,
+            maxBytes: 10 * 1024 * 1024,
+        });
+        expect(snapshots.available()).toBe(true);
+
+        // Chat A receives 3 requests; perChatLimit=2 retains only the newest 2.
+        for (const n of [1, 2, 3]) {
+            const reqId = `req-a-${n}`;
+            snapshots.begin({
+                requestId: reqId,
+                jobId: `job-${n}`,
+                chaId: "char-1",
+                chatId: "chat-a",
+                messageId: `msg-a-${n}`,
+                createdAt: 1_000 * n,
+            });
+            snapshots.describe(reqId, { modelId: "gemini-3.6-flash", provider: "GoogleCloud" });
+            snapshots.setWireBody(
+                reqId,
+                JSON.stringify({ contents: [{ role: "user", parts: [{ text: `A${n}` }] }] }),
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?key=SECRET",
+            );
+            // Subsequent exchange body must not overwrite the initial prompt snapshot.
+            snapshots.setWireBody(
+                reqId,
+                JSON.stringify({ contents: [{ role: "user", parts: [{ text: "tool follow-up" }] }] }),
+            );
+            const usage = parseGeminiUsageMetadata({
+                promptTokenCount: 2_000 * n,
+                cachedContentTokenCount: 1_000 * (n - 1),
+                candidatesTokenCount: 150,
+            })!;
+            snapshots.setUsage(reqId, usage, calculateGenerationCost("gemini-3.6-flash", usage) ?? null);
+        }
+
+        // Chat B receives 1 request and must remain untouched by Chat A's per-chat cap.
+        snapshots.begin({
+            requestId: "req-b-1",
+            jobId: null,
+            chaId: "char-1",
+            chatId: "chat-b",
+            messageId: "msg-b-1",
+            createdAt: 5_000,
+        });
+        snapshots.setWireBody("req-b-1", JSON.stringify({ contents: [{ role: "user", parts: [{ text: "B1" }] }] }));
+
+        const listA = snapshots.listByChat("char-1", "chat-a");
+        expect(listA.map((s) => s.requestId)).toEqual(["req-a-2", "req-a-3"]);
+        expect(listA[1].endpoint).toBe(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent",
+        );
+        expect(listA[1].usage?.cacheReadTokens).toBe(2_000);
+        expect(listA[1].cost?.totalUsd).toBeGreaterThan(0);
+
+        const recA3 = snapshots.get("req-a-3");
+        expect(recA3?.wireBody).toContain('"A3"');
+        expect(recA3?.wireBody).not.toContain("tool follow-up");
+
+        const listB = snapshots.listByChat("char-1", "chat-b");
+        expect(listB.map((s) => s.requestId)).toEqual(["req-b-1"]);
+
+        snapshots.close();
+    });
+
+    it("captures chat send wire body in promptSnapshots even while requestHistoryContent is false", () => {
+        const history = createRequestHistory({
+            file: tempFile("request-history.sqlite"),
+            limit: () => 50,
+        });
+        const snapshots = createPromptSnapshots({
+            filePath: tempFile("prompt-snapshots.sqlite"),
+        });
+
+        const observer = createHistoryObserver(history, {
+            content: () => false,
+            promptSnapshots: snapshots,
+        });
+
+        const sink = observer.begin({
+            requestId: "req-send-1",
+            jobId: "job-1",
+            source: "send",
+            mode: "model",
+            chatRef: { chaId: "char-1", chatId: "chat-1" },
+            messageId: "msg-1",
+            startedAt: 10_000,
+        });
+        // Needs first exchange body for promptSnapshots, then switches to summary mode.
+        expect(sink?.full?.()).toBe(false);
+        observer.describe?.("req-send-1", {
+            modelId: "gemini-3.6-flash",
+            profileId: null,
+            profileName: null,
+            provider: "GoogleCloud",
+        });
+        observer.prompt?.("req-send-1", '[{"role":"user","content":"should stay out of request-history"}]');
+        observer.exchange?.(
+            "req-send-1",
+            {
+                url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent",
+                header: "{}",
+                body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Hello Gemini" }] }] }),
+                response: "data: {}",
+                success: true,
+                status: 200,
+                date: new Date(10_000).toISOString(),
+            },
+            { requestBytes: 120, responseBytes: 40 },
+        );
+        expect(sink?.full?.()).toBe(true);
+        const usage = parseGeminiUsageMetadata({
+            promptTokenCount: 4_000,
+            cachedContentTokenCount: 3_000,
+            candidatesTokenCount: 250,
+        })!;
+        observer.usage?.("req-send-1", usage, calculateGenerationCost("gemini-3.6-flash", usage) ?? null);
+        observer.finish("req-send-1", { status: "success", completedAt: 11_000 });
+
+        // request-history.sqlite stayed strictly content-free.
+        const histRow = history.get("req-send-1");
+        expect(histRow?.content).toBe(false);
+        expect(histRow?.prompt).toBeNull();
+        expect(histRow?.exchanges).toBeNull();
+
+        // prompt-snapshots.sqlite captured the wire body, usage, and cost.
+        const snap = snapshots.get("req-send-1");
+        expect(snap?.wireBody).toContain("Hello Gemini");
+        expect(snap?.usage?.cacheReadTokens).toBe(3_000);
+        expect(snap?.cost?.totalUsd).toBeGreaterThan(0);
+
+        history.close();
+        snapshots.close();
+    });
+
+    it("merges stored snapshots with live chat messages and computes accurate full-chat totals via HTTP routes", async () => {
+        const snapshots = createPromptSnapshots({
+            filePath: tempFile("prompt-snapshots.sqlite"),
+        });
+
+        const usage1 = parseGeminiUsageMetadata({
+            promptTokenCount: 5_000,
+            cachedContentTokenCount: 0,
+            candidatesTokenCount: 200,
+        })!;
+        const cost1 = calculateGenerationCost("gemini-3.6-flash", usage1)!;
+
+        const usage2 = parseGeminiUsageMetadata({
+            promptTokenCount: 6_000,
+            cachedContentTokenCount: 4_800,
+            candidatesTokenCount: 300,
+            thoughtsTokenCount: 400,
+        })!;
+        const cost2 = calculateGenerationCost("gemini-3.6-flash", usage2)!;
+
+        // Only turn 2 has a wire snapshot (turn 1 was pruned from SQLite but still lives on the chat message).
+        snapshots.begin({
+            requestId: "req-turn-2",
+            jobId: "job-2",
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: "m-2",
+            createdAt: 20_000,
+        });
+        snapshots.describe("req-turn-2", { modelId: "gemini-3.6-flash", provider: "GoogleCloud" });
+        snapshots.setWireBody(
+            "req-turn-2",
+            JSON.stringify({ contents: [{ role: "user", parts: [{ text: "turn 2" }] }] }),
+        );
+        snapshots.setUsage("req-turn-2", usage2, cost2);
+
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [
+                { role: "user", chatId: "u-1", data: "Hi" },
+                {
+                    role: "char",
+                    chatId: "m-1",
+                    data: "First reply",
+                    time: 10_000,
+                    generationInfo: { model: "gemini-3.6-flash", requestId: "req-turn-1", usage: usage1, cost: cost1 },
+                },
+                { role: "user", chatId: "u-2", data: "Next" },
+                {
+                    role: "char",
+                    chatId: "m-2",
+                    data: "Second reply",
+                    time: 20_000,
+                    generationInfo: { model: "gemini-3.6-flash", requestId: "req-turn-2", usage: usage2, cost: cost2 },
+                },
+            ],
+        };
+
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: {
+                readChatSource: () => ({ data: fakeChat }),
+            } as never,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+
+        const listRes = await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`);
+        expect(listRes.status).toBe(200);
+        const body = (await listRes.json()) as ChatPromptSnapshotsResponse;
+        expect(body.items).toHaveLength(2);
+        expect(body.items[0]).toMatchObject({ messageId: "m-1", messageIndex: 1, hasWireBody: false });
+        expect(body.items[1]).toMatchObject({ messageId: "m-2", messageIndex: 3, hasWireBody: true });
+        expect(body.totals.turns).toBe(2);
+        expect(body.totals.turnsWithSnapshot).toBe(1);
+        expect(body.totals.inputTokens).toBe(11_000);
+        expect(body.totals.cacheReadTokens).toBe(4_800);
+        expect(body.totals.reasoningTokens).toBe(400);
+        expect(body.totals.totalUsd).toBeCloseTo(cost1.totalUsd + cost2.totalUsd, 6);
+
+        const recRes = await app.request(`${PROMPT_SNAPSHOTS_PATH}/req-turn-2`);
+        expect(recRes.status).toBe(200);
+        const recBody = (await recRes.json()) as PromptSnapshotRecord;
+        expect(recBody.wireBody).toContain("turn 2");
+
+        const delRes = await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`, { method: "DELETE" });
+        expect(delRes.status).toBe(204);
+        expect(snapshots.get("req-turn-2")).toBeNull();
+
+        snapshots.close();
+    });
+});

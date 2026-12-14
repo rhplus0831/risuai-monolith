@@ -45,6 +45,11 @@ import {
     workerRestoreRunner,
 } from "./data/restore/validateRunner.ts";
 import { createSnapshotManager, MaintenanceError } from "./data/snapshots.ts";
+import {
+    createPromptSnapshots,
+    PROMPT_SNAPSHOTS_DEFAULT_MAX_BYTES,
+    PROMPT_SNAPSHOTS_DEFAULT_PER_CHAT,
+} from "./data/promptSnapshots.ts";
 import { clampRequestHistoryLimit, createRequestHistory, REQUEST_HISTORY_MAX_BYTES } from "./data/requestHistory.ts";
 import { createGenerationReceipts } from "./data/generationReceipts.ts";
 import { createTokenCountCache } from "./data/tokenCountCache.ts";
@@ -126,6 +131,8 @@ import { isCredentialRoute, registerLlmSecretRoutes } from "./routes/llmSecrets.
 import { limitedBody } from "./routes/limitedBody.ts";
 import { registerProxyRoutes } from "./routes/proxy.ts";
 import type { PluginProxyGuardOptions } from "./http/pluginProxyGuard.ts";
+import { PROMPT_SNAPSHOTS_PATH } from "../../shared/promptSnapshots.ts";
+import { registerPromptSnapshotRoutes } from "./routes/promptSnapshots.ts";
 import {
     REQUEST_HISTORY_PATH,
     REQUEST_HISTORY_SHARE_PATH,
@@ -580,6 +587,19 @@ export function createServerContext(options: {
         maxBytes: parseRequestHistoryMaxBytes(process.env.RISU_REQUEST_HISTORY_MAX_BYTES),
         limit: () => (historyLimit ??= clampRequestHistoryLimit(readProviders()?.requestHistoryLimit)),
     });
+    const promptSnapshots = createPromptSnapshots({
+        filePath: path.join(savePath, "data", "prompt-snapshots.sqlite"),
+        perChatLimit:
+            Number.isFinite(Number(process.env.RISU_PROMPT_SNAPSHOTS_PER_CHAT)) &&
+            Number(process.env.RISU_PROMPT_SNAPSHOTS_PER_CHAT) > 0
+                ? Number(process.env.RISU_PROMPT_SNAPSHOTS_PER_CHAT)
+                : PROMPT_SNAPSHOTS_DEFAULT_PER_CHAT,
+        maxBytes:
+            Number.isFinite(Number(process.env.RISU_PROMPT_SNAPSHOTS_MAX_BYTES)) &&
+            Number(process.env.RISU_PROMPT_SNAPSHOTS_MAX_BYTES) > 0
+                ? Number(process.env.RISU_PROMPT_SNAPSHOTS_MAX_BYTES)
+                : PROMPT_SNAPSHOTS_DEFAULT_MAX_BYTES,
+    });
     changeFeed.subscribe((event) => {
         if (event.type === "epoch") {
             // Restore installs validated rows without reading their bodies on its commit path.
@@ -635,6 +655,10 @@ export function createServerContext(options: {
                 await requestHistory.incrementalVacuum({ shouldStop });
                 if (shouldStop()) return;
                 requestHistory.checkpointWal();
+                promptSnapshots.pruneNow();
+                await promptSnapshots.incrementalVacuum({ shouldStop });
+                if (shouldStop()) return;
+                promptSnapshots.checkpointWal();
                 resources.reconcilePendingPluginStorageDeletions();
                 await thumbnails.sweep(thumbnailSweepController.signal);
                 if (shouldStop()) return;
@@ -658,9 +682,11 @@ export function createServerContext(options: {
         parentCallback: (jobId, clientId, callbackId, onSettled) =>
             generationJobs.parentCallback(jobId, clientId, callbackId, onSettled),
         // Every admitted request writes its history row; its content only while the setting is on.
+        // Chat send requests also save redacted wire prompt snapshots independently for cache diffing.
         observer: createHistoryObserver(requestHistory, {
             content: () => readProviders()?.requestHistoryContent === true,
             diagnostics,
+            promptSnapshots,
         }),
     });
     // The server translations (`POST /api/translate/message`) run through the request layer.
@@ -974,6 +1000,8 @@ export function createServerContext(options: {
         const history =
             c.req.path === REQUEST_HISTORY_PATH ||
             c.req.path.startsWith(`${REQUEST_HISTORY_PATH}/`) ||
+            c.req.path === PROMPT_SNAPSHOTS_PATH ||
+            c.req.path.startsWith(`${PROMPT_SNAPSHOTS_PATH}/`) ||
             c.req.path === CHAT_HISTORY_PATH ||
             c.req.path.startsWith(`${CHAT_HISTORY_PATH}/`) ||
             c.req.path.replace(/\/+$/, "") === DIAGNOSTICS_PATH ||
@@ -1358,6 +1386,13 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         shuttingDown: () => shuttingDown,
     });
+    registerPromptSnapshotRoutes(app, {
+        snapshots: promptSnapshots,
+        store: resources,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+        shuttingDown: () => shuttingDown,
+    });
     registerDiagnosticsRoutes(app, {
         journal: diagnostics,
         auth,
@@ -1586,6 +1621,7 @@ export function createServerContext(options: {
         generationReceipts,
         llmRequests,
         requestHistory,
+        promptSnapshots,
         translationRunner,
         thumbnails,
         /** The memory task service for both kinds (null without a characters kind), the default runner's unless a test replaces it. */
@@ -1693,6 +1729,7 @@ export function createServerContext(options: {
                 .then(() => vectorCache.close())
                 .then(() => tokenCountCache.close())
                 .then(() => requestHistory.close())
+                .then(() => promptSnapshots.close())
                 .then(() => generationReceipts.close())
                 .then(() => assetLifecycle.close())
                 // Before the resource store: the history reads it on a connection of its own.

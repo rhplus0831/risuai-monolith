@@ -97,6 +97,8 @@ type AlertGenerationInfo = {
      * another one, and the chat may change or unload meanwhile.
      */
     message?: DeepReadonly<Message>;
+    /** The chat that owned the message when opened, for opening the Prompt & Cache Inspector. */
+    chatRef?: ChatRef;
 };
 /**
  * Set-only facade for `src/ts/stores.svelte.ts`'s alert store. Status types replace status; other

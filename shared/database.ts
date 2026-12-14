@@ -13,6 +13,7 @@ import type {
 } from "./memory.ts";
 import type { RequestInterception } from "./llm/interception.ts";
 import type { ToolCallRecord } from "./llm/request.ts";
+import type { MessageGenerationCost, MessageTokenUsage } from "./llm/usage.ts";
 import type { RisuModule } from "./modules.ts";
 import type { OocLog, OocSegment } from "./ooc.ts";
 import type { DeepReadonly } from "./readonly.ts";
@@ -1638,9 +1639,15 @@ export interface MessageTranslation {
 export interface MessageGenerationInfo {
     model?: string;
     generationId?: string;
+    /** Admitted server request id (`save/data/prompt-snapshots.sqlite` / `request-history.sqlite`). */
+    requestId?: string;
     inputTokens?: number;
     outputTokens?: number;
     maxContext?: number;
+    /** Measured provider token usage (including cached and thinking/reasoning tokens). */
+    usage?: MessageTokenUsage;
+    /** Estimated or provider-reported USD cost snapshot computed at generation time. */
+    cost?: MessageGenerationCost;
     /** How the request spent the context (`shared/contextReport.ts`); read through `parseContextReport`. */
     context?: ContextReport;
     stageTiming?: {

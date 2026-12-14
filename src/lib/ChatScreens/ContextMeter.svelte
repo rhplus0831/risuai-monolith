@@ -59,6 +59,8 @@
     import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
     import MemoryManifest from "../Others/StructuredMemory/MemoryManifest.svelte";
     import Portal from "../UI/GUI/Portal.svelte";
+    import { openPromptInspector } from "src/ts/promptInspector.svelte";
+    import { formatUsd } from "../../../shared/llm/pricing.ts";
 
     /**
      * The composer's context line: how the last request spent the model's context, read from the open chat's
@@ -992,6 +994,49 @@
         $hypaV3ModalOpen = true;
     }
 
+    function openChatCostOverview() {
+        close(false);
+        openPromptInspector({ chatRef, tab: "overview" });
+    }
+
+    const loadedUsageChip = $derived.by(() => {
+        const messages = findChat(chatRef)?.message;
+        if (!messages?.length) return null;
+        let totalUsd = 0;
+        let hasCost = false;
+        let inputTokens = 0;
+        let cacheReadTokens = 0;
+        let hasUsage = false;
+        for (const msg of messages) {
+            if (msg?.role !== "char") continue;
+            const u = msg.generationInfo?.usage;
+            if (u) {
+                hasUsage = true;
+                inputTokens += u.inputTokens;
+                cacheReadTokens += u.cacheReadTokens;
+            }
+            const c = msg.generationInfo?.cost;
+            if (c) {
+                hasCost = true;
+                totalUsd += c.totalUsd;
+            }
+        }
+        if (!hasUsage && !hasCost) return null;
+        const rate = inputTokens > 0 ? Math.round((cacheReadTokens / inputTokens) * 100) : null;
+        if (hasCost && rate !== null) {
+            return language.promptInspector.chipSummary
+                .replace("{cost}", formatUsd(totalUsd))
+                .replace("{rate}", String(rate));
+        }
+        if (hasCost) {
+            return language.promptInspector.chipCostOnly.replace("{cost}", formatUsd(totalUsd));
+        }
+        if (rate !== null) {
+            return language.promptInspector.chipCacheOnly.replace("{rate}", String(rate));
+        }
+        return null;
+    });
+
     /** The sidebar's memory switch: turning it on also drops the chat's trim acknowledgement. */
     function setMemoryOn(on: boolean) {
         if (chatEntry(chatRef)) {
@@ -1033,7 +1078,18 @@
 
 {#if chip}
     <!-- Right-aligned with the menu button, on the line above the composer row it shares with the health badge. -->
-    <div class="mr-2 mb-1 ml-4 flex min-w-0 grow justify-end context-meter">
+    <div class="mr-2 mb-1 ml-4 flex min-w-0 grow items-center justify-end gap-2 context-meter">
+        {#if loadedUsageChip}
+            <button
+                type="button"
+                class="shrink-0 rounded-sm px-1 text-xs leading-5 whitespace-nowrap text-textcolor2 hover:text-textcolor hover:underline tabular-nums"
+                data-context-meter-cost-chip
+                title={language.promptInspector.openOverview}
+                onclick={openChatCostOverview}
+            >
+                {loadedUsageChip}
+            </button>
+        {/if}
         <button
             type="button"
             bind:this={trigger}
@@ -1606,6 +1662,16 @@
                     </div>
                 {/if}
             {/if}
+            <div class="flex justify-end border-t border-darkborderc pt-2">
+                <button
+                    type="button"
+                    class="text-xs text-textcolor2 underline hover:text-textcolor"
+                    data-context-meter-prompt-inspector
+                    onclick={openChatCostOverview}
+                >
+                    {language.promptInspector.openOverview}
+                </button>
+            </div>
         </div>
     </Portal>
 {/if}

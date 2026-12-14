@@ -2606,6 +2606,15 @@ async function runSpeaker(arg: {
         }
         const stage4Start = Date.now();
         const finalizeWithTimings = () => {
+            if (req?.request) {
+                generationInfo!.requestId = req.request.id;
+                const usage = req.request.usage?.();
+                if (usage) {
+                    generationInfo!.usage = usage;
+                    const cost = req.request.cost?.();
+                    if (cost) generationInfo!.cost = cost;
+                }
+            }
             if (generationInfo!.stageTiming) {
                 generationInfo!.stageTiming.stage1 = stageTimings.stage1Duration;
                 generationInfo!.stageTiming.stage2 = stageTimings.stage2Duration;

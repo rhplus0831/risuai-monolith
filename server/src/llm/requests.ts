@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { LLMModel } from "../../../shared/llm.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { dynamicModelOf } from "../../../shared/llm/models.ts";
+import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
+import { mergeTokenUsages, type MessageGenerationCost, type MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { readToolContent } from "../../../shared/llm/validate.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
 import { type CallbackTargets, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
@@ -134,6 +136,8 @@ export type RequestObserver = {
     describe?(requestId: string, model: RequestModel): void;
     firstByte(requestId: string, at: number): void;
     exchange?(requestId: string, entry: FetchLogEntry, detail: ExchangeDetail): void;
+    /** Aggregated provider token usage and computed USD cost once known for this request. */
+    usage?(requestId: string, usage: MessageTokenUsage, cost: MessageGenerationCost | null): void;
     finish(
         requestId: string,
         end: { status: RequestEndStatus; completedAt: number },
@@ -485,6 +489,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         /** The prompt (`formated`), serialized and redacted with `redactor`. */
         prompt(formated: unknown, redactor: Redactor): void;
         describe(model: RequestModel): void;
+        /** Appends one provider exchange's normalized token usage. */
+        recordUsage(usage: MessageTokenUsage): void;
+        /** Aggregated token usage across all exchanges recorded so far. */
+        getUsage(): MessageTokenUsage | undefined;
+        /** USD cost snapshot computed from aggregated usage and resolved model id. */
+        getCost(fallbackModelId?: string | null): MessageGenerationCost | undefined;
         /** The request's end status and its (redacted) error text; the first one set wins. */
         settle(status: RequestEndStatus, error?: string): void;
         /**
@@ -517,6 +527,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         let status: RequestEndStatus | null = null;
         let error: string | undefined;
         let finished = false;
+        let describedModelId: string | null = null;
+        const exchangeUsages: MessageTokenUsage[] = [];
         const captures = new Set<() => void>();
         // A summary needs the last response only if the request fails. Redact before parsing
         // the code: even a syntactically valid provider code can contain a stored credential.
@@ -592,8 +604,19 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             },
             describe(model) {
                 if (!finished) {
+                    describedModelId = model.modelId;
                     report((o) => o.describe?.(request.requestId, model));
                 }
+            },
+            recordUsage(usage) {
+                exchangeUsages.push(usage);
+            },
+            getUsage() {
+                return mergeTokenUsages(exchangeUsages);
+            },
+            getCost(fallbackModelId) {
+                const merged = mergeTokenUsages(exchangeUsages);
+                return calculateGenerationCost(describedModelId ?? fallbackModelId, merged);
             },
             settle(next, text) {
                 if (status === null) {
@@ -610,6 +633,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                     flush();
                 }
                 finished = true;
+                const mergedUsage = mergeTokenUsages(exchangeUsages);
+                if (mergedUsage) {
+                    const computedCost = calculateGenerationCost(describedModelId, mergedUsage) ?? null;
+                    report((o) => o.usage?.(request.requestId, mergedUsage, computedCost));
+                }
                 const end = { status: status ?? fallback, completedAt: now() };
                 const text = status !== null ? error : end.status === "success" ? undefined : fallbackError;
                 const code = end.status === "error" ? providerCode() : null;
@@ -728,6 +756,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                     profileName: model.profileName === null ? null : redactor.text(model.profileName),
                 });
             },
+            reportUsage: (usage) => tracker.recordUsage(usage),
             alertError: (message) => {
                 let text: string;
                 if (typeof message === "string") {
@@ -1119,6 +1148,13 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             }
             return failedAndFinalized(controller.signal.reason);
         }
+        const usageAccessor = () => tracker.getUsage();
+        const costAccessor = () => tracker.getCost(spec.loaded.db.aiModel);
+        const jobRequestInfo = (providerCode: string | null) =>
+            Object.defineProperties({ id, providerCode } as NonNullable<requestDataResponse["request"]>, {
+                usage: { value: usageAccessor, enumerable: false },
+                cost: { value: costAccessor, enumerable: false },
+            });
         if (response.type !== "streaming") {
             if (response.type === "fail") {
                 tracker.settle("error", redactor.text(response.result));
@@ -1130,7 +1166,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 response.type === "fail" || spec.arg.previewBody ? redactResponse(response, redactor) : response;
             return {
                 ...out,
-                request: { id, providerCode: response.type === "fail" ? tracker.providerCode() : null },
+                request: jobRequestInfo(response.type === "fail" ? tracker.providerCode() : null),
             };
         }
         const reader = response.result.getReader();
@@ -1198,7 +1234,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             },
             { highWaterMark: 0 },
         );
-        return { ...response, result: stream, request: { id, providerCode: null } };
+        return {
+            ...response,
+            result: stream,
+            request: jobRequestInfo(null),
+        };
     }
 
     /**

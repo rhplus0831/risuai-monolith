@@ -3,6 +3,7 @@
 // writes are written in the client's tab (`ctx.inlays`).
 import { randomUUID } from "node:crypto";
 import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
+import { parseGeminiUsageMetadata } from "../../../shared/llm/usage.ts";
 import type { InlaySignature, RPCToolCallContent, ToolCallRecord } from "../../../shared/llm/request.ts";
 import { defaultCredentialKey } from "./credentials.ts";
 import { toolInputObject } from "./toolHistory.ts";
@@ -768,6 +769,10 @@ async function requestGoogle(
         }
 
         if (data?.usageMetadata) {
+            const parsedUsage = parseGeminiUsageMetadata(data.usageMetadata);
+            if (parsedUsage) {
+                arg.ctx.reportUsage?.(parsedUsage);
+            }
             {
                 try {
                     await arg.ctx.intercept(
@@ -1020,9 +1025,18 @@ function wrapToolStream(
             let prefix = "";
             let lastValue = initStreamState();
 
+            const reportStreamUsage = (state: Record<string, string>) => {
+                if (!state["__usageMetadata"]) return;
+                try {
+                    const parsedUsage = parseGeminiUsageMetadata(JSON.parse(state["__usageMetadata"]));
+                    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+                } catch {}
+            };
+
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) {
+                    reportStreamUsage(lastValue);
                     if (response.toolCalls.length > 0) {
                         const callCodes = await appendToolTurn(
                             body.contents,

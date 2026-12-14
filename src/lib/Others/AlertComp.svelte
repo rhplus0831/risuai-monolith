@@ -33,6 +33,9 @@
 <script lang="ts">
     import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { registerAlertLayer } from "src/ts/alertQueue";
+    import { openPromptInspector } from "src/ts/promptInspector.svelte";
+    import { formatUsd } from "../../../shared/llm/pricing.ts";
+    import { cacheHitRate } from "../../../shared/llm/usage.ts";
     import {
         activeChatList,
         chatInstallVersion,
@@ -591,6 +594,25 @@
                     >
                         {language.prompt}
                     </Button>
+                    {#if requestInfo.chatRef}
+                        <Button
+                            size="sm"
+                            onclick={() => {
+                                const chatRef = requestInfo.chatRef!;
+                                const targetMessageId = requestMessage?.chatId ?? null;
+                                const targetRequestId = requestInfo.genInfo.requestId ?? null;
+                                alertStore.answer("");
+                                openPromptInspector({
+                                    chatRef,
+                                    tab: "diff",
+                                    targetMessageId,
+                                    targetRequestId,
+                                });
+                            }}
+                        >
+                            {language.promptInspector.openInspector}
+                        </Button>
+                    {/if}
                     <button
                         class="ml-auto"
                         onclick={() => {
@@ -599,6 +621,60 @@
                     >
                 </div>
                 {#if generationInfoMenuIndex === 0}
+                    {#if requestInfo.genInfo.usage}
+                        {@const u = requestInfo.genInfo.usage}
+                        {@const hit = cacheHitRate(u)}
+                        <div
+                            class="mt-3 rounded-md border border-darkborderc bg-bgcolor/70 p-3 text-sm"
+                            data-geninfo-provider-usage
+                        >
+                            <div class="mb-2 flex items-center justify-between text-xs font-semibold text-textcolor2">
+                                <span>{language.promptInspector.actualUsage}</span>
+                                {#if requestInfo.genInfo.cost}
+                                    <span class="text-textcolor tabular-nums">
+                                        {formatUsd(requestInfo.genInfo.cost.totalUsd)}
+                                        {#if requestInfo.genInfo.cost.savedUsd}
+                                            <span class="ml-1 text-emerald-400">
+                                                (-{formatUsd(requestInfo.genInfo.cost.savedUsd)})
+                                            </span>
+                                        {/if}
+                                    </span>
+                                {/if}
+                            </div>
+                            <div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs tabular-nums">
+                                <span class="text-emerald-400">{language.promptInspector.cacheRead}</span>
+                                <span class="justify-self-end text-emerald-400">
+                                    {u.cacheReadTokens.toLocaleString()}
+                                    {language.tokens}
+                                    {#if hit !== null}({Math.round(hit * 100)}%){/if}
+                                </span>
+                                <span class="text-amber-400">{language.promptInspector.uncachedInput}</span>
+                                <span class="justify-self-end text-amber-400">
+                                    {u.uncachedInputTokens.toLocaleString()}
+                                    {language.tokens}
+                                </span>
+                                {#if u.cacheWriteTokens}
+                                    <span class="text-sky-400">{language.promptInspector.cacheWrite}</span>
+                                    <span class="justify-self-end text-sky-400">
+                                        {u.cacheWriteTokens.toLocaleString()}
+                                        {language.tokens}
+                                    </span>
+                                {/if}
+                                {#if u.reasoningTokens}
+                                    <span class="text-violet-400">{language.promptInspector.thinkingTokens}</span>
+                                    <span class="justify-self-end text-violet-400">
+                                        {u.reasoningTokens.toLocaleString()}
+                                        {language.tokens}
+                                    </span>
+                                {/if}
+                                <span class="text-textcolor2">{language.promptInspector.outputTokens}</span>
+                                <span class="justify-self-end text-textcolor2">
+                                    {u.outputTokens.toLocaleString()}
+                                    {language.tokens}
+                                </span>
+                            </div>
+                        </div>
+                    {/if}
                     <div class="mt-4 flex justify-center w-full">
                         <div
                             class="w-32 h-32 border-darkborderc border-4 rounded-lg"

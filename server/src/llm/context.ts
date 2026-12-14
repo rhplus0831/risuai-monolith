@@ -1,5 +1,6 @@
 import type { LLMModel } from "../../../shared/llm.ts";
 import type { ModelProfile } from "../../../shared/database.ts";
+import type { MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import type {
     InlaySignature,
     RPCToolCallContent,
@@ -115,4 +116,6 @@ export type RequestContext = {
     pluginProvider?: (name: string, argument: Record<string, unknown>) => Promise<PluginProviderAnswer>;
     /** `registerClaudeObserver`. */
     registerClaudeObserver: (arg: { url: string; body: any; headers: { [key: string]: string } }) => void;
+    /** Reports normalized provider token usage for one completed exchange (buffered or streamed). */
+    reportUsage?: (usage: MessageTokenUsage) => void;
 };
