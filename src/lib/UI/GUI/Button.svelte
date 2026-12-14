@@ -6,6 +6,7 @@
         size?: "sm" | "md" | "lg";
         disabled?: boolean;
         title?: string;
+        type?: "button" | "submit" | "reset";
         children?: import("svelte").Snippet;
         onclick?: (
             event: MouseEvent & {
@@ -21,12 +22,14 @@
         size = "md",
         disabled = false,
         title = undefined,
+        type = undefined,
         children,
         onclick,
     }: Props = $props();
 </script>
 
 <button
+    {type}
     {onclick}
     {disabled}
     {title}

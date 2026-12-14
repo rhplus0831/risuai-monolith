@@ -156,7 +156,9 @@ try {
         stores.settingsOpen.set(true);
         stores.SettingsMenuIndex.set(stores.API_KEYS_SETTINGS_MENU);
     });
-    const keyInput = page.locator(`[data-credential-id="${seeded.credentialId}"] input[type="password"]`);
+    const row = page.locator(`[data-credential-id="${seeded.credentialId}"]`);
+    await row.locator("button[aria-expanded]").click();
+    const keyInput = row.locator('input[type="password"]');
     await keyInput.waitFor({ timeout: 10000 });
     await keyInput.fill(SENTINEL);
     await keyInput.press("Enter");
@@ -324,9 +326,7 @@ try {
         stores.settingsOpen.set(true);
         stores.SettingsMenuIndex.set(stores.API_KEYS_SETTINGS_MENU);
     });
-    await page
-        .locator(`[data-credential-id="${seeded.credentialId}"] input[type="password"]`)
-        .waitFor({ timeout: 10000 });
+    await page.locator(`[data-credential-id="${seeded.credentialId}"]`).waitFor({ timeout: 10000 });
     const statusText = await page.evaluate(() => document.body.innerText);
     check(
         "reload: the settings page shows the key as set with its hint",

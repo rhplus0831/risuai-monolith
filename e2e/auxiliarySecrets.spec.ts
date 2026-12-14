@@ -78,8 +78,8 @@ function editorActions(s: Session, touched: Map<SecretRoute, string>) {
 
         // Drive `src/lib/UI/GUI/SecretInput.svelte` through both writes. A masked label alone
         // would miss a failed save in `src/ts/storage/llmSecrets.svelte.ts`.
-        const write = async (action: "Replace" | "Clear", value: string) => {
-            if (action === "Replace") await input.fill(value);
+        const write = async (action: "Save" | "Replace" | "Clear", value: string) => {
+            if (action !== "Clear") await input.fill(value);
             const written = page.waitForResponse(
                 (response) => new URL(response.url()).pathname === route && response.request().method() === "PUT",
             );
@@ -93,7 +93,7 @@ function editorActions(s: Session, touched: Map<SecretRoute, string>) {
             await settle(page);
         };
 
-        await write("Replace", firstValue);
+        await write("Save", firstValue);
         await write("Replace", replacement);
         for (const [status, clear] of [
             [masked(replacement), true],
@@ -345,6 +345,7 @@ test("character OpenAI TTS offers the global key and reports its named key as mi
 
         await page.goto("/settings/api-keys");
         const row = page.locator(`[data-credential-id="${keyId}"]`);
+        await row.locator("button[aria-expanded]").click();
         await row.getByRole("button", { name: "Delete key", exact: true }).click();
         await expect(page.getByText(`Character TTS: ${charName}`, { exact: false })).toBeVisible();
         await page.getByRole("button", { name: "YES", exact: true }).click();

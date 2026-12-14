@@ -15,6 +15,7 @@ vi.mock("src/lang", () => ({
         secretSet: "Set",
         secretNotSet: "Not set",
         secretSaving: "saving",
+        secretSave: "Save",
         secretReplace: "Replace",
         secretClear: "Clear",
     },
@@ -72,7 +73,8 @@ describe("SecretInput", () => {
         expect(input().value).toBe("");
         expect(button("Clear")).not.toBeNull();
 
-        // Enter with an empty draft, and the button with an empty draft: nothing.
+        // Empty draft: the button is disabled and Enter queues nothing.
+        expect(button("Replace")!.disabled).toBe(true);
         enter();
         button("Replace")!.click();
         flushSync();
@@ -80,6 +82,7 @@ describe("SecretInput", () => {
         expect(onchange).not.toHaveBeenCalled();
 
         type("sk-typed-VALUE");
+        expect(button("Replace")!.disabled).toBe(false);
         enter();
         expect(queued()).toEqual([
             { kind: "put", path: { kind: "flat", field: "openAIKey" }, value: "sk-typed-VALUE" },
@@ -115,6 +118,9 @@ describe("SecretInput", () => {
         flushSync();
         expect(input().value).toBe("");
         expect(status()).toBe("Not set");
+        expect(button("Save")).not.toBeNull();
+        expect(button("Save")!.disabled).toBe(true);
+        expect(button("Replace")).toBeNull();
         expect(button("Clear")).toBeNull();
         expect(queued()).toEqual([]);
 
@@ -131,6 +137,7 @@ describe("SecretInput", () => {
         setMaskedSecrets(maskSecrets({ openAIKey: "sk-stored-SENTINEL-AAAA", credentials: {} }, "llmSecrets"));
         flushSync();
         expect(status()).toBe("Not set");
+        expect(button("Save")).not.toBeNull();
         expect(button("Clear")).toBeNull();
     });
 });

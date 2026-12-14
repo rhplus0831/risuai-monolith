@@ -74,19 +74,21 @@
 </script>
 
 {#if defaultKeys.length > 0 || usesVertex}
-    <Accordion styled name={language.modelProfiles.defaultKeys} startOpen={requestedOpenAI || requestedGoogle}>
-        <p class="text-textcolor2 text-xs mb-2">{language.modelProfiles.defaultKeysHint}</p>
-        {#each defaultKeys as key (secretPathKey(key.path))}
-            <div class="flex flex-col" data-credential={credentialOf(key.path)}>
-                <span class="text-textcolor">{language.sharedApiKeys.defaultProviderKey(key.label)}</span>
-                <SecretInput path={key.path} marginBottom />
-            </div>
-        {/each}
-        {#if usesVertex}
-            <span class="text-textcolor">{language.sharedApiKeys.projectId}</span>
-            <TextInput marginBottom size="sm" bind:value={settings.llmSecrets.google.projectId} />
-            <span class="text-textcolor">{language.sharedApiKeys.clientEmail}</span>
-            <TextInput marginBottom size="sm" bind:value={settings.llmSecrets.vertexClientEmail} />
-        {/if}
-    </Accordion>
+    <div class="mb-6">
+        <Accordion styled name={language.modelProfiles.defaultKeys} startOpen={requestedOpenAI || requestedGoogle}>
+            <p class="text-textcolor2 text-xs mb-2">{language.modelProfiles.defaultKeysHint}</p>
+            {#each defaultKeys as key (secretPathKey(key.path))}
+                <div class="flex flex-col" data-credential={credentialOf(key.path)}>
+                    <span class="text-textcolor">{language.sharedApiKeys.defaultProviderKey(key.label)}</span>
+                    <SecretInput path={key.path} marginBottom />
+                </div>
+            {/each}
+            {#if usesVertex}
+                <span class="text-textcolor">{language.sharedApiKeys.projectId}</span>
+                <TextInput marginBottom size="sm" bind:value={settings.llmSecrets.google.projectId} />
+                <span class="text-textcolor">{language.sharedApiKeys.clientEmail}</span>
+                <TextInput marginBottom size="sm" bind:value={settings.llmSecrets.vertexClientEmail} />
+            {/if}
+        </Accordion>
+    </div>
 {/if}

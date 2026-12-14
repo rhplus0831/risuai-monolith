@@ -65,9 +65,13 @@
     </span>
     <form class="flex flex-wrap gap-2 items-center" onsubmit={submit}>
         <TextInput {size} hideText fullwidth className="min-w-0 flex-1 basis-32" bind:value={draft} {placeholder} />
-        <Button size="sm" styled="outlined" onclick={() => submit()}>{language.secretReplace}</Button>
+        <Button type="submit" size="sm" styled="outlined" disabled={draft === ""}
+            >{status.set ? language.secretReplace : language.secretSave}</Button
+        >
         {#if status.set}
-            <Button size="sm" styled="danger" onclick={clear}>{language.secretClear}</Button>
+            <Button type="button" size="sm" styled="outlined" className="text-draculared" onclick={clear}
+                >{language.secretClear}</Button
+            >
         {/if}
     </form>
 </div>

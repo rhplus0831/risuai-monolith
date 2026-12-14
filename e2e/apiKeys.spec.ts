@@ -82,15 +82,21 @@ test("a named key is added, bound to a model profile, survives a reload, and a d
     await settle(page);
     const content = page.locator(".rs-setting-cont-4");
 
-    // `src/lib/Setting/Pages/ApiKeysSettings.svelte` creates the named row. Its
-    // `src/lib/UI/GUI/SecretInput.svelte` accepts the value without showing it on reload.
+    // `src/lib/Setting/Pages/ApiKeysSettings.svelte` opens a separate add form that creates the named
+    // row with an optional initial secret, and expanding the row lets
+    // `src/lib/UI/GUI/SecretInput.svelte` replace the value without showing it on reload.
     await openSettings(page, API_KEYS_MENU);
-    await expect(content.getByText("No shared keys yet.", { exact: false })).toBeVisible();
-    await content.locator("#new-credential-name").fill("Work key");
+    await expect(content.getByText("No named keys yet.", { exact: false })).toBeVisible();
     await content.getByRole("button", { name: "Add key", exact: true }).click();
+    const addForm = content.locator("[data-add-credential-form]");
+    await addForm.locator("#new-credential-name").fill("Work key");
+    await addForm.locator("#new-credential-secret").fill("sk-e2e-initial-0000");
+    await addForm.getByRole("button", { name: "Add key", exact: true }).click();
     const row = content.locator("[data-credential-id]");
     await expect(row).toHaveCount(1);
     await expect(row.getByText("OpenAI", { exact: true })).toBeVisible();
+    await settle(page);
+    await row.locator("button[aria-expanded]").click();
     await row.locator('input[type="password"]').fill(KEY_VALUE);
     await row.getByRole("button", { name: "Replace", exact: true }).click();
     await settle(page);
@@ -116,7 +122,7 @@ test("a named key is added, bound to a model profile, survives a reload, and a d
 
     // The binding shows on the API Keys tab.
     await openSettings(page, API_KEYS_MENU);
-    const bindingRow = content.locator("div.border", { hasText: "Use default key" });
+    const bindingRow = content.locator("[data-key-bindings] > div", { hasText: "Use default key" });
     await expect(bindingRow).toHaveCount(1);
     await expect(bindingRow).toContainText("Work key");
     await shot(page, "api-keys");
@@ -131,7 +137,9 @@ test("a named key is added, bound to a model profile, survives a reload, and a d
 
     // Deleting asks first and names the profile that uses the key.
     await openSettings(page, API_KEYS_MENU);
-    await content.locator("[data-credential-id]").getByRole("button", { name: "Delete key", exact: true }).click();
+    const credentialRow = content.locator("[data-credential-id]");
+    await credentialRow.locator("button[aria-expanded]").click();
+    await credentialRow.getByRole("button", { name: "Delete key", exact: true }).click();
     await expect(page.getByText("Used by:", { exact: false })).toBeVisible();
     await expect(page.getByText(/Connection: /)).toBeVisible();
     await page.getByRole("button", { name: "YES", exact: true }).click();
@@ -140,7 +148,9 @@ test("a named key is added, bound to a model profile, survives a reload, and a d
     expect(current.credentials).toEqual([]);
     // The binding stays, and is shown as missing on both pages.
     expect(current.bindings).toEqual({ [profileId]: keyId });
-    await expect(content.locator("div.border", { hasText: "Use default key" })).toContainText("Missing key");
+    await expect(content.locator("[data-key-bindings] > div", { hasText: "Use default key" })).toContainText(
+        "Missing key",
+    );
     await openSettings(page, MODEL_PROFILES_MENU);
     await expect(content.getByText("the selected key is missing", { exact: false }).first()).toBeVisible();
     await shot(page, "model-missing");
