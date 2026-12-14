@@ -49,7 +49,8 @@ strictly checks the server and `shared/`.
 ### Services and helpers
 
 - `server/src/push/pushService.ts` Web Push for completions: `createPushService`, `completionTopic`, `PushService`,
-  `MAX_PUSH_SUBSCRIPTIONS`. See [completion holds](server-generation.md#completion-holds) for deferred job pushes.
+  `MAX_PUSH_SUBSCRIPTIONS`, `MAX_PUSH_AUTH_FAILURES`. See [completion holds](server-generation.md#completion-holds) for
+  deferred job pushes.
 - `server/src/remoteCommands.ts` `createRemoteCommands`: the process-local command registry, deadlines and retry
   identity. `shared/remoteCommands.ts` owns the HTTP contract, states, refusal codes, action identity and caps.
 - `server/src/data/orderedWriter.ts` the auxiliary-write scheduler: `createOrderedWriter`, `OrderedWriter`.

@@ -260,8 +260,8 @@ start the send and handle its callbacks.
   in `server/src/push/pushService.ts` use the same chat hash to replace displayed and undelivered notices respectively.
 - The host releases a [completion hold](server-generation.md#completion-holds) by request id (`releaseCompletionHold`,
   `POST /api/generations/completion-release`). The server deadline covers lost releases.
-- The tab cannot see removals at the server's 50-entry cap or delivery 404/410. An unchanged subscription returns at the
-  first eligible sync once `risu-push-registered` is 24 h old, or after toggling off and on.
+- The tab cannot see removals at the server's 50-entry cap, delivery 404/410, or repeated delivery 401/403. An unchanged
+  subscription returns at the first eligible sync once `risu-push-registered` is 24 h old, or after toggling off and on.
 - `NotificationToggle.svelte` and `PushPrompt.svelte` call `enablePushOnThisBrowser` directly on click for permission
   before queue or lock waits. They show `pushNotifications.failed` on error through `pushBrowserState`.
 - `disablePushOnThisBrowser` surfaces browser unsubscribe failures and tracks failed server DELETEs separately. See

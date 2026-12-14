@@ -24,13 +24,16 @@ import { type DiagnosticsRecorder, recordSafely } from "../diagnostics/log.ts";
  * retried; delivery outcomes update bookkeeping in a later best-effort write. Registrations keep
  * at most 50 endpoints and skip recent unchanged healthy entries. Completions queue serially with
  * at most four pending sends, each fan-out parallel, ten-second transport timeouts, one-hour TTL,
- * high urgency, and a per-chat topic when valid. Gone endpoints (404/410) are removed. Diagnostics
+ * high urgency, and a per-chat topic when valid. Gone endpoints (404/410) are removed immediately,
+ * and auth rejections (401/403) are removed after MAX_PUSH_AUTH_FAILURES consecutive failures. Diagnostics
  * carry service/outcome/job identifiers, never payloads or endpoints. Shutdown drops later sends;
  * drain waits for queued subscription operations, without waiting for a delivery in flight.
  */
 
 /** At most this many browsers are subscribed; registering one more drops the least recently refreshed. */
 export const MAX_PUSH_SUBSCRIPTIONS = 50;
+/** Consecutive failures after which an auth rejection (401/403) removes the subscription. */
+export const MAX_PUSH_AUTH_FAILURES = 3;
 /** Completions outstanding at once, the one being delivered included; a completion past this is dropped (a later one of its chat replaces its notice anyway). */
 const MAX_PENDING_SENDS = 4;
 const SEND_TIMEOUT_MS = 10_000;
@@ -59,13 +62,13 @@ type StoredSubscription = {
     keys: { p256dh: string; auth: string };
     expirationTime: number | null;
     failureCount: number;
-    /** `HTTP <status>` or `network`: never the endpoint or a response body. */
+    /** `HTTP <status>`, `HTTP <status>: <Reason>`, or `network`: never the endpoint or a raw response body. */
     lastError?: string;
     updatedAt: number;
 };
 
 /** What a settled delivery left for the next operation to apply: `status` is null for no HTTP answer. */
-type DeliveryOutcome = { target: StoredSubscription; status: number | null; ok: boolean };
+type DeliveryOutcome = { target: StoredSubscription; status: number | null; reason: string | null; ok: boolean };
 
 /** The Web Push delivery transport, injectable without changing subscription persistence. */
 export type PushTransport = Pick<typeof webPush, "sendNotification">;
@@ -275,10 +278,35 @@ function loadVapidKeys(serverDir: string, env: NodeJS.ProcessEnv): VapidKeys | n
     return generated;
 }
 
-const failureLabel = (status: number | null) => (status === null ? "network" : `HTTP ${status}`);
+/** A short PascalCase ASCII code returned as JSON `{ "reason": "..." }` (e.g. APNs `BadJwtToken`), never free text or URLs. */
+const PUSH_ERROR_REASON = /^[A-Z][A-Za-z0-9]{1,47}$/;
+
+const isGoneStatus = (status: number | null) => status === 404 || status === 410;
+const isAuthRejectionStatus = (status: number | null) => status === 401 || status === 403;
+
+const failureLabel = (status: number | null, reason: string | null = null) =>
+    status === null ? "network" : reason ? `HTTP ${status}: ${reason}` : `HTTP ${status}`;
 
 function errorStatus(error: unknown): number | null {
     return isPlainObject(error) && typeof error.statusCode === "number" ? error.statusCode : null;
+}
+
+function errorReason(error: unknown): string | null {
+    if (
+        !isPlainObject(error) ||
+        typeof error.body !== "string" ||
+        error.body.length === 0 ||
+        error.body.length > 4096
+    ) {
+        return null;
+    }
+    try {
+        const parsed: unknown = JSON.parse(error.body);
+        if (isPlainObject(parsed) && typeof parsed.reason === "string" && PUSH_ERROR_REASON.test(parsed.reason)) {
+            return parsed.reason;
+        }
+    } catch {}
+    return null;
 }
 
 /** The push service of a stored endpoint, from its host, as a diagnostic event names it (never the endpoint). */
@@ -323,7 +351,8 @@ function completionTopic(tag: string): string | undefined {
  * Web Push for chat completions. The subscriptions are per browser, so they are not resources:
  * `save/server/push_subscriptions.json`, beside the password (`routes/auth.ts`), out of the storage
  * routes, backups, and snapshots. Completions are delivered one at a time (each to every subscription
- * in parallel); a subscription the push service reports gone (404, 410) is removed.
+ * in parallel); a subscription the push service reports gone (404, 410) is removed immediately,
+ * and one repeatedly rejected for auth (401, 403) is removed after MAX_PUSH_AUTH_FAILURES failures.
  *
  * The list changes only inside operations on `writer`, one key: an operation applies what deliveries
  * left, reads the list, derives the next one, writes it durably, and installs it in memory only after
@@ -462,19 +491,47 @@ export function createPushService(options: {
         return true;
     }
 
+    function sameEntry(a: StoredSubscription, b: StoredSubscription): boolean {
+        return a.endpoint === b.endpoint && a.keys.p256dh === b.keys.p256dh && a.keys.auth === b.keys.auth;
+    }
+
     /** The stored entry `sent` was, if it is still stored with the same keys (not removed or registered again). */
     function current(sent: StoredSubscription): StoredSubscription | undefined {
-        return list().find(
-            (entry) =>
-                entry.endpoint === sent.endpoint &&
-                entry.keys.p256dh === sent.keys.p256dh &&
-                entry.keys.auth === sent.keys.auth,
-        );
+        return list().find((entry) => sameEntry(entry, sent));
+    }
+
+    /**
+     * The consecutive failure count `target` will have once already-settled `pendingOutcomes` apply,
+     * or null when the entry is absent or already marked for removal.
+     */
+    function projectedFailures(target: StoredSubscription): number | null {
+        const entry = current(target);
+        if (!entry) {
+            return null;
+        }
+        let failures = entry.failureCount;
+        for (const outcome of pendingOutcomes) {
+            if (!sameEntry(outcome.target, target)) {
+                continue;
+            }
+            if (outcome.ok) {
+                failures = 0;
+                continue;
+            }
+            if (isGoneStatus(outcome.status)) {
+                return null;
+            }
+            failures += 1;
+            if (isAuthRejectionStatus(outcome.status) && failures >= MAX_PUSH_AUTH_FAILURES) {
+                return null;
+            }
+        }
+        return failures;
     }
 
     /** Moves the settled outcomes into memory. Runs first in every operation, so it sees all of them. */
     function applyOutcomes() {
-        for (const { target, status, ok } of pendingOutcomes.splice(0)) {
+        for (const { target, status, reason, ok } of pendingOutcomes.splice(0)) {
             const entry = current(target);
             if (ok) {
                 if (entry && (entry.failureCount !== 0 || entry.lastError !== undefined)) {
@@ -490,17 +547,21 @@ export function createPushService(options: {
             dirty = true;
             // Memory runs ahead of the file until a write lands.
             diskUncertain = true;
-            if (status === 404 || status === 410) {
+            if (isGoneStatus(status)) {
                 subscriptions = list().filter((other) => other !== entry);
                 continue;
             }
             entry.failureCount += 1;
-            entry.lastError = failureLabel(status);
+            if (isAuthRejectionStatus(status) && entry.failureCount >= MAX_PUSH_AUTH_FAILURES) {
+                subscriptions = list().filter((other) => other !== entry);
+                continue;
+            }
+            entry.lastError = failureLabel(status, reason);
         }
     }
 
     /**
-     * Delivery bookkeeping (failure counts, a 404/410 removal): one operation after a settled batch,
+     * Delivery bookkeeping (failure counts, gone/auth-rejected removals): one operation after a settled batch,
      * awaited by no one. Best effort: a failed write keeps memory and leaves the file uncertain.
      */
     function scheduleBookkeeping() {
@@ -532,7 +593,9 @@ export function createPushService(options: {
         if (unreadable) {
             known();
         }
-        const targets = list().map((entry) => ({ ...entry, keys: { ...entry.keys } }));
+        const targets = list()
+            .filter((entry) => projectedFailures(entry) !== null)
+            .map((entry) => ({ ...entry, keys: { ...entry.keys } }));
         if (targets.length === 0) {
             dropped(unreadable ? "unreadable" : "noSubscriptions", jobId);
             return;
@@ -555,18 +618,31 @@ export function createPushService(options: {
                     // The transport's outcome is recorded even when the subscription was removed or
                     // registered again meanwhile.
                     recordSafely(options.diagnostics, { kind: "push", phase: "accepted", service, jobId });
-                    pendingOutcomes.push({ target, status: null, ok: true });
+                    pendingOutcomes.push({ target, status: null, reason: null, ok: true });
                 } catch (error) {
                     const status = errorStatus(error);
+                    const reason = status === null ? null : errorReason(error);
+                    const gone = isGoneStatus(status);
+                    const authRejected = isAuthRejectionStatus(status);
+                    const projected = projectedFailures(target);
+                    const nextFailures = (projected ?? target.failureCount) + 1;
+                    const removed = gone || (authRejected && nextFailures >= MAX_PUSH_AUTH_FAILURES);
                     recordSafely(
                         options.diagnostics,
-                        status === 404 || status === 410
-                            ? { kind: "push", phase: "removed", service, jobId }
+                        removed
+                            ? gone
+                                ? { kind: "push", phase: "removed", service, jobId }
+                                : { kind: "push", phase: "removed", service, jobId, status }
                             : { kind: "push", phase: "failed", service, jobId, status },
                     );
-                    pendingOutcomes.push({ target, status, ok: false });
-                    if (status !== 404 && status !== 410 && current(target)) {
-                        console.warn(`[Push] A delivery failed (${failureLabel(status)})`);
+                    pendingOutcomes.push({ target, status, reason, ok: false });
+                    if (!gone && current(target)) {
+                        const label = failureLabel(status, reason);
+                        console.warn(
+                            removed
+                                ? `[Push] Removed a subscription after ${nextFailures} consecutive failures (${label})`
+                                : `[Push] A delivery failed (${label})`,
+                        );
                     }
                 }
             }),

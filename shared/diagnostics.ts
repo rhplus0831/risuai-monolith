@@ -186,8 +186,8 @@ export const PAGE_PHASES = ["boot", "visible", "hidden", "online", "offline", "f
 /**
  * Web Push, the server's side (`server/src/push/pushService.ts`), one event per subscription a
  * completion was sent to: the push service took it (which is not that the phone showed it), refused it
- * (`status` when it answered), or reported the subscription gone (404, 410: removed); or the server
- * sent nothing (`dropped`, with its `reason`). `jobId` is diagnostic context passed beside the
+ * (`status` when it answered), or removed the subscription (404, 410, or repeated 401/403 with
+ * `status`: `removed`); or the server sent nothing (`dropped`, with its `reason`). `jobId` is diagnostic context passed beside the
  * notification by `server/src/prompt/runner.ts`'s `notifyCompletion` to
  * `server/src/push/pushService.ts`, never a field of the push payload.
  */

@@ -104,7 +104,8 @@ function fakeTransport(answer: (call: Call) => unknown = () => undefined) {
     return { calls, transport };
 }
 
-const httpError = (statusCode: number) => Object.assign(new Error(`HTTP ${statusCode}`), { statusCode });
+const httpError = (statusCode: number, body?: string) =>
+    Object.assign(new Error(`HTTP ${statusCode}`), { statusCode, ...(body === undefined ? {} : { body }) });
 
 let dirs: string[] = [];
 function savePath() {
@@ -1050,6 +1051,104 @@ describe("delivery", () => {
         expect(calls.filter((call) => call.subscription.endpoint === gone.endpoint)).toHaveLength(1);
     });
 
+    it("removes a subscription after 3 consecutive 401/403 failures, resets the streak on success, keeps 5xx/network failures, and sanitizes JSON reasons", async () => {
+        const warn = vi.mocked(console.warn);
+        warn.mockClear();
+        let failures: Record<string, unknown> = {};
+        const { push, calls, file } = delivering((call) => failures[call.subscription.endpoint]);
+        const forbidden = subscription("https://web.push.apple.com/revoked");
+        const unauthorized = subscription("https://updates.push.services.mozilla.com/wpush/v2/unauth");
+        const recovered = subscription("https://web.push.apple.com/recovered");
+        const serverErr = subscription("https://fcm.googleapis.com/fcm/send/server-err");
+        for (const sub of [forbidden, unauthorized, recovered, serverErr]) {
+            await push.register(sub);
+        }
+        failures = {
+            [forbidden.endpoint]: httpError(403, JSON.stringify({ reason: "BadJwtToken" })),
+            [unauthorized.endpoint]: httpError(401, JSON.stringify({ reason: "https://secret.example/token" })),
+            [recovered.endpoint]: httpError(403, "raw body https://secret.example/leak"),
+            [serverErr.endpoint]: httpError(500),
+        };
+        await push.send(NOTIFICATION);
+        await push.send(NOTIFICATION);
+        await push.drain();
+        let stored = readJson(file).subscriptions as any[];
+        expect(stored).toHaveLength(4);
+        expect(stored.find((row) => row.endpoint === forbidden.endpoint)).toMatchObject({
+            failureCount: 2,
+            lastError: "HTTP 403: BadJwtToken",
+        });
+        expect(stored.find((row) => row.endpoint === unauthorized.endpoint)).toMatchObject({
+            failureCount: 2,
+            lastError: "HTTP 401",
+        });
+        expect(stored.find((row) => row.endpoint === recovered.endpoint)).toMatchObject({
+            failureCount: 2,
+            lastError: "HTTP 403",
+        });
+        expect(JSON.stringify(stored)).not.toContain("secret.example");
+
+        // `recovered` succeeds once (resetting its streak); the others fail a 3rd time.
+        failures = {
+            [forbidden.endpoint]: httpError(403, JSON.stringify({ reason: "BadJwtToken" })),
+            [unauthorized.endpoint]: httpError(401),
+            [serverErr.endpoint]: httpError(500),
+        };
+        await push.send(NOTIFICATION);
+        await push.drain();
+        stored = readJson(file).subscriptions;
+        expect(stored.map((row) => row.endpoint).sort()).toEqual([recovered.endpoint, serverErr.endpoint].sort());
+        expect(stored.find((row) => row.endpoint === recovered.endpoint)).toMatchObject({ failureCount: 0 });
+        expect(stored.find((row) => row.endpoint === serverErr.endpoint)).toMatchObject({
+            failureCount: 3,
+            lastError: "HTTP 500",
+        });
+        expect(warn).toHaveBeenCalledWith("[Push] A delivery failed (HTTP 403: BadJwtToken)");
+        expect(warn).toHaveBeenCalledWith(
+            "[Push] Removed a subscription after 3 consecutive failures (HTTP 403: BadJwtToken)",
+        );
+
+        // Two more 403s on `recovered` stay below the threshold; removed entries are not called again.
+        failures = { [recovered.endpoint]: httpError(403), [serverErr.endpoint]: httpError(503) };
+        await push.send(NOTIFICATION);
+        await push.send(NOTIFICATION);
+        await push.drain();
+        stored = readJson(file).subscriptions;
+        expect(stored.map((row) => row.endpoint).sort()).toEqual([recovered.endpoint, serverErr.endpoint].sort());
+        expect(stored.find((row) => row.endpoint === recovered.endpoint)).toMatchObject({ failureCount: 2 });
+        expect(calls.filter((call) => call.subscription.endpoint === forbidden.endpoint)).toHaveLength(3);
+        expect(calls.filter((call) => call.subscription.endpoint === unauthorized.endpoint)).toHaveLength(3);
+    });
+
+    it("removes a pre-existing persisted subscription with accumulated failures on its next 403 and skips sends already pending removal", async () => {
+        const save = savePath();
+        createPushService({ savePath: save, env: {}, transport: fakeTransport().transport }).close();
+        const stale = subscription("https://web.push.apple.com/stale");
+        const fresh = subscription("https://web.push.apple.com/fresh");
+        const file = serverFile(save, "push_subscriptions.json");
+        writeFileSync(
+            file,
+            JSON.stringify({
+                version: 1,
+                subscriptions: [
+                    { ...stale, failureCount: 5, lastError: "HTTP 403", updatedAt: 10 },
+                    { ...fresh, failureCount: 0, updatedAt: 20 },
+                ],
+            }),
+        );
+        const { calls, transport } = fakeTransport((call) =>
+            call.subscription.endpoint === stale.endpoint ? httpError(403) : undefined,
+        );
+        const push = createPushService({ savePath: save, env: {}, transport });
+        // Send twice back-to-back without awaiting drain in between.
+        await push.send(NOTIFICATION);
+        await push.send(NOTIFICATION);
+        await push.drain();
+        expect(calls.filter((call) => call.subscription.endpoint === stale.endpoint)).toHaveLength(1);
+        expect(calls.filter((call) => call.subscription.endpoint === fresh.endpoint)).toHaveLength(2);
+        expect(readJson(file).subscriptions.map((row: { endpoint: string }) => row.endpoint)).toEqual([fresh.endpoint]);
+    });
+
     it("applies a delivery result only to the entry still holding the keys it was sent with", async () => {
         let release!: () => void;
         const gate = new Promise<void>((resolve) => {
@@ -1226,6 +1325,20 @@ describe("the push diagnostics", () => {
         await extra.register(subscription("https://push.example.org/sub/1"));
         await extra.send(NOTIFICATION);
         expect(extraEvents).toEqual([{ kind: "push", phase: "accepted", service: "other", jobId: undefined }]);
+    });
+
+    it("records `failed` until the 3rd consecutive 403, then `removed` with status 403", async () => {
+        const { push, events } = delivering(() => httpError(403, JSON.stringify({ reason: "BadJwtToken" })));
+        await push.register(subscription("https://web.push.apple.com/diag"));
+        await push.send(NOTIFICATION, { jobId: JOB });
+        await push.send(NOTIFICATION, { jobId: JOB });
+        await push.send(NOTIFICATION, { jobId: JOB });
+        await push.drain();
+        expect(events).toEqual([
+            { kind: "push", phase: "failed", service: "apple", jobId: JOB, status: 403 },
+            { kind: "push", phase: "failed", service: "apple", jobId: JOB, status: 403 },
+            { kind: "push", phase: "removed", service: "apple", jobId: JOB, status: 403 },
+        ]);
     });
 
     it("records one `dropped` with its reason when nothing is sent: push off (`noKeys`), no subscriptions, an unreadable file, a full queue, and a closed service (also for a send queued before the close)", async () => {
