@@ -301,7 +301,7 @@ describe("the Connections tab", () => {
             "https://api.anthropic.com/v1/models",
             expect.objectContaining({ profileId: "spare" }),
         );
-        button(page, "Anthropic").click();
+        page.querySelector<HTMLButtonElement>('[data-provider-rail="provider:Anthropic"]')!.click();
         flushSync();
         expect(page.textContent).not.toContain("Connection Private Model");
 
@@ -310,7 +310,11 @@ describe("the Connections tab", () => {
         );
         await discovery.mock.results[0].value;
         await tick();
-        button(page, "Connection Private Model").click();
+        const discoveredButton = page.querySelector<HTMLButtonElement>(
+            '[data-model-id="dynamic_anthropic_claude-connection-private"]',
+        )!;
+        expect(discoveredButton.textContent).toContain("Connection Private Model");
+        discoveredButton.click();
         flushSync();
         expect(settings.modelProfiles[1].modelId).toBe("dynamic_anthropic_claude-connection-private");
         expect(settings.modelProfiles[0].modelId).toBe("echo_model");
@@ -347,10 +351,13 @@ describe("the Connections tab", () => {
             );
             await discovery.mock.results[index].value;
             await tick();
-            button(page, "Anthropic").click();
+            page.querySelector<HTMLButtonElement>('[data-provider-rail="provider:Anthropic"]')!.click();
             flushSync();
-            expect(button(page, name)).toBeDefined();
-            page.querySelector<HTMLButtonElement>('button[title="Back"]')!.click();
+            const reopenedButton = page.querySelector<HTMLButtonElement>(
+                `[data-model-id="dynamic_anthropic_claude-reopen-${index}"]`,
+            );
+            expect(reopenedButton?.textContent).toContain(name);
+            page.querySelector<HTMLButtonElement>("[data-model-picker-close]")!.click();
             flushSync();
         }
     });
@@ -380,9 +387,9 @@ describe("the Connections tab", () => {
 
             button(page, modelId).click();
             flushSync();
-            button(page, "OpenAI").click();
+            page.querySelector<HTMLButtonElement>('[data-provider-rail="provider:OpenAI"]')!.click();
             flushSync();
-            button(page, "GPT 5.5").click();
+            page.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.5"]')!.click();
             await tick();
             expect(settings.modelProfiles[1].modelId).toBe("gpt-5.5");
             expect(page.textContent).not.toContain(notice);

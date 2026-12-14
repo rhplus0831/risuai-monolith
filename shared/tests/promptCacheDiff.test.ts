@@ -98,6 +98,21 @@ describe("shared/llm/pricing", () => {
         expect(formatUsd(longCost.totalUsd)).toBe("$0.190");
     });
 
+    it("calculates Gemini 4 Carbon flat rates across >200K prompts without a long-context surcharge", () => {
+        const usage = parseGeminiUsageMetadata({
+            promptTokenCount: 250_000,
+            cachedContentTokenCount: 200_000,
+            candidatesTokenCount: 1_000,
+            thoughtsTokenCount: 1_000,
+        })!;
+        const cost = calculateGenerationCost("gemini-4-carbon", usage)!;
+        // uncached 50k * $4/M = $0.20; cached 200k * $0.20/M = $0.04; output+thinking 2k * $20/M = $0.04
+        expect(cost.longContext).toBeUndefined();
+        expect(cost.totalUsd).toBeCloseTo(0.28, 6);
+        expect(cost.savedUsd).toBeCloseTo(0.76, 6);
+        expect(calculateGenerationCost("gemini-4-carbon-vertex", usage)?.totalUsd).toBeCloseTo(0.28, 6);
+    });
+
     it("prefers provider-reported cost when available and supports custom overrides", () => {
         const usage = parseOpenAIUsage({
             prompt_tokens: 1_000,

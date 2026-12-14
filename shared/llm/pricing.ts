@@ -34,6 +34,14 @@ type CatalogEntry = {
 const CATALOG_PRICING: readonly CatalogEntry[] = [
     // ===== Gemini 4 / 3.x / 3 Series =====
     {
+        match: /^gemini-4-carbon\b/i,
+        rates: {
+            inputPerMillion: 4.0,
+            cacheReadPerMillion: 0.2,
+            outputPerMillion: 20.0,
+        },
+    },
+    {
         match: /^gemini-4-argon\b/i,
         rates: {
             inputPerMillion: 2.0,

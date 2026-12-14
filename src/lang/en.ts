@@ -5564,6 +5564,22 @@ export const languageEnglish = {
         chipCostOnly: "{cost}",
         chipCacheOnly: "{rate}% cache",
     },
+    modelPicker: {
+        searchPlaceholder: "Search models, IDs, or providers...",
+        clearSearch: "Clear search",
+        otherProviders: "Gateways & Other",
+        allResults: "All Results",
+        currentSelection: "Current",
+        legacyBadge: "Legacy",
+        close: "Close",
+        modelCount: (count: number) => `${count} ${count === 1 ? "model" : "models"}`,
+        matchCount: (count: number) => `${count} ${count === 1 ? "match" : "matches"}`,
+        noResults: (query: string) => `No models match "${query}".`,
+        showHiddenMatches: (count: number) => `Show ${count} unrecommended ${count === 1 ? "match" : "matches"}`,
+        hordeLoading: "Loading Horde models...",
+        hordeEmpty: "No Horde models available.",
+        hordePerformance: (value: string) => `Performance: ${value}`,
+    },
 } satisfies I18nTranslation;
 
 type I18nTranslationFunction = (...args: any[]) => string;

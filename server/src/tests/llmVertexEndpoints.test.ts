@@ -25,6 +25,10 @@ async function expectEndpoint(aiModel: string, url: string) {
 describe("Vertex model endpoints", () => {
     it.each([
         [
+            "gemini-4-carbon-vertex",
+            "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-4-carbon:generateContent",
+        ],
+        [
             "gemini-4-argon-vertex",
             "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-4-argon:generateContent",
         ],
