@@ -63,7 +63,7 @@ import {
     requireObject,
     writeEntries,
 } from "./mutationValidation";
-import { batchRecordWrites, recordValueIdentity } from "./records.svelte";
+import { batchRecordWrites, moveRecordListItem, recordValueIdentity } from "./records.svelte";
 import { selectPersona, selection } from "./selection.svelte";
 import { deleteEntrySecret } from "./llmSecrets.svelte";
 
@@ -650,6 +650,23 @@ export function deleteModelProfile(id: string): boolean {
         return false;
     }
     profiles.splice(index, 1);
+    return true;
+}
+
+/**
+ * Moves a profile by id to `toIndex` in one write, preserving wrapper identity. Returns `false`,
+ * changing nothing, when the id is missing, the index is out of range, or the position is unchanged.
+ */
+export function moveModelProfile(id: string, toIndex: number): boolean {
+    if (!Number.isInteger(toIndex)) {
+        throw new MutationValidationError("toIndex", "expected an integer");
+    }
+    const profiles = settings.modelProfiles;
+    const from = profiles?.findIndex((profile) => profile.id === id) ?? -1;
+    if (!profiles || from === -1 || toIndex < 0 || toIndex >= profiles.length || from === toIndex) {
+        return false;
+    }
+    moveRecordListItem(profiles, from, toIndex);
     return true;
 }
 

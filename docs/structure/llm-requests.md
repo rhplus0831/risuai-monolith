@@ -87,9 +87,9 @@
 ### Settings pages
 
 - `src/lib/Setting/Pages/Advanced/CustomModelsSettings.svelte` edits keyless `db.customModels` (`CustomModel`).
-- `src/lib/Setting/Pages/ModelProfilesSettings.svelte` (`MODEL_PROFILES_SETTINGS_MENU`, Connections) selects and deletes
-  profiles. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits by ID and shares Response Streaming and Half
-  Streaming controls with `src/lib/Setting/Pages/ModelSettings.svelte`.
+- `src/lib/Setting/Pages/ModelProfilesSettings.svelte` (`MODEL_PROFILES_SETTINGS_MENU`, Connections) selects, reorders,
+  copies and deletes profiles. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits by ID and shares Response
+  Streaming and Half Streaming controls with `src/lib/Setting/Pages/ModelSettings.svelte`.
 - `src/lib/UI/ModelList.svelte`, `src/lib/UI/ModelGrid.svelte`, `src/lib/UI/OpenrouterProviderList.svelte` and
   `src/lib/UI/NanoGPTProviderPicker.svelte` bind `value`. `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte` writes
   the slots ([coupling](#coupling)).
@@ -218,8 +218,8 @@
   [job callbacks](server-generation.md#generation-channels). The tab resolves plugin descriptors from
   `customV3ProviderMetaStore` in `src/ts/plugins/apiV3/providerMeta.ts`.
 - `ProfileSlotSelect.svelte` calls `setMainModelSlot`, `setSubModelSlot` or `setAuxModelSlot`.
-  `ModelProfileEditor.svelte` uses `profileForSlot`. Connections copies via `copyModelProfile` and renames via
-  `updateModelProfile` in `collectionStore.svelte.ts`.
+  `ModelProfileEditor.svelte` uses `profileForSlot`. Connections copies via `copyModelProfile`, renames via
+  `updateModelProfile` and reorders via `moveModelProfile` in `collectionStore.svelte.ts`.
 - Before deletion, Connections lists affected model and translator presets, [input hooks](chat-pipeline.md#input-hooks),
   memory chat count and HypaV3 presets with matching Structured Memory stages. Check `presetsUsingModelProfile`,
   `translatorPresetsUsingModelProfile` and `deleteModelProfile` for preset lookup and last-profile protection.

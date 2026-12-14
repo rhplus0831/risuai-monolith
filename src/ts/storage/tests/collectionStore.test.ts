@@ -981,4 +981,30 @@ describe("named credentials", () => {
         await refused(() => collectionStore.setProfileCredential(f1, ""), invalid);
         await refused(() => collectionStore.setProfileCredential(f2, ""), invalid);
     });
+
+    it("reorders model profiles by id in one write and refuses non-integer indexes", async () => {
+        const { sync, collectionStore, record, settings, refused, validation } = await boot();
+        const [f1] = settings.modelProfiles.map((profile: any) => profile.id);
+        const f2 = collectionStore.addModelProfile({ name: "F2", maxContext: 2000 });
+        const f3 = collectionStore.addModelProfile({ name: "F3", maxContext: 3000 });
+        await sync.flushResources();
+
+        const trackedF3 = settings.modelProfiles[2];
+        expect(collectionStore.moveModelProfile(f3, 0)).toBe(true);
+        expect(settings.modelProfiles.map((profile: any) => profile.id)).toEqual([f3, f1, f2]);
+        // Wrapper identity follows the moved element.
+        expect(trackedF3.id).toBe(f3);
+        expect(trackedF3.maxContext).toBe(3000);
+        await sync.flushResources();
+        expect(record("modelProfiles").map((entry: any) => entry.id)).toEqual([f3, f1, f2]);
+
+        expect(collectionStore.moveModelProfile("missing", 0)).toBe(false);
+        expect(collectionStore.moveModelProfile(f3, 0)).toBe(false);
+        expect(collectionStore.moveModelProfile(f3, -1)).toBe(false);
+        expect(collectionStore.moveModelProfile(f3, 3)).toBe(false);
+
+        const invalid = validation.MutationValidationError;
+        await refused(() => collectionStore.moveModelProfile(f1, 0.5), invalid);
+        await refused(() => collectionStore.moveModelProfile(f1, Number.NaN), invalid);
+    });
 });

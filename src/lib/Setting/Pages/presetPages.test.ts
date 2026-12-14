@@ -33,6 +33,7 @@ import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { alertConfirm, alertError } from "src/ts/alert";
 import * as util from "src/ts/util";
+import { RISU_MODEL_PROFILE_DRAG_TYPE } from "src/ts/dragTypes";
 import { deleteModelProfile, translatorPresetsUsingModelProfile } from "src/ts/storage/collectionStore.svelte";
 import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../../../../shared/presets.ts";
 import { createTranslatorPreset } from "../../../../shared/translatorPresets.ts";
@@ -499,7 +500,9 @@ describe("the Connections tab", () => {
         page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
         flushSync();
         vi.mocked(alertConfirm).mockResolvedValueOnce(false);
-        button(page, language.modelProfiles.delete).click();
+        page.querySelector<HTMLButtonElement>(
+            `[data-profile-row="spare"] button[aria-label="${language.modelProfiles.delete}"]`,
+        )!.click();
         await tick();
         const text = vi.mocked(alertConfirm).mock.calls[0][0] as string;
         expect(text).toContain(`${warning}\nRewrite\nExplain`);
@@ -536,9 +539,9 @@ describe("the Connections tab", () => {
         page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
         flushSync();
         vi.mocked(alertConfirm).mockResolvedValueOnce(false);
-        [...page.querySelectorAll("button")]
-            .find((entry) => entry.textContent?.trim() === language.modelProfiles.delete)!
-            .click();
+        page.querySelector<HTMLButtonElement>(
+            `[data-profile-row="spare"] button[aria-label="${language.modelProfiles.delete}"]`,
+        )!.click();
         await Promise.resolve();
         // No model preset slot names `spare`; two translator presets do.
         expect(alertConfirm).toHaveBeenCalledWith(
@@ -551,6 +554,168 @@ describe("the Connections tab", () => {
         await Promise.resolve();
         expect(settings.modelProfiles.map((profile) => profile.id)).toEqual(["echo", "spare"]);
         expect(settings.translatorPresets.items).toHaveLength(4);
+    });
+
+    it("reorders connections via move buttons and drag-and-drop while keeping the selected connection", () => {
+        settings.modelProfiles.push(
+            normalizeModelProfile({ id: "third", name: "Third", modelId: "echo_model", maxContext: 7000 }),
+        );
+        const page = render(ModelProfilesSettings);
+        const ids = () =>
+            [...page.querySelectorAll<HTMLElement>("[data-profile-row]")].map((row) => row.dataset.profileRow);
+        const rowButton = (id: string, label: string) =>
+            page.querySelector<HTMLButtonElement>(`[data-profile-row="${id}"] button[aria-label="${label}"]`)!;
+
+        page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+        flushSync();
+        expect(ids()).toEqual(["echo", "spare", "third"]);
+        expect(rowButton("echo", language.modelProfiles.moveUp).disabled).toBe(true);
+        expect(rowButton("third", language.modelProfiles.moveDown).disabled).toBe(true);
+
+        // Move the selected connection up, then move an unselected connection down.
+        rowButton("spare", language.modelProfiles.moveUp).click();
+        flushSync();
+        expect(ids()).toEqual(["spare", "echo", "third"]);
+        expect(settings.modelProfiles.map((profile) => profile.id)).toEqual(["spare", "echo", "third"]);
+        expect(page.querySelector("[data-profile-id=spare]")?.getAttribute("aria-pressed")).toBe("true");
+
+        rowButton("echo", language.modelProfiles.moveDown).click();
+        flushSync();
+        expect(ids()).toEqual(["spare", "third", "echo"]);
+        expect(page.querySelector("[data-profile-id=spare]")?.getAttribute("aria-pressed")).toBe("true");
+
+        // Drag `echo` (last) onto the top half of `spare` (first).
+        const dragData = new Map<string, string>();
+        const dataTransfer = {
+            effectAllowed: "none",
+            dropEffect: "none",
+            get types() {
+                return [...dragData.keys()];
+            },
+            setData: (type: string, value: string) => {
+                dragData.set(type, value);
+            },
+            getData: (type: string) => dragData.get(type) ?? "",
+        };
+        const sourceRow = page.querySelector<HTMLElement>('[data-profile-row="echo"]')!;
+        const targetRow = page.querySelector<HTMLElement>('[data-profile-row="spare"]')!;
+        vi.spyOn(targetRow, "getBoundingClientRect").mockReturnValue({
+            top: 0,
+            bottom: 40,
+            height: 40,
+            left: 0,
+            right: 200,
+            width: 200,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        });
+        sourceRow.dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer }));
+        expect(dragData.get(RISU_MODEL_PROFILE_DRAG_TYPE)).toBe("echo");
+        targetRow.dispatchEvent(
+            Object.assign(new Event("dragover", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+        );
+        targetRow.dispatchEvent(
+            Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+        );
+        sourceRow.dispatchEvent(new Event("dragend", { bubbles: true }));
+        flushSync();
+        expect(ids()).toEqual(["echo", "spare", "third"]);
+        expect(page.querySelector("[data-profile-id=spare]")?.getAttribute("aria-pressed")).toBe("true");
+
+        // Drag `echo` (first) onto the bottom half of `third` (last).
+        dragData.clear();
+        const firstRow = page.querySelector<HTMLElement>('[data-profile-row="echo"]')!;
+        const lastRow = page.querySelector<HTMLElement>('[data-profile-row="third"]')!;
+        vi.spyOn(lastRow, "getBoundingClientRect").mockReturnValue({
+            top: 80,
+            bottom: 120,
+            height: 40,
+            left: 0,
+            right: 200,
+            width: 200,
+            x: 0,
+            y: 80,
+            toJSON: () => ({}),
+        });
+        firstRow.dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer }));
+        lastRow.dispatchEvent(
+            Object.assign(new Event("dragover", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 115 }),
+        );
+        lastRow.dispatchEvent(
+            Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 115 }),
+        );
+        firstRow.dispatchEvent(new Event("dragend", { bubbles: true }));
+        flushSync();
+        expect(ids()).toEqual(["spare", "third", "echo"]);
+
+        // Dropping a profile removed mid-drag is ignored without altering the live list.
+        dragData.clear();
+        const midRow = page.querySelector<HTMLElement>('[data-profile-row="third"]')!;
+        midRow.dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer }));
+        expect(deleteModelProfile("third")).toBe(true);
+        flushSync();
+        const remainingFirst = page.querySelector<HTMLElement>('[data-profile-row="spare"]')!;
+        remainingFirst.dispatchEvent(
+            Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+        );
+        flushSync();
+        expect(ids()).toEqual(["spare", "echo"]);
+    });
+
+    it("adds, copies right after the source row, and deletes unselected rows from the list", async () => {
+        const page = render(ModelProfilesSettings);
+        const rowButton = (id: string, label: string) =>
+            page.querySelector<HTMLButtonElement>(`[data-profile-row="${id}"] button[aria-label="${label}"]`)!;
+
+        // Select `spare`, then copy unselected `echo`: the copy lands right after `echo` and is selected.
+        page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+        flushSync();
+        rowButton("echo", language.modelProfiles.copy).click();
+        flushSync();
+        await tick();
+        await tick();
+        flushSync();
+        expect(settings.modelProfiles.map((profile) => profile.name)).toEqual([
+            "Echo",
+            language.modelProfiles.copyName("Echo"),
+            "Spare",
+        ]);
+        const copiedId = settings.modelProfiles[1].id;
+        expect(page.querySelector(`[data-profile-id="${copiedId}"]`)?.getAttribute("aria-pressed")).toBe("true");
+        expect(document.activeElement).toBe(page.querySelector("#model-profile-name"));
+
+        // Add appends a new connection, selects it, and focuses its name input.
+        button(page, language.modelProfiles.add).click();
+        flushSync();
+        await tick();
+        await tick();
+        flushSync();
+        const addedId = settings.modelProfiles[3].id;
+        expect(settings.modelProfiles[3].name).toBe(language.modelProfiles.newName);
+        expect(page.querySelector(`[data-profile-id="${addedId}"]`)?.getAttribute("aria-pressed")).toBe("true");
+        expect(document.activeElement).toBe(page.querySelector("#model-profile-name"));
+
+        // Deleting an unselected row keeps the current selection.
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        rowButton("spare", language.modelProfiles.delete).click();
+        await tick();
+        flushSync();
+        expect(settings.modelProfiles.map((profile) => profile.id)).toEqual(["echo", copiedId, addedId]);
+        expect(page.querySelector(`[data-profile-id="${addedId}"]`)?.getAttribute("aria-pressed")).toBe("true");
+
+        // Deleting down to the last remaining connection disables delete and hides reorder buttons.
+        vi.mocked(alertConfirm).mockResolvedValue(true);
+        rowButton(copiedId, language.modelProfiles.delete).click();
+        await tick();
+        flushSync();
+        rowButton(addedId, language.modelProfiles.delete).click();
+        await tick();
+        flushSync();
+        expect(settings.modelProfiles.map((profile) => profile.id)).toEqual(["echo"]);
+        expect(rowButton("echo", language.modelProfiles.delete).disabled).toBe(true);
+        expect(page.querySelector(`[aria-label="${language.modelProfiles.moveUp}"]`)).toBeNull();
+        expect(page.textContent).toContain(language.modelProfiles.keepOne);
     });
 });
 
