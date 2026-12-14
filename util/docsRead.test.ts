@@ -157,10 +157,11 @@ describe("docs:read", () => {
         expect(guideNames(root)).toEqual(["README", "area", "area/read", "chat-store"]);
     });
 
-    it("prints the whole guide and offers the outline hint through 20,000 bytes", () => {
+    it("prints the whole guide and offers the outline hint for STRUCTURE.md and guides through 20,000 bytes", () => {
         const start = "# Guide\n## Scope\né\n";
         const small = `${start}${"x".repeat(20_000 - Buffer.byteLength(start) - 1)}\n`;
         const root = tree({
+            "STRUCTURE.md": `${small}x`,
             "docs/structure/small.md": small,
             "docs/structure/large.md": `${small}x`,
         });
@@ -174,6 +175,10 @@ describe("docs:read", () => {
         const smallOutline = readCommand(root, ["small"]);
         expect(smallOutline.code).toBe(0);
         expect(smallOutline.out.trimEnd().split("\n").at(-1)).toContain("pnpm docs:read small --all");
+
+        const indexOutline = readCommand(root, ["STRUCTURE"]);
+        expect(indexOutline.code).toBe(0);
+        expect(indexOutline.out.trimEnd().split("\n").at(-1)).toContain("pnpm docs:read STRUCTURE --all");
 
         const largeOutline = readCommand(root, ["large"]);
         expect(largeOutline.code).toBe(0);

@@ -397,6 +397,24 @@ function git(root, gitArgs) {
 }
 
 /**
+ * The default base revision for `--e2e`: the merge base of `HEAD` with `stage` (`origin/stage`, else
+ * `dev` or `origin/dev`), or `"HEAD"` when `HEAD` is at that merge base or none of those refs exist.
+ */
+export function defaultBase(root) {
+    const head = spawnSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], { cwd: root, encoding: "utf8" });
+    if (head.status !== 0) return "HEAD";
+    const headSha = head.stdout.trim();
+    for (const ref of ["refs/heads/stage", "refs/remotes/origin/stage", "refs/heads/dev", "refs/remotes/origin/dev"]) {
+        const base = spawnSync("git", ["merge-base", "HEAD", ref], { cwd: root, encoding: "utf8" });
+        if (base.status === 0) {
+            const baseSha = base.stdout.trim();
+            return baseSha === headSha ? "HEAD" : baseSha;
+        }
+    }
+    return "HEAD";
+}
+
+/**
  * The repository paths changed since `since` (a revision; HEAD by default): committed after it,
  * staged, unstaged, deleted, renamed (both names), and untracked files (`.gitignore` honored).
  */

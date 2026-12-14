@@ -50,10 +50,11 @@ a shared name prefix. Indexes and READMEs have a free outline.
 2. For a trim, pointer rewrite, or move, record each removed fact and its destination in the commit message. Name a
    source path and identifier, a guide heading, or `derivable:` plus the entrypoint. Keep the old heading anchor or
    update its inbound links.
-3. Before committing, run `pnpm docs:ledger <guide>` to compare `HEAD` with the edit. Use `--base <ref>` for another
-   revision. It checks code-span identifiers and paths from the base's `Files` and `Flows` against the guide, files it
-   names and Markdown it links. Add `--strict` to exclude wildcard matches. Read the combined diff for lost conditions,
-   exceptions and test commands. An identifier can survive while its explanation disappears.
+3. Before committing a trim, split, move, or removal from `Files` or `Flows`, run `pnpm docs:ledger <guide>` to compare
+   `HEAD` with the edit. Use `--base <ref>` for another revision. It checks code-span identifiers and paths from the
+   base's `Files` and `Flows` against the guide, files it names and Markdown it links. Add `--strict` to exclude
+   wildcard matches. Read the combined diff for lost conditions, exceptions and test commands. An identifier can survive
+   while its explanation disappears.
 4. Check new, moved or deleted paths with `pnpm docs:owner <path>...`. Include tests and fixtures. Inspect the selected
    guide even when the command succeeds. A broad fallback can match the wrong area and planned paths also resolve.
    Correct `ownership.json` if a path is missing or misrouted, or if a rule loses every match. Exact and shared rules

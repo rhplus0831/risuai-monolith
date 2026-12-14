@@ -55,8 +55,8 @@ See `package.json` for commands and [test-harness](test-harness.md#recipes) for 
 
 - `util/docsRead.mjs` implements `pnpm docs:read`. See its header for heading matching, `--all`, and multi-guide syntax.
   `readCommand` switches to multi-guide mode if the first argument names no guide and has text on both sides of `:`. In
-  `multiSectionReport`, misses warn on stderr and set exit status 2 while other sections still print.
-  `SMALL_GUIDE_BYTES` sets the outline's whole-guide hint.
+  `multiSectionReport`, misses warn on stderr and set exit status 2 while other sections still print. The outline prints
+  the whole-guide hint for `STRUCTURE.md` and guides within `SMALL_GUIDE_BYTES`.
 - `util/docsFind.mjs` implements `pnpm docs:find [--guide <name>] [--] <term>...`. `searchFiles` requires every term
   within one heading's own text, including its title. Exact then partial heading matches outrank body hits.
   `findCommand` prints up to `MAX_RESULTS` sections with read commands, exits 1 for no match and 2 for bad arguments.

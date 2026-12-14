@@ -164,8 +164,10 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 | Test inventory        | `pnpm check:tests`                                    |
 | Test file sizes       | `pnpm check:tests --report`                           |
 
-- [V1](../../STRUCTURE.md#verification) requires the bare gate after source edits (`--changed` follows static imports
-  for fast iteration and does not replace V1). `--force` bypasses replay. `--verbose` includes held stderr. See
+- [V1](../../STRUCTURE.md#verification) pairs the area's focused tests with `--changed` (static imports, no whole-suite
+  lock) and `pnpm check:changed` for single-area edits. Run `pnpm check` when TypeScript config or dependencies change,
+  and bare `pnpm --silent test:agent` for cross-layer changes (`shared/`, persistence/sync, boot/routing, test tooling)
+  or before advancing `stage`/`main`. `--force` bypasses replay. `--verbose` includes held stderr. See
   [Human gate](#human-gate) for direct access.
 - In a fresh worktree with a populated pnpm store, `pnpm install --frozen-lockfile --offline --ignore-scripts` suffices
   for `test:agent`.
@@ -195,7 +197,8 @@ recurring failures under the [overload runner](#overload-runner). Domain guides 
 ### Test rules
 
 The root [verification rules](../../STRUCTURE.md#verification) apply. Keep tests that reject plausible wrong behavior
-and survive behavior-preserving refactors; add them only for code the task changes.
+and survive behavior-preserving refactors; add them only for code the task changes. Under V6, verify failure with the
+guarded path broken only when a new test (such as a timing, race, cache-reuse, or fallback check) could pass vacuously.
 
 - Give parameterized rows distinct titles and stable inputs. Duplicate titles at one location prevent a retry from
   identifying the failed row. A single row can silently change inputs while keeping its test identity.

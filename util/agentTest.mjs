@@ -5,7 +5,7 @@
 // With no Vitest argument the run is the gate, and it leaves out the tests the change cannot reach
 // (`util/agentTestScope.mjs`): when every changed path is under `src/`, the server tests that read no
 // client file, and the reverse for a change under `server/`. Its first line says what was decided and
-// why. `--whole` runs every test, and so does any run on `dev`.
+// why. `--whole` runs every test, and so does a run on the active base branch (`stage`, else `dev`).
 //
 // Runs `vitest run --tags-filter=!slow` (`--all` drops the tag filter, like `pnpm test:all`) with
 // `util/agentTestReporter.ts` (failures and one summary line only, on stdout, and a warning listing the
@@ -43,8 +43,8 @@
 // runs the Playwright specs in `e2e/` instead (`pnpm test:e2e` for agents), with the dot reporter and
 // the same cache. Named specs (`e2e/openChat.spec.ts` or `openChat.spec.ts`) run as named and `--all`
 // runs every spec; otherwise the specs are the ones the change reaches (`util/agentE2e.mjs`): the
-// files changed since HEAD (uncommitted and untracked), or since `--e2e-since=<rev>` for committed
-// work too. A spec that only imports a changed script in the page is left out when the change touches
+// files changed since the merge base with `stage` (else `dev`, or `HEAD` at the base tip), or since
+// `--e2e-since=<rev>`. A spec that only imports a changed script in the page is left out when the change touches
 // no name it uses; those are reported. When the change reaches no spec, nothing runs and the specs are
 // listed so the agent can name the ones that cover the behavior it changed. One e2e run at a time per machine: the stack's
 // ports are fixed, so a run waits for E2E_LOCK_PORT and then for the stack's ports to be free. There
@@ -67,7 +67,15 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { changedFiles, fileVersions, loadSpecs, repositoryFiles, selectSpecs, specSummary } from "./agentE2e.mjs";
+import {
+    changedFiles,
+    defaultBase,
+    fileVersions,
+    loadSpecs,
+    repositoryFiles,
+    selectSpecs,
+    specSummary,
+} from "./agentE2e.mjs";
 import {
     DEFAULT_SLOW_TESTS_MS,
     MAX_RERUN_FILES,
@@ -238,12 +246,13 @@ function e2eSpecArgs() {
     }
     if (args.includes("--e2e-since")) usage("--e2e-since takes a revision: --e2e-since=<rev>");
     const sinceArg = args.find((arg) => arg.startsWith("--e2e-since="));
-    const since = sinceArg ? sinceArg.slice("--e2e-since=".length) : "HEAD";
+    const since = sinceArg ? sinceArg.slice("--e2e-since=".length) : defaultBase(root);
+    const sinceLabel = sinceArg || since === "HEAD" ? since : since.slice(0, 9);
     let changed;
     try {
         changed = changedFiles(root, since);
     } catch (error) {
-        usage(`e2e: cannot list the files changed since ${since}: ${error.message}`);
+        usage(`e2e: cannot list the files changed since ${sinceLabel}: ${error.message}`);
     }
     const { selected, unnamed, ignored, narrowed } = selectSpecs({
         specs,
@@ -252,17 +261,21 @@ function e2eSpecArgs() {
         versions: (file) => fileVersions(root, since, file),
     });
     const files = (count) => `${count} ${since === "HEAD" ? "uncommitted " : ""}${count === 1 ? "file" : "files"}`;
-    const sinceText = since === "HEAD" ? "" : ` changed since ${since}`;
+    const sinceText = since === "HEAD" ? "" : ` changed since ${sinceLabel}`;
     const listSpecs = () => {
         for (const spec of specs) log(`  ${spec.file}  ${specSummary(spec.text)}`);
     };
     const guidance =
         "name the specs whose behavior your change touches (`--e2e e2e/<name>.spec.ts ...`), or pass --all " +
         "to run every spec" +
-        (sinceArg ? "" : " (`--e2e-since=<rev>` also counts the files you committed after <rev>)");
+        (sinceArg
+            ? ""
+            : since === "HEAD"
+              ? " (`--e2e-since=<rev>` also counts the files you committed after <rev>)"
+              : " (`--e2e-since=HEAD` checks uncommitted files only)");
     if (changed.length === 0) {
         log(
-            `e2e: no ${since === "HEAD" ? "uncommitted files" : `files changed since ${since}`}, so no spec is selected; ${guidance}. The specs:`,
+            `e2e: no ${since === "HEAD" ? "uncommitted files" : `files changed since ${sinceLabel}`}, so no spec is selected; ${guidance}. The specs:`,
         );
         listSpecs();
         process.exit(2);

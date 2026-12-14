@@ -8,16 +8,16 @@
   plan's Current State, follow the Answer Protocol in `STRUCTURE.md`. Read a
   relevant guide section for each area you describe and verify behavior at the
   consumer.
-- Read `STRUCTURE.md` and guides over 20,000 bytes section by section, even when
-  the session's instructions say to read files through Bash. Locate terms across
-  guides with `pnpm docs:find <term>` and open the named sections with
+- Read guides over 20,000 bytes section by section, even when the session's
+  instructions say to read files through Bash. Locate terms across guides with
+  `pnpm docs:find <term>` and open the named sections with
   `pnpm docs:read <guide> [heading...]` or `pnpm docs:read <guide>:<heading>...`.
   With no heading, `pnpm docs:read <guide>` prints the outline first, with the
   file's byte count and each section's size.
-- You may use `Read` or `pnpm docs:read <guide> --all` on guides at most 20,000
-  bytes or while editing a guide. Never slice a guide by line range (`sed -n`,
-  `head`, `tail`), which drops adjacent sections and exceptions. Never dump a
-  large guide with `cat`.
+- You may use `Read` or `pnpm docs:read <guide> --all` on `STRUCTURE.md`, on
+  guides at most 20,000 bytes, or while editing a guide. Never slice a guide by
+  line range (`sed -n`, `head`, `tail`), which drops adjacent sections and
+  exceptions. Never dump a large guide with `cat`.
 
 # Search Hygiene
 

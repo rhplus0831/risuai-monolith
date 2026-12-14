@@ -44,9 +44,10 @@ server.
 
 ### Verification
 
-- V1. After the last source edit, run `pnpm check` or `pnpm check:changed` and bare `pnpm --silent test:agent`. After a
-  later test-only edit run `pnpm check` and that file. Use focused runs while iterating. Run affected slow tests and
-  browser specs, and `pnpm build` for build changes. See [test commands](docs/structure/test-harness.md#recipes).
+- V1. Run `pnpm check:changed`, focused tests, and `pnpm --silent test:agent --changed` (`pnpm check` for config/deps;
+  bare `pnpm test:agent` for cross-layer edits or `stage`/`main`); after test-only edits, `pnpm check:changed` and that
+  file. Run affected slow/browser specs, and `pnpm build` for build edits.
+  [Recipes](docs/structure/test-harness.md#recipes).
 - V2. Colocate `*.test.ts` or use a sibling `tests/` directory.
   [Vitest](docs/structure/test-harness.md#vitest-config-and-setup) defaults to happy-dom. Select Node with
   `@vitest-environment node`.
@@ -56,7 +57,7 @@ server.
 - V4. Before committing, `rg` changed product exports and file names across `src`, `server`, `shared`, `public`, `util`,
   `e2e`, and `docs`. Update consumers, source-text readers, and guides.
 - V5. Report skipped or blocked checks as unverified.
-- V6. Show a new test fails with the guarded line broken. Reproduce a bug with its regression test before fixing it.
+- V6. Reproduce bugs by test first. Break the guarded path only when a new test could pass vacuously.
 - V7. Mock process and I/O boundaries. Share repeated module mocks through
   [typed factories](docs/structure/test-harness.md#mock-factories) in `tests/`. Check defaults against the module's
   exports with `satisfies`.

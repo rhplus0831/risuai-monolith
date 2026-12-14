@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
     changedFiles,
+    defaultBase,
     fileVersions,
     loadSpecs,
     mentions,
@@ -530,5 +531,43 @@ describe("specSummary", () => {
         expect(specSummary("// Lazy loading in the browser,\n// against the stack. More.")).toBe(
             "Lazy loading in the browser, against the stack.",
         );
+    });
+});
+
+describe("defaultBase", () => {
+    it("prefers stage then dev merge bases and returns HEAD at the base tip or without base refs", () => {
+        const root = createTempTree("risu-e2e-base-", { "a.txt": "0\n" });
+        const env = {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: devNull,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_AUTHOR_NAME: "test",
+            GIT_AUTHOR_EMAIL: "test@example.invalid",
+            GIT_COMMITTER_NAME: "test",
+            GIT_COMMITTER_EMAIL: "test@example.invalid",
+        };
+        const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+        git("init", "--quiet", "--initial-branch=main");
+        const commit = (text: string) => {
+            writeFileSync(path.join(root, "a.txt"), text);
+            git("add", "--all");
+            git("commit", "--quiet", "-m", text);
+            return git("rev-parse", "HEAD");
+        };
+
+        const c0 = commit("c0");
+        expect(defaultBase(root)).toBe("HEAD");
+
+        git("branch", "dev", c0);
+        expect(defaultBase(root)).toBe("HEAD");
+
+        const c1 = commit("c1");
+        expect(defaultBase(root)).toBe(c0);
+
+        git("branch", "stage", c1);
+        expect(defaultBase(root)).toBe("HEAD");
+
+        commit("c2");
+        expect(defaultBase(root)).toBe(c1);
     });
 });

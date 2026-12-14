@@ -50,4 +50,4 @@ Pick the folder by what the report examined. The first level is the kind of thin
 - Add a row for a new report to its folder's README: [audits](reports/audits/README.md), [measurements](reports/measurements/README.md), [surveys](reports/surveys/README.md). The plan-runner audits are the exception: the [plan archive](archived-plan/README.md) links each one from its plan's row.
 - [reports/audits/plan-runner/](reports/audits/plan-runner/README.md) holds the audit each plan gets before the plan-runner schedules it, with the procedure and its re-check list.
 - A report states the commit it read. Do not edit one to follow the code; write a new report, and move anything still to be done into the backlog.
-- `pnpm check:docs` measures only `structure/` and `STRUCTURE.md`. `pnpm format:check` covers everything here.
+- `pnpm check:docs` measures only `structure/` and `STRUCTURE.md`. Check formatting locally with `pnpm format:changed` (CI runs `pnpm format:check`).

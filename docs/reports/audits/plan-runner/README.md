@@ -91,4 +91,4 @@ plan could repeat; drop one when the code no longer has the mechanism.
 
 The four above are the ones that fooled the 2026-11-04 plans.
 
-`pnpm check:docs` does not measure this folder; `pnpm format:check` does.
+`pnpm check:docs` does not measure this folder; check formatting locally with `pnpm format:changed` (CI runs `pnpm format:check`).

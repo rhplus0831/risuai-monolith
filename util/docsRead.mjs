@@ -1,5 +1,5 @@
 // `pnpm docs:read <guide> [heading...]`: the guide reader of the Agent Read Protocol. With a guide alone it prints the
-// headings with their bytes and adds a whole-guide hint for small guides. With a heading it prints that section
+// headings with their bytes and adds a whole-guide hint for `STRUCTURE.md` and small guides. With a heading it prints that section
 // through its subsections. The guide is a name (`chat-store`, `structured-memory/read`), an area folder
 // (`structured-memory`, its `README.md`), `STRUCTURE`, or a path. `README` and `README.md` (also with `./`) name Doc
 // Maintenance. Headings and queries ignore backticks and case, matching whole text, then prefix, then substring;
@@ -236,8 +236,9 @@ export function readCommand(root, args) {
     if (rest.length === 0) {
         const bytes = Buffer.byteLength(text);
         let out = `${rel} (${bytes} bytes)\n${outline(text).join("\n")}\n`;
-        if (bytes <= SMALL_GUIDE_BYTES) {
-            out += `Small guide (at most 20,000 bytes): pnpm docs:read ${name} --all prints it whole; use Read only where the reading rules allow it.\n`;
+        if (rel === INDEX_DOC || bytes <= SMALL_GUIDE_BYTES) {
+            const label = rel === INDEX_DOC ? "Index" : "Small guide (at most 20,000 bytes)";
+            out += `${label}: pnpm docs:read ${name} --all prints it whole; use Read only where the reading rules allow it.\n`;
         }
         return { out, err: "", code: 0 };
     }
