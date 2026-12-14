@@ -37,8 +37,8 @@ server.
 - T2. Vite and Vitest resolve `src/...` to `/src`. Client and strict server compile `shared/`. Use relative `.ts`
   imports, `import type` and erasable TypeScript there. Keep DOM types and runes in the client.
 - T3. Use runes in `*.svelte` and `*.svelte.ts`. Preserve legacy store boundaries.
-- T4. Format with `pnpm format:changed --write` or `pnpm exec prettier --write <files>`. Run `pnpm format:check` before
-  committing.
+- T4. Format with `pnpm format:changed --write` or `pnpm exec prettier --write <files>`. Run `pnpm format:changed`
+  before committing (run `pnpm format:check` when Prettier config or version changes).
 - T5. Describe current behavior and its reason in comments, test titles, identifiers, and file names. Keep plan, phase,
   slice, stop, and audit labels in commits or the [plan archive](docs/archived-plan/README.md).
 
