@@ -92,6 +92,7 @@ import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
 import { itemTag, type MemoryItemFragment } from "./memory/structured/card.ts";
 import type { PlacementPolicy, PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { quietThreads } from "./memory/structured/quietThreads.ts";
+import { RAW_BUFFER_GREETING_ANCHOR } from "./memory/structured/rawBuffer.ts";
 import { automaticRerecords } from "./memory/structured/reconcile.ts";
 import {
     type MemoryRecords,
@@ -2069,6 +2070,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
      * joins them.
      */
     const protectedEntries = new Set<OpenAIChat>();
+    const bufferedCoveredEntries = new Set<OpenAIChat>();
+    const bufferedCoveredSources = new Set<ContextSource>();
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     let memoryPlacement: PlacementSnapshot | undefined;
@@ -2117,6 +2120,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 currentTokens = selected.currentTokens;
                 for (const entry of selected.protectedEntries) {
                     protectedEntries.add(entry);
+                }
+                for (const entry of selected.bufferedCoveredEntries) {
+                    bufferedCoveredEntries.add(entry);
+                    const source = sourceOf.get(entry);
+                    if (source) {
+                        bufferedCoveredSources.add(source);
+                    }
                 }
                 memoryVolatile = selected.volatile;
                 memoryTask = step.memoryTask;
@@ -2448,6 +2458,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         if (protectedEntries.has(last)) {
                             protectedEntries.add(endf);
                         }
+                        if (bufferedCoveredEntries.has(last)) {
+                            bufferedCoveredEntries.add(endf);
+                        }
                         if (prefixMemoryEntries.has(last)) {
                             prefixMemoryEntries.add(endf);
                         }
@@ -2472,6 +2485,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     if (protectedEntries.has(chat)) {
                         delete endf.removable;
                         protectedEntries.add(endf);
+                    }
+                    if (!bufferedCoveredEntries.has(chat)) {
+                        bufferedCoveredEntries.delete(endf);
                     }
                     if (prefixMemoryEntries.has(chat)) {
                         prefixMemoryEntries.add(endf);
@@ -2614,6 +2630,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                                 if (memoryEntries.has(original)) memoryEntries.add(copy);
                                 if (prefixMemoryEntries.has(original)) prefixMemoryEntries.add(copy);
                                 if (protectedEntries.has(original)) protectedEntries.add(copy);
+                                if (bufferedCoveredEntries.has(original)) bufferedCoveredEntries.add(copy);
                                 return copy;
                             });
                         }
@@ -2700,6 +2717,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             provenance: provenance ? { ...provenance, sources: provenance.sources.slice() } : null,
             section: entrySections.get(chat),
             prefixMemory: prefixMemoryEntries.has(chat),
+            bufferedCovered: bufferedCoveredEntries.has(chat),
         };
     });
     formated = await host.runEditRequest(formated);
@@ -2722,6 +2740,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             messageSourceById,
             entrySections,
             prefixMemoryEntries,
+            bufferedCoveredEntries,
+            bufferedCoveredSources,
         );
     }
     if (removableBefore) {
@@ -2764,6 +2784,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     /** Each entry's count in the recheck, before any removal. */
     const recheckTokens = new Map<OpenAIChat, number>();
     const recheckCleared = new Set<OpenAIChat>();
+    const recheckClearedBuffered = new Set<OpenAIChat>();
     // OpenAI image support depends on the role after request formatting. Keep the assembled
     // role intact for the request, which still has to apply the system content replacement.
     const rewriteSystemImages =
@@ -2805,6 +2826,39 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             inputTokens += recheckTokens.get(chat)!;
         }
         discount = leadingDiscount?.(true) ?? 0;
+        const clearRecheckEntry = (chat: OpenAIChat, isBuffered: boolean) => {
+            const provenance = provenanceOf(chat);
+            // A system merge or an editRequest copy can carry protected history on a different entry.
+            if (
+                keptHistory.includes(chat) ||
+                provenance?.sources.some((source) => keptHistorySources.includes(source))
+            ) {
+                return;
+            }
+            if (!provenance || provenance.untraced) {
+                attributionExact = false;
+            }
+            recheckCleared.add(chat);
+            if (isBuffered) {
+                recheckClearedBuffered.add(chat);
+            }
+            chat.content = "";
+            delete chat.multimodals;
+            inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
+            discount = leadingDiscount?.(true, chat) ?? 0;
+        };
+        // Yield removable covered buffered entries oldest first before clearing uncovered history.
+        if (bufferedCoveredEntries.size > 0) {
+            for (const chat of formated) {
+                if (inputTokens - discount <= promptBudget) {
+                    break;
+                }
+                if (!chat.removable || !keptEntry(chat) || !bufferedCoveredEntries.has(chat)) {
+                    continue;
+                }
+                clearRecheckEntry(chat, true);
+            }
+        }
         let pointer = 0;
         while (inputTokens - discount > promptBudget) {
             if (pointer >= formated.length) {
@@ -2820,24 +2874,50 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             if (!chat.removable || !keptEntry(chat)) {
                 continue;
             }
-            const provenance = provenanceOf(chat);
-            // A system merge or an editRequest copy can carry protected history on a different entry.
-            if (
-                keptHistory.includes(chat) ||
-                provenance?.sources.some((source) => keptHistorySources.includes(source))
-            ) {
-                continue;
-            }
-            if (!provenance || provenance.untraced) {
-                attributionExact = false;
-            }
-            recheckCleared.add(chat);
-            chat.content = "";
-            delete chat.multimodals;
-            inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
-            discount = leadingDiscount?.(true, chat) ?? 0;
+            clearRecheckEntry(chat, bufferedCoveredEntries.has(chat));
         }
         formated = formated.filter((v) => v.content !== "" || (v.multimodals && v.multimodals.length > 0));
+        if (memoryPlacement && recheckCleared.size > 0) {
+            const keptFinalSources = new Set<ContextSource>();
+            for (const chat of formated) {
+                const provenance = provenanceOf(chat);
+                if (!provenance) continue;
+                for (const source of provenance.sources) {
+                    keptFinalSources.add(source);
+                }
+            }
+            let anchor: string | undefined;
+            let foundKept = false;
+            for (let i = historySources.length - 1; i >= 0; i--) {
+                const source = historySources[i];
+                if (source.empty) {
+                    continue;
+                }
+                if (keptFinalSources.has(source)) {
+                    foundKept = true;
+                    const id = source.kind === "greeting" ? RAW_BUFFER_GREETING_ANCHOR : source.id;
+                    if (id !== undefined) {
+                        anchor = id;
+                    }
+                    continue;
+                }
+                if (foundKept) {
+                    break;
+                }
+            }
+            let survivingBufferedTokens = 0;
+            for (const source of bufferedCoveredSources) {
+                if (keptFinalSources.has(source)) {
+                    survivingBufferedTokens += source.tokens;
+                }
+            }
+            const { rawBufferAnchorId: _prevAnchor, ...restPlacement } = memoryPlacement;
+            memoryPlacement = {
+                ...restPlacement,
+                ...(anchor !== undefined ? { rawBufferAnchorId: anchor } : {}),
+                rawBufferTokens: survivingBufferedTokens,
+            };
+        }
     }
     inputTokens -= discount;
 
@@ -2904,6 +2984,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             provenanceOf,
             recheckTokens,
             recheckCleared,
+            recheckClearedBuffered,
+            bufferedCoveredSources,
             attributionExact,
             sectionTokens,
             historySources,
@@ -3158,11 +3240,14 @@ function traceEditedEntries(
         provenance: EntryProvenance | null;
         section: PromptSection | undefined;
         prefixMemory: boolean;
+        bufferedCovered: boolean;
     }[],
     mergedProvenance: Map<OpenAIChat, EntryProvenance>,
     messageSourceById: ReadonlyMap<string, ContextSource>,
     entrySections: Map<OpenAIChat, PromptSection>,
     prefixMemoryEntries: Set<OpenAIChat>,
+    bufferedCoveredEntries: Set<OpenAIChat>,
+    bufferedCoveredSources: ReadonlySet<ContextSource>,
 ) {
     const present = new Set(formated);
     const known = new Map(before.map((entry) => [entry.chat, entry]));
@@ -3176,6 +3261,9 @@ function traceEditedEntries(
         if (original?.section) entrySections.set(chat, original.section);
         if (original?.prefixMemory) prefixMemoryEntries.add(chat);
         const source = !isMemoryEntry(chat) && chat.memo !== undefined ? messageSourceById.get(chat.memo) : undefined;
+        if (original?.bufferedCovered || (!original && source && bufferedCoveredSources.has(source))) {
+            bufferedCoveredEntries.add(chat);
+        }
         let provenance = original
             ? original.provenance
             : source
@@ -3210,6 +3298,7 @@ function traceEditedEntries(
         const matched = bySignature.take(signature) ?? sectionBySignature.take(signature);
         if (matched?.section) entrySections.set(chat, matched.section);
         if (matched?.prefixMemory) prefixMemoryEntries.add(chat);
+        if (matched?.bufferedCovered) bufferedCoveredEntries.add(chat);
         const provenance =
             isMemoryEntry(chat) && !matched?.provenance?.memory
                 ? { sources: [], memory: true, untraced: true }
@@ -3241,6 +3330,10 @@ function buildContextReport(arg: {
     recheckTokens: ReadonlyMap<OpenAIChat, number>;
     /** Entries the final token recheck cleared. */
     recheckCleared: ReadonlySet<OpenAIChat>;
+    /** Covered buffered entries the final token recheck cleared. */
+    recheckClearedBuffered: ReadonlySet<OpenAIChat>;
+    /** Context sources of covered buffered entries selected for this send. */
+    bufferedCoveredSources: ReadonlySet<ContextSource>;
     attributionExact: boolean;
     sectionTokens: ReadonlyMap<ContextSectionKind, number>;
     historySources: readonly ContextSource[];
@@ -3343,9 +3436,38 @@ function buildContextReport(arg: {
         }
     }
     if (arg.memoryRun) {
-        // History the step kept raw and the prompt then lost is not covered by the summaries either.
+        const bufferedClearedSources = new Set<ContextSource>();
+        for (const chat of arg.recheckClearedBuffered) {
+            const provenance = arg.provenanceOf(chat);
+            if (!provenance || provenance.memory) {
+                continue;
+            }
+            for (const source of provenance.sources) {
+                if (source.kind === "greeting" || source.kind === "message") {
+                    bufferedClearedSources.add(source);
+                }
+            }
+        }
+        for (const chat of arg.recheckCleared) {
+            const provenance = arg.provenanceOf(chat);
+            if (!provenance || provenance.memory) {
+                continue;
+            }
+            for (const source of provenance.sources) {
+                if (arg.bufferedCoveredSources.has(source)) {
+                    bufferedClearedSources.add(source);
+                }
+            }
+        }
+        // History the step kept raw and the prompt then lost is not covered by the summaries either,
+        // except covered buffered entries that yielded cleanly during the final token recheck.
         const lostAfter = [...arg.assembledSources].some(
-            (source) => source.kind !== "example" && source.kind !== "marker" && !source.empty && !kept.has(source),
+            (source) =>
+                source.kind !== "example" &&
+                source.kind !== "marker" &&
+                !source.empty &&
+                !kept.has(source) &&
+                !bufferedClearedSources.has(source),
         );
         const manifest = arg.memoryRun.manifest;
         let lateGapTokens = 0;
@@ -3360,7 +3482,8 @@ function buildContextReport(arg: {
                     if (
                         (source.kind === "greeting" || source.kind === "message") &&
                         !source.empty &&
-                        !kept.has(source)
+                        !kept.has(source) &&
+                        !bufferedClearedSources.has(source)
                     ) {
                         lateGapSources.add(source);
                     }
@@ -3379,6 +3502,11 @@ function buildContextReport(arg: {
             ((arg.memoryRun.kind === "hypaV3" || arg.memoryRun.kind === "structuredMemory") &&
                 ((arg.hadMemoryEntries && !tracedMemorySurvives) || untracedMemory)) ||
             items.some(({ verified }) => !verified);
+        const lateUnseen =
+            arg.memoryRun.kind === "structuredMemory" &&
+            manifest !== undefined &&
+            items.length === 0 &&
+            [...bufferedClearedSources].some((source) => !source.empty && !kept.has(source));
         const budgetReduced = arg.memoryRun.budgetReduced ?? [];
         report.memory = {
             kind: arg.memoryRun.kind,
@@ -3394,7 +3522,7 @@ function buildContextReport(arg: {
                   }
                 : {}),
             coverage:
-                lateGapTokens > 0 && !lostMemory
+                (lateGapTokens > 0 || lateUnseen) && !lostMemory
                     ? "gap"
                     : lostMemory || (arg.memoryRun.coverage === "covered" && lostAfter)
                       ? "unknown"

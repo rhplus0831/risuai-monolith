@@ -30,7 +30,8 @@ import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { blankEntry, trimHistoryToContext } from "../hypav3.ts";
 import { preflightMemoryCard, type MemoryCard, type MemoryItemFragment, type RequiredOverLimit } from "./card.ts";
 import { buildPlacedMemoryCard, type PlacementOptions } from "./placement.ts";
-import type { PlacementSnapshot } from "./placementState.ts";
+import { resolvePlacementPolicy, type PlacementSnapshot } from "./placementState.ts";
+import { firstRawAnchorId, selectRawBuffer, yieldBufferedCovered } from "./rawBuffer.ts";
 import {
     coveredMessages,
     type ExcludedItem,
@@ -141,6 +142,8 @@ export type MemorySelected = {
     currentTokens: number;
     /** The window and an older continue target: the final recheck removes neither. */
     protectedEntries: OpenAIChat[];
+    /** Covered pre-window entries retained in the raw buffer: recheck yields these before uncovered history. */
+    bufferedCoveredEntries: OpenAIChat[];
     /** The card's volatile part when it stays out of `chats`; assembly places it. */
     volatile: OpenAIChat | null;
     /** Whether `chats[0]` is a tiered prefix memory entry carrying stable items. */
@@ -350,7 +353,33 @@ export async function selectMemory(
     });
     host.fence();
     if (preflight.type === "requiredOverLimit") return requiredAlert(preflight);
-    const retrieved = await retrieveLanes(host, retrievalInput, { prepared, embeddings: preflight.embeddings });
+
+    const history = chats.slice(historyStart);
+    const policy = resolvePlacementPolicy(input.placement?.policy);
+    const useRawBuffer = structured.volatileBeforeLastUser && policy.enabled && policy.rawBufferMaxTokens > 0;
+    const rawBuffer = useRawBuffer
+        ? await selectRawBuffer({
+              entries,
+              history,
+              window,
+              previousAnchorId: input.placement?.previous?.rawBufferAnchorId,
+              policy,
+              tokenizer,
+          })
+        : {
+              buffered: new Set<number>(),
+              dropped: window.dropped,
+              bufferedTokens: 0,
+              trimmed: false,
+              tokenByIndex: new Map<number, number>(),
+          };
+    const effectiveDropped = rawBuffer.dropped;
+
+    const retrieved = await retrieveLanes(
+        host,
+        { ...retrievalInput, evidenceDropped: effectiveDropped },
+        { prepared, embeddings: preflight.embeddings },
+    );
     const cardOptions = {
         maximum,
         storyDate: retrieved.storyDate,
@@ -363,10 +392,9 @@ export async function selectMemory(
     }
     let placed = cardEntries(card, structured.volatileBeforeLastUser);
 
-    const history = chats.slice(historyStart);
     let currentTokens = input.currentTokens;
-    for (const index of window.dropped) {
-        currentTokens -= await tokenizer.tokenizeChat(history[index]);
+    for (const index of effectiveDropped) {
+        currentTokens -= rawBuffer.tokenByIndex.get(index) ?? (await tokenizer.tokenizeChat(history[index]));
     }
     let placedTokens = 0;
     for (const entry of [placed.card, placed.volatile]) {
@@ -376,16 +404,40 @@ export async function selectMemory(
     }
     currentTokens += placedTokens;
 
-    const raw = [...chats.slice(0, historyStart), ...history.filter((_, index) => !window.dropped.has(index))];
+    const raw = [...chats.slice(0, historyStart), ...history.filter((_, index) => !effectiveDropped.has(index))];
+    const tailLength = history.length - window.start;
     // Nothing from the window on left, so the tail is as long in `raw` as in `history`.
-    const protectedStart = raw.length - (history.length - window.start);
+    const protectedStart = raw.length - tailLength;
     const pinned = new Set(continued !== -1 && continued < window.start ? [history[continued]] : []);
-    let trimmed = await trimHistoryToContext({
+
+    let bufferedEntrySet = new Set<OpenAIChat>();
+    const bufferedTokenByEntry = new Map<OpenAIChat, number>();
+    for (const index of rawBuffer.buffered) {
+        const entry = history[index];
+        bufferedEntrySet.add(entry);
+        const tokens = rawBuffer.tokenByIndex.get(index);
+        if (tokens !== undefined) {
+            bufferedTokenByEntry.set(entry, tokens);
+        }
+    }
+    let bufferedTokens = rawBuffer.bufferedTokens;
+
+    const afterYield1 = await yieldBufferedCovered({
         raw,
-        protectedStart,
+        bufferedEntries: bufferedEntrySet,
+        currentTokens,
+        maxContextTokens,
+        tokenizer,
+        tokenByEntry: bufferedTokenByEntry,
+    });
+    bufferedTokens -= afterYield1.yieldedTokens;
+
+    let trimmed = await trimHistoryToContext({
+        raw: afterYield1.raw,
+        protectedStart: afterYield1.raw.length - tailLength,
         pinned,
         maxContextTokens,
-        currentTokens,
+        currentTokens: afterYield1.currentTokens,
         tokenizer,
     });
     let gapTokens = trimmed.gap.tokens;
@@ -396,8 +448,9 @@ export async function selectMemory(
         history.forEach((entry, index) => {
             if (
                 index < window.start &&
-                entries[index].messageId !== undefined &&
-                !window.dropped.has(index) &&
+                (entries[index].messageId !== undefined ||
+                    (entries[index].greeting !== undefined && window.dropped.has(index))) &&
+                !effectiveDropped.has(index) &&
                 !pinned.has(entry) &&
                 !kept.has(entry)
             ) {
@@ -429,14 +482,25 @@ export async function selectMemory(
             const nextTokens = trimmed.currentTokens - placedTokens + nextPlacedTokens;
             let nextTrimmed = { ...trimmed, currentTokens: nextTokens, fits: nextTokens <= maxContextTokens };
             let nextGapTokens = gapTokens;
+            const nextBufferedEntrySet = new Set(bufferedEntrySet);
+            let nextBufferedTokens = bufferedTokens;
             if (nextPlacedTokens > placedTokens) {
-                nextTrimmed = await trimHistoryToContext({
+                const afterYield2 = await yieldBufferedCovered({
                     raw: trimmed.history,
+                    bufferedEntries: nextBufferedEntrySet,
+                    currentTokens: nextTokens,
+                    maxContextTokens,
+                    tokenizer,
+                    tokenByEntry: bufferedTokenByEntry,
+                });
+                nextBufferedTokens -= afterYield2.yieldedTokens;
+                nextTrimmed = await trimHistoryToContext({
+                    raw: afterYield2.raw,
                     // Shift by removals, not scans: a scanned pinned entry still occupies its place.
-                    protectedStart: protectedStart - (raw.length - trimmed.history.length),
+                    protectedStart: afterYield2.raw.length - tailLength,
                     pinned,
                     maxContextTokens,
-                    currentTokens: nextTokens,
+                    currentTokens: afterYield2.currentTokens,
                     tokenizer,
                 });
                 nextGapTokens += nextTrimmed.gap.tokens;
@@ -447,21 +511,39 @@ export async function selectMemory(
                 trimmed = nextTrimmed;
                 gapTokens = nextGapTokens;
                 similarity = retrieved.similarity;
+                bufferedEntrySet = nextBufferedEntrySet;
+                bufferedTokens = nextBufferedTokens;
             }
         }
     }
     if (!trimmed.fits) {
         return { type: "error", error: `${input.tooMuchToken}\n\nRequired Tokens: ${trimmed.currentTokens}` };
     }
-    const unseen = card.items.length === 0 && [...window.dropped].some((index) => !blankEntry(history[index]));
+    const keptFinalHistory = new Set(trimmed.history);
+    const unseen =
+        card.items.length === 0 &&
+        [...window.dropped].some((index) => !keptFinalHistory.has(history[index]) && !blankEntry(history[index]));
     const timeline = new Set(
         card.items.filter(({ lane, reason }) => lane === "flow" && reason === "timeline").map(({ id }) => id),
     );
+    const bufferedCoveredEntries = trimmed.history.filter((entry) => bufferedEntrySet.has(entry));
+    const prevTrimCount = input.placement?.previous?.rawBufferTrimCount ?? 0;
+    const rawBufferAnchorId = firstRawAnchorId(entries, keptFinalHistory, history);
+    const placement: PlacementSnapshot | undefined = card.placement
+        ? {
+              ...card.placement,
+              ...(rawBufferAnchorId !== undefined ? { rawBufferAnchorId } : {}),
+              rawBufferTokens: bufferedTokens,
+              rawBufferTrimCount: prevTrimCount + (rawBuffer.trimmed ? 1 : 0),
+              rawBufferTrimmed: rawBuffer.trimmed,
+          }
+        : undefined;
     return {
         type: "selected",
         chats: placed.card ? [placed.card, ...trimmed.history] : trimmed.history,
         currentTokens: trimmed.currentTokens,
         protectedEntries: [...raw.slice(protectedStart), ...pinned],
+        bufferedCoveredEntries,
         volatile: placed.volatile,
         prefixMemory: placed.card !== null && card.hasPrefixItems && structured.volatileBeforeLastUser,
         gapTokens,
@@ -477,7 +559,7 @@ export async function selectMemory(
         eventsStatus: retrieved.eventsStatus,
         deferredRecordTexts: retrieved.deferredRecordTexts,
         lanesStage: similarity === "failed" ? "similarityFailed" : card.items.length > 0 ? "filled" : "empty",
-        ...(card.placement ? { placement: card.placement } : {}),
+        ...(placement ? { placement } : {}),
     };
 }
 

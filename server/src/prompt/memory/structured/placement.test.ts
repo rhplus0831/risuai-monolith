@@ -339,6 +339,8 @@ describe("structured memory placement state store", () => {
                 prefixFlushTokens: -50,
                 flowHighWaterCount: 5,
                 flowLowWaterCount: 20,
+                rawBufferMaxTokens: -10,
+                rawBufferLowWaterTokens: 500,
             }),
         ).toEqual({
             enabled: true,
@@ -347,6 +349,12 @@ describe("structured memory placement state store", () => {
             prefixFlushTokens: 1,
             flowHighWaterCount: 5,
             flowLowWaterCount: 5,
+            rawBufferMaxTokens: 0,
+            rawBufferLowWaterTokens: 0,
+        });
+        expect(resolvePlacementPolicy({ rawBufferMaxTokens: 1000, rawBufferLowWaterTokens: 2000 })).toMatchObject({
+            rawBufferMaxTokens: 1000,
+            rawBufferLowWaterTokens: 1000,
         });
         expect(resolvePlacementPolicy({ lowWaterRatio: 2.5 }).lowWaterRatio).toBe(1);
     });

@@ -16,6 +16,10 @@ export interface PlacementPolicy {
     prefixFlushTokens: number;
     flowHighWaterCount: number;
     flowLowWaterCount: number;
+    /** Maximum extra tokens of covered raw history retained before `window.start`; `0` disables raw buffering. */
+    rawBufferMaxTokens: number;
+    /** Target buffered covered tokens kept after a raw-buffer batch trim (`<= rawBufferMaxTokens`); `0` resets to `window.start`. */
+    rawBufferLowWaterTokens: number;
 }
 
 export const DEFAULT_PLACEMENT_POLICY: PlacementPolicy = {
@@ -25,6 +29,8 @@ export const DEFAULT_PLACEMENT_POLICY: PlacementPolicy = {
     prefixFlushTokens: 1200,
     flowHighWaterCount: RETRIEVAL_LIMITS.flowCandidates,
     flowLowWaterCount: 160,
+    rawBufferMaxTokens: 4000,
+    rawBufferLowWaterTokens: 0,
 };
 
 export interface PlacementScopeKey {
@@ -62,6 +68,14 @@ export interface PlacementSnapshot {
     committedAt: number;
     compactionCount: number;
     rebuilt: boolean;
+    /** Message id (or `"__greeting__"`) of the earliest raw history entry kept in the contiguous suffix. */
+    rawBufferAnchorId?: string;
+    /** Token count of covered raw messages retained in the raw buffer in this send. */
+    rawBufferTokens?: number;
+    /** Cumulative count of batch trims of the raw buffer. */
+    rawBufferTrimCount?: number;
+    /** Whether this send performed a batch trim of the raw buffer. */
+    rawBufferTrimmed?: boolean;
     lastUsage?: {
         cacheReadTokens?: number;
         cacheWriteTokens?: number;
@@ -103,6 +117,17 @@ export function resolvePlacementPolicy(overrides?: Partial<PlacementPolicy>): Pl
             Math.floor(overrides.flowLowWaterCount ?? DEFAULT_PLACEMENT_POLICY.flowLowWaterCount),
         ),
     );
+    const rawBufferMaxTokens = Math.max(
+        0,
+        Math.floor(overrides.rawBufferMaxTokens ?? DEFAULT_PLACEMENT_POLICY.rawBufferMaxTokens),
+    );
+    const rawBufferLowWaterTokens = Math.max(
+        0,
+        Math.min(
+            rawBufferMaxTokens,
+            Math.floor(overrides.rawBufferLowWaterTokens ?? DEFAULT_PLACEMENT_POLICY.rawBufferLowWaterTokens),
+        ),
+    );
     return {
         enabled: overrides.enabled ?? DEFAULT_PLACEMENT_POLICY.enabled,
         lowWaterRatio: Math.min(1, Math.max(0.1, overrides.lowWaterRatio ?? DEFAULT_PLACEMENT_POLICY.lowWaterRatio)),
@@ -116,6 +141,8 @@ export function resolvePlacementPolicy(overrides?: Partial<PlacementPolicy>): Pl
         ),
         flowHighWaterCount,
         flowLowWaterCount,
+        rawBufferMaxTokens,
+        rawBufferLowWaterTokens,
     };
 }
 

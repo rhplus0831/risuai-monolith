@@ -116,6 +116,8 @@ export interface CacheReplayTurnResult {
     itemsDiff: MemoryItemComparison | null;
     prefixRebuilt: boolean;
     compactionCount: number;
+    rawBufferTrimmed: boolean;
+    rawBufferTokens: number;
     providers: Record<CacheProvider, ProviderTurnDiagnostics>;
 }
 
@@ -172,6 +174,7 @@ export interface CacheReplayResult {
         comparableTurns: number;
         prefixRebuilds: number;
         compactionCount: number;
+        rawBufferTrims: number;
         providers: Record<CacheProvider, ProviderReplaySummary>;
         itemChangeCounts: Record<MemoryItemChangeCategory | "excluded", number>;
         itemChangeTokens: Record<MemoryItemChangeCategory | "excluded", number>;
@@ -706,6 +709,8 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                     itemsDiff,
                     prefixRebuilt: assembled.memoryPlacement?.rebuilt ?? false,
                     compactionCount: assembled.memoryPlacement?.compactionCount ?? 0,
+                    rawBufferTrimmed: assembled.memoryPlacement?.rawBufferTrimmed ?? false,
+                    rawBufferTokens: assembled.memoryPlacement?.rawBufferTokens ?? 0,
                     providers: providerResults,
                 });
             }
@@ -831,6 +836,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             comparableTurns: comparable.length,
             prefixRebuilds: comparable.filter((row) => row.prefixRebuilt).length,
             compactionCount: turnResults.at(-1)?.compactionCount ?? 0,
+            rawBufferTrims: comparable.filter((row) => row.rawBufferTrimmed).length,
             providers: providerSummaries,
             itemChangeCounts,
             itemChangeTokens,

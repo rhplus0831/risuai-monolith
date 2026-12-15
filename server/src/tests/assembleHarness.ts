@@ -263,6 +263,7 @@ export function contextAssembly(options: Options) {
             formated: result.formated,
             texts: result.formated.map((entry) => entry.content),
             memoryBlock: result.memoryBlock,
+            memoryPlacement: result.memoryPlacement,
         };
     };
     return { run, chat, counts, host };

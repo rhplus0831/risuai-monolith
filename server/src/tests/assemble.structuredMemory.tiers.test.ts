@@ -9,6 +9,7 @@ import type { MemoryEvent, MemoryFact, MemoryPage } from "../../../shared/struct
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { getClaudeCacheControls, limitCacheControls } from "../llm/claudeObserver.ts";
 import type { AssemblyMemoryJob } from "../prompt/assemble.ts";
+import type { PlacementPolicy, PlacementSnapshot } from "../prompt/memory/structured/placementState.ts";
 import type { MemoryRecords } from "../prompt/memory/structured/step.ts";
 import {
     CHAT_CARD,
@@ -99,6 +100,7 @@ function structuredAssembly(
     options: Options & {
         records?: MemoryRecords;
         settings?: Record<string, unknown>;
+        placement?: { previous?: PlacementSnapshot; policy?: Partial<PlacementPolicy> };
     },
 ) {
     const records = options.records ?? storedRecords();
@@ -161,6 +163,7 @@ function structuredAssembly(
                 kind: "structuredMemory",
                 confirmedBefore,
             }),
+            ...(options.placement ? { placement: options.placement } : {}),
         },
     };
     return contextAssembly({
@@ -923,5 +926,382 @@ describe("split character fragment verification, context reports, and preview in
                 }),
             }),
         ]);
+    });
+});
+
+describe("structured memory raw history buffer and final token recheck", () => {
+    const rawMemos = (formated: readonly OpenAIChat[]) =>
+        formated
+            .filter((entry) => entry.memo && entry.memo !== "supaMemory" && entry.memo !== "NewChat")
+            .map((e) => e.memo);
+
+    it("keeps raw history append-only across consecutive assembled sends and batch-trims once over rawBufferMaxTokens", async () => {
+        const allMessages: Entry[] = [
+            { chatId: "m1", role: "user", data: "Turn 1 user text AAAAAAAA" }, // 25 + 3 = 28
+            { chatId: "m2", role: "char", data: "Turn 1 char text BBBBBBBB" }, // 28
+            { chatId: "m3", role: "user", data: "Turn 2 user text CCCCCCCC" }, // 28
+            { chatId: "m4", role: "char", data: "Turn 2 char text DDDDDDDD" }, // 28
+            { chatId: "m5", role: "user", data: "Turn 3 user text EEEEEEEE" }, // 28
+            { chatId: "m6", role: "char", data: "Turn 3 char text FFFFFFFF" }, // 28
+            { chatId: "m7", role: "user", data: "Turn 4 user text GGGGGGGG" }, // 28
+            { chatId: "m8", role: "char", data: "Turn 4 char text HHHHHHHH" }, // 28
+            { chatId: "m9", role: "user", data: "Turn 5 user text IIIIIIII" }, // 28
+        ];
+        const policy: Partial<PlacementPolicy> = { rawBufferMaxTokens: 120, rawBufferLowWaterTokens: 0 };
+        const records = storedRecords({ pages: [makeScene(), makeAlwaysPage()] });
+        const template: Options["template"] = [
+            { type: "plain", type2: "main", role: "system", text: "Stable rules" },
+            { type: "memory" },
+            CHAT_CARD,
+        ];
+
+        // Turn 1: m1..m3, none covered yet.
+        const t1 = await structuredAssembly({
+            greeting: "",
+            messages: allMessages.slice(0, 3),
+            records,
+            settings: { windowTurns: 1 },
+            placement: { policy },
+            db: { automaticCachePoint: true },
+            template,
+        }).run();
+        expect(rawMemos(t1.formated)).toEqual(["m1", "m2", "m3"]);
+        expect(t1.memoryPlacement?.rawBufferAnchorId).toBe("m1");
+        expect(t1.memoryPlacement?.rawBufferTokens).toBe(0);
+
+        // Turn 2: e1 covers m1/m2 (56 <= 120) -> prefix [static, prefixMemory, m1, m2] stays byte-identical!
+        const e1 = anchoredEvent("e1", allMessages, ["m1", "m2"], { title: "E1", summary: "Turn 1." });
+        records.events.push(e1);
+        const t2 = await structuredAssembly({
+            greeting: "",
+            messages: allMessages.slice(0, 5),
+            records,
+            settings: { windowTurns: 1 },
+            placement: { previous: t1.memoryPlacement, policy },
+            db: { automaticCachePoint: true },
+            template,
+        }).run();
+        expect(rawMemos(t2.formated)).toEqual(["m1", "m2", "m3", "m4", "m5"]);
+        expect(t2.formated.slice(0, 4).map(({ role, content }) => ({ role, content }))).toEqual(
+            t1.formated.slice(0, 4).map(({ role, content }) => ({ role, content })),
+        );
+        expect(t2.memoryPlacement?.rawBufferAnchorId).toBe("m1");
+        expect(t2.memoryPlacement?.rawBufferTokens).toBe(56);
+        expect(t2.memoryPlacement?.rawBufferTrimmed).toBe(false);
+
+        // Turn 3: e1 + e2 cover m1..m4 (112 <= 120) -> still append-only!
+        const e2 = anchoredEvent("e2", allMessages, ["m3", "m4"], { title: "E2", summary: "Turn 2." });
+        records.events.push(e2);
+        const t3 = await structuredAssembly({
+            greeting: "",
+            messages: allMessages.slice(0, 7),
+            records,
+            settings: { windowTurns: 1 },
+            placement: { previous: t2.memoryPlacement, policy },
+            db: { automaticCachePoint: true },
+            template,
+        }).run();
+        expect(rawMemos(t3.formated)).toEqual(["m1", "m2", "m3", "m4", "m5", "m6", "m7"]);
+        expect(t3.memoryPlacement?.rawBufferTokens).toBe(112);
+        expect(t3.memoryPlacement?.rawBufferTrimmed).toBe(false);
+
+        // Turn 4: e1 + e2 + e3 cover m1..m6 (168 > 120) -> ONE batch trim resets cleanly to window.start (m7..m9)!
+        const e3 = anchoredEvent("e3", allMessages, ["m5", "m6"], { title: "E3", summary: "Turn 3." });
+        records.events.push(e3);
+        const t4 = await structuredAssembly({
+            greeting: "",
+            messages: allMessages,
+            records,
+            settings: { windowTurns: 1 },
+            placement: { previous: t3.memoryPlacement, policy },
+            db: { automaticCachePoint: true },
+            template,
+        }).run();
+        expect(rawMemos(t4.formated)).toEqual(["m7", "m8", "m9"]);
+        expect(t4.memoryPlacement?.rawBufferAnchorId).toBe("m7");
+        expect(t4.memoryPlacement?.rawBufferTokens).toBe(0);
+        expect(t4.memoryPlacement?.rawBufferTrimmed).toBe(true);
+        expect(t4.memoryPlacement?.rawBufferTrimCount).toBe(1);
+    });
+
+    it("clears buffered covered entries before uncovered entries during final token recheck, keeping gapTokens 0 and updating memoryPlacement", async () => {
+        // windowTurns=1 protects [m5, m6, m7]. m1 & m2 are covered & buffered; m3 & m4 are uncovered removable!
+        const messages: Entry[] = [
+            { chatId: "m1", role: "user", data: "A".repeat(40) }, // 43 tokens, buffered covered
+            { chatId: "m2", role: "char", data: "B".repeat(40) }, // 43 tokens, buffered covered
+            { chatId: "m3", role: "user", data: "C".repeat(40) }, // 43 tokens, uncovered removable
+            { chatId: "m4", role: "char", data: "D".repeat(40) }, // 43 tokens, uncovered removable
+            { chatId: "m5", role: "user", data: "E".repeat(40) }, // protected window
+            { chatId: "m6", role: "char", data: "F".repeat(40) }, // protected window
+            { chatId: "m7", role: "user", data: "G".repeat(40) }, // protected window
+        ];
+        const e1 = anchoredEvent("e1", messages, ["m1", "m2"], { title: "E1", summary: "Early turn." });
+        const records = storedRecords({ pages: [makeAlwaysPage()], events: [e1] });
+        const previous: PlacementSnapshot = {
+            prefixItems: [],
+            laneOrders: {},
+            prefixTokens: 0,
+            prefixFlowCount: 0,
+            committedAt: 1,
+            compactionCount: 0,
+            rebuilt: false,
+            rawBufferAnchorId: "m1",
+            rawBufferTokens: 0,
+            rawBufferTrimCount: 0,
+            rawBufferTrimmed: false,
+        };
+        const baseOptions = {
+            greeting: "",
+            messages,
+            records,
+            maxContext: 1000,
+            settings: {
+                windowTurns: 1,
+                laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            template: [
+                { type: "plain" as const, type2: "main" as const, role: "system" as const, text: "Rules" },
+                { type: "memory" as const },
+                CHAT_CARD,
+            ],
+        };
+
+        const baseline = await structuredAssembly(baseOptions).run();
+        expect(rawMemos(baseline.formated)).toEqual(["m1", "m2", "m3", "m4", "m5", "m6", "m7"]);
+        expect(baseline.memoryPlacement?.rawBufferAnchorId).toBe("m1");
+        expect(baseline.memoryPlacement?.rawBufferTokens).toBe(86);
+        const promptBudgetBase = 1000 - 10; // maxContext - maxResponse
+        const headroom = promptBudgetBase - baseline.report.input;
+
+        // Case 1: Late toolSchemaTokens exceeds budget by 30 -> recheck clears ONLY m1 (buffered, 43 tokens).
+        // Uncovered m3/m4 survive, lateGapTokens === 0, coverage === "covered", placement updates to anchor m2 & 43 tokens!
+        const partialAssembly = structuredAssembly(baseOptions);
+        partialAssembly.host.toolSchemaTokens = async () => headroom + 30;
+        const partial = await partialAssembly.run();
+        expect(rawMemos(partial.formated)).toEqual(["m2", "m3", "m4", "m5", "m6", "m7"]);
+        expect(partial.report.memory?.gapTokens).toBe(0);
+        expect(partial.report.memory?.coverage).toBe("covered");
+        expect(partial.memoryPlacement?.rawBufferAnchorId).toBe("m2");
+        expect(partial.memoryPlacement?.rawBufferTokens).toBe(43);
+
+        // Case 2: Late insertedMessages exceeds budget by 80 -> recheck clears BOTH buffered m1 & m2 (86 tokens).
+        // Uncovered m3/m4 STILL survive, gapTokens === 0, coverage === "covered", placement updates to anchor m3 & 0 tokens!
+        const bothAssembly = structuredAssembly(baseOptions);
+        bothAssembly.host.insertedMessages = [{ role: "system", content: "X".repeat(headroom + 80 - 3) }];
+        const both = await bothAssembly.run();
+        expect(rawMemos(both.formated)).toEqual(["m3", "m4", "m5", "m6", "m7"]);
+        expect(both.report.memory?.gapTokens).toBe(0);
+        expect(both.report.memory?.coverage).toBe("covered");
+        expect(both.memoryPlacement?.rawBufferAnchorId).toBe("m3");
+        expect(both.memoryPlacement?.rawBufferTokens).toBe(0);
+
+        // Case 3: Late depth_prompt exceeds budget by 100 -> recheck clears m1, m2 (0 gap) AND uncovered m3 (43 gap)!
+        // gapTokens === 43, coverage === "gap", placement updates to anchor m4 & 0 tokens (never negative)!
+        const overIntoUncovered = await structuredAssembly({
+            ...baseOptions,
+            character: { depth_prompt: { depth: 0, prompt: "Z".repeat(headroom + 100 - 3) } },
+        }).run();
+        expect(rawMemos(overIntoUncovered.formated)).toEqual(["m4", "m5", "m6", "m7"]);
+        expect(overIntoUncovered.report.memory?.gapTokens).toBe(43);
+        expect(overIntoUncovered.report.memory?.coverage).toBe("gap");
+        expect(overIntoUncovered.memoryPlacement?.rawBufferAnchorId).toBe("m4");
+        expect(overIntoUncovered.memoryPlacement?.rawBufferTokens).toBe(0);
+    });
+
+    it("preserves bufferedCoveredEntries priority and accurate gap accounting across sendChatAsSystem merges and cloning editRequest hooks", async () => {
+        // Put uncovered m0 BEFORE buffered m1 & m2 to prove recheck clears buffered m1/m2 BEFORE older uncovered m0!
+        const messages: Entry[] = [
+            { chatId: "m0", role: "user", data: "U0".padEnd(40, "0") }, // 43 tokens, uncovered removable
+            { chatId: "m1", role: "user", data: "B1".padEnd(40, "1") }, // 43 tokens, buffered covered
+            { chatId: "m2", role: "char", data: "B2".padEnd(40, "2") }, // 43 tokens, buffered covered
+            { chatId: "m3", role: "user", data: "W1".padEnd(40, "3") }, // protected window
+            { chatId: "m4", role: "char", data: "W2".padEnd(40, "4") }, // protected window
+            { chatId: "m5", role: "user", data: "W3".padEnd(40, "5") }, // protected window
+        ];
+        const e1 = anchoredEvent("e1", messages, ["m1", "m2"], { title: "E1", summary: "Buffered turn." });
+        const records = storedRecords({ pages: [makeAlwaysPage()], events: [e1] });
+        const previous: PlacementSnapshot = {
+            prefixItems: [],
+            laneOrders: {},
+            prefixTokens: 0,
+            prefixFlowCount: 0,
+            committedAt: 1,
+            compactionCount: 0,
+            rebuilt: false,
+            rawBufferAnchorId: "m0",
+            rawBufferTokens: 0,
+            rawBufferTrimCount: 0,
+            rawBufferTrimmed: false,
+        };
+
+        // Variant A: sendChatAsSystem=true + automaticCachePoint=true + cloning editRequest
+        // (entries stay separate, memos stripped by systemizeChat, cloned by editRequest -> traced by signature!).
+        const sepBase = structuredAssembly({
+            greeting: "",
+            messages,
+            records,
+            maxContext: 1000,
+            settings: {
+                windowTurns: 1,
+                laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            db: { automaticCachePoint: true },
+            promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
+            template: [{ type: "plain", type2: "main", role: "system", text: "Rules" }, { type: "memory" }, CHAT_CARD],
+            editRequest: (entries) => entries.map((entry) => ({ ...entry })),
+        });
+        const sepRoomy = await sepBase.run();
+        const sepHeadroom = 1000 - 10 - sepRoomy.report.input;
+
+        const sepTight = structuredAssembly({
+            greeting: "",
+            messages,
+            records,
+            maxContext: 1000,
+            settings: {
+                windowTurns: 1,
+                laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            db: { automaticCachePoint: true },
+            promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
+            template: [{ type: "plain", type2: "main", role: "system", text: "Rules" }, { type: "memory" }, CHAT_CARD],
+            editRequest: (entries) => entries.map((entry) => ({ ...entry })),
+        });
+        // Exceed by 30 -> clears buffered m1 (NOT older uncovered m0!), leaves gapTokens === 0, coverage === "covered"!
+        sepTight.host.toolSchemaTokens = async () => sepHeadroom + 30;
+        const sepResult = await sepTight.run();
+        const sepJoined = sepResult.texts.join("\n");
+        expect(sepJoined).toContain("U0000");
+        expect(sepJoined).not.toContain("B1111");
+        expect(sepJoined).toContain("B2222");
+        expect(sepResult.report.memory?.gapTokens).toBe(0);
+        expect(sepResult.report.memory?.coverage).toBe("covered");
+        // Contiguous kept suffix stops at cleared m1 -> anchor is m2, surviving buffered tokens = 43 (m2 only).
+        expect(sepResult.memoryPlacement?.rawBufferAnchorId).toBe("m2");
+        expect(sepResult.memoryPlacement?.rawBufferTokens).toBe(43);
+
+        // Variant B: sendChatAsSystem=true + automaticCachePoint=false (pushPrompts merges consecutive system history
+        // entries m0 + m1 + m2 into ONE removable entry — must NOT be treated as buffered-only, and if cleared by
+        // recheck, ONLY uncovered m0's tokens count toward gapTokens while buffered m1 & m2 add 0!).
+        const mergedRoomy = await structuredAssembly({
+            greeting: "",
+            messages: [
+                { chatId: "m0", role: "user", data: "U0".padEnd(40, "0") }, // uncovered
+                { chatId: "m1", role: "user", data: "B1".padEnd(40, "1") }, // buffered
+                { chatId: "m2", role: "char", data: "B2".padEnd(40, "2") }, // buffered
+                { chatId: "m3", role: "user", data: "W1".padEnd(40, "3") }, // protected -> merges? wait: protected stops removable!
+                { chatId: "m4", role: "char", data: "W2".padEnd(40, "4") },
+                { chatId: "m5", role: "user", data: "W3".padEnd(40, "5") },
+            ],
+            records,
+            maxContext: 1000,
+            settings: {
+                windowTurns: 1,
+                laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            db: { automaticCachePoint: false },
+            promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
+            // Split chat ranges so [0..3] (m0, m1, m2) merge into one removable system entry and [3..end] stay separate protected!
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "Rules" },
+                { type: "memory" },
+                { type: "chat", rangeStart: 0, rangeEnd: 3 },
+                { type: "plain", type2: "globalNote", role: "system", text: "Divider" },
+                { type: "chat", rangeStart: 3, rangeEnd: "end" },
+            ],
+        }).run();
+        const mergedHeadroom = 1000 - 10 - mergedRoomy.report.input;
+
+        const mergedTight = structuredAssembly({
+            greeting: "",
+            messages,
+            records,
+            maxContext: 1000,
+            settings: {
+                windowTurns: 1,
+                laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            db: { automaticCachePoint: false },
+            promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "Rules" },
+                { type: "memory" },
+                { type: "chat", rangeStart: 0, rangeEnd: 3 },
+                { type: "plain", type2: "globalNote", role: "system", text: "Divider" },
+                { type: "chat", rangeStart: 3, rangeEnd: "end" },
+            ],
+        });
+        mergedTight.host.toolSchemaTokens = async () => mergedHeadroom + 20;
+        const mergedResult = await mergedTight.run();
+        expect(mergedResult.texts.join("\n")).not.toContain("U0000");
+        expect(mergedResult.texts.join("\n")).not.toContain("B1111");
+        // Only uncovered m0's 43 tokens count toward gapTokens; merged buffered m1 & m2 do NOT inflate gapTokens!
+        expect(mergedResult.report.memory?.gapTokens).toBe(43);
+        expect(mergedResult.report.memory?.coverage).toBe("gap");
+        expect(mergedResult.memoryPlacement?.rawBufferAnchorId).toBe("m3");
+        expect(mergedResult.memoryPlacement?.rawBufferTokens).toBe(0);
+    });
+
+    it("reports gap coverage when final token recheck clears a non-blank buffered covered entry while the memory card is empty", async () => {
+        const messages: Entry[] = [
+            { chatId: "m1", role: "user", data: "A remembered promise".padEnd(40, ".") }, // 43 tokens, covered & buffered
+            { chatId: "m2", role: "char", data: "Old reply".padEnd(40, ".") }, // 43 tokens, uncovered
+            { chatId: "m3", role: "user", data: "Recent user".padEnd(40, ".") }, // window
+            { chatId: "m4", role: "char", data: "Recent reply".padEnd(40, ".") }, // window
+            { chatId: "m5", role: "user", data: "Now".padEnd(40, ".") }, // window
+        ];
+        const e1 = anchoredEvent("e1", messages, ["m1"], { title: "Promise", summary: "Made a promise." });
+        const records = storedRecords({ events: [e1] });
+        const previous: PlacementSnapshot = {
+            prefixItems: [],
+            laneOrders: {},
+            prefixTokens: 0,
+            prefixFlowCount: 0,
+            committedAt: 1,
+            compactionCount: 0,
+            rebuilt: false,
+            rawBufferAnchorId: "m1",
+            rawBufferTokens: 0,
+            rawBufferTrimCount: 0,
+            rawBufferTrimmed: false,
+        };
+        const baseOptions = {
+            greeting: "",
+            messages,
+            records,
+            maxContext: 600,
+            settings: {
+                windowTurns: 1,
+                flowEvents: 0,
+                laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            template: [
+                { type: "plain" as const, type2: "main" as const, role: "system" as const, text: "Rules" },
+                { type: "memory" as const },
+                CHAT_CARD,
+            ],
+        };
+
+        const roomy = await structuredAssembly(baseOptions).run();
+        expect(rawMemos(roomy.formated)).toEqual(["m1", "m2", "m3", "m4", "m5"]);
+        expect(roomy.report.memory?.items).toEqual([]);
+        expect(roomy.report.memory?.coverage).toBe("covered");
+        const headroom = 600 - 10 - roomy.report.input;
+
+        // Final recheck clears buffered covered m1 while the memory card is completely empty:
+        // non-blank covered history left the prompt with no card standing in for it -> coverage must be "gap"!
+        const tight = structuredAssembly(baseOptions);
+        tight.host.toolSchemaTokens = async () => headroom + 20;
+        const result = await tight.run();
+        expect(rawMemos(result.formated)).toEqual(["m2", "m3", "m4", "m5"]);
+        expect(result.report.memory?.items).toEqual([]);
+        expect(result.report.memory?.gapTokens).toBe(0);
+        expect(result.report.memory?.coverage).toBe("gap");
     });
 });

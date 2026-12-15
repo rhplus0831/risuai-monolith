@@ -224,6 +224,8 @@ type RetrievalInput = {
     pages: readonly MemoryPage[];
     entries: readonly ReadEntry[];
     window: RawWindow;
+    /** Covered indices that actually left the prompt (excluding buffered raw entries). Defaults to `window.dropped`. */
+    evidenceDropped?: ReadonlySet<number>;
     /** The on-stage page ids; empty when unknown. */
     stage: readonly string[];
     settings: StructuredMemorySettings;
@@ -644,10 +646,11 @@ function lexicalMatches(
  * first, each source once, each needing its event's item. A greeting excerpt requires a matching
  * recorded citation, never a kept greeting. The pool checks all readable covering events, including
  * when the events lane is closed. Then older messages, whether or not the
- * events lane opened: covered entries in `window.dropped` plus uncovered message indices in `trimmed`
- * that the caller actually removed, excluding anything above used. That pool is bounded newest first,
- * then matched lexically and reranked by similarity when there are vectors. The protected window and
- * pinned continue target stay out of both sets. Only an excerpt is ever embedded.
+ * events lane opened: covered entries that actually left the prompt (`evidenceDropped ?? window.dropped`)
+ * plus message indices in `trimmed` that the caller actually removed, excluding anything above used.
+ * That pool is bounded newest first,
+ * then matched lexically and reranked by similarity when there are vectors. The protected window,
+ * buffered covered raw entries, and pinned continue target stay out of both sets. Only an excerpt is ever embedded.
  */
 async function evidenceItems(
     ranked: readonly RankedEvent[],
@@ -655,11 +658,15 @@ async function evidenceItems(
     {
         entries,
         window,
+        evidenceDropped,
         events,
         trimmed,
-    }: Pick<RetrievalInput, "entries" | "window" | "events"> & { trimmed?: ReadonlySet<number> },
+    }: Pick<RetrievalInput, "entries" | "window" | "evidenceDropped" | "events"> & { trimmed?: ReadonlySet<number> },
     embeddings: SendEmbeddings,
 ): Promise<LaneCandidate[]> {
+    const dropped = evidenceDropped ?? window.dropped;
+    const leftPrompt = (index: number) =>
+        dropped.has(index) || (trimmed?.has(index) === true && window.dropped.has(index));
     const queryTerms = new Set(query.flatMap(({ text }) => [...lexicalTerms(text)]));
     const item = (
         index: number,
@@ -676,7 +683,7 @@ async function evidenceItems(
     for (const { event, sources, score } of ranked) {
         const fresh = sources.filter(
             (index) =>
-                window.dropped.has(index) &&
+                leftPrompt(index) &&
                 !used.has(index) &&
                 hasText(entries[index]) &&
                 (entries[index].greeting === undefined ||
@@ -695,12 +702,12 @@ async function evidenceItems(
     }
 
     const covering = events.filter((event) => memoryEventHasReadableFields(event) && memoryEventCovers(event));
-    const pool = [...(trimmed ? new Set([...window.dropped, ...trimmed]) : window.dropped)]
+    const pool = [...(trimmed ? new Set([...dropped, ...trimmed]) : dropped)]
         .filter(
             (index) =>
                 !used.has(index) &&
                 (entries[index].greeting !== undefined
-                    ? window.dropped.has(index) &&
+                    ? leftPrompt(index) &&
                       covering.some((event) =>
                           greetingTextMatches(storedMemoryGreeting(event.greeting), entries[index].greeting ?? null),
                       )
@@ -1574,7 +1581,12 @@ export async function retrieveLanes(
 
     const evidence = async (trimmed?: ReadonlySet<number>): Promise<LaneCandidate[]> =>
         targets.evidence > 0
-            ? evidenceItems(candidates, query, { entries, window, trimmed, events: input.events }, embeddings)
+            ? evidenceItems(
+                  candidates,
+                  query,
+                  { entries, window, evidenceDropped: input.evidenceDropped, trimmed, events: input.events },
+                  embeddings,
+              )
             : [];
     const evidenceCandidates = await evidence();
     const openThreads = threadItems(threads, stage, targets.threads);
