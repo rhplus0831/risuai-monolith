@@ -449,6 +449,31 @@ describe("the popover", () => {
         expect(opened.querySelector("[data-context-meter-other]")).toBeNull();
     });
 
+    it("shows only positive tail and retained token counts in the lore row", async () => {
+        const s = language.contextUsage;
+        const withCache = (cache: NonNullable<ContextReport["lore"]["cache"]>) =>
+            report({ lore: { ...report().lore, active: 2, budget: 100, budgetUsed: 75, cache } });
+        install([reply("m1", { context: withCache({ mode: "split", card: 45, retained: 0, tail: 62 }) })]);
+        render();
+        const block = (await openPanel()).querySelector("[data-context-meter-lore]")!;
+        const line = (kind: string) =>
+            block.querySelector(`[data-context-meter-lore-${kind}]`)?.textContent?.replace(/\s+/g, " ").trim();
+        expect(line("tail")).toBe(`${s.loreTail} ${s.tokens("62")}`);
+        expect(line("retained")).toBeUndefined();
+
+        const showRetained = (tail: number) => {
+            const context = withCache({ mode: "snapshot", card: 45, retained: 18, tail });
+            patchMessage(ref, "m1", { generationInfo: { context } });
+            flushSync();
+        };
+        showRetained(30);
+        expect(line("tail")).toBe(`${s.loreTail} ${s.tokens("30")}`);
+        expect(line("retained")).toBe(`${s.loreRetained} ${s.tokens("18")}`);
+        showRetained(0);
+        expect(line("tail")).toBeUndefined();
+        expect(line("retained")).toBe(`${s.loreRetained} ${s.tokens("18")}`);
+    });
+
     it("keeps lore to its budget row until rejections need a danger bar and details", async () => {
         const s = language.contextUsage;
         const lore = { budgetUsed: 75, budget: 100, rejectedCount: 0, rejectedTokens: 0, active: 2 };

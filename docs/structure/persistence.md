@@ -319,7 +319,8 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 - Preserve [logical asset keys](assets.md#invariants).
 - Add a prompt preset field to `botPreset` and `PRESET_DEFAULTS`. The shared partition and `normalizePreset` follow the
   defaults table. Read `kindsWithoutDefault` and `PRESET_NULLABLE_FIELDS` in `shared/presets.ts` for optional and
-  nullable values.
+  nullable values. An optional `promptSettings` key, such as `loreCacheMode`, needs no default: normalization keeps
+  unknown keys there, and upstream exports carry it.
 - Every preset of each kind and every persona carries an `id`, assigned synchronously at creation (`normalizePreset`,
   `newPersonaId`, `createTranslatorPreset`, `createHypaV3Preset`, `createTogglePreset`). Copies and imports get fresh
   ids; the `.risup`, `.risutl`, and HypaV3 JSON exports carry none.

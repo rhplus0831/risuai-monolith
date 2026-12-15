@@ -603,6 +603,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                         actives: [],
                         matchLog: [],
                         budget: { used: 0, limit: 0, rejectedCount: 0, rejectedTokens: 0, rejected: [] },
+                        scanned: [],
                     }),
                     scripts: {
                         process: async (_char, data) => ({ data, emoChanged: false }),

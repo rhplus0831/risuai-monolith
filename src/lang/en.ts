@@ -519,6 +519,9 @@ export const languageEnglish = {
             "- 0: elapsed time never counts as expiry.\n" +
             "- Only the main model's connection applies.\n\n" +
             "A value that is too short can break a cache that is still alive, while one that is too long only misses a free rebuild. When unsure, a longer value is safer.",
+        loreCacheMode:
+            "Sends keyword lorebook entries right before the latest message, so the cached part of the prompt stays the same when keywords turn entries on or off. Always-active entries stay in the template's Lorebook item.\n\n" +
+            "Moved entries read as more recent to the model. Claude models cache only with Automatic Cache Point on, so without it this setting saves nothing there.",
         halfStreaming:
             "Requests streaming in the background even when Response Streaming is off, so the progress window can show token count and speed while still revealing the reply only once complete.\n\n" +
             "Like Response Streaming, plugin after-request replacers do not run, but banned-script and minimum-length checks still retry within your retry count. Non-streaming models work as usual.",
@@ -2558,6 +2561,10 @@ export const languageEnglish = {
         loreWarnOff: "Don't warn or stop sends in this chat",
         loreWarnOn: "Warn and stop sends in this chat again",
         loreWarnOffNote: "Lorebook warnings and send pauses are off for this chat.",
+        loreTail: "Sent before the latest message",
+        loreTailHelp: "Lorebook entries moved before the latest message to keep the prompt cache.",
+        loreRetained: "Inactive, kept for the cache",
+        loreRetainedHelp: "Lorebook entries that are not active now but stay in the prompt to keep its cache.",
         memoryKinds: {
             hypaV3: "HypaV3",
             hypaV2: "HypaV2",
@@ -5310,6 +5317,13 @@ export const languageEnglish = {
     newMessageButtonRightCenter: "Right Center",
     newMessageButtonTopBar: "Top Bar",
     trimStartNewChat: "Trim 'Start New Chat' Messages",
+    loreCacheMode: {
+        label: "Lorebook prompt cache",
+        off: "Off",
+        split: "Separate keyword entries",
+        noEffect:
+            "No effect with this template. It needs exactly one Lorebook item, placed before the Chat item, and no Cache Point item.",
+    },
     fetchLogConsent: "Plugin {} wants to read request logs, which may include sensitive information.\n\nAllow this?",
     getFullDatabaseConsent:
         "Plugin {} wants to read the full database, which may include sensitive data.\n\nAllow this?",

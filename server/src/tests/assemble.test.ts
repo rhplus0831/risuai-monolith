@@ -510,6 +510,7 @@ describe("assemblePrompt final token recheck", () => {
                 actives: [],
                 matchLog: [],
                 budget: { used: 0, limit: 0, rejectedCount: 0, rejectedTokens: 0, rejected: [] },
+                scanned: [],
             }),
             scripts: {
                 process: async (_char, data) => ({ data, emoChanged: false }),
@@ -778,6 +779,9 @@ describe("the context report", () => {
             template: [plain("main", "before slot after slot")],
             lore: [
                 {
+                    entry: 0,
+                    constant: false,
+                    cacheable: true,
                     depth: 0,
                     pos: "",
                     prompt,
@@ -802,6 +806,7 @@ describe("the context report", () => {
             actives: [],
             matchLog: [],
             budget: structuredClone(LORE_BUDGET),
+            scanned: [],
             ...(options?.stopOverBudget ? { stopped: true as const } : {}),
         });
         const memoryRequest = vi.spyOn(host.memory, "request");
@@ -1392,6 +1397,9 @@ describe("the context report", () => {
             character: { depth_prompt: { depth: 0, prompt: "d".repeat(400) } },
             lore: [
                 {
+                    entry: 0,
+                    constant: false,
+                    cacheable: true,
                     depth: 1,
                     pos: "depth",
                     prompt: "LORE",

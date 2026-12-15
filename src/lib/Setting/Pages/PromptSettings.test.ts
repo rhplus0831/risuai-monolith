@@ -258,6 +258,38 @@ it("recounts both displayed totals after changing the main model with the prompt
     expect(activePreset.promptTemplate).toEqual(template);
 });
 
+it("shows snapshot as Off and saves or removes the preset's keyword separation setting", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({
+        characters: [],
+        promptSettings: { ...PRESET_DEFAULTS.promptSettings, loreCacheMode: "snapshot" },
+        promptTemplate: [],
+    });
+    const page = render({ subMenu: 1 });
+    const select = page.querySelector<HTMLSelectElement>("[data-lore-cache-mode]")!;
+    const note = () => page.querySelector("[data-lore-cache-no-effect]");
+    expect(select).toBeInstanceOf(HTMLSelectElement);
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+        language.loreCacheMode.off,
+        language.loreCacheMode.split,
+    ]);
+    expect(select.selectedIndex).toBe(0);
+    expect(note()).toBeNull();
+
+    changeSelect(select, select.options[1].value);
+    flushSync();
+    expect(editedPreset.promptSettings.loreCacheMode).toBe("split");
+    expect(note()?.textContent).toContain(language.loreCacheMode.noEffect);
+    editedPreset.promptTemplate = [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }];
+    flushSync();
+    expect(note()).toBeNull();
+    expect(select.selectedIndex).toBe(1);
+
+    changeSelect(select, select.options[0].value);
+    flushSync();
+    expect(editedPreset.promptSettings).not.toHaveProperty("loreCacheMode");
+});
+
 it("hides the stored group role and template in prompt settings", () => {
     vi.useFakeTimers();
     installFlatDatabase({

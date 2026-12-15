@@ -50,12 +50,14 @@ reports and prompt editing.
   `orphanedOverrideEntries`).
 - `src/ts/process/loreOverrides.ts`: the local refusal and the alert both refusals share (`refuseOrphanedOverrides`,
   `chatLoreOverrideRefusalText`).
+- `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `loreTailEntry`).
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 
 ### Context report
 
 - `shared/contextReport.ts`: generation context accounting (`ContextReport`, `parseContextReport`, `historyDigest`).
+  `lore.cache` reports the lore cache placement below.
 - `shared/eligibleHistory.ts`: stored-history selection (`eligibleHistory`, `continueTurn`).
 
 ### Composer and drafts
@@ -311,8 +313,12 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   [Lore matching](#lore-matching) uses the captured chat and its card. Memory owns its token accounting.
 - Assembly keeps static, history, memory-card and volatile-memory entries apart. `pushPrompts` merges system entries
   only within one section, never across a `cachePoint`, and never merges a Structured Memory `longTerm` entry with a
-  `midTerm` entry. The latest user turn starts its own entry, so volatile Structured Memory lands right before it. With
-  automatic cache points, history entries do not merge at all.
+  `midTerm` entry. The latest user turn starts its own entry, so the lore tail, then volatile Structured Memory, land
+  right before it. With automatic cache points, history entries do not merge at all.
+- `promptSettings.loreCacheMode: "split"` applies only with the preset's own template when `loreCacheApplies`
+  (`shared/prompt.ts`) holds. Card-bound `system` entries that are not both `constant` and `cacheable` leave the
+  `lorebook` card for one `<Active Lorebook Entries>` entry (`splitLore`), placed as `volatile` at `volatilePlace`. A
+  prompt without a user turn sends the whole card. Card and tail count in `lorebook` before history trimming.
 - `db.automaticCachePoint` without a template `cache` card places markers after the final recheck. It marks the last
   non-blank leading static entry, optionally marks the leading Structured Memory `longTerm` prefix entry (or prefix
   memory without `longTerm`) before history and volatile memory, and puts remaining markers (up to three, max four
@@ -327,7 +333,9 @@ Activation snapshots matching fields and skips empty editor folder markers. It d
 [admission](#invariants) refuses. Child entries and keep or don't-activate decorators use matched-entry identities. See
 `searchMatch` for plain keys and CBS comments. Each activation caches normalized text and regex results per unchanged
 row. A failed test ends its query on every pass. `@@inject_replace` inserts literal text at the first match in a lore
-entry or prompt card.
+entry or prompt card. `scanned` lists each examined entry's stored fields (read before a child link copies its linked
+entry) and its text without decorators. Each `LoreActive` names its `entry` and sets `constant` and `cacheable`.
+`/test_lorebook` returns the whole activation as JSON.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per
@@ -426,6 +434,10 @@ lore.
   becomes two malformed keys; the last slash closes a pattern, and a bare or unclosed slash, an invalid flag, or a
   malformed later entry ends that key search instead of being skipped. Kept for parity. Decision: owner, 2026-11-10
   (known-issues review).
+- With `loreCacheMode: "split"`, moved entries read as more recent, and history after the latest user turn (replies to
+  empty sends) follows the tail, where no automatic marker caches it. The trim counts the tail before a missing user
+  turn is known, so near a full context such a prompt can keep fewer or more messages than with the setting off.
+  Decision: Lorebook Prompt Cache D2 and D4 ([plan](../plan/lorebook-prompt-cache.md)).
 
 ### Gotchas
 

@@ -338,6 +338,25 @@ describe("parseContextReport", () => {
         expect(parseContextReport(sparse)).toBeNull();
     });
 
+    it("accepts reports with or without lore cache counts and rejects malformed cache data", () => {
+        const legacy = report();
+        expect(parseContextReport(legacy)).toEqual(legacy);
+        const cache = { mode: "split", card: 25, retained: 0, tail: 40 };
+        const stored = (fields: object) => ({ ...legacy, lore: { ...legacy.lore, cache: { ...cache, ...fields } } });
+        expect(parseContextReport(stored({}))).toEqual(stored({}));
+        const rebuilt = stored({ mode: "snapshot", retained: 10, reason: "expired" });
+        expect(parseContextReport(rebuilt)).toEqual(rebuilt);
+        for (const invalid of [
+            { mode: "unknown" },
+            { card: -1 },
+            { retained: Number.NaN },
+            { tail: Infinity },
+            { reason: "unknown" },
+        ]) {
+            expect(parseContextReport(stored(invalid)), Object.keys(invalid)[0]).toBeNull();
+        }
+    });
+
     it("refuses a bad rejected lore list: not a list, too long, a bad name or count, a hole", () => {
         expect(parseContextReport(changed((copy) => (copy.lore.rejected = "Far kingdom")))).toBeNull();
         expect(parseContextReport(changed((copy) => (copy.lore.rejected[0].name = 7)))).toBeNull();

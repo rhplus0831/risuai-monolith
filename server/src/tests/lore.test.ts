@@ -413,6 +413,57 @@ describe("chat lore overrides", () => {
 });
 
 describe("activation and the result", () => {
+    it("lists each parsed entry once across rescans and links sorted actives to the stored fields", async () => {
+        const dormant = regex("unused", "/absent/", "@@role user\nDormant", {
+            id: "unused",
+            selective: true,
+            secondkey: "/other/",
+        });
+        const echo = lore("echo", "chime", "@@depth 2\nEcho", { insertorder: 1 });
+        const parent = lore("parent", "absent", "@@role assistant\nChime", { id: "link" });
+        const child = lore("child", "unused", "Child's own content", { id: "link", mode: "child" });
+        const result = await run([lore("skipped", "", "No key"), dormant, echo, parent, child], [user("quiet")]);
+
+        // Only the child's linked text supplies the key for the next scan.
+        expect(result.scanned).toEqual([
+            { ...dormant, text: "Dormant" },
+            { ...echo, text: "Echo" },
+            { ...parent, text: "Chime" },
+            { ...child, text: "Chime" },
+        ]);
+        expect(result.actives).toMatchObject([
+            { prompt: "Echo", entry: 1, constant: false, cacheable: true },
+            { prompt: "Chime", entry: 3, constant: true, cacheable: false },
+        ]);
+    });
+
+    it("distinguishes constant lore from cacheable lore even after a kept match", async () => {
+        const host = makeHost();
+        const entries = [
+            lore("chance", "", "@@probability 100\nChance", { alwaysActive: true }),
+            lore("periodic", "", "@@activate_only_every 2\nPeriodic", { alwaysActive: true }),
+            lore("once", "", "@@dont_activate_after_match\nOnce", { alwaysActive: true, id: "once" }),
+            lore("some", "key", "@@exclude_keys absent\nSome"),
+            lore("all", "key", "@@exclude_keys_all absent, other\nAll"),
+            lore("always", "", "@@exclude_keys key\nAlways", { alwaysActive: true }),
+            lore("forced", "missing", "@@activate\n@@exclude_keys_all key\nForced"),
+            lore("kept", "key", "@@keep_activate_after_match\nKept", { id: "kept" }),
+        ].map((item, insertorder) => ({ ...item, insertorder }));
+        const { actives } = await run(entries, [user("key")], host);
+        expect(actives.map(({ prompt, constant, cacheable }) => [prompt, constant, cacheable])).toEqual([
+            ["Chance", true, false],
+            ["Periodic", true, false],
+            ["Once", true, false],
+            ["Some", false, false],
+            ["All", false, false],
+            ["Always", true, true],
+            ["Forced", true, true],
+            ["Kept", false, true],
+        ]);
+        const held = await run([entries[7]], [user("quiet")], host);
+        expect(held.actives).toMatchObject([{ prompt: "Kept", constant: false, cacheable: true }]);
+    });
+
     it("activates the entries whose key the scanned messages contain, case-insensitively, ignoring spaces", async () => {
         const result = await run(
             [
@@ -437,6 +488,9 @@ describe("activation and the result", () => {
             },
         ]);
         expect(result.actives[1]).toEqual({
+            entry: 0,
+            constant: false,
+            cacheable: true,
             depth: 0,
             pos: "",
             prompt: "A dragon.",

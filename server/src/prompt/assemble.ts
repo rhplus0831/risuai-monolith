@@ -61,6 +61,7 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import type { MemoryControl } from "../jobs/generationJobs.ts";
 import { HypaProcesser } from "./embeddings.ts";
+import { loreCachePlacement, splitLore, type LoreSplit } from "./lorePlacement.ts";
 import { hanuraiMemory } from "./memory/hanurai.ts";
 import type { MemoryHost, MemoryTokenizer } from "./memory/host.ts";
 import { hypaMemoryV2 } from "./memory/hypav2.ts";
@@ -1314,7 +1315,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             promptTemplate.push({ type: "postEverything" });
         }
     }
+    // Whether the preset's own template is the one in effect. Lore placement is decided for that
+    // template only, never for the utility-bot one below.
+    let presetTemplateInEffect = usingPromptTemplate;
     if (currentChar.utilityBot && !(usingPromptTemplate && db.promptSettings.utilOverride)) {
+        presetTemplateInEffect = false;
         promptTemplate = [
             { type: "plain", text: "", role: "system", type2: "main" },
             { type: "description" },
@@ -1460,6 +1465,23 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             role: lorebook.role,
             content: parse(resolvePosition(lorebook.prompt), { chatRef: chatTarget, chara: currentChar }),
         });
+    }
+    /**
+     * With `promptSettings.loreCacheMode` in effect: the card's entries (now `unformated.lorebook`), the
+     * tail that goes before the latest user turn, and their counts from the first template pass. Null
+     * when the setting is off or does not apply, and once a prompt turns out to have no user turn.
+     */
+    let loreSplit: (LoreSplit & { full: OpenAIChat[]; cardTokens: number; tailTokens: number }) | null = null;
+    // `promptSettings` belongs to the template, so it is read only with the preset's template in effect.
+    if (presetTemplateInEffect && loreCachePlacement(db.promptSettings.loreCacheMode, db.promptTemplate)) {
+        // The texts rendered above are reused: CBS can have side effects, so no entry is parsed twice.
+        loreSplit = {
+            ...splitLore(normalActives, unformated.lorebook),
+            full: unformated.lorebook,
+            cardTokens: 0,
+            tailTokens: 0,
+        };
+        unformated.lorebook = loreSplit.card;
     }
 
     const descActives = lorepmt.actives.filter(
@@ -1732,7 +1754,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     break;
                 }
                 case "lorebook": {
-                    addSection("lorebook", await tokenizeChatArray(unformated.lorebook));
+                    const cardTokens = await tokenizeChatArray(unformated.lorebook);
+                    addSection("lorebook", cardTokens);
+                    if (loreSplit) {
+                        // The tail is counted here, wrapper included, so history trimming leaves room for it.
+                        loreSplit.cardTokens = cardTokens;
+                        loreSplit.tailTokens = loreSplit.tail ? await tokenizeChatArray([loreSplit.tail]) : 0;
+                        addSection("lorebook", loreSplit.tailTokens);
+                    }
                     break;
                 }
                 case "postEverything": {
@@ -2391,6 +2420,35 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         unformated.chats.splice(depth, 0, chat);
     }
 
+    if (loreSplit && promptTemplate) {
+        // The tail goes right before the latest user turn. In a prompt without one (no user message, or
+        // no `chat` card whose range holds it) it would land at the end of the prompt, so the card sends
+        // every entry instead, and the section count follows what is sent.
+        const userIndex = latestUserHistory ? unformated.chats.indexOf(latestUserHistory) : -1;
+        const hasUserTurn =
+            userIndex !== -1 &&
+            promptTemplate.some((card) => {
+                if (card.type !== "chat") {
+                    return false;
+                }
+                const { start, end } = chatRange(card);
+                return start < end && start <= userIndex && userIndex < end;
+            });
+        if (!hasUserTurn) {
+            let movedTokens = 0;
+            for (const chat of loreSplit.moved) {
+                movedTokens += await tokenizeChat(chat);
+            }
+            const delta = movedTokens - loreSplit.tailTokens;
+            addSection("lorebook", delta);
+            if (trimLedger) {
+                trimLedger.headroom -= delta;
+            }
+            unformated.lorebook = loreSplit.full;
+            loreSplit = null;
+        }
+    }
+
     if (triggerResult) {
         if (triggerResult.additonalSysPrompt.promptend) {
             unformated.postEverything.push({ role: "system", content: triggerResult.additonalSysPrompt.promptend });
@@ -2754,6 +2812,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         };
         entrySections.set(entry, "static");
         formated.splice(formated.length - depthPrompt.depth, 0, entry);
+    }
+
+    if (loreSplit?.tail) {
+        // Before volatile memory is placed at the same spot, so the order is lore, memory, user turn.
+        // It is no memory entry, and never removable: the card's entries are not either.
+        entrySections.set(loreSplit.tail, "volatile");
+        formated.splice(volatilePlace(formated, provenanceOf, latestUserSource), 0, loreSplit.tail);
     }
 
     if (memoryVolatile) {
@@ -3148,6 +3213,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             memoryTagHolders,
             hadMemoryEntries: memoryEntries.size > 0,
             lore: lorepmt,
+            ...(loreSplit
+                ? {
+                      loreCache: {
+                          mode: "split" as const,
+                          card: loreSplit.cardTokens,
+                          retained: 0,
+                          tail: loreSplit.tailTokens,
+                      },
+                  }
+                : {}),
             tokenScope: host.tokenScope,
             historyDigest: assembledDigest,
         }),
@@ -3502,6 +3577,8 @@ function buildContextReport(arg: {
     memoryTagHolders: readonly MemoryItemTagHolders[] | null;
     hadMemoryEntries: boolean;
     lore: LoreActivation;
+    /** How the lore cache setting placed the card-bound entries; absent when it did not take effect. */
+    loreCache?: NonNullable<ContextReport["lore"]["cache"]>;
     tokenScope: string;
     historyDigest: string;
 }): ContextReport {
@@ -3578,6 +3655,7 @@ function buildContextReport(arg: {
             rejectedTokens: arg.lore.budget.rejectedTokens,
             rejected: reportedLoreRejections(arg.lore.budget.rejected),
             active: arg.lore.actives.length,
+            ...(arg.loreCache ? { cache: arg.loreCache } : {}),
         },
         tokenScope: arg.tokenScope,
         historyDigest: arg.historyDigest,

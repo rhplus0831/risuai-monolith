@@ -1610,6 +1610,35 @@
                             <span title={language.contextUsage.loreBudgetHelp}>{language.contextUsage.loreBudget}</span>
                             <span class="tabular-nums">{fmt(report.lore.budgetUsed)} / {fmt(report.lore.budget)}</span>
                         </div>
+                        {#if report.lore.cache}
+                            {@const loreCache = report.lore.cache}
+                            {#if loreCache.tail > 0}
+                                <div
+                                    class="flex justify-between gap-2 text-xs text-textcolor2"
+                                    data-context-meter-lore-tail
+                                >
+                                    <span title={language.contextUsage.loreTailHelp}
+                                        >{language.contextUsage.loreTail}</span
+                                    >
+                                    <span class="shrink-0 tabular-nums"
+                                        >{language.contextUsage.tokens(fmt(loreCache.tail))}</span
+                                    >
+                                </div>
+                            {/if}
+                            {#if loreCache.retained > 0}
+                                <div
+                                    class="flex justify-between gap-2 text-xs text-textcolor2"
+                                    data-context-meter-lore-retained
+                                >
+                                    <span title={language.contextUsage.loreRetainedHelp}
+                                        >{language.contextUsage.loreRetained}</span
+                                    >
+                                    <span class="shrink-0 tabular-nums"
+                                        >{language.contextUsage.tokens(fmt(loreCache.retained))}</span
+                                    >
+                                </div>
+                            {/if}
+                        {/if}
                         {#if rejected}
                             <div class="h-2 w-full overflow-hidden rounded-sm bg-darkbutton" aria-hidden="true">
                                 <div

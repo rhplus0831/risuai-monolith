@@ -61,8 +61,47 @@ export type LoreHost = {
     testRegex: (pattern: string, flags: string, text: string) => boolean | Promise<boolean>;
 };
 
+/**
+ * An entry activation examined (it reached the decorator parse), whether or not it activated: its
+ * activation fields as stored, and the text activation made of it.
+ */
+export type LoreScanned = Pick<
+    loreBook,
+    | "id"
+    | "mode"
+    | "key"
+    | "secondkey"
+    | "selective"
+    | "useRegex"
+    | "alwaysActive"
+    | "comment"
+    | "content"
+    | "insertorder"
+> & {
+    /**
+     * The content without its decorators, as activation used it. For a `child` entry that stood in for
+     * its linked entry, the linked entry's (the fields above stay the child's own).
+     */
+    text: string;
+};
+
 /** An activated lore prompt with placement, budget cost, ordering, and optional injection instructions. */
 export type LoreActive = {
+    /** The index in `LoreActivation.scanned` of the entry this prompt came from. */
+    entry: number;
+    /**
+     * The entry is active whatever the chat says: it is always active (a `child` standing in for its
+     * linked entry counts) or carries `@@activate`. An entry that `@@keep_activate_after_match` keeps
+     * active is not constant, since a key match turned it on.
+     */
+    constant: boolean;
+    /**
+     * Keeping the entry's text in the prompt while the entry is off would not contradict its author.
+     * False for a `child` entry, for an entry with `@@probability`, `@@activate_only_every` or
+     * `@@dont_activate_after_match`, and for one with `@@exclude_keys` or `@@exclude_keys_all` unless it
+     * is `constant` (a constant entry skips the key search, so its excluded keys are never looked for).
+     */
+    cacheable: boolean;
     depth: number;
     pos: string;
     prompt: string;
@@ -109,8 +148,18 @@ export type LoreBudget = {
  * `stopped` is present only when `LoreActivationInput.stopOverBudget` was set and the budget pass
  * rejected an entry without `@@ignore_on_max_context`: `actives` is then empty, `budget` is the
  * pass's result as it would have been, and no keep or don't-activate-after-match flag was written.
+ *
+ * `scanned` lists every entry that reached the decorator parse, once each, in the order activation
+ * first examined it. Entries skipped before the parse are not listed: one with an empty key that is
+ * not always active, an editor folder marker, and a child link to an entry the chat turns off.
  */
-export type LoreActivation = { actives: LoreActive[]; matchLog: LoreMatch[]; budget: LoreBudget; stopped?: true };
+export type LoreActivation = {
+    actives: LoreActive[];
+    matchLog: LoreMatch[];
+    budget: LoreBudget;
+    scanned: LoreScanned[];
+    stopped?: true;
+};
 
 /**
  * Runs `steps` synchronously while every yielded value is a boolean; at the first promise it
@@ -341,6 +390,9 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
 
     let matching = true;
     let actives: LoreActive[] = [];
+    const scanned: LoreScanned[] = [];
+    /** Each examined entry's index in `scanned`, by its index in `fullLore`. */
+    const scannedIndexes = new Map<number, number>();
     const pendingCounts: { active: LoreActive; count: Promise<number> }[] = [];
     const activeNames = new Map<LoreActive, string>();
     // The actives whose entry carries `@@ignore_on_max_context`. Their priority does not say so: a
@@ -395,6 +447,19 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             let ignoreOnMaxContext = false;
             // A child takes its linked entry's name, as the editor shows it.
             let nameIndex = i;
+            // A later round examines an entry that has not activated again. Its stored fields are
+            // read on the first, before a child link overwrites them in the snapshot.
+            let scannedIndex = scannedIndexes.get(i);
+            const firstScan = scannedIndex === undefined;
+            if (scannedIndex === undefined) {
+                scannedIndex = scanned.length;
+                scannedIndexes.set(i, scannedIndex);
+                scanned.push({ ...fullLore[i], text: "" });
+            }
+            const isChild = fullLore[i].mode === "child";
+            let activateDecorator = false;
+            let excludeDecorator = false;
+            let uncacheableDecorator = false;
 
             if (fullLore[i].mode === "child") {
                 activated = false;
@@ -415,6 +480,19 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             }
             let itemRecursive: "global" | true | false = "global";
             const content = CCardLib.decorator.parse(fullLore[i].content, (name, arg) => {
+                // Noted by name whatever the argument, since an argument the switch refuses still
+                // shows what the author meant the entry to do.
+                if (name === "activate") {
+                    activateDecorator = true;
+                } else if (name === "exclude_keys" || name === "exclude_keys_all") {
+                    excludeDecorator = true;
+                } else if (
+                    name === "probability" ||
+                    name === "activate_only_every" ||
+                    name === "dont_activate_after_match"
+                ) {
+                    uncacheableDecorator = true;
+                }
                 switch (name) {
                     case "end": {
                         pos = "depth";
@@ -638,6 +716,9 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                     }
                 }
             });
+            if (firstScan) {
+                scanned[scannedIndex].text = content;
+            }
 
             if (!activated || forceState !== "none" || fullLore[i].alwaysActive) {
                 //if the lore is not activated or force activated, skip the search
@@ -692,7 +773,11 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             }
 
             if (activated) {
+                const constant = !!fullLore[i].alwaysActive || activateDecorator;
                 const active: LoreActive = {
+                    entry: scannedIndex,
+                    constant,
+                    cacheable: !isChild && !uncacheableDecorator && (constant || !excludeDecorator),
                     depth: depth,
                     pos: pos,
                     prompt: content,
@@ -781,7 +866,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     // The stop is decided before any flag is written, so the same activation can run again on the
     // chat as it was: a don't-activate-after-match entry still activates then.
     if (input.stopOverBudget === true && rejectedRequired) {
-        return { actives: [], matchLog, budget, stopped: true };
+        return { actives: [], matchLog, budget, scanned, stopped: true };
     }
 
     // Writes wait for the counts and the budget pass (which makes no host call) so an aborted,
@@ -832,5 +917,6 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
         actives: activesResorted.reverse(),
         matchLog: matchLog,
         budget,
+        scanned,
     };
 }

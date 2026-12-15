@@ -61,6 +61,25 @@ export type ContextLoreRejected = { name: string; tokens: number };
 /** How many rejected lore entries a report names, and the code points kept of each name. */
 export const CONTEXT_LORE_REJECTED = { entries: 8, nameLength: 80 } as const;
 
+/**
+ * Why a send built the `lorebook` card anew instead of sending the one it kept (`lore.cache.reason`):
+ * - `initial`: no card was kept for the chat.
+ * - `expired`: the provider's cache was assumed gone by then.
+ * - `entryChanged`: a kept entry was edited or removed, or rendered other text.
+ * - `prefixChanged`: the prompt in front of the card differed from the last send's.
+ * - `memoryRebuilt`: the memory in front of the history was rebuilt on this send.
+ * - `overBudget`: the kept and the active entries together exceeded the lore budget.
+ */
+export const CONTEXT_LORE_CACHE_REASONS = [
+    "initial",
+    "expired",
+    "entryChanged",
+    "prefixChanged",
+    "memoryRebuilt",
+    "overBudget",
+] as const;
+export type ContextLoreCacheReason = (typeof CONTEXT_LORE_CACHE_REASONS)[number];
+
 /** The rejected entries a report keeps: the first ones, each name shortened with an ellipsis. */
 export function reportedLoreRejections(rejected: readonly ContextLoreRejected[]): ContextLoreRejected[] {
     return rejected.slice(0, CONTEXT_LORE_REJECTED.entries).map(({ name, tokens }) => {
@@ -298,6 +317,25 @@ export type ContextReport = {
         rejected?: readonly ContextLoreRejected[];
         /** Returned actives (injectors excluded). */
         active: number;
+        /**
+         * How the card-bound entries were placed to keep the prompt before the chat history unchanged
+         * (`PromptSettings.loreCacheMode`); present only on a send where the setting took effect.
+         */
+        cache?: {
+            /** The setting's value that took effect. */
+            mode: "split" | "snapshot";
+            /** Tokens of the entries sent in the `lorebook` card, as counted before history trimming. */
+            card: number;
+            /** The part of `card` taken by entries that are not active on this send; 0 for `"split"`. */
+            retained: number;
+            /**
+             * Tokens of the one entry right before the latest user turn that holds the other
+             * card-bound entries, its wrapper included; 0 when no such entry was sent.
+             */
+            tail: number;
+            /** Why the card was built anew on this send; absent when it was not (`"split"` never sets it). */
+            reason?: ContextLoreCacheReason;
+        };
     };
     /** tokenizerIdentityKey of the job scope (pluginTokenizer "none"). */
     tokenScope: string;
@@ -307,6 +345,9 @@ export type ContextReport = {
      */
     historyDigest: string;
 };
+
+/** The values of `ContextReport.lore.cache.mode`. */
+const LORE_CACHE_MODES: readonly NonNullable<ContextReport["lore"]["cache"]>["mode"][] = ["split", "snapshot"];
 
 const SECTION_KINDS: readonly ContextSectionKind[] = [
     "main",
@@ -348,7 +389,7 @@ const oneOf = <T>(values: readonly T[], value: unknown): value is T => values.in
 /**
  * The report in `value`, or null when its shape or any number is wrong (old or imported data): a wrong
  * shape, a count that is not finite or is negative, a section kind listed twice, or a sparse array. A
- * stored report may lack `lore.rejected`; readers go through this.
+ * stored report may lack `lore.rejected` and `lore.cache`; readers go through this.
  */
 export function parseContextReport(value: unknown): ContextReport | null {
     if (!isRecord(value) || value.v !== 1) {
@@ -397,6 +438,17 @@ export function parseContextReport(value: unknown): ContextReport | null {
     }
     if (lore.rejected !== undefined && !isLoreRejected(lore.rejected)) {
         return null;
+    }
+    if (lore.cache !== undefined) {
+        const cache = lore.cache;
+        if (
+            !isRecord(cache) ||
+            !oneOf(LORE_CACHE_MODES, cache.mode) ||
+            !counts(cache, ["card", "retained", "tail"]) ||
+            (cache.reason !== undefined && !oneOf(CONTEXT_LORE_CACHE_REASONS, cache.reason))
+        ) {
+            return null;
+        }
     }
     if (value.trim !== undefined) {
         const trim = value.trim;

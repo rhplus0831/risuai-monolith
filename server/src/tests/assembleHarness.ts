@@ -199,7 +199,12 @@ export function contextAssembly(options: Options) {
         findCharacter: () => character,
         userName: () => "User",
         personaPrompt: () => "",
-        activateLore: async () => ({ actives: options.lore ?? [], matchLog: [], budget: { ...LORE_BUDGET } }),
+        activateLore: async () => ({
+            actives: options.lore ?? [],
+            matchLog: [],
+            budget: { ...LORE_BUDGET },
+            scanned: [],
+        }),
         scripts: {
             process: async (_char, data) => ({ data, emoChanged: false }),
             editRequest: async (_char, messages) => messages,

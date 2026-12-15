@@ -713,6 +713,7 @@
     },
     { "match": "shared/{messageSearch,eligibleHistory}.ts", "guide": "chat-pipeline" },
     { "match": "server/src/prompt/inlayImages.ts", "guide": "chat-pipeline" },
+    { "match": "server/src/prompt/lorePlacement{,.test}.ts", "guide": "chat-pipeline" },
     { "match": "server/src/{routes/ooc.ts,tests/oocRoute.test.ts}", "guide": "ooc-session" },
     {
       "match": "shared/slashCommands.ts",
