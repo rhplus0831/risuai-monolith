@@ -669,8 +669,8 @@ describe("structured memory job hand-offs", () => {
         describe("story-date anchors", () => {
             const rule =
                 "These records are authoritative for the past, and the scene for the present; recent messages win over both.";
-            const anchor = 'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.';
-            const datedEvent = `${anchor}\n\nEarlier events:\n(2 days ago) Bridge crossing: We crossed the bridge.`;
+            const anchor = "Current point: Turn 3; story date 2025-04-03.";
+            const datedEvent = `Earlier events:\nTurn 1: (2025-04-01) Bridge crossing: We crossed the bridge.\n\n${anchor}`;
 
             async function seedDatedEvents(apart: boolean, rangeStart: number) {
                 const memoryPresets = (await single("hypaV3Presets")).data;
@@ -739,7 +739,7 @@ describe("structured memory job hand-offs", () => {
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
                 expect(mains()).toHaveLength(1);
                 const entries = (mains()[0].body.messages as { content: string }[]).map(({ content }) => content);
-                const expectedEntry = apart ? datedEvent : `${rule}\n${datedEvent}`;
+                const expectedEntry = apart ? datedEvent : `${rule}\n\n${datedEvent}`;
                 expect(entries).toContainEqual(expect.stringContaining(expectedEntry));
                 expect(entries.join("\n").split(anchor)).toHaveLength(2);
                 if (apart) {
@@ -799,7 +799,7 @@ describe("structured memory job hand-offs", () => {
                     expect(store.memory.readContents(chaId, "k")).toEqual(contents);
                     expect(storedChat()).toEqual(chat);
                     if (result.terminal?.type === "done" && kind === "previewPrompt") {
-                        expect(JSON.stringify(result.terminal.result)).toContain("turns ago:");
+                        expect(JSON.stringify(result.terminal.result)).toContain("Turn 1:");
                         expect(JSON.stringify(result.terminal.result)).not.toContain("[m:");
                     }
                     if (result.terminal?.type === "done" && kind === "preview") {
@@ -810,7 +810,7 @@ describe("structured memory job hand-offs", () => {
                         };
                         expect(Object.keys(value).sort()).toEqual(["context", "memoryBlock", "messages"]);
                         const block = value.memoryBlock.map((index) => value.messages[index].content);
-                        expect(block.join("\n")).toContain("turns ago:");
+                        expect(block.join("\n")).toContain("Turn 1:");
                         expect(JSON.stringify(value.messages)).not.toContain("[m:");
                         const report = parseContextReport(value.context);
                         expect(report?.memory).toMatchObject({

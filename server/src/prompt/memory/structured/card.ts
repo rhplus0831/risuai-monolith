@@ -1,4 +1,5 @@
 import {
+    allowedEntrySlots,
     formatStoryDate,
     itemTag,
     MEMORY_MANIFEST_LANES,
@@ -6,11 +7,11 @@ import {
     type MemoryKnowledge,
     type MemoryManifestItem,
     type MemoryManifestLane,
-    allowedEntrySlots,
     type MemoryPage,
     type MemorySection,
     type MemoryStoryDate,
     type MemoryThread,
+    PAGE_SLOT_SCHEMAS,
 } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryTokenizer } from "../host.ts";
 import {
@@ -25,12 +26,12 @@ import {
 
 /**
  * The memory card: a stable part and a volatile part, in that order, each one text the prompt can place
- * on its own. When placed before the last user, all lanes and the date belong to the volatile part,
- * leaving only the rule header stable. Otherwise required pages and recent flow stay in the stable part.
+ * on its own. When placed before the last user, all lanes belong to the volatile part, leaving only the
+ * rule header stable. Otherwise required pages and recent flow stay in the stable part.
  *
- * - With a story date, the date of the newest dated record, the anchor line precedes the lanes and
- *   names it, and a dated event's line says how long before it the event was. Without one the card has
- *   neither.
+ * - Current-point anchor: placed at the end of the volatile part (never in `stable`) when `currentTurn`
+ *   and/or `storyDate` is supplied. Each dated event carries its own absolute story date, and flow/event
+ *   lines carry stable turn numbers (`Turn N:`).
  * - One line per item, led by a tag a send finds its final entries by, then takes out before the request.
  *   Both flow forms share a tag distinct from the events lane's tag; their reasons distinguish a title
  *   from a full timeline line. A page has one item, including what it knows and does not know.
@@ -47,12 +48,18 @@ export { itemTag } from "../../../../../shared/structuredMemory.ts";
 
 type CardParts = { stable: string; volatile: string };
 
-/** What the text around the lines depends on: the flow lane's heading and the story date's anchor line. */
-type CardFrame = { timeline?: boolean; storyDate?: MemoryStoryDate; volatileBeforeLastUser?: boolean };
+/** What the text around the lines depends on: the flow lane's heading and the trailing current-point anchor. */
+type CardFrame = {
+    timeline?: boolean;
+    storyDate?: MemoryStoryDate;
+    currentTurn?: number;
+    volatileBeforeLastUser?: boolean;
+};
 type CardInput = {
     maximum: number;
     lanes: readonly Lane<LaneCandidate>[];
     storyDate?: MemoryStoryDate;
+    currentTurn?: number;
     volatileBeforeLastUser?: boolean;
 };
 
@@ -109,9 +116,22 @@ const CARD_LANES: Record<MemoryManifestLane, { part: keyof CardParts; heading: s
 };
 const TIMELINE_HEADING = "Recent events (oldest first; the last ones may already be in the messages below):";
 
-/** The line under the rule header that names the date every event's distance label counts back from. */
-const anchorLine = (storyDate: MemoryStoryDate) =>
-    `Story date at the newest record: ${formatStoryDate(storyDate)}. An event's "N days ago" counts back from it.`;
+/** Canonical codepoint order for deterministic prompt rendering across locales and runtimes. */
+const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Trailing anchor line naming the current turn and/or newest recorded story date. */
+function anchorLine(storyDate?: MemoryStoryDate, currentTurn?: number): string | undefined {
+    if (currentTurn !== undefined && storyDate) {
+        return `Current point: Turn ${currentTurn}; story date ${formatStoryDate(storyDate)}.`;
+    }
+    if (storyDate) {
+        return `Story date at the newest record: ${formatStoryDate(storyDate)}.`;
+    }
+    if (currentTurn !== undefined) {
+        return `Current point: Turn ${currentTurn}.`;
+    }
+    return undefined;
+}
 
 /** Normalize record text before comparison and rendering; whitespace differences do not make a distinct fact. */
 export const flattened = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -119,50 +139,50 @@ export const flattened = (text: string) => text.replace(/\s+/g, " ").trim();
 /** `body` flattened to one line behind the tag, added after so an id is never altered. */
 const taggedLine = (item: Pick<LaneItem, "lane" | "id">, body: string) => `${itemTag(item)} ${flattened(body)}`;
 
-/** A flow title with how far back it is, in turns and, with `label`, in story time. */
-export function flowLine({ id, title }: Pick<MemoryEvent, "id" | "title">, turnsAgo: number, label?: string): string {
-    return taggedLine(
-        { lane: "flow", id },
-        `${turnsAgo} ${turnsAgo === 1 ? "turn" : "turns"} ago: ${label ? `(${label}) ` : ""}${title}`,
-    );
+/** A flow title with its stable turn number and, when dated, its absolute story date. */
+export function flowLine({ id, title }: Pick<MemoryEvent, "id" | "title">, turn: number, dateLabel?: string): string {
+    const date = flattened(dateLabel ?? "");
+    return taggedLine({ lane: "flow", id }, `Turn ${turn}: ${date ? `(${date}) ` : ""}${flattened(title)}`);
 }
 
 /**
- * The shared body of a full event, with its supplied key lines. Its parenthesis holds `label`, how long
- * before the story date the event was, then its story time, whichever it has. An event loaded from a
- * snapshot may lack story time or key lines (`checkMemoryRow` checks a row's columns, not its record's
- * shape), which reads as none.
+ * The shared body of a full event, with its supplied key lines. Its parenthesis holds `dateLabel`
+ * (the event's absolute story date) and its story time text, deduplicated when the text already starts
+ * with the date. An event loaded from a snapshot may lack story time or key lines (`checkMemoryRow`
+ * checks a row's columns, not its record's shape), which reads as none.
  */
 function eventBody(
     { storyTime, title, summary, keyLines }: Pick<MemoryEvent, "storyTime" | "title" | "summary" | "keyLines">,
-    label?: string,
+    dateLabel?: string,
 ): string {
-    const time = [label, flattened(storyTime?.text ?? "")].filter(Boolean).join(", ");
-    const lines = (keyLines ?? []).map(({ text, speaker }) => {
+    const date = flattened(dateLabel ?? "");
+    const text = flattened(storyTime?.text ?? "");
+    const time =
+        date && text && (text === date || text.startsWith(date)) ? text : [date, text].filter(Boolean).join(", ");
+    const lines = (keyLines ?? []).map(({ text: quote, speaker }) => {
         const said = flattened(speaker);
-        return ` "${flattened(text)}"${said && ` (${said})`}`;
+        return ` "${flattened(quote)}"${said && ` (${said})`}`;
     });
-    return `${time && `(${time}) `}${title}: ${summary}${lines.join("")}`;
+    return `${time && `(${time}) `}${flattened(title)}: ${flattened(summary)}${lines.join("")}`;
 }
 
-/** An event whole: its distance label and story time when it has them, its title and summary, then its key lines. */
+/** An event whole: its optional turn marker, story date and time, title and summary, then its key lines. */
 export function eventLine(
     event: Pick<MemoryEvent, "id" | "storyTime" | "title" | "summary" | "keyLines">,
-    label?: string,
+    dateLabel?: string,
+    turn?: number,
 ): string {
-    return taggedLine({ lane: "events", id: event.id }, eventBody(event, label));
+    const body = eventBody(event, dateLabel);
+    return taggedLine({ lane: "events", id: event.id }, turn !== undefined ? `Turn ${turn}: ${body}` : body);
 }
 
-/** A full timeline line with the flow tag and how far back the event is. */
+/** A full timeline line with the flow tag and stable turn number. */
 export function flowEventLine(
     event: Pick<MemoryEvent, "id" | "storyTime" | "title" | "summary" | "keyLines">,
-    turnsAgo: number,
-    label?: string,
+    turn: number,
+    dateLabel?: string,
 ): string {
-    return taggedLine(
-        { lane: "flow", id: event.id },
-        `${turnsAgo} ${turnsAgo === 1 ? "turn" : "turns"} ago: ${eventBody(event, label)}`,
-    );
+    return taggedLine({ lane: "flow", id: event.id }, `Turn ${turn}: ${eventBody(event, dateLabel)}`);
 }
 
 /** An excerpt of the message `id`. */
@@ -172,61 +192,157 @@ export function evidenceLine(id: string, role: ReadEntry["role"], excerpt: strin
 
 /** A thread with its state, so a paused one reads as paused. */
 export function threadLine({ id, title, state }: Pick<MemoryThread, "id" | "title" | "state">): string {
-    return taggedLine({ lane: "threads", id }, `${title} (${state})`);
+    return taggedLine({ lane: "threads", id }, `${flattened(title)} (${state})`);
 }
 
-function knowledgeClause({ fact, stance, privateTo: [holder, ...others] = [] }: PageKnowledge): string {
+function knowledgeClause({ fact, stance, privateTo = [] }: PageKnowledge): string {
+    const cleanFact = flattened(fact);
+    const holder = privateTo.length > 0 ? flattened(privateTo[0]) : "";
+    const others =
+        privateTo.length > 1
+            ? [
+                  ...new Set(
+                      privateTo
+                          .slice(1)
+                          .map(flattened)
+                          .filter((name) => name !== "" && name !== holder),
+                  ),
+              ].sort(byCodePoint)
+            : [];
     const also = others.length > 0 ? `, also known to ${others.join(", ")}` : "";
-    return `${stance === "common" ? "fact" : stance}: "${fact}"${holder === undefined ? "" : ` (private to ${holder}${also})`}`;
+    return `${stance === "common" ? "fact" : stance}: "${cleanFact}"${holder === "" ? "" : ` (private to ${holder}${also})`}`;
 }
+
+const slotRank = (order: readonly string[] | undefined, name: string): number => {
+    if (!order) return Number.MAX_SAFE_INTEGER;
+    const index = order.indexOf(name);
+    return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+};
 
 /**
  * A page on one line, in either lane, whose tags are the same. A disputed section says so, since its body
- * holds two values. Bodies are whole, with whitespace collapsed to one line.
+ * holds two values. Bodies are whole, with whitespace collapsed to one line. Sub-clauses are normalized
+ * and sorted canonically so identical record sets render byte-identically regardless of input ordering
+ * or whitespace.
  */
 export function pageLine(
     { id, title, type }: Pick<MemoryPage, "id" | "title"> & Partial<Pick<MemoryPage, "type">>,
     { present, sections, relationships, entries = [], knowledge, unaware }: PageLineParts,
 ): string {
-    const slots = [...new Set(entries.map(({ slot }) => slot))];
-    if (type !== undefined) {
-        const allowed = allowedEntrySlots(type);
-        if (allowed.length > 0) slots.sort((a, b) => allowed.indexOf(a) - allowed.indexOf(b));
-    }
+    const sortedPresent = [...new Set(present.map(flattened).filter(Boolean))].sort(byCodePoint);
+
+    const schema = type !== undefined ? PAGE_SLOT_SCHEMAS[type] : undefined;
+    const proseOrder = schema && !schema.freeHeadings ? schema.prose : undefined;
+    const sortedSections = sections
+        .map(({ heading, body, disputed }) => ({
+            heading: flattened(heading),
+            body: flattened(body),
+            disputed: !!disputed,
+        }))
+        .toSorted(
+            (a, b) =>
+                slotRank(proseOrder, a.heading) - slotRank(proseOrder, b.heading) ||
+                byCodePoint(a.heading, b.heading) ||
+                byCodePoint(a.body, b.body) ||
+                Number(a.disputed) - Number(b.disputed),
+        );
+
+    const sortedRelationships = (relationships ?? [])
+        .map(({ label, standing, disputed }) => ({
+            label: flattened(label),
+            standing: flattened(standing),
+            disputed: !!disputed,
+        }))
+        .toSorted(
+            (a, b) =>
+                byCodePoint(a.label, b.label) ||
+                byCodePoint(a.standing, b.standing) ||
+                Number(a.disputed) - Number(b.disputed),
+        );
+
+    const normalizedEntries = entries.map(({ slot, label, text, targetTitle, disputed }) => ({
+        slot: flattened(slot),
+        label: flattened(label),
+        text: flattened(text),
+        targetTitle: targetTitle !== undefined ? flattened(targetTitle) : "",
+        disputed: !!disputed,
+    }));
+    const entryOrder = type !== undefined ? allowedEntrySlots(type) : undefined;
+    const slots = [...new Set(normalizedEntries.map(({ slot }) => slot))].sort(
+        (a, b) => slotRank(entryOrder, a) - slotRank(entryOrder, b) || byCodePoint(a, b),
+    );
     const entryClauses = slots.map(
         (slot) =>
-            `${slot}: ${entries
+            `${slot}: ${normalizedEntries
                 .filter((entry) => entry.slot === slot)
+                .toSorted(
+                    (a, b) =>
+                        byCodePoint(a.label, b.label) ||
+                        byCodePoint(a.targetTitle, b.targetTitle) ||
+                        byCodePoint(a.text, b.text) ||
+                        Number(a.disputed) - Number(b.disputed),
+                )
                 .map(
                     ({ label, text, targetTitle, disputed }) =>
                         `- ${label}${targetTitle && targetTitle.toLowerCase() !== label.toLowerCase() ? ` (${targetTitle})` : ""}${disputed ? " (disputed)" : ""}: ${text}`,
                 )
                 .join("; ")}`,
     );
+
+    const sortedKnowledge = knowledge
+        .map(({ fact, stance, privateTo }) => {
+            const cleanFact = flattened(fact);
+            if (!privateTo || privateTo.length === 0) {
+                return { fact: cleanFact, stance };
+            }
+            const holder = flattened(privateTo[0]);
+            const others = [
+                ...new Set(
+                    privateTo
+                        .slice(1)
+                        .map(flattened)
+                        .filter((name) => name !== "" && name !== holder),
+                ),
+            ].sort(byCodePoint);
+            return {
+                fact: cleanFact,
+                stance,
+                ...(holder !== "" ? { privateTo: [holder, ...others] } : {}),
+            };
+        })
+        .toSorted(
+            (a, b) =>
+                byCodePoint(a.stance, b.stance) ||
+                byCodePoint(a.fact, b.fact) ||
+                byCodePoint((a.privateTo ?? []).join("\0"), (b.privateTo ?? []).join("\0")),
+        );
+
+    const sortedUnaware = [...new Set(unaware.map(flattened).filter(Boolean))].sort(byCodePoint);
+
     const clauses = [
-        ...(present.length > 0 ? [`present: ${present.join(", ")}`] : []),
-        ...sections.map(({ heading, body, disputed }) => `${heading}${disputed ? " (disputed)" : ""}: ${body}`),
-        ...(relationships && relationships.length > 0
+        ...(sortedPresent.length > 0 ? [`present: ${sortedPresent.join(", ")}`] : []),
+        ...sortedSections.map(({ heading, body, disputed }) => `${heading}${disputed ? " (disputed)" : ""}: ${body}`),
+        ...(sortedRelationships.length > 0
             ? [
-                  `relationships: ${relationships.map(({ label, standing, disputed }) => `- ${label}${disputed ? " (disputed)" : ""}: ${standing}`).join("\n")}`,
+                  `relationships: ${sortedRelationships.map(({ label, standing, disputed }) => `- ${label}${disputed ? " (disputed)" : ""}: ${standing}`).join("\n")}`,
               ]
             : []),
         ...entryClauses,
-        ...knowledge.map(knowledgeClause),
-        ...(unaware.length > 0 ? [`does not know: ${unaware.map((fact) => `"${fact}"`).join("; ")}`] : []),
+        ...sortedKnowledge.map(knowledgeClause),
+        ...(sortedUnaware.length > 0 ? [`does not know: ${sortedUnaware.map((fact) => `"${fact}"`).join("; ")}`] : []),
     ];
-    return taggedLine({ lane: "pages", id }, [title, ...clauses].join(" | "));
+    return taggedLine({ lane: "pages", id }, [flattened(title), ...clauses].join(" | "));
 }
 
 /**
- * Render each populated lane under its heading, keeping changing records together when placed near the user.
+ * Render each populated lane under its heading, keeping the current-point anchor at the end of `volatile`
+ * so `stable` never mutates with per-turn counters or dates.
  */
 function renderParts(
     lines: ReadonlyMap<MemoryManifestLane, readonly string[]>,
-    { timeline = false, storyDate, volatileBeforeLastUser }: CardFrame = {},
+    { timeline = false, storyDate, currentTurn, volatileBeforeLastUser }: CardFrame = {},
 ): CardParts {
-    const anchor = storyDate && anchorLine(storyDate);
-    const header = anchor && !volatileBeforeLastUser ? `${RULE_HEADER}\n${anchor}` : RULE_HEADER;
+    const anchor = anchorLine(storyDate, currentTurn);
     const blocks = (part: keyof CardParts) =>
         MEMORY_MANIFEST_LANES.filter(
             (lane) =>
@@ -235,14 +351,18 @@ function renderParts(
             [lane === "flow" && timeline ? TIMELINE_HEADING : CARD_LANES[lane].heading, ...lines.get(lane)!].join("\n"),
         );
     const volatile = blocks("volatile");
-    if (volatileBeforeLastUser && anchor) volatile.unshift(anchor);
-    return { stable: [header, ...blocks("stable")].join("\n\n"), volatile: volatile.join("\n\n") };
+    if (anchor) volatile.push(anchor);
+    return { stable: [RULE_HEADER, ...blocks("stable")].join("\n\n"), volatile: volatile.join("\n\n") };
 }
 
-/** Within a lane the card lists items by `order`, which is chat order for events and rank for pages. */
-function linesOf(items: readonly Pick<LaneItem, "lane" | "line" | "order">[]): Map<MemoryManifestLane, string[]> {
+/** Within a lane the card lists items by `order`, with deterministic codepoint tie-breakers. */
+function linesOf(
+    items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order">[],
+): Map<MemoryManifestLane, string[]> {
     const lines = new Map<MemoryManifestLane, string[]>();
-    for (const { lane, line } of items.toSorted((a, b) => a.order - b.order)) {
+    for (const { lane, line } of items.toSorted(
+        (a, b) => a.order - b.order || byCodePoint(a.id, b.id) || byCodePoint(a.line, b.line),
+    )) {
         const listed = lines.get(lane);
         if (listed) {
             listed.push(line);
@@ -279,10 +399,16 @@ async function frameTokens(
  */
 export async function preflightMemoryCard(
     tokenizer: MemoryTokenizer,
-    { maximum, lanes, storyDate, volatileBeforeLastUser }: CardInput,
+    { maximum, lanes, storyDate, currentTurn, volatileBeforeLastUser }: CardInput,
 ): Promise<RequiredOverLimit | { type: "ready"; embeddings: boolean }> {
     const required = lanes.filter(({ lane }) => lane === "required");
-    const card = await buildMemoryCard(tokenizer, { maximum, lanes: required, storyDate, volatileBeforeLastUser });
+    const card = await buildMemoryCard(tokenizer, {
+        maximum,
+        lanes: required,
+        storyDate,
+        currentTurn,
+        volatileBeforeLastUser,
+    });
     if (card.type === "requiredOverLimit") return card;
     const frames = await Promise.all(
         lanes
@@ -294,6 +420,7 @@ export async function preflightMemoryCard(
                 frameTokens(tokenizer, required[0]?.items ?? [], [lane], {
                     timeline: flow?.timeline,
                     storyDate,
+                    currentTurn,
                     volatileBeforeLastUser,
                 }),
             ),
@@ -323,7 +450,7 @@ export async function preflightMemoryCard(
  */
 export async function buildMemoryCard(
     tokenizer: MemoryTokenizer,
-    { maximum, lanes, storyDate, volatileBeforeLastUser }: CardInput,
+    { maximum, lanes, storyDate, currentTurn, volatileBeforeLastUser }: CardInput,
 ): Promise<MemoryCard | RequiredOverLimit> {
     const count = (content: string) => cardTextTokens(tokenizer, content);
     const partTokens = async ({ stable, volatile }: CardParts) =>
@@ -332,6 +459,7 @@ export async function buildMemoryCard(
     const frame: CardFrame = {
         timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline),
         storyDate,
+        currentTurn,
         volatileBeforeLastUser,
     };
     const countItems = (items: readonly LaneCandidate[]) =>

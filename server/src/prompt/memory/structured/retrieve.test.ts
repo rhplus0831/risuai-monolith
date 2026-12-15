@@ -125,26 +125,26 @@ describe("retrieved story dates", () => {
         expect(result.storyDate).toEqual({ year: 2025, month: 4, day: 3 });
         const flow = result.lanes.find(({ lane }) => lane === "flow")!;
         expect(flow.items.map(({ line }) => line)).toEqual([
-            "[m:flow:undated] 1 turn ago: undated",
-            "[m:flow:now] 2 turns ago: (same day) now",
-            "[m:flow:recent] 3 turns ago: (3 days ago) recent",
-            "[m:flow:early] 4 turns ago: (2 weeks ago) early",
-            "[m:flow:future] 5 turns ago: future",
+            "[m:flow:undated] Turn 5: undated",
+            "[m:flow:now] Turn 4: (2025-04-03) now",
+            "[m:flow:recent] Turn 3: (2025-03-31) recent",
+            "[m:flow:early] Turn 2: (2025-03-17) early",
+            "[m:flow:future] Turn 1: (2025-04-04) future",
         ]);
         expect(flow.flow?.full.find(({ id }) => id === "recent")).toMatchObject({
-            line: '[m:flow:recent] 3 turns ago: (3 days ago, 3월 31일 저녁) recent: recent summary "Stay here." (Ada)',
-            plain: { line: "[m:flow:recent] 3 turns ago: (3 days ago, 3월 31일 저녁) recent: recent summary" },
+            line: '[m:flow:recent] Turn 3: (2025-03-31, 3월 31일 저녁) recent: recent summary "Stay here." (Ada)',
+            plain: { line: "[m:flow:recent] Turn 3: (2025-03-31, 3월 31일 저녁) recent: recent summary" },
         });
         expect(flow.flow?.full.find(({ id }) => id === "future")?.line).toBe(
-            "[m:flow:future] 5 turns ago: (Tomorrow) future: future",
+            "[m:flow:future] Turn 1: (2025-04-04, Tomorrow) future: future",
         );
         expect(items(result, "events").map(({ line }) => line)).toEqual([
-            '[m:recent] (3 days ago, 3월 31일 저녁) recent: recent summary "Stay here." (Ada)',
-            "[m:early] (2 weeks ago, 3월 17일 저녁) early: early",
-            "[m:future] (Tomorrow) future: future",
+            '[m:recent] Turn 3: (2025-03-31, 3월 31일 저녁) recent: recent summary "Stay here." (Ada)',
+            "[m:early] Turn 2: (2025-03-17, 3월 17일 저녁) early: early",
+            "[m:future] Turn 1: (2025-04-04, Tomorrow) future: future",
         ]);
         expect(eventVectorTexts(recent)).toEqual(["recent summary", "Stay here."]);
-        expect(h.calls.flat().join("\n")).not.toMatch(/same day|days ago|weeks ago/);
+        expect(h.calls.flat().join("\n")).not.toMatch(/2025-03-31|2025-03-17|2025-04-03|2025-04-04|Turn \d+/);
     });
 
     it("preserves the existing lines and header when no placed event has a valid date", async () => {
@@ -163,12 +163,12 @@ describe("retrieved story dates", () => {
         );
         expect(result.storyDate).toBeUndefined();
         expect(items(result, "flow").map(({ line }) => line)).toEqual([
-            "[m:flow:invalid] 2 turns ago: invalid",
-            "[m:flow:undated] 2 turns ago: undated",
+            "[m:flow:invalid] Turn 1: invalid",
+            "[m:flow:undated] Turn 1: undated",
         ]);
         expect(items(result, "events").map(({ line }) => line)).toEqual([
-            "[m:invalid] (Evening) invalid: invalid",
-            "[m:undated] (Morning) undated: undated",
+            "[m:invalid] Turn 1: (Evening) invalid: invalid",
+            "[m:undated] Turn 1: (Morning) undated: undated",
         ]);
         const card = await spentCard(result, 100);
         expect(card.stable).toBe(
@@ -176,8 +176,8 @@ describe("retrieved story dates", () => {
                 "These records are authoritative for the past, and the scene for the present; recent messages win over both.",
                 "",
                 "Recent events:",
-                "[m:flow:invalid] 2 turns ago: invalid",
-                "[m:flow:undated] 2 turns ago: undated",
+                "[m:flow:invalid] Turn 1: invalid",
+                "[m:flow:undated] Turn 1: undated",
             ].join("\n"),
         );
     });
@@ -582,9 +582,7 @@ describe("selectMemory evidence from trimmed history", () => {
         expect(result.type).toBe("selected");
         if (result.type !== "selected") throw new Error(JSON.stringify(result));
         expect(result.items).toContainEqual(expect.objectContaining({ id: "answer", lane: "evidence" }));
-        expect(result.volatile?.content).toContain(
-            'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.',
-        );
+        expect(result.volatile?.content).toContain("Current point: Turn 3; story date 2025-04-03.");
         expect(result.volatile?.content).toContain(`[m:answer] character: "${answer}"`);
     });
 
@@ -805,19 +803,19 @@ describe("structured memory retrieval", () => {
                     id: "newest",
                     reason: "timeline",
                     line:
-                        "[m:flow:newest] 2 turns ago: (Morning) newest: newest summary" +
+                        "[m:flow:newest] Turn 3: (Morning) newest: newest summary" +
                         (flowKeyLineEvents ? ' "newest quote" (Ada)' : ""),
                 },
                 {
                     id: "middle",
                     reason: "timeline",
                     line:
-                        "[m:flow:middle] 3 turns ago: (Morning) middle: middle summary" +
+                        "[m:flow:middle] Turn 2: (Morning) middle: middle summary" +
                         (flowKeyLineEvents ? ' "middle quote" (Ada)' : ""),
                 },
-                { id: "old", reason: "timeline", line: "[m:flow:old] 4 turns ago: (Morning) old: old summary" },
+                { id: "old", reason: "timeline", line: "[m:flow:old] Turn 1: (Morning) old: old summary" },
             ]);
-            expect(flow.items[0]).toMatchObject({ id: "raw", reason: "recent", line: "[m:flow:raw] 1 turn ago: raw" });
+            expect(flow.items[0]).toMatchObject({ id: "raw", reason: "recent", line: "[m:flow:raw] Turn 4: raw" });
             const card = await spentCard(result, 100);
             expect(card.items.map(({ id, reason }) => [id, reason])).toEqual([
                 ["newest", "timeline"],
@@ -840,7 +838,7 @@ describe("structured memory retrieval", () => {
         expect(disabled.lanes.find(({ lane }) => lane === "flow")).toMatchObject({
             target: Number.MAX_SAFE_INTEGER,
             flow: { timeline: false, titles: 1, full: [] },
-            items: [expect.objectContaining({ id: "raw", reason: "recent", line: "[m:flow:raw] 1 turn ago: raw" })],
+            items: [expect.objectContaining({ id: "raw", reason: "recent", line: "[m:flow:raw] Turn 4: raw" })],
         });
     });
 
@@ -877,17 +875,17 @@ describe("structured memory retrieval", () => {
                 }),
             }),
         );
-        const newestPlain = "[m:flow:newest] 2 turns ago: (Noon) Promise: Return tomorrow.";
+        const newestPlain = "[m:flow:newest] Turn 2: (Noon) Promise: Return tomorrow.";
         const newestKeyed = `${newestPlain} "I will return." (Ben)`;
-        const olderFull = "[m:flow:older] 3 turns ago: (Dawn) Arrival: Reached the gate.";
-        const olderEvent = '[m:older] (Dawn) Arrival: Reached the gate. "The gate is open." (Ada)';
+        const olderFull = "[m:flow:older] Turn 1: (Dawn) Arrival: Reached the gate.";
+        const olderEvent = '[m:older] Turn 1: (Dawn) Arrival: Reached the gate. "The gate is open." (Ada)';
         const costs = new Map([
-            ["[m:flow:newest] 2 turns ago: Promise", 1],
-            ["[m:flow:older] 3 turns ago: Arrival", 1],
+            ["[m:flow:newest] Turn 2: Promise", 1],
+            ["[m:flow:older] Turn 1: Arrival", 1],
             [newestPlain, 3],
             [newestKeyed, 9],
             [olderFull, 4],
-            ['[m:newest] (Noon) Promise: Return tomorrow. "I will return." (Ben)', 9],
+            ['[m:newest] Turn 2: (Noon) Promise: Return tomorrow. "I will return." (Ben)', 9],
             [olderEvent, 5],
         ]);
         const countedLines: string[] = [];
@@ -908,7 +906,7 @@ describe("structured memory retrieval", () => {
                 "These records are authoritative for the past, and the scene for the present; recent messages win over both.",
                 "",
                 "Recent events (oldest first; the last ones may already be in the messages below):",
-                "[m:flow:older] 3 turns ago: Arrival",
+                "[m:flow:older] Turn 1: Arrival",
                 newestPlain,
             ].join("\n"),
         );
@@ -945,10 +943,10 @@ describe("structured memory retrieval", () => {
             }),
         );
         expect(result.lanes.find(({ lane }) => lane === "flow")!.flow!.full.map(({ line }) => line)).toEqual([
-            "[m:flow:bare] 2 turns ago: Arrival: Reached the gate.",
+            "[m:flow:bare] Turn 1: Arrival: Reached the gate.",
         ]);
         expect(items(result, "events").map(({ reason, line }) => [reason, line])).toEqual([
-            ["similarity", "[m:bare] Arrival: Reached the gate."],
+            ["similarity", "[m:bare] Turn 1: Arrival: Reached the gate."],
         ]);
     });
 
@@ -1162,8 +1160,8 @@ describe("structured memory retrieval", () => {
         expect(card.stable).not.toMatch(/retracted|stale|suppressed/);
         expect(card.volatile).not.toMatch(/retracted|stale|suppressed|\[m:new\]/);
         expect(items(result, "flow").map(({ line }) => line)).toEqual([
-            "[m:flow:new] 1 turn ago: new",
-            "[m:flow:middle] 2 turns ago: middle",
+            "[m:flow:new] Turn 3: new",
+            "[m:flow:middle] Turn 2: middle",
         ]);
     });
 

@@ -368,7 +368,7 @@ describe("structured memory page, entry, and fact retrieval", () => {
         expect(card.volatile).toContain(
             "[m:Ada] Ada | currentState: Waiting at the gate | relationships: Trusts Ben | condition: - HP: 65/100",
         );
-        expect(card.volatile).toContain("History: Every old volume | Access: Open at dawn");
+        expect(card.volatile).toContain("Access: Open at dawn | History: Every old volume");
         expect(card.volatile).not.toMatch(/\[m:scene\]|\[m:Charter\]/);
         expect(card.stable + card.volatile).not.toMatch(
             /Never offered biography|Never offered goal|Suppressed state|Suppressed charter/,

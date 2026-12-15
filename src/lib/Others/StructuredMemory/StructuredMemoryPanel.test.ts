@@ -903,9 +903,9 @@ it("shows the story-date anchor with the separately placed dated event in Previe
     click("[data-memory-preview-run]");
     await settle();
 
-    const anchor = 'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.';
+    const anchor = "Story date at the newest record: 2025-04-03.";
     expect([...target.querySelectorAll("[data-memory-preview-entry]")].map((row) => row.textContent?.trim())).toEqual([
-        `${anchor}\n\nEarlier events:\n${eventText}`,
+        `Earlier events:\n${eventText}\n\n${anchor}`,
     ]);
 });
 

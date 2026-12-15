@@ -34,7 +34,7 @@ describe("structured memory card", () => {
     const rule =
         "These records are authoritative for the past, and the scene for the present; recent messages win over both.";
     const storyDate = { year: 2025, month: 4, day: 3 };
-    const anchor = 'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.';
+    const anchor = "Story date at the newest record: 2025-04-03.";
     const characters: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
 
     it("submits every lane and plain form before any count resolves and keeps the same card in any completion order", async () => {
@@ -200,19 +200,17 @@ describe("structured memory card", () => {
         ]) {
             const event = { id: "event", title: "title", summary: "summary", storyTime: { text }, keyLines: [] };
             expect(eventLine(event, label)).toBe(`[m:event] ${prefix}title: summary`);
-            expect(flowEventLine(event, 12, label)).toBe(`[m:flow:event] 12 turns ago: ${prefix}title: summary`);
-            expect(flowLine(event, 154, label)).toBe(`[m:flow:event] 154 turns ago: ${titlePrefix}title`);
+            expect(flowEventLine(event, 12, label)).toBe(`[m:flow:event] Turn 12: ${prefix}title: summary`);
+            expect(flowLine(event, 154, label)).toBe(`[m:flow:event] Turn 154: ${titlePrefix}title`);
         }
     });
 
-    it("puts the formatted story anchor directly below the rule, leaving an undated header unchanged", async () => {
-        for (const [date, header] of [
-            [storyDate, `${rule}\n${anchor}`],
-            [
-                { month: 10, day: 15 },
-                `${rule}\nStory date at the newest record: 10-15. An event's "N days ago" counts back from it.`,
-            ],
-            [undefined, rule],
+    it("puts the formatted story anchor at the end of volatile, leaving stable unchanged", async () => {
+        const eventsBlock = "Earlier events:\n[m:event] title: summary";
+        for (const [date, volatile] of [
+            [storyDate, `${eventsBlock}\n\n${anchor}`],
+            [{ month: 10, day: 15 }, `${eventsBlock}\n\nStory date at the newest record: 10-15.`],
+            [undefined, eventsBlock],
         ] as const) {
             const card = await spentCard(characters, {
                 maximum: 10000,
@@ -221,9 +219,9 @@ describe("structured memory card", () => {
                     { lane: "events", target: 1000, items: [candidate("events", "event", "[m:event] title: summary")] },
                 ],
             });
-            expect(card.stable).toBe(header);
-            expect(card.volatile).toBe("Earlier events:\n[m:event] title: summary");
-            expect(card.tokens).toBe(header.length + "Earlier events:\n[m:event] title: summary".length);
+            expect(card.stable).toBe(rule);
+            expect(card.volatile).toBe(volatile);
+            expect(card.tokens).toBe(rule.length + volatile.length);
         }
     });
 
@@ -259,13 +257,13 @@ describe("structured memory card", () => {
         );
         expect(card.items.map(({ id }) => id)).toEqual(["small"]);
         expect(card.tokens).toBe(11);
-        expect(card.stable).toBe(`${rule}\n${anchor}`);
-        expect(card.volatile).toBe("Earlier events:\n[m:small] small");
+        expect(card.stable).toBe(rule);
+        expect(card.volatile).toBe(`Earlier events:\n[m:small] small\n\n${anchor}`);
     });
 
     it("counts the anchor in preflight's optional frame before allowing embeddings", async () => {
         const lanes: Lane<LaneCandidate>[] = [{ lane: "events", target: 1000, items: [] }];
-        const maximum = `${rule}\n${anchor}`.length + "Earlier events:".length;
+        const maximum = rule.length + `Earlier events:\n\n${anchor}`.length;
         expect(await preflightMemoryCard(characters, { maximum, lanes, storyDate })).toEqual({
             type: "ready",
             embeddings: false,
@@ -281,10 +279,10 @@ describe("structured memory card", () => {
         candidate("events", id, `[m:${id}] ${text}`, order);
 
     it("admits two dated events at exact fit with one anchor in the volatile card", async () => {
-        const earlier = datedEvent("old", "(2 days ago) Bridge crossing");
-        const newer = datedEvent("new", "(same day) Lantern lit", 1);
+        const earlier = datedEvent("old", "(2025-04-01) Bridge crossing");
+        const newer = datedEvent("new", "(2025-04-03) Lantern lit", 1);
         const stable = rule;
-        const volatile = `${anchor}\n\nEarlier events:\n${earlier.line}\n${newer.line}`;
+        const volatile = `Earlier events:\n${earlier.line}\n${newer.line}\n\n${anchor}`;
         const maximum = stable.length + volatile.length;
         const options = {
             storyDate,
@@ -297,14 +295,14 @@ describe("structured memory card", () => {
 
         const tight = await spentCard(characters, { ...options, maximum: maximum - 1 });
         expect(tight.items.map(({ id }) => id)).toEqual(["old"]);
-        expect(tight.volatile).toBe(`${anchor}\n\nEarlier events:\n${earlier.line}`);
+        expect(tight.volatile).toBe(`Earlier events:\n${earlier.line}\n\n${anchor}`);
     });
 
     it("admits a smaller undated event while retaining the single volatile story anchor", async () => {
-        const dated = datedEvent("old", "(2 days ago) At the bridge, the party waited for the next crossing");
+        const dated = datedEvent("old", "(2025-04-01) At the bridge, the party waited for the next crossing");
         const undated = candidate("events", "undated", "[m:undated] The path to the east gate was clear.", 1);
         const stable = rule;
-        const volatile = `${anchor}\n\nEarlier events:\n${undated.line}`;
+        const volatile = `Earlier events:\n${undated.line}\n\n${anchor}`;
         const maximum = stable.length + volatile.length;
         const card = await spentCard(characters, {
             maximum,
@@ -319,16 +317,18 @@ describe("structured memory card", () => {
     it.each([
         { scenario: "without a story date", date: undefined, apart: true },
         { scenario: "with joined placement", date: storyDate, apart: false },
-    ])("keeps the volatile entry anchor-free $scenario", async ({ date, apart }) => {
-        const event = datedEvent("old", "(2 days ago) Bridge crossing");
+    ])("keeps stable anchor-free $scenario", async ({ date, apart }) => {
+        const event = datedEvent("old", "(2025-04-01) Bridge crossing");
         const card = await spentCard(characters, {
             maximum: 1000,
             storyDate: date,
             volatileBeforeLastUser: apart,
             lanes: [{ lane: "events", target: 1000, items: [event] }],
         });
-        expect(card.stable).toBe(date ? `${rule}\n${anchor}` : rule);
-        expect(card.volatile).toBe(`Earlier events:\n${event.line}`);
+        expect(card.stable).toBe(rule);
+        expect(card.volatile).toBe(
+            date ? `Earlier events:\n${event.line}\n\n${anchor}` : `Earlier events:\n${event.line}`,
+        );
     });
 
     it.each([false, true])(
@@ -342,8 +342,8 @@ describe("structured memory card", () => {
                     items: [{ ...candidate("required", "scene", line), kind: "page" }],
                 },
             ];
-            const stable = volatileBeforeLastUser ? rule : `${rule}\n${anchor}\n\nCurrent facts:\n${line}`;
-            const volatile = volatileBeforeLastUser ? `${anchor}\n\nCurrent facts:\n${line}` : "";
+            const stable = volatileBeforeLastUser ? rule : `${rule}\n\nCurrent facts:\n${line}`;
+            const volatile = volatileBeforeLastUser ? `Current facts:\n${line}\n\n${anchor}` : anchor;
             const tokens = stable.length + volatile.length;
             const maximum = tokens - 1;
             const refusal = {
@@ -443,8 +443,8 @@ describe("structured memory card", () => {
                 "These records are authoritative for the past, and the scene for the present; recent messages win over both.",
                 "",
                 "Recent events (oldest first; the last ones may already be in the messages below):",
-                "[m:flow:gate] 3 turns ago: (Dawn) Gate opened: Ada unlocked the gate.",
-                '[m:flow:promise] 2 turns ago: (Noon) Promise: Ben agreed to return. "I will return." (Ben) "Before sunset."',
+                "[m:flow:gate] Turn 3: (Dawn) Gate opened: Ada unlocked the gate.",
+                '[m:flow:promise] Turn 2: (Noon) Promise: Ben agreed to return. "I will return." (Ben) "Before sunset."',
             ].join("\n"),
         );
         expect(card.volatile).toBe("");
@@ -532,7 +532,7 @@ describe("structured memory card", () => {
             typeof eventLine
         >[0];
         expect(eventLine(loaded)).toBe("[m:gate] Gate opened: Ada unlocked the gate.");
-        expect(flowEventLine(loaded, 1)).toBe("[m:flow:gate] 1 turn ago: Gate opened: Ada unlocked the gate.");
+        expect(flowEventLine(loaded, 1)).toBe("[m:flow:gate] Turn 1: Gate opened: Ada unlocked the gate.");
     });
 
     it("keeps the title-only heading, exact legacy text and last-admitted trimming when the flow target is zero", async () => {
@@ -837,7 +837,7 @@ describe("structured memory card", () => {
         );
         expect(result.stable).toMatch(/authoritative for the past.*scene for the present; recent messages win/);
         expect(result.stable.split("\n").filter((line) => line.startsWith("[m:"))).toEqual([
-            `[m:flow:${encoded}] 3 turns ago: 문을 열다`,
+            `[m:flow:${encoded}] Turn 3: 문을 열다`,
         ]);
         expect(result.volatile.split("\n").filter((line) => line.startsWith("[m:"))).toEqual([
             `[m:${encoded}] (그날) 문을 열다: 약속을 기억한다 "다시 만나자" (민수)`,

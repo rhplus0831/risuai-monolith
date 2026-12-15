@@ -362,7 +362,7 @@ describe("the context report", () => {
                     CHAT_CARD,
                 ],
             }).run();
-            for (const text of [rule, "2025-04-03", "The courtyard", "turns ago", "Find the key"])
+            for (const text of [rule, "2025-04-03", "The courtyard", "Turn 1:", "Find the key"])
                 expect(result.texts[0]).toContain(text);
             expect(result.texts[1]).toBe("After memory");
             expect(result.texts.at(-2)).toBe(fiveMessages[3].data);
@@ -718,7 +718,7 @@ describe("the context report", () => {
             expect(rawIds(result.formated)).toEqual(["u3", "a3", "u4"]);
             const card = result.texts.at(-2)!;
             expect(card).toContain(
-                "Recent events (oldest first; the last ones may already be in the messages below):\n3 turns ago: (Dawn) Gate opened: Ada entered the courtyard.\n2 turns ago: (Noon) Promise: Ben agreed to return by sunset.\n1 turn ago: Waiting",
+                "Recent events (oldest first; the last ones may already be in the messages below):\nTurn 1: (Dawn) Gate opened: Ada entered the courtyard.\nTurn 2: (Noon) Promise: Ben agreed to return by sunset.\nTurn 3: Waiting",
             );
             expect(card).not.toContain("This stays in raw history.");
             expect(
@@ -985,7 +985,7 @@ describe("the context report", () => {
                 ]);
                 expect(result.formated[0]).toMatchObject({ role: "system", memo: "supaMemory" });
                 expect(result.texts.find((text) => text.includes("Recent events"))).toContain(
-                    "turns ago: (Morning) active: active",
+                    "Turn 1: (Morning) active: active",
                 );
                 expect(result.formated[0].content).not.toContain("[m:");
                 expect(result.report.memory).toMatchObject({ kind: "structuredMemory", coverage: "covered" });
@@ -1295,13 +1295,13 @@ describe("the context report", () => {
                 const result = await assembly.run();
                 expect(result.texts.at(-1)).toBe(fiveMessages[4].data);
                 expect(result.formated[0].memo).toBe("supaMemory");
-                expect(result.texts[apart ? 1 : 0]).toContain("\n2 turns ago: (Morning) past: past");
+                expect(result.texts[apart ? 1 : 0]).toContain("\nTurn 1: (Morning) past: past");
                 expect(result.formated).toHaveLength(apart ? 3 : 2);
                 expect(result.texts[apart ? 1 : 0]).toContain("\nFind the key (open)");
                 if (apart) {
                     expect(result.texts[0]).not.toContain("Find the key");
                     expect(result.texts[0]).toBe(rule);
-                    expect(result.texts[1]).toContain("turns ago");
+                    expect(result.texts[1]).toContain("Turn 1:");
                 }
                 expect(result.texts.join("\n")).not.toContain("[m:");
                 expect(result.report.memory!.items).toEqual(
@@ -1374,7 +1374,7 @@ describe("the context report", () => {
                         {
                             lane: "flow",
                             target: 1500,
-                            spent: "[m:flow:past] 2 turns ago: (Morning) past: past".length + 3,
+                            spent: "[m:flow:past] Turn 1: (Morning) past: past".length + 3,
                         },
                         { lane: "pages", target: 0, spent: 0 },
                         { lane: "events", target: 0, spent: 0 },

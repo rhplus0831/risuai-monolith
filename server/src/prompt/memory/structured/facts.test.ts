@@ -694,7 +694,7 @@ describe("common fact retrieval", () => {
         const text = card.stable + card.volatile;
         expect(text).toContain('[m:harbor] harbor | currentState: harbor state | fact: "Harbor bridge is out"');
         expect(text).toContain(
-            '[m:scene] scene | present: ada | fact: "Storm warnings sounded" | fact: "Offstage bridge fell"',
+            '[m:scene] scene | present: ada | fact: "Offstage bridge fell" | fact: "Storm warnings sounded"',
         );
         expect(text).not.toContain("Hidden place detail");
         expect(text).not.toContain("[m:offstageAuto]");

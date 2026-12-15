@@ -5,6 +5,7 @@ import {
     CHARACTER_ENTRY_SLOTS,
     PAGE_SLOT_SCHEMAS,
     allowedEntrySlots,
+    formatStoryDate,
     isFreeHeadingPageType,
     isPageProseSlot,
     type MemoryPageEntry,
@@ -27,8 +28,6 @@ import {
     type MemoryStoryDate,
     type MemoryThread,
     memoryThreadEnded,
-    storyDateDistance,
-    storyDateLabel,
     type StructuredMemorySettings,
 } from "../../../../../shared/structuredMemory.ts";
 import {
@@ -75,9 +74,9 @@ import {
  *   be disabled in this send.
  * - The story date is the valid `storyTime.date` of the placed event with the greatest place, one still
  *   inside the window included; among events at one place, the last stored. An undated event does not
- *   hide an older dated one. A placed event with a valid date on or before the story date carries a label
- *   of that distance on its flow and events lines; one dated after it, or undated, carries none. Nothing
- *   reads a wall clock, and no label is embedded.
+ *   hide an older dated one. Each placed event with a valid `storyTime.date` carries its own formatted
+ *   absolute story date on its flow and events lines, independent of other events, and its stable turn
+ *   number (`Turn N:`). Nothing reads a wall clock, and no label is embedded.
  * - Required is the scene page unless `never`, then the `always` pages in stored order, each with every
  *   nonblank, unsuppressed section, with character relationships filtered by the send's cast. The scene
  *   also says who is present, which no section holds. In this lane and the next, a page with nothing to
@@ -231,15 +230,26 @@ type RetrievedLanes = {
     eventsStatus: MemoryEventsStatus;
     /** Unique eligible record texts left without vectors; evidence is not included. */
     deferredRecordTexts: number;
-    /** The date the card's distance labels count back from; absent when no placed event has a valid date. */
+    /** The newest valid story date among placed events; absent when no placed event has a valid date. */
     storyDate?: MemoryStoryDate;
+    /** The send's current turn number: completed replies, plus one when a trailing user message awaits a reply. */
+    currentTurn: number;
 };
 
 /**
  * An active, unsuppressed event with its sources' entries, newest first; `place` is the first of them.
- * `label` is how long before the story date the event was, on a dated event that is not after it.
+ * `turn` is the count of non-blank non-greeting assistant replies up to `place`.
+ * `chronologicalOrder` ranks placed events by `place`, `createdRevision`, then codepoint `id`.
+ * `label` is the event's own formatted absolute story date when valid.
  */
-type PlacedEvent = { event: MemoryEvent; sources: number[]; place: number; label?: string };
+type PlacedEvent = {
+    event: MemoryEvent;
+    sources: number[];
+    place: number;
+    turn: number;
+    chronologicalOrder: number;
+    label?: string;
+};
 type RankedEvent = PlacedEvent & { reason: string; score: number };
 
 type SendEmbeddings = ReturnType<typeof sendEmbeddings>;
@@ -304,7 +314,30 @@ export function lexicalTerms(text: string): Set<string> {
 
 const hasText = ({ text }: ReadEntry) => text.trim() !== "";
 
-const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+const isCompletedTurn = (entry: ReadEntry) => entry.greeting === undefined && entry.role === "char" && hasText(entry);
+
+/** Stable turn number of an event at `place`: non-blank assistant replies through `place` (0 for greeting-only). */
+function eventTurn(entries: readonly ReadEntry[], place: number): number {
+    let turn = 0;
+    for (let index = 0; index <= place && index < entries.length; index++) {
+        if (isCompletedTurn(entries[index])) turn++;
+    }
+    return turn;
+}
+
+/** Current turn for the send: completed replies, plus 1 when the latest non-blank entry is from the user. */
+function sendCurrentTurn(entries: readonly ReadEntry[]): number {
+    let completed = 0;
+    let lastRole: ReadEntry["role"];
+    for (const entry of entries) {
+        if (!hasText(entry)) continue;
+        lastRole = entry.greeting === undefined ? entry.role : undefined;
+        if (isCompletedTurn(entry)) completed++;
+    }
+    return lastRole === "user" ? completed + 1 : completed;
+}
 
 /** The share of `ids` on `stage`; 0 with no ids, as on a record written before its chat had pages. */
 function stageShare(ids: readonly string[], stage: ReadonlySet<string>): number {
@@ -434,16 +467,20 @@ function sendEmbeddings(host: RetrievalHost, queries: string[], enabled: boolean
 /**
  * The flow lane's title and full forms, newest first so the oldest is cut. Full candidates are bounded
  * separately from titles, with enough older titles to follow the longest possible run. Only candidates
- * carrying key lines also offer a plain full form, so key lines alone never stop the run. `turnsAgo`
- * counts replies with text since the event's place, at least 1: a blank reply is no turn, as in `rawWindow`.
+ * carrying key lines also offer a plain full form, so key lines alone never stop the run. Each event
+ * carries its stable turn number from its message position rather than a shifting relative distance.
  */
 function flowItems(
     placed: readonly PlacedEvent[],
     eligible: readonly PlacedEvent[],
-    entries: readonly ReadEntry[],
     { settings: { flowEvents, flowKeyLineEvents }, targets }: Pick<RetrievalInput, "settings" | "targets">,
 ): Pick<Lane<LaneCandidate>, "items" | "flow"> {
-    const newestFirst = placed.toReversed().sort((a, b) => b.place - a.place);
+    const newestFirst = placed.toSorted(
+        (a, b) =>
+            b.place - a.place ||
+            (b.event.createdRevision ?? 0) - (a.event.createdRevision ?? 0) ||
+            byCodePoint(a.event.id, b.event.id),
+    );
     const timeline = targets.flow > 0;
     const eligibleSet = new Set(eligible);
     const fullCandidates = timeline
@@ -454,8 +491,7 @@ function flowItems(
     const end = (lastFull ? newestFirst.indexOf(lastFull) + 1 : 0) + flowEvents;
     const full: LaneCandidate[] = [];
     const items = newestFirst.slice(0, end).map((placed): LaneCandidate => {
-        const { event, place, label } = placed;
-        const turnsAgo = entries.slice(place).filter((entry) => entry.role === "char" && hasText(entry)).length;
+        const { event, turn, chronologicalOrder, label } = placed;
         const title: LaneCandidate = {
             id: event.id,
             kind: "event",
@@ -463,17 +499,17 @@ function flowItems(
             reason: "recent",
             // Flow follows recency, never a relevance score.
             score: 0,
-            order: place,
-            line: flowLine(event, Math.max(1, turnsAgo), label),
+            order: chronologicalOrder,
+            line: flowLine(event, turn, label),
         };
         if (fullSet.has(placed)) {
             const keyLines = full.length < flowKeyLineEvents ? (event.keyLines ?? []) : [];
             full.push({
                 ...title,
                 reason: "timeline",
-                line: flowEventLine({ ...event, keyLines }, Math.max(1, turnsAgo), label),
+                line: flowEventLine({ ...event, keyLines }, turn, label),
                 ...(keyLines.length > 0
-                    ? { plain: { line: flowEventLine({ ...event, keyLines: [] }, Math.max(1, turnsAgo), label) } }
+                    ? { plain: { line: flowEventLine({ ...event, keyLines: [] }, turn, label) } }
                     : {}),
             });
         }
@@ -522,7 +558,7 @@ async function rankEvents(
         const relevant = failed ? overlap > 0 : placed.similarity >= RETRIEVAL_LIMITS.eventFloorSimilarity;
         return relevant ? [{ ...placed, reason, score: 0.8 * placed.similarity + 0.2 * overlap }] : [];
     });
-    ranked.sort((a, b) => b.score - a.score || b.place - a.place || byId(a.event.id, b.event.id));
+    ranked.sort((a, b) => b.score - a.score || b.place - a.place || byCodePoint(a.event.id, b.event.id));
     return { open: true, ranked, eventsStatus: "open" };
 }
 
@@ -737,7 +773,7 @@ function pageKnowledge(
                 Number(!!b.pinned) - Number(!!a.pinned) ||
                 similarity(b) - similarity(a) ||
                 b.updatedAt - a.updatedAt ||
-                byId(a.id, b.id),
+                byCodePoint(a.id, b.id),
         )
         .slice(0, RETRIEVAL_LIMITS.knowledgePerPage)
         .map((fact) => ({
@@ -774,7 +810,7 @@ function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<
                 Number(b.subjectPageId === page.id) - Number(a.subjectPageId === page.id) ||
                 similarity(b) - similarity(a) ||
                 b.updatedAt - a.updatedAt ||
-                byId(a.id, b.id),
+                byCodePoint(a.id, b.id),
         )
         .slice(0, RETRIEVAL_LIMITS.unawarePerCharacter)
         .map((fact) => fact.fact);
@@ -898,7 +934,7 @@ function relatedEntries(
                     Number(!!(a.targetPageId && reading.cast.has(a.targetPageId))) ||
                 similarity(b) - similarity(a) ||
                 b.updatedAt - a.updatedAt ||
-                byId(a.id, b.id),
+                byCodePoint(a.id, b.id),
         )
         .slice(0, RETRIEVAL_LIMITS.entriesPerCharacter);
     return [...entries.filter(({ slot }) => slot === "condition"), ...others].sort(
@@ -1181,7 +1217,7 @@ async function relatedPages(
             PAGE_MATCHES.indexOf(a.match) - PAGE_MATCHES.indexOf(b.match) ||
             b.updatedAt - a.updatedAt ||
             b.similarity - a.similarity ||
-            byId(a.page.id, b.page.id),
+            byCodePoint(a.page.id, b.page.id),
     );
     for (const { page } of ranked.slice(RETRIEVAL_LIMITS.pageCandidates)) {
         excluded.push(leaveOut(page, "budget"));
@@ -1264,30 +1300,41 @@ export async function prepareRetrieval(input: RetrievalInput) {
         } else if (sources.length === 0) {
             leaveOut(event, "not-relevant");
         } else {
-            placed.push({ event, sources, place: sources[0] });
+            placed.push({
+                event,
+                sources,
+                place: sources[0],
+                turn: eventTurn(entries, sources[0]),
+                chronologicalOrder: 0,
+            });
         }
     }
+    placed
+        .toSorted(
+            (a, b) =>
+                a.place - b.place ||
+                (a.event.createdRevision ?? 0) - (b.event.createdRevision ?? 0) ||
+                byCodePoint(a.event.id, b.event.id),
+        )
+        .forEach((item, index) => {
+            item.chronologicalOrder = index;
+        });
     // Stored records are not shape-checked, so a date counts only when it is valid.
     const dateOf = ({ storyTime }: MemoryEvent) => (isStoryDate(storyTime?.date) ? storyTime.date : undefined);
     let storyDate: MemoryStoryDate | undefined;
     let storyPlace = -1;
-    for (const { event, place } of placed) {
-        const date = dateOf(event);
-        // On one place the later stored event wins, the one flow lists as newer.
-        if (date && place >= storyPlace) {
-            storyDate = date;
-            storyPlace = place;
-        }
-    }
-    if (storyDate) {
-        for (const item of placed) {
-            const date = dateOf(item.event);
-            const days = date && storyDateDistance(date, storyDate);
-            if (days !== undefined) {
-                item.label = storyDateLabel(days);
+    for (const item of placed) {
+        const date = dateOf(item.event);
+        if (date) {
+            item.label = formatStoryDate(date);
+            // On one place the later stored event wins, the one flow lists as newer.
+            if (item.place >= storyPlace) {
+                storyDate = date;
+                storyPlace = item.place;
             }
         }
     }
+    const currentTurn = sendCurrentTurn(entries);
 
     const query = entries
         .slice(window.start)
@@ -1335,7 +1382,21 @@ export async function prepareRetrieval(input: RetrievalInput) {
             items: [],
         })),
     ];
-    return { input, stage, excluded, leaveOut, placed, storyDate, query, eligible, reading, found, required, lanes };
+    return {
+        input,
+        stage,
+        excluded,
+        leaveOut,
+        placed,
+        storyDate,
+        currentTurn,
+        query,
+        eligible,
+        reading,
+        found,
+        required,
+        lanes,
+    };
 }
 
 /**
@@ -1348,7 +1409,7 @@ export async function retrieveLanes(
     options: { prepared?: Awaited<ReturnType<typeof prepareRetrieval>>; embeddings?: boolean } = {},
 ): Promise<RetrievedLanes> {
     const prepared = options.prepared ?? (await prepareRetrieval(input));
-    const { stage, excluded, leaveOut, placed, storyDate, query, eligible, reading, found } = prepared;
+    const { stage, excluded, leaveOut, placed, storyDate, currentTurn, query, eligible, reading, found } = prepared;
     const { threads, entries, window, settings, targets } = input;
     const embeddings = sendEmbeddings(
         host,
@@ -1394,20 +1455,20 @@ export async function retrieveLanes(
             {
                 lane: "flow",
                 target: targets.flow > 0 ? targets.flow : FLOW_TARGET,
-                ...flowItems(placed, eligible, entries, input),
+                ...flowItems(placed, eligible, input),
             },
             { lane: "pages", target: targets.pages, items: related.items },
             {
                 lane: "events",
                 target: targets.events,
-                items: candidates.map(({ event, place, reason, score, label }) => ({
+                items: candidates.map(({ event, turn, chronologicalOrder, reason, score, label }) => ({
                     id: event.id,
                     kind: "event",
                     lane: "events",
                     reason,
                     score,
-                    order: place,
-                    line: eventLine(event, label),
+                    order: chronologicalOrder,
+                    line: eventLine(event, label, turn),
                 })),
             },
             {
@@ -1430,5 +1491,6 @@ export async function retrieveLanes(
         eventsStatus,
         deferredRecordTexts: embeddings.deferred,
         storyDate,
+        currentTurn,
     };
 }

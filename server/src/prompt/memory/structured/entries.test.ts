@@ -559,7 +559,7 @@ it("keeps conditions outside the eight-entry cap and follows only visible links 
     expect(adaItem.line).toContain("- Pinned Goal (Harbor): Guard harbor");
     expect(adaItem.line).toContain("- Secret Link: Check stash");
     expect(adaItem.line).toContain("- matched-inv: Item 6");
-    expect(adaItem.line.match(/Item \d+/g)).toEqual(["Item 6", "Item 5", "Item 4", "Item 3", "Item 2", "Item 1"]);
+    expect(adaItem.line.match(/Item \d+/g)).toEqual(["Item 1", "Item 2", "Item 3", "Item 4", "Item 5", "Item 6"]);
     expect(adaItem.line).not.toContain("Trinket 0");
     expect(adaItem.line).not.toContain("Secret Vault");
     expect(pageItems.some(({ id }) => id === "secret")).toBe(false);

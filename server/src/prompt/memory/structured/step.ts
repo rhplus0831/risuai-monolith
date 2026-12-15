@@ -333,6 +333,7 @@ export async function selectMemory(
         maximum,
         lanes: prepared.lanes,
         storyDate: prepared.storyDate,
+        currentTurn: prepared.currentTurn,
         volatileBeforeLastUser: structured.volatileBeforeLastUser,
     });
     host.fence();
@@ -341,6 +342,7 @@ export async function selectMemory(
     const cardOptions = {
         maximum,
         storyDate: retrieved.storyDate,
+        currentTurn: retrieved.currentTurn,
         volatileBeforeLastUser: structured.volatileBeforeLastUser,
     };
     let card = await buildMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes });

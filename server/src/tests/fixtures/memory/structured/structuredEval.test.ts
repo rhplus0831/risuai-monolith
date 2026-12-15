@@ -123,10 +123,8 @@ describe("structured memory evaluation", () => {
                 },
             },
         });
-        expect(send.cardText).toContain(
-            'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.',
-        );
-        expect(send.cardText).toContain(`(3 days ago, 2025-03-31) ${story.turns[0].analysis.title}:`);
+        expect(send.cardText).toContain("Current point: Turn 3; story date 2025-04-03.");
+        expect(send.cardText).toContain(`Turn 1: (2025-03-31) ${story.turns[0].analysis.title}:`);
     });
 
     it("records replies with full turn coverage while excluding user text, cast matches and quote evidence", async () => {
