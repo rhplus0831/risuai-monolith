@@ -246,17 +246,22 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(turn1.items).toHaveLength(10);
         expect(turn1.itemFragments).toHaveLength(10);
 
-        const stable1 = turn1.chats[0].content;
+        const longTerm1 = turn1.chats[0].content;
+        const midTerm1 = turn1.chats[1].content;
         const volatile1 = turn1.volatile!.content;
-        expect(stable1).toContain("Character profiles:");
-        expect(stable1).toContain("Ongoing details:");
+        expect(longTerm1).toContain("Character profiles:");
+        expect(longTerm1).not.toContain("Ongoing details:");
+        expect(midTerm1).toContain("Ongoing details:");
         expect(volatile1).toContain("Related pages:");
 
         for (let i = 0; i < 10; i++) {
             const id = `char-${String(i + 1).padStart(2, "0")}`;
-            expect(stable1).toContain(`[m:${id}#longTerm]`);
-            expect(stable1).toContain(`[m:${id}#midTerm]`);
-            expect(stable1).not.toContain(`[m:${id}#dynamic]`);
+            expect(longTerm1).toContain(`[m:${id}#longTerm]`);
+            expect(longTerm1).not.toContain(`[m:${id}#midTerm]`);
+            expect(longTerm1).not.toContain(`[m:${id}#dynamic]`);
+            expect(midTerm1).toContain(`[m:${id}#midTerm]`);
+            expect(midTerm1).not.toContain(`[m:${id}#longTerm]`);
+            expect(midTerm1).not.toContain(`[m:${id}#dynamic]`);
             expect(volatile1).toContain(`[m:${id}#dynamic]`);
             expect(volatile1).not.toContain(`[m:${id}#longTerm]`);
             expect(volatile1).not.toContain(`[m:${id}#midTerm]`);
@@ -298,8 +303,12 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         );
 
         expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.placement?.longTermRebuilt).toBe(false);
+        expect(turn2.placement?.midTermRebuilt).toBe(false);
+        expect(turn2.placement?.rebuildScope).toBe("none");
         expect(turn2.placement?.compactionCount).toBe(turn1.placement?.compactionCount);
-        expect(turn2.chats[0].content).toBe(stable1);
+        expect(turn2.chats[0].content).toBe(longTerm1);
+        expect(turn2.chats[1].content).toBe(midTerm1);
         expect(turn2.volatile!.content).toContain("Sprinting across the eastern courtyard");
         expect(turn2.volatile!.content).toContain("Sprained ankle (03)");
         expect(turn2.volatile!.content).not.toContain("Standing watch at post 03");
@@ -352,7 +361,7 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(char02Dynamic).not.toContain('does not know: "The vault key is hidden under the bell"');
         expect(char02Dynamic).toContain('does not know: "The south gate lock is jammed"');
 
-        // Turn 3: Relationship standing flips on char-04 -> immediate midTerm invalidation with zero stale text.
+        // Turn 3: Relationship standing flips on char-04 -> refreshes ONLY midTerm immediately while keeping longTerm byte-identical!
         const castFlipped = cast.map((char) =>
             char.id === "char-04"
                 ? {
@@ -366,9 +375,14 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
             { events: [], pages: castFlipped, threads: [], facts: [secretARevealed, secretB], stage },
             { placement: { previous: turn2.placement } },
         );
-        expect(turn3.placement?.rebuilt).toBe(true);
-        expect(turn3.chats[0].content).toContain("Sworn enemy after the harbor betrayal");
-        expect(turn3.chats[0].content).not.toContain("Allied with scout 05");
+        expect(turn3.placement?.rebuilt).toBe(false);
+        expect(turn3.placement?.longTermRebuilt).toBe(false);
+        expect(turn3.placement?.midTermRebuilt).toBe(true);
+        expect(turn3.placement?.rebuildScope).toBe("midTerm");
+        expect(turn3.placement?.rebuildReason).toBe("midTerm_changed");
+        expect(turn3.chats[0].content).toBe(stable1);
+        expect(turn3.chats[1].content).toContain("Sworn enemy after the harbor betrayal");
+        expect(turn3.chats[1].content).not.toContain("Allied with scout 05");
         expect(turn3.volatile!.content).not.toContain("Allied with scout 05");
     });
 
@@ -397,7 +411,7 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(afterIdentity.chats[0].content).toContain("Disguised royal courier");
         expect(afterIdentity.chats[0].content).not.toContain("Veteran scout number 05");
 
-        // 2. Suppress inventory on char-06.
+        // 2. Suppress inventory on char-06 -> refreshes ONLY midTerm while keeping longTerm byte-identical!
         const suppressedInventory = cast.map((char) =>
             char.id === "char-06"
                 ? {
@@ -411,8 +425,12 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
             { events: [], pages: suppressedInventory, threads: [], facts: [], stage },
             { placement: { previous: baseline.placement } },
         );
-        expect(afterSuppress.placement?.rebuilt).toBe(true);
-        expect(afterSuppress.chats[0].content).not.toContain("Brass lantern #06");
+        expect(afterSuppress.placement?.rebuilt).toBe(false);
+        expect(afterSuppress.placement?.longTermRebuilt).toBe(false);
+        expect(afterSuppress.placement?.midTermRebuilt).toBe(true);
+        expect(afterSuppress.placement?.rebuildScope).toBe("midTerm");
+        expect(afterSuppress.chats[0].content).toBe(baseline.chats[0].content);
+        expect(afterSuppress.chats[1].content).not.toContain("Brass lantern #06");
         expect(afterSuppress.volatile!.content).not.toContain("Brass lantern #06");
 
         // 3. Hide char-07 with contextMode: "never".
@@ -492,35 +510,45 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
             { tag: "[m:ada#dynamic]", slots: ["currentState"] },
         ]);
 
-        // Turn 3: A new character Ben (longTerm + midTerm + dynamic) also arrives -> 1 + 2 = 3 staged >= prefixFlushItems=3 -> flush!
+        // Turn 3: Two new characters Ben and Cora arrive -> 2 new longTerm fragments reach prefixFlushItems=2 -> flush!
         const ben = fullCharacter(2, { id: "ben", title: "Ben" });
+        const cora = fullCharacter(3, { id: "cora", title: "Cora" });
         const turn3 = await runSelect(
             baseMessages,
-            { events: [], pages: [adaWithInventory, ben], threads: [], facts: [], stage: ["ada", "ben"] },
-            { placement: { previous: turn2.placement, policy: { prefixFlushItems: 3 } } },
+            { events: [], pages: [adaWithInventory, ben, cora], threads: [], facts: [], stage: ["ada", "ben", "cora"] },
+            { placement: { previous: turn2.placement, policy: { prefixFlushItems: 2 } } },
         );
         expect(turn3.placement?.rebuilt).toBe(true);
         expect(turn3.chats[0].content).toContain("[m:ada#longTerm]");
-        expect(turn3.chats[0].content).toContain("[m:ada#midTerm]");
         expect(turn3.chats[0].content).toContain("[m:ben#longTerm]");
-        expect(turn3.chats[0].content).toContain("[m:ben#midTerm]");
+        expect(turn3.chats[0].content).toContain("[m:cora#longTerm]");
+        expect(turn3.chats[1].content).toContain("[m:ada#midTerm]");
+        expect(turn3.chats[1].content).toContain("[m:ben#midTerm]");
+        expect(turn3.chats[1].content).toContain("[m:cora#midTerm]");
         expect(turn3.volatile!.content).not.toContain("[m:ada#midTerm]");
         expect(turn3.volatile!.content).not.toContain("[m:ben#longTerm]");
         expect(turn3.volatile!.content).not.toContain("[m:ben#midTerm]");
 
-        // Also verify a brand-new character below flush threshold is staged into volatile without mutating stable.
-        const cora = fullCharacter(3, { id: "cora", title: "Cora" });
+        // Also verify a brand-new character below flush threshold is staged into volatile without mutating longTerm or midTerm.
+        const dave = fullCharacter(4, { id: "dave", title: "Dave" });
         const turn4 = await runSelect(
             baseMessages,
-            { events: [], pages: [adaWithInventory, ben, cora], threads: [], facts: [], stage: ["ada", "ben", "cora"] },
+            {
+                events: [],
+                pages: [adaWithInventory, ben, cora, dave],
+                threads: [],
+                facts: [],
+                stage: ["ada", "ben", "cora", "dave"],
+            },
             { placement: { previous: turn3.placement, policy: { prefixFlushItems: 5 } } },
         );
         expect(turn4.placement?.rebuilt).toBe(false);
         expect(turn4.chats[0].content).toBe(turn3.chats[0].content);
-        expect(turn4.chats[0].content).not.toContain("[m:cora#");
-        expect(turn4.volatile!.content).toContain("[m:cora#longTerm]");
-        expect(turn4.volatile!.content).toContain("[m:cora#midTerm]");
-        expect(turn4.volatile!.content).toContain("[m:cora#dynamic]");
+        expect(turn4.chats[1].content).toBe(turn3.chats[1].content);
+        expect(turn4.chats[0].content).not.toContain("[m:dave#");
+        expect(turn4.volatile!.content).toContain("[m:dave#longTerm]");
+        expect(turn4.volatile!.content).toContain("[m:dave#midTerm]");
+        expect(turn4.volatile!.content).toContain("[m:dave#dynamic]");
     });
 });
 
@@ -732,7 +760,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             stage: ["ada"],
         });
         expect(turn1.chats[0].content).toContain("[m:ada#longTerm]");
-        expect(turn1.chats[0].content).toContain("[m:ada#midTerm]");
+        expect(turn1.chats[1].content).toContain("[m:ada#midTerm]");
         expect(turn1.volatile!.content).toContain("[m:ada#dynamic]");
         expect(turn1.items).toHaveLength(1);
         expect(turn1.items[0].lane).toBe("required");
@@ -769,7 +797,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         );
         expect(overBudget).toMatchObject({ type: "alert", code: "memoryRequiredOverCap" });
 
-        // 4. Adding a new midTerm fragment to an always-required character immediately rebuilds the prefix.
+        // 4. Adding a new midTerm fragment to an always-required character immediately refreshes midTerm while keeping longTerm byte-identical.
         const adaNoMid = page("ada", {
             type: "character",
             title: "Ada",
@@ -797,9 +825,12 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             { events: [], pages: [adaWithMid], threads: [], facts: [], stage: ["ada"] },
             { placement: { previous: reqTurn1.placement } },
         );
-        expect(reqTurn2.placement?.rebuilt).toBe(true);
-        expect(reqTurn2.chats[0].content).toContain("[m:ada#midTerm]");
-        expect(reqTurn2.chats[0].content).toContain("Wax seal of the guild");
+        expect(reqTurn2.placement?.rebuilt).toBe(false);
+        expect(reqTurn2.placement?.longTermRebuilt).toBe(false);
+        expect(reqTurn2.placement?.midTermRebuilt).toBe(true);
+        expect(reqTurn2.chats[0].content).toBe(reqTurn1.chats[0].content);
+        expect(reqTurn2.chats[1].content).toContain("[m:ada#midTerm]");
+        expect(reqTurn2.chats[1].content).toContain("Wax seal of the guild");
     });
 
     it("preserves pinned character fragments when selection reason shifts from onStage to named", async () => {
@@ -871,10 +902,11 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             stage: ["dyn", "ghost", "legacy"],
         });
 
-        // Legacy prose relationships render in stable midTerm (filtered to on-stage cast `Dyn`, excluding `Outsider`).
-        expect(selected.chats[0].content).toContain("[m:legacy#midTerm]");
-        expect(selected.chats[0].content).toContain("Dyn: Old friend");
-        expect(selected.chats[0].content).not.toContain("Outsider");
+        // Legacy prose relationships render in the dedicated midTerm entry (filtered to on-stage cast `Dyn`, excluding `Outsider`).
+        expect(selected.chats[0].content).not.toContain("[m:legacy#midTerm]");
+        expect(selected.chats[1].content).toContain("[m:legacy#midTerm]");
+        expect(selected.chats[1].content).toContain("Dyn: Old friend");
+        expect(selected.chats[1].content).not.toContain("Outsider");
 
         // Dynamic-only and knowledge/unaware-only characters render solely in volatile with zero prefix fragments.
         expect(selected.chats[0].content).not.toContain("[m:dyn#");

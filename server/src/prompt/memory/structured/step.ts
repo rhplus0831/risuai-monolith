@@ -157,8 +157,12 @@ export type MemorySelected = {
     bufferedCoveredEntries: OpenAIChat[];
     /** The card's volatile part when it stays out of `chats`; assembly places it. */
     volatile: OpenAIChat | null;
-    /** Whether `chats[0]` is a tiered prefix memory entry carrying stable items. */
+    /** Whether leading `chats` entries carry tiered prefix memory (`longTerm` / `midTerm`). */
     prefixMemory: boolean;
+    /** Number of leading `chats` entries belonging to tiered prefix memory (`0`, `1`, or `2`). */
+    prefixMemoryCount: number;
+    /** Whether `chats[0]` specifically carries `longTerm` prefix items (distinct from `midTerm`). */
+    longTermPrefixMemory: boolean;
     /** The tokens of the history the trim dropped. */
     gapTokens: number;
     /** What the report says of the history that left the prompt. */
@@ -288,21 +292,24 @@ function sendWindow(
     return { start, dropped: left };
 }
 
-/** The card as prompt entries: `apart` keeps a volatile part out of the card's own. */
+/** The card as prompt entries: `apart` keeps `longTerm` (`card`), optional `midTerm`, and `volatile` distinct. */
 function cardEntries(
-    { stable, volatile, items }: MemoryCard,
+    { stable, midTerm, volatile, items }: MemoryCard,
     apart: boolean,
-): { card: OpenAIChat | null; volatile: OpenAIChat | null } {
+): { card: OpenAIChat | null; midTerm: OpenAIChat | null; volatile: OpenAIChat | null } {
     if (items.length === 0) {
-        return { card: null, volatile: null };
+        return { card: null, midTerm: null, volatile: null };
     }
     const entry = (content: string): OpenAIChat => ({ role: "system", memo: "supaMemory", content });
-    if (volatile === "") {
-        return { card: entry(stable), volatile: null };
+    if (!apart) {
+        const joined = [stable, ...(midTerm ? [midTerm] : []), ...(volatile ? [volatile] : [])].join("\n\n");
+        return { card: entry(joined), midTerm: null, volatile: null };
     }
-    return apart
-        ? { card: entry(stable), volatile: entry(volatile) }
-        : { card: entry(`${stable}\n\n${volatile}`), volatile: null };
+    return {
+        card: entry(stable),
+        midTerm: midTerm ? entry(midTerm) : null,
+        volatile: volatile === "" ? null : entry(volatile),
+    };
 }
 
 /**
@@ -456,7 +463,7 @@ export async function selectMemory(
         currentTokens -= rawBuffer.tokenByIndex.get(index) ?? (await tokenizer.tokenizeChat(history[index]));
     }
     let placedTokens = 0;
-    for (const entry of [placed.card, placed.volatile]) {
+    for (const entry of [placed.card, placed.midTerm, placed.volatile]) {
         if (entry) {
             placedTokens += await cardTextTokens(tokenizer, entry.content);
         }
@@ -536,7 +543,7 @@ export async function selectMemory(
             }
             const nextPlaced = cardEntries(nextCard, structured.volatileBeforeLastUser);
             let nextPlacedTokens = 0;
-            for (const entry of [nextPlaced.card, nextPlaced.volatile]) {
+            for (const entry of [nextPlaced.card, nextPlaced.midTerm, nextPlaced.volatile]) {
                 if (entry) {
                     nextPlacedTokens += await cardTextTokens(tokenizer, entry.content);
                 }
@@ -622,14 +629,19 @@ export async function selectMemory(
               coalescedCount,
           }
         : undefined;
+    const leadingCards = [...(placed.card ? [placed.card] : []), ...(placed.midTerm ? [placed.midTerm] : [])];
+    const hasTieredPrefix = leadingCards.length > 0 && card.hasPrefixItems && structured.volatileBeforeLastUser;
     return {
         type: "selected",
-        chats: placed.card ? [placed.card, ...trimmed.history] : trimmed.history,
+        chats: [...leadingCards, ...trimmed.history],
         currentTokens: trimmed.currentTokens,
         protectedEntries: [...raw.slice(protectedStart), ...pinned],
         bufferedCoveredEntries,
         volatile: placed.volatile,
-        prefixMemory: placed.card !== null && card.hasPrefixItems && structured.volatileBeforeLastUser,
+        prefixMemory: hasTieredPrefix,
+        prefixMemoryCount: hasTieredPrefix ? leadingCards.length : 0,
+        longTermPrefixMemory:
+            placed.card !== null && card.hasLongTermItems === true && structured.volatileBeforeLastUser,
         gapTokens,
         coverage: gapTokens > 0 || unseen ? "gap" : "covered",
         // The preset's headroom and extra are the summarizer's: this budget spends neither.

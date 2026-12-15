@@ -85,6 +85,20 @@ export interface CoalescedMaintenanceReport {
     tierPromoted: boolean;
 }
 
+export type PlacementRebuildScope = "none" | "midTerm" | "longTerm" | "both";
+
+export type PlacementRebuildReason =
+    | "none"
+    | "initial"
+    | "longTerm_changed"
+    | "longTerm_flush"
+    | "flow_high_water"
+    | "budget_pressure"
+    | "ttl_expired"
+    | "forced"
+    | "midTerm_changed"
+    | "midTerm_flush";
+
 export interface PlacementSnapshot {
     prefixItems: readonly CommittedPrefixItem[];
     /** Previous output order (`${lane}:${id}`) of non-chronological lanes (`pages`, `threads`, `evidence`). */
@@ -99,7 +113,16 @@ export interface PlacementSnapshot {
     seenPrefixFlowCount?: number;
     committedAt: number;
     compactionCount: number;
+    /** True when the long-term cached prefix was built or rebuilt (triggers timeline/raw-buffer coalescing). */
     rebuilt: boolean;
+    /** Whether the long-term prefix tier was built/rebuilt on this send. */
+    longTermRebuilt?: boolean;
+    /** Whether the mid-term tier block was built/refreshed on this send. */
+    midTermRebuilt?: boolean;
+    /** Which prefix tier scopes changed on this send. */
+    rebuildScope?: PlacementRebuildScope;
+    /** Primary reason for any rebuild/refresh on this send. */
+    rebuildReason?: PlacementRebuildReason;
     /** Message id (or `"__greeting__"`) of the earliest raw history entry kept in the contiguous suffix. */
     rawBufferAnchorId?: string;
     /** Token count of covered raw messages retained in the raw buffer in this send. */

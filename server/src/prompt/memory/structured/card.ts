@@ -58,7 +58,7 @@ export type MemoryItemFragment = {
     slots: readonly CharacterSectionSlot[];
 };
 
-export type CardParts = { stable: string; volatile: string };
+export type CardParts = { stable: string; midTerm?: string; volatile: string };
 
 /** What the text around the lines depends on: the flow lane's heading and the trailing current-point anchor. */
 export type CardFrame = {
@@ -79,8 +79,12 @@ export type CardInput = {
 export type MemoryCard = CardParts & {
     type: "card";
     tokens: number;
-    /** True when split placement is enabled and at least one admitted item rendered into `stable`. */
+    /** True when split placement is enabled and at least one admitted item rendered into `stable` or `midTerm`. */
     hasPrefixItems: boolean;
+    /** True when split placement is enabled and at least one admitted item rendered into `stable` (`longTerm`). */
+    hasLongTermItems?: boolean;
+    /** True when split placement is enabled and at least one admitted item rendered into `midTerm`. */
+    hasMidTermItems?: boolean;
     items: MemoryManifestItem[];
     /** Runtime-only fragment metadata parallel to `items` when split items are present. */
     itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[];
@@ -391,10 +395,10 @@ function pushLine(map: Map<MemoryManifestLane, string[]>, lane: MemoryManifestLa
 function renderParts(
     lines: CardLines,
     { timeline = false, storyDate, currentTurn, volatileBeforeLastUser }: CardFrame = {},
-): CardParts & { hasPrefixItems: boolean } {
+): CardParts & { hasPrefixItems: boolean; hasLongTermItems?: boolean; hasMidTermItems?: boolean } {
     const anchor = anchorLine(storyDate, currentTurn);
     if (!volatileBeforeLastUser) {
-        const blocks = (part: keyof CardParts) =>
+        const blocks = (part: "stable" | "volatile") =>
             MEMORY_MANIFEST_LANES.filter((lane) => CARD_LANES[lane].part === part && lines.byLane.has(lane)).map(
                 (lane) =>
                     [
@@ -428,13 +432,18 @@ function renderParts(
             return [heading, ...map.get(lane)!].join("\n");
         });
     };
-    const stableBlocks = [...tierBlocks("longTerm"), ...tierBlocks("midTerm")];
+    const longTermBlocks = tierBlocks("longTerm");
+    const midTermBlocks = tierBlocks("midTerm");
     const volatileBlocks = tierBlocks("dynamic");
     if (anchor) volatileBlocks.push(anchor);
+    const midTerm = midTermBlocks.join("\n\n");
     return {
-        stable: [RULE_HEADER, ...stableBlocks].join("\n\n"),
+        stable: [RULE_HEADER, ...longTermBlocks].join("\n\n"),
+        ...(midTerm !== "" ? { midTerm } : {}),
         volatile: volatileBlocks.join("\n\n"),
-        hasPrefixItems: stableBlocks.length > 0,
+        hasPrefixItems: longTermBlocks.length > 0 || midTermBlocks.length > 0,
+        hasLongTermItems: longTermBlocks.length > 0,
+        hasMidTermItems: midTermBlocks.length > 0,
     };
 }
 
@@ -495,18 +504,23 @@ export async function cardLineTokens(
     return total > overhead ? total - overhead : total;
 }
 
-/** Count rendered stable and volatile parts as one system message each, without internal tracking tags. */
-export async function cardPartsTokens(tokenizer: MemoryTokenizer, { stable, volatile }: CardParts): Promise<number> {
+/** Count rendered stable, optional midTerm, and volatile parts as one system message each, without internal tracking tags. */
+export async function cardPartsTokens(
+    tokenizer: MemoryTokenizer,
+    { stable, midTerm, volatile }: CardParts,
+): Promise<number> {
     return (
-        (await cardTextTokens(tokenizer, stable)) + (volatile === "" ? 0 : await cardTextTokens(tokenizer, volatile))
+        (await cardTextTokens(tokenizer, stable)) +
+        (midTerm ? await cardTextTokens(tokenizer, midTerm) : 0) +
+        (volatile === "" ? 0 : await cardTextTokens(tokenizer, volatile))
     );
 }
 
-/** Render `items` into stable and volatile card parts using their lane, tier, and order. */
+/** Render `items` into stable, optional midTerm, and volatile card parts using their lane, tier, and order. */
 export function renderCardParts(
     items: readonly RenderableCardItem[],
     frame: CardFrame = {},
-): CardParts & { hasPrefixItems: boolean } {
+): CardParts & { hasPrefixItems: boolean; hasLongTermItems?: boolean; hasMidTermItems?: boolean } {
     return renderParts(linesOf(items), frame);
 }
 

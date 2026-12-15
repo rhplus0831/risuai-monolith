@@ -211,7 +211,11 @@ export function classifyPromptEntries(formated: readonly OpenAIChat[]): PromptBl
     let seenMemory = 0;
     return formated.map((chat, index): PromptBlockCategory => {
         if (isMemoryEntry(chat)) {
-            const isVolatile = seenHistory || (seenMemory > 0 && (lastUserIndex === -1 || index <= lastUserIndex));
+            const isVolatile =
+                seenHistory ||
+                (seenMemory > 0 &&
+                    ((lastUserIndex !== -1 && index === lastUserIndex - 1) ||
+                        (lastUserIndex === -1 && index === formated.length - 1)));
             seenMemory++;
             return isVolatile ? "memory_volatile" : "memory_prefix";
         }

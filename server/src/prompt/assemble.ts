@@ -1657,6 +1657,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     const memoryEntries = new Set<OpenAIChat>();
     /** Prefix memory entries carrying stable (`longTerm`/`midTerm`) items eligible for a dedicated cache point. */
     const prefixMemoryEntries = new Set<OpenAIChat>();
+    /** Long-term prefix memory entries (`RULE_HEADER` + `longTerm`) kept distinct from `midTerm` for cache boundaries. */
+    const longTermMemoryEntries = new Set<OpenAIChat>();
     /**
      * What each prompt entry carries, by identity, once a merge made it (`pushPrompts` merges into a
      * copy of the previous entry, since a later chat range can push that same object again).
@@ -2112,8 +2114,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 const { selected } = step;
                 chats = selected.chats;
-                if (selected.prefixMemory && selected.chats.length > 0) {
-                    prefixMemoryEntries.add(selected.chats[0]);
+                if (selected.prefixMemory && selected.prefixMemoryCount > 0) {
+                    const count = Math.min(selected.prefixMemoryCount, selected.chats.length);
+                    for (let i = 0; i < count; i++) {
+                        prefixMemoryEntries.add(selected.chats[i]);
+                    }
+                    if (selected.longTermPrefixMemory && selected.chats.length > 0) {
+                        longTermMemoryEntries.add(selected.chats[0]);
+                    }
                 }
                 currentTokens = selected.currentTokens;
                 for (const entry of selected.protectedEntries) {
@@ -2441,6 +2449,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     !last.cachePoint &&
                     !chat.cachePoint &&
                     !(chatSection === "history" && automaticCachePoints) &&
+                    !(longTermMemoryEntries.has(last) !== longTermMemoryEntries.has(chat)) &&
                     !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource))
                 ) {
                     const into = provenanceOf(last);
@@ -2461,6 +2470,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         }
                         if (prefixMemoryEntries.has(last)) {
                             prefixMemoryEntries.add(endf);
+                        }
+                        if (longTermMemoryEntries.has(last)) {
+                            longTermMemoryEntries.add(endf);
                         }
                     }
                     if (into || from) {
@@ -2489,6 +2501,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     }
                     if (prefixMemoryEntries.has(chat)) {
                         prefixMemoryEntries.add(endf);
+                    }
+                    if (longTermMemoryEntries.has(chat)) {
+                        longTermMemoryEntries.add(endf);
                     }
                 } else {
                     formated.push(chat);
@@ -2633,6 +2648,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                                 if (source) sourceOf.set(copy, source);
                                 if (memoryEntries.has(original)) memoryEntries.add(copy);
                                 if (prefixMemoryEntries.has(original)) prefixMemoryEntries.add(copy);
+                                if (longTermMemoryEntries.has(original)) longTermMemoryEntries.add(copy);
                                 if (protectedEntries.has(original)) protectedEntries.add(copy);
                                 if (bufferedCoveredEntries.has(original)) bufferedCoveredEntries.add(copy);
                                 return copy;
@@ -2649,6 +2665,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         memoryEntries.add(pmt[i]);
                         if (prefixMemoryEntries.has(memories[i])) {
                             prefixMemoryEntries.add(pmt[i]);
+                        }
+                        if (longTermMemoryEntries.has(memories[i])) {
+                            longTermMemoryEntries.add(pmt[i]);
                         }
                     }
                     applyPromptBlockRole(pmt, card.role2);
@@ -2735,6 +2754,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             provenance: provenance ? { ...provenance, sources: provenance.sources.slice() } : null,
             section: entrySections.get(chat),
             prefixMemory: prefixMemoryEntries.has(chat),
+            longTermMemory: longTermMemoryEntries.has(chat),
             bufferedCovered: bufferedCoveredEntries.has(chat),
         };
     });
@@ -2758,6 +2778,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             messageSourceById,
             entrySections,
             prefixMemoryEntries,
+            longTermMemoryEntries,
             bufferedCoveredEntries,
             bufferedCoveredSources,
         );
@@ -3047,15 +3068,20 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             firstHistoryIndex === -1 ? formated.length : firstHistoryIndex,
             volatileIndex === -1 ? formated.length : volatileIndex,
         );
+        let longTermAnchor: OpenAIChat | undefined;
         let memoryAnchor: OpenAIChat | undefined;
         for (let i = 0; i < prefixLimit; i++) {
             const chat = formated[i];
             if (chat !== anchor && prefixMemoryEntries.has(chat) && eligible(chat)) {
                 memoryAnchor = chat;
+                if (longTermMemoryEntries.has(chat)) {
+                    longTermAnchor = chat;
+                }
             }
         }
-        if (memoryAnchor) memoryAnchor.cachePoint = true;
-        const prefixMarkers = (staticMarked ? 1 : 0) + (memoryAnchor ? 1 : 0);
+        const chosenMemoryAnchor = longTermAnchor ?? memoryAnchor;
+        if (chosenMemoryAnchor) chosenMemoryAnchor.cachePoint = true;
+        const prefixMarkers = (staticMarked ? 1 : 0) + (chosenMemoryAnchor ? 1 : 0);
         const historyLimit = Math.min(3, Math.max(0, 4 - prefixMarkers));
         const history = formated
             .slice(0, volatileIndex === -1 ? formated.length : volatileIndex)
@@ -3341,12 +3367,14 @@ function traceEditedEntries(
         provenance: EntryProvenance | null;
         section: PromptSection | undefined;
         prefixMemory: boolean;
+        longTermMemory: boolean;
         bufferedCovered: boolean;
     }[],
     mergedProvenance: Map<OpenAIChat, EntryProvenance>,
     messageSourceById: ReadonlyMap<string, ContextSource>,
     entrySections: Map<OpenAIChat, PromptSection>,
     prefixMemoryEntries: Set<OpenAIChat>,
+    longTermMemoryEntries: Set<OpenAIChat>,
     bufferedCoveredEntries: Set<OpenAIChat>,
     bufferedCoveredSources: ReadonlySet<ContextSource>,
 ) {
@@ -3361,6 +3389,7 @@ function traceEditedEntries(
         const original = known.get(chat);
         if (original?.section) entrySections.set(chat, original.section);
         if (original?.prefixMemory) prefixMemoryEntries.add(chat);
+        if (original?.longTermMemory) longTermMemoryEntries.add(chat);
         const source = !isMemoryEntry(chat) && chat.memo !== undefined ? messageSourceById.get(chat.memo) : undefined;
         if (original?.bufferedCovered || (!original && source && bufferedCoveredSources.has(source))) {
             bufferedCoveredEntries.add(chat);
@@ -3399,6 +3428,7 @@ function traceEditedEntries(
         const matched = bySignature.take(signature) ?? sectionBySignature.take(signature);
         if (matched?.section) entrySections.set(chat, matched.section);
         if (matched?.prefixMemory) prefixMemoryEntries.add(chat);
+        if (matched?.longTermMemory) longTermMemoryEntries.add(chat);
         if (matched?.bufferedCovered) bufferedCoveredEntries.add(chat);
         const provenance =
             isMemoryEntry(chat) && !matched?.provenance?.memory

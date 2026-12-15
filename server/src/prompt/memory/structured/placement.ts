@@ -32,6 +32,8 @@ import {
     type CacheExpiryEstimate,
     type CommittedPrefixItem,
     type PlacementPolicy,
+    type PlacementRebuildReason,
+    type PlacementRebuildScope,
     type PlacementSnapshot,
 } from "./placementState.ts";
 
@@ -264,6 +266,43 @@ interface PrefixFlowBoundary {
     orderById: Map<string, number>;
 }
 
+function extractPrefixItems(included: readonly LaneItem[], tierFilter?: "longTerm" | "midTerm"): CommittedPrefixItem[] {
+    const prefixItems: CommittedPrefixItem[] = [];
+    for (const item of included) {
+        if (item.fragments && item.fragments.length > 0) {
+            for (const fragment of item.fragments) {
+                if (!isPrefixTier(fragment.tier)) continue;
+                if (tierFilter && fragment.tier !== tierFilter) continue;
+                prefixItems.push({
+                    key: placementItemKey(item.lane, item.id, item.reason, fragment.key),
+                    id: item.id,
+                    lane: item.lane,
+                    tier: fragment.tier,
+                    reason: item.reason,
+                    fragment: fragment.key,
+                    rawHash: lineHash(fragment.line),
+                    tokens: fragment.tokens,
+                    order: item.order,
+                });
+            }
+            continue;
+        }
+        if (!isPrefixTier(item.tier)) continue;
+        if (tierFilter && item.tier !== tierFilter) continue;
+        prefixItems.push({
+            key: placementItemKey(item.lane, item.id, item.reason),
+            id: item.id,
+            lane: item.lane,
+            tier: item.tier,
+            reason: item.reason,
+            rawHash: lineHash(item.line),
+            tokens: item.tokens,
+            order: item.order,
+        });
+    }
+    return prefixItems;
+}
+
 function buildPlacementSnapshot(
     included: readonly LaneItem[],
     rebuilt: boolean,
@@ -272,9 +311,28 @@ function buildPlacementSnapshot(
     previous?: PlacementSnapshot,
     flowBoundary?: PrefixFlowBoundary,
     cacheExpiryEstimate?: CacheExpiryEstimate,
+    options?: {
+        longTermRebuilt?: boolean;
+        midTermRebuilt?: boolean;
+        rebuildScope?: PlacementRebuildScope;
+        rebuildReason?: PlacementRebuildReason;
+    },
 ): PlacementSnapshot {
     const laneOrders = extractLaneOrders(included);
-    if (!rebuilt && previous) {
+    const longTermRebuilt = options?.longTermRebuilt ?? rebuilt;
+    const midTermRebuilt = options?.midTermRebuilt ?? rebuilt;
+    const rebuildScope: PlacementRebuildScope =
+        options?.rebuildScope ??
+        (longTermRebuilt && midTermRebuilt
+            ? "both"
+            : longTermRebuilt
+              ? "longTerm"
+              : midTermRebuilt
+                ? "midTerm"
+                : "none");
+    const rebuildReason: PlacementRebuildReason = options?.rebuildReason ?? (rebuilt ? "longTerm_changed" : "none");
+
+    if (!longTermRebuilt && !midTermRebuilt && previous) {
         return {
             prefixItems: previous.prefixItems,
             laneOrders,
@@ -292,42 +350,49 @@ function buildPlacementSnapshot(
             committedAt: now,
             compactionCount: previous.compactionCount,
             rebuilt: false,
+            longTermRebuilt: false,
+            midTermRebuilt: false,
+            rebuildScope: "none",
+            rebuildReason: "none",
             ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
             ...(previous.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
         };
     }
 
-    const prefixItems: CommittedPrefixItem[] = [];
-    for (const item of included) {
-        if (item.fragments && item.fragments.length > 0) {
-            for (const fragment of item.fragments) {
-                if (!isPrefixTier(fragment.tier)) continue;
-                prefixItems.push({
-                    key: placementItemKey(item.lane, item.id, item.reason, fragment.key),
-                    id: item.id,
-                    lane: item.lane,
-                    tier: fragment.tier,
-                    reason: item.reason,
-                    fragment: fragment.key,
-                    rawHash: lineHash(fragment.line),
-                    tokens: fragment.tokens,
-                    order: item.order,
-                });
-            }
-            continue;
-        }
-        if (!isPrefixTier(item.tier)) continue;
-        prefixItems.push({
-            key: placementItemKey(item.lane, item.id, item.reason),
-            id: item.id,
-            lane: item.lane,
-            tier: item.tier,
-            reason: item.reason,
-            rawHash: lineHash(item.line),
-            tokens: item.tokens,
-            order: item.order,
-        });
+    if (!longTermRebuilt && midTermRebuilt && previous) {
+        // Keep committed longTerm items verbatim and refresh only midTerm items from current selection.
+        const keptLongTerm = previous.prefixItems.filter((item) => item.tier === "longTerm");
+        const refreshedMidTerm = extractPrefixItems(included, "midTerm");
+        const prefixItems = [...keptLongTerm, ...refreshedMidTerm];
+        const prefixTokens = prefixItems.reduce((sum, item) => sum + item.tokens, 0);
+        const prefixFlowCount = prefixItems.filter((item) => item.lane === "flow" && item.reason === "timeline").length;
+        return {
+            prefixItems,
+            laneOrders,
+            prefixTokens,
+            prefixFlowCount,
+            ...(previous.maxSeenPrefixFlowOrder !== undefined
+                ? { maxSeenPrefixFlowOrder: previous.maxSeenPrefixFlowOrder }
+                : {}),
+            ...(previous.maxSeenPrefixFlowId !== undefined
+                ? { maxSeenPrefixFlowId: previous.maxSeenPrefixFlowId }
+                : {}),
+            ...(previous.seenPrefixFlowCount !== undefined
+                ? { seenPrefixFlowCount: previous.seenPrefixFlowCount }
+                : {}),
+            committedAt: now,
+            compactionCount: previous.compactionCount,
+            rebuilt: false,
+            longTermRebuilt: false,
+            midTermRebuilt: true,
+            rebuildScope: "midTerm",
+            rebuildReason,
+            ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+            ...(previous.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
+        };
     }
+
+    const prefixItems = extractPrefixItems(included);
     const prefixTokens = prefixItems.reduce((sum, item) => sum + item.tokens, 0);
     const prefixFlowCount = prefixItems.filter((item) => item.lane === "flow" && item.reason === "timeline").length;
     return {
@@ -343,6 +408,10 @@ function buildPlacementSnapshot(
         committedAt: now,
         compactionCount,
         rebuilt,
+        longTermRebuilt,
+        midTermRebuilt,
+        rebuildScope,
+        rebuildReason,
         ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
         ...(previous?.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
     };
@@ -643,115 +712,136 @@ export async function buildPlacedMemoryCard(
         }
     }
 
-    let prefixInvalidated = false;
-    const pinnedOptional: LaneItem[] = [];
+    let longTermInvalidated = false;
+    let midTermInvalidated = false;
+    const pinnedLongTermOptional: LaneItem[] = [];
+    const pinnedMidTermOptional: LaneItem[] = [];
     const committedFlowIds = new Set<string>();
     const committedFlowFullOrders: number[] = [];
     const committedFlowTitleOrders: number[] = [];
     const committedFlowOrderPairs: { prevOrder: number; currentOrder: number; id: string }[] = [];
-    const matchedPrevKeys = new Set<string>();
-    const pinnedFragmentSlotKeys = new Set<string>();
+    const matchedLongTermKeys = new Set<string>();
+    const matchedMidTermKeys = new Set<string>();
+    const pinnedLongTermSlotKeys = new Set<string>();
+    const pinnedMidTermSlotKeys = new Set<string>();
+
+    const prevLongTermItems = previous ? previous.prefixItems.filter((item) => item.tier === "longTerm") : [];
+    const prevMidTermItems = previous ? previous.prefixItems.filter((item) => item.tier === "midTerm") : [];
 
     if (previous && previous.prefixItems.length > 0) {
-        for (const prevItem of previous.prefixItems) {
-            if (prevItem.fragment !== undefined) {
-                const found =
-                    fragmentCandidateByKey.get(prevItem.key) ??
-                    (prevItem.lane === "pages"
-                        ? pagesFragmentBySlot.get(fragmentSlotKey(prevItem.lane, prevItem.id, prevItem.fragment))
-                        : undefined);
-                if (!found || !isPrefixTier(found.fragment.tier) || found.fragment.tier !== prevItem.tier) {
-                    prefixInvalidated = true;
-                    break;
-                }
-                if (prevItem.lane === "required" && found.item.order !== prevItem.order) {
-                    prefixInvalidated = true;
-                    break;
-                }
-                if (lineHash(found.fragment.line) !== prevItem.rawHash) {
-                    prefixInvalidated = true;
-                    break;
-                }
-                matchedPrevKeys.add(
-                    placementItemKey(found.item.lane, found.item.id, found.item.reason, found.fragment.key),
-                );
-                pinnedFragmentSlotKeys.add(fragmentSlotKey(found.item.lane, found.item.id, found.fragment.key));
-                if (prevItem.lane !== "required") {
-                    pinnedOptional.push({
-                        ...found.item,
-                        line: found.fragment.line,
-                        tokens: found.fragment.tokens,
-                        tier: found.fragment.tier,
-                        order: prevItem.order,
-                        fragments: [found.fragment],
-                    });
-                }
-                continue;
-            }
-
-            const candidate = candidateByKey.get(prevItem.key);
-            if (!candidate || !isPrefixTier(candidate.tier) || candidate.tier !== prevItem.tier) {
-                prefixInvalidated = true;
-                break;
-            }
-            if (prevItem.lane === "required" && candidate.order !== prevItem.order) {
-                prefixInvalidated = true;
-                break;
-            }
-            let verified: LaneItem | undefined;
-            if (lineHash(candidate.line) === prevItem.rawHash) {
-                verified = { ...candidate, order: prevItem.order };
-            } else if (candidate.plain && lineHash(candidate.plain.line) === prevItem.rawHash) {
-                verified = {
-                    ...candidate,
-                    line: candidate.plain.line,
-                    tokens: candidate.plain.tokens,
-                    order: prevItem.order,
-                };
-            }
-            if (!verified) {
-                prefixInvalidated = true;
-                break;
-            }
-            matchedPrevKeys.add(prevItem.key);
-            if (prevItem.lane !== "required") {
-                pinnedOptional.push(verified);
-                if (prevItem.lane === "flow") {
-                    committedFlowIds.add(prevItem.id);
-                    committedFlowOrderPairs.push({
-                        prevOrder: prevItem.order,
-                        currentOrder: candidate.order,
-                        id: prevItem.id,
-                    });
-                    if (prevItem.reason === "timeline") {
-                        committedFlowFullOrders.push(candidate.order);
-                    } else if (prevItem.reason === "recent") {
-                        committedFlowTitleOrders.push(candidate.order);
+        const validateTierItems = (
+            items: readonly CommittedPrefixItem[],
+            expectedTier: "longTerm" | "midTerm",
+            pinnedOut: LaneItem[],
+            matchedKeys: Set<string>,
+            pinnedSlotKeys: Set<string>,
+        ): boolean => {
+            for (const prevItem of items) {
+                if (prevItem.fragment !== undefined) {
+                    const found =
+                        fragmentCandidateByKey.get(prevItem.key) ??
+                        (prevItem.lane === "pages"
+                            ? pagesFragmentBySlot.get(fragmentSlotKey(prevItem.lane, prevItem.id, prevItem.fragment))
+                            : undefined);
+                    if (!found || found.fragment.tier !== expectedTier) {
+                        return true;
                     }
+                    if (prevItem.lane === "required" && found.item.order !== prevItem.order) {
+                        return true;
+                    }
+                    if (lineHash(found.fragment.line) !== prevItem.rawHash) {
+                        return true;
+                    }
+                    matchedKeys.add(
+                        placementItemKey(found.item.lane, found.item.id, found.item.reason, found.fragment.key),
+                    );
+                    pinnedSlotKeys.add(fragmentSlotKey(found.item.lane, found.item.id, found.fragment.key));
+                    if (prevItem.lane !== "required") {
+                        pinnedOut.push({
+                            ...found.item,
+                            line: found.fragment.line,
+                            tokens: found.fragment.tokens,
+                            tier: found.fragment.tier,
+                            order: prevItem.order,
+                            fragments: [found.fragment],
+                        });
+                    }
+                    continue;
                 }
-            }
-        }
-        if (!prefixInvalidated) {
-            for (const reqItem of reserved) {
-                if (reqItem.fragments && reqItem.fragments.length > 0) {
-                    for (const fragment of reqItem.fragments) {
-                        if (
-                            isPrefixTier(fragment.tier) &&
-                            !matchedPrevKeys.has(
-                                placementItemKey(reqItem.lane, reqItem.id, reqItem.reason, fragment.key),
-                            )
-                        ) {
-                            prefixInvalidated = true;
-                            break;
+
+                const candidate = candidateByKey.get(prevItem.key);
+                if (!candidate || candidate.tier !== expectedTier) {
+                    return true;
+                }
+                if (prevItem.lane === "required" && candidate.order !== prevItem.order) {
+                    return true;
+                }
+                let verified: LaneItem | undefined;
+                if (lineHash(candidate.line) === prevItem.rawHash) {
+                    verified = { ...candidate, order: prevItem.order };
+                } else if (candidate.plain && lineHash(candidate.plain.line) === prevItem.rawHash) {
+                    verified = {
+                        ...candidate,
+                        line: candidate.plain.line,
+                        tokens: candidate.plain.tokens,
+                        order: prevItem.order,
+                    };
+                }
+                if (!verified) {
+                    return true;
+                }
+                matchedKeys.add(prevItem.key);
+                if (prevItem.lane !== "required") {
+                    pinnedOut.push(verified);
+                    if (expectedTier === "longTerm" && prevItem.lane === "flow") {
+                        committedFlowIds.add(prevItem.id);
+                        committedFlowOrderPairs.push({
+                            prevOrder: prevItem.order,
+                            currentOrder: candidate.order,
+                            id: prevItem.id,
+                        });
+                        if (prevItem.reason === "timeline") {
+                            committedFlowFullOrders.push(candidate.order);
+                        } else if (prevItem.reason === "recent") {
+                            committedFlowTitleOrders.push(candidate.order);
                         }
                     }
-                    if (prefixInvalidated) break;
-                } else if (
-                    isPrefixTier(reqItem.tier) &&
-                    !matchedPrevKeys.has(placementItemKey(reqItem.lane, reqItem.id, reqItem.reason))
-                ) {
-                    prefixInvalidated = true;
-                    break;
+                }
+            }
+            return false;
+        };
+
+        longTermInvalidated = validateTierItems(
+            prevLongTermItems,
+            "longTerm",
+            pinnedLongTermOptional,
+            matchedLongTermKeys,
+            pinnedLongTermSlotKeys,
+        );
+        midTermInvalidated = validateTierItems(
+            prevMidTermItems,
+            "midTerm",
+            pinnedMidTermOptional,
+            matchedMidTermKeys,
+            pinnedMidTermSlotKeys,
+        );
+
+        for (const reqItem of reserved) {
+            if (reqItem.fragments && reqItem.fragments.length > 0) {
+                for (const fragment of reqItem.fragments) {
+                    const key = placementItemKey(reqItem.lane, reqItem.id, reqItem.reason, fragment.key);
+                    if (fragment.tier === "longTerm" && !matchedLongTermKeys.has(key)) {
+                        longTermInvalidated = true;
+                    } else if (fragment.tier === "midTerm" && !matchedMidTermKeys.has(key)) {
+                        midTermInvalidated = true;
+                    }
+                }
+            } else {
+                const key = placementItemKey(reqItem.lane, reqItem.id, reqItem.reason);
+                if (reqItem.tier === "longTerm" && !matchedLongTermKeys.has(key)) {
+                    longTermInvalidated = true;
+                } else if (reqItem.tier === "midTerm" && !matchedMidTermKeys.has(key)) {
+                    midTermInvalidated = true;
                 }
             }
         }
@@ -765,22 +855,22 @@ export async function buildPlacedMemoryCard(
     // Validate committed flow relative order and resolve the previous boundary by stable event id
     // so suppressing or retracting an earlier event never shifts out a newly settled event.
     let resolvedBoundaryOrder: number | undefined;
-    if (previous && previous.prefixItems.length > 0 && !prefixInvalidated) {
+    if (previous && prevLongTermItems.length > 0 && !longTermInvalidated) {
         const sortedCommittedFlow = committedFlowOrderPairs.toSorted(
             (a, b) => a.prevOrder - b.prevOrder || byCodePoint(a.id, b.id),
         );
         for (let i = 1; i < sortedCommittedFlow.length; i++) {
             if (sortedCommittedFlow[i].currentOrder < sortedCommittedFlow[i - 1].currentOrder) {
-                prefixInvalidated = true;
+                longTermInvalidated = true;
                 break;
             }
         }
-        if (!prefixInvalidated) {
+        if (!longTermInvalidated) {
             if (previous.maxSeenPrefixFlowId !== undefined) {
                 const boundaryOrder = flowBoundary.orderById.get(previous.maxSeenPrefixFlowId);
                 if (boundaryOrder === undefined) {
                     // Boundary event disappeared or moved out of prefix: safely rebuild.
-                    prefixInvalidated = true;
+                    longTermInvalidated = true;
                 } else {
                     resolvedBoundaryOrder = boundaryOrder;
                     let countAtOrBeforeBoundary = 0;
@@ -793,18 +883,18 @@ export async function buildPlacedMemoryCard(
                                 !committedFlowIds.has(id)
                             ) {
                                 // An event was inserted or unsuppressed inside the committed timeline span.
-                                prefixInvalidated = true;
+                                longTermInvalidated = true;
                                 break;
                             }
                         }
                     }
                     if (
-                        !prefixInvalidated &&
+                        !longTermInvalidated &&
                         previous.seenPrefixFlowCount !== undefined &&
                         countAtOrBeforeBoundary > previous.seenPrefixFlowCount
                     ) {
                         // An earlier event was inserted before the previous boundary.
-                        prefixInvalidated = true;
+                        longTermInvalidated = true;
                     }
                 }
             } else if (previous.maxSeenPrefixFlowOrder !== undefined) {
@@ -828,48 +918,80 @@ export async function buildPlacedMemoryCard(
         return true;
     };
 
-    // Identify newly settled optional prefix candidates since the last committed prefix.
-    let stagedCount = 0;
-    let stagedTokens = 0;
+    // Identify newly settled longTerm and midTerm candidates separately so midTerm churn never forces a longTerm rebuild.
+    let stagedLongTermCount = 0;
+    let stagedLongTermTokens = 0;
+    let stagedMidTermCount = 0;
+    let stagedMidTermTokens = 0;
     let newFlowFullCount = 0;
     const stagedFlowFullIds = new Set<string>();
 
-    if (previous && previous.prefixItems.length > 0 && !prefixInvalidated) {
+    if (previous && previous.prefixItems.length > 0 && !longTermInvalidated) {
         for (const lane of spending) {
             if (lane.target <= 0) continue;
             if (lane.lane === "flow" && lane.flow?.timeline) {
                 for (const candidate of lane.flow.full) {
                     if (!isNewlySettledPrefixFlow(candidate)) continue;
-                    stagedCount++;
-                    stagedTokens += candidate.tokens;
+                    if (candidate.tier === "longTerm") {
+                        stagedLongTermCount++;
+                        stagedLongTermTokens += candidate.tokens;
+                    } else {
+                        stagedMidTermCount++;
+                        stagedMidTermTokens += candidate.tokens;
+                    }
                     newFlowFullCount++;
                     stagedFlowFullIds.add(candidate.id);
                 }
             } else if (lane.lane === "flow") {
                 for (const candidate of lane.items) {
                     if (!isNewlySettledPrefixFlow(candidate)) continue;
-                    stagedCount++;
-                    stagedTokens += candidate.tokens;
+                    if (candidate.tier === "longTerm") {
+                        stagedLongTermCount++;
+                        stagedLongTermTokens += candidate.tokens;
+                    } else {
+                        stagedMidTermCount++;
+                        stagedMidTermTokens += candidate.tokens;
+                    }
                 }
             } else {
                 for (const candidate of lane.items) {
                     if (candidate.fragments && candidate.fragments.length > 0) {
                         for (const fragment of candidate.fragments) {
-                            if (!isPrefixTier(fragment.tier)) continue;
-                            if (
-                                pinnedFragmentSlotKeys.has(fragmentSlotKey(candidate.lane, candidate.id, fragment.key))
-                            ) {
-                                continue;
+                            if (fragment.tier === "longTerm") {
+                                if (
+                                    pinnedLongTermSlotKeys.has(
+                                        fragmentSlotKey(candidate.lane, candidate.id, fragment.key),
+                                    )
+                                ) {
+                                    continue;
+                                }
+                                stagedLongTermCount++;
+                                stagedLongTermTokens += fragment.tokens;
+                            } else if (fragment.tier === "midTerm") {
+                                if (
+                                    !midTermInvalidated &&
+                                    pinnedMidTermSlotKeys.has(
+                                        fragmentSlotKey(candidate.lane, candidate.id, fragment.key),
+                                    )
+                                ) {
+                                    continue;
+                                }
+                                stagedMidTermCount++;
+                                stagedMidTermTokens += fragment.tokens;
                             }
-                            stagedCount++;
-                            stagedTokens += fragment.tokens;
                         }
                         continue;
                     }
-                    if (!isPrefixTier(candidate.tier)) continue;
-                    if (matchedPrevKeys.has(placementItemKey(candidate.lane, candidate.id, candidate.reason))) continue;
-                    stagedCount++;
-                    stagedTokens += candidate.tokens;
+                    const key = placementItemKey(candidate.lane, candidate.id, candidate.reason);
+                    if (candidate.tier === "longTerm") {
+                        if (matchedLongTermKeys.has(key)) continue;
+                        stagedLongTermCount++;
+                        stagedLongTermTokens += candidate.tokens;
+                    } else if (candidate.tier === "midTerm") {
+                        if (!midTermInvalidated && matchedMidTermKeys.has(key)) continue;
+                        stagedMidTermCount++;
+                        stagedMidTermTokens += candidate.tokens;
+                    }
                 }
             }
         }
@@ -877,24 +999,42 @@ export async function buildPlacedMemoryCard(
 
     const totalFlowCount = (previous?.prefixFlowCount ?? 0) + newFlowFullCount;
     const effectiveFlushTokens = Math.min(policy.prefixFlushTokens, Math.max(256, Math.floor(maximum * 0.25)));
-
-    const canTryFastReuse =
+    const longTermFlushDue =
+        stagedLongTermCount >= policy.prefixFlushItems || stagedLongTermTokens >= effectiveFlushTokens;
+    const midTermFlushDue =
+        !midTermInvalidated &&
+        (stagedMidTermCount >= policy.prefixFlushItems || stagedMidTermTokens >= effectiveFlushTokens);
+    const hasPreviousLongTerm = prevLongTermItems.length > 0;
+    const hasPreviousMidTerm = prevMidTermItems.length > 0;
+    // Reuse longTerm prefix whenever longTerm itself is still valid and under flush/high-water bounds,
+    // even if midTerm changed or dropped (refreshing midTerm in place without touching longTerm).
+    const canTryLongTermReuse =
         !forceRebuild &&
         previous !== undefined &&
-        previous.prefixItems.length > 0 &&
-        !prefixInvalidated &&
-        stagedCount < policy.prefixFlushItems &&
-        stagedTokens < effectiveFlushTokens &&
+        (hasPreviousLongTerm || (hasPreviousMidTerm && stagedLongTermCount === 0)) &&
+        !longTermInvalidated &&
+        !longTermFlushDue &&
         totalFlowCount <= policy.flowHighWaterCount;
+    const reuseMidTerm = canTryLongTermReuse && !midTermInvalidated && !midTermFlushDue;
 
-    if (canTryFastReuse) {
+    let fellBackForBudget = false;
+    if (canTryLongTermReuse) {
+        const pinnedOptional = reuseMidTerm
+            ? [...pinnedLongTermOptional, ...pinnedMidTermOptional]
+            : [...pinnedLongTermOptional];
+        const pinnedSlotKeys = reuseMidTerm
+            ? new Set([...pinnedLongTermSlotKeys, ...pinnedMidTermSlotKeys])
+            : pinnedLongTermSlotKeys;
         const pinnedKeySet = new Set(pinnedOptional.map(itemPlacementKey));
         const pinnedOptionalItemKeys = new Set(pinnedOptional.map(itemKey));
         const pinnedFullFlowIds = new Set(
             pinnedOptional.filter((item) => item.lane === "flow" && item.reason === "timeline").map((item) => item.id),
         );
-        const stageDynamic = (item: LaneItem): LaneItem =>
-            isPrefixTier(item.tier) ? { ...item, tier: "dynamic" } : item;
+        const stageForReuse = (item: LaneItem): LaneItem => {
+            if (item.tier === "longTerm") return { ...item, tier: "dynamic" };
+            if (item.tier === "midTerm" && reuseMidTerm) return { ...item, tier: "dynamic" };
+            return item;
+        };
 
         const fastSpending: Lane[] = spending.map((lane) => {
             if (lane.lane === "flow" && lane.flow?.timeline) {
@@ -905,7 +1045,7 @@ export async function buildPlacedMemoryCard(
                             !committedFlowIds.has(item.id) &&
                             (!isPrefixTier(item.tier) || isNewlySettledPrefixFlow(item)),
                     )
-                    .map(stageDynamic);
+                    .map(stageForReuse);
                 const items = lane.items
                     .filter(
                         (item) =>
@@ -913,7 +1053,7 @@ export async function buildPlacedMemoryCard(
                             !committedFlowIds.has(item.id) &&
                             (!isPrefixTier(item.tier) || isNewlySettledPrefixFlow(item)),
                     )
-                    .map(stageDynamic);
+                    .map(stageForReuse);
                 return { ...lane, items, flow: { ...lane.flow, full } };
             }
             if (lane.lane === "flow") {
@@ -924,25 +1064,28 @@ export async function buildPlacedMemoryCard(
                             !committedFlowIds.has(item.id) &&
                             (!isPrefixTier(item.tier) || isNewlySettledPrefixFlow(item)),
                     )
-                    .map(stageDynamic);
+                    .map(stageForReuse);
                 return { ...lane, items };
             }
             const items = lane.items.flatMap((item): LaneItem[] => {
                 if (item.fragments && item.fragments.length > 0) {
                     const remaining = item.fragments
-                        .filter(
-                            (fragment) =>
-                                !pinnedFragmentSlotKeys.has(fragmentSlotKey(item.lane, item.id, fragment.key)),
-                        )
-                        .map((fragment) =>
-                            isPrefixTier(fragment.tier) ? { ...fragment, tier: "dynamic" as const } : fragment,
-                        );
+                        .filter((fragment) => !pinnedSlotKeys.has(fragmentSlotKey(item.lane, item.id, fragment.key)))
+                        .map((fragment) => {
+                            if (fragment.tier === "longTerm") {
+                                return { ...fragment, tier: "dynamic" as const };
+                            }
+                            if (fragment.tier === "midTerm" && reuseMidTerm) {
+                                return { ...fragment, tier: "dynamic" as const };
+                            }
+                            return fragment;
+                        });
                     if (remaining.length === 0) return [];
                     const tokens = remaining.reduce((sum, fragment) => sum + fragment.tokens, 0);
                     return [{ ...item, tier: "dynamic", tokens, fragments: remaining }];
                 }
                 if (pinnedKeySet.has(placementItemKey(item.lane, item.id, item.reason))) return [];
-                return [stageDynamic(item)];
+                return [stageForReuse(item)];
             });
             return { ...lane, items };
         });
@@ -1005,12 +1148,11 @@ export async function buildPlacedMemoryCard(
                     pinnedKeySet,
                 );
 
-                let fastFits = false;
                 while (included.length > 0) {
                     const parts = renderCardParts(included, frame);
                     const whole = await cardPartsTokens(tokenizer, parts);
                     if (whole <= maximum) {
-                        fastFits = true;
+                        const midTermRebuilt = !reuseMidTerm;
                         return {
                             type: "card",
                             ...parts,
@@ -1026,6 +1168,16 @@ export async function buildPlacedMemoryCard(
                                 previous,
                                 undefined,
                                 cacheExpiryEstimate,
+                                {
+                                    longTermRebuilt: false,
+                                    midTermRebuilt,
+                                    rebuildScope: midTermRebuilt ? "midTerm" : "none",
+                                    rebuildReason: midTermRebuilt
+                                        ? midTermInvalidated
+                                            ? "midTerm_changed"
+                                            : "midTerm_flush"
+                                        : "none",
+                                },
                             ),
                         };
                     }
@@ -1044,21 +1196,35 @@ export async function buildPlacedMemoryCard(
                     }
                     spend.find((row) => row.lane === popped.lane)!.spent -= popped.tokens;
                 }
-                if (fastFits) {
-                    // Unreachable: handled by return above.
-                }
             }
         }
+        fellBackForBudget = true;
     }
 
-    // Batch compaction / rebuild path.
+    const rebuildReason: PlacementRebuildReason = !previous
+        ? "initial"
+        : forceRebuild
+          ? cacheExpiryEstimate?.expired
+              ? "ttl_expired"
+              : "forced"
+          : longTermInvalidated
+            ? "longTerm_changed"
+            : totalFlowCount > policy.flowHighWaterCount
+              ? "flow_high_water"
+              : longTermFlushDue
+                ? "longTerm_flush"
+                : fellBackForBudget
+                  ? "budget_pressure"
+                  : "longTerm_changed";
+
+    // Batch compaction / rebuild path (longTerm rebuild).
     const flowLane = spending.find(({ lane }) => lane === "flow");
     const evictFlowToLowWater =
         flowLane?.flow?.timeline === true &&
         ((forceRebuild && flowLane.flow.full.length > policy.flowLowWaterCount) ||
             (!previous && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
             totalFlowCount > policy.flowHighWaterCount ||
-            (prefixInvalidated && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
+            (longTermInvalidated && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
             (policy.coalesceMaintenance &&
                 previous !== undefined &&
                 flowLane.flow.full.length > policy.flowLowWaterCount));
@@ -1066,7 +1232,7 @@ export async function buildPlacedMemoryCard(
         !evictFlowToLowWater &&
         flowLane?.flow?.timeline === true &&
         previous !== undefined &&
-        !prefixInvalidated &&
+        !longTermInvalidated &&
         flowLane.flow.full.length >= policy.flowHighWaterCount &&
         minCommittedFullOrder !== undefined;
 
@@ -1168,15 +1334,27 @@ export async function buildPlacedMemoryCard(
         spend.unshift({ lane: "required", target: required.target, spent: reservedTokens });
     }
 
+    const hadLongTerm = hasPreviousLongTerm;
     const hadPrefix = (previous?.prefixItems.length ?? 0) > 0;
-    const nextCompactionCount = hadPrefix ? previous!.compactionCount + 1 : (previous?.compactionCount ?? 0);
+    const nextCompactionCount = hadLongTerm ? previous!.compactionCount + 1 : (previous?.compactionCount ?? 0);
 
     while (included.length > 0) {
         const parts = renderCardParts(included, frame);
         const whole = await cardPartsTokens(tokenizer, parts);
         if (whole <= maximum) {
-            const hasPrefix = included.some(hasPrefixContent);
-            const rebuilt = hasPrefix || hadPrefix;
+            const hasLongTerm = parts.hasLongTermItems === true;
+            const hasMidTerm = parts.hasMidTermItems === true;
+            const longTermRebuilt = hasLongTerm || hadLongTerm;
+            const midTermRebuilt = hasMidTerm || hasPreviousMidTerm;
+            const rebuilt = longTermRebuilt;
+            const rebuildScope: PlacementRebuildScope =
+                longTermRebuilt && midTermRebuilt
+                    ? "both"
+                    : longTermRebuilt
+                      ? "longTerm"
+                      : midTermRebuilt
+                        ? "midTerm"
+                        : "none";
             const placement = buildPlacementSnapshot(
                 included,
                 rebuilt,
@@ -1185,6 +1363,12 @@ export async function buildPlacedMemoryCard(
                 previous,
                 flowBoundary,
                 cacheExpiryEstimate,
+                {
+                    longTermRebuilt,
+                    midTermRebuilt,
+                    rebuildScope,
+                    rebuildReason: rebuilt || midTermRebuilt ? rebuildReason : "none",
+                },
             );
             return {
                 type: "card",
@@ -1212,12 +1396,25 @@ export async function buildPlacedMemoryCard(
 
     const emptyPlacement = buildPlacementSnapshot(
         [],
-        hadPrefix,
+        hadLongTerm,
         nextCompactionCount,
         now,
         previous,
         flowBoundary,
         cacheExpiryEstimate,
+        {
+            longTermRebuilt: hadLongTerm,
+            midTermRebuilt: hasPreviousMidTerm,
+            rebuildScope:
+                hadLongTerm && hasPreviousMidTerm
+                    ? "both"
+                    : hadLongTerm
+                      ? "longTerm"
+                      : hasPreviousMidTerm
+                        ? "midTerm"
+                        : "none",
+            rebuildReason: hadPrefix ? rebuildReason : "none",
+        },
     );
     return {
         type: "card",
@@ -1225,11 +1422,13 @@ export async function buildPlacedMemoryCard(
         volatile: "",
         tokens: 0,
         hasPrefixItems: false,
+        hasLongTermItems: false,
+        hasMidTermItems: false,
         items: [],
         excluded,
         spend,
         placement: emptyPlacement,
-        ...(hadPrefix && previous
+        ...(hadLongTerm && previous
             ? {
                   placementRebuildDetail: computeRebuildDetail(
                       previous,

@@ -144,11 +144,17 @@ describe("structured memory tier placement", () => {
             });
 
             expect(card.hasPrefixItems).toBe(true);
+            expect(card.hasLongTermItems).toBe(true);
+            expect(card.hasMidTermItems).toBe(true);
             expect(card.stable).toBe(
                 [
                     RULE_HEADER,
                     "Current facts:\n[m:charter] Charter | overview: Rules",
                     `${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached the gate.`,
+                ].join("\n\n"),
+            );
+            expect(card.midTerm).toBe(
+                [
                     "Recent events:\n[m:flow:e2] Turn 2: Pact: Sealed the deal.",
                     "Ongoing details:\n[m:midPage] Guild | overview: Merchants",
                 ].join("\n\n"),
@@ -254,9 +260,10 @@ describe("structured memory tier placement", () => {
                 volatileBeforeLastUser: true,
             });
             expect(timelineCard.hasPrefixItems).toBe(true);
-            expect(timelineCard.stable).toBe(
-                `${RULE_HEADER}\n\n${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached.`,
-            );
+            expect(timelineCard.hasLongTermItems).toBe(false);
+            expect(timelineCard.hasMidTermItems).toBe(true);
+            expect(timelineCard.stable).toBe(RULE_HEADER);
+            expect(timelineCard.midTerm).toBe(`${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached.`);
             expect(timelineCard.volatile).toBe("Recent events:\n[m:flow:e2] Turn 2: Pact: Sealed.");
 
             const titleOnlyLanes: Lane<LaneCandidate>[] = [

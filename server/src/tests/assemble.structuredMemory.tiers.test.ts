@@ -652,10 +652,11 @@ describe("split character fragment verification, context reports, and preview in
 
         expect(result.texts.join("\n")).not.toContain("[m:");
         expect(result.texts[1]).toContain("Ada | identity: Harbor archivist | abilities: - Cartography:");
-        expect(result.texts[1]).toContain("Ada | inventory: - Brass Key:");
+        expect(result.texts[1]).not.toContain("Ada | inventory: - Brass Key:");
+        expect(result.texts[2]).toContain("Ada | inventory: - Brass Key:");
         expect(result.texts.at(-2)).toContain("Ada | currentState: Inspecting the sluice gate | condition: - Fatigue:");
-        // [0] static, [1] stable memory, [2..5] m1..m4, [6] volatile memory, [7] m5
-        expect(result.memoryBlock).toEqual([1, 6]);
+        // [0] static, [1] longTerm memory, [2] midTerm memory, [3..6] m1..m4, [7] volatile memory, [8] m5
+        expect(result.memoryBlock).toEqual([1, 2, 7]);
 
         const parsed = parseContextReport(result.report);
         expect(parsed).not.toBeNull();
@@ -700,13 +701,13 @@ describe("split character fragment verification, context reports, and preview in
                 ] as Options["template"],
             };
 
-            // Case 1: editRequest drops volatile while stable survives.
+            // Case 1: editRequest drops volatile while longTerm and midTerm survive.
             const droppedVolatile = await structuredAssembly({
                 ...baseOptions,
                 editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ada#dynamic]")),
             }).run();
             expect(droppedVolatile.texts.join("\n")).not.toContain("[m:");
-            expect(droppedVolatile.memoryBlock).toEqual([1]);
+            expect(droppedVolatile.memoryBlock).toEqual([1, 2]);
             const parsedDropVolatile = parseContextReport(droppedVolatile.report);
             expect(parsedDropVolatile).not.toBeNull();
             expect(cardStage(parsedDropVolatile!)).toEqual({ stage: "card", reason: "partial" });
@@ -715,13 +716,17 @@ describe("split character fragment verification, context reports, and preview in
             expect(adaDropVolatile.verified).toBe(false);
             expect(adaDropVolatile.slots?.included).toEqual(["identity", "abilities", "inventory"]);
 
-            // Case 2: editRequest drops stable while volatile survives.
+            // Case 2: editRequest drops longTerm and midTerm prefix entries while volatile survives.
             const droppedStable = await structuredAssembly({
                 ...baseOptions,
-                editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ada#longTerm]")),
+                editRequest: (entries) =>
+                    entries.filter(
+                        (entry) =>
+                            !entry.content.includes("[m:ada#longTerm]") && !entry.content.includes("[m:ada#midTerm]"),
+                    ),
             }).run();
             expect(droppedStable.texts.join("\n")).not.toContain("[m:");
-            // Stable entry removed -> volatile shifts one index earlier ([0]=static, [1..4]=m1..m4, [5]=volatile, [6]=m5).
+            // Prefix entries removed -> volatile shifts earlier ([0]=static, [1..4]=m1..m4, [5]=volatile, [6]=m5).
             expect(droppedStable.memoryBlock).toEqual([5]);
             const parsedDropStable = parseContextReport(droppedStable.report);
             expect(parsedDropStable).not.toBeNull();
@@ -731,17 +736,10 @@ describe("split character fragment verification, context reports, and preview in
             expect(adaDropStable.verified).toBe(false);
             expect(adaDropStable.slots?.included).toEqual(["currentState", "condition"]);
 
-            // Case 3: editRequest drops only the midTerm line inside stable (longTerm + dynamic survive).
+            // Case 3: editRequest drops only the midTerm entry (longTerm + dynamic survive).
             const droppedMidTermLine = await structuredAssembly({
                 ...baseOptions,
-                editRequest: (entries) =>
-                    entries.map((entry) => ({
-                        ...entry,
-                        content: entry.content
-                            .split("\n")
-                            .filter((line) => !line.includes("[m:ada#midTerm]"))
-                            .join("\n"),
-                    })),
+                editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ada#midTerm]")),
             }).run();
             expect(droppedMidTermLine.texts.join("\n")).not.toContain("[m:");
             expect(droppedMidTermLine.memoryBlock).toEqual([1, 6]);
@@ -780,15 +778,15 @@ describe("split character fragment verification, context reports, and preview in
                 laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
             template: [{ type: "memory" }, CHAT_CARD],
-            // Mark only the stable memory entry removable and add non-removable padding so final token recheck
-            // clears stable after takeItemTags while leaving volatile intact.
+            // Mark only the prefix memory entries removable and add non-removable padding so final token recheck
+            // clears longTerm and midTerm after takeItemTags while leaving volatile intact.
             editRequest: (entries) => [
                 ...entries.map((entry) =>
-                    entry.content.includes("[m:ada#longTerm]")
+                    entry.content.includes("[m:ada#longTerm]") || entry.content.includes("[m:ada#midTerm]")
                         ? { ...entry, removable: true }
                         : { ...entry, removable: false },
                 ),
-                { role: "system", content: "P".repeat(900), removable: false },
+                { role: "system", content: "P".repeat(1000), removable: false },
             ],
         });
         assembly.chat.firstMessageDisabled = true;
@@ -1430,5 +1428,99 @@ describe("structured memory raw history buffer and final token recheck", () => {
         // Placement must drop the unsent longTerm fragment so the next send does not reuse a missing prefix.
         expect(result.memoryPlacement?.prefixItems).toEqual([]);
         expect(result.memoryPlacement?.prefixTokens).toBe(0);
+    });
+
+    it("keeps longTerm block and its Claude cache_control breakpoint byte-identical when midTerm changes, across automatic, manual cache, sendChatAsSystem, and tool replay", async () => {
+        const adaV1 = makeSplitCharacter("ada", "Ada", "always");
+        const adaV2: MemoryPage = {
+            ...adaV1,
+            entries: adaV1.entries!.map((entry) =>
+                entry.slot === "inventory" ? { ...entry, text: "Cracked silver compass (updated)" } : entry,
+            ),
+        };
+        const buildTurn = async (
+            ada: MemoryPage,
+            previous: PlacementSnapshot | undefined,
+            opts: {
+                template?: Options["template"];
+                sendChatAsSystem?: boolean;
+                automaticCachePoint?: boolean;
+            } = {},
+        ) =>
+            structuredAssembly({
+                greeting: "",
+                messages: fiveMessages,
+                records: storedRecords({ pages: [ada], stage: ["ada"] }),
+                settings: { laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } },
+                placement: { previous },
+                db: {
+                    automaticCachePoint: opts.automaticCachePoint ?? true,
+                    aiModel: "claude-sonnet-4-5-20250929",
+                },
+                promptSettings: opts.sendChatAsSystem ? { sendChatAsSystem: true, trimStartNewChat: true } : undefined,
+                template: opts.template ?? [
+                    { type: "plain", type2: "main", role: "system", text: "Stable rules" },
+                    { type: "memory" },
+                    CHAT_CARD,
+                ],
+            }).run();
+
+        // 1. Automatic cache points: Turn 1 -> Turn 2 with inventory (midTerm) mutation.
+        const t1 = await buildTurn(adaV1, undefined);
+        const t2 = await buildTurn(adaV2, t1.memoryPlacement);
+
+        expect(t2.memoryPlacement?.rebuilt).toBe(false);
+        expect(t2.memoryPlacement?.longTermRebuilt).toBe(false);
+        expect(t2.memoryPlacement?.midTermRebuilt).toBe(true);
+        expect(t2.memoryPlacement?.rebuildScope).toBe("midTerm");
+        expect(t2.memoryPlacement?.rebuildReason).toBe("midTerm_changed");
+        // [0] static, [1] longTerm (marked!), [2] midTerm (updated!), [3..6] m1..m4, [7] volatile, [8] m5
+        expect(t2.texts[1]).toBe(t1.texts[1]);
+        expect(t2.texts[2]).toContain("Cracked silver compass (updated)");
+        expect(t2.texts[2]).not.toContain("Opens the north canal lock");
+        expect(markedIndexes(t1.formated)).toEqual([0, 1, 5, 6]);
+        expect(markedIndexes(t2.formated)).toEqual([0, 1, 5, 6]);
+
+        // Verify through the real Claude adapter + limitCacheControls that system[0..1] (including longTerm cache_control) match byte-for-byte.
+        const llmRecords = makeRecords({
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            secrets: { claudeAPIKey: SECRETS.claudeAPIKey },
+        });
+        const { registry, calls } = requestHarness(llmRecords, () => json({ content: [{ type: "text", text: "ok" }] }));
+        try {
+            await runRequest(registry, requestBody({ formated: t1.formated.map((e) => ({ ...e })) }));
+            await runRequest(registry, requestBody({ formated: t2.formated.map((e) => ({ ...e })) }));
+            expect(calls).toHaveLength(2);
+            const sent1 = JSON.parse(calls[0].body);
+            const sent2 = JSON.parse(calls[1].body);
+            expect(getClaudeCacheControls(sent1).length).toBeLessThanOrEqual(4);
+            expect(getClaudeCacheControls(sent2).length).toBeLessThanOrEqual(4);
+            expect(sent1.system).toHaveLength(3);
+            expect(sent2.system).toHaveLength(3);
+            // static + longTerm (indices 0 and 1) are byte-identical and end with cache_control!
+            expect(sent2.system.slice(0, 2)).toEqual(sent1.system.slice(0, 2));
+            expect(sent2.system[1].cache_control).toEqual({ type: "ephemeral" });
+            expect(sent2.system[2].text).toContain("Cracked silver compass (updated)");
+            expect(sent2.system[2].cache_control).toBeUndefined();
+        } finally {
+            await registry.dispose();
+        }
+
+        // 2. Manual cache card + sendChatAsSystem: automatic cache points stay off (zero collision, <= 4 breakpoints).
+        const manual = await buildTurn(adaV2, t1.memoryPlacement, {
+            sendChatAsSystem: true,
+            automaticCachePoint: true,
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "Stable rules" },
+                { type: "memory" },
+                { type: "cache", name: "manual", depth: 1, role: "all" },
+                CHAT_CARD,
+            ],
+        });
+        const manualWire = toClaudeWireBody(manual.formated, "claude-sonnet-4-5-20250929");
+        limitCacheControls(manualWire);
+        expect(getClaudeCacheControls(manualWire).length).toBeLessThanOrEqual(4);
+        // Only the manual cache marker is set (depth 1 right after memory).
+        expect(markedIndexes(manual.formated)).toHaveLength(1);
     });
 });

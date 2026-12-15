@@ -1180,4 +1180,110 @@ describe("Pass 2 evidence rebuild and rollback safety with coalescing", () => {
         expect(discarded.placement?.rawBufferTrimmed).toBe(true);
         expect(discarded.placement?.rawBufferTrimCount).toBe(1);
     });
+
+    it("refreshes midTerm in place on midTerm changes/drops without compacting longTerm timeline or force-trimming rawBuffer", async () => {
+        const allSpec = [
+            { id: "m1", role: "user" as const, text: "Turn 1 user AAAAAAAAAAAAA" },
+            { id: "m2", role: "char" as const, text: "Turn 1 char BBBBBBBBBBBBB" },
+            { id: "m3", role: "user" as const, text: "Turn 2 user CCCCCCCCCCCCC" },
+            { id: "m4", role: "char" as const, text: "Turn 2 char DDDDDDDDDDDDD" },
+            { id: "m5", role: "user" as const, text: "Turn 3 user EEEEEEEEEEEEE" },
+            { id: "m6", role: "char" as const, text: "Turn 3 char FFFFFFFFFFFFF" },
+            { id: "m7", role: "user" as const, text: "Turn 4 user GGGGGGGGGGGGG" },
+        ];
+        const t1Data = makeMessages(allSpec.slice(0, 5));
+        const t2Data = makeMessages(allSpec);
+        const e1 = makeEventFor("e1", t2Data.messages, ["m1", "m2"], { summary: "First event" });
+        const e2 = makeEventFor("e2", t2Data.messages, ["m3", "m4"], { summary: "Second event" });
+        const makeAda = (invText?: string): MemoryPage =>
+            page("ada", {
+                type: "character",
+                title: "Ada",
+                contextMode: "always",
+                sections: [section("identity", "Harbor archivist"), section("currentState", "On watch")],
+                entries: invText
+                    ? [
+                          {
+                              id: "inv-1",
+                              slot: "inventory",
+                              label: "Key",
+                              text: invText,
+                              pinned: true,
+                              updatedAt: 1,
+                              provenance: [],
+                              sources: [],
+                              locked: false,
+                          },
+                      ]
+                    : [],
+            });
+        const policy: Partial<PlacementPolicy> = {
+            rawBufferMaxTokens: 500,
+            rawBufferLowWaterTokens: 0,
+            flowHighWaterCount: 10,
+            flowLowWaterCount: 1,
+            coalesceMaintenance: true,
+            estimatedCacheTtlMs: 300_000,
+        };
+
+        // Turn 1: establishes longTerm (Ada identity + e1), midTerm (Ada inventory), and rawBufferAnchorId = m3.
+        const t1 = await selectMemory(
+            makeSelectionInput({
+                ...t1Data,
+                windowTurns: 1,
+                placement: { now: 1_000_000, policy },
+            }),
+            { events: [e1], threads: [], pages: [makeAda("Brass key")], facts: [], stage: ["ada"] },
+        );
+        expect(t1.type).toBe("selected");
+        if (t1.type !== "selected") return;
+        expect(t1.chats[0].content).toContain("Harbor archivist");
+        expect(t1.chats[1].content).toContain("Brass key");
+
+        // Turn 2: advance conversation so m3..m4 become covered & buffered in rawBuffer, AND mutate ONLY Ada's midTerm inventory.
+        // longTerm must stay byte-identical, timeline must NOT compact, and rawBuffer must NOT force-trim!
+        const t2 = await selectMemory(
+            makeSelectionInput({
+                ...t2Data,
+                windowTurns: 1,
+                placement: { previous: t1.placement, now: 1_010_000, policy },
+            }),
+            { events: [e1, e2], threads: [], pages: [makeAda("Silver compass")], facts: [], stage: ["ada"] },
+        );
+        expect(t2.type).toBe("selected");
+        if (t2.type !== "selected") return;
+        expect(t2.placement?.rebuilt).toBe(false);
+        expect(t2.placement?.longTermRebuilt).toBe(false);
+        expect(t2.placement?.midTermRebuilt).toBe(true);
+        expect(t2.placement?.rebuildScope).toBe("midTerm");
+        expect(t2.placement?.rebuildReason).toBe("midTerm_changed");
+        expect(t2.placement?.compactionCount).toBe(t1.placement?.compactionCount);
+        expect(t2.placement?.rawBufferTrimmed).toBe(false);
+        expect(t2.placement?.coalescedMaintenance).toBeUndefined();
+        expect(t2.chats[0].content).toBe(t1.chats[0].content);
+        expect(t2.chats[1].content).toContain("Silver compass");
+        expect(t2.chats[1].content).not.toContain("Brass key");
+        expect(t2.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m3", "m4"]);
+
+        // Turn 3: Ada's midTerm inventory is removed completely -> dropped immediately with zero stale leak,
+        // while longTerm and rawBuffer remain intact!
+        const t3 = await selectMemory(
+            makeSelectionInput({
+                ...t2Data,
+                windowTurns: 1,
+                placement: { previous: t2.placement, now: 1_020_000, policy },
+            }),
+            { events: [e1, e2], threads: [], pages: [makeAda(undefined)], facts: [], stage: ["ada"] },
+        );
+        expect(t3.type).toBe("selected");
+        if (t3.type !== "selected") return;
+        expect(t3.placement?.rebuilt).toBe(false);
+        expect(t3.placement?.longTermRebuilt).toBe(false);
+        expect(t3.placement?.midTermRebuilt).toBe(true);
+        expect(t3.placement?.rebuildScope).toBe("midTerm");
+        expect(t3.placement?.rawBufferTrimmed).toBe(false);
+        expect(t3.chats[0].content).toBe(t1.chats[0].content);
+        expect(t3.chats.map((c) => c.content).join("\n")).not.toContain("Silver compass");
+        expect(t3.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m3", "m4"]);
+    });
 });
