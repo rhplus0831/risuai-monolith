@@ -868,9 +868,9 @@ describe("the context report", () => {
                 });
                 const result = await assembly.run();
                 const stable = result.formated.find(({ memo }) => memo === "supaMemory")!.content;
-                expect(stable).toBe(rule);
+                expect(stable).toBe(`${rule}\n\nCurrent facts:\nCharter | overview: Saved 한글 😀`);
                 expect(result.texts.at(-2)).toContain("\nAt the gate | present: Ada");
-                expect(result.texts.at(-2)).toContain("\nCharter");
+                expect(result.texts.at(-2)).not.toContain("\nCharter");
                 expect(result.texts.join("\n")).not.toContain("[m:");
                 expect(stable).not.toContain("Waiting patiently");
                 expect(result.texts.at(-2)).toContain("Ada | currentState: Waiting patiently");

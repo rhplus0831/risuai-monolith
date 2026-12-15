@@ -103,6 +103,7 @@ describe("structured memory card", () => {
             stable: `${rule}\n\nCurrent facts:\n${scene}\n\nRecent events (oldest first; the last ones may already be in the messages below):\n${older}\n${newestPlain}`,
             volatile: `Related pages:\n${page}\n\nEarlier events:\n${earlier}\n${later}\n\nOriginal messages:\n${quote}\n\nOpen threads:\n${thread}`,
             tokens: 18,
+            hasPrefixItems: false,
             items: [
                 { id: "scene", kind: "page", lane: "required", reason: "selected", tokens: 2, verified: false },
                 { id: "new", kind: "event", lane: "flow", reason: "timeline", tokens: 3, verified: false },

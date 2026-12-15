@@ -1160,11 +1160,14 @@ describe("deterministic rendering and lane invariants", () => {
         expect(fullCard.items).toContainEqual(
             expect.objectContaining({ id: "harbor", lane: "flow", reason: "recent" }),
         );
-        // Full bridge line has key line; older gate line has no key line; harbor is title-only.
+        // Full bridge line (in key-line window) stays volatile; settled older gate line moves to stable; harbor is title-only in volatile.
+        expect(fullCard.hasPrefixItems).toBe(true);
+        expect(fullCard.stable).toContain("Turn 1: (2025-04-01, Dawn) Gate opened: Ada unlocked the bronze gate.");
+        expect(fullCard.stable).not.toContain("The bronze key fits.");
         expect(fullCard.volatile).toContain(
             'Turn 2: (2025-04-02, Noon) Bridge crossing: The party crossed the narrow bridge. "Do not look down." (Ben)',
         );
-        expect(fullCard.volatile).toContain("Turn 1: (2025-04-01, Dawn) Gate opened: Ada unlocked the bronze gate.");
+        expect(fullCard.volatile).not.toContain("Gate opened:");
         expect(fullCard.volatile).not.toContain("The bronze key fits.");
         expect(fullCard.volatile).toContain("Turn 3: (2025-04-03) Harbor arrival");
         expect(fullCard.volatile).not.toContain("Reached the harbor.");

@@ -31,6 +31,14 @@ export { coveredMessages, rawWindow } from "../../../../../shared/structuredMemo
 export type { RawWindow, ReadEntry } from "../../../../../shared/structuredMemory.ts";
 
 /**
+ * Output placement tier on the memory card, separate from retrieval lane:
+ * - `longTerm`: durable records rendered at the top of the stable prefix.
+ * - `midTerm`: semi-stable records rendered in the stable prefix after `longTerm`.
+ * - `dynamic`: turn-volatile records rendered before the latest user message when split placement is on.
+ */
+export type MemoryTier = "longTerm" | "midTerm" | "dynamic";
+
+/**
  * One record's line in a lane. `score` decides lending, on one scale across lanes. `order` is the item's
  * place within the lane on the card, where a lane's rank is its place in `items`. `requires` is the
  * `itemKey` of an item this one means nothing without. `tokens` is the whole line's count.
@@ -44,6 +52,7 @@ export type LaneItem = {
     order: number;
     line: string;
     tokens: number;
+    tier?: MemoryTier;
     slots?: MemoryManifestItem["slots"];
     /** A full flow line without its optional key lines. */
     plain?: { line: string; tokens: number };

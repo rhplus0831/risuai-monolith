@@ -20,14 +20,17 @@ import {
     type LaneCandidate,
     type LaneItem,
     type LaneSpend,
+    type MemoryTier,
     type ReadEntry,
     spendLanes,
 } from "./lanes.ts";
 
 /**
  * The memory card: a stable part and a volatile part, in that order, each one text the prompt can place
- * on its own. When placed before the last user, all lanes belong to the volatile part, leaving only the
- * rule header stable. Otherwise required pages and recent flow stay in the stable part.
+ * on its own. When `volatileBeforeLastUser` is on, items are placed by their output `tier`: `longTerm`
+ * then `midTerm` blocks follow the rule header in `stable`, while `dynamic` items (and items with no
+ * explicit tier) go to `volatile` before the latest user message. When `volatileBeforeLastUser` is off,
+ * required pages and recent flow stay in `stable` and the remaining lanes go to `volatile`.
  *
  * - Current-point anchor: placed at the end of the volatile part (never in `stable`) when `currentTurn`
  *   and/or `storyDate` is supplied. Each dated event carries its own absolute story date, and flow/event
@@ -45,6 +48,7 @@ import {
  */
 
 export { itemTag } from "../../../../../shared/structuredMemory.ts";
+export type { MemoryTier } from "./lanes.ts";
 
 type CardParts = { stable: string; volatile: string };
 
@@ -67,6 +71,8 @@ type CardInput = {
 export type MemoryCard = CardParts & {
     type: "card";
     tokens: number;
+    /** True when split placement is enabled and at least one admitted item rendered into `stable`. */
+    hasPrefixItems: boolean;
     items: MemoryManifestItem[];
     excluded: ExcludedItem[];
     spend: LaneSpend[];
@@ -334,43 +340,89 @@ export function pageLine(
     return taggedLine({ lane: "pages", id }, [flattened(title), ...clauses].join(" | "));
 }
 
+type CardLines = {
+    byLane: Map<MemoryManifestLane, string[]>;
+    byTier: Record<MemoryTier, Map<MemoryManifestLane, string[]>>;
+};
+
+type FrameHeading = { lane: MemoryManifestLane; tiers: readonly MemoryTier[] };
+
+function pushLine(map: Map<MemoryManifestLane, string[]>, lane: MemoryManifestLane, line: string): void {
+    const listed = map.get(lane);
+    if (listed) {
+        listed.push(line);
+    } else {
+        map.set(lane, [line]);
+    }
+}
+
 /**
  * Render each populated lane under its heading, keeping the current-point anchor at the end of `volatile`
  * so `stable` never mutates with per-turn counters or dates.
  */
 function renderParts(
-    lines: ReadonlyMap<MemoryManifestLane, readonly string[]>,
+    lines: CardLines,
     { timeline = false, storyDate, currentTurn, volatileBeforeLastUser }: CardFrame = {},
-): CardParts {
+): CardParts & { hasPrefixItems: boolean } {
     const anchor = anchorLine(storyDate, currentTurn);
-    const blocks = (part: keyof CardParts) =>
-        MEMORY_MANIFEST_LANES.filter(
-            (lane) =>
-                (volatileBeforeLastUser ? part === "volatile" : CARD_LANES[lane].part === part) && lines.has(lane),
-        ).map((lane) =>
-            [lane === "flow" && timeline ? TIMELINE_HEADING : CARD_LANES[lane].heading, ...lines.get(lane)!].join("\n"),
-        );
-    const volatile = blocks("volatile");
-    if (anchor) volatile.push(anchor);
-    return { stable: [RULE_HEADER, ...blocks("stable")].join("\n\n"), volatile: volatile.join("\n\n") };
+    if (!volatileBeforeLastUser) {
+        const blocks = (part: keyof CardParts) =>
+            MEMORY_MANIFEST_LANES.filter((lane) => CARD_LANES[lane].part === part && lines.byLane.has(lane)).map(
+                (lane) =>
+                    [
+                        lane === "flow" && timeline ? TIMELINE_HEADING : CARD_LANES[lane].heading,
+                        ...lines.byLane.get(lane)!,
+                    ].join("\n"),
+            );
+        const volatile = blocks("volatile");
+        if (anchor) volatile.push(anchor);
+        return {
+            stable: [RULE_HEADER, ...blocks("stable")].join("\n\n"),
+            volatile: volatile.join("\n\n"),
+            hasPrefixItems: false,
+        };
+    }
+
+    const longTermHasFlow = lines.byTier.longTerm.has("flow");
+    const stableHasFlow = longTermHasFlow || lines.byTier.midTerm.has("flow");
+    const tierBlocks = (tier: MemoryTier) => {
+        const map = lines.byTier[tier];
+        return MEMORY_MANIFEST_LANES.filter((lane) => map.has(lane)).map((lane) => {
+            const useTimelineHeading =
+                lane === "flow" &&
+                timeline &&
+                (tier === "longTerm" ||
+                    (tier === "midTerm" && !longTermHasFlow) ||
+                    (tier === "dynamic" && !stableHasFlow));
+            const heading = useTimelineHeading ? TIMELINE_HEADING : CARD_LANES[lane].heading;
+            return [heading, ...map.get(lane)!].join("\n");
+        });
+    };
+    const stableBlocks = [...tierBlocks("longTerm"), ...tierBlocks("midTerm")];
+    const volatileBlocks = tierBlocks("dynamic");
+    if (anchor) volatileBlocks.push(anchor);
+    return {
+        stable: [RULE_HEADER, ...stableBlocks].join("\n\n"),
+        volatile: volatileBlocks.join("\n\n"),
+        hasPrefixItems: stableBlocks.length > 0,
+    };
 }
 
 /** Within a lane the card lists items by `order`, with deterministic codepoint tie-breakers. */
-function linesOf(
-    items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order">[],
-): Map<MemoryManifestLane, string[]> {
-    const lines = new Map<MemoryManifestLane, string[]>();
-    for (const { lane, line } of items.toSorted(
+function linesOf(items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier">[]): CardLines {
+    const byLane = new Map<MemoryManifestLane, string[]>();
+    const byTier: Record<MemoryTier, Map<MemoryManifestLane, string[]>> = {
+        longTerm: new Map(),
+        midTerm: new Map(),
+        dynamic: new Map(),
+    };
+    for (const { lane, line, tier } of items.toSorted(
         (a, b) => a.order - b.order || byCodePoint(a.id, b.id) || byCodePoint(a.line, b.line),
     )) {
-        const listed = lines.get(lane);
-        if (listed) {
-            listed.push(line);
-        } else {
-            lines.set(lane, [line]);
-        }
+        pushLine(byLane, lane, line);
+        pushLine(byTier[tier ?? "dynamic"], lane, line);
     }
-    return lines;
+    return { byLane, byTier };
 }
 
 /** The required cap charges each tagged page line as its own system message. */
@@ -381,11 +433,16 @@ export const cardTextTokens = (tokenizer: MemoryTokenizer, content: string) =>
 async function frameTokens(
     tokenizer: MemoryTokenizer,
     reserved: readonly LaneCandidate[],
-    headings: readonly MemoryManifestLane[],
+    headings: readonly FrameHeading[],
     frame: CardFrame,
 ): Promise<number> {
     const lines = linesOf(reserved);
-    for (const lane of headings) lines.set(lane, []);
+    for (const { lane, tiers } of headings) {
+        if (!lines.byLane.has(lane)) lines.byLane.set(lane, []);
+        for (const tier of tiers) {
+            if (!lines.byTier[tier].has(lane)) lines.byTier[tier].set(lane, []);
+        }
+    }
     const { stable, volatile } = renderParts(lines, frame);
     const count = (content: string) => cardTextTokens(tokenizer, content);
     return (await count(stable)) + (volatile === "" ? 0 : await count(volatile));
@@ -417,7 +474,7 @@ export async function preflightMemoryCard(
                     lane !== "required" && (lane === "flow" && flow ? flow.timeline || flow.titles > 0 : target > 0),
             )
             .map(({ lane, flow }) =>
-                frameTokens(tokenizer, required[0]?.items ?? [], [lane], {
+                frameTokens(tokenizer, required[0]?.items ?? [], [{ lane, tiers: ["dynamic"] }], {
                     timeline: flow?.timeline,
                     storyDate,
                     currentTurn,
@@ -502,8 +559,15 @@ export async function buildMemoryCard(
     }
 
     const spending = counted.filter((lane) => lane !== required);
-    const active = spending.filter(({ target, items }) => target > 0 && items.length > 0);
-    const headings = active.map(({ lane }) => lane);
+    const active = spending.filter(
+        ({ target, items, flow }) => target > 0 && (items.length > 0 || (flow?.full.length ?? 0) > 0),
+    );
+    const headings: FrameHeading[] = active.map(({ lane, items, flow }) => {
+        const tiers = new Set<MemoryTier>();
+        for (const item of items) tiers.add(item.tier ?? "dynamic");
+        for (const item of flow?.full ?? []) tiers.add(item.tier ?? "dynamic");
+        return { lane, tiers: [...tiers] };
+    });
     const frameCost = await frameTokens(tokenizer, reserved, headings, frame);
     const {
         included: admitted,
@@ -530,5 +594,5 @@ export async function buildMemoryCard(
         excluded.push({ id, kind, lane, reason: "budget" });
         spend.find((row) => row.lane === lane)!.spent -= tokens;
     }
-    return { type: "card", stable: "", volatile: "", tokens: 0, items: [], excluded, spend };
+    return { type: "card", stable: "", volatile: "", tokens: 0, hasPrefixItems: false, items: [], excluded, spend };
 }

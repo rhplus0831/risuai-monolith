@@ -50,7 +50,15 @@ import {
     threadLine,
 } from "./card.ts";
 import { factVectorText, promptFacts } from "./facts.ts";
-import { type ExcludedItem, itemKey, type Lane, type LaneCandidate, type RawWindow, type ReadEntry } from "./lanes.ts";
+import {
+    type ExcludedItem,
+    itemKey,
+    type Lane,
+    type LaneCandidate,
+    type MemoryTier,
+    type RawWindow,
+    type ReadEntry,
+} from "./lanes.ts";
 import {
     namesKey,
     entryVectorText,
@@ -490,13 +498,20 @@ function flowItems(
     const lastFull = fullCandidates.at(-1);
     const end = (lastFull ? newestFirst.indexOf(lastFull) + 1 : 0) + flowEvents;
     const full: LaneCandidate[] = [];
+    let eligibleIndex = 0;
     const items = newestFirst.slice(0, end).map((placed): LaneCandidate => {
         const { event, turn, chronologicalOrder, label } = placed;
+        const isEligible = eligibleSet.has(placed);
+        // Settled eligible events older than the temporary key-line window stay in `longTerm`;
+        // in-window titles and the newest key-line window stay `dynamic` so their transitions never churn the prefix.
+        const tier: MemoryTier = isEligible && eligibleIndex >= flowKeyLineEvents ? "longTerm" : "dynamic";
+        if (isEligible) eligibleIndex++;
         const title: LaneCandidate = {
             id: event.id,
             kind: "event",
             lane: "flow",
             reason: "recent",
+            tier,
             // Flow follows recency, never a relevance score.
             score: 0,
             order: chronologicalOrder,
@@ -642,7 +657,7 @@ async function evidenceItems(
     ): LaneCandidate => {
         const id = entries[index].greeting !== undefined ? MEMORY_GREETING_EVIDENCE_ID : entries[index].messageId!;
         const line = evidenceLine(id, entries[index].role, excerpt);
-        return { id, kind: "evidence", lane: "evidence", order: index, line, ...fields };
+        return { id, kind: "evidence", lane: "evidence", tier: "dynamic", order: index, line, ...fields };
     };
 
     const items: LaneCandidate[] = [];
@@ -729,6 +744,7 @@ function threadItems(
             kind: "thread",
             lane: "threads",
             reason: share > 0 ? "onStage" : "unassigned",
+            tier: "dynamic",
             score: share > 0 ? 0.5 + 0.5 * share : 0.25,
             order: position,
             line: threadLine(thread),
@@ -1094,13 +1110,22 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
     const { pages, scene, titles } = reading;
     const items: LaneCandidate[] = [];
     const excluded: ExcludedItem[] = [];
-    const offer = (page: MemoryPage, reason: string, present?: readonly string[]) => {
+    const offer = (page: MemoryPage, reason: "scene" | "always", present?: readonly string[]) => {
         const { id } = page;
         const shown = shownLine(reading, page, shownSections(page), present, best);
         if (shown === null) {
             excluded.push({ id, kind: "page", lane: "required", reason: "not-relevant" });
         } else {
-            items.push({ id, kind: "page", lane: "required", reason, score: 1, order: items.length, ...shown });
+            items.push({
+                id,
+                kind: "page",
+                lane: "required",
+                reason,
+                tier: reason === "scene" ? "dynamic" : "longTerm",
+                score: 1,
+                order: items.length,
+                ...shown,
+            });
         }
     };
     if (scene?.contextMode === "never") {
@@ -1229,6 +1254,7 @@ async function relatedPages(
             kind: "page",
             lane: "pages",
             reason: match,
+            tier: "dynamic",
             score: match === "similarity" ? PAGE_MATCH_SCORES.linked * similarity : PAGE_MATCH_SCORES[match],
             order,
             line,
@@ -1466,6 +1492,7 @@ export async function retrieveLanes(
                     kind: "event",
                     lane: "events",
                     reason,
+                    tier: "dynamic",
                     score,
                     order: chronologicalOrder,
                     line: eventLine(event, label, turn),

@@ -139,6 +139,8 @@ export type MemorySelected = {
     protectedEntries: OpenAIChat[];
     /** The card's volatile part when it stays out of `chats`; assembly places it. */
     volatile: OpenAIChat | null;
+    /** Whether `chats[0]` is a tiered prefix memory entry carrying stable items. */
+    prefixMemory: boolean;
     /** The tokens of the history the trim dropped. */
     gapTokens: number;
     /** What the report says of the history that left the prompt. */
@@ -445,6 +447,7 @@ export async function selectMemory(
         currentTokens: trimmed.currentTokens,
         protectedEntries: [...raw.slice(protectedStart), ...pinned],
         volatile: placed.volatile,
+        prefixMemory: placed.card !== null && card.hasPrefixItems && structured.volatileBeforeLastUser,
         gapTokens,
         coverage: gapTokens > 0 || unseen ? "gap" : "covered",
         // The preset's headroom and extra are the summarizer's: this budget spends neither.
