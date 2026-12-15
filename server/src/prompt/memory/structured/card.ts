@@ -494,13 +494,14 @@ export async function cardMessageOverhead(tokenizer: MemoryTokenizer): Promise<n
 export async function cardLineTokens(
     tokenizer: MemoryTokenizer,
     content: string,
-    messageOverhead: number | Promise<number>,
+    messageOverhead: number | Promise<number> | (() => Promise<number>),
 ): Promise<number> {
     const stripped = stripCardItemTags(content);
     if (stripped === "") return 0;
-    // Submit the line count before awaiting `messageOverhead` so every candidate is queued concurrently.
+    // Submit the line count before starting or awaiting `messageOverhead` so every candidate is queued concurrently.
     const totalPromise = tokenizer.tokenizeChat({ role: "system", content: stripped });
-    const [total, overhead] = await Promise.all([totalPromise, messageOverhead]);
+    const overheadPromise = typeof messageOverhead === "function" ? messageOverhead() : messageOverhead;
+    const [total, overhead] = await Promise.all([totalPromise, overheadPromise]);
     return total > overhead ? total - overhead : total;
 }
 
@@ -565,8 +566,9 @@ export async function countCardLanes(
     tokenizer: MemoryTokenizer,
     lanes: readonly Lane<LaneCandidate>[],
 ): Promise<Lane[]> {
-    const overhead = cardMessageOverhead(tokenizer);
-    const count = (content: string) => cardLineTokens(tokenizer, content, overhead);
+    let overhead: Promise<number> | undefined;
+    const getOverhead = () => (overhead ??= cardMessageOverhead(tokenizer));
+    const count = (content: string) => cardLineTokens(tokenizer, content, getOverhead);
     const countItems = (items: readonly LaneCandidate[]) =>
         Promise.all(
             items.map(async ({ plain, fragments, ...item }) => {

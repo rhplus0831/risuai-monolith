@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { MemoryTokenizer } from "../host.ts";
 import {
     buildMemoryCard,
+    countCardLanes,
     eventLine,
     evidenceLine,
     flowEventLine,
@@ -955,5 +956,125 @@ describe("structured memory card", () => {
         expect(rendered).toBe(
             '[m:ada] Ada | currentState: At the gate | relationships: - Ben: Trusted ally - Gatekeeper (disputed): Suspects him | knows: "The key is silver"',
         );
+    });
+
+    it("leaves no unhandled rejections when preflight or lane counting is aborted with empty, blank-only, or required lanes", async () => {
+        const makeAbortableTokenizer = () => {
+            const controller = new AbortController();
+            let emptyCalls = 0;
+            let nonEmptyCalls = 0;
+            const pending: { isEmpty: boolean; reject: (error: Error) => void }[] = [];
+            const abortError = () => Object.assign(new Error("aborted"), { name: "AbortError" });
+            const abort = () => {
+                controller.abort();
+                for (const entry of pending.splice(0)) {
+                    entry.reject(abortError());
+                }
+            };
+            const tokenizer: MemoryTokenizer = {
+                tokenizeChat: ({ content }) => {
+                    const isEmpty = content === "";
+                    if (isEmpty) emptyCalls++;
+                    else nonEmptyCalls++;
+                    if (controller.signal.aborted) {
+                        return Promise.reject(abortError());
+                    }
+                    return new Promise<number>((_resolve, reject) => {
+                        pending.push({ isEmpty, reject });
+                    });
+                },
+            };
+            return {
+                tokenizer,
+                abort,
+                stats: () => ({ emptyCalls, nonEmptyCalls, pendingCount: pending.length }),
+            };
+        };
+
+        const runWithUnhandledCheck = async (fn: () => Promise<void>) => {
+            const unhandled: unknown[] = [];
+            const onUnhandled = (reason: unknown) => {
+                unhandled.push(reason);
+            };
+            process.on("unhandledRejection", onUnhandled);
+            try {
+                await fn();
+                // Yield to macrotask queue so Node delivers any orphaned rejection events.
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            } finally {
+                process.off("unhandledRejection", onUnhandled);
+            }
+            return unhandled;
+        };
+
+        // Case 1: New chat with no required pages (preflightMemoryCard with required.items = []).
+        const emptyRequiredUnhandled = await runWithUnhandledCheck(async () => {
+            const { tokenizer, abort, stats } = makeAbortableTokenizer();
+            const pendingPreflight = preflightMemoryCard(tokenizer, {
+                maximum: 50_000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    { lane: "required", target: 1500, items: [] },
+                    { lane: "events", target: 4000, items: [] },
+                ],
+            });
+            // Let preflight advance past buildMemoryCard(required) into optional frame counting.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(stats().nonEmptyCalls).toBeGreaterThan(0);
+            expect(stats().emptyCalls).toBe(0);
+            abort();
+            await expect(pendingPreflight).rejects.toThrow("aborted");
+        });
+        expect(emptyRequiredUnhandled).toEqual([]);
+
+        // Case 1b: Empty lanes array must not start an overhead call either.
+        const emptyLanesUnhandled = await runWithUnhandledCheck(async () => {
+            const { tokenizer, abort, stats } = makeAbortableTokenizer();
+            expect(await countCardLanes(tokenizer, [])).toEqual([]);
+            expect(stats()).toEqual({ emptyCalls: 0, nonEmptyCalls: 0, pendingCount: 0 });
+            abort();
+        });
+        expect(emptyLanesUnhandled).toEqual([]);
+
+        // Case 2: Blank / tag-only candidate lines must not start an orphaned overhead call.
+        const blankLinesUnhandled = await runWithUnhandledCheck(async () => {
+            const { tokenizer, abort, stats } = makeAbortableTokenizer();
+            const lanes: Lane<LaneCandidate>[] = [
+                {
+                    lane: "required",
+                    target: 1500,
+                    items: [candidate("required", "blank", ""), candidate("required", "tag-only", "[m:tag-only] ")],
+                },
+            ];
+            const counted = await countCardLanes(tokenizer, lanes);
+            expect(counted[0].items.map((item) => item.tokens)).toEqual([0, 0]);
+            expect(stats()).toEqual({ emptyCalls: 0, nonEmptyCalls: 0, pendingCount: 0 });
+            abort();
+        });
+        expect(blankLinesUnhandled).toEqual([]);
+
+        // Case 3: Chat with required pages aborted while both line and overhead counts are in flight.
+        const withRequiredUnhandled = await runWithUnhandledCheck(async () => {
+            const { tokenizer, abort, stats } = makeAbortableTokenizer();
+            const pendingPreflight = preflightMemoryCard(tokenizer, {
+                maximum: 50_000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    {
+                        lane: "required",
+                        target: 1500,
+                        items: [candidate("required", "ada", "[m:ada] Ada | identity: Archivist")],
+                    },
+                    { lane: "events", target: 4000, items: [] },
+                ],
+            });
+            await Promise.resolve();
+            expect(stats().nonEmptyCalls).toBe(1);
+            expect(stats().emptyCalls).toBe(1);
+            abort();
+            await expect(pendingPreflight).rejects.toThrow("aborted");
+        });
+        expect(withRequiredUnhandled).toEqual([]);
     });
 });
