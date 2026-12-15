@@ -1621,12 +1621,16 @@ describe("structured memory raw history buffer and final token recheck", () => {
             limitCacheControls(wire2);
             expect(getClaudeCacheControls(wire1).length).toBeLessThanOrEqual(4);
             expect(getClaudeCacheControls(wire2).length).toBeLessThanOrEqual(4);
-            expect(wire2.system[0], `${name} Claude system[0] byte-identical`).toEqual(wire1.system[0]);
-            expect(wire2.system[0].cache_control, `${name} Claude longTerm breakpoint`).toEqual({
+            const sys1 = wire1.system ?? [];
+            const sys2 = wire2.system ?? [];
+            expect(sys1.length).toBeGreaterThanOrEqual(2);
+            expect(sys2.length).toBeGreaterThanOrEqual(2);
+            expect(sys2[0], `${name} Claude system[0] byte-identical`).toEqual(sys1[0]);
+            expect(sys2[0].cache_control, `${name} Claude longTerm breakpoint`).toEqual({
                 type: "ephemeral",
             });
-            expect(wire2.system[1].text, `${name} Claude midTerm updated`).toContain("Silver key v2");
-            expect(wire2.system[1].cache_control, `${name} Claude midTerm unmarked`).toBeUndefined();
+            expect(sys2[1].text, `${name} Claude midTerm updated`).toContain("Silver key v2");
+            expect(sys2[1].cache_control, `${name} Claude midTerm unmarked`).toBeUndefined();
         }
     });
 });
