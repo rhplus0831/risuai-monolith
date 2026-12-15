@@ -414,6 +414,11 @@ function computeNeededDynamicCore(
     return needed;
 }
 
+interface TrimOverflowFlowResult {
+    trimmedAny: boolean;
+    trimmedItems: LaneItem[];
+}
+
 /**
  * Trim oldest optional prefix `flow` items when core rounds packed total tokens past `lowWaterMax`.
  * Never trims `required` or `dynamic` items, and never orphans admitted `evidence` via `requires`.
@@ -424,9 +429,9 @@ function trimOverflowPrefixFlow(
     spend: LaneSpend[],
     compactFrameCost: number,
     lowWaterMax: number,
-): boolean {
+): TrimOverflowFlowResult {
     let estimatedWhole = compactFrameCost + admitted.reduce((sum, item) => sum + item.tokens, 0);
-    if (estimatedWhole <= lowWaterMax) return false;
+    if (estimatedWhole <= lowWaterMax) return { trimmedAny: false, trimmedItems: [] };
 
     const admittedEvents = new Set(admitted.filter((item) => item.lane === "events").map((item) => item.id));
     const evidenceDeps = new Set(
@@ -455,7 +460,7 @@ function trimOverflowPrefixFlow(
         );
 
     const spendRow = spend.find((row) => row.lane === "flow");
-    let trimmedAny = false;
+    const trimmedItems: LaneItem[] = [];
     for (const candidate of trimmable) {
         if (estimatedWhole <= lowWaterMax) break;
         const index = admitted.indexOf(candidate);
@@ -464,9 +469,9 @@ function trimOverflowPrefixFlow(
         excluded.push({ id: candidate.id, kind: candidate.kind, lane: candidate.lane, reason: "budget" });
         if (spendRow) spendRow.spent -= candidate.tokens;
         estimatedWhole -= candidate.tokens;
-        trimmedAny = true;
+        trimmedItems.push(candidate);
     }
-    return trimmedAny;
+    return { trimmedAny: trimmedItems.length > 0, trimmedItems };
 }
 
 /**
@@ -1002,7 +1007,7 @@ export async function buildPlacedMemoryCard(
     const lowWaterMax = compactFrameCost + lowWaterSpend;
     const extensionMaximum = hasPrefixCandidates ? Math.min(spendBudget, lowWaterSpend) : spendBudget;
 
-    const {
+    let {
         included: admitted,
         excluded,
         spend,
@@ -1013,9 +1018,60 @@ export async function buildPlacedMemoryCard(
     });
 
     const flowEvicted = evictFlowToLowWater && (flowLane?.flow?.full.length ?? 0) > policy.flowLowWaterCount;
-    const flowOverflowTrimmed = hasPrefixCandidates
+    const flowTrimResult = hasPrefixCandidates
         ? trimOverflowPrefixFlow(admitted, excluded, spend, compactFrameCost, lowWaterMax)
-        : false;
+        : { trimmedAny: false, trimmedItems: [] as LaneItem[] };
+    const flowOverflowTrimmed = flowTrimResult.trimmedAny;
+
+    if (flowOverflowTrimmed) {
+        const survivingFullFlowIds = new Set(
+            admitted.filter((item) => item.lane === "flow" && item.reason === "timeline").map((item) => item.id),
+        );
+        const trimmedTitleIds = new Set(
+            flowTrimResult.trimmedItems.filter((item) => item.reason !== "timeline").map((item) => item.id),
+        );
+        const trimmedSpending: Lane[] = compactSpending.map((lane) => {
+            if (lane.lane !== "flow") return lane;
+            const items =
+                trimmedTitleIds.size > 0 ? lane.items.filter((item) => !trimmedTitleIds.has(item.id)) : lane.items;
+            if (!lane.flow?.timeline) {
+                return { ...lane, items };
+            }
+            return {
+                ...lane,
+                items,
+                flow: {
+                    ...lane.flow,
+                    full: lane.flow.full.filter((item) => survivingFullFlowIds.has(item.id)),
+                },
+            };
+        });
+        const reselected = spendLanes({
+            maximum: spendBudget,
+            extensionMaximum,
+            lanes: trimmedSpending,
+        });
+        admitted = reselected.included;
+        excluded = reselected.excluded;
+        spend = reselected.spend;
+        const admittedEventIds = new Set(
+            admitted
+                .filter((item) => item.lane === "events" || (item.lane === "flow" && item.reason === "timeline"))
+                .map((item) => item.id),
+        );
+        const admittedFlowKeys = new Set(admitted.filter((item) => item.lane === "flow").map(itemKey));
+        const existingFlowExcluded = new Set(excluded.filter((item) => item.lane === "flow").map((item) => item.id));
+        for (const trimmed of flowTrimResult.trimmedItems) {
+            if (
+                !admittedEventIds.has(trimmed.id) &&
+                !admittedFlowKeys.has(itemKey(trimmed)) &&
+                !existingFlowExcluded.has(trimmed.id)
+            ) {
+                excluded.push({ id: trimmed.id, kind: trimmed.kind, lane: trimmed.lane, reason: "budget" });
+                existingFlowExcluded.add(trimmed.id);
+            }
+        }
+    }
 
     const included = stabilizeLaneOrders([...reserved, ...admitted], previous?.laneOrders);
     if (required) {

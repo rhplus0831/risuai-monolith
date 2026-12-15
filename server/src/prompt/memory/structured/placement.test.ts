@@ -1609,4 +1609,201 @@ describe("fast-reuse edge cases and regression guards", () => {
         expect(turn2.placement?.compactionCount).toBe(0);
         expect(turn2.stable).toBe(turn1.stable);
     });
+
+    it("preserves retrieved events when prefix flow compaction trims them across initial, repeated, and forced rebuild sends", async () => {
+        const messages: Message[] = [
+            ...Array.from({ length: 10 }, (_, idx) => ({
+                role: "char" as const,
+                data: `Character message ${idx + 1}`,
+                chatId: `a${idx + 1}`,
+            })),
+            ...Array.from({ length: 3 }, (_, idx) => ({
+                role: "char" as const,
+                data: "emerald question",
+                chatId: `a${idx + 11}`,
+            })),
+            { role: "user" as const, data: "Remember the emerald?", chatId: "u1" },
+        ];
+        const records = {
+            pages: [],
+            events: Array.from({ length: 10 }, (_, idx) => {
+                const id = `e${idx + 1}`;
+                const summary = (idx === 0 ? "emerald under oak" : "travel").padEnd(170, "x");
+                return verifiedEvent(id, messages, [`a${idx + 1}`], { title: id, summary });
+            }),
+            facts: [],
+            threads: [],
+            stage: [],
+        };
+        const plus3Tokenizer: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length + 3 };
+        const makeInput = (placement?: MemorySelectionInput["placement"]): MemorySelectionInput => {
+            const { host } = harness((text) => (text.includes("emerald") ? [1, 0] : [0, 1]));
+            const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
+                role: role === "char" ? "assistant" : "user",
+                content: data,
+                memo: chatId,
+            }));
+            const currentTokens = chats.reduce((sum, chat) => sum + chat.content.length + 3, 0);
+            const preset = createHypaV3Preset(
+                "Structured",
+                {
+                    budgetMode: "tokens",
+                    memoryBudgetTokens: 2600,
+                    structured: {
+                        windowTurns: 3,
+                        laneSplit: "manual",
+                        flowEvents: 0,
+                        flowKeyLineEvents: 3,
+                        laneTargets: { flow: 2150, pages: 0, events: 400, evidence: 0, threads: 0 },
+                        volatileBeforeLastUser: true,
+                    },
+                },
+                "structured-placement-retrieved-event-test",
+            );
+            return {
+                host: {
+                    ...host,
+                    db: { ...host.db, maxResponse: 0 },
+                },
+                settings: preset.settings,
+                tokenizer: plus3Tokenizer,
+                chats,
+                historyStart: 0,
+                entries: readEntries(chats, messages),
+                messages,
+                currentTokens,
+                maxContextTokens: 50000,
+                continueMessageId: undefined,
+                tooMuchToken: "too much",
+                ...(placement ? { placement } : {}),
+            };
+        };
+
+        const countFullE1 = (result: Awaited<ReturnType<typeof selectMemory>>) => {
+            if (result.type !== "selected") throw new Error(`Expected selected, got ${result.type}`);
+            // Count only full-text items (timeline or events), never title-only `flow` `recent` items.
+            const fullItems = result.items.filter(
+                (item) =>
+                    item.id === "e1" &&
+                    (item.lane === "events" || (item.lane === "flow" && item.reason === "timeline")),
+            );
+            const textMatches =
+                [result.chats[0]?.content ?? "", result.volatile?.content ?? ""].join("\n").split("emerald under oak")
+                    .length - 1;
+            return { fullItems, textMatches };
+        };
+
+        const first = await selectMemory(makeInput({ policy: { rawBufferMaxTokens: 0 } }), records);
+        expect(first.type).toBe("selected");
+        if (first.type !== "selected") return;
+        // Verify a1 raw text is not kept in raw history so only memory can supply the answer.
+        expect(first.chats.some((chat) => chat.memo === "a1")).toBe(false);
+        expect(countFullE1(first).fullItems).toHaveLength(1);
+        expect(countFullE1(first).textMatches).toBe(1);
+        expect(first.excluded.some((ex) => ex.id === "e1" && ex.lane === "events")).toBe(false);
+
+        const second = await selectMemory(
+            makeInput({ previous: first.placement, policy: { rawBufferMaxTokens: 0 } }),
+            records,
+        );
+        expect(second.type).toBe("selected");
+        if (second.type !== "selected") return;
+        expect(second.chats.some((chat) => chat.memo === "a1")).toBe(false);
+        expect(countFullE1(second).fullItems).toHaveLength(1);
+        expect(countFullE1(second).textMatches).toBe(1);
+
+        const forced = await selectMemory(
+            makeInput({ previous: second.placement, forceRebuild: true, policy: { rawBufferMaxTokens: 0 } }),
+            records,
+        );
+        expect(forced.type).toBe("selected");
+        if (forced.type !== "selected") return;
+        expect(forced.chats.some((chat) => chat.memo === "a1")).toBe(false);
+        expect(countFullE1(forced).fullItems).toHaveLength(1);
+        expect(countFullE1(forced).textMatches).toBe(1);
+    });
+
+    it("respects total cap, events target 0, evidence dependencies, excluded, and spend when prefix flow compacts", async () => {
+        const makeLine = (lane: string, id: string, body: string) => `[m:${lane}:${id}] ${body}`;
+        const flowEvents = Array.from({ length: 6 }, (_, idx) => ({
+            id: `e${idx + 1}`,
+            order: idx,
+            tier: "longTerm" as const,
+            fullLine: makeLine("flow", `e${idx + 1}`, `Turn ${idx + 1}: Event ${idx + 1} ${"x".repeat(90)}`),
+        }));
+        const ev1Line = makeLine("events", "e1", `Turn 1: Event 1 ${"x".repeat(90)}`);
+        const excerptLine = makeLine("evidence", "ev1", "Quote for e1");
+
+        // 1. With events target > 0 and evidence depending on e1, trimming e1 from flow must re-admit e1 in events (or keep in flow) and preserve evidence.
+        const withEvents = await placedCard(charTokenizer, {
+            maximum: 900,
+            volatileBeforeLastUser: true,
+            lanes: [
+                flowLaneOf(flowEvents, { target: 750, titles: 0 }),
+                {
+                    lane: "events",
+                    target: 180,
+                    items: [
+                        candidate("events", "e1", ev1Line, {
+                            order: 0,
+                            tier: "dynamic",
+                            reason: "selected",
+                            score: 0.95,
+                        }),
+                    ],
+                },
+                {
+                    lane: "evidence",
+                    target: 80,
+                    items: [
+                        candidate("evidence", "ev1", excerptLine, {
+                            order: 0,
+                            tier: "dynamic",
+                            reason: "excerpt",
+                            score: 0.9,
+                            requires: itemKey({ lane: "events", id: "e1" }),
+                        }),
+                    ],
+                },
+            ],
+        });
+        expect(withEvents.tokens).toBeLessThanOrEqual(900);
+        const e1Full = withEvents.items.filter(
+            (item) =>
+                item.id === "e1" && (item.lane === "events" || (item.lane === "flow" && item.reason === "timeline")),
+        );
+        expect(e1Full).toHaveLength(1);
+        expect(withEvents.items.some((item) => item.lane === "evidence" && item.id === "ev1")).toBe(true);
+        const eventsSpend = withEvents.spend.find((row) => row.lane === "events")!;
+        const flowSpend = withEvents.spend.find((row) => row.lane === "flow")!;
+        expect(eventsSpend.spent).toBe(e1Full[0].lane === "events" ? ev1Line.length : 0);
+        expect(flowSpend.spent).toBeGreaterThanOrEqual(0);
+        if (e1Full[0].lane === "events") {
+            expect(withEvents.excluded.some((ex) => ex.id === "e1" && ex.lane === "events")).toBe(false);
+        }
+
+        // 2. With events target = 0, trimming e1 from flow must NOT admit e1 into events.
+        const closedEvents = await placedCard(charTokenizer, {
+            maximum: 900,
+            volatileBeforeLastUser: true,
+            lanes: [
+                flowLaneOf(flowEvents, { target: 750, titles: 0 }),
+                {
+                    lane: "events",
+                    target: 0,
+                    items: [
+                        candidate("events", "e1", ev1Line, {
+                            order: 0,
+                            tier: "dynamic",
+                            reason: "selected",
+                            score: 0.95,
+                        }),
+                    ],
+                },
+            ],
+        });
+        expect(closedEvents.tokens).toBeLessThanOrEqual(900);
+        expect(closedEvents.items.some((item) => item.lane === "events")).toBe(false);
+        expect(closedEvents.spend.find((row) => row.lane === "events")?.spent).toBe(0);
+    });
 });
