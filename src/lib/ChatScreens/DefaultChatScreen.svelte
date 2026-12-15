@@ -16,6 +16,7 @@
         MessageCircleQuestionIcon,
         MicOffIcon,
         PackageIcon,
+        PencilLineIcon,
         PinIcon,
         Plus,
         RefreshCcwIcon,
@@ -362,9 +363,26 @@
     let chatShown = $derived(
         currentCharacter !== undefined && (selection.chatOpen || currentCharacter.chaId === "§playground"),
     );
-    const showDraft = $derived(
-        currentCharacter?.chaId !== "§playground" &&
-            (!!draftHookOf(settings.inputHooks ?? [], currentChat?.draftHookId) || composer.draft !== ""),
+    const draftHook = $derived(draftHookOf(settings.inputHooks ?? [], currentChat?.draftHookId));
+    /** Mounts the Draft textarea: the chat has a Draft hook, or text is left in the box. */
+    const showDraft = $derived(currentCharacter?.chaId !== "§playground" && (!!draftHook || composer.draft !== ""));
+    const draftRunning = $derived(inputHookRuns.kindOf(currentChatRef()) === "draft");
+    /** Set while the Draft textarea has focus, so emptying it does not collapse the card under the caret. */
+    let draftFocused = $state(false);
+    /**
+     * The mounted Draft card is displayed only with something to review: Draft text, a running Draft hook,
+     * or the focused textarea. With a hook selected and nothing to review the composer shows the main box alone.
+     */
+    const draftCardShown = $derived(composer.draft !== "" || draftRunning || draftFocused);
+    /**
+     * The main Send runs the Draft hook and sends nothing (`sendMain`), so its button says so. A leading `/`
+     * goes through the command pipeline first and keeps the Send icon, also when no command matches it.
+     */
+    const sendMakesDraft = $derived(
+        !!draftHook &&
+            currentCharacter?.chaId !== "§playground" &&
+            composer.input.trim() !== "" &&
+            !composer.input.startsWith("/"),
     );
     // While the selected chat loads (null when it is loaded or nothing is selected).
     let selectedLoad = $derived(selectedChatLoad());
@@ -1106,12 +1124,43 @@
                 return;
             }
             composer.at(key).draft = result;
+            await tick();
+            if (chatShown && chatKey === key && displayGeneration === display) focusDraftForReview();
         } catch (error) {
             if (eligible()) alertError(error instanceof Error ? error.message : String(error));
         } finally {
             release();
             run.end();
         }
+    }
+
+    /**
+     * Moves the caret into a finished Draft, so the send key sends it and does not run the hook again.
+     * Focus held elsewhere (a dialog, the sidebar) stays there. A touch device moves only from a composer
+     * textarea, where the keyboard is already open.
+     */
+    function focusDraftForReview() {
+        const active = document.activeElement;
+        const typing = active === inputEle || active === inputTranslateEle || active === inputDraftEle;
+        const idle = active === null || active === document.body || draftCardEle?.contains(active) === true;
+        if (typing || (idle && !isMobileDevice())) inputDraftEle?.focus();
+    }
+
+    /**
+     * Hands focus back to the main box when the Draft is sent or discarded, which also lets the emptied
+     * card hide (`draftCardShown`). A touch device moves only from the Draft textarea.
+     */
+    function focusMainAfterDraft() {
+        const active = document.activeElement;
+        const idle = active === null || active === document.body || draftCardEle?.contains(active) === true;
+        if (active === inputDraftEle || (idle && !isMobileDevice())) inputEle?.focus();
+    }
+
+    /** Drops the reviewed text. The main box keeps the text the hook ran on. */
+    function discardDraft() {
+        if (bindingIncomplete || draftRunning) return;
+        composer.draft = "";
+        focusMainAfterDraft();
     }
 
     function chooseBtwHook() {
@@ -1554,7 +1603,10 @@
         // Keep the whole attachment list if it changed during either read.
         if (draft.files.length === snapshot.files.length && draft.files.every((id, i) => id === snapshot.files[i]))
             draft.files = [];
-        if (draft.draft === snapshot.draft) draft.draft = "";
+        if (draft.draft === snapshot.draft) {
+            draft.draft = "";
+            if (chatKey === key) focusMainAfterDraft();
+        }
         inputTranslation.consume(draft, snapshot);
         rerollHistory.clear(ref);
         void sleep(10).then(updateInputSizeAll);
@@ -2165,6 +2217,7 @@
     let inputTranslateEle: HTMLTextAreaElement = $state();
     let inputDraftHeight = $state("44px");
     let inputDraftEle: HTMLTextAreaElement = $state();
+    let draftCardEle: HTMLElement = $state();
 
     function updateInputSizeAll() {
         updateInputSize();
@@ -2197,7 +2250,13 @@
     $effect(() => {
         composer.draft;
         showDraft;
+        // A hidden card measures no height.
+        draftCardShown;
         void tick().then(updateInputSizeAll);
+    });
+    $effect(() => {
+        // An unmounted textarea may never report its blur.
+        if (!inputDraftEle) draftFocused = false;
     });
 
     function startScreenshotSelection() {
@@ -2643,7 +2702,8 @@
                     {/if}
                 </div>
                 {#if btwResult}
-                    <div class="chat-screen-content-width px-4 mb-2">
+                    <!-- `pl-4 pr-2` lines the panel up with the composer row below it. -->
+                    <div class="chat-screen-content-width pl-4 pr-2 mb-2">
                         <section
                             class="flex flex-col gap-2 rounded-md border border-darkborderc bg-darkbg p-3 text-textcolor"
                             aria-label={language.inputHooks.btwResult}
@@ -2661,6 +2721,76 @@
                             </div>
                             <div class="max-h-[30vh] overflow-y-auto whitespace-pre-wrap break-words text-sm">
                                 {btwResult}
+                            </div>
+                        </section>
+                    </div>
+                {/if}
+                {#if showDraft}
+                    <!-- Directly above the main box and inside its block, so both stay together when it is fixed. -->
+                    <div class="chat-screen-content-width pl-4 pr-2 mb-2" class:hidden={!draftCardShown}>
+                        <section
+                            class="flex flex-col rounded-md border border-darkborderc bg-darkbg text-textcolor transition-colors focus-within:border-textcolor"
+                            bind:this={draftCardEle}
+                        >
+                            <div class="flex items-center pl-3 pr-1 pt-1">
+                                <label
+                                    for="messageInputDraft"
+                                    class="min-w-0 truncate text-sm font-medium text-textcolor2"
+                                    >{language.inputHooks.draft}{draftHook ? ` · ${draftHook.name}` : ""}</label
+                                >
+                                <button
+                                    type="button"
+                                    class="ml-auto p-2 text-textcolor2 enabled:hover:text-textcolor transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                    aria-label={language.inputHooks.remakeDraft}
+                                    title={language.inputHooks.remakeDraft}
+                                    disabled={!sendMakesDraft || screenBusy}
+                                    onclick={sendTranslated}
+                                >
+                                    <RefreshCcwIcon size={18} />
+                                </button>
+                                <button
+                                    type="button"
+                                    class="p-2 text-textcolor2 enabled:hover:text-textcolor transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                    aria-label={language.inputHooks.discardDraft}
+                                    title={language.inputHooks.discardDraft}
+                                    disabled={composer.draft === "" || draftRunning || bindingIncomplete}
+                                    onclick={discardDraft}
+                                >
+                                    <XIcon size={18} />
+                                </button>
+                            </div>
+                            <div class="flex items-end gap-2 pl-1 pr-2 pb-2">
+                                <!-- Capped, so a long Draft in a fixed composer leaves the transcript visible. -->
+                                <textarea
+                                    id="messageInputDraft"
+                                    class="text-textcolor rounded-md p-2 min-w-0 bg-transparent input-text text-xl grow resize-none outline-hidden max-h-[40vh] overflow-y-auto overflow-x-hidden max-w-full read-only:cursor-not-allowed"
+                                    readonly={bindingIncomplete}
+                                    bind:value={composer.draft}
+                                    bind:this={inputDraftEle}
+                                    onfocus={() => (draftFocused = true)}
+                                    onblur={() => (draftFocused = false)}
+                                    onkeydown={(event) =>
+                                        handleComposerKeydown(event, {
+                                            sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
+                                            send: () => {
+                                                if (!draftSendDisabled) void sendDraftMessage();
+                                            },
+                                            reroll,
+                                        })}
+                                    oninput={updateInputSizeAll}
+                                    placeholder={draftRunning
+                                        ? language.inputHooks.runningDraft
+                                        : language.inputHooks.draftPlaceholder}
+                                    style:height={inputDraftHeight}></textarea>
+                                <button
+                                    type="button"
+                                    class="flex shrink-0 items-center rounded-md border border-darkborderc bg-darkbutton px-3 py-2 text-sm text-textcolor enabled:hover:bg-selected transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                    disabled={draftSendDisabled}
+                                    onclick={sendDraftMessage}
+                                >
+                                    <Send size={16} />
+                                    <span class="ml-2 whitespace-nowrap">{language.inputHooks.sendDraft}</span>
+                                </button>
                             </div>
                         </section>
                     </div>
@@ -2777,12 +2907,26 @@
                             {language.chatBinding.setUp}
                         </button>
                     {:else}
+                        {@const draftAction =
+                            composer.draft === "" ? language.inputHooks.makeDraft : language.inputHooks.remakeDraft}
                         <button
                             onclick={sendTranslated}
                             class="flex justify-center border-y border-darkborderc items-center text-textcolor p-3 peer-focus:border-textcolor hover:bg-blue-500 hover:text-white transition-colors button-icon-send"
                             style:height={inputHeight}
+                            title={sendMakesDraft ? draftAction : undefined}
+                            aria-label={sendMakesDraft ? draftAction : undefined}
                         >
-                            <Send />
+                            {#if sendMakesDraft}
+                                <PencilLineIcon />
+                                <!-- With a Draft to review, the card's Send Draft is the labeled action. -->
+                                {#if composer.draft === ""}
+                                    <span class="ml-2 hidden text-sm whitespace-nowrap sm:inline"
+                                        >{language.inputHooks.makeDraft}</span
+                                    >
+                                {/if}
+                            {:else}
+                                <Send />
+                            {/if}
                         </button>
                     {/if}
                     {#if foreignStoppable}
@@ -3049,36 +3193,6 @@
                     {/if}
                 </div>
             </div>
-            {#if showDraft}
-                <div class="chat-screen-content-width flex flex-col gap-2 mt-2 mb-2 px-4">
-                    <label for="messageInputDraft" class="text-textcolor">{language.inputHooks.draft}</label>
-                    <div class="flex items-end gap-2">
-                        <textarea
-                            id="messageInputDraft"
-                            class="text-textcolor rounded-md p-2 min-w-0 bg-transparent input-text text-xl grow border-darkbutton resize-none focus:bg-selected overflow-y-hidden overflow-x-hidden max-w-full read-only:cursor-not-allowed"
-                            readonly={bindingIncomplete}
-                            bind:value={composer.draft}
-                            bind:this={inputDraftEle}
-                            onkeydown={(event) =>
-                                handleComposerKeydown(event, {
-                                    sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
-                                    send: () => {
-                                        if (!draftSendDisabled) void sendDraftMessage();
-                                    },
-                                    reroll,
-                                })}
-                            oninput={updateInputSizeAll}
-                            placeholder={language.inputHooks.draftPlaceholder}
-                            style:height={inputDraftHeight}></textarea>
-                        <button
-                            type="button"
-                            class="p-3 rounded-md border border-darkborderc text-textcolor hover:bg-darkbutton transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                            disabled={draftSendDisabled}
-                            onclick={sendDraftMessage}>{language.inputHooks.sendDraft}</button
-                        >
-                    </div>
-                </div>
-            {/if}
             {#if settings.memoryTranslateMedia.useAutoTranslateInput && currentCharacter?.chaId !== "§playground"}
                 <div class="chat-screen-content-width flex items-center mt-2 mb-2">
                     <label for="messageInputTranslate" class="text-textcolor ml-4">

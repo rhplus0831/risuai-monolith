@@ -36,8 +36,9 @@ message jumps, navigation, greeting controls and screenshot export.
   read-only and setup rules.
 - `src/lib/ChatScreens/RemoteSendMarker.svelte` shows the sender's selected host above the composer and opens the Device
   Link controls ([remote send](network-jobs.md#remote-send)).
-- `src/lib/ChatScreens/InputHookPicker.svelte`: BTW hook choice from the composer menu. See `showDraft` for the Draft
-  textarea's visibility and [Input hooks](chat-pipeline.md#input-hooks) for ownership of the results.
+- `src/lib/ChatScreens/InputHookPicker.svelte`: BTW hook choice from the composer menu. See `showDraft` for when the
+  Draft textarea is mounted, `draftCardShown` for when its card is displayed and
+  [Input hooks](chat-pipeline.md#input-hooks) for ownership of the results.
 - `src/lib/ChatScreens/HandoffControls.svelte` renders handoff and take-back beside Stop from the screen's followed job
   ids; presence, target selection, and requests belong to [network jobs](network-jobs.md#generation-job-client). See
   [Other UI](ui-theming.md#other-ui) for the app-mounted generation progress window.
@@ -119,8 +120,16 @@ message jumps, navigation, greeting controls and screenshot export.
   checks the physical last row and the job continues the new input.
 - The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
   if the sidebar's memory write fence allows it.
+- The Draft card sits in the composer block directly above the main row, so a fixed composer keeps both in view. It is
+  displayed only with Draft text, a running Draft hook or the focused Draft textarea (`draftCardShown`). Otherwise a
+  chat with a Draft hook shows the main box alone.
+- `sendMakesDraft` tells when the main Send runs the Draft hook. The button then reads Create Draft and the card's
+  Recreate button, which calls `sendTranslated`, is enabled. A leading `/` keeps the Send icon.
+- A finished hook moves focus into the Draft (`focusDraftForReview`). Send Draft and Discard return it to the main box
+  (`focusMainAfterDraft`). Focus held outside the composer stays there. A touch device moves focus only from a composer
+  textarea.
 - `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
-  Draft Enter opens setup only when `draftSendDisabled` is false.
+  Draft Enter opens setup only when `draftSendDisabled` is false. Discard is disabled.
 - All three boxes use `handleComposerKeydown` with `resolveSendKeyMode` from `shared/database.ts`. `isMobileDevice`
   selects the mobile shortcut for a mobile platform or a coarse primary pointer, regardless of viewport width. See
   [composer shortcuts and translation](chat-pipeline.md#composer-and-drafts).
@@ -220,6 +229,7 @@ message jumps, navigation, greeting controls and screenshot export.
   badge and export) and `e2e/multiClientGeneration.spec.ts` (Continue before a branch link across tabs).
 - `e2e/welcomeAndChatSettings.spec.ts` covers Enter and the translation box. `e2e/transformAndWindowedSeam.spec.ts`
   covers detached Send and the unloaded report. `e2e/structuredMemoryUi.spec.ts` checks the meter's manifest.
+  `e2e/draftCard.spec.ts` covers the Draft card's display, its place in a fixed composer and its focus moves.
 - `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
   suites, installs fake timers and stubs the chip's rectangle (happy-dom has no layout). The lookahead suite defers
   `authFetch` answers for count and history checks. The memory suite controls title reads.

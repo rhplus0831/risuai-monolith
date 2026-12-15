@@ -1060,6 +1060,160 @@ it("runs the currently chosen hook without sending, preserves main text, and rel
     expect(io.alertError).not.toHaveBeenCalled();
 });
 
+type HookComposer = Awaited<ReturnType<typeof mountHookComposer>>;
+/** The Draft card's wrapper, which carries `hidden` while there is nothing to review. */
+const draftCard = (ui: HookComposer) => ui.draft()!.closest("section")!.parentElement!;
+const draftCardShown = (ui: HookComposer) => !draftCard(ui).classList.contains("hidden");
+const hookStopped = (ui: HookComposer) => until(() => ui.target.querySelector('[aria-labelledby="cancel"]') === null);
+
+it("displays the Draft card only with text to review, a running hook or its focused box", async () => {
+    const ui = await mountHookComposer();
+    expect(draftCardShown(ui)).toBe(false);
+    ui.type("original main");
+    expect(draftCardShown(ui)).toBe(false);
+
+    let pending = holdHook();
+    ui.sendKey();
+    expect(draftCardShown(ui)).toBe(true);
+    expect(ui.draft()!.placeholder).toBe(language.inputHooks.runningDraft);
+    pending.reject(new Error("hook provider failed"));
+    await hookStopped(ui);
+    expect(draftCardShown(ui)).toBe(false);
+
+    pending = holdHook();
+    ui.sendKey();
+    pending.resolve("converted draft");
+    await hookStopped(ui);
+    expect(draftCardShown(ui)).toBe(true);
+    expect(draftCard(ui).querySelector("label")!.textContent.trim()).toBe(`${language.inputHooks.draft} · Rewrite`);
+    expect(ui.draft()!.placeholder).toBe(language.inputHooks.draftPlaceholder);
+
+    // The finished Draft took focus: emptying it keeps the card under the caret until focus leaves.
+    expect(document.activeElement).toBe(ui.draft());
+    ui.enter(ui.draft()!, "");
+    expect(draftCardShown(ui)).toBe(true);
+    ui.draft()!.blur();
+    flushSync();
+    expect(draftCardShown(ui)).toBe(false);
+});
+
+/** Makes the screen treat the device as touch-first (`isMobileDevice`) for the rest of the test. */
+function useCoarsePointer() {
+    const matchMedia = window.matchMedia.bind(window);
+    const coarse = vi
+        .spyOn(window, "matchMedia")
+        .mockImplementation((query) =>
+            query === "(pointer: coarse)" ? ({ matches: true } as MediaQueryList) : matchMedia(query),
+        );
+    onTestFinished(() => coarse.mockRestore());
+}
+
+it.each([false, true])(
+    "hides the card once the Draft is sent and hands focus to the main box (touch device: %s)",
+    async (touch) => {
+        const ui = await mountHookComposer();
+        if (touch) useCoarsePointer();
+        ui.type("original main");
+        const pending = holdHook();
+        ui.click(ui.target.querySelector(".button-icon-send"));
+        pending.resolve("converted draft");
+        await hookStopped(ui);
+        // A desktop moved the caret into the Draft; a touch device left the keyboard closed.
+        expect(document.activeElement).toBe(touch ? document.body : ui.draft());
+
+        io.createJob.mockImplementationOnce(() => new Promise(() => {}));
+        if (touch) ui.click(ui.sendDraft());
+        else ui.sendKey(ui.draft()!);
+        await until(() => io.createJob.mock.calls.length === 1);
+        expect(io.createJob.mock.calls[0][0].context.input).toBe("converted draft");
+        expect(document.activeElement).toBe(touch ? document.body : ui.input());
+        expect(draftCardShown(ui)).toBe(false);
+    },
+);
+
+it.each([
+    { from: "the main box", touch: false, moves: true },
+    { from: "nothing", touch: false, moves: true },
+    { from: "another field", touch: false, moves: false },
+    { from: "the main box", touch: true, moves: true },
+    { from: "nothing", touch: true, moves: false },
+] as const)(
+    "decides whether a finished Draft takes focus from $from (touch device: $touch)",
+    async ({ from, touch, moves }) => {
+        const ui = await mountHookComposer();
+        const other = document.createElement("input");
+        document.body.append(other);
+        onTestFinished(() => other.remove());
+        if (touch) useCoarsePointer();
+        ui.type("original main");
+        const holder = from === "the main box" ? ui.input() : from === "another field" ? other : null;
+        holder?.focus();
+        const before = document.activeElement;
+        const pending = holdHook();
+        // The button sends under every send-key mode, including a touch device's.
+        ui.click(ui.target.querySelector(".button-icon-send"));
+        pending.resolve("converted draft");
+        await hookStopped(ui);
+        expect(ui.draft()!.value).toBe("converted draft");
+        expect(document.activeElement).toBe(moves ? ui.draft() : before);
+    },
+);
+
+it("names the hook's run on the main Send, recreates the Draft from the card and discards it", async () => {
+    const ui = await mountHookComposer();
+    const send = () => ui.target.querySelector<HTMLButtonElement>(".button-icon-send")!;
+    const cardAction = (label: string) =>
+        draftCard(ui).querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    const { makeDraft, remakeDraft, discardDraft } = language.inputHooks;
+
+    // Empty text and a command line keep the ordinary send path, so the button stays Send.
+    for (const ordinary of ["", "/comment command text"]) {
+        ui.type(ordinary);
+        expect(send().getAttribute("aria-label"), ordinary).toBeNull();
+        expect(send().textContent.trim(), ordinary).toBe("");
+    }
+    ui.type("original main");
+    expect(send().getAttribute("aria-label")).toBe(makeDraft);
+    expect(send().textContent.trim()).toBe(makeDraft);
+
+    let pending = holdHook();
+    ui.click(send());
+    pending.resolve("first draft");
+    await hookStopped(ui);
+    // With a Draft to review, the card's Send Draft is the labeled action.
+    expect(send().getAttribute("aria-label")).toBe(remakeDraft);
+    expect(send().textContent.trim()).toBe("");
+
+    ui.type("");
+    expect(cardAction(remakeDraft).disabled).toBe(true);
+    ui.type("original main");
+    ui.enter(ui.draft()!, "edited draft");
+    pending = holdHook();
+    ui.click(cardAction(remakeDraft));
+    expect(io.runInputHook).toHaveBeenCalledTimes(2);
+    expect(io.runInputHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "draft-hook" }),
+        expect.objectContaining({ content: "original main", draft: "edited draft" }),
+    );
+    expect(cardAction(remakeDraft).disabled).toBe(true);
+    expect(cardAction(discardDraft).disabled).toBe(true);
+    pending.resolve("second draft");
+    await hookStopped(ui);
+    expect(ui.boxes()).toEqual(["original main", "second draft", ""]);
+
+    ui.click(cardAction(discardDraft));
+    expect(ui.boxes()).toEqual(["original main", "", ""]);
+    expect(document.activeElement).toBe(ui.input());
+    expect(draftCardShown(ui)).toBe(false);
+    ui.hide();
+    // The journal row keeps the main text and drops the discarded Draft.
+    const saved = await drive(ui.journal.readComposer(a));
+    expect(saved).toMatchObject({ input: "original main" });
+    expect(saved?.draft ?? "").toBe("");
+    expect(io.createJob).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
+});
+
 it.each(["empty", "failure", "abort"] as const)(
     "keeps both boxes on a hook %s and reports only the required alert",
     async (outcome) => {
