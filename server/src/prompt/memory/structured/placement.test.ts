@@ -2,8 +2,11 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
+import { resolveModelInfo } from "../../../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
+import { ChatTokenCounter } from "../../../../../shared/prompt/chatTokens.ts";
 import { messageSourceHash } from "../../../data/memoryStore.ts";
+import { createTokenizers } from "../../tokenizers/index.ts";
 import type { MemoryTokenizer } from "../host.ts";
 import { buildMemoryCard, stripCardItemTags } from "./card.ts";
 import { itemKey, type Lane, type LaneCandidate, type LaneItem, type MemoryTier } from "./lanes.ts";
@@ -2024,5 +2027,284 @@ describe("fast-reuse edge cases and regression guards", () => {
         expect(withEdited.placement?.rebuilt).toBe(true);
         expect(withEdited.stable).toContain("Turn 1: Edited");
         expect(withEdited.items.map((i) => i.id).toSorted()).toEqual(["e1", "e2", "e3"]);
+    });
+
+    it("distinguishes budget-excluded middle timeline events from genuine insertions, unsuppressions, retractions, boundary deletions, and order inversions", async () => {
+        const tokenizers = createTokenizers({ rootDir: process.cwd() });
+        const countCache = new Map<string, Promise<number>>();
+        const claudeCounter = new ChatTokenCounter(3, "noName", {
+            count: (text) => {
+                let pending = countCache.get(text);
+                if (!pending) {
+                    pending = tokenizers.count("claude", text);
+                    countCache.set(text, pending);
+                }
+                return pending;
+            },
+            supportsInlayImage: () => true,
+            mainModel: () => resolveModelInfo("claude-sonnet-4-5"),
+            gptVisionQuality: () => "high",
+        });
+
+        const pages = Array.from({ length: 10 }, (_, i) =>
+            page(`p${i}`, {
+                type: "character",
+                title: `Person${i}`,
+                contextMode: "auto",
+                sections: [section("currentState", "at the gate" + " stone".repeat(2600))],
+            }),
+        );
+        const stage = pages.map((p) => p.id);
+        const fixedNow = 1_700_000_000_000;
+
+        const buildScenario = (
+            settledCount: number,
+            options: {
+                extraEvents?: (messages: Message[]) => ReturnType<typeof verifiedEvent>[];
+                mutateEvents?: (events: ReturnType<typeof verifiedEvent>[]) => ReturnType<typeof verifiedEvent>[];
+            } = {},
+        ) => {
+            const messages: Message[] = [
+                ...Array.from({ length: settledCount }, (_, idx) => ({
+                    role: "char" as const,
+                    data: `char reply ${idx + 1}`,
+                    chatId: `a${idx + 1}`,
+                })),
+                ...Array.from({ length: 3 }, (_, idx) => ({
+                    role: "char" as const,
+                    data: "emerald question" + " air".repeat(3340),
+                    chatId: `recent-${settledCount}-${idx + 1}`,
+                })),
+                { role: "user" as const, data: "Remember the emerald?", chatId: `u-${settledCount}` },
+            ];
+            let events = Array.from({ length: settledCount }, (_, idx) => {
+                const n = idx + 1;
+                const id = `e${n}`;
+                return verifiedEvent(id, messages, [`a${n}`], {
+                    title: id,
+                    createdRevision: n,
+                    summary: (n <= 32 ? "emerald under oak" : "travel") + " room".repeat(382),
+                });
+            });
+            if (options.extraEvents) {
+                events = [...events, ...options.extraEvents(messages)];
+            }
+            if (options.mutateEvents) {
+                events = options.mutateEvents(events);
+            }
+            const records = { pages, events, facts: [], threads: [], stage };
+            const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
+                role: role === "char" ? "assistant" : "user",
+                content: data,
+                memo: chatId,
+            }));
+            return { messages, chats, records };
+        };
+
+        const runSelect = async (scenario: ReturnType<typeof buildScenario>, previous?: PlacementSnapshot) => {
+            const { host } = harness((text) => (text.includes("emerald") ? [1, 0] : [0, 1]));
+            let currentTokens = 0;
+            for (const chat of scenario.chats) {
+                currentTokens += await claudeCounter.tokenizeChat(chat);
+            }
+            const preset = createHypaV3Preset(
+                "Structured",
+                {
+                    budgetMode: "tokens",
+                    memoryBudgetTokens: 50_000,
+                    structured: {
+                        windowTurns: 3,
+                        laneSplit: "auto",
+                        flowEvents: 8,
+                        flowKeyLineEvents: 3,
+                        volatileBeforeLastUser: true,
+                    },
+                },
+                "structured-placement-budget-skip-repro",
+            );
+            const result = await selectMemory(
+                {
+                    host: { ...host, db: { ...host.db, maxResponse: 0 } },
+                    settings: preset.settings,
+                    tokenizer: claudeCounter,
+                    chats: scenario.chats,
+                    historyStart: 0,
+                    entries: readEntries(scenario.chats, scenario.messages),
+                    messages: scenario.messages,
+                    currentTokens,
+                    maxContextTokens: 131_072,
+                    continueMessageId: undefined,
+                    tooMuchToken: "too much",
+                    placement: {
+                        ...(previous ? { previous } : {}),
+                        now: fixedNow,
+                    },
+                },
+                scenario.records,
+            );
+            if (result.type !== "selected") throw new Error(`Expected selected, got ${result.type}`);
+            return result;
+        };
+
+        // 1. Identical input repeated 4 times: initial build creates a budget-skipped gap inside timeline
+        //    (protecting evidence-dependent earlier events while trimming middle events). Subsequent identical
+        //    sends must NOT mistake those skipped events for insertions.
+        const base = buildScenario(55);
+        const turn1 = await runSelect(base);
+        const turn1FullIds = new Set(
+            turn1.items.filter((i) => i.lane === "flow" && i.reason === "timeline").map((i) => i.id),
+        );
+        expect(turn1FullIds.has("e32")).toBe(true);
+        expect(turn1FullIds.has("e55")).toBe(true);
+        // Confirm an interior budget-skipped gap actually exists between protected earlier events and newer events.
+        const skippedMiddleIds = Array.from({ length: 55 }, (_, i) => `e${i + 1}`).filter(
+            (id, idx) => idx + 1 > 32 && idx + 1 < 55 && !turn1FullIds.has(id),
+        );
+        expect(skippedMiddleIds.length).toBeGreaterThan(0);
+        expect(turn1.placement?.compactionCount).toBe(0);
+
+        let prev = turn1.placement;
+        for (let rep = 2; rep <= 4; rep++) {
+            const repeated = await runSelect(base, prev);
+            expect(repeated.placement?.rebuilt, `repeat ${rep} rebuilt`).toBe(false);
+            expect(repeated.placement?.rebuildReason, `repeat ${rep} reason`).toBe("none");
+            expect(repeated.placement?.compactionCount, `repeat ${rep} compactionCount`).toBe(0);
+            expect(repeated.chats[0]?.content).toBe(turn1.chats[0]?.content);
+            prev = repeated.placement;
+        }
+
+        // 2. Adding 1 newly settled event (covering the message leaving the 3-turn protected window) + 1 reply
+        //    per send across 3 turns must reuse longTerm without prefix_rebuilt and retain the buffered covered message.
+        const buildProgressiveScenario = (addedTurns: number) => {
+            const messages: Message[] = [
+                ...Array.from({ length: 55 }, (_, idx) => ({
+                    role: "char" as const,
+                    data: `char reply ${idx + 1}`,
+                    chatId: `a${idx + 1}`,
+                })),
+                ...Array.from({ length: 3 + addedTurns }, (_, idx) => ({
+                    role: "char" as const,
+                    data: "emerald question" + " air".repeat(3340),
+                    chatId: `r${idx + 1}`,
+                })),
+                { role: "user" as const, data: "Remember the emerald?", chatId: `u-step-${addedTurns}` },
+            ];
+            const events = [
+                ...Array.from({ length: 55 }, (_, idx) => {
+                    const n = idx + 1;
+                    const id = `e${n}`;
+                    return verifiedEvent(id, messages, [`a${n}`], {
+                        title: id,
+                        createdRevision: n,
+                        summary: (n <= 32 ? "emerald under oak" : "travel") + " room".repeat(382),
+                    });
+                }),
+                ...Array.from({ length: addedTurns }, (_, idx) => {
+                    const n = 56 + idx;
+                    const id = `e${n}`;
+                    return verifiedEvent(id, messages, [`r${idx + 1}`], {
+                        title: id,
+                        createdRevision: n,
+                        summary: "travel" + " room".repeat(382),
+                    });
+                }),
+            ];
+            const records = { pages, events, facts: [], threads: [], stage };
+            const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
+                role: role === "char" ? "assistant" : "user",
+                content: data,
+                memo: chatId,
+            }));
+            return { messages, chats, records };
+        };
+
+        const progTurn0 = await runSelect(buildProgressiveScenario(0));
+        expect(progTurn0.placement?.rawBufferAnchorId).toBe("r1");
+        let stepPrev = progTurn0.placement;
+        const retainedBufferTokens: number[] = [];
+        for (let step = 1; step <= 3; step++) {
+            const stepped = await runSelect(buildProgressiveScenario(step), stepPrev);
+            expect(stepped.placement?.rebuilt, `step ${step} rebuilt`).toBe(false);
+            expect(stepped.placement?.coalescedMaintenance?.reason, `step ${step} coalesce`).not.toBe("prefix_rebuilt");
+            retainedBufferTokens.push(stepped.placement?.rawBufferTokens ?? 0);
+            stepPrev = stepped.placement;
+        }
+        // Step 1 retains r1 (~3.3k tokens <= 4000); step 2 hits natural 4000-token cap; step 3 retains r3 (~3.3k tokens).
+        expect(retainedBufferTokens[0]).toBeGreaterThan(3000);
+        expect(retainedBufferTokens[2]).toBeGreaterThan(3000);
+
+        // 3. Genuine mutations inside or at the boundary of the span MUST still trigger an immediate rebuild.
+        const middleSkippedId = skippedMiddleIds[0]!;
+        const middleSkippedNum = Number(middleSkippedId.slice(1));
+
+        // 3a. Brand-new event inserted inside the skipped gap.
+        const withInserted = await runSelect(
+            buildScenario(55, {
+                extraEvents: (messages) => [
+                    verifiedEvent("e-inserted", messages, [`a${middleSkippedNum}`], {
+                        title: "e-inserted",
+                        createdRevision: 999,
+                        summary: "newly inserted event in gap",
+                    }),
+                ],
+            }),
+            turn1.placement,
+        );
+        expect(withInserted.placement?.rebuilt).toBe(true);
+        expect(withInserted.placement?.rebuildReason).toBe("longTerm_changed");
+
+        // 3b. Previously suppressed event inside the span becomes unsuppressed.
+        const withSuppressedBase = buildScenario(55, {
+            mutateEvents: (events) =>
+                events.map((ev) => (ev.id === middleSkippedId ? { ...ev, suppressed: true } : ev)),
+        });
+        const suppressedTurn1 = await runSelect(withSuppressedBase);
+        const unsuppressedTurn2 = await runSelect(base, suppressedTurn1.placement);
+        expect(unsuppressedTurn2.placement?.rebuilt).toBe(true);
+        expect(unsuppressedTurn2.placement?.rebuildReason).toBe("longTerm_changed");
+
+        // 3c. Committed event retracted.
+        const withRetracted = await runSelect(
+            buildScenario(55, {
+                mutateEvents: (events) =>
+                    events.map((ev) => (ev.id === "e50" ? { ...ev, status: "retracted" as const } : ev)),
+            }),
+            turn1.placement,
+        );
+        expect(withRetracted.placement?.rebuilt).toBe(true);
+        expect(withRetracted.placement?.rebuildReason).toBe("longTerm_changed");
+
+        // 3d. Boundary event deleted/suppressed.
+        const boundaryId = turn1.placement?.maxSeenPrefixFlowId;
+        expect(boundaryId).toBeDefined();
+        const withBoundaryRemoved = await runSelect(
+            buildScenario(55, {
+                mutateEvents: (events) => events.filter((ev) => ev.id !== boundaryId),
+            }),
+            turn1.placement,
+        );
+        expect(withBoundaryRemoved.placement?.rebuilt).toBe(true);
+        expect(withBoundaryRemoved.placement?.rebuildReason).toBe("longTerm_changed");
+
+        // 3e. Relative order inversion among committed events (swap citations of e50 and e51).
+        const withOrderInversion = await runSelect(
+            buildScenario(55, {
+                mutateEvents: (events) =>
+                    events.map((ev) => {
+                        if (ev.id === "e50") {
+                            const e51 = events.find((e) => e.id === "e51")!;
+                            return { ...ev, sources: e51.sources };
+                        }
+                        if (ev.id === "e51") {
+                            const e50 = events.find((e) => e.id === "e50")!;
+                            return { ...ev, sources: e50.sources };
+                        }
+                        return ev;
+                    }),
+            }),
+            turn1.placement,
+        );
+        expect(withOrderInversion.placement?.rebuilt).toBe(true);
+        expect(withOrderInversion.placement?.rebuildReason).toBe("longTerm_changed");
     });
 });

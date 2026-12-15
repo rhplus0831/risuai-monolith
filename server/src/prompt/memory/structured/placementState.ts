@@ -111,6 +111,8 @@ export interface PlacementSnapshot {
     maxSeenPrefixFlowId?: string;
     /** Count of unique prefix-eligible `flow` candidate ids at or before `maxSeenPrefixFlowId` when built. */
     seenPrefixFlowCount?: number;
+    /** Ordered prefix-eligible `flow` candidate ids at or before `maxSeenPrefixFlowId` when built. */
+    seenPrefixFlowIds?: readonly string[];
     committedAt: number;
     compactionCount: number;
     /** True when the long-term cached prefix was built or rebuilt (triggers timeline/raw-buffer coalescing). */

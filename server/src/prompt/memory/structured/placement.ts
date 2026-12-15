@@ -263,6 +263,7 @@ interface PrefixFlowBoundary {
     maxOrder?: number;
     maxId?: string;
     seenCount: number;
+    seenIds: readonly string[];
     orderById: Map<string, number>;
 }
 
@@ -347,6 +348,7 @@ function buildPlacementSnapshot(
             ...(previous.seenPrefixFlowCount !== undefined
                 ? { seenPrefixFlowCount: previous.seenPrefixFlowCount }
                 : {}),
+            ...(previous.seenPrefixFlowIds !== undefined ? { seenPrefixFlowIds: previous.seenPrefixFlowIds } : {}),
             committedAt: now,
             compactionCount: previous.compactionCount,
             rebuilt: false,
@@ -380,6 +382,7 @@ function buildPlacementSnapshot(
             ...(previous.seenPrefixFlowCount !== undefined
                 ? { seenPrefixFlowCount: previous.seenPrefixFlowCount }
                 : {}),
+            ...(previous.seenPrefixFlowIds !== undefined ? { seenPrefixFlowIds: previous.seenPrefixFlowIds } : {}),
             committedAt: now,
             compactionCount: previous.compactionCount,
             rebuilt: false,
@@ -403,7 +406,7 @@ function buildPlacementSnapshot(
         ...(flowBoundary?.maxOrder !== undefined ? { maxSeenPrefixFlowOrder: flowBoundary.maxOrder } : {}),
         ...(flowBoundary?.maxId !== undefined ? { maxSeenPrefixFlowId: flowBoundary.maxId } : {}),
         ...(flowBoundary !== undefined && flowBoundary.maxId !== undefined
-            ? { seenPrefixFlowCount: flowBoundary.seenCount }
+            ? { seenPrefixFlowCount: flowBoundary.seenCount, seenPrefixFlowIds: flowBoundary.seenIds }
             : {}),
         committedAt: now,
         compactionCount,
@@ -459,10 +462,14 @@ function computePrefixFlowBoundary(lanes: readonly Lane[]): PrefixFlowBoundary {
             }
         }
     }
+    const seenIds = [...orderById.entries()]
+        .toSorted(([idA, orderA], [idB, orderB]) => orderA - orderB || byCodePoint(idA, idB))
+        .map(([id]) => id);
     return {
         ...(maxOrder !== undefined ? { maxOrder } : {}),
         ...(maxId !== undefined ? { maxId } : {}),
         seenCount: orderById.size,
+        seenIds,
         orderById,
     };
 }
@@ -873,28 +880,62 @@ export async function buildPlacedMemoryCard(
                     longTermInvalidated = true;
                 } else {
                     resolvedBoundaryOrder = boundaryOrder;
-                    let countAtOrBeforeBoundary = 0;
-                    for (const [id, order] of flowBoundary.orderById) {
-                        if (order <= boundaryOrder) {
-                            countAtOrBeforeBoundary++;
+                    const prevSeenIds = previous.seenPrefixFlowIds;
+                    let firstSurvivingPrevOrder: number | undefined;
+                    if (prevSeenIds !== undefined) {
+                        let prevSurvivingOrder: number | undefined;
+                        for (const seenId of prevSeenIds) {
+                            const currentOrder = flowBoundary.orderById.get(seenId);
+                            if (currentOrder === undefined) continue;
                             if (
-                                minCommittedFullOrder !== undefined &&
-                                order >= minCommittedFullOrder &&
-                                !committedFlowIds.has(id)
+                                currentOrder > boundaryOrder ||
+                                (prevSurvivingOrder !== undefined && currentOrder < prevSurvivingOrder)
                             ) {
-                                // An event was inserted or unsuppressed inside the committed timeline span.
+                                // A previously seen flow candidate inverted order or jumped past the boundary.
                                 longTermInvalidated = true;
                                 break;
                             }
+                            if (firstSurvivingPrevOrder === undefined) {
+                                firstSurvivingPrevOrder = currentOrder;
+                            }
+                            prevSurvivingOrder = currentOrder;
                         }
                     }
-                    if (
-                        !longTermInvalidated &&
-                        previous.seenPrefixFlowCount !== undefined &&
-                        countAtOrBeforeBoundary > previous.seenPrefixFlowCount
-                    ) {
-                        // An earlier event was inserted before the previous boundary.
-                        longTermInvalidated = true;
+                    if (!longTermInvalidated) {
+                        const prevSeenSet = prevSeenIds !== undefined ? new Set(prevSeenIds) : undefined;
+                        let countAtOrBeforeBoundary = 0;
+                        for (const [id, order] of flowBoundary.orderById) {
+                            if (order <= boundaryOrder) {
+                                countAtOrBeforeBoundary++;
+                                if (prevSeenSet !== undefined) {
+                                    // Distinguish already-seen budget-excluded events from genuine insertions/unsuppressions.
+                                    if (
+                                        !prevSeenSet.has(id) &&
+                                        ((minCommittedFullOrder !== undefined && order >= minCommittedFullOrder) ||
+                                            (firstSurvivingPrevOrder !== undefined && order >= firstSurvivingPrevOrder))
+                                    ) {
+                                        longTermInvalidated = true;
+                                        break;
+                                    }
+                                } else if (
+                                    minCommittedFullOrder !== undefined &&
+                                    order >= minCommittedFullOrder &&
+                                    !committedFlowIds.has(id)
+                                ) {
+                                    // Fallback when no seen-id snapshot is present.
+                                    longTermInvalidated = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (
+                            !longTermInvalidated &&
+                            previous.seenPrefixFlowCount !== undefined &&
+                            countAtOrBeforeBoundary > previous.seenPrefixFlowCount
+                        ) {
+                            // An earlier event was inserted before the previous boundary.
+                            longTermInvalidated = true;
+                        }
                     }
                 }
             } else if (previous.maxSeenPrefixFlowOrder !== undefined) {
