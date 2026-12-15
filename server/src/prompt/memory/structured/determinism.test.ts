@@ -1247,4 +1247,64 @@ describe("deterministic rendering and lane invariants", () => {
         expect(joinedPrompt.split("Turn 3: (2025-04-03) Harbor arrival")).toHaveLength(2);
         expect(joinedPrompt.split("Current point: Turn 4; story date 2025-04-03.")).toHaveLength(2);
     });
+
+    it("computes event turn numbers in O(entries + events) without quadratic rescanning while preserving greeting, blank, waiting-user, continue, undated, and multi-event semantics", async () => {
+        const count = 400;
+        let entryReads = 0;
+        const greetingSource = { fmIndex: 0, hash: "g0" };
+        const rawEntries = [
+            { messageId: undefined, role: "char" as const, text: "Welcome greeting", greeting: greetingSource },
+            ...Array.from({ length: count }, (_, idx) => [
+                entry(`u${idx + 1}`, `User turn ${idx + 1}`, "user"),
+                entry(`a${idx + 1}`, idx === 2 ? "   " : `Reply turn ${idx + 1}`, "char"),
+            ]).flat(),
+            entry("u-wait", "Waiting question", "user"),
+        ];
+        const countedEntries = new Proxy(rawEntries, {
+            get(target, prop, receiver) {
+                if (typeof prop === "string" && /^\d+$/.test(prop)) {
+                    entryReads++;
+                }
+                return Reflect.get(target, prop, receiver);
+            },
+        });
+
+        const events: MemoryEvent[] = [
+            // Greeting-only event -> Turn 0.
+            event("e-greet", [], { greeting: greetingSource, title: "Greeting" }),
+            // Multiple events on the same turn (a1, index 2 -> Turn 1), including undated.
+            event("e-t1a", ["a1"], { createdRevision: 1, title: "FirstA" }),
+            event("e-t1b", ["a1"], { createdRevision: 2, title: "FirstB", storyTime: { text: "" } }),
+            // Events across all 400 replies; reply a3 is blank so a3 shares Turn 2 with a2, and a4 is Turn 3.
+            ...Array.from({ length: count - 1 }, (_, idx) =>
+                event(`e-${idx + 2}`, [`a${idx + 2}`], { title: `Ev${idx + 2}` }),
+            ),
+        ];
+
+        const prepared = await prepareRetrieval(
+            input({
+                entries: countedEntries,
+                events,
+                window: { start: rawEntries.length - 6, dropped: new Set() },
+            }),
+        );
+
+        // Quadratic rescanning would touch ~160,000+ indices for 400 events x 800 entries;
+        // linear prefix-sum lookup stays under 10x entries.length.
+        expect(entryReads).toBeLessThan(rawEntries.length * 10);
+
+        const byId = new Map(prepared.placed.map((p) => [p.event.id, p]));
+        expect(byId.get("e-greet")?.turn).toBe(0);
+        expect(byId.get("e-t1a")?.turn).toBe(1);
+        expect(byId.get("e-t1b")?.turn).toBe(1);
+        expect(byId.get("e-2")?.turn).toBe(2);
+        // a3 was blank -> still Turn 2; a4 is Turn 3.
+        expect(byId.get("e-3")?.turn).toBe(2);
+        expect(byId.get("e-4")?.turn).toBe(3);
+        expect(byId.get(`e-${count}`)?.turn).toBe(count - 1);
+        // Waiting user at end adds +1 to completed replies (count - 1 blank = count - 1 -> currentTurn = count).
+        expect(prepared.currentTurn).toBe(count);
+        // Same-turn events keep deterministic chronological order by createdRevision.
+        expect(byId.get("e-t1a")!.chronologicalOrder).toBeLessThan(byId.get("e-t1b")!.chronologicalOrder);
+    });
 });

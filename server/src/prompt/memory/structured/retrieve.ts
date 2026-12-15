@@ -339,13 +339,15 @@ const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 const isCompletedTurn = (entry: ReadEntry) => entry.greeting === undefined && entry.role === "char" && hasText(entry);
 
-/** Stable turn number of an event at `place`: non-blank assistant replies through `place` (0 for greeting-only). */
-function eventTurn(entries: readonly ReadEntry[], place: number): number {
-    let turn = 0;
-    for (let index = 0; index <= place && index < entries.length; index++) {
-        if (isCompletedTurn(entries[index])) turn++;
+/** Prefix sum of completed non-blank, non-greeting assistant replies through each entry index in O(entries.length). */
+function completedTurnsByEntry(entries: readonly ReadEntry[]): number[] {
+    const turns = new Array<number>(entries.length);
+    let completed = 0;
+    for (let index = 0; index < entries.length; index++) {
+        if (isCompletedTurn(entries[index])) completed++;
+        turns[index] = completed;
     }
-    return turn;
+    return turns;
 }
 
 /** Current turn for the send: completed replies, plus 1 when the latest non-blank entry is from the user. */
@@ -1416,6 +1418,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
     });
 
     const greetingIndex = entries.findIndex((entry) => entry.greeting !== undefined);
+    const turnsByEntry = completedTurnsByEntry(entries);
     const excluded: ExcludedItem[] = [];
     const leaveOut = ({ id, staleReason }: MemoryEvent, reason: ExcludedItem["reason"]) => {
         // A report with a stale reason it does not know is no report, and the store checks no record's shape.
@@ -1443,7 +1446,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
                 event,
                 sources,
                 place: sources[0],
-                turn: eventTurn(entries, sources[0]),
+                turn: turnsByEntry[sources[0]] ?? 0,
                 chronologicalOrder: 0,
             });
         }
