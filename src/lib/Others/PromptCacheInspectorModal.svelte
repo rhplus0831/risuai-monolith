@@ -12,7 +12,7 @@
         Trash2Icon,
         XIcon,
     } from "@lucide/svelte";
-    import { untrack } from "svelte";
+    import { tick, untrack } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
     import {
@@ -281,13 +281,19 @@
         tab = "diff";
     }
 
+    // A view or filter change in the same handler mounts the card, so look it up after the update.
+    async function scrollToRow(index: number) {
+        await tick();
+        const el = document.querySelector(`[data-diff-row-index="${index}"]`);
+        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
     function jumpToFirstBreak() {
         if (!diffResult || diffResult.diagnosis.firstBreakRowIndex === null) return;
         const idx = diffResult.diagnosis.firstBreakRowIndex;
         selectedRowIndex = idx;
         contentMode = "blocks";
-        const el = document.querySelector(`[data-diff-row-index="${idx}"]`);
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+        void scrollToRow(idx);
     }
 
     function focusRow(index: number) {
@@ -297,10 +303,7 @@
         } else if (filterMode === "changed" && diffResult?.rows[index]?.status === "cached") {
             filterMode = "all";
         }
-        queueMicrotask(() => {
-            const el = document.querySelector(`[data-diff-row-index="${index}"]`);
-            el?.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
+        void scrollToRow(index);
     }
 
     async function handleClearSnapshots() {
@@ -506,8 +509,9 @@
             </button>
         </div>
 
-        <!-- Body -->
-        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+        <!-- Body: a flex column so the diff tab can grow into the free height. A flex child that sets
+             `overflow` loses its content-based minimum height, hence `*:shrink-0`. -->
+        <div class="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 *:shrink-0" data-inspector-body>
             {#if loadingList}
                 <div class="flex h-48 items-center justify-center text-sm text-textcolor2">
                     {language.promptInspector.loading}
@@ -708,7 +712,7 @@
                 </div>
             {:else}
                 <!-- TAB 2: PROMPT & CACHE DIFF INSPECTOR -->
-                <div class="flex flex-col gap-3" data-inspector-diff>
+                <div class="flex flex-col gap-3 lg:grow" data-inspector-diff>
                     <!-- Comparison Selectors -->
                     <div
                         class="grid grid-cols-1 gap-2 rounded-lg border border-darkborderc bg-bgcolor p-3 md:grid-cols-[1fr_auto_1fr]"
@@ -920,6 +924,7 @@
                                             class="rounded-md border px-2.5 py-1 text-xs {filterMode === id
                                                 ? 'border-selected bg-selected/20 text-textcolor'
                                                 : 'border-darkborderc text-textcolor2 hover:text-textcolor'}"
+                                            data-inspector-filter={id}
                                             onclick={() => (filterMode = id)}
                                         >
                                             {label}
@@ -933,6 +938,7 @@
                                             class="rounded-md border px-2.5 py-1 text-xs {contentMode === id
                                                 ? 'border-selected bg-selected/20 text-textcolor'
                                                 : 'border-darkborderc text-textcolor2 hover:text-textcolor'}"
+                                            data-inspector-mode={id}
                                             onclick={() => (contentMode = id)}
                                         >
                                             {label}
@@ -956,7 +962,9 @@
 
                             {#if contentMode === "raw"}
                                 <!-- Raw Wire JSON View -->
-                                <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                                <div
+                                    class="grid grid-cols-1 gap-3 lg:min-h-96 lg:grow lg:basis-0 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)]"
+                                >
                                     <div class="flex flex-col rounded-lg border border-darkborderc bg-bgcolor">
                                         <div
                                             class="border-b border-darkborderc px-3 py-1.5 text-xs font-medium text-textcolor2"
@@ -964,7 +972,8 @@
                                             {language.promptInspector.baselineLabel}
                                         </div>
                                         <pre
-                                            class="max-h-[55vh] overflow-auto p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">{formatRawJson(
+                                            data-inspector-raw
+                                            class="max-h-[55vh] overflow-auto p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap lg:max-h-none lg:min-h-0 lg:flex-1">{formatRawJson(
                                                 baselineRecord?.wireBody,
                                             ) || "—"}</pre>
                                     </div>
@@ -975,17 +984,24 @@
                                             {language.promptInspector.targetLabel}
                                         </div>
                                         <pre
-                                            class="max-h-[55vh] overflow-auto p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">{formatRawJson(
+                                            data-inspector-raw
+                                            class="max-h-[55vh] overflow-auto p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap lg:max-h-none lg:min-h-0 lg:flex-1">{formatRawJson(
                                                 targetRecord?.wireBody,
                                             )}</pre>
                                     </div>
                                 </div>
                             {:else}
-                                <!-- 2-Column Segment Minimap + Diff Cards -->
-                                <div class="grid grid-cols-1 gap-3 lg:grid-cols-[240px_1fr]">
+                                <!-- 2-Column Segment Minimap + Diff Cards. From `lg` up the columns take the
+                                     height the body has left and scroll on their own. `min-h-96` keeps room
+                                     for one whole card, and a shorter body scrolls. Below `lg` the cards flow
+                                     in the body under a short segment list. -->
+                                <div
+                                    class="grid grid-cols-1 gap-3 lg:min-h-96 lg:grow lg:basis-0 lg:grid-cols-[240px_1fr] lg:grid-rows-[minmax(0,1fr)]"
+                                >
                                     <!-- Segment Minimap -->
                                     <div
-                                        class="flex max-h-[55vh] flex-col overflow-y-auto rounded-lg border border-darkborderc bg-bgcolor p-2"
+                                        class="flex max-h-48 flex-col overflow-y-auto rounded-lg border border-darkborderc bg-bgcolor p-2 lg:max-h-none"
+                                        data-inspector-segments
                                     >
                                         <div
                                             class="mb-1.5 px-1.5 text-[11px] font-semibold uppercase tracking-wide text-textcolor2"
@@ -1002,6 +1018,7 @@
                                                     idx
                                                         ? 'bg-selected/25 text-textcolor'
                                                         : 'hover:bg-darkbutton/60 text-textcolor2 hover:text-textcolor'}"
+                                                    data-inspector-segment={idx}
                                                     onclick={() => focusRow(idx)}
                                                 >
                                                     <span class="flex min-w-0 items-center gap-1.5">
@@ -1017,7 +1034,7 @@
                                     </div>
 
                                     <!-- Segment Diff Cards -->
-                                    <div class="flex max-h-[55vh] flex-col gap-3 overflow-y-auto pr-1">
+                                    <div class="flex flex-col gap-3 lg:overflow-y-auto lg:pr-1" data-inspector-cards>
                                         {#if visibleRows.length === 0}
                                             <div
                                                 class="rounded-lg border border-darkborderc bg-bgcolor p-6 text-center text-xs text-textcolor2"
@@ -1032,7 +1049,7 @@
                                                 <div
                                                     data-diff-row-index={index}
                                                     data-diff-status={row.status}
-                                                    class="overflow-hidden rounded-lg border bg-bgcolor {row.status ===
+                                                    class="shrink-0 overflow-hidden rounded-lg border bg-bgcolor {row.status ===
                                                     'first_break'
                                                         ? 'border-rose-500/60'
                                                         : selectedRowIndex === index

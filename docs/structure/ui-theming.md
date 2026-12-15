@@ -108,6 +108,11 @@ Look for component contracts in their `<script>` headers and module contracts in
   `editContext: false` for the textarea input and [global hotkeys](app-shell.md#hotkeys-and-observers). Language and
   theme are set at mount. The editor follows the session's `readonly` through `readOnly`, so a lock can change while the
   popup stays open. CBS runs in the popup preview. Monaco has no CBS language support.
+- `src/lib/Others/PromptCacheInspectorModal.svelte`: the prompt and cache inspector. `openPromptInspector` in
+  `src/ts/promptInspector.svelte.ts` opens it from the context meter and from an alert, and `App` mounts it. From `lg`
+  up the diff tab fills the body: its two columns scroll on their own above a minimum height, under which the body
+  scrolls. Below `lg` the cards flow in the body. In a scrolling flex column, a child that sets `overflow` needs
+  `shrink-0`, or it shrinks below its content and cuts it off.
 - HypaV3 modal/progress UI is chat-specific; its data and task fences belong to [memory](memory.md).
 
 ### Editor drafts
@@ -377,6 +382,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `e2e` for layers: `e2e/popupEditorLayers.spec.ts` (popup editor and alert stacking, Escape ownership, a press dragged
   out over the backdrop). `backdropDismiss.test.ts` covers the helper; tests press with `press` from
   `src/ts/tests/pointerPress.ts`.
+- `e2e/promptCacheInspector.spec.ts` measures the inspector's diff tab in wide, short and narrow windows and its jump to
+  the first break. `PromptCacheInspectorModal.test.ts` checks its content in happy-dom, which computes no layout.
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
 - `changeSelect` in `src/lib/UI/tests/changeSelect.ts` dispatches a single-select change in happy-dom. During dispatch
   it answers Svelte's `:checked` lookup from `selectedIndex`. Callers flush component updates as needed.
