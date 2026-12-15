@@ -2697,13 +2697,40 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 (chat) => prefixMemoryEntries.has(chat) && !placedPrefixOriginals.has(chat),
             );
             if (missingPrefix.length > 0) {
-                const firstHistory = formated.findIndex((entry) => entrySections.get(entry) === "history");
-                const insertAt =
-                    firstHistory !== -1 ? firstHistory : volatilePlace(formated, provenanceOf, latestUserSource);
+                const missingLongTerm = missingPrefix.filter((entry) => longTermMemoryEntries.has(entry));
+                const missingMidTerm = missingPrefix.filter((entry) => !longTermMemoryEntries.has(entry));
                 for (const entry of missingPrefix) {
                     entrySections.set(entry, "memory");
                 }
-                formated.splice(insertAt, 0, ...missingPrefix);
+                if (missingLongTerm.length > 0) {
+                    const firstMidOrHistory = formated.findIndex(
+                        (entry) =>
+                            entrySections.get(entry) === "history" ||
+                            (prefixMemoryEntries.has(entry) && !longTermMemoryEntries.has(entry)),
+                    );
+                    const insertAt =
+                        firstMidOrHistory !== -1
+                            ? firstMidOrHistory
+                            : volatilePlace(formated, provenanceOf, latestUserSource);
+                    formated.splice(insertAt, 0, ...missingLongTerm);
+                }
+                if (missingMidTerm.length > 0) {
+                    let lastLongTerm = -1;
+                    for (let i = formated.length - 1; i >= 0; i--) {
+                        if (longTermMemoryEntries.has(formated[i])) {
+                            lastLongTerm = i;
+                            break;
+                        }
+                    }
+                    const firstHistory = formated.findIndex((entry) => entrySections.get(entry) === "history");
+                    const insertAt =
+                        lastLongTerm !== -1 && (firstHistory === -1 || lastLongTerm < firstHistory)
+                            ? lastLongTerm + 1
+                            : firstHistory !== -1
+                              ? firstHistory
+                              : volatilePlace(formated, provenanceOf, latestUserSource);
+                    formated.splice(insertAt, 0, ...missingMidTerm);
+                }
             }
         }
     } else {

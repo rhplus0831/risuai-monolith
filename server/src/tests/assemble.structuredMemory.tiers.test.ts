@@ -1523,4 +1523,110 @@ describe("structured memory raw history buffer and final token recheck", () => {
         // Only the manual cache marker is set (depth 1 right after memory).
         expect(markedIndexes(manual.formated)).toHaveLength(1);
     });
+
+    it("preserves longTerm -> midTerm -> history order and Claude cache boundary when a chat range template slices off longTerm, midTerm, or both without a memory card", async () => {
+        const makeArchivist = (keyValue: string): MemoryPage => {
+            const [base] = memoryRecords(["archivist"], "placeholder").pages;
+            return {
+                ...base,
+                type: "character",
+                title: "Archivist",
+                contextMode: "always",
+                sections: [{ ...base.sections[0], heading: "identity", body: "Archivist" + " area".repeat(1100) }],
+                relationships: [],
+                entries: [
+                    {
+                        id: "inv-key",
+                        slot: "inventory",
+                        label: "Key",
+                        text: keyValue,
+                        pinned: false,
+                        updatedAt: 1,
+                        provenance: [],
+                        sources: [],
+                        locked: false,
+                    },
+                ],
+            };
+        };
+
+        const runTemplate = async (template: Options["template"], keyValue: string, previous?: PlacementSnapshot) =>
+            structuredAssembly({
+                greeting: "",
+                messages: fiveMessages,
+                maxContext: 16_000,
+                records: storedRecords({ pages: [makeArchivist(keyValue)], stage: ["archivist"] }),
+                settings: {
+                    requiredCap: 8000,
+                    laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
+                },
+                placement: { previous },
+                db: {
+                    automaticCachePoint: true,
+                    aiModel: "claude-sonnet-4-5-20250929",
+                },
+                template,
+            }).run();
+
+        const blockOrderOf = (entries: { content: string }[]) =>
+            entries.map((entry) => {
+                if (entry.content.includes("Archivist area")) return "longTerm";
+                if (entry.content.includes("inventory:")) return "midTerm";
+                return "history";
+            });
+
+        // 1. Template slicing off only longTerm (rangeStart: 1) vs full range (rangeStart: 0),
+        //    slicing off only midTerm ([0..1] + [2..end]), and slicing off both (rangeStart: -3).
+        const cases: { name: string; template: Options["template"] }[] = [
+            { name: "rangeStart:0", template: [{ type: "chat", rangeStart: 0, rangeEnd: "end" }] },
+            { name: "rangeStart:1 (longTerm sliced)", template: [{ type: "chat", rangeStart: 1, rangeEnd: "end" }] },
+            {
+                name: "midTerm sliced",
+                template: [
+                    { type: "chat", rangeStart: 0, rangeEnd: 1 },
+                    { type: "chat", rangeStart: 2, rangeEnd: "end" },
+                ],
+            },
+            { name: "rangeStart:-3 (both sliced)", template: [{ type: "chat", rangeStart: -3, rangeEnd: "end" }] },
+        ];
+
+        for (const { name, template } of cases) {
+            const turn1 = await runTemplate(template, "Brass key v1");
+            const order1 = blockOrderOf(turn1.formated);
+            const longIdx = order1.indexOf("longTerm");
+            const midIdx = order1.indexOf("midTerm");
+            const histIdx = order1.indexOf("history");
+            expect(
+                order1.filter((b) => b === "longTerm"),
+                `${name} longTerm once`,
+            ).toHaveLength(1);
+            expect(
+                order1.filter((b) => b === "midTerm"),
+                `${name} midTerm once`,
+            ).toHaveLength(1);
+            expect(longIdx, `${name} longTerm before midTerm`).toBeLessThan(midIdx);
+            expect(midIdx, `${name} midTerm before history`).toBeLessThan(histIdx);
+            expect(turn1.formated[longIdx].cachePoint, `${name} longTerm marked`).toBe(true);
+            expect(turn1.formated[midIdx].cachePoint, `${name} midTerm unmarked`).toBeUndefined();
+
+            // Mutate only midTerm on turn 2 and verify Claude wire payload up to longTerm (including cache_control) is byte-identical.
+            const turn2 = await runTemplate(template, "Silver key v2", turn1.memoryPlacement);
+            expect(blockOrderOf(turn2.formated), `${name} turn2 order`).toEqual(order1);
+            expect(turn2.memoryPlacement?.longTermRebuilt, `${name} longTermRebuilt`).toBe(false);
+            expect(turn2.memoryPlacement?.midTermRebuilt, `${name} midTermRebuilt`).toBe(true);
+
+            const wire1 = toClaudeWireBody(turn1.formated, "claude-sonnet-4-5-20250929");
+            const wire2 = toClaudeWireBody(turn2.formated, "claude-sonnet-4-5-20250929");
+            limitCacheControls(wire1);
+            limitCacheControls(wire2);
+            expect(getClaudeCacheControls(wire1).length).toBeLessThanOrEqual(4);
+            expect(getClaudeCacheControls(wire2).length).toBeLessThanOrEqual(4);
+            expect(wire2.system[0], `${name} Claude system[0] byte-identical`).toEqual(wire1.system[0]);
+            expect(wire2.system[0].cache_control, `${name} Claude longTerm breakpoint`).toEqual({
+                type: "ephemeral",
+            });
+            expect(wire2.system[1].text, `${name} Claude midTerm updated`).toContain("Silver key v2");
+            expect(wire2.system[1].cache_control, `${name} Claude midTerm unmarked`).toBeUndefined();
+        }
+    });
 });
