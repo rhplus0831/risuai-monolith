@@ -257,13 +257,20 @@ function extractLaneOrders(items: readonly LaneItem[]): Partial<Record<MemoryMan
     return laneOrders;
 }
 
+interface PrefixFlowBoundary {
+    maxOrder?: number;
+    maxId?: string;
+    seenCount: number;
+    orderById: Map<string, number>;
+}
+
 function buildPlacementSnapshot(
     included: readonly LaneItem[],
     rebuilt: boolean,
     compactionCount: number,
     now: number,
     previous?: PlacementSnapshot,
-    maxSeenPrefixFlowOrder?: number,
+    flowBoundary?: PrefixFlowBoundary,
     cacheExpiryEstimate?: CacheExpiryEstimate,
 ): PlacementSnapshot {
     const laneOrders = extractLaneOrders(included);
@@ -275,6 +282,12 @@ function buildPlacementSnapshot(
             prefixFlowCount: previous.prefixFlowCount,
             ...(previous.maxSeenPrefixFlowOrder !== undefined
                 ? { maxSeenPrefixFlowOrder: previous.maxSeenPrefixFlowOrder }
+                : {}),
+            ...(previous.maxSeenPrefixFlowId !== undefined
+                ? { maxSeenPrefixFlowId: previous.maxSeenPrefixFlowId }
+                : {}),
+            ...(previous.seenPrefixFlowCount !== undefined
+                ? { seenPrefixFlowCount: previous.seenPrefixFlowCount }
                 : {}),
             committedAt: now,
             compactionCount: previous.compactionCount,
@@ -322,7 +335,11 @@ function buildPlacementSnapshot(
         laneOrders,
         prefixTokens,
         prefixFlowCount,
-        ...(maxSeenPrefixFlowOrder !== undefined ? { maxSeenPrefixFlowOrder } : {}),
+        ...(flowBoundary?.maxOrder !== undefined ? { maxSeenPrefixFlowOrder: flowBoundary.maxOrder } : {}),
+        ...(flowBoundary?.maxId !== undefined ? { maxSeenPrefixFlowId: flowBoundary.maxId } : {}),
+        ...(flowBoundary !== undefined && flowBoundary.maxId !== undefined
+            ? { seenPrefixFlowCount: flowBoundary.seenCount }
+            : {}),
         committedAt: now,
         compactionCount,
         rebuilt,
@@ -350,19 +367,35 @@ function computeRebuildDetail(
     };
 }
 
-function computeMaxSeenPrefixFlowOrder(lanes: readonly Lane[]): number | undefined {
+function computePrefixFlowBoundary(lanes: readonly Lane[]): PrefixFlowBoundary {
     let maxOrder: number | undefined;
+    let maxId: string | undefined;
+    const orderById = new Map<string, number>();
     for (const lane of lanes) {
         if (lane.lane !== "flow" || lane.target <= 0) continue;
         const candidates = lane.flow?.timeline ? [...lane.flow.full, ...lane.items] : lane.items;
         for (const candidate of candidates) {
             if (!isPrefixTier(candidate.tier)) continue;
-            if (maxOrder === undefined || candidate.order > maxOrder) {
+            const existing = orderById.get(candidate.id);
+            if (existing === undefined || candidate.order > existing) {
+                orderById.set(candidate.id, candidate.order);
+            }
+            if (
+                maxOrder === undefined ||
+                candidate.order > maxOrder ||
+                (candidate.order === maxOrder && maxId !== undefined && byCodePoint(candidate.id, maxId) > 0)
+            ) {
                 maxOrder = candidate.order;
+                maxId = candidate.id;
             }
         }
     }
-    return maxOrder;
+    return {
+        ...(maxOrder !== undefined ? { maxOrder } : {}),
+        ...(maxId !== undefined ? { maxId } : {}),
+        seenCount: orderById.size,
+        orderById,
+    };
 }
 
 /** Estimate core target token demand for non-pinned candidates so fast reuse never starves dynamic lanes. */
@@ -615,6 +648,7 @@ export async function buildPlacedMemoryCard(
     const committedFlowIds = new Set<string>();
     const committedFlowFullOrders: number[] = [];
     const committedFlowTitleOrders: number[] = [];
+    const committedFlowOrderPairs: { prevOrder: number; currentOrder: number; id: string }[] = [];
     const matchedPrevKeys = new Set<string>();
     const pinnedFragmentSlotKeys = new Set<string>();
 
@@ -684,6 +718,11 @@ export async function buildPlacedMemoryCard(
                 pinnedOptional.push(verified);
                 if (prevItem.lane === "flow") {
                     committedFlowIds.add(prevItem.id);
+                    committedFlowOrderPairs.push({
+                        prevOrder: prevItem.order,
+                        currentOrder: candidate.order,
+                        id: prevItem.id,
+                    });
                     if (prevItem.reason === "timeline") {
                         committedFlowFullOrders.push(candidate.order);
                     } else if (prevItem.reason === "recent") {
@@ -721,13 +760,64 @@ export async function buildPlacedMemoryCard(
     const minCommittedFullOrder = committedFlowFullOrders.length > 0 ? Math.min(...committedFlowFullOrders) : undefined;
     const minCommittedTitleOrder =
         committedFlowTitleOrders.length > 0 ? Math.min(...committedFlowTitleOrders) : undefined;
-    const maxSeenPrefixFlowOrder = computeMaxSeenPrefixFlowOrder(spending);
+    const flowBoundary = computePrefixFlowBoundary(spending);
+
+    // Validate committed flow relative order and resolve the previous boundary by stable event id
+    // so suppressing or retracting an earlier event never shifts out a newly settled event.
+    let resolvedBoundaryOrder: number | undefined;
+    if (previous && previous.prefixItems.length > 0 && !prefixInvalidated) {
+        const sortedCommittedFlow = committedFlowOrderPairs.toSorted(
+            (a, b) => a.prevOrder - b.prevOrder || byCodePoint(a.id, b.id),
+        );
+        for (let i = 1; i < sortedCommittedFlow.length; i++) {
+            if (sortedCommittedFlow[i].currentOrder < sortedCommittedFlow[i - 1].currentOrder) {
+                prefixInvalidated = true;
+                break;
+            }
+        }
+        if (!prefixInvalidated) {
+            if (previous.maxSeenPrefixFlowId !== undefined) {
+                const boundaryOrder = flowBoundary.orderById.get(previous.maxSeenPrefixFlowId);
+                if (boundaryOrder === undefined) {
+                    // Boundary event disappeared or moved out of prefix: safely rebuild.
+                    prefixInvalidated = true;
+                } else {
+                    resolvedBoundaryOrder = boundaryOrder;
+                    let countAtOrBeforeBoundary = 0;
+                    for (const [id, order] of flowBoundary.orderById) {
+                        if (order <= boundaryOrder) {
+                            countAtOrBeforeBoundary++;
+                            if (
+                                minCommittedFullOrder !== undefined &&
+                                order >= minCommittedFullOrder &&
+                                !committedFlowIds.has(id)
+                            ) {
+                                // An event was inserted or unsuppressed inside the committed timeline span.
+                                prefixInvalidated = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (
+                        !prefixInvalidated &&
+                        previous.seenPrefixFlowCount !== undefined &&
+                        countAtOrBeforeBoundary > previous.seenPrefixFlowCount
+                    ) {
+                        // An earlier event was inserted before the previous boundary.
+                        prefixInvalidated = true;
+                    }
+                }
+            } else if (previous.maxSeenPrefixFlowOrder !== undefined) {
+                resolvedBoundaryOrder = previous.maxSeenPrefixFlowOrder;
+            }
+        }
+    }
 
     const isNewlySettledPrefixFlow = (candidate: LaneItem): boolean => {
         if (!isPrefixTier(candidate.tier)) return false;
         if (committedFlowIds.has(candidate.id)) return false;
-        if (previous?.maxSeenPrefixFlowOrder !== undefined) {
-            return candidate.order > previous.maxSeenPrefixFlowOrder;
+        if (resolvedBoundaryOrder !== undefined) {
+            return candidate.order > resolvedBoundaryOrder;
         }
         if (minCommittedFullOrder !== undefined) {
             return candidate.order >= minCommittedFullOrder;
@@ -1093,7 +1183,7 @@ export async function buildPlacedMemoryCard(
                 nextCompactionCount,
                 now,
                 previous,
-                maxSeenPrefixFlowOrder,
+                flowBoundary,
                 cacheExpiryEstimate,
             );
             return {
@@ -1126,7 +1216,7 @@ export async function buildPlacedMemoryCard(
         nextCompactionCount,
         now,
         previous,
-        maxSeenPrefixFlowOrder,
+        flowBoundary,
         cacheExpiryEstimate,
     );
     return {

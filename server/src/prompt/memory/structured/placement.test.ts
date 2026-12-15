@@ -1806,4 +1806,222 @@ describe("fast-reuse edge cases and regression guards", () => {
         expect(closedEvents.items.some((item) => item.lane === "events")).toBe(false);
         expect(closedEvents.spend.find((row) => row.lane === "events")?.spent).toBe(0);
     });
+
+    it("keeps newly settled event e198 when an earlier compacted event e1 is suppressed or retracted", async () => {
+        const makeMessages = (charCount: number): Message[] => [
+            ...Array.from({ length: charCount }, (_, idx) => ({
+                role: "char" as const,
+                data: `Reply ${idx + 1}`,
+                chatId: `a${idx + 1}`,
+            })),
+            { role: "user" as const, data: "Keep going.", chatId: "u-last" },
+        ];
+        const makeEvents = (
+            messages: Message[],
+            eventCount: number,
+            mutateE1?: (ev: ReturnType<typeof verifiedEvent>) => ReturnType<typeof verifiedEvent>,
+        ) =>
+            Array.from({ length: eventCount }, (_, idx) => {
+                const id = `e${idx + 1}`;
+                const ev = verifiedEvent(id, messages, [`a${idx + 1}`], {
+                    title: id,
+                    summary: `Event ${id} happened.`,
+                });
+                return idx === 0 && mutateE1 ? mutateE1(ev) : ev;
+            });
+
+        const makeSelection = (
+            messages: Message[],
+            placement?: MemorySelectionInput["placement"],
+        ): MemorySelectionInput => {
+            const { host } = harness(() => [0, 1]);
+            const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
+                role: role === "char" ? "assistant" : "user",
+                content: data,
+                memo: chatId,
+            }));
+            const currentTokens = chats.reduce((sum, chat) => sum + chat.content.length, 0);
+            const preset = createHypaV3Preset(
+                "Structured",
+                {
+                    budgetMode: "tokens",
+                    memoryBudgetTokens: 50000,
+                    structured: {
+                        windowTurns: 3,
+                        laneSplit: "auto",
+                        flowEvents: 8,
+                        flowKeyLineEvents: 3,
+                        volatileBeforeLastUser: true,
+                    },
+                },
+                "structured-placement-suppress-repro",
+            );
+            return {
+                host: { ...host, db: { ...host.db, maxResponse: 0 } },
+                settings: preset.settings,
+                tokenizer: charTokenizer,
+                chats,
+                historyStart: 0,
+                entries: readEntries(chats, messages),
+                messages,
+                currentTokens,
+                maxContextTokens: 131072,
+                continueMessageId: undefined,
+                tooMuchToken: "too much",
+                ...(placement ? { placement } : {}),
+            };
+        };
+
+        const msgs1 = makeMessages(203);
+        const turn1 = await selectMemory(makeSelection(msgs1, { policy: { rawBufferMaxTokens: 0 } }), {
+            pages: [],
+            events: makeEvents(msgs1, 202),
+            facts: [],
+            threads: [],
+            stage: [],
+        });
+        expect(turn1.type).toBe("selected");
+        if (turn1.type !== "selected") return;
+        const turn1FullFlow = turn1.items.filter((i) => i.lane === "flow" && i.reason === "timeline");
+        expect(turn1FullFlow).toHaveLength(160);
+        expect(turn1FullFlow.some((i) => i.id === "e198")).toBe(true);
+
+        const msgs2 = makeMessages(204);
+        const variants: [
+            string,
+            ((ev: ReturnType<typeof verifiedEvent>) => ReturnType<typeof verifiedEvent>) | undefined,
+        ][] = [
+            ["normal", undefined],
+            ["suppressed", (ev) => ({ ...ev, suppressed: true })],
+            ["retracted", (ev) => ({ ...ev, status: "retracted" as const })],
+        ];
+        for (const [label, mutateE1] of variants) {
+            const events2 = makeEvents(msgs2, 203, mutateE1);
+            const fresh = await selectMemory(makeSelection(msgs2, { policy: { rawBufferMaxTokens: 0 } }), {
+                pages: [],
+                events: events2,
+                facts: [],
+                threads: [],
+                stage: [],
+            });
+            const reused = await selectMemory(
+                makeSelection(msgs2, { previous: turn1.placement, policy: { rawBufferMaxTokens: 0 } }),
+                {
+                    pages: [],
+                    events: events2,
+                    facts: [],
+                    threads: [],
+                    stage: [],
+                },
+            );
+            expect(fresh.type, `${label} fresh`).toBe("selected");
+            expect(reused.type, `${label} reused`).toBe("selected");
+            if (fresh.type !== "selected" || reused.type !== "selected") continue;
+
+            const freshE198 = fresh.items.filter(
+                (i) => i.id === "e198" && i.lane === "flow" && i.reason === "timeline",
+            );
+            const reusedE198 = reused.items.filter(
+                (i) => i.id === "e198" && i.lane === "flow" && i.reason === "timeline",
+            );
+            expect(freshE198, `${label} fresh e198`).toHaveLength(1);
+            expect(reusedE198, `${label} reused e198`).toHaveLength(1);
+            if (mutateE1) {
+                expect(
+                    reused.items.some((i) => i.id === "e1"),
+                    `${label} must not restore e1`,
+                ).toBe(false);
+            }
+        }
+    });
+
+    it("handles earlier event insertion, source edit/delete, and same-turn multiple events safely across placement reuse", async () => {
+        const makeLine = (id: string, body: string) => `[m:flow:${id}] ${body}`;
+        const t1 = await placedCard(charTokenizer, {
+            maximum: 2000,
+            volatileBeforeLastUser: true,
+            lanes: [
+                flowLaneOf(
+                    [
+                        { id: "e1", order: 0, tier: "longTerm", fullLine: makeLine("e1", "Turn 1: First") },
+                        { id: "e2", order: 1, tier: "longTerm", fullLine: makeLine("e2", "Turn 2: Second") },
+                        { id: "e3", order: 2, tier: "dynamic", fullLine: makeLine("e3", "Turn 3: Third") },
+                    ],
+                    { target: 1500, titles: 0 },
+                ),
+            ],
+        });
+
+        // Case A: An earlier event e0 is inserted before e1 -> must rebuild and include e0 without dropping e1/e2/e3.
+        const withInserted = await placedCard(
+            charTokenizer,
+            {
+                maximum: 2000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e0", order: 0, tier: "longTerm", fullLine: makeLine("e0", "Turn 1: Inserted") },
+                            { id: "e1", order: 1, tier: "longTerm", fullLine: makeLine("e1", "Turn 1: First") },
+                            { id: "e2", order: 2, tier: "longTerm", fullLine: makeLine("e2", "Turn 2: Second") },
+                            { id: "e3", order: 3, tier: "longTerm", fullLine: makeLine("e3", "Turn 3: Third") },
+                        ],
+                        { target: 1500, titles: 0 },
+                    ),
+                ],
+            },
+            { previous: t1.placement },
+        );
+        expect(withInserted.placement?.rebuilt).toBe(true);
+        expect(withInserted.items.map((i) => i.id).toSorted()).toEqual(["e0", "e1", "e2", "e3"]);
+        expect(withInserted.stable.indexOf("Turn 1: Inserted")).toBeLessThan(
+            withInserted.stable.indexOf("Turn 1: First"),
+        );
+
+        // Case B: Same-turn additional event e2b after e2 -> staged cleanly without losing e2b.
+        const withSameTurn = await placedCard(
+            charTokenizer,
+            {
+                maximum: 2000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: makeLine("e1", "Turn 1: First") },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: makeLine("e2", "Turn 2: Second") },
+                            { id: "e2b", order: 2, tier: "longTerm", fullLine: makeLine("e2b", "Turn 2: Second-B") },
+                            { id: "e3", order: 3, tier: "dynamic", fullLine: makeLine("e3", "Turn 3: Third") },
+                        ],
+                        { target: 1500, titles: 0 },
+                    ),
+                ],
+            },
+            { previous: t1.placement },
+        );
+        expect(withSameTurn.items.some((i) => i.id === "e2b")).toBe(true);
+        expect(withSameTurn.items.some((i) => i.id === "e3")).toBe(true);
+
+        // Case C: Committed event e1's source edited (content changes) -> must invalidate and rebuild cleanly.
+        const withEdited = await placedCard(
+            charTokenizer,
+            {
+                maximum: 2000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: makeLine("e1", "Turn 1: Edited") },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: makeLine("e2", "Turn 2: Second") },
+                            { id: "e3", order: 2, tier: "longTerm", fullLine: makeLine("e3", "Turn 3: Third") },
+                        ],
+                        { target: 1500, titles: 0 },
+                    ),
+                ],
+            },
+            { previous: t1.placement },
+        );
+        expect(withEdited.placement?.rebuilt).toBe(true);
+        expect(withEdited.stable).toContain("Turn 1: Edited");
+        expect(withEdited.items.map((i) => i.id).toSorted()).toEqual(["e1", "e2", "e3"]);
+    });
 });

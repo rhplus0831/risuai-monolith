@@ -3000,6 +3000,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const {
             rawBufferAnchorId: _prevAnchor,
             maxSeenPrefixFlowOrder: prevMaxOrder,
+            maxSeenPrefixFlowId: prevMaxId,
+            seenPrefixFlowCount: prevSeenCount,
             ...restPlacement
         } = memoryPlacement;
         memoryPlacement = {
@@ -3009,6 +3011,10 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             prefixFlowCount: nextPrefixFlowCount,
             ...(nextPrefixItems.length > 0 && prevMaxOrder !== undefined
                 ? { maxSeenPrefixFlowOrder: prevMaxOrder }
+                : {}),
+            ...(nextPrefixItems.length > 0 && prevMaxId !== undefined ? { maxSeenPrefixFlowId: prevMaxId } : {}),
+            ...(nextPrefixItems.length > 0 && prevSeenCount !== undefined
+                ? { seenPrefixFlowCount: prevSeenCount }
                 : {}),
             ...(anchor !== undefined ? { rawBufferAnchorId: anchor } : {}),
             rawBufferTokens: survivingBufferedTokens,
