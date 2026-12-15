@@ -513,6 +513,12 @@ export const languageEnglish = {
             "Choose where the generation progress window and memory progress indicator appear on screen.",
         chatNavStyle:
             "Choose where and how the chat message navigation bar (top, previous, turn, next, bottom) is arranged.",
+        assumedCacheMinutes:
+            "How long the app assumes the provider keeps its prompt cache, counted from when a request starts. The app uses it only to decide when rebuilding its cached prompt parts is free; it never changes what is sent.\n\n" +
+            "- Empty: 5 minutes, or 60 minutes for Claude models when Claude 1 Hour Caching is on.\n" +
+            "- 0: elapsed time never counts as expiry.\n" +
+            "- Only the main model's connection applies.\n\n" +
+            "A value that is too short can break a cache that is still alive, while one that is too long only misses a free rebuild. When unsure, a longer value is safer.",
         halfStreaming:
             "Requests streaming in the background even when Response Streaming is off, so the progress window can show token count and speed while still revealing the reply only once complete.\n\n" +
             "Like Response Streaming, plugin after-request replacers do not run, but banned-script and minimum-length checks still retry within your retry count. Non-streaming models work as usual.",
@@ -1519,6 +1525,7 @@ export const languageEnglish = {
             "Shows default keys for providers used by the current preset and image provider. Connections without a named key use these defaults.",
         localNetworkMode: "Local network mode",
         localNetworkTimeoutSec: "Local network timeout (seconds)",
+        assumedCacheMinutes: "Assumed cache lifetime (minutes)",
         vertexRegion: "Vertex region",
         responseStreaming: "Response streaming",
         halfStreaming: "Half Streaming",

@@ -332,6 +332,7 @@ describe("the boot snapshot of a fresh store against the fresh-boot fixture", ()
             // These fresh-boot fields intentionally remain `undefined` (and therefore absent in JSON).
             // The profile's `credentialId` is not forwarded to root, and `proxyCredentialId` is dropped.
             expect(absentNowUndefined.filter((key) => !sectionOf.has(key)).sort()).toEqual([
+                "assumedCacheMinutes",
                 "koboldURL",
                 "localStopStrings",
                 "promptPreprocess",

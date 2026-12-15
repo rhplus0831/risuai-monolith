@@ -463,6 +463,13 @@ export interface Database {
     minResponseLengthTranslate: number;
     removeIncompleteResponse: boolean;
     customTokenizer: string;
+    /**
+     * Minutes the app assumes the provider keeps its prompt cache, counted from the start of a request (the main
+     * profile's root mirror). Missing: 5, or 60 for the Claude Messages format with `claude1HourCaching`; 0: elapsed
+     * time never counts as expiry (`server/src/llm/request.ts` `assumedCacheTtlMs`). Read only for the app's own cache
+     * estimates, never sent to a provider.
+     */
+    assumedCacheMinutes?: number;
     instructChatTemplate: string;
     JinjaTemplate: string;
     openrouterProvider: {
@@ -1278,6 +1285,7 @@ export type ModelProfile = { id: string; name: string; modelId: string; credenti
         | "ollamaCloudModel"
         | "ollamaCloudModelName"
         | "customTokenizer"
+        | "assumedCacheMinutes"
     >;
 
 interface hordeConfig {

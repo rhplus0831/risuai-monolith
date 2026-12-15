@@ -200,6 +200,37 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
         });
     });
 
+    it("sends the same Claude request with the assumed cache minutes unset, zero, or positive", async () => {
+        const send = async (assumedCacheMinutes?: number) => {
+            const calls: Recorded["calls"] = [];
+            await run({
+                settings: {
+                    preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                    profiles: { main: assumedCacheMinutes === undefined ? {} : { assumedCacheMinutes } },
+                    providers: { claude1HourCaching: true },
+                },
+                arg: {
+                    ...prompt(),
+                    formated: [
+                        { role: "system", content: "Stable instructions", cachePoint: true },
+                        { role: "user", content: "Question" },
+                    ],
+                },
+                upstream: (call) => {
+                    calls.push(call);
+                    return json({ content: [{ type: "text", text: "OK" }] });
+                },
+            });
+            return calls;
+        };
+
+        const unset = await send();
+        expect(unset).toHaveLength(1);
+        expect(unset[0].body).toHaveProperty("system.0.cache_control", { type: "ephemeral", ttl: "1h" });
+        expect.soft(await send(0), "zero minutes").toEqual(unset);
+        expect(await send(12), "12 minutes").toEqual(unset);
+    });
+
     it.each([
         {
             name: "buffered cache creation registers the warmer",

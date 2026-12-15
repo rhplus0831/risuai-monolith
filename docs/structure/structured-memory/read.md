@@ -103,10 +103,12 @@ The `retrieve.ts` header owns stable `Turn N` labels (precomputed once per send 
 per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With
 `volatileBeforeLastUser`, `buildPlacedMemoryCard` validates and reuses `longTerm` and `midTerm` independently: `midTerm`
 changes or drops refresh `midTerm` immediately without rebuilding `longTerm`, compacting the timeline, or force-trimming
-`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. Character
-pages split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode
-and remain single-line when `volatileBeforeLastUser` is false. See `normalizeStructuredMemorySettings` for the preset
-toggle and the `card.ts` header for layout.
+`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. The runner
+sets the TTL to the main connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and
+commits the start of the send's last reply request as `committedAt`, as providers count from there. Character pages
+split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and
+remain single-line when `volatileBeforeLastUser` is false. See `normalizeStructuredMemorySettings` for the preset toggle
+and the `card.ts` header for layout.
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
 keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's

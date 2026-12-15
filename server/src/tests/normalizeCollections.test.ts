@@ -31,7 +31,11 @@ import {
     normalizeTranslatorPresets,
 } from "../data/normalize/collections.ts";
 import { normalizePersonas } from "../data/normalize/personas.ts";
-import { normalizeModelPresetCollection, normalizePresetCollection } from "../data/normalize/presets.ts";
+import {
+    normalizeModelPresetCollection,
+    normalizeModelProfileCollection,
+    normalizePresetCollection,
+} from "../data/normalize/presets.ts";
 import { ResourceValidationError, serialize } from "../data/resourceStore.ts";
 
 // The collection normalizers, and the registry entries of every settings section and collection kind.
@@ -1304,5 +1308,21 @@ describe("modelPresets", () => {
         for (const input of [{}, null, "x", [1], [null]]) {
             rejects(normalizeModelPresetCollection, input, "modelPresets must be an array of objects");
         }
+    });
+});
+
+describe("modelProfiles", () => {
+    it("preserves numeric assumed cache minutes and omits an unset or nonnumeric value", () => {
+        const [unset, disabled, configured, invalid] = normalizeModelProfileCollection([
+            { id: "unset" },
+            { id: "disabled", assumedCacheMinutes: 0 },
+            { id: "configured", assumedCacheMinutes: 12 },
+            { id: "invalid", assumedCacheMinutes: "12" },
+        ]);
+
+        expect(unset).not.toHaveProperty("assumedCacheMinutes");
+        expect(disabled.assumedCacheMinutes).toBe(0);
+        expect(configured.assumedCacheMinutes).toBe(12);
+        expect(invalid).not.toHaveProperty("assumedCacheMinutes");
     });
 });

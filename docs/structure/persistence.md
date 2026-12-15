@@ -342,9 +342,11 @@ The browser keeps both rebuildable caches and original device data. Server snaps
   1. Add the field to `Database` in `shared/database.ts`.
   2. Give it its place in `shared/sections.ts` (`SECTION_FIELDS`, a collection, or a preset field in `PRESET_DEFAULTS`).
   3. A section field gets its JSON kind and fresh-boot default in its `SectionSpec` (`server/src/data/normalize/`; the
-     type makes a missing entry an error), and any migration there; a preset field its default in `PRESET_DEFAULTS`.
+     type makes a missing entry an error), and any migration there; a preset field its default in `PRESET_DEFAULTS`. A
+     model profile field also goes into `ModelProfile` and `MODEL_PROFILE_FIELDS`; `Database` keeps its root mirror.
   4. A field upstream lacks goes into `METATRON_ONLY_SETTINGS`
-     ([upstream export](backup-sync-hub.md#upstream-database-export)). Review `REPORT_REMOVED_KEYS` (see
+     ([upstream export](backup-sync-hub.md#upstream-database-export)), and a profile field also into
+     `ROOT_ONLY_PROFILE_FIELDS`, so no exported preset copies it. Review `REPORT_REMOVED_KEYS` (see
      [Invariants](#invariants)).
   5. Verify: a fresh server shows the default, the value survives a reload, and an idle reload writes nothing.
 - Add a collection with its own resource: see [Invariants](#invariants) and steps 4 and 5 above. Verify a save, a

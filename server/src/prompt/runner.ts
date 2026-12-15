@@ -110,7 +110,7 @@ import {
     loadRunScope,
 } from "../jobs/runSetup.ts";
 import { messages } from "../llm/messages.ts";
-import { resolveJobRequestModel } from "../llm/request.ts";
+import { assumedCacheTtlMs, resolveJobRequestModel } from "../llm/request.ts";
 import { JobRequestError } from "../llm/requests.ts";
 import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { serializeToolSchemas } from "../llm/toolSchemas.ts";
@@ -1663,6 +1663,9 @@ async function runSpeaker(arg: {
                 },
                 placement: {
                     previous: !preview && !ooc ? deps.memoryPlacement?.get(placementScope) : undefined,
+                    // The main connection's assumed cache lifetime, counted from the reply request's start
+                    // (`committedAt` below).
+                    policy: { estimatedCacheTtlMs: assumedCacheTtlMs(requestDb) },
                     now: Date.now(),
                 },
             },
@@ -1891,10 +1894,13 @@ async function runSpeaker(arg: {
         /**
          * One request for the reply. Its arguments are built on every call, since an adapter writes into them
          * (`bias`). `resent` marks the call that asks again for a reply whose quiet stream was rejected: the job's
-         * retry count then rises as that request goes out.
+         * retry count then rises as that request goes out. Each call records when its request starts: providers count
+         * a cache's lifetime from there, so the placement commit uses it rather than the time the reply was read.
          */
-        const requestReply = (resent: boolean) =>
-            services.request(
+        let replyRequestStartedAt = Date.now();
+        const requestReply = (resent: boolean) => {
+            replyRequestStartedAt = Date.now();
+            return services.request(
                 {
                     formated,
                     biasString: biases,
@@ -1921,6 +1927,7 @@ async function runSpeaker(arg: {
                     ...(resent ? { resent: true as const } : {}),
                 },
             );
+        };
         const prefixOf = (id: string) => scopeChat(scope)?.message.find((message) => message.chatId === id)?.data ?? "";
         /** The model assembly named: the reply's model when the answer that is kept names none. */
         const assembledModel = generationInfo.model;
@@ -2162,7 +2169,7 @@ async function runSpeaker(arg: {
             const usage = req.request?.usage?.();
             deps.memoryPlacement.commit(placementScope, {
                 ...assembled.memoryPlacement,
-                committedAt: Date.now(),
+                committedAt: replyRequestStartedAt,
                 ...(usage
                     ? {
                           lastUsage: {

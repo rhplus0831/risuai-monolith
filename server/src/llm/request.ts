@@ -502,6 +502,53 @@ export function resolveJobRequestModel(
 }
 
 /**
+ * Whether a request with this resolved format and model id goes to the Claude Messages adapter
+ * (`server/src/llm/anthropic.ts` `requestClaude`): the Anthropic, AnthropicLegacy, AWSBedrockClaude, and
+ * NanoGPTMessages formats, and Ollama Cloud delegating to Claude Messages (`ollamaRequestFormat`).
+ * `requestChatDataMain` keeps leading system messages for it, and `assumedCacheTtlMs` applies the 1-hour
+ * cache switch to it.
+ */
+export function usesClaudeMessages(
+    format: LLMFormat,
+    aiModel: string,
+    ollamaRequestFormat: LLMFormat | undefined,
+): boolean {
+    return (
+        [LLMFormat.Anthropic, LLMFormat.AnthropicLegacy, LLMFormat.AWSBedrockClaude, LLMFormat.NanoGPTMessages].some(
+            (claudeFormat) => claudeFormat === format,
+        ) ||
+        (format === LLMFormat.Ollama && aiModel === "ollama-cloud" && ollamaRequestFormat === LLMFormat.Anthropic)
+    );
+}
+
+/** The assumed provider cache lifetime when the connection sets none: 5 minutes. */
+const DEFAULT_ASSUMED_CACHE_MS = 5 * 60 * 1000;
+/** The assumed lifetime for the Claude Messages adapter with `claude1HourCaching` on, which marks `ttl: "1h"`. */
+const CLAUDE_HOUR_ASSUMED_CACHE_MS = 60 * 60 * 1000;
+
+/**
+ * How long the app assumes the provider keeps the main slot's prompt cache, in ms, counted from the start of a
+ * request: the main connection's `assumedCacheMinutes` (above 0: those minutes; 0: 0 ms, meaning time never counts
+ * as expiry). A missing, negative, or non-finite value means 5 minutes, or 60 minutes when the main model uses the
+ * Claude Messages adapter (`usesClaudeMessages`) with `claude1HourCaching` on; a refused resolution means 5 minutes.
+ * The app's own estimates read it (Structured Memory's cache expiry estimate); no provider request does.
+ */
+export function assumedCacheTtlMs(db: RequestDb): number {
+    const resolved = resolveJobRequestModel(db, "model");
+    if (resolved.kind === "refused") {
+        return DEFAULT_ASSUMED_CACHE_MS;
+    }
+    const minutes = resolved.profile?.assumedCacheMinutes;
+    if (typeof minutes === "number" && Number.isFinite(minutes) && minutes >= 0) {
+        return minutes * 60 * 1000;
+    }
+    return resolved.db.claude1HourCaching &&
+        usesClaudeMessages(resolved.modelInfo.format, resolved.aiModel, resolved.db.ollamaRequestFormat)
+        ? CLAUDE_HOUR_ASSUMED_CACHE_MS
+        : DEFAULT_ASSUMED_CACHE_MS;
+}
+
+/**
  * `requestChatDataMain` on the server: shared slot resolution, a request-local profile overlay,
  * argument defaults, reverse-proxy/custom-model overrides, `reformater`, then the format's function.
  * The prompt is cloned per attempt and the request interception rules of the request's mode
@@ -653,13 +700,7 @@ export async function requestChatDataMain(
         return requestCohere(targ);
     }
 
-    const claudeMessages =
-        [LLMFormat.Anthropic, LLMFormat.AnthropicLegacy, LLMFormat.AWSBedrockClaude, LLMFormat.NanoGPTMessages].some(
-            (claudeFormat) => claudeFormat === format,
-        ) ||
-        (format === LLMFormat.Ollama &&
-            targ.aiModel === "ollama-cloud" &&
-            db.ollamaRequestFormat === LLMFormat.Anthropic);
+    const claudeMessages = usesClaudeMessages(format, targ.aiModel, db.ollamaRequestFormat);
     targ.formated = reformater(targ.formated, targ.modelInfo, db, { preserveLeadingSystemMessages: claudeMessages });
 
     // OpenAI adapters check the caller's turn before any end rule or role merge can hide a media-only send.

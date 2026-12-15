@@ -179,6 +179,7 @@ const METATRON_ONLY_SETTINGS = [
     "disableAutoPopupMessageEditor",
     "sendKeyDesktop",
     "sendKeyMobile",
+    "assumedCacheMinutes",
     "credentials",
     "modelPresets",
     "modelProfiles",
@@ -207,6 +208,8 @@ const PROMPT_ONLY_FIELDS = new Set<string>(["maxContextOverride", "maxContextOve
 /**
  * Profile options upstream keeps only at the root (U `setPreset` never reads them from a preset; the
  * import treats them as global): exported at the root from the chosen main profile, not per preset.
+ * The fork-only `assumedCacheMinutes` is listed too, so no preset gets a copy; `METATRON_ONLY_SETTINGS`
+ * then removes it from the root.
  */
 const ROOT_ONLY_PROFILE_FIELDS = new Set<string>([
     "nanogptRequestModel",
@@ -221,6 +224,7 @@ const ROOT_ONLY_PROFILE_FIELDS = new Set<string>([
     "ollamaCloudModel",
     "ollamaCloudModelName",
     "customTokenizer",
+    "assumedCacheMinutes",
 ]);
 
 /** Character fields upstream's `character` and `groupChat` lack. */

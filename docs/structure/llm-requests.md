@@ -201,7 +201,8 @@
 - Model presets hold `mainSlot`, `subSlot`, `auxSlots` and `seperateModelsForAxModels`. Slots hold `{ profileId }` or,
   for auxiliary modes only, `{ modelId }`. Flat `aiModel`, `subModel` and `seperateModels` are derived IDs.
 - `modelProfiles` holds `modelId`, `credentialId?`, provider and capacity options, NanoGPT and Ollama model fields,
-  `customTokenizer`, `localNetworkMode` and `localNetworkTimeoutSec`. Root options come from the main profile.
+  `customTokenizer`, `localNetworkMode`, `localNetworkTimeoutSec` and `assumedCacheMinutes?`. Root options come from the
+  main profile.
 - `customModels` holds definitions. `getAdditionalParameters` selects `providers.additionalParams` or a custom model's
   `params`.
 - With `dynamicModelRegistry` on, `ModelList.svelte` passes `profileId` on open to `registerModelDynamic`. It discovers
@@ -279,6 +280,11 @@
   generated tool descriptors and intercepts the job body before signing. Previews skip interception.
 - A Claude tool loop with an initial marker moves one continuation marker to the newest `tool_result` each round. The
   adapter keeps a text block per prompt entry and drops blank appended text so moving a marker preserves the prefix.
+- `assumedCacheTtlMs` (`server/src/llm/request.ts`) is how long the app assumes the main connection's provider cache
+  lives, counted from a request's start. It reads `assumedCacheMinutes` (0: time never expires it). Empty or negative
+  means 5 minutes, or 60 when `usesClaudeMessages` holds and `claude1HourCaching` is on. Only the app's
+  [cache expiry estimate](structured-memory/read.md#the-read-path) reads it; no request does. `requestChatDataMain`
+  shares `usesClaudeMessages` to keep leading system messages.
 
 ### Compatibility Model-Root Writes
 

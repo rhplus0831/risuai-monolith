@@ -41,7 +41,7 @@
     /**
      * Edit `profileId` through `profileForSlot` in `src/ts/storage/settingsViews.svelte.ts`: model,
      * `src/lib/UI/GUI/CredentialSelect.svelte`, reverse proxy, OpenRouter, local URLs, Ollama/NanoGPT,
-     * chat format, system replacement, custom flags, tools, maxContext, and image output.
+     * assumed cache lifetime, chat format, system replacement, custom flags, tools, maxContext, and image output.
      * The model picker discovers with this profile's credential. An unresolved stored id shows an as-is notice;
      * profiles have no marker distinguishing an intentional unknown id from a removed catalogue entry.
      * At mount, an available `currentJump()` from `src/ts/setting/settingJump.svelte.ts` naming
@@ -104,6 +104,11 @@
     // A search jump to a chat format item opens Chat Formatting (read at mount).
     const jump = currentJump();
     const openChatFormat = jump?.available === true && jump.opener === "profile.chatFormat";
+    // A cleared box (Svelte yields `null`) or a value the server would ignore is stored as missing,
+    // which means the default lifetime; 0 and positive minutes are kept as typed.
+    function setAssumedCacheMinutes(next: number | null | undefined) {
+        profile.assumedCacheMinutes = typeof next === "number" && Number.isFinite(next) && next >= 0 ? next : undefined;
+    }
 </script>
 
 <span class="text-textcolor mt-4">{language.model} <Help key="model" /></span>
@@ -366,6 +371,11 @@
     <span class="text-textcolor mt-2">Ooba {language.providerURL}</span>
     <TextInput marginBottom={true} bind:value={profile.textgenWebUIBlockingURL} placeholder="https://..." />
 {/if}
+<span class="text-textcolor mt-4">
+    {language.modelProfiles.assumedCacheMinutes}
+    <Help key="assumedCacheMinutes" name={language.modelProfiles.assumedCacheMinutes} />
+</span>
+<NumberInput min={0} bind:value={() => profile.assumedCacheMinutes, setAssumedCacheMinutes} />
 <Accordion styled name={language.chatFormating} startOpen={openChatFormat}>
     <ChatFormatSettings {profile} />
 </Accordion>

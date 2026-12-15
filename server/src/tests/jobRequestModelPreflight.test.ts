@@ -9,7 +9,7 @@ import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import type { RequestContext } from "../llm/context.ts";
 import { messages } from "../llm/messages.ts";
-import { requestChatDataMain, requestModelLookup, resolveJobRequestModel } from "../llm/request.ts";
+import { assumedCacheTtlMs, requestChatDataMain, requestModelLookup, resolveJobRequestModel } from "../llm/request.ts";
 import { createLlmRequests, type JobRequestSpec } from "../llm/requests.ts";
 import { loadRequestDb, type RequestDb, tokenScopeFor } from "../llm/settings.ts";
 import { fakeStore, kinds } from "./llmRequestsHarness.ts";
@@ -229,6 +229,70 @@ afterEach(async () => {
     for (const registry of registries.splice(0)) {
         await registry.dispose();
     }
+});
+
+describe("assumedCacheTtlMs", () => {
+    const claude = "claude-sonnet-4-5-20250929";
+
+    it.each<{
+        name: string;
+        modelId?: string;
+        values?: number[];
+        hourCaching?: boolean;
+        ollamaRequestFormat?: LLMFormat;
+        expectedMs: number;
+    }>([
+        { name: "unset on an OpenAI connection", expectedMs: 300_000 },
+        {
+            name: "zero on a Claude connection with one-hour caching on",
+            modelId: claude,
+            values: [0],
+            hourCaching: true,
+            expectedMs: 0,
+        },
+        {
+            name: "12 minutes on a Claude connection with one-hour caching on",
+            modelId: claude,
+            values: [12],
+            hourCaching: true,
+            expectedMs: 720_000,
+        },
+        { name: "negative or non-finite on an OpenAI connection", values: [-2, Infinity, NaN], expectedMs: 300_000 },
+        { name: "unset on a Claude connection with one-hour caching off", modelId: claude, expectedMs: 300_000 },
+        {
+            name: "unset on a Claude connection with one-hour caching on",
+            modelId: claude,
+            hourCaching: true,
+            expectedMs: 3_600_000,
+        },
+        {
+            name: "unset on Ollama Cloud in Anthropic format with one-hour caching on",
+            modelId: "ollama-cloud",
+            ollamaRequestFormat: LLMFormat.Anthropic,
+            hourCaching: true,
+            expectedMs: 3_600_000,
+        },
+        {
+            name: "unset on OpenRouter with one-hour caching on",
+            modelId: "openrouter",
+            hourCaching: true,
+            expectedMs: 300_000,
+        },
+    ])(
+        "uses the main connection's assumed cache lifetime when $name",
+        ({ modelId = "gpt4o", values, hourCaching = false, ollamaRequestFormat, expectedMs }) => {
+            const { db } = jobDb();
+            db.claude1HourCaching = hourCaching;
+            const [sub, main] = normalizeModelProfiles([
+                { id: "sub", modelId: "gpt4o", assumedCacheMinutes: 19 },
+                { id: "main", modelId, ollamaRequestFormat },
+            ]);
+            for (const minutes of values ?? [undefined]) {
+                db.modelProfiles = [sub, minutes === undefined ? main : { ...main, assumedCacheMinutes: minutes }];
+                expect(assumedCacheTtlMs(db), `assumedCacheMinutes=${minutes}`).toBe(expectedMs);
+            }
+        },
+    );
 });
 
 describe("the job request model preflight against the job's dispatch", () => {

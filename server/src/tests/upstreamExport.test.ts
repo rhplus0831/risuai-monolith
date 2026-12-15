@@ -124,6 +124,39 @@ describe("buildUpstreamDatabase: presets and the root", () => {
 });
 
 describe("buildUpstreamDatabase: settings", () => {
+    it("omits assumed cache minutes everywhere and reports the configured main connection", async () => {
+        const snapshot = await snapshotOf((w) => {
+            w.put(COLLECTION_KIND.modelProfiles, "main", [
+                { id: "configured", modelId: "gpt4o", assumedCacheMinutes: 0 },
+                { id: "unset", modelId: "gpt4om" },
+            ]);
+            w.put(COLLECTION_KIND.modelPresets, "main", [
+                { id: "mpA", mainSlot: { profileId: "configured" }, subSlot: { profileId: "unset" } },
+                { id: "mpB", mainSlot: { profileId: "unset" }, subSlot: { profileId: "configured" } },
+            ]);
+            w.put(RESOURCE_KIND.presets, "main", [
+                { id: "ppA", name: "Prompt A" },
+                { id: "ppB", name: "Prompt B" },
+            ]);
+        });
+        const configured = exportOf(snapshot, { modelPresetId: "mpA" });
+        const unset = exportOf(snapshot, { modelPresetId: "mpB" });
+
+        for (const { db } of [configured, unset]) {
+            expect.soft(db).not.toHaveProperty("assumedCacheMinutes");
+            const presets = db.botPresets as Root[];
+            expect(presets.map((preset) => preset.name)).toEqual(["Prompt A", "Prompt B"]);
+            for (const preset of presets) {
+                expect.soft(preset, String(preset.name)).not.toHaveProperty("assumedCacheMinutes");
+            }
+        }
+        expect(excluded(configured.report, "metatron-settings")).toMatchObject({
+            count: 1,
+            examples: ["assumedCacheMinutes"],
+        });
+        expect(excluded(unset.report, "metatron-settings")).toBeUndefined();
+    });
+
     it("strips and reports per-device send keys while retaining sendWithEnter", async () => {
         const snapshot = await snapshotOf((w) =>
             w.put(SECTION_KIND.ui, "main", {

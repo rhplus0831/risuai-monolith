@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Message } from "../../../shared/database.ts";
 import type { GenerationContext, GenerationTerminalEvent } from "../../../shared/jobs.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
@@ -135,6 +135,23 @@ describe("prompt runner and app memory placement commit timing", () => {
         const current = await single(kind);
         const res = await batch({
             ops: [{ kind, id: "main", baseRevision: current.revision, data: { ...current.data, ...patch } }],
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
+
+    async function patchAssumedCacheMinutes(assumedCacheMinutes: number | undefined) {
+        const profiles = await single("modelProfiles");
+        const res = await batch({
+            ops: [
+                {
+                    kind: "modelProfiles",
+                    id: "main",
+                    baseRevision: profiles.revision,
+                    data: profiles.data.map((profile: { id: string }) =>
+                        profile.id === profileId ? { ...profile, assumedCacheMinutes } : profile,
+                    ),
+                },
+            ],
         });
         expect(res.status, JSON.stringify(res.body)).toBe(200);
     }
@@ -680,8 +697,56 @@ describe("prompt runner and app memory placement commit timing", () => {
         expect(placementStore.size()).toBe(0);
     });
 
-    it("separates pre-send estimated cache expiry from post-send observed provider telemetry and omits observedCache without usage", async () => {
+    it("commits the retried quiet stream's request start after the cache lifetime elapses during the reply", async () => {
+        await patchSection("providers", { halfStreaming: true, minResponseLengthModel: 6, requestRetrys: 1 });
         const { chaId } = await seedStructuredChat();
+        const firstStartedAt = Date.now();
+        const retryStartedAt = firstStartedAt + 10_000;
+        const replyFinishedAt = retryStartedAt + 6 * 60_000;
+        const clock = vi.spyOn(Date, "now").mockReturnValue(firstStartedAt);
+        onTestFinished(() => clock.mockRestore());
+
+        const retryArrived = deferred<void>();
+        const release = deferred<void>();
+        replyQueue.push(
+            {
+                chunks: ["No."],
+                holdBeforeChunk: {
+                    index: 0,
+                    until: Promise.resolve(),
+                    arrived: () => clock.mockReturnValue(retryStartedAt),
+                },
+            },
+            {
+                chunks: ["The lantern ", "is still burning."],
+                holdBeforeChunk: { index: 1, until: release.promise, arrived: () => retryArrived.resolve() },
+            },
+        );
+
+        const send = runJob("send", chaId);
+        try {
+            await Promise.race([retryArrived.promise, send]);
+            clock.mockReturnValue(replyFinishedAt);
+        } finally {
+            release.resolve();
+        }
+        expect(await send).toMatchObject({ type: "done" });
+        expect(requests.map((request) => request.stream)).toEqual([true, true]);
+        expect(commitSpy).toHaveBeenCalledTimes(1);
+        const [scope] = commitSpy.mock.calls[0] as [placementState.PlacementScopeKey];
+        expect(placementStore.get(scope)?.committedAt).toBe(retryStartedAt);
+    });
+
+    it("uses the main connection's assumed cache lifetime and reports provider cache telemetry independently", async () => {
+        const { chaId } = await seedStructuredChat();
+        await patchAssumedCacheMinutes(2);
+        const ttlMs = 120_000;
+        const startedAt = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+        onTestFinished(async () => {
+            clock.mockRestore();
+            await patchAssumedCacheMinutes(undefined);
+        });
 
         // Send 1: provider reports cached_tokens > 0 -> observedCache records hit: true with source: "observed".
         replyQueue.push({
@@ -694,7 +759,7 @@ describe("prompt runner and app memory placement commit timing", () => {
             },
         });
         expect(await runJob("send", chaId)).toMatchObject({ type: "done" });
-        const [scope, snap1] = commitSpy.mock.calls[0] as [
+        const [, snap1] = commitSpy.mock.calls[0] as [
             placementState.PlacementScopeKey,
             placementState.PlacementSnapshot,
         ];
@@ -724,7 +789,8 @@ describe("prompt runner and app memory placement commit timing", () => {
         ];
         expect(snap2.cacheExpiryEstimate).toMatchObject({
             expired: false,
-            ttlMs: placementState.DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs,
+            elapsedMs: 0,
+            ttlMs,
             source: "estimated",
         });
         expect(snap2.observedCache).toEqual({
@@ -735,14 +801,8 @@ describe("prompt runner and app memory placement commit timing", () => {
             source: "observed",
         });
 
-        // Send 3: backdate committedAt past TTL (estimated EXPIRED), while provider still reports cached_tokens: 350 (observed HIT!).
-        placementStore.commit(scope, {
-            ...snap2,
-            committedAt: Math.max(
-                1,
-                snap2.committedAt - placementState.DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs - 10_000,
-            ),
-        });
+        // Send 3: the connection lifetime has elapsed, while the provider still reports cached tokens.
+        clock.mockReturnValue(startedAt + ttlMs + 1);
         commitSpy.mockClear();
 
         replyQueue.push({
@@ -761,7 +821,8 @@ describe("prompt runner and app memory placement commit timing", () => {
         ];
         expect(snap3.cacheExpiryEstimate).toMatchObject({
             expired: true,
-            ttlMs: placementState.DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs,
+            elapsedMs: ttlMs + 1,
+            ttlMs,
             source: "estimated",
         });
         expect(snap3.coalescedMaintenance?.reason).toBe("estimated_ttl_expired");

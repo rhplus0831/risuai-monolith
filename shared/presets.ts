@@ -216,6 +216,7 @@ export const PRESET_DEFAULTS: Readonly<PresetDefaults> = {
     ollamaCloudModel: "",
     ollamaCloudModelName: "",
     customTokenizer: "tik",
+    assumedCacheMinutes: undefined,
     verbosity: 1,
     dynamicOutput: null,
 };
@@ -279,6 +280,7 @@ export const MODEL_PROFILE_FIELDS = [
     "ollamaCloudModel",
     "ollamaCloudModelName",
     "customTokenizer",
+    "assumedCacheMinutes",
 ] as const satisfies readonly PresetField[];
 
 /** A schema field owned by a model profile's connection and capacity configuration. */
@@ -331,6 +333,7 @@ const kindsWithoutDefault: Partial<Record<PresetField, ValueKind>> = {
     localStopStrings: "array",
     thinkingTokens: "number",
     dynamicOutput: "object",
+    assumedCacheMinutes: "number",
 };
 
 /** The JSON kind each preset field's value must have: the declared one, else its default's. */
