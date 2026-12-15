@@ -61,7 +61,7 @@ const laneItem = (
     line: string,
     options: { order?: number; tier?: MemoryTier; reason?: string; score?: number; tokens?: number } = {},
 ): LaneItem => {
-    const { plain: _plain, ...rest } = candidate(lane, id, line, options);
+    const { plain: _plain, fragments: _fragments, ...rest } = candidate(lane, id, line, options);
     return {
         ...rest,
         tokens: options.tokens ?? line.length,

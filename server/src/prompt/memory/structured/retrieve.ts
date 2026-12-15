@@ -1,13 +1,17 @@
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
-    CHARACTER_SECTION_SLOTS,
+    CHARACTER_DYNAMIC_SLOTS,
     CHARACTER_ENTRY_SLOTS,
+    CHARACTER_LONG_TERM_SLOTS,
+    CHARACTER_MID_TERM_SLOTS,
+    CHARACTER_SECTION_SLOTS,
     PAGE_SLOT_SCHEMAS,
     allowedEntrySlots,
     formatStoryDate,
     isFreeHeadingPageType,
     isPageProseSlot,
+    itemFragmentTag,
     type MemoryPageEntry,
     type CharacterSectionSlot,
     type MemoryEventsStatus,
@@ -45,6 +49,7 @@ import {
     flowEventLine,
     flowLine,
     type PageKnowledge,
+    type PageLineEntry,
     type PageLineRelationship,
     pageLine,
     threadLine,
@@ -55,6 +60,7 @@ import {
     itemKey,
     type Lane,
     type LaneCandidate,
+    type LaneFragmentCandidate,
     type MemoryTier,
     type RawWindow,
     type ReadEntry,
@@ -276,10 +282,15 @@ type PageReading = {
     cast: ReadonlySet<string>;
     recentTexts: readonly ReturnType<typeof prepareMentionText>[];
     facts: readonly MemoryFact[];
+    splitCharacterTiers: boolean;
 };
 
-/** A rendered page and its text-free stored-section breakdown. */
-type ShownPage = { line: string; slots?: MemoryManifestItem["slots"] };
+/** A rendered page, its text-free stored-section breakdown, and optional tier fragments. */
+type ShownPage = {
+    line: string;
+    slots?: MemoryManifestItem["slots"];
+    fragments?: readonly LaneFragmentCandidate[];
+};
 /** A page the pages lane found, with what ranks it. */
 type RankedPage = ShownPage & { page: MemoryPage; match: PageMatch; updatedAt: number; similarity: number };
 
@@ -1043,6 +1054,97 @@ function characterSlots(
     return { included, ...(Object.keys(omitted).length > 0 ? { omitted } : {}) };
 }
 
+/** Partition a character page's already-selected content into non-empty `longTerm`, `midTerm`, and `dynamic` fragments. */
+function characterFragments(
+    page: MemoryPage,
+    sections: readonly MemorySection[],
+    relationships: readonly PageLineRelationship[],
+    entries: readonly PageLineEntry[],
+    knowledge: readonly PageKnowledge[],
+    unaware: readonly string[],
+): LaneFragmentCandidate[] {
+    const fragments: LaneFragmentCandidate[] = [];
+
+    const longTermSections = sections.filter(({ heading }) => heading === "identity");
+    const longTermEntries = entries.filter(({ slot }) =>
+        (CHARACTER_LONG_TERM_SLOTS as readonly string[]).includes(slot),
+    );
+    if (longTermSections.length + longTermEntries.length > 0) {
+        const tag = itemFragmentTag({ lane: "pages", id: page.id }, "longTerm");
+        const slots = CHARACTER_LONG_TERM_SLOTS.filter((slot) =>
+            slot === "identity" ? longTermSections.length > 0 : longTermEntries.some((entry) => entry.slot === slot),
+        );
+        fragments.push({
+            key: "longTerm",
+            tier: "longTerm",
+            line: pageLine(
+                page,
+                { present: [], sections: longTermSections, entries: longTermEntries, knowledge: [], unaware: [] },
+                { tag },
+            ),
+            slots,
+            tag,
+        });
+    }
+
+    const midTermSections = sections.filter(({ heading }) => heading === "relationships");
+    const midTermEntries = entries.filter(({ slot }) => (CHARACTER_MID_TERM_SLOTS as readonly string[]).includes(slot));
+    if (midTermSections.length + relationships.length + midTermEntries.length > 0) {
+        const tag = itemFragmentTag({ lane: "pages", id: page.id }, "midTerm");
+        const slots = CHARACTER_MID_TERM_SLOTS.filter((slot) =>
+            slot === "relationships"
+                ? relationships.length > 0 || midTermSections.length > 0
+                : midTermEntries.some((entry) => entry.slot === slot),
+        );
+        fragments.push({
+            key: "midTerm",
+            tier: "midTerm",
+            line: pageLine(
+                page,
+                {
+                    present: [],
+                    sections: midTermSections,
+                    relationships,
+                    entries: midTermEntries,
+                    knowledge: [],
+                    unaware: [],
+                },
+                { tag },
+            ),
+            slots,
+            tag,
+        });
+    }
+
+    const dynamicSections = sections.filter(({ heading }) => heading === "currentState");
+    const dynamicEntries = entries.filter(({ slot }) => (CHARACTER_DYNAMIC_SLOTS as readonly string[]).includes(slot));
+    if (dynamicSections.length + dynamicEntries.length + knowledge.length + unaware.length > 0) {
+        const tag = itemFragmentTag({ lane: "pages", id: page.id }, "dynamic");
+        const slots = CHARACTER_DYNAMIC_SLOTS.filter((slot) =>
+            slot === "currentState" ? dynamicSections.length > 0 : dynamicEntries.some((entry) => entry.slot === slot),
+        );
+        fragments.push({
+            key: "dynamic",
+            tier: "dynamic",
+            line: pageLine(
+                page,
+                {
+                    present: [],
+                    sections: dynamicSections,
+                    entries: dynamicEntries,
+                    knowledge,
+                    unaware,
+                },
+                { tag },
+            ),
+            slots,
+            tag,
+        });
+    }
+
+    return fragments;
+}
+
 /** The page line and its stored slots, with separate on-stage knowledge; null when it would say nothing. */
 function shownLine(
     reading: PageReading,
@@ -1089,20 +1191,23 @@ function shownLine(
     const onStage = reading.stage.has(page.id);
     const knowledge = pageKnowledge(page, reading, onStage, best);
     const unaware = onStage && page.type === "character" ? unawareFacts(page, reading, best) : [];
-    return present.length +
-        sections.length +
-        relationships.length +
-        entries.length +
-        knowledge.length +
-        unaware.length >
+    if (
+        present.length + sections.length + relationships.length + entries.length + knowledge.length + unaware.length ===
         0
-        ? {
-              line: pageLine(page, { present, sections, relationships, entries, knowledge, unaware }),
-              ...(page.type === "character"
-                  ? { slots: characterSlots(page, sections, best, renderedRelationships, renderedEntries, reading) }
-                  : {}),
-          }
-        : null;
+    ) {
+        return null;
+    }
+    const fragments =
+        reading.splitCharacterTiers && page.type === "character"
+            ? characterFragments(page, sections, relationships, entries, knowledge, unaware)
+            : [];
+    return {
+        line: pageLine(page, { present, sections, relationships, entries, knowledge, unaware }),
+        ...(page.type === "character"
+            ? { slots: characterSlots(page, sections, best, renderedRelationships, renderedEntries, reading) }
+            : {}),
+        ...(fragments.length > 0 ? { fragments } : {}),
+    };
 }
 
 /** The required lane: the scene, then the `always` pages in stored order. */
@@ -1249,7 +1354,7 @@ async function relatedPages(
     }
     const items = ranked
         .slice(0, RETRIEVAL_LIMITS.pageCandidates)
-        .map(({ page: { id }, match, similarity, line, slots }, order): LaneCandidate => ({
+        .map(({ page: { id }, match, similarity, line, slots, fragments }, order): LaneCandidate => ({
             id,
             kind: "page",
             lane: "pages",
@@ -1259,6 +1364,7 @@ async function relatedPages(
             order,
             line,
             ...(slots ? { slots } : {}),
+            ...(fragments ? { fragments } : {}),
         }));
     return { items, excluded };
 }
@@ -1392,6 +1498,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
         ),
         recentTexts,
         facts: (input.facts ?? []).filter((fact) => !fact.suppressed && fact.fact.trim() !== ""),
+        splitCharacterTiers: settings.volatileBeforeLastUser,
     };
     const required = requiredPages(reading);
     const lanes: Lane<LaneCandidate>[] = [

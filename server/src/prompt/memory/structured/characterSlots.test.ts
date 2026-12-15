@@ -1,0 +1,999 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import type { Message } from "../../../../../shared/database.ts";
+import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
+import type { OpenAIChat } from "../../../../../shared/openai.ts";
+import {
+    CHARACTER_DYNAMIC_SLOTS,
+    CHARACTER_LONG_TERM_SLOTS,
+    CHARACTER_MID_TERM_SLOTS,
+    CHARACTER_SECTION_SLOTS,
+    itemFragmentTag,
+    itemTag,
+    type MemoryFact,
+    type MemoryPage,
+    type MemoryPageEntry,
+    type MemoryRelationship,
+} from "../../../../../shared/structuredMemory.ts";
+import type { MemoryTokenizer } from "../host.ts";
+import {
+    compareMemoryItems,
+    extractTaggedMemoryItems,
+} from "../../../tests/fixtures/memory/structured/cacheDiagnostics.ts";
+import { scoreProbe } from "../../../tests/fixtures/memory/structured/evaluate.ts";
+import { buildPlacedMemoryCard, type PlacedMemoryCard } from "./placement.ts";
+import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
+import { harness, page, section } from "./tests/retrieveHarness.ts";
+
+const charTokenizer: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
+
+const entryOf = (
+    slot: MemoryPageEntry["slot"],
+    id: string,
+    label: string,
+    text: string,
+    fields: Partial<MemoryPageEntry> = {},
+): MemoryPageEntry => ({
+    id,
+    slot,
+    label,
+    text,
+    pinned: true,
+    updatedAt: 1,
+    provenance: [],
+    sources: [],
+    locked: false,
+    ...fields,
+});
+
+const relationshipOf = (
+    id: string,
+    targetPageId: string,
+    standing: string,
+    fields: Partial<MemoryRelationship> = {},
+): MemoryRelationship => ({
+    id,
+    target: { kind: "page", pageId: targetPageId },
+    standing,
+    pinned: true,
+    updatedAt: 1,
+    provenance: [],
+    sources: [],
+    locked: false,
+    ...fields,
+});
+
+const factOf = (
+    id: string,
+    fact: string,
+    holders: MemoryFact["holders"],
+    fields: Partial<MemoryFact> = {},
+): MemoryFact => ({
+    id,
+    fact,
+    visibility: "secret",
+    holders,
+    quote: fact,
+    provenance: [],
+    sources: [],
+    locked: false,
+    updatedAt: 1,
+    ...fields,
+});
+
+function fullCharacter(
+    index: number,
+    options: {
+        id?: string;
+        title?: string;
+        contextMode?: MemoryPage["contextMode"];
+        identity?: string;
+        abilities?: string;
+        relationshipTargetId?: string;
+        relationshipStanding?: string;
+        goal?: string;
+        inventory?: string;
+        openContinuity?: string;
+        currentState?: string;
+        condition?: string;
+    } = {},
+): MemoryPage {
+    const pad = String(index).padStart(2, "0");
+    const id = options.id ?? `char-${pad}`;
+    const title = options.title ?? `Character ${pad}`;
+    return page(id, {
+        type: "character",
+        title,
+        contextMode: options.contextMode ?? "auto",
+        sections: [
+            section("identity", options.identity ?? `Veteran scout number ${pad}`),
+            section("currentState", options.currentState ?? `Standing watch at post ${pad}`),
+        ],
+        relationships: options.relationshipTargetId
+            ? [
+                  relationshipOf(
+                      `rel-${pad}`,
+                      options.relationshipTargetId,
+                      options.relationshipStanding ?? `Trusted ally of ${options.relationshipTargetId}`,
+                  ),
+              ]
+            : [],
+        entries: [
+            entryOf("abilities", `ab-${pad}`, "Tracking", options.abilities ?? `Tracks trails in sector ${pad}`),
+            entryOf("goals", `go-${pad}`, "Mission", options.goal ?? `Secure sector ${pad}`),
+            entryOf("inventory", `inv-${pad}`, "Lantern", options.inventory ?? `Brass lantern #${pad}`),
+            entryOf("openContinuity", `oc-${pad}`, "Signal", options.openContinuity ?? `Awaiting flare ${pad}`),
+            entryOf("condition", `cond-${pad}`, "Stamina", options.condition ?? `Rested (${pad})`),
+        ],
+    });
+}
+
+function buildSelectionInput(
+    messages: Message[],
+    options: {
+        memoryTokens?: number;
+        structured?: Record<string, unknown>;
+        placement?: MemorySelectionInput["placement"];
+        tokenizer?: MemoryTokenizer;
+    } = {},
+): MemorySelectionInput {
+    // Unit cosine = 1 for every section so `identity` clears RETRIEVAL_LIMITS.pageSimilarity deterministically.
+    const { host } = harness(() => [1, 0]);
+    const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
+        role: role === "char" ? "assistant" : "user",
+        content: data,
+        memo: chatId,
+    }));
+    const tokenizer = options.tokenizer ?? charTokenizer;
+    const currentTokens = chats.reduce((sum, chat) => sum + chat.content.length, 0);
+    const preset = createHypaV3Preset(
+        "Structured",
+        {
+            budgetMode: "tokens",
+            memoryBudgetTokens: options.memoryTokens ?? 20000,
+            structured: {
+                windowTurns: 4,
+                laneSplit: "manual",
+                flowEvents: 0,
+                flowKeyLineEvents: 0,
+                requiredCap: 4000,
+                laneTargets: { flow: 0, pages: 16000, events: 0, evidence: 0, threads: 0 },
+                volatileBeforeLastUser: true,
+                ...options.structured,
+            },
+        },
+        "character-slots-test",
+    );
+    return {
+        host: { ...host, db: { ...host.db, maxResponse: 0 } },
+        settings: preset.settings,
+        tokenizer,
+        chats,
+        historyStart: 0,
+        entries: readEntries(chats, messages),
+        messages,
+        currentTokens,
+        maxContextTokens: 100000,
+        continueMessageId: undefined,
+        tooMuchToken: "too much",
+        ...(options.placement ? { placement: options.placement } : {}),
+    };
+}
+
+const baseMessages: Message[] = [
+    { chatId: "m1", role: "user", data: "Report status across the perimeter." },
+    { chatId: "m2", role: "char", data: "All posts checking in." },
+    { chatId: "m3", role: "user", data: "Hold positions and watch the gate." },
+];
+
+async function runSelect(
+    messages: Message[],
+    records: Parameters<typeof selectMemory>[1],
+    options: Parameters<typeof buildSelectionInput>[1] = {},
+) {
+    const result = await selectMemory(buildSelectionInput(messages, options), records);
+    if (result.type !== "selected") {
+        throw new Error(`Expected selected memory, got ${result.type}: ${result.error}`);
+    }
+    return result;
+}
+
+describe("character slot tier partitioning and fragment tags", () => {
+    it("partitions CHARACTER_SECTION_SLOTS into disjoint exhaustive longTerm, midTerm, and dynamic tiers", () => {
+        const combined = [...CHARACTER_LONG_TERM_SLOTS, ...CHARACTER_MID_TERM_SLOTS, ...CHARACTER_DYNAMIC_SLOTS];
+        expect(new Set(combined).size).toBe(combined.length);
+        expect(new Set(combined)).toEqual(new Set(CHARACTER_SECTION_SLOTS));
+    });
+
+    it("encodes spaces, #, :, ], non-ASCII, and lone surrogates in itemFragmentTag without colliding with itemTag", () => {
+        const trickyIds = ["char #1: 한 글", "a]b#c d", "lone-\ud800-surrogate"];
+        for (const id of trickyIds) {
+            const base = itemTag({ lane: "pages", id });
+            const frag = itemFragmentTag({ lane: "pages", id }, "longTerm");
+            expect(frag).not.toBe(base);
+            expect(frag.startsWith(`${base.slice(0, -1)}#`)).toBe(true);
+            expect(frag.endsWith("#longTerm]")).toBe(true);
+            // Only the fragment delimiter `#` appears unencoded inside the bracketed tag.
+            expect(frag.split("#")).toHaveLength(2);
+            expect(frag).not.toMatch(/\s/);
+        }
+    });
+});
+
+describe("ten-character split-tier simulation with committed prefix reuse", () => {
+    function tenCharacters(): MemoryPage[] {
+        return Array.from({ length: 10 }, (_, idx) => {
+            const n = idx + 1;
+            const next = ((idx + 1) % 10) + 1;
+            return fullCharacter(n, {
+                relationshipTargetId: `char-${String(next).padStart(2, "0")}`,
+                relationshipStanding: `Allied with scout ${String(next).padStart(2, "0")}`,
+            });
+        });
+    }
+
+    it("keeps all 10 characters' stable longTerm and midTerm lines byte-identical when only 1 character moves", async () => {
+        const cast = tenCharacters();
+        const stage = cast.map(({ id }) => id);
+
+        const turn1 = await runSelect(baseMessages, { events: [], pages: cast, threads: [], facts: [], stage });
+        expect(turn1.prefixMemory).toBe(true);
+        expect(turn1.placement?.rebuilt).toBe(true);
+        expect(turn1.items).toHaveLength(10);
+        expect(turn1.itemFragments).toHaveLength(10);
+
+        const stable1 = turn1.chats[0].content;
+        const volatile1 = turn1.volatile!.content;
+        expect(stable1).toContain("Character profiles:");
+        expect(stable1).toContain("Ongoing details:");
+        expect(volatile1).toContain("Related pages:");
+
+        for (let i = 0; i < 10; i++) {
+            const id = `char-${String(i + 1).padStart(2, "0")}`;
+            expect(stable1).toContain(`[m:${id}#longTerm]`);
+            expect(stable1).toContain(`[m:${id}#midTerm]`);
+            expect(stable1).not.toContain(`[m:${id}#dynamic]`);
+            expect(volatile1).toContain(`[m:${id}#dynamic]`);
+            expect(volatile1).not.toContain(`[m:${id}#longTerm]`);
+            expect(volatile1).not.toContain(`[m:${id}#midTerm]`);
+            expect(turn1.items[i].id).toBe(id);
+            expect(turn1.items[i].slots?.included).toEqual([...CHARACTER_SECTION_SLOTS]);
+            expect(turn1.itemFragments![i]).toEqual([
+                { tag: `[m:${id}#longTerm]`, slots: ["identity", "abilities"] },
+                { tag: `[m:${id}#midTerm]`, slots: ["relationships", "goals", "inventory", "openContinuity"] },
+                { tag: `[m:${id}#dynamic]`, slots: ["currentState", "condition"] },
+            ]);
+        }
+        const sumItemTokens1 = turn1.items.reduce((sum, item) => sum + item.tokens, 0);
+        expect(turn1.lanes.find(({ lane }) => lane === "pages")?.spent).toBe(sumItemTokens1);
+
+        // Turn 2: Only character 03 moves and takes an injury; all 10 characters' longTerm/midTerm stay untouched.
+        const castTurn2 = cast.map((char) =>
+            char.id === "char-03"
+                ? {
+                      ...char,
+                      sections: char.sections.map((s) =>
+                          s.heading === "currentState" ? { ...s, body: "Sprinting across the eastern courtyard" } : s,
+                      ),
+                      entries: char.entries!.map((e) =>
+                          e.slot === "condition" ? { ...e, text: "Sprained ankle (03)" } : e,
+                      ),
+                  }
+                : char,
+        );
+        const turn2Messages: Message[] = [
+            ...baseMessages,
+            { chatId: "m4", role: "char", data: "Scout 03 shifted east." },
+            { chatId: "m5", role: "user", data: "Confirm perimeter status." },
+        ];
+
+        const turn2 = await runSelect(
+            turn2Messages,
+            { events: [], pages: castTurn2, threads: [], facts: [], stage },
+            { placement: { previous: turn1.placement } },
+        );
+
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.placement?.compactionCount).toBe(turn1.placement?.compactionCount);
+        expect(turn2.chats[0].content).toBe(stable1);
+        expect(turn2.volatile!.content).toContain("Sprinting across the eastern courtyard");
+        expect(turn2.volatile!.content).toContain("Sprained ankle (03)");
+        expect(turn2.volatile!.content).not.toContain("Standing watch at post 03");
+        expect(turn2.items).toHaveLength(10);
+        expect(turn2.items.map(({ id }) => id)).toEqual(turn1.items.map(({ id }) => id));
+        const sumItemTokens2 = turn2.items.reduce((sum, item) => sum + item.tokens, 0);
+        expect(turn2.lanes.find(({ lane }) => lane === "pages")?.spent).toBe(sumItemTokens2);
+        for (const item of turn2.items) {
+            expect(item.slots?.included).toEqual([...CHARACTER_SECTION_SLOTS]);
+        }
+    });
+
+    it("keeps secret knowledge and unaware updates dynamic with zero prefix churn, and immediately invalidates on relationship flips", async () => {
+        const cast = tenCharacters();
+        const stage = cast.map(({ id }) => id);
+        const secretA = factOf("f-vault", "The vault key is hidden under the bell", [
+            { pageId: "char-01", stance: "knows" },
+        ]);
+
+        const turn1 = await runSelect(baseMessages, {
+            events: [],
+            pages: cast,
+            threads: [],
+            facts: [secretA],
+            stage,
+        });
+        const stable1 = turn1.chats[0].content;
+        expect(stable1).not.toContain("vault key");
+        expect(turn1.volatile!.content).toContain('knows: "The vault key is hidden under the bell"');
+        expect(turn1.volatile!.content).toContain('does not know: "The vault key is hidden under the bell"');
+
+        // Turn 2: Secret revealed to char-02, plus a new secret added for char-03 -> dynamic only, prefix byte-identical!
+        const secretARevealed = factOf("f-vault", "The vault key is hidden under the bell", [
+            { pageId: "char-01", stance: "knows" },
+            { pageId: "char-02", stance: "knows" },
+        ]);
+        const secretB = factOf("f-gate", "The south gate lock is jammed", [{ pageId: "char-03", stance: "believes" }]);
+        const turn2 = await runSelect(
+            baseMessages,
+            { events: [], pages: cast, threads: [], facts: [secretARevealed, secretB], stage },
+            { placement: { previous: turn1.placement } },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.chats[0].content).toBe(stable1);
+        expect(turn2.chats[0].content).not.toContain("south gate lock");
+        const char02Dynamic = turn2
+            .volatile!.content.split("\n")
+            .find((line) => line.startsWith("[m:char-02#dynamic] "))!;
+        expect(char02Dynamic).toContain('knows: "The vault key is hidden under the bell"');
+        expect(char02Dynamic).not.toContain('does not know: "The vault key is hidden under the bell"');
+        expect(char02Dynamic).toContain('does not know: "The south gate lock is jammed"');
+
+        // Turn 3: Relationship standing flips on char-04 -> immediate midTerm invalidation with zero stale text.
+        const castFlipped = cast.map((char) =>
+            char.id === "char-04"
+                ? {
+                      ...char,
+                      relationships: [relationshipOf("rel-04", "char-05", "Sworn enemy after the harbor betrayal")],
+                  }
+                : char,
+        );
+        const turn3 = await runSelect(
+            baseMessages,
+            { events: [], pages: castFlipped, threads: [], facts: [secretARevealed, secretB], stage },
+            { placement: { previous: turn2.placement } },
+        );
+        expect(turn3.placement?.rebuilt).toBe(true);
+        expect(turn3.chats[0].content).toContain("Sworn enemy after the harbor betrayal");
+        expect(turn3.chats[0].content).not.toContain("Allied with scout 05");
+        expect(turn3.volatile!.content).not.toContain("Allied with scout 05");
+    });
+
+    it("immediately invalidates prefix with zero stale leaks on identity edits, inventory suppression, never mode, or retrieval drop", async () => {
+        const cast = tenCharacters();
+        const stage = cast.map(({ id }) => id);
+        const baseline = await runSelect(baseMessages, { events: [], pages: cast, threads: [], facts: [], stage });
+
+        // 1. Edit identity on char-05.
+        const editedIdentity = cast.map((char) =>
+            char.id === "char-05"
+                ? {
+                      ...char,
+                      sections: char.sections.map((s) =>
+                          s.heading === "identity" ? { ...s, body: "Disguised royal courier" } : s,
+                      ),
+                  }
+                : char,
+        );
+        const afterIdentity = await runSelect(
+            baseMessages,
+            { events: [], pages: editedIdentity, threads: [], facts: [], stage },
+            { placement: { previous: baseline.placement } },
+        );
+        expect(afterIdentity.placement?.rebuilt).toBe(true);
+        expect(afterIdentity.chats[0].content).toContain("Disguised royal courier");
+        expect(afterIdentity.chats[0].content).not.toContain("Veteran scout number 05");
+
+        // 2. Suppress inventory on char-06.
+        const suppressedInventory = cast.map((char) =>
+            char.id === "char-06"
+                ? {
+                      ...char,
+                      entries: char.entries!.map((e) => (e.slot === "inventory" ? { ...e, suppressed: true } : e)),
+                  }
+                : char,
+        );
+        const afterSuppress = await runSelect(
+            baseMessages,
+            { events: [], pages: suppressedInventory, threads: [], facts: [], stage },
+            { placement: { previous: baseline.placement } },
+        );
+        expect(afterSuppress.placement?.rebuilt).toBe(true);
+        expect(afterSuppress.chats[0].content).not.toContain("Brass lantern #06");
+        expect(afterSuppress.volatile!.content).not.toContain("Brass lantern #06");
+
+        // 3. Hide char-07 with contextMode: "never".
+        const hiddenChar = cast.map((char) =>
+            char.id === "char-07" ? { ...char, contextMode: "never" as const } : char,
+        );
+        const afterHide = await runSelect(
+            baseMessages,
+            { events: [], pages: hiddenChar, threads: [], facts: [], stage },
+            { placement: { previous: baseline.placement } },
+        );
+        expect(afterHide.placement?.rebuilt).toBe(true);
+        expect(afterHide.chats[0].content).not.toContain("char-07");
+        expect(afterHide.chats[0].content).not.toContain("Character 07");
+        expect(afterHide.volatile!.content).not.toContain("char-07");
+        expect(afterHide.items.some(({ id }) => id === "char-07")).toBe(false);
+
+        // 4. Drop char-08 from retrieval (off stage, unlinked, and similarity below floor via orthogonal vector).
+        const { host } = harness((text) => (text.includes("Character 08") ? [0, 1] : [1, 0]));
+        const stageWithout08 = stage.filter((id) => id !== "char-08");
+        const castUnlinked08 = cast.map((char) => ({
+            ...char,
+            relationships: char.relationships!.filter(
+                (rel) => rel.target.kind !== "page" || rel.target.pageId !== "char-08",
+            ),
+        }));
+        const inputDrop = buildSelectionInput(baseMessages, { placement: { previous: baseline.placement } });
+        const afterDrop = await selectMemory(
+            { ...inputDrop, host: { ...host, db: { ...host.db, maxResponse: 0 } } },
+            { events: [], pages: castUnlinked08, threads: [], facts: [], stage: stageWithout08 },
+        );
+        expect(afterDrop.type).toBe("selected");
+        if (afterDrop.type !== "selected") throw new Error("Expected selected");
+        expect(afterDrop.placement?.rebuilt).toBe(true);
+        expect(afterDrop.chats[0].content).not.toContain("char-08");
+        expect(afterDrop.volatile!.content).not.toContain("char-08");
+        expect(afterDrop.items.some(({ id }) => id === "char-08")).toBe(false);
+    });
+
+    it("stages a newly arriving character and newly populated midTerm fragment in volatile until flush threshold", async () => {
+        const ada = page("ada", {
+            type: "character",
+            title: "Ada",
+            sections: [section("identity", "Harbor archivist"), section("currentState", "Reading ledgers")],
+            relationships: [],
+            entries: [],
+        });
+        const turn1 = await runSelect(
+            baseMessages,
+            { events: [], pages: [ada], threads: [], facts: [], stage: ["ada"] },
+            { placement: { policy: { prefixFlushItems: 3 } } },
+        );
+        const stable1 = turn1.chats[0].content;
+        expect(stable1).toContain("[m:ada#longTerm]");
+        expect(stable1).not.toContain("[m:ada#midTerm]");
+
+        // Turn 2: Ada gains a newly populated midTerm inventory entry (1 staged fragment < prefixFlushItems=3).
+        const adaWithInventory: MemoryPage = {
+            ...ada,
+            entries: [entryOf("inventory", "inv-key", "Ledger Key", "Iron key to cellar")],
+        };
+        const turn2 = await runSelect(
+            baseMessages,
+            { events: [], pages: [adaWithInventory], threads: [], facts: [], stage: ["ada"] },
+            { placement: { previous: turn1.placement, policy: { prefixFlushItems: 3 } } },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.chats[0].content).toBe(stable1);
+        expect(turn2.volatile!.content).toContain("[m:ada#midTerm]");
+        expect(turn2.volatile!.content).toContain("Iron key to cellar");
+        expect(turn2.volatile!.content).toContain("[m:ada#dynamic]");
+        expect(turn2.items).toHaveLength(1);
+        expect(turn2.items[0].slots?.included).toEqual(["identity", "currentState", "inventory"]);
+        expect(turn2.itemFragments![0]).toEqual([
+            { tag: "[m:ada#longTerm]", slots: ["identity"] },
+            { tag: "[m:ada#midTerm]", slots: ["inventory"] },
+            { tag: "[m:ada#dynamic]", slots: ["currentState"] },
+        ]);
+
+        // Turn 3: A new character Ben (longTerm + midTerm + dynamic) also arrives -> 1 + 2 = 3 staged >= prefixFlushItems=3 -> flush!
+        const ben = fullCharacter(2, { id: "ben", title: "Ben" });
+        const turn3 = await runSelect(
+            baseMessages,
+            { events: [], pages: [adaWithInventory, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            { placement: { previous: turn2.placement, policy: { prefixFlushItems: 3 } } },
+        );
+        expect(turn3.placement?.rebuilt).toBe(true);
+        expect(turn3.chats[0].content).toContain("[m:ada#longTerm]");
+        expect(turn3.chats[0].content).toContain("[m:ada#midTerm]");
+        expect(turn3.chats[0].content).toContain("[m:ben#longTerm]");
+        expect(turn3.chats[0].content).toContain("[m:ben#midTerm]");
+        expect(turn3.volatile!.content).not.toContain("[m:ada#midTerm]");
+        expect(turn3.volatile!.content).not.toContain("[m:ben#longTerm]");
+        expect(turn3.volatile!.content).not.toContain("[m:ben#midTerm]");
+
+        // Also verify a brand-new character below flush threshold is staged into volatile without mutating stable.
+        const cora = fullCharacter(3, { id: "cora", title: "Cora" });
+        const turn4 = await runSelect(
+            baseMessages,
+            { events: [], pages: [adaWithInventory, ben, cora], threads: [], facts: [], stage: ["ada", "ben", "cora"] },
+            { placement: { previous: turn3.placement, policy: { prefixFlushItems: 5 } } },
+        );
+        expect(turn4.placement?.rebuilt).toBe(false);
+        expect(turn4.chats[0].content).toBe(turn3.chats[0].content);
+        expect(turn4.chats[0].content).not.toContain("[m:cora#");
+        expect(turn4.volatile!.content).toContain("[m:cora#longTerm]");
+        expect(turn4.volatile!.content).toContain("[m:cora#midTerm]");
+        expect(turn4.volatile!.content).toContain("[m:cora#dynamic]");
+    });
+});
+
+describe("tight-budget fast reuse, required cap, and split-slot edge cases", () => {
+    it("omits unadmitted dynamic fragments from slots.included and itemFragments when tight budget prevents lending on fast reuse", async () => {
+        const longLine = "[m:ada#longTerm] Ada | identity: Archivist";
+        const midLine = "[m:ada#midTerm] Ada | inventory: - Key: Iron";
+        const smallDynamic = "[m:ada#dynamic] Ada | currentState: Idle";
+        const hugeDynamic = `[m:ada#dynamic] Ada | currentState: ${"Moving rapidly across the hall ".repeat(20).trim()}`;
+        const rawSlots = {
+            included: ["identity", "currentState", "inventory"] as const,
+            omitted: {
+                condition: "empty" as const,
+                abilities: "empty" as const,
+                relationships: "empty" as const,
+                goals: "empty" as const,
+                openContinuity: "empty" as const,
+            },
+        };
+
+        const makeLane = (dynLine: string, target: number) => ({
+            lane: "pages" as const,
+            target,
+            items: [
+                {
+                    id: "ada",
+                    kind: "page" as const,
+                    lane: "pages" as const,
+                    reason: "onStage",
+                    tier: "dynamic" as const,
+                    score: 1,
+                    order: 0,
+                    line: `[m:ada] Ada | identity: Archivist | currentState: ...`,
+                    slots: { included: [...rawSlots.included], omitted: { ...rawSlots.omitted } },
+                    fragments: [
+                        {
+                            key: "longTerm" as const,
+                            tier: "longTerm" as const,
+                            line: longLine,
+                            slots: ["identity"] as const,
+                            tag: "[m:ada#longTerm]",
+                        },
+                        {
+                            key: "midTerm" as const,
+                            tier: "midTerm" as const,
+                            line: midLine,
+                            slots: ["inventory"] as const,
+                            tag: "[m:ada#midTerm]",
+                        },
+                        {
+                            key: "dynamic" as const,
+                            tier: "dynamic" as const,
+                            line: dynLine,
+                            slots: ["currentState"] as const,
+                            tag: "[m:ada#dynamic]",
+                        },
+                    ],
+                },
+            ],
+        });
+
+        // Turn 1: initial build pins longTerm + midTerm in stable.
+        const turn1 = (await buildPlacedMemoryCard(charTokenizer, {
+            maximum: 4000,
+            volatileBeforeLastUser: true,
+            lanes: [makeLane(smallDynamic, 2000)],
+        })) as PlacedMemoryCard;
+        expect(turn1.type).toBe("card");
+        expect(turn1.placement?.rebuilt).toBe(true);
+
+        // Turn 2: hugeDynamic exceeds both `pages.target` (so neededDynamicCore = 0) and `remainingBudget`,
+        // so fast reuse pins longTerm + midTerm and drops dynamic cleanly.
+        const tightMax = turn1.stable.length + 80;
+        const turn2 = (await buildPlacedMemoryCard(
+            charTokenizer,
+            {
+                maximum: tightMax,
+                volatileBeforeLastUser: true,
+                lanes: [makeLane(hugeDynamic, 200)],
+            },
+            { previous: turn1.placement },
+        )) as PlacedMemoryCard;
+
+        expect(turn2.type).toBe("card");
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.stable).toBe(turn1.stable);
+        expect(turn2.volatile).not.toContain("[m:ada#dynamic]");
+        expect(turn2.items).toHaveLength(1);
+        expect(turn2.items[0].tokens).toBe(longLine.length + midLine.length);
+        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(longLine.length + midLine.length);
+        expect(turn2.items[0].slots?.included).toEqual(["identity", "inventory"]);
+        expect(turn2.items[0].slots?.included).not.toContain("currentState");
+        expect(turn2.itemFragments).toEqual([
+            [
+                { tag: "[m:ada#longTerm]", slots: ["identity"] },
+                { tag: "[m:ada#midTerm]", slots: ["inventory"] },
+            ],
+        ]);
+        expect(turn2.excluded.some(({ id }) => id === "ada")).toBe(false);
+    });
+
+    it("omits popped dynamic fragments from slots.included and itemFragments when final recheck trims on fast reuse", async () => {
+        // Construct a tokenizer where combined volatile length adds a penalty so spendLanes admits dynamic
+        // but final cardPartsTokens recheck exceeds maximum and pops ada#dynamic from included.
+        const penalizingTokenizer: MemoryTokenizer = {
+            tokenizeChat: async ({ content }) =>
+                content.length + (content.includes("Related pages:") && content.includes("[m:ada#dynamic]") ? 200 : 0),
+        };
+        const longLine = "[m:ada#longTerm] Ada | identity: Archivist";
+        const dynamicLine = "[m:ada#dynamic] Ada | currentState: Watching";
+        const makeLane = () => ({
+            lane: "pages" as const,
+            target: 500,
+            items: [
+                {
+                    id: "ada",
+                    kind: "page" as const,
+                    lane: "pages" as const,
+                    reason: "onStage",
+                    tier: "dynamic" as const,
+                    score: 1,
+                    order: 0,
+                    line: "[m:ada] Ada",
+                    slots: { included: ["identity", "currentState"] as ("identity" | "currentState")[] },
+                    fragments: [
+                        {
+                            key: "longTerm" as const,
+                            tier: "longTerm" as const,
+                            line: longLine,
+                            slots: ["identity"] as const,
+                            tag: "[m:ada#longTerm]",
+                        },
+                        {
+                            key: "dynamic" as const,
+                            tier: "dynamic" as const,
+                            line: dynamicLine,
+                            slots: ["currentState"] as const,
+                            tag: "[m:ada#dynamic]",
+                        },
+                    ],
+                },
+            ],
+        });
+
+        const turn1 = (await buildPlacedMemoryCard(charTokenizer, {
+            maximum: 4000,
+            volatileBeforeLastUser: true,
+            lanes: [makeLane()],
+        })) as PlacedMemoryCard;
+
+        // Maximum allows fastFrameCost + dynamicLine.length (~260), but penalizingTokenizer makes whole = +200 > max.
+        const maximum = turn1.stable.length + "Related pages:\n".length + dynamicLine.length + 20;
+        const turn2 = (await buildPlacedMemoryCard(
+            penalizingTokenizer,
+            {
+                maximum,
+                volatileBeforeLastUser: true,
+                lanes: [makeLane()],
+            },
+            { previous: turn1.placement },
+        )) as PlacedMemoryCard;
+
+        expect(turn2.type).toBe("card");
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.stable).toBe(turn1.stable);
+        expect(turn2.volatile).toBe("");
+        expect(turn2.items[0].tokens).toBe(longLine.length);
+        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(longLine.length);
+        expect(turn2.items[0].slots?.included).toEqual(["identity"]);
+        expect(turn2.itemFragments).toEqual([[{ tag: "[m:ada#longTerm]", slots: ["identity"] }]]);
+    });
+
+    it("preserves classic unsplit single-line character pages with no fragment tags when volatileBeforeLastUser is false", async () => {
+        const ada = fullCharacter(1, { id: "ada", title: "Ada", relationshipTargetId: "ben" });
+        const ben = fullCharacter(2, { id: "ben", title: "Ben" });
+
+        const selected = await runSelect(
+            baseMessages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            { structured: { volatileBeforeLastUser: false } },
+        );
+
+        expect(selected.volatile).toBeNull();
+        expect(selected.prefixMemory).toBe(false);
+        expect(selected.itemFragments).toBeUndefined();
+        expect(selected.chats[0].content).toContain("[m:ada] ");
+        expect(selected.chats[0].content).toContain("[m:ben] ");
+        expect(selected.chats[0].content).not.toContain("#longTerm]");
+        expect(selected.chats[0].content).not.toContain("#midTerm]");
+        expect(selected.chats[0].content).not.toContain("#dynamic]");
+    });
+
+    it("enforces requiredCap and maximum on split always-required characters and reuses their prefix across dynamic changes", async () => {
+        const ada = fullCharacter(1, { id: "ada", title: "Ada", contextMode: "always" });
+
+        // 1. Split always character fits and reuses stable prefix while currentState changes.
+        const turn1 = await runSelect(baseMessages, {
+            events: [],
+            pages: [ada],
+            threads: [],
+            facts: [],
+            stage: ["ada"],
+        });
+        expect(turn1.chats[0].content).toContain("[m:ada#longTerm]");
+        expect(turn1.chats[0].content).toContain("[m:ada#midTerm]");
+        expect(turn1.volatile!.content).toContain("[m:ada#dynamic]");
+        expect(turn1.items).toHaveLength(1);
+        expect(turn1.items[0].lane).toBe("required");
+
+        const adaMoved: MemoryPage = {
+            ...ada,
+            sections: ada.sections.map((s) =>
+                s.heading === "currentState" ? { ...s, body: "Checking the southern rampart" } : s,
+            ),
+        };
+        const turn2 = await runSelect(
+            baseMessages,
+            { events: [], pages: [adaMoved], threads: [], facts: [], stage: ["ada"] },
+            { placement: { previous: turn1.placement } },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.chats[0].content).toBe(turn1.chats[0].content);
+        expect(turn2.volatile!.content).toContain("Checking the southern rampart");
+
+        // 2. Exceeding requiredCap triggers memoryRequiredOverCap alert with the split character's combined token count.
+        const overCap = await selectMemory(
+            buildSelectionInput(baseMessages, { structured: { requiredCap: turn1.items[0].tokens - 1 } }),
+            { events: [], pages: [ada], threads: [], facts: [], stage: ["ada"] },
+        );
+        expect(overCap).toMatchObject({ type: "alert", code: "memoryRequiredOverCap" });
+        if (overCap.type === "alert") {
+            expect(overCap.error).toContain(`Ada (${turn1.items[0].tokens})`);
+        }
+
+        // 3. Exceeding total maximum also triggers memoryRequiredOverCap.
+        const overBudget = await selectMemory(
+            buildSelectionInput(baseMessages, { memoryTokens: 120, structured: { requiredCap: 4000 } }),
+            { events: [], pages: [ada], threads: [], facts: [], stage: ["ada"] },
+        );
+        expect(overBudget).toMatchObject({ type: "alert", code: "memoryRequiredOverCap" });
+
+        // 4. Adding a new midTerm fragment to an always-required character immediately rebuilds the prefix.
+        const adaNoMid = page("ada", {
+            type: "character",
+            title: "Ada",
+            contextMode: "always",
+            sections: [section("identity", "Archivist"), section("currentState", "At the desk")],
+            relationships: [],
+            entries: [],
+        });
+        const reqTurn1 = await runSelect(baseMessages, {
+            events: [],
+            pages: [adaNoMid],
+            threads: [],
+            facts: [],
+            stage: ["ada"],
+        });
+        expect(reqTurn1.chats[0].content).toContain("[m:ada#longTerm]");
+        expect(reqTurn1.chats[0].content).not.toContain("[m:ada#midTerm]");
+
+        const adaWithMid: MemoryPage = {
+            ...adaNoMid,
+            entries: [entryOf("inventory", "inv-1", "Seal", "Wax seal of the guild")],
+        };
+        const reqTurn2 = await runSelect(
+            baseMessages,
+            { events: [], pages: [adaWithMid], threads: [], facts: [], stage: ["ada"] },
+            { placement: { previous: reqTurn1.placement } },
+        );
+        expect(reqTurn2.placement?.rebuilt).toBe(true);
+        expect(reqTurn2.chats[0].content).toContain("[m:ada#midTerm]");
+        expect(reqTurn2.chats[0].content).toContain("Wax seal of the guild");
+    });
+
+    it("preserves pinned character fragments when selection reason shifts from onStage to named", async () => {
+        const ada = fullCharacter(1, { id: "ada", title: "Ada" });
+        const turn1 = await runSelect(baseMessages, {
+            events: [],
+            pages: [ada],
+            threads: [],
+            facts: [],
+            stage: ["ada"],
+        });
+        expect(turn1.items[0].reason).toBe("onStage");
+
+        // Ada leaves the stage but is named in the latest user message -> reason shifts to "named".
+        const namedMessages: Message[] = [
+            ...baseMessages,
+            { chatId: "m4", role: "char", data: "Quiet at the gate." },
+            { chatId: "m5", role: "user", data: "Where did Ada go?" },
+        ];
+        const turn2 = await runSelect(
+            namedMessages,
+            { events: [], pages: [ada], threads: [], facts: [], stage: [] },
+            { placement: { previous: turn1.placement } },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.chats[0].content).toBe(turn1.chats[0].content);
+        expect(turn2.items[0].reason).toBe("named");
+    });
+
+    it("handles characters with only dynamic slots, only knowledge/unaware facts, and legacy prose relationships", async () => {
+        const dynamicOnly = page("dyn", {
+            type: "character",
+            title: "Dyn",
+            sections: [section("currentState", "Pacing nervously")],
+            entries: [],
+            relationships: [],
+        });
+        const knowledgeOnly = page("ghost", {
+            type: "character",
+            title: "Ghost",
+            sections: [],
+            entries: [],
+            relationships: [],
+        });
+        const outsider = page("outsider", {
+            type: "character",
+            title: "Outsider",
+            sections: [section("currentState", "Far away")],
+            entries: [],
+            relationships: [],
+        });
+        const legacyRel = page("legacy", {
+            type: "character",
+            title: "Legacy",
+            sections: [
+                section("currentState", "Waiting"),
+                section("relationships", "- Dyn: Old friend\n- Outsider: Stranger"),
+            ],
+            entries: [],
+            relationships: undefined,
+        });
+        const secret = factOf("f-secret", "The cellar door opens at midnight", [{ pageId: "dyn", stance: "knows" }]);
+
+        const selected = await runSelect(baseMessages, {
+            events: [],
+            pages: [dynamicOnly, knowledgeOnly, outsider, legacyRel],
+            threads: [],
+            facts: [secret],
+            stage: ["dyn", "ghost", "legacy"],
+        });
+
+        // Legacy prose relationships render in stable midTerm (filtered to on-stage cast `Dyn`, excluding `Outsider`).
+        expect(selected.chats[0].content).toContain("[m:legacy#midTerm]");
+        expect(selected.chats[0].content).toContain("Dyn: Old friend");
+        expect(selected.chats[0].content).not.toContain("Outsider");
+
+        // Dynamic-only and knowledge/unaware-only characters render solely in volatile with zero prefix fragments.
+        expect(selected.chats[0].content).not.toContain("[m:dyn#");
+        expect(selected.chats[0].content).not.toContain("[m:ghost#");
+        expect(selected.volatile!.content).toContain("[m:dyn#dynamic]");
+        expect(selected.volatile!.content).toContain(
+            '[m:ghost#dynamic] Ghost | does not know: "The cellar door opens at midnight"',
+        );
+
+        const ghostIndex = selected.items.findIndex(({ id }) => id === "ghost");
+        expect(ghostIndex).toBeGreaterThanOrEqual(0);
+        expect(selected.items[ghostIndex].slots?.included).toEqual([]);
+        expect(selected.itemFragments![ghostIndex]).toEqual([{ tag: "[m:ghost#dynamic]", slots: [] }]);
+    });
+});
+
+describe("cacheDiagnostics and evaluate fragment parsing with URL-encoded IDs", () => {
+    it("tracks and diffs split fragments with encoded spaces, #, :, and non-ASCII IDs in cacheDiagnostics and evaluate", () => {
+        const encodedId = "char #1: 한 글";
+        const longTag = itemFragmentTag({ lane: "pages", id: encodedId }, "longTerm");
+        const midTag = itemFragmentTag({ lane: "pages", id: encodedId }, "midTerm");
+        const dynTag = itemFragmentTag({ lane: "pages", id: encodedId }, "dynamic");
+
+        const manifestItem = {
+            id: encodedId,
+            kind: "page" as const,
+            lane: "pages" as const,
+            reason: "onStage",
+            tokens: 150,
+            verified: true,
+        };
+
+        const promptTurn1: OpenAIChat[] = [
+            { role: "system", content: "Static prompt" },
+            {
+                role: "system",
+                memo: "supaMemory",
+                content: [
+                    "Character profiles:",
+                    `${longTag} Scout | identity: Harbor scout`,
+                    "",
+                    "Ongoing details:",
+                    `${midTag} Scout | inventory: - Lantern: Brass`,
+                ].join("\n"),
+            },
+            { role: "user", content: "Earlier turn" },
+            {
+                role: "system",
+                memo: "supaMemory",
+                content: `Related pages:\n${dynTag} Scout | currentState: At the north gate | does not know: "Secret passage"`,
+            },
+            { role: "user", content: "Latest user message" },
+        ];
+        const promptTurn2: OpenAIChat[] = [
+            ...promptTurn1.slice(0, 3),
+            {
+                role: "system",
+                memo: "supaMemory",
+                content: `Related pages:\n${dynTag} Scout | currentState: At the south bridge | does not know: "Secret passage"`,
+            },
+            promptTurn1[4],
+        ];
+
+        const tracked1 = extractTaggedMemoryItems(promptTurn1, [manifestItem]);
+        const tracked2 = extractTaggedMemoryItems(promptTurn2, [manifestItem]);
+
+        expect(tracked1).toHaveLength(3);
+        expect(tracked1.map(({ id, fragment, part }) => ({ id, fragment, part }))).toEqual([
+            { id: encodedId, fragment: "longTerm", part: "prefix" },
+            { id: encodedId, fragment: "midTerm", part: "prefix" },
+            { id: encodedId, fragment: "dynamic", part: "volatile" },
+        ]);
+        expect(tracked1.reduce((sum, item) => sum + item.tokens, 0)).toBe(150);
+
+        const diff = compareMemoryItems(tracked1, tracked2);
+        expect(diff.counts.unchanged).toBe(2);
+        expect(diff.counts.content_changed).toBe(1);
+        expect(diff.items.find(({ fragment }) => fragment === "longTerm")?.category).toBe("unchanged");
+        expect(diff.items.find(({ fragment }) => fragment === "midTerm")?.category).toBe("unchanged");
+        expect(diff.items.find(({ fragment }) => fragment === "dynamic")?.category).toBe("content_changed");
+
+        // Evaluate knowledge boundary probe across split lines with the same URL-encoded page id.
+        const scoutPage = page(encodedId, { type: "character", title: "Scout" });
+        const cardText = `${promptTurn1[1].content}\n\n${promptTurn1[3].content}`;
+        const score = scoreProbe(
+            {
+                id: "k1",
+                kind: "knowledge",
+                query: "Does Scout know about the secret passage?",
+                needed: ["page:Scout"],
+                forbidden: [],
+                distractors: [],
+                mirrors: [],
+                boundary: { page: "page:Scout", fact: "Secret passage" },
+                note: "Encoded page id boundary check",
+            },
+            { items: [manifestItem], cardText },
+            { events: [], pages: [scoutPage], threads: [] },
+        );
+        expect(score.pass).toBe(true);
+        expect(score.boundary).toMatchObject({
+            lineFound: true,
+            inUnaware: true,
+            elsewhere: false,
+            pass: true,
+        });
+
+        // If the secret leaked into the longTerm fragment, scoreProbe must fail the boundary check.
+        const leakedCardText = `${promptTurn1[1].content} Secret passage\n\n${promptTurn1[3].content}`;
+        const leakedScore = scoreProbe(
+            {
+                id: "k2",
+                kind: "knowledge",
+                query: "Does Scout know about the secret passage?",
+                needed: ["page:Scout"],
+                forbidden: [],
+                distractors: [],
+                mirrors: [],
+                boundary: { page: "page:Scout", fact: "Secret passage" },
+                note: "Encoded page id leak check",
+            },
+            { items: [manifestItem], cardText: leakedCardText },
+            { events: [], pages: [scoutPage], threads: [] },
+        );
+        expect(leakedScore.pass).toBe(false);
+        expect(leakedScore.boundary).toMatchObject({
+            lineFound: true,
+            inUnaware: true,
+            elsewhere: true,
+            pass: false,
+        });
+    });
+});

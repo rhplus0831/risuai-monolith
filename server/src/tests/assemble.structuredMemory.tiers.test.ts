@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseContextReport } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
-import type { MemoryEvent, MemoryPage } from "../../../shared/structuredMemory.ts";
+import type { MemoryEvent, MemoryFact, MemoryPage } from "../../../shared/structuredMemory.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { getClaudeCacheControls, limitCacheControls } from "../llm/claudeObserver.ts";
 import type { AssemblyMemoryJob } from "../prompt/assemble.ts";
@@ -575,5 +576,352 @@ describe("structured memory layered cache point alignment", () => {
         expect(second.formated[1].cachePoint).toBeUndefined();
         // [0] static, [1] RULE_HEADER, [2..7] m1..m6 (none covered anymore), [8] volatile, [9] m7
         expect(markedIndexes(second.formated)).toEqual([0, 5, 6, 7]);
+    });
+});
+
+function makeSplitCharacter(id = "ada", title = "Ada", contextMode: MemoryPage["contextMode"] = "always"): MemoryPage {
+    const [base] = memoryRecords([id], "placeholder").pages;
+    return {
+        ...base,
+        type: "character",
+        title,
+        contextMode,
+        sections: [
+            { ...base.sections[0], heading: "identity", body: "Harbor archivist" },
+            { ...base.sections[0], heading: "currentState", body: "Inspecting the sluice gate" },
+        ],
+        relationships: [],
+        entries: [
+            {
+                id: `${id}-ab`,
+                slot: "abilities",
+                label: "Cartography",
+                text: "Maps tidal channels from memory",
+                pinned: true,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+                locked: false,
+            },
+            {
+                id: `${id}-inv`,
+                slot: "inventory",
+                label: "Brass Key",
+                text: "Unlocks the floodgate control room",
+                pinned: true,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+                locked: false,
+            },
+            {
+                id: `${id}-cond`,
+                slot: "condition",
+                label: "Fatigue",
+                text: "Drenched from rain",
+                pinned: true,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+                locked: false,
+            },
+        ],
+    };
+}
+
+describe("split character fragment verification, context reports, and preview indexing", () => {
+    const cardStage = (report: { memory?: { stages?: readonly { stage: string; reason: string }[] } }) =>
+        report.memory?.stages?.find(({ stage }) => stage === "card");
+
+    it("strips all fragment tags, marks the split character verified, and indexes both stable and volatile in memoryBlock", async () => {
+        const ada = makeSplitCharacter("ada", "Ada", "always");
+        const result = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [ada], stage: ["ada"] }),
+            settings: { laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } },
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "System prompt" },
+                { type: "memory" },
+                CHAT_CARD,
+            ],
+        }).run();
+
+        expect(result.texts.join("\n")).not.toContain("[m:");
+        expect(result.texts[1]).toContain("Ada | identity: Harbor archivist | abilities: - Cartography:");
+        expect(result.texts[1]).toContain("Ada | inventory: - Brass Key:");
+        expect(result.texts.at(-2)).toContain("Ada | currentState: Inspecting the sluice gate | condition: - Fatigue:");
+        // [0] static, [1] stable memory, [2..5] m1..m4, [6] volatile memory, [7] m5
+        expect(result.memoryBlock).toEqual([1, 6]);
+
+        const parsed = parseContextReport(result.report);
+        expect(parsed).not.toBeNull();
+        expect(cardStage(parsed!)).toEqual({ stage: "card", reason: "verified" });
+        expect(parsed!.memory?.coverage).toBe("covered");
+        expect(parsed!.memory?.items).toEqual([
+            expect.objectContaining({
+                id: "ada",
+                kind: "page",
+                lane: "required",
+                verified: true,
+                slots: expect.objectContaining({
+                    included: ["identity", "currentState", "condition", "abilities", "inventory"],
+                }),
+            }),
+        ]);
+    });
+
+    it.each([
+        { label: "split character alone", withExtraThread: false },
+        { label: "split character alongside another surviving item", withExtraThread: true },
+    ])(
+        "reports partial verification, narrows slots.included, and parses cleanly across partial and total fragment drops ($label)",
+        async ({ withExtraThread }) => {
+            const ada = makeSplitCharacter("ada", "Ada", "always");
+            const records = storedRecords({
+                pages: [ada],
+                stage: ["ada"],
+                threads: withExtraThread ? [{ id: "t1", title: "Repair the gate", who: [], state: "open" }] : [],
+            });
+            const baseOptions = {
+                greeting: "",
+                messages: fiveMessages,
+                records,
+                settings: {
+                    laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: withExtraThread ? 300 : 0 },
+                },
+                template: [
+                    { type: "plain", type2: "main", role: "system", text: "System prompt" },
+                    { type: "memory" },
+                    CHAT_CARD,
+                ] as Options["template"],
+            };
+
+            // Case 1: editRequest drops volatile while stable survives.
+            const droppedVolatile = await structuredAssembly({
+                ...baseOptions,
+                editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ada#dynamic]")),
+            }).run();
+            expect(droppedVolatile.texts.join("\n")).not.toContain("[m:");
+            expect(droppedVolatile.memoryBlock).toEqual([1]);
+            const parsedDropVolatile = parseContextReport(droppedVolatile.report);
+            expect(parsedDropVolatile).not.toBeNull();
+            expect(cardStage(parsedDropVolatile!)).toEqual({ stage: "card", reason: "partial" });
+            expect(parsedDropVolatile!.memory?.coverage).toBe("unknown");
+            const adaDropVolatile = parsedDropVolatile!.memory!.items!.find(({ id }) => id === "ada")!;
+            expect(adaDropVolatile.verified).toBe(false);
+            expect(adaDropVolatile.slots?.included).toEqual(["identity", "abilities", "inventory"]);
+
+            // Case 2: editRequest drops stable while volatile survives.
+            const droppedStable = await structuredAssembly({
+                ...baseOptions,
+                editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ada#longTerm]")),
+            }).run();
+            expect(droppedStable.texts.join("\n")).not.toContain("[m:");
+            // Stable entry removed -> volatile shifts one index earlier ([0]=static, [1..4]=m1..m4, [5]=volatile, [6]=m5).
+            expect(droppedStable.memoryBlock).toEqual([5]);
+            const parsedDropStable = parseContextReport(droppedStable.report);
+            expect(parsedDropStable).not.toBeNull();
+            expect(cardStage(parsedDropStable!)).toEqual({ stage: "card", reason: "partial" });
+            expect(parsedDropStable!.memory?.coverage).toBe("unknown");
+            const adaDropStable = parsedDropStable!.memory!.items!.find(({ id }) => id === "ada")!;
+            expect(adaDropStable.verified).toBe(false);
+            expect(adaDropStable.slots?.included).toEqual(["currentState", "condition"]);
+
+            // Case 3: editRequest drops only the midTerm line inside stable (longTerm + dynamic survive).
+            const droppedMidTermLine = await structuredAssembly({
+                ...baseOptions,
+                editRequest: (entries) =>
+                    entries.map((entry) => ({
+                        ...entry,
+                        content: entry.content
+                            .split("\n")
+                            .filter((line) => !line.includes("[m:ada#midTerm]"))
+                            .join("\n"),
+                    })),
+            }).run();
+            expect(droppedMidTermLine.texts.join("\n")).not.toContain("[m:");
+            expect(droppedMidTermLine.memoryBlock).toEqual([1, 6]);
+            const parsedDropMid = parseContextReport(droppedMidTermLine.report);
+            expect(parsedDropMid).not.toBeNull();
+            expect(cardStage(parsedDropMid!)).toEqual({ stage: "card", reason: "partial" });
+            const adaDropMid = parsedDropMid!.memory!.items!.find(({ id }) => id === "ada")!;
+            expect(adaDropMid.verified).toBe(false);
+            expect(adaDropMid.slots?.included).toEqual(["identity", "currentState", "condition", "abilities"]);
+
+            // Case 4: editRequest drops every memory entry (zero fragments survive).
+            const droppedAll = await structuredAssembly({
+                ...baseOptions,
+                editRequest: (entries) => entries.filter((entry) => entry.memo !== "supaMemory"),
+            }).run();
+            expect(droppedAll.texts.join("\n")).not.toContain("[m:");
+            expect(droppedAll.memoryBlock).toEqual([]);
+            const parsedDropAll = parseContextReport(droppedAll.report);
+            expect(parsedDropAll).not.toBeNull();
+            expect(cardStage(parsedDropAll!)).toEqual({ stage: "card", reason: "notVerified" });
+            const adaDropAll = parsedDropAll!.memory!.items!.find(({ id }) => id === "ada")!;
+            expect(adaDropAll.verified).toBe(false);
+            expect(adaDropAll.slots?.included).toEqual([]);
+        },
+    );
+
+    it("narrows slots.included and reports partial when final token recheck clears the stable memory entry", async () => {
+        const ada = makeSplitCharacter("ada", "Ada", "always");
+        const assembly = structuredAssembly({
+            greeting: "",
+            messages: [],
+            maxContext: 1200,
+            records: storedRecords({ pages: [ada], stage: ["ada"] }),
+            settings: {
+                requiredCap: 500,
+                laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            template: [{ type: "memory" }, CHAT_CARD],
+            // Mark only the stable memory entry removable and add non-removable padding so final token recheck
+            // clears stable after takeItemTags while leaving volatile intact.
+            editRequest: (entries) => [
+                ...entries.map((entry) =>
+                    entry.content.includes("[m:ada#longTerm]")
+                        ? { ...entry, removable: true }
+                        : { ...entry, removable: false },
+                ),
+                { role: "system", content: "P".repeat(900), removable: false },
+            ],
+        });
+        assembly.chat.firstMessageDisabled = true;
+        const result = await assembly.run();
+
+        expect(result.texts.join("\n")).not.toContain("[m:");
+        expect(result.texts.join("\n")).not.toContain("Harbor archivist");
+        expect(result.texts.join("\n")).toContain("Inspecting the sluice gate");
+
+        const parsed = parseContextReport(result.report);
+        expect(parsed).not.toBeNull();
+        expect(cardStage(parsed!)).toEqual({ stage: "card", reason: "partial" });
+        expect(parsed!.memory?.items).toEqual([
+            expect.objectContaining({
+                id: "ada",
+                verified: false,
+                slots: expect.objectContaining({
+                    included: ["currentState", "condition"],
+                }),
+            }),
+        ]);
+        // Only the surviving volatile entry is referenced by memoryBlock.
+        expect(result.memoryBlock).toHaveLength(1);
+        expect(result.texts[result.memoryBlock![0]]).toContain("Inspecting the sluice gate");
+    });
+
+    it("verifies and strips tags for a character with only unaware secret knowledge and zero stored slots", async () => {
+        const [holderBase, ghostBase] = memoryRecords(["holder", "ghost"], "placeholder").pages;
+        const holder: MemoryPage = {
+            ...holderBase,
+            type: "character",
+            title: "Holder",
+            contextMode: "auto",
+            sections: [{ ...holderBase.sections[0], heading: "currentState", body: "Guarding" }],
+            entries: [],
+            relationships: [],
+        };
+        const ghost: MemoryPage = {
+            ...ghostBase,
+            type: "character",
+            title: "Ghost",
+            contextMode: "always",
+            sections: [],
+            entries: [],
+            relationships: [],
+        };
+        const secret: MemoryFact = {
+            id: "f1",
+            fact: "The bridge cables are cut",
+            visibility: "secret",
+            holders: [{ pageId: "holder", stance: "knows" }],
+            quote: "The bridge cables are cut",
+            provenance: [],
+            sources: [],
+            locked: false,
+            updatedAt: 1,
+        };
+        const records = storedRecords({
+            pages: [holder, ghost],
+            facts: [secret],
+            stage: ["holder", "ghost"],
+        });
+
+        const survived = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records,
+            settings: { laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } },
+            template: [{ type: "memory" }, CHAT_CARD],
+        }).run();
+        expect(survived.texts.join("\n")).not.toContain("[m:");
+        expect(survived.texts.join("\n")).toContain('Ghost | does not know: "The bridge cables are cut"');
+        const parsedSurvived = parseContextReport(survived.report);
+        expect(parsedSurvived).not.toBeNull();
+        expect(cardStage(parsedSurvived!)).toEqual({ stage: "card", reason: "verified" });
+        expect(parsedSurvived!.memory?.items).toEqual([
+            expect.objectContaining({
+                id: "ghost",
+                verified: true,
+                slots: expect.objectContaining({ included: [] }),
+            }),
+        ]);
+
+        const dropped = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records,
+            settings: { laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } },
+            template: [{ type: "memory" }, CHAT_CARD],
+            editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ghost#dynamic]")),
+        }).run();
+        const parsedDropped = parseContextReport(dropped.report);
+        expect(parsedDropped).not.toBeNull();
+        expect(cardStage(parsedDropped!)).toEqual({ stage: "card", reason: "notVerified" });
+        expect(parsedDropped!.memory?.items).toEqual([
+            expect.objectContaining({
+                id: "ghost",
+                verified: false,
+                slots: expect.objectContaining({ included: [] }),
+            }),
+        ]);
+    });
+
+    it("keeps classic unsplit verification and single memoryBlock entry when volatileBeforeLastUser is false", async () => {
+        const ada = makeSplitCharacter("ada", "Ada", "always");
+        const result = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [ada], stage: ["ada"] }),
+            settings: {
+                volatileBeforeLastUser: false,
+                laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
+            },
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "System prompt" },
+                { type: "memory" },
+                CHAT_CARD,
+            ],
+        }).run();
+
+        expect(result.texts.join("\n")).not.toContain("[m:");
+        expect(result.memoryBlock).toEqual([1]);
+        expect(result.texts[1]).toContain(
+            "Ada | identity: Harbor archivist | currentState: Inspecting the sluice gate",
+        );
+        const parsed = parseContextReport(result.report);
+        expect(parsed).not.toBeNull();
+        expect(cardStage(parsed!)).toEqual({ stage: "card", reason: "verified" });
+        expect(parsed!.memory?.items).toEqual([
+            expect.objectContaining({
+                id: "ada",
+                verified: true,
+                slots: expect.objectContaining({
+                    included: ["identity", "currentState", "condition", "abilities", "inventory"],
+                }),
+            }),
+        ]);
     });
 });

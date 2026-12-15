@@ -14,7 +14,10 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isValidResourceId, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
+    CHARACTER_SECTION_SLOTS,
+    type CharacterSectionSlot,
     isMemoryChapter,
+    type MemorySlotOmissionReason,
     memoryChapterMark,
     memoryEventGroups,
     normalizeHeldCandidates,
@@ -3739,10 +3742,46 @@ export function memoryPageSlotsUsed(
     for (let index = messages.length - 1; index >= 0; index--) {
         const report = parseContextReport(messages[index].generationInfo?.context);
         if (report) {
-            return report.memory?.kind === "structuredMemory"
-                ? report.memory.items?.find(({ id, kind, verified }) => id === pageId && kind === "page" && verified)
-                      ?.slots
-                : undefined;
+            if (report.memory?.kind !== "structuredMemory") {
+                return undefined;
+            }
+            const matched = (report.memory.items ?? []).filter(
+                ({ id, kind, verified, slots }) => id === pageId && kind === "page" && verified && slots !== undefined,
+            );
+            if (matched.length === 0) {
+                return undefined;
+            }
+            if (matched.length === 1) {
+                return matched[0].slots;
+            }
+            const includedSet = new Set<CharacterSectionSlot>();
+            const omittedMerged: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
+            for (const { slots } of matched) {
+                for (const slot of slots!.included) {
+                    includedSet.add(slot);
+                }
+                if (slots!.omitted) {
+                    for (const [slot, reason] of Object.entries(slots!.omitted) as [
+                        CharacterSectionSlot,
+                        MemorySlotOmissionReason | undefined,
+                    ][]) {
+                        if (reason !== undefined && omittedMerged[slot] === undefined) {
+                            omittedMerged[slot] = reason;
+                        }
+                    }
+                }
+            }
+            const included = CHARACTER_SECTION_SLOTS.filter((slot) => includedSet.has(slot));
+            const omitted: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
+            for (const slot of CHARACTER_SECTION_SLOTS) {
+                if (!includedSet.has(slot) && omittedMerged[slot] !== undefined) {
+                    omitted[slot] = omittedMerged[slot];
+                }
+            }
+            return {
+                included,
+                ...(Object.keys(omitted).length > 0 ? { omitted } : {}),
+            };
         }
     }
     return undefined;

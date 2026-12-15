@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { readFileSync } from "node:fs";
+import type { ContextReport } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { strFromU8, strToU8, zipSync } from "fflate";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,6 +16,7 @@ import {
     type StructuredMemoryCoverageEvent,
     type MemoryEvent,
     type MemoryFact,
+    type MemoryManifestItem,
     type MemoryPage,
     type MemorySource,
     type MemoryThread,
@@ -44,6 +46,7 @@ import {
     parseMemoryPageOrder,
     parseMemoryPagesFolded,
     memoryPageHistoryView,
+    memoryPageSlotsUsed,
     memoryBlockEntries,
     memoryReceiptView,
     memoryTestResultView,
@@ -1706,4 +1709,119 @@ it("joins the greeting as the first coverage row and orders its event before sur
         state: "covered",
     });
     expect(facts).toEqual(before);
+});
+
+it("merges verified page slots in canonical order and ignores unverified partial items in memoryPageSlotsUsed", () => {
+    const makeReport = (
+        items: MemoryManifestItem[],
+        kind: "structuredMemory" | "hypaV3" = "structuredMemory",
+    ): ContextReport => ({
+        v: 1,
+        maxContext: 8000,
+        maxResponse: 512,
+        input: 1000,
+        adjustment: 0,
+        attributionExact: true,
+        tokenScope: "gpt4o",
+        historyDigest: "digest",
+        sections: [{ kind: "memory", tokens: 300 }],
+        history: { total: 1, kept: 1, totalUser: 1, keptUser: 1, droppedTokens: 0 },
+        lore: { budgetUsed: 0, budget: 0, rejectedCount: 0, rejectedTokens: 0, active: 0 },
+        memory: {
+            kind,
+            tokens: 300,
+            coverage: "covered",
+            ...(kind === "structuredMemory" ? { items } : {}),
+        },
+    });
+
+    // Multiple verified items for the same page merge in CHARACTER_SECTION_SLOTS order and clear merged slots from omitted.
+    const mergedMessages = [
+        {
+            generationInfo: {
+                context: makeReport([
+                    {
+                        id: "ada",
+                        kind: "page",
+                        lane: "pages",
+                        reason: "onStage",
+                        tokens: 60,
+                        verified: true,
+                        slots: {
+                            included: ["inventory", "relationships"],
+                            omitted: { identity: "cold", currentState: "empty", goals: "not-matched" },
+                        },
+                    },
+                    {
+                        id: "ada",
+                        kind: "page",
+                        lane: "pages",
+                        reason: "onStage",
+                        tokens: 50,
+                        verified: true,
+                        slots: {
+                            included: ["currentState", "identity"],
+                            omitted: { inventory: "filtered", goals: "empty", openContinuity: "empty" },
+                        },
+                    },
+                    {
+                        // Unverified partial item must not leak its slots into the verified union.
+                        id: "ada",
+                        kind: "page",
+                        lane: "pages",
+                        reason: "onStage",
+                        tokens: 30,
+                        verified: false,
+                        slots: {
+                            included: ["openContinuity"],
+                            omitted: { abilities: "cold" },
+                        },
+                    },
+                ]),
+            },
+        },
+    ];
+    expect(memoryPageSlotsUsed(mergedMessages, "ada")).toEqual({
+        included: ["identity", "currentState", "relationships", "inventory"],
+        omitted: { goals: "not-matched", openContinuity: "empty" },
+    });
+
+    // A newer report with only an unverified partial item returns undefined instead of falling back to an older verified report.
+    const partialLatestMessages = [
+        {
+            generationInfo: {
+                context: makeReport([
+                    {
+                        id: "ada",
+                        kind: "page",
+                        lane: "pages",
+                        reason: "onStage",
+                        tokens: 100,
+                        verified: true,
+                        slots: { included: ["identity", "currentState"] },
+                    },
+                ]),
+            },
+        },
+        {
+            generationInfo: {
+                context: makeReport([
+                    {
+                        id: "ada",
+                        kind: "page",
+                        lane: "pages",
+                        reason: "onStage",
+                        tokens: 100,
+                        verified: false,
+                        slots: { included: ["identity"] },
+                    },
+                ]),
+            },
+        },
+    ];
+    expect(memoryPageSlotsUsed(partialLatestMessages, "ada")).toBeUndefined();
+
+    // Stops at the newest valid report when it used another memory kind.
+    const nonStructuredLatest = [partialLatestMessages[0], { generationInfo: { context: makeReport([], "hypaV3") } }];
+    expect(memoryPageSlotsUsed(nonStructuredLatest, "ada")).toBeUndefined();
 });

@@ -225,6 +225,20 @@ export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 export const CHARACTER_PROSE_SLOTS = ["identity", "currentState"] as const;
 export const CHARACTER_ENTRY_SLOTS = ["condition", "abilities", "goals", "inventory", "openContinuity"] as const;
 
+/** Durable character slots rendered in the `longTerm` stable prefix tier when split placement is enabled. */
+export const CHARACTER_LONG_TERM_SLOTS = ["identity", "abilities"] as const satisfies readonly CharacterSectionSlot[];
+
+/** Semi-stable character slots rendered in the `midTerm` stable prefix tier when split placement is enabled. */
+export const CHARACTER_MID_TERM_SLOTS = [
+    "relationships",
+    "goals",
+    "inventory",
+    "openContinuity",
+] as const satisfies readonly CharacterSectionSlot[];
+
+/** Turn-volatile character slots rendered in the `dynamic` volatile tier when split placement is enabled. */
+export const CHARACTER_DYNAMIC_SLOTS = ["currentState", "condition"] as const satisfies readonly CharacterSectionSlot[];
+
 /** Standard prose and entry slots, free headings, and ownership for each page type. */
 export const PAGE_SLOT_SCHEMAS = {
     character: {
@@ -2365,6 +2379,15 @@ const wellFormed = (text: string) => text.replace(/\p{Cs}/gu, "�");
 export function itemTag({ lane, id }: Pick<MemoryManifestItem, "lane" | "id">): string {
     const encoded = encodeURIComponent(wellFormed(id));
     return lane === "flow" ? `[m:flow:${encoded}]` : `[m:${encoded}]`;
+}
+
+/**
+ * A fragmented item's tag on the memory card. `encodeURIComponent` encodes `#` as `%23`, so the
+ * `#<fragment>` suffix can never collide with any resource id or an unfragmented `itemTag`.
+ */
+export function itemFragmentTag({ lane, id }: Pick<MemoryManifestItem, "lane" | "id">, fragment: string): string {
+    const encoded = encodeURIComponent(wellFormed(id));
+    return lane === "flow" ? `[m:flow:${encoded}#${fragment}]` : `[m:${encoded}#${fragment}]`;
 }
 
 /**

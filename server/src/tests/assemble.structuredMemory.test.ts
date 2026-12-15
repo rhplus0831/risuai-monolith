@@ -863,7 +863,10 @@ describe("the context report", () => {
                     editRequest: (entries) =>
                         entries.map((entry) => ({
                             ...entry,
-                            content: entry.content.replace("[m:ada]", removeTag ? "[removed]" : "[m:ada]"),
+                            content: entry.content.replace(
+                                "[m:ada#dynamic]",
+                                removeTag ? "[removed]" : "[m:ada#dynamic]",
+                            ),
                         })),
                 });
                 const result = await assembly.run();
@@ -887,7 +890,7 @@ describe("the context report", () => {
                         {
                             lane: "pages",
                             target: 600,
-                            spent: "[m:ada] Ada | currentState: Waiting patiently".length + 3,
+                            spent: "[m:ada#dynamic] Ada | currentState: Waiting patiently".length + 3,
                         },
                     ]),
                 });

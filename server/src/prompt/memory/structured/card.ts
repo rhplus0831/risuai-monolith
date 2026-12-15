@@ -1,5 +1,6 @@
 import {
     allowedEntrySlots,
+    type CharacterSectionSlot,
     formatStoryDate,
     itemTag,
     MEMORY_MANIFEST_LANES,
@@ -18,6 +19,7 @@ import {
     type ExcludedItem,
     type Lane,
     type LaneCandidate,
+    type LaneFragment,
     type LaneItem,
     type LaneSpend,
     type MemoryTier,
@@ -47,8 +49,14 @@ import {
  * - The required lane is whole or there is no card: nothing may cut it, so it refuses instead.
  */
 
-export { itemTag } from "../../../../../shared/structuredMemory.ts";
+export { itemFragmentTag, itemTag } from "../../../../../shared/structuredMemory.ts";
 export type { MemoryTier } from "./lanes.ts";
+
+/** Runtime-only fragment metadata for prompt tag verification (not persisted in stored context reports). */
+export type MemoryItemFragment = {
+    tag: string;
+    slots: readonly CharacterSectionSlot[];
+};
 
 export type CardParts = { stable: string; volatile: string };
 
@@ -74,6 +82,8 @@ export type MemoryCard = CardParts & {
     /** True when split placement is enabled and at least one admitted item rendered into `stable`. */
     hasPrefixItems: boolean;
     items: MemoryManifestItem[];
+    /** Runtime-only fragment metadata parallel to `items` when split items are present. */
+    itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[];
     excluded: ExcludedItem[];
     spend: LaneSpend[];
 };
@@ -121,6 +131,22 @@ const CARD_LANES: Record<MemoryManifestLane, { part: keyof CardParts; heading: s
     threads: { part: "volatile", heading: "Open threads:" },
 };
 const TIMELINE_HEADING = "Recent events (oldest first; the last ones may already be in the messages below):";
+
+/** Tier-specific headings when `volatileBeforeLastUser` splits records into `longTerm`, `midTerm`, and `dynamic`. */
+const TIER_LANE_HEADINGS: Record<MemoryTier, Partial<Record<MemoryManifestLane, string>>> = {
+    longTerm: {
+        required: "Current facts:",
+        pages: "Character profiles:",
+    },
+    midTerm: {
+        required: "Ongoing details:",
+        pages: "Ongoing details:",
+    },
+    dynamic: {
+        required: "Current facts:",
+        pages: "Related pages:",
+    },
+};
 
 /** Canonical codepoint order for deterministic prompt rendering across locales and runtimes. */
 const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -234,6 +260,7 @@ const slotRank = (order: readonly string[] | undefined, name: string): number =>
 export function pageLine(
     { id, title, type }: Pick<MemoryPage, "id" | "title"> & Partial<Pick<MemoryPage, "type">>,
     { present, sections, relationships, entries = [], knowledge, unaware }: PageLineParts,
+    options?: { tag?: string },
 ): string {
     const sortedPresent = [...new Set(present.map(flattened).filter(Boolean))].sort(byCodePoint);
 
@@ -337,7 +364,8 @@ export function pageLine(
         ...sortedKnowledge.map(knowledgeClause),
         ...(sortedUnaware.length > 0 ? [`does not know: ${sortedUnaware.map((fact) => `"${fact}"`).join("; ")}`] : []),
     ];
-    return taggedLine({ lane: "pages", id }, [flattened(title), ...clauses].join(" | "));
+    const body = flattened([flattened(title), ...clauses].join(" | "));
+    return `${options?.tag ?? itemTag({ lane: "pages", id })} ${body}`;
 }
 
 type CardLines = {
@@ -394,7 +422,9 @@ function renderParts(
                 (tier === "longTerm" ||
                     (tier === "midTerm" && !longTermHasFlow) ||
                     (tier === "dynamic" && !stableHasFlow));
-            const heading = useTimelineHeading ? TIMELINE_HEADING : CARD_LANES[lane].heading;
+            const heading = useTimelineHeading
+                ? TIMELINE_HEADING
+                : (TIER_LANE_HEADINGS[tier][lane] ?? CARD_LANES[lane].heading);
             return [heading, ...map.get(lane)!].join("\n");
         });
     };
@@ -408,19 +438,29 @@ function renderParts(
     };
 }
 
+type RenderableCardItem = Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier"> & {
+    fragments?: readonly Pick<LaneFragment, "tier" | "line">[];
+};
+
 /** Within a lane the card lists items by `order`, with deterministic codepoint tie-breakers. */
-function linesOf(items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier">[]): CardLines {
+function linesOf(items: readonly RenderableCardItem[]): CardLines {
     const byLane = new Map<MemoryManifestLane, string[]>();
     const byTier: Record<MemoryTier, Map<MemoryManifestLane, string[]>> = {
         longTerm: new Map(),
         midTerm: new Map(),
         dynamic: new Map(),
     };
-    for (const { lane, line, tier } of items.toSorted(
+    for (const { lane, line, tier, fragments } of items.toSorted(
         (a, b) => a.order - b.order || byCodePoint(a.id, b.id) || byCodePoint(a.line, b.line),
     )) {
         pushLine(byLane, lane, line);
-        pushLine(byTier[tier ?? "dynamic"], lane, line);
+        if (fragments && fragments.length > 0) {
+            for (const fragment of fragments) {
+                pushLine(byTier[fragment.tier], lane, fragment.line);
+            }
+        } else {
+            pushLine(byTier[tier ?? "dynamic"], lane, line);
+        }
     }
     return { byLane, byTier };
 }
@@ -438,7 +478,7 @@ export async function cardPartsTokens(tokenizer: MemoryTokenizer, { stable, vola
 
 /** Render `items` into stable and volatile card parts using their lane, tier, and order. */
 export function renderCardParts(
-    items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier">[],
+    items: readonly RenderableCardItem[],
     frame: CardFrame = {},
 ): CardParts & { hasPrefixItems: boolean } {
     return renderParts(linesOf(items), frame);
@@ -447,7 +487,7 @@ export function renderCardParts(
 /** The real frame, including the header, required lines and each nonempty part's own system message. */
 export async function cardFrameTokens(
     tokenizer: MemoryTokenizer,
-    reserved: readonly Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier">[],
+    reserved: readonly RenderableCardItem[],
     headings: readonly FrameHeading[],
     frame: CardFrame,
 ): Promise<number> {
@@ -467,13 +507,20 @@ export function collectFrameHeadings(lanes: readonly Lane[]): FrameHeading[] {
         .filter(({ target, items, flow }) => target > 0 && (items.length > 0 || (flow?.full.length ?? 0) > 0))
         .map(({ lane, items, flow }) => {
             const tiers = new Set<MemoryTier>();
-            for (const item of items) tiers.add(item.tier ?? "dynamic");
-            for (const item of flow?.full ?? []) tiers.add(item.tier ?? "dynamic");
+            const addTiers = (item: LaneItem) => {
+                if (item.fragments && item.fragments.length > 0) {
+                    for (const fragment of item.fragments) tiers.add(fragment.tier);
+                } else {
+                    tiers.add(item.tier ?? "dynamic");
+                }
+            };
+            for (const item of items) addTiers(item);
+            for (const item of flow?.full ?? []) addTiers(item);
             return { lane, tiers: [...tiers] };
         });
 }
 
-/** Tokenize every candidate line and optional plain form in parallel, preserving rank order. */
+/** Tokenize every candidate line, fragment, and optional plain form in parallel, preserving rank order. */
 export async function countCardLanes(
     tokenizer: MemoryTokenizer,
     lanes: readonly Lane<LaneCandidate>[],
@@ -481,7 +528,25 @@ export async function countCardLanes(
     const count = (content: string) => cardTextTokens(tokenizer, content);
     const countItems = (items: readonly LaneCandidate[]) =>
         Promise.all(
-            items.map(async ({ plain, ...item }) => {
+            items.map(async ({ plain, fragments, ...item }) => {
+                if (fragments && fragments.length > 0) {
+                    const [countedFragments, plainTokens] = await Promise.all([
+                        Promise.all(
+                            fragments.map(async (fragment) => ({
+                                ...fragment,
+                                tokens: await count(fragment.line),
+                            })),
+                        ),
+                        plain ? count(plain.line) : 0,
+                    ]);
+                    const tokens = countedFragments.reduce((sum, fragment) => sum + fragment.tokens, 0);
+                    return {
+                        ...item,
+                        tokens,
+                        fragments: countedFragments,
+                        ...(plain ? { plain: { line: plain.line, tokens: plainTokens } } : {}),
+                    };
+                }
                 const [tokens, plainTokens] = await Promise.all([count(item.line), plain ? count(plain.line) : 0]);
                 return {
                     ...item,
@@ -623,7 +688,23 @@ export async function buildMemoryCard(
             const items = included.map(({ id, kind, lane, reason, tokens, slots }) => {
                 return { id, kind, lane, reason, tokens, verified: false, ...(slots ? { slots } : {}) };
             });
-            return { type: "card", ...parts, tokens: whole, items, excluded, spend };
+            const itemFragments = volatileBeforeLastUser
+                ? included.map((item) =>
+                      item.fragments && item.fragments.length > 0
+                          ? item.fragments.map(({ tag, slots }) => ({ tag, slots }))
+                          : undefined,
+                  )
+                : undefined;
+            const hasItemFragments = itemFragments?.some((entry) => entry !== undefined) ?? false;
+            return {
+                type: "card",
+                ...parts,
+                tokens: whole,
+                items,
+                ...(hasItemFragments ? { itemFragments } : {}),
+                excluded,
+                spend,
+            };
         }
         const { id, kind, lane, tokens } = included.pop()!;
         excluded.push({ id, kind, lane, reason: "budget" });

@@ -150,7 +150,7 @@ describe("structured memory tier placement", () => {
                     "Current facts:\n[m:charter] Charter | overview: Rules",
                     `${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached the gate.`,
                     "Recent events:\n[m:flow:e2] Turn 2: Pact: Sealed the deal.",
-                    "Related pages:\n[m:midPage] Guild | overview: Merchants",
+                    "Ongoing details:\n[m:midPage] Guild | overview: Merchants",
                 ].join("\n\n"),
             );
             expect(card.volatile).toBe(

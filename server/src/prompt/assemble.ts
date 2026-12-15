@@ -52,6 +52,7 @@ import {
     valueToggles,
 } from "../../../shared/prompt/toggles.ts";
 import {
+    type CharacterSectionSlot,
     type MemoryManifestItem,
     type MemoryGreetingSource,
     type MemoryReceipt,
@@ -88,7 +89,7 @@ import {
     selectHypaV3,
 } from "./memory/hypav3.ts";
 import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
-import { itemTag } from "./memory/structured/card.ts";
+import { itemTag, type MemoryItemFragment } from "./memory/structured/card.ts";
 import type { PlacementPolicy, PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { quietThreads } from "./memory/structured/quietThreads.ts";
 import { automaticRerecords } from "./memory/structured/reconcile.ts";
@@ -2745,7 +2746,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
 
     // The model never reads the item tags: note the entries that hold each, then count and send without them.
-    const memoryTagHolders = memoryRun?.manifest ? takeItemTags(memoryRun.manifest.items, formated) : null;
+    const memoryTagHolders = memoryRun?.manifest
+        ? takeItemTags(memoryRun.manifest.items, formated, memoryRun.manifest.itemFragments)
+        : null;
 
     const toolSchemaTokens = host.toolSchemaTokens ? await host.toolSchemaTokens() : 0;
     host.fence();
@@ -3248,8 +3251,8 @@ function buildContextReport(arg: {
     marker: OpenAIChat | null;
     trimLedger: { headroom: number; next: readonly OpenAIChat[] } | null;
     memoryRun: MemoryRun | null;
-    /** Each manifest item's entries that held its tag (`takeItemTags`), by item index. */
-    memoryTagHolders: readonly (readonly OpenAIChat[])[] | null;
+    /** Each manifest item's entries that held its tag or fragment tags (`takeItemTags`), by item index. */
+    memoryTagHolders: readonly MemoryItemTagHolders[] | null;
     hadMemoryEntries: boolean;
     lore: LoreActivation;
     tokenScope: string;
@@ -3367,7 +3370,10 @@ function buildContextReport(arg: {
                 lateGapTokens += source.tokens;
             }
         }
-        const items = manifest ? verifiedItems(manifest.items, arg.memoryTagHolders, arg.formated) : [];
+        const verified = manifest
+            ? verifiedItems(manifest.items, arg.memoryTagHolders, arg.formated)
+            : { items: [], anyFragmentSurvived: false };
+        const items = verified.items;
         // Two card parts can be lost apart, so another traced memory entry proves nothing about an item.
         const lostMemory =
             ((arg.memoryRun.kind === "hypaV3" || arg.memoryRun.kind === "structuredMemory") &&
@@ -3393,7 +3399,7 @@ function buildContextReport(arg: {
                     : lostMemory || (arg.memoryRun.coverage === "covered" && lostAfter)
                       ? "unknown"
                       : arg.memoryRun.coverage,
-            ...(manifest ? memoryManifestFields(manifest, items, lateGapTokens) : {}),
+            ...(manifest ? memoryManifestFields(manifest, items, lateGapTokens, verified.anyFragmentSurvived) : {}),
         };
         const meter = arg.memoryRun.meter;
         if (meter) {
@@ -3427,41 +3433,120 @@ function buildContextReport(arg: {
     return report;
 }
 
+type MemoryItemTagHolders =
+    | { kind: "whole"; entries: OpenAIChat[] }
+    | { kind: "fragments"; fragments: { slots: readonly CharacterSectionSlot[]; entries: OpenAIChat[] }[] };
+
 /**
- * Each item's entries that hold its tag, by item index, with every tag taken out of their text. Tags are
- * read after `editRequest` because they are the only mark its rebuilt entries keep; the model never needs
- * them, so the request goes without.
+ * Each item's entries that hold its tag (or per-fragment tags for split items), by item index, with
+ * every tag taken out of their text. Tags are read after `editRequest` because they are the only mark
+ * its rebuilt entries keep; the model never needs them, so the request goes without.
  */
-function takeItemTags(items: readonly MemoryManifestItem[], formated: readonly OpenAIChat[]): OpenAIChat[][] {
-    const tags = items.map((item) => itemTag(item));
-    const holders = tags.map((): OpenAIChat[] => []);
+function takeItemTags(
+    items: readonly MemoryManifestItem[],
+    formated: readonly OpenAIChat[],
+    itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[],
+): MemoryItemTagHolders[] {
+    const targets = items.map((item, index) => {
+        const fragments = itemFragments?.[index];
+        if (fragments && fragments.length > 0) {
+            return {
+                kind: "fragments" as const,
+                tags: fragments.map((fragment) => fragment.tag),
+                holder: {
+                    kind: "fragments" as const,
+                    fragments: fragments.map((fragment) => ({ slots: fragment.slots, entries: [] as OpenAIChat[] })),
+                },
+            };
+        }
+        return {
+            kind: "whole" as const,
+            tags: [itemTag(item)],
+            holder: { kind: "whole" as const, entries: [] as OpenAIChat[] },
+        };
+    });
     for (const chat of new Set(formated)) {
-        const held = tags.flatMap((tag, index) => (chat.content.includes(tag) ? [index] : []));
-        for (const index of held) {
-            holders[index].push(chat);
-            chat.content = chat.content.replaceAll(`${tags[index]} `, "").replaceAll(tags[index], "");
+        if (!chat.content.includes("[m:")) continue;
+        for (const target of targets) {
+            if (target.kind === "whole") {
+                const tag = target.tags[0];
+                if (chat.content.includes(tag)) {
+                    target.holder.entries.push(chat);
+                    chat.content = chat.content.replaceAll(`${tag} `, "").replaceAll(tag, "");
+                }
+            } else {
+                for (let fragIndex = 0; fragIndex < target.tags.length; fragIndex++) {
+                    const tag = target.tags[fragIndex];
+                    if (chat.content.includes(tag)) {
+                        target.holder.fragments[fragIndex].entries.push(chat);
+                        chat.content = chat.content.replaceAll(`${tag} `, "").replaceAll(tag, "");
+                    }
+                }
+            }
         }
     }
-    return holders;
+    return targets.map(({ holder }) => holder);
 }
 
-/** The indexes of the final entries that held an item's tag. */
-function heldEntryIndexes(holders: readonly (readonly OpenAIChat[])[], formated: readonly OpenAIChat[]): number[] {
-    const held = new Set(holders.flat());
+/** The indexes of the final entries that held an item's tag or any of its fragment tags. */
+function heldEntryIndexes(holders: readonly MemoryItemTagHolders[], formated: readonly OpenAIChat[]): number[] {
+    const held = new Set<OpenAIChat>();
+    for (const holder of holders) {
+        if (holder.kind === "whole") {
+            for (const chat of holder.entries) held.add(chat);
+        } else {
+            for (const fragment of holder.fragments) {
+                for (const chat of fragment.entries) held.add(chat);
+            }
+        }
+    }
     return formated.flatMap((chat, index) => (held.has(chat) ? [index] : []));
 }
 
-/** `items` with `verified` set: an entry that held the item's tag is still in the final prompt. */
+/**
+ * `items` with `verified` set: an entry that held the item's tag (or every fragment's tag for a split
+ * item) is still in the final prompt. When only a subset of a split item's fragments survived, `verified`
+ * is `false` and `slots.included` is narrowed to the surviving fragments' slots.
+ */
 function verifiedItems(
     items: readonly MemoryManifestItem[],
-    holders: readonly (readonly OpenAIChat[])[] | null,
+    holders: readonly MemoryItemTagHolders[] | null,
     formated: readonly OpenAIChat[],
-): MemoryManifestItem[] {
+): { items: MemoryManifestItem[]; anyFragmentSurvived: boolean } {
     const kept = new Set(formated);
-    return items.map((item, index) => ({
-        ...item,
-        verified: holders?.[index]?.some((chat) => kept.has(chat)) ?? false,
-    }));
+    let anyFragmentSurvived = false;
+    const verified = items.map((item, index): MemoryManifestItem => {
+        const holder = holders?.[index];
+        if (!holder) {
+            return { ...item, verified: false };
+        }
+        if (holder.kind === "whole") {
+            return {
+                ...item,
+                verified: holder.entries.some((chat) => kept.has(chat)),
+            };
+        }
+        const surviving = holder.fragments.filter((fragment) => fragment.entries.some((chat) => kept.has(chat)));
+        if (surviving.length > 0) {
+            anyFragmentSurvived = true;
+        }
+        if (surviving.length === holder.fragments.length) {
+            return { ...item, verified: true };
+        }
+        if (!item.slots) {
+            return { ...item, verified: false };
+        }
+        const survivingSlots = new Set(surviving.flatMap((fragment) => fragment.slots));
+        return {
+            ...item,
+            verified: false,
+            slots: {
+                ...item.slots,
+                included: item.slots.included.filter((slot) => survivingSlots.has(slot)),
+            },
+        };
+    });
+    return { items: verified, anyFragmentSurvived };
 }
 
 /** The report's fields of a Structured Memory send, the card's stage read from `items`, verified. */
@@ -3469,12 +3554,19 @@ function memoryManifestFields(
     manifest: MemorySendManifest,
     items: readonly MemoryManifestItem[],
     lateGapTokens: number,
+    anyFragmentSurvived = false,
 ): Partial<NonNullable<ContextReport["memory"]>> {
     const { excluded, excludedTotal, quietThreads, quietTotal, lanes, gapTokens, writer, stages, writerStage } =
         manifest;
     const found = items.filter(({ verified }) => verified).length;
     const card =
-        items.length === 0 ? "empty" : found === items.length ? "verified" : found > 0 ? "partial" : "notVerified";
+        items.length === 0
+            ? "empty"
+            : found === items.length
+              ? "verified"
+              : found > 0 || anyFragmentSurvived
+                ? "partial"
+                : "notVerified";
     return {
         items,
         excluded,

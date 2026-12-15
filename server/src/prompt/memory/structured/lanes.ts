@@ -1,6 +1,7 @@
 import { resolveHypaV3Budget } from "../../../../../shared/hypaV3Presets.ts";
 import type { HypaV3Settings } from "../../../../../shared/memory.ts";
 import {
+    type CharacterSectionSlot,
     MEMORY_MANIFEST_LANES,
     type MemoryManifestItem,
     type MemoryManifestItemKind,
@@ -39,6 +40,23 @@ export type { RawWindow, ReadEntry } from "../../../../../shared/structuredMemor
 export type MemoryTier = "longTerm" | "midTerm" | "dynamic";
 
 /**
+ * One tier fragment of a split item (such as a character page partitioned into `longTerm`,
+ * `midTerm`, and `dynamic` lines). `key` identifies the fragment stably even when `tier` is
+ * temporarily staged to `dynamic` during prefix reuse.
+ */
+export type LaneFragment = {
+    key: MemoryTier;
+    tier: MemoryTier;
+    line: string;
+    tokens: number;
+    slots: readonly CharacterSectionSlot[];
+    tag: string;
+};
+
+/** A tier fragment before its rendered line is counted. */
+export type LaneFragmentCandidate = Omit<LaneFragment, "tokens">;
+
+/**
  * One record's line in a lane. `score` decides lending, on one scale across lanes. `order` is the item's
  * place within the lane on the card, where a lane's rank is its place in `items`. `requires` is the
  * `itemKey` of an item this one means nothing without. `tokens` is the whole line's count.
@@ -54,13 +72,17 @@ export type LaneItem = {
     tokens: number;
     tier?: MemoryTier;
     slots?: MemoryManifestItem["slots"];
+    fragments?: readonly LaneFragment[];
     /** A full flow line without its optional key lines. */
     plain?: { line: string; tokens: number };
     requires?: string;
 };
 
 /** What a lane offers before its lines are counted. */
-export type LaneCandidate = Omit<LaneItem, "tokens" | "plain"> & { plain?: { line: string } };
+export type LaneCandidate = Omit<LaneItem, "tokens" | "plain" | "fragments"> & {
+    plain?: { line: string };
+    fragments?: readonly LaneFragmentCandidate[];
+};
 
 /**
  * A lane in rank order: `target` bounds its core round (full lines only for timeline flow), `limit`

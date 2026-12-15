@@ -33,6 +33,7 @@ export interface TrackedMemoryItem {
     kind: MemoryManifestItem["kind"];
     lane: MemoryManifestLane;
     reason: string;
+    fragment?: string;
     entryIndex: number;
     lineIndex: number;
     part: MemoryItemPart;
@@ -47,6 +48,7 @@ export interface MemoryItemDiffEntry {
     kind: MemoryManifestItem["kind"];
     lane: MemoryManifestLane;
     reason: string;
+    fragment?: string;
     part: MemoryItemPart;
     category: MemoryItemChangeCategory;
     tokens: number;
@@ -61,6 +63,7 @@ export interface MemoryItemComparison {
         kind: MemoryManifestItem["kind"];
         lane: MemoryManifestLane;
         reason: string;
+        fragment?: string;
         part: MemoryItemPart;
         tokens: number;
     }[];
@@ -227,9 +230,17 @@ export function classifyPromptEntries(formated: readonly OpenAIChat[]): PromptBl
     });
 }
 
+function parseMemoryTag(tag: string): { baseTag: string; fragment?: string } {
+    const hash = tag.indexOf("#");
+    if (hash === -1) return { baseTag: tag };
+    const fragment = tag.slice(hash + 1, -1);
+    return fragment ? { baseTag: `${tag.slice(0, hash)}]`, fragment } : { baseTag: tag };
+}
+
 /**
- * Extracts rendered memory items from pre-strip `formated` entries (captured right before
- * `takeItemTags`), returning only structural metadata and SHA-256 hashes (no raw text).
+ * Extracts rendered memory items (including per-tier `#<fragment>` tags) from pre-strip `formated`
+ * entries (captured right before `takeItemTags`), returning only structural metadata and SHA-256
+ * hashes (no raw text).
  */
 export function extractTaggedMemoryItems(
     formated: readonly OpenAIChat[],
@@ -253,6 +264,7 @@ export function extractTaggedMemoryItems(
     const tagPattern = /\[m:(?:flow:)?[^\]]+\]/g;
     const consumed = new Map<string, number>();
     const tracked: TrackedMemoryItem[] = [];
+    const fragmentGroups = new Map<MemoryManifestItem, { trackedIndex: number; chars: number }[]>();
 
     for (let entryIndex = 0; entryIndex < formated.length; entryIndex++) {
         const chat = formated[entryIndex];
@@ -267,7 +279,8 @@ export function extractTaggedMemoryItems(
             const seenInLine = new Set<string>();
             for (const tag of matches) {
                 if (seenInLine.has(tag)) continue;
-                const bucket = byTag.get(tag);
+                const { baseTag, fragment } = parseMemoryTag(tag);
+                const bucket = byTag.get(baseTag);
                 if (!bucket) continue;
                 seenInLine.add(tag);
                 const cursor = consumed.get(tag) ?? 0;
@@ -276,16 +289,20 @@ export function extractTaggedMemoryItems(
 
                 const stripped = line.replaceAll(`${tag} `, "").replaceAll(tag, "");
                 const tokens =
-                    Number.isFinite(item.tokens) && item.tokens > 0
-                        ? item.tokens
-                        : options.tokenizeLine
-                          ? options.tokenizeLine(stripped)
-                          : item.tokens;
+                    fragment !== undefined && options.tokenizeLine
+                        ? options.tokenizeLine(stripped)
+                        : Number.isFinite(item.tokens) && item.tokens > 0
+                          ? item.tokens
+                          : options.tokenizeLine
+                            ? options.tokenizeLine(stripped)
+                            : item.tokens;
+                const trackedIndex = tracked.length;
                 tracked.push({
                     id: item.id,
                     kind: item.kind,
                     lane: item.lane,
                     reason: item.reason,
+                    ...(fragment ? { fragment } : {}),
                     entryIndex,
                     lineIndex,
                     part,
@@ -294,13 +311,38 @@ export function extractTaggedMemoryItems(
                     tokens,
                     ...(item.slots ? { slots: item.slots } : {}),
                 });
+                if (fragment !== undefined && !options.tokenizeLine) {
+                    const group = fragmentGroups.get(item);
+                    if (group) {
+                        group.push({ trackedIndex, chars: Math.max(1, stripped.length) });
+                    } else {
+                        fragmentGroups.set(item, [{ trackedIndex, chars: Math.max(1, stripped.length) }]);
+                    }
+                }
             }
         }
     }
+
+    // Without a per-line tokenizer, split a fragmented manifest item's total tokens proportionally by line length.
+    for (const [item, group] of fragmentGroups) {
+        if (group.length <= 1 || !Number.isFinite(item.tokens) || item.tokens <= 0) continue;
+        const totalChars = group.reduce((sum, entry) => sum + entry.chars, 0);
+        let allocated = 0;
+        for (let i = 0; i < group.length; i++) {
+            const share =
+                i === group.length - 1
+                    ? Math.max(0, item.tokens - allocated)
+                    : Math.round((item.tokens * group[i].chars) / totalChars);
+            tracked[group[i].trackedIndex].tokens = share;
+            allocated += share;
+        }
+    }
+
     return tracked;
 }
 
-const itemKey = (item: Pick<TrackedMemoryItem, "lane" | "id">) => `${item.lane}:${item.id}`;
+const itemKey = (item: Pick<TrackedMemoryItem, "lane" | "id" | "fragment">) =>
+    `${item.lane}:${item.id}${item.fragment ? `#${item.fragment}` : ""}`;
 
 /**
  * Returns the indices (into `sequence`) belonging to a Longest Increasing Subsequence.
@@ -407,6 +449,7 @@ export function compareMemoryItems(
             kind: item.kind,
             lane: item.lane,
             reason: item.reason,
+            ...(item.fragment ? { fragment: item.fragment } : {}),
             part: item.part,
             category,
             tokens: item.tokens,
@@ -423,6 +466,7 @@ export function compareMemoryItems(
                 kind: item.kind,
                 lane: item.lane,
                 reason: item.reason,
+                ...(item.fragment ? { fragment: item.fragment } : {}),
                 part: item.part,
                 tokens: item.tokens,
             });

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { MemoryManifestLane } from "../../../../../shared/structuredMemory.ts";
+import type { MemoryTier } from "./lanes.ts";
 import { RETRIEVAL_LIMITS } from "./retrieve.ts";
 
 /**
@@ -36,12 +37,14 @@ export interface PlacementScopeKey {
 }
 
 export interface CommittedPrefixItem {
-    /** Stable identity across lanes and flow forms: `${lane}:${id}:${reason}`. */
+    /** Stable identity across lanes, flow forms, and optional tier fragments: `${lane}:${id}:${reason}` or `${lane}:${id}:${reason}#${fragment}`. */
     key: string;
     id: string;
     lane: MemoryManifestLane;
     tier: "longTerm" | "midTerm";
     reason: string;
+    /** Present when this prefix entry commits a single tier fragment of a split item. */
+    fragment?: MemoryTier;
     /** SHA-256 hex digest of the exact rendered line; never stores raw prompt text. */
     rawHash: string;
     tokens: number;
@@ -76,9 +79,9 @@ export interface StructuredMemoryPlacementStore {
 
 const DEFAULT_MAX_ENTRIES = 256;
 
-/** Composite key distinguishing lane, record id, and flow/selection reason. */
-export function placementItemKey(lane: MemoryManifestLane, id: string, reason: string): string {
-    return `${lane}:${id}:${reason}`;
+/** Composite key distinguishing lane, record id, flow/selection reason, and optional tier fragment. */
+export function placementItemKey(lane: MemoryManifestLane, id: string, reason: string, fragment?: string): string {
+    return fragment ? `${lane}:${id}:${reason}#${fragment}` : `${lane}:${id}:${reason}`;
 }
 
 /** SHA-256 hex digest of an exact rendered memory card line. */

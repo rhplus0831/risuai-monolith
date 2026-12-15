@@ -110,10 +110,17 @@ export function bestSimilarity(query: string, labels: readonly string[], records
     return best;
 }
 
-/** The page line of `id` in a card's text, whichever lane holds it, or null when the card has none. */
+/** All page lines (whole or tier-fragmented) of `id` in a card's text, whichever lane holds them, or null when absent. */
 function pageLineOf(cardText: string, id: string): string | null {
-    const tag = `${itemTag({ lane: "pages", id })} `;
-    return cardText.split("\n").find((line) => line.startsWith(tag)) ?? null;
+    const wholeTag = `${itemTag({ lane: "pages", id })} `;
+    const fragmentPrefix = `${itemTag({ lane: "pages", id }).slice(0, -1)}#`;
+    const matched = cardText.split("\n").filter((line) => {
+        if (line.startsWith(wholeTag)) return true;
+        if (!line.startsWith(fragmentPrefix)) return false;
+        const close = line.indexOf("] ", fragmentPrefix.length);
+        return close > fragmentPrefix.length;
+    });
+    return matched.length > 0 ? matched.join("\n") : null;
 }
 
 /**
@@ -175,12 +182,17 @@ export function scoreProbe(
         const { id } = resolveLabel(probe.boundary.page, records);
         const line = pageLineOf(send.cardText, id);
         const marker = " | does not know: ";
-        const at = line?.indexOf(marker) ?? -1;
         const quoted = `"${probe.boundary.fact}"`;
-        const before = line === null ? "" : at === -1 ? line : line.slice(0, at);
-        const after = line === null || at === -1 ? "" : line.slice(at + marker.length);
-        const inUnaware = after.includes(quoted);
-        const elsewhere = before.includes(probe.boundary.fact);
+        const lines = line === null ? [] : line.split("\n");
+        let inUnaware = false;
+        let elsewhere = false;
+        for (const entry of lines) {
+            const at = entry.indexOf(marker);
+            const before = at === -1 ? entry : entry.slice(0, at);
+            const after = at === -1 ? "" : entry.slice(at + marker.length);
+            if (after.includes(quoted)) inUnaware = true;
+            if (before.includes(probe.boundary.fact)) elsewhere = true;
+        }
         score.boundary = {
             label: probe.boundary.page,
             id,

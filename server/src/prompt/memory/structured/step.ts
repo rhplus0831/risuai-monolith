@@ -28,7 +28,7 @@ import type { MemoryContents } from "../../../data/memoryStore.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { blankEntry, trimHistoryToContext } from "../hypav3.ts";
-import { preflightMemoryCard, type MemoryCard, type RequiredOverLimit } from "./card.ts";
+import { preflightMemoryCard, type MemoryCard, type MemoryItemFragment, type RequiredOverLimit } from "./card.ts";
 import { buildPlacedMemoryCard, type PlacementOptions } from "./placement.ts";
 import type { PlacementSnapshot } from "./placementState.ts";
 import {
@@ -151,6 +151,8 @@ export type MemorySelected = {
     coverage: "covered" | "gap";
     budget: { maximum: number; reduced: readonly HypaV3BudgetReduction[] };
     items: MemoryManifestItem[];
+    /** Runtime-only fragment metadata parallel to `items` for prompt tag verification. */
+    itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[];
     excluded: ExcludedItem[];
     lanes: LaneSpend[];
     eventsStatus?: MemoryEventsStatus;
@@ -173,6 +175,8 @@ export type MemorySelection =
 export type MemorySendManifest = {
     /** None verified yet. */
     items: readonly MemoryManifestItem[];
+    /** Runtime-only fragment metadata parallel to `items` for prompt tag verification. */
+    itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[];
     excluded: readonly ContextMemoryExcluded[];
     excludedTotal: number;
     /** Threads with due reminders, most quiet turns first. Absent when no reminder is due. */
@@ -465,6 +469,7 @@ export async function selectMemory(
         // The preset's headroom and extra are the summarizer's: this budget spends neither.
         budget: { maximum, reduced: reduced.filter(({ field }) => field === "memory") },
         items: card.items,
+        ...(card.itemFragments ? { itemFragments: card.itemFragments } : {}),
         excluded: [...retrieved.excluded, ...card.excluded].filter(
             ({ lane, id }) => lane !== "events" || !timeline.has(id),
         ),
@@ -517,6 +522,7 @@ export function sendManifest(
     const { confirmedThrough, writer, quiet, gap, writerStage } = arg;
     return {
         items: selected.items,
+        ...(selected.itemFragments ? { itemFragments: selected.itemFragments } : {}),
         excluded: reportedMemoryExclusions(selected.excluded),
         excludedTotal: selected.excluded.length,
         ...(quiet.total > 0 ? { quietThreads: quiet.listed, quietTotal: quiet.total } : {}),
