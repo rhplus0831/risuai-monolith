@@ -310,12 +310,14 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
 - [Server generation](server-generation.md) owns script stages, prompt budgets and image captions.
   [Lore matching](#lore-matching) uses the captured chat and its card. Memory owns its token accounting.
 - Assembly keeps static, history, memory-card and volatile-memory entries apart. `pushPrompts` merges system entries
-  only within one section and never across a `cachePoint`. The latest user turn starts its own entry, so volatile
-  Structured Memory lands right before it. With automatic cache points, history entries do not merge at all.
-- `db.automaticCachePoint` without a template `cache` card places markers after the final recheck, in template and
-  legacy layouts. It marks the last entry of the leading static run unless it is blank, and the last three non-blank
-  history entries before the volatile entry or the prompt's end. It never marks a memory entry or an object that
-  overlapping ranges share. The provider-side marker cap is in [LLM requests](llm-requests.md#invariants).
+  only within one section, never across a `cachePoint`, and never merges a Structured Memory `longTerm` entry with a
+  `midTerm` entry. The latest user turn starts its own entry, so volatile Structured Memory lands right before it. With
+  automatic cache points, history entries do not merge at all.
+- `db.automaticCachePoint` without a template `cache` card places markers after the final recheck. It marks the last
+  non-blank leading static entry, optionally marks the leading Structured Memory `longTerm` prefix entry (or prefix
+  memory without `longTerm`) before history and volatile memory, and puts remaining markers (up to three, max four
+  total) on the last non-blank history entries before volatile or end. It skips other memory entries and shared objects.
+  See [LLM requests](llm-requests.md#invariants) for the provider cap.
 - Removing [inlay](#inlays) metadata or media leaves its tags in chat text.
 
 ### Lore matching

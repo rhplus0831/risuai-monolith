@@ -15,8 +15,15 @@
   `retrieveLanes` and `RETRIEVAL_LIMITS`. `recordVectorTexts` and `eventVectorTexts` also supply background warming.
 - `server/src/prompt/memory/structured/pages.ts` shares page filters and vector text with the writer's
   `changedSectionTexts`.
-- `server/src/prompt/memory/structured/card.ts`: card rendering and reservation, every lane's lines counted at once;
-  `buildMemoryCard`, `RequiredOverLimit`, `pageLine`, `itemTag`.
+- `server/src/prompt/memory/structured/card.ts`: card rendering and reservation, every lane's lines counted at once
+  without tracking tags or per-line framing; `buildMemoryCard`, `RequiredOverLimit`, `pageLine`, `itemTag`,
+  `stripCardItemTags`.
+- `server/src/prompt/memory/structured/placementState.ts`: process-local hash-only placement state and policy defaults;
+  `DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`.
+- `server/src/prompt/memory/structured/placement.ts`: committed `longTerm`/`midTerm` prefix reuse, independent `midTerm`
+  refresh, lane order stabilization, and low-water compaction; `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
+- `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
+  yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
   `readEntries`, `selectMemory`, `writerState`, `sendManifest`.
 - `server/src/prompt/assemble.ts`: job-side selection, placement and report; `structuredMemoryStep`, `takeItemTags`.
@@ -54,33 +61,46 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    `firstMessageDisabled` sends no greeting entry, so the read has no greeting source
    ([writer windows](writer.md#the-writers-windows)).
 2. Before embedding, `selectMemory` raises `memoryRequiredOverCap` with pages and token counts if required pages exceed
-   `requiredCap` or the required frame exceeds the total budget, including in previews and after a gap run.
-   `preflightMemoryCard` disables similarity when no enabled optional frame has room.
-3. The card enters history as `memo: "supaMemory"`. With `volatileBeforeLastUser`, its volatile part bypasses history so
-   it survives chat ranges. Assembly places it after formatting, before the latest user by provenance, else after the
-   last memory entry, else at the end. The latest user turn is an entry of its own and automatic cache points skip
-   memory entries ([prompt sections](../chat-pipeline.md#invariants)).
-4. `trimHistoryToContext` preserves the window and older continue target. See `selectMemory`'s comment for the second
-   evidence pass, fallback and empty-card gap. A protected tail that cannot fit fails the send. Only selection's
-   `gapTokens` can trigger the writer question. The final token recheck can add report gap tokens and drop entries
-   without reselection.
+   `requiredCap` or the required frame exceeds the total budget, including in previews and after a gap run. Individual
+   lines and character fragments strip line-leading `[m:...]` tracking tags and subtract per-message framing overhead so
+   preflight, selection, and final recheck agree on actual sent tokens. `preflightMemoryCard` disables similarity when
+   no enabled optional frame has room.
+3. The card enters history as `memo: "supaMemory"`. With `volatileBeforeLastUser`, `longTerm`, optional `midTerm`, and
+   `volatile` stay in separate system entries. `volatile` bypasses history to survive chat ranges; without a `memory`
+   card, unplaced prefix entries splice once before history. `pushPrompts` keeps `longTerm` and `midTerm` unmerged, and
+   `automaticCachePoint` marks `static` plus `longTerm` before trailing history within four markers
+   ([prompt sections](../chat-pipeline.md#invariants)).
+4. `selectRawBuffer` retains a contiguous covered suffix before `window.start` up to `rawBufferMaxTokens` while keeping
+   `windowTurns` unchanged. Buffered covered entries stay out of `evidence` and yield oldest-first under pressure
+   without adding `gapTokens`. `trimHistoryToContext` preserves the window and continue target; only selection's
+   `gapTokens` triggers the writer question. Final recheck can drop entries and add report gap tokens without
+   reselection.
 
-Assembly removes item tags after scripts and `editRequest`, before the final recheck. `verifiedItems` checks surviving
-holders and `memoryBlock` indexes them for Preview. Lost or untraced memory makes coverage unknown. Otherwise the
-recheck's accounted gap takes precedence, then other raw history loss downgrades covered to unknown. `writerState` uses
-selected records and in-hand repair marks. The writer stage, when present, reports a notice reason, `due` or `notDue`.
-After final writes and before `done`, `handOffMemory` in `server/src/prompt/runner.ts` checks freshness and due work or
-a waiting manual start. See [Threads](threads.md#prompt-visibility-and-quiet-turns) for `on-hold` exclusions and the
-quiet list.
+Assembly removes item and fragment tags after scripts and `editRequest`, before the final recheck, and reconciles
+`memoryPlacement` so only surviving untouched prefix items/fragments and the surviving raw anchor are committed after a
+successful non-preview, non-OOC send (`server/src/prompt/runner.ts`). `verifiedItems` checks surviving holders
+(narrowing `slots.included` and marking `card: "partial"` on partial fragment drops) and `memoryBlock` indexes them for
+Preview. Lost or untraced memory makes coverage unknown. Otherwise the recheck's accounted gap takes precedence, then
+other raw history loss downgrades covered to unknown. `writerState` uses selected records and in-hand repair marks. The
+writer stage, when present, reports a notice reason, `due` or `notDue`. After final writes and before `done`,
+`handOffMemory` in `server/src/prompt/runner.ts` checks freshness and due work or a waiting manual start. See
+[Threads](threads.md#prompt-visibility-and-quiet-turns) for `on-hold` exclusions and the quiet list.
 
 `readBudget` derives targets from the applied maximum (`resolveLaneTargets`). `spendLanes` handles the core round,
 lending and timeline extension. `flowItems` offers full lines and titles. A full timeline line can satisfy an evidence
-dependency on an event and removes that event's exclusion. A title alone does neither. Background warming uses
-`structuredMemoryEmbeddingLanes` even if a small send floors a positive share to zero.
+dependency on an event and removes that event's exclusion. A title alone does neither. During batch compaction,
+`trimOverflowPrefixFlow` trims oldest prefix `flow` items to low-water headroom and re-runs `spendLanes` over the
+surviving timeline set so retrieved `events` previously deduplicated against `fullFlow` are re-evaluated. Background
+warming uses `structuredMemoryEmbeddingLanes` even if a small send floors a positive share to zero.
 
-The `retrieve.ts` header owns the story date and its distance labels (`prepareRetrieval`, `storyDateDistance`). The
-default `volatileBeforeLastUser` puts all lanes and the anchor in the volatile part. The rule header alone stays in the
-prompt prefix. See `normalizeStructuredMemorySettings` for the preset toggle and the `card.ts` header for layout.
+The `retrieve.ts` header owns stable `Turn N` labels (precomputed once per send via `completedTurnsByEntry`), absolute
+per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With
+`volatileBeforeLastUser`, `buildPlacedMemoryCard` validates and reuses `longTerm` and `midTerm` independently: `midTerm`
+changes or drops refresh `midTerm` immediately without rebuilding `longTerm`, compacting the timeline, or force-trimming
+`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. Character
+pages split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode
+and remain single-line when `volatileBeforeLastUser` is false. See `normalizeStructuredMemorySettings` for the preset
+toggle and the `card.ts` header for layout.
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
 keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's
