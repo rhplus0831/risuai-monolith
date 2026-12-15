@@ -32,6 +32,7 @@ Words the entries use:
 - [Assets](#assets): 1
 - [CBS rendering](#cbs-rendering): 3
 - [Characters and modules](#characters-and-modules): 5
+- [Chat pipeline](#chat-pipeline): 2
 - [Chat screen](#chat-screen): 4
 - [Client chat store](#client-chat-store): 1
 - [Client job channel](#client-job-channel): 1
@@ -54,7 +55,7 @@ Words the entries use:
 - [Server generation](#server-generation): 2
 - [Server resources](#server-resources): 1
 - [Settings and i18n](#settings-and-i18n): 3
-- [Structured Memory](#structured-memory): 9
+- [Structured Memory](#structured-memory): 10
 - [UI and theming](#ui-and-theming): 2
 
 ## Assets
@@ -165,6 +166,38 @@ so the helper consumes that share (`:763–765,887–918`). Read only.
 **Why it matters:** retrying a locally added module can create a duplicate.
 
 **Suggested handling:** describe the truthy return rule and point to `characterURLImport` for each caller's decision.
+
+## Chat pipeline
+
+### A snapshot card can keep an @@activate_only_after entry after it turns off
+
+`LoreActive.cacheable` (`shared/lore/activation.ts:780`) is false for `@@probability`, `@@activate_only_every` and
+`@@dont_activate_after_match` (`:489-494`), but not for `@@activate_only_after`, which turns the entry off while the
+chat is shorter than its argument (`:502-511`). Once a chat is long enough, such an entry can take a slot of the
+`snapshot` lore card (`server/src/prompt/lorePlacement.ts`). Deleting messages below the threshold turns the entry off,
+and the card keeps sending it as a retained slot until the next rebuild. Read from code, not reproduced.
+
+**Why it matters:** keeping the entry contradicts its author's gate, the reason the other three decorators make an entry
+uncacheable.
+
+**Suggested handling:** add `activate_only_after` to the uncacheable decorators in `activation.ts`, with a test that an
+`@@activate_only_after` entry is not `cacheable` and leaves a snapshot card when messages are deleted below its
+threshold.
+
+### Prompt preset switches under presetChain rebuild the snapshot card
+
+With `presetChain`, the server picks a random prompt preset on each send (`server/src/prompt/runner.ts:418-430`), so
+the template and `promptSettings.loreCacheMode` can change from send to send within one chat. The lore snapshot store is
+keyed by character, chat, epoch, model and `fmIndex`, not by preset (`LoreSnapshotScope`,
+`server/src/prompt/lorePlacement.ts:361`). Slots are checked against the scanned entries and their text hashes, and the
+entries before the card against `prefixChanged`, so no wrong card is sent; but presets whose prompts before the card
+differ rebuild the card on every switch and drop the other preset's snapshot. Read from code, not reproduced.
+
+**Why it matters:** a user who combines `presetChain` with Snapshot pays a card rebuild on most switches, so Snapshot
+saves little or costs more there.
+
+**Suggested handling:** add the prompt preset id to `LoreSnapshotScope` if the owner wants Snapshot to work with
+`presetChain`; otherwise state the limit in the setting's help.
 
 ## Chat screen
 
@@ -750,6 +783,21 @@ Traced in code without a two-tab run.
 
 **Suggested handling:** compare the current title with the one at rename start. Preserve the draft and ask
 before overwriting a changed title. Test two renames separated by a panel refresh.
+
+### The cache replay undercounts Anthropic history reads and ignores cache expiry
+
+`runCacheReplay` (`server/src/tests/fixtures/memory/structured/cacheReplay.ts:768`, comparisons at `:862` and `:876`)
+compares each send only with the send before it, and `comparePromptRequests` without `anthropicLookbackBlocks` counts an
+Anthropic read only at a breakpoint both requests hold at the same block (`cacheDiagnostics.ts`,
+`leading.sharedBreakpointTokens`). The automatic history markers move forward every turn, so the `cache` section of
+`node util/memoryEval.mjs` never reads history on Anthropic, and a `turnIntervalMs` longer than the cache lifetime still
+counts reads. The lore replay (`loreReplay.ts`) models both with its opt-in lookback and `createPromptCachePool`; the
+`cache` section does not. Read from code.
+
+**Why it matters:** Anthropic figures taken from `--section cache` understate cache reads and overstate cost.
+
+**Suggested handling:** route `runCacheReplay` through `createPromptCachePool` with the Anthropic lookback, and update
+the `cacheDiagnostics.test.ts` expectations and any report that quotes the old figures.
 
 ## UI and theming
 
