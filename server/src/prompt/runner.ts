@@ -126,6 +126,7 @@ import {
 } from "./assemble.ts";
 import { type EmbeddingEnv, postJson } from "./embeddings.ts";
 import { createInlayImageCache } from "./inlayImages.ts";
+import type { LoreSnapshotScope } from "./lorePlacement.ts";
 import type { MemoryHost } from "./memory/host.ts";
 import { recordGapInJob } from "./memory/structured/recordJob.ts";
 import { shareRecordEmbeddingAllowance } from "./memory/structured/retrieve.ts";
@@ -1613,6 +1614,15 @@ async function runSpeaker(arg: {
             volatileBeforeLastUser: normalizeStructuredMemorySettings(selectedHypaV3Preset(db)?.settings.structured)
                 .volatileBeforeLastUser,
         };
+        // The lore snapshot of this chat, model and greeting: entries with `@@is_greeting` belong to one
+        // greeting, so two greetings never share a card.
+        const loreScope: LoreSnapshotScope = {
+            chaId: characterId,
+            chatId,
+            epoch: store.epoch(),
+            modelKey: placementScope.modelKey,
+            fmIndex: historyNow()?.fmIndex ?? -1,
+        };
         // The memory steps' side of the job: its kind, the task service, the gap question, the writer
         // lease, the `memoryProgress` runs, the chat's sources, and Structured Memory's records and gap run.
         const memoryJob: AssemblyMemoryJob = {
@@ -1813,6 +1823,13 @@ async function runSpeaker(arg: {
                     }),
                 fence: () => setup.check(),
                 memoryJob,
+                // Every kind of job reads the snapshot, so a preview shows the card the next send would
+                // carry and an OOC question can share the chat's cached prefix. Only a send commits one.
+                lorePlacement: {
+                    previous: deps.lorePlacement?.get(loreScope),
+                    ttlMs: assumedCacheTtlMs(requestDb),
+                    now: Date.now(),
+                },
             },
             {
                 chatAdditonalTokens: arg.chatAdditonalTokens,
@@ -2157,15 +2174,17 @@ async function runSpeaker(arg: {
             req = await requestReply(true);
         }
 
-        // Commit Structured Memory placement state only after the model response succeeded.
-        if (
+        // The placement states are committed only after the model response succeeded, by a send.
+        const replyCommits =
             !preview &&
             !ooc &&
             !job.signal.aborted &&
-            deps.memoryPlacement &&
-            assembled.memoryPlacement &&
-            (stream !== undefined || req.type === "success" || (req.type === "multiline" && req.result.length > 0))
-        ) {
+            (stream !== undefined || req.type === "success" || (req.type === "multiline" && req.result.length > 0));
+        if (replyCommits && deps.lorePlacement && assembled.lorePlacement) {
+            // On a reuse too, so the assumed cache lifetime counts from the latest request.
+            deps.lorePlacement.commit(loreScope, { ...assembled.lorePlacement, committedAt: replyRequestStartedAt });
+        }
+        if (replyCommits && deps.memoryPlacement && assembled.memoryPlacement) {
             const usage = req.request?.usage?.();
             deps.memoryPlacement.commit(placementScope, {
                 ...assembled.memoryPlacement,

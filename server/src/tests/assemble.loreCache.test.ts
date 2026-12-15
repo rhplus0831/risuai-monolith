@@ -95,7 +95,7 @@ describe("lorebook prompt cache", () => {
         expect(after.report.lore.cache).toEqual({ mode: "split", card: 8, retained: 0, tail: 0 });
     });
 
-    it("leaves the original prompt and report intact for missing, unknown and snapshot modes", async () => {
+    it("leaves the original prompt and report intact for missing and unknown modes, and a first snapshot sends the same prompt", async () => {
         const { run } = assembly([keyword], { promptSettings: {} });
         const off = await run();
         expect(off.formated.map(({ role, content }) => [role, content])).toEqual([
@@ -104,11 +104,21 @@ describe("lorebook prompt cache", () => {
             ["user", "bell"],
         ]);
         expect(off.report.lore).not.toHaveProperty("cache");
-        for (const loreCacheMode of ["unknown", "snapshot"]) {
-            const result = await assembly([keyword], { promptSettings: { loreCacheMode } }).run();
-            expect(result.formated, loreCacheMode).toStrictEqual(off.formated);
-            expect(result.report, loreCacheMode).toStrictEqual(off.report);
-        }
+        const unknown = await assembly([keyword], { promptSettings: { loreCacheMode: "unknown" } }).run();
+        expect(unknown.formated).toStrictEqual(off.formated);
+        expect(unknown.report).toStrictEqual(off.report);
+
+        // Without a kept card, every active entry builds it in activation order, as with the setting off.
+        const snapshot = await assembly([keyword], { promptSettings: { loreCacheMode: "snapshot" } }).run();
+        expect(snapshot.formated).toStrictEqual(off.formated);
+        const lorebook = off.report.sections.find((row) => row.kind === "lorebook")?.tokens;
+        expect(snapshot.report.lore.cache).toEqual({
+            mode: "snapshot",
+            card: lorebook,
+            retained: 0,
+            tail: 0,
+            reason: "initial",
+        });
     });
 
     const excluded: [string, PromptItem[] | null][] = [

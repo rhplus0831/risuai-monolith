@@ -50,7 +50,8 @@ reports and prompt editing.
   `orphanedOverrideEntries`).
 - `src/ts/process/loreOverrides.ts`: the local refusal and the alert both refusals share (`refuseOrphanedOverrides`,
   `chatLoreOverrideRefusalText`).
-- `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `loreTailEntry`).
+- `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `composeLoreSnapshot`)
+  and the process-local snapshot store (`createLoreSnapshotStore`).
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 
@@ -315,10 +316,15 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   only within one section, never across a `cachePoint`, and never merges a Structured Memory `longTerm` entry with a
   `midTerm` entry. The latest user turn starts its own entry, so the lore tail, then volatile Structured Memory, land
   right before it. With automatic cache points, history entries do not merge at all.
-- `promptSettings.loreCacheMode: "split"` applies only with the preset's own template when `loreCacheApplies`
-  (`shared/prompt.ts`) holds. Card-bound `system` entries that are not both `constant` and `cacheable` leave the
-  `lorebook` card for one `<Active Lorebook Entries>` entry (`splitLore`), placed as `volatile` at `volatilePlace`. A
-  prompt without a user turn sends the whole card. Card and tail count in `lorebook` before history trimming.
+- `promptSettings.loreCacheMode` applies only with the preset's own template when `loreCacheApplies`
+  (`shared/prompt.ts`) holds. `split` moves card-bound `system` entries that are not both `constant` and `cacheable` to
+  one `<Active Lorebook Entries>` entry (`splitLore`), placed as `volatile` at `volatilePlace`. A prompt without a user
+  turn sends the whole card. Card and tail count in `lorebook` before history trimming.
+- `snapshot` resends the card the last successful send built (`composeLoreSnapshot`): slots keyed by an activation-field
+  hash, entries now off rendered again from their content, new entries in the tail. `loreSnapshotReasons` finds
+  `initial`, `expired`, `entryChanged` and `overBudget` before the count. `memoryRebuilt` and `prefixChanged` rebuild
+  later and correct the count by the signed difference. Every job reads the store; only a successful send commits, timed
+  at its reply request.
 - `db.automaticCachePoint` without a template `cache` card places markers after the final recheck. It marks the last
   non-blank leading static entry, optionally marks the leading Structured Memory `longTerm` prefix entry (or prefix
   memory without `longTerm`) before history and volatile memory, and puts remaining markers (up to three, max four
@@ -367,7 +373,7 @@ lore.
   `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/{inputHooks,rerollCandidates}.test.ts` for report
   and hook shapes and reroll boundaries.
 - Server:
-  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore,chatTemplate,postProcess}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts`.
   See [memory](memory.md) for memory jobs.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/lore.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
@@ -434,10 +440,14 @@ lore.
   becomes two malformed keys; the last slash closes a pattern, and a bare or unclosed slash, an invalid flag, or a
   malformed later entry ends that key search instead of being skipped. Kept for parity. Decision: owner, 2026-11-10
   (known-issues review).
-- With `loreCacheMode: "split"`, moved entries read as more recent, and history after the latest user turn (replies to
-  empty sends) follows the tail, where no automatic marker caches it. The trim counts the tail before a missing user
-  turn is known, so near a full context such a prompt can keep fewer or more messages than with the setting off.
-  Decision: Lorebook Prompt Cache D2 and D4 ([plan](../plan/lorebook-prompt-cache.md)).
+- With `loreCacheMode` set, moved entries read as more recent, and history after the latest user turn (replies to empty
+  sends) follows the tail, where no automatic marker caches it. The trim counts the tail and a snapshot's entries that
+  are off before a missing user turn is known, so near a full context such a prompt can keep fewer or more messages than
+  with the setting off, or fail where off fits. Decision: Lorebook Prompt Cache D2 and D4
+  ([plan](../plan/lorebook-prompt-cache.md)).
+- `snapshot` keeps an entry after its keyword is gone until a rebuild. A late rebuild can add tokens after the trim.
+  Changing a kept entry's key, comment or order rebuilds the card. A `presetChain` switch that changes the prompt before
+  the card rebuilds it. Decision: Lorebook Prompt Cache D5 and D7 ([plan](../plan/lorebook-prompt-cache.md)).
 
 ### Gotchas
 

@@ -74,6 +74,7 @@ import { parseAssetClockOffset, parsePasswordSeed } from "./listenConfig.ts";
 import { loadStoredSecrets, mergeCredentials } from "./llm/settings.ts";
 import { createVertexTokenCache } from "./llm/vertexToken.ts";
 import { createEmbeddings } from "./prompt/embeddings.ts";
+import { createLoreSnapshotStore } from "./prompt/lorePlacement.ts";
 import type { HypaV3SeparatorLimits } from "./prompt/memory/host.ts";
 import { createMemoryTasks, type MemoryTaskLimits, type MemoryTasks } from "./prompt/memory/memoryTasks.ts";
 import { createPlacementStore } from "./prompt/memory/structured/placementState.ts";
@@ -766,6 +767,7 @@ export function createServerContext(options: {
         options.memoryTasks === "disabled" ? null : (options.memoryTasks ?? memoryTasks);
     const manualMemoryTasks = memoryTasks !== null && runnerMemoryTasks === memoryTasks;
     const memoryPlacement = createPlacementStore();
+    const lorePlacement = createLoreSnapshotStore();
     const runnerDeps: GenerationRunnerDeps = {
         store: resources,
         kinds: resourceKinds,
@@ -785,6 +787,7 @@ export function createServerContext(options: {
         completionHolds,
         diagnostics,
         memoryPlacement,
+        lorePlacement,
         ...(options.generationRandom ? { random: options.generationRandom } : {}),
         ...(options.generationEffectClock ? { effectClock: options.generationEffectClock } : {}),
         ...(options.generationHypaV3SeparatorLimits
@@ -796,10 +799,14 @@ export function createServerContext(options: {
     const defaultRunner = createGenerationRunner(runnerDeps);
     // A chat's records follow its messages whether or not a service runs the writer.
     resources.onMessagesChanged((notice) => reconcileMessageChanges(resources, notice));
-    resources.onChatInvalidated((notice) => memoryPlacement.invalidateChat(notice.characterId, notice.id));
+    resources.onChatInvalidated((notice) => {
+        memoryPlacement.invalidateChat(notice.characterId, notice.id);
+        lorePlacement.invalidateChat(notice.characterId, notice.id);
+    });
     changeFeed.subscribe((event) => {
         if (event.type === "epoch" && event.epoch === resources.epoch()) {
             memoryPlacement.clear();
+            lorePlacement.clear();
         }
     });
     if (memoryTasks) {

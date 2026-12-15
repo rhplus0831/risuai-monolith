@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
 import {
+    type ContextLoreCacheReason,
     type ContextReport,
     type ContextSectionKind,
     type ContextTrimEntry,
@@ -28,7 +29,7 @@ import {
 } from "../../../shared/hypaV3Presets.ts";
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import { interceptionMessages } from "../../../shared/llm/interception.ts";
-import type { LoreActivation } from "../../../shared/lore/activation.ts";
+import type { LoreActivation, LoreScanned } from "../../../shared/lore/activation.ts";
 import type {
     GenerationErrorCode,
     GenerationStage,
@@ -61,7 +62,22 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import type { MemoryControl } from "../jobs/generationJobs.ts";
 import { HypaProcesser } from "./embeddings.ts";
-import { loreCachePlacement, splitLore, type LoreSplit } from "./lorePlacement.ts";
+import {
+    composeLoreSnapshot,
+    DEFAULT_LORE_CACHE_TTL_MS,
+    loreCachePlacement,
+    loreCacheReason,
+    loreCardEntries,
+    loreEntryIdentities,
+    lorePrefixHash,
+    loreSnapshotReasons,
+    loreTextHash,
+    splitLore,
+    type LoreCardEntry,
+    type LoreSnapshot,
+    type LoreSnapshotNext,
+    type LoreSnapshotOptions,
+} from "./lorePlacement.ts";
 import { hanuraiMemory } from "./memory/hanurai.ts";
 import type { MemoryHost, MemoryTokenizer } from "./memory/host.ts";
 import { hypaMemoryV2 } from "./memory/hypav2.ts";
@@ -278,6 +294,11 @@ export type AssemblyHost = {
     fence(): void;
     /** The job's memory services, including when background tasks are disabled. */
     memoryJob: AssemblyMemoryJob;
+    /**
+     * What `promptSettings.loreCacheMode: "snapshot"` reuses: the chat's previous lore snapshot, the
+     * assumed cache lifetime and the send's time. Absent: no previous snapshot, the default lifetime.
+     */
+    lorePlacement?: LoreSnapshotOptions;
 };
 
 /** The source snapshot is hashed only for an in-job validation or an actual hand-off. */
@@ -382,6 +403,11 @@ export type AssembledPrompt =
           memoryVectorWarm?: MemoryTaskBase;
           /** Structured Memory placement snapshot to commit only after a successful send. */
           memoryPlacement?: PlacementSnapshot;
+          /**
+           * The lore snapshot to commit only after a successful send, with the time its reply request
+           * started; present only when `promptSettings.loreCacheMode: "snapshot"` took effect.
+           */
+          lorePlacement?: LoreSnapshotNext;
       }
     /** The `start` trigger's `stopSending`: the send ends quietly. */
     | { type: "stopped" }
@@ -394,6 +420,38 @@ export type AssembledPrompt =
      * `error` words in English.
      */
     | { type: "alert"; error: string; code?: GenerationErrorCode; lore?: LoreBudgetStop };
+
+/**
+ * Where the card-bound lorebook entries of a send go while `promptSettings.loreCacheMode` is in
+ * effect, and what assembly counted for them.
+ */
+type LorePlaced = {
+    mode: "split" | "snapshot";
+    /** Every active card-bound entry in activation order: the card with the setting off. */
+    full: OpenAIChat[];
+    /** The entries the `lorebook` card sends. */
+    card: OpenAIChat[];
+    /** The entries in `card` that are not active on this send (a reused snapshot's). */
+    retained: OpenAIChat[];
+    /** The entry that goes right before the latest user turn, if any. */
+    tail: OpenAIChat | null;
+    cardTokens: number;
+    /** The part of `cardTokens` the `retained` entries take. */
+    retainedTokens: number;
+    tailTokens: number;
+    /** `"snapshot"` only: what the card is placed from, again when a late reason joins. */
+    snapshot?: {
+        previous: LoreSnapshot | undefined;
+        /** Why the previous card cannot be sent as it was; empty for a reuse. */
+        reasons: Set<ContextLoreCacheReason>;
+        entries: LoreCardEntry[];
+        /** The renderings of the slots whose entry is off, by identity. */
+        renderedRetained: Map<string, OpenAIChat>;
+        next: Pick<LoreSnapshot, "slots" | "tail">;
+        /** The hash of the entries before the card, once the format pass reached it. */
+        prefix: string | null;
+    };
+};
 
 /** A stopped activation's budget as the `error` terminal carries it: the first rejected entries named. */
 function loreBudgetStop(budget: LoreActivation["budget"]): LoreBudgetStop {
@@ -1467,21 +1525,87 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         });
     }
     /**
-     * With `promptSettings.loreCacheMode` in effect: the card's entries (now `unformated.lorebook`), the
-     * tail that goes before the latest user turn, and their counts from the first template pass. Null
-     * when the setting is off or does not apply, and once a prompt turns out to have no user turn.
+     * With `promptSettings.loreCacheMode` in effect: where the card-bound entries go, and their counts
+     * from the first template pass. Null when the setting is off or does not apply, and once a prompt
+     * turns out to have no user turn.
      */
-    let loreSplit: (LoreSplit & { full: OpenAIChat[]; cardTokens: number; tailTokens: number }) | null = null;
+    let lorePlaced: LorePlaced | null = null;
     // `promptSettings` belongs to the template, so it is read only with the preset's template in effect.
-    if (presetTemplateInEffect && loreCachePlacement(db.promptSettings.loreCacheMode, db.promptTemplate)) {
-        // The texts rendered above are reused: CBS can have side effects, so no entry is parsed twice.
-        loreSplit = {
-            ...splitLore(normalActives, unformated.lorebook),
+    const lorePlacement = presetTemplateInEffect
+        ? loreCachePlacement(db.promptSettings.loreCacheMode, db.promptTemplate)
+        : null;
+    // The texts rendered above are reused: each render spends the job's CBS allowance, so no active
+    // entry is parsed twice.
+    if (lorePlacement === "split") {
+        const { card, tail } = splitLore(normalActives, unformated.lorebook);
+        lorePlaced = {
+            mode: "split",
             full: unformated.lorebook,
+            card,
+            retained: [],
+            tail,
             cardTokens: 0,
+            retainedTokens: 0,
             tailTokens: 0,
         };
-        unformated.lorebook = loreSplit.card;
+        unformated.lorebook = card;
+    } else if (lorePlacement === "snapshot") {
+        const identities = loreEntryIdentities(lorepmt.scanned);
+        const entries = loreCardEntries(normalActives, unformated.lorebook, identities);
+        const activeEntries = new Set(lorepmt.actives.map((active) => active.entry));
+        /** The scanned entries that are off on this send, by identity. */
+        const inactive = new Map<string, LoreScanned>();
+        identities.forEach((identity, index) => {
+            if (!activeEntries.has(index)) {
+                inactive.set(identity, lorepmt.scanned[index]);
+            }
+        });
+        const previous = host.lorePlacement?.previous;
+        const { reasons, retained } = loreSnapshotReasons({
+            previous,
+            now: host.lorePlacement?.now ?? Date.now(),
+            ttlMs: host.lorePlacement?.ttlMs ?? DEFAULT_LORE_CACHE_TTL_MS,
+            entries,
+            inactive,
+            budget: lorepmt.budget,
+        });
+        // A slot whose entry is off is rendered again from the entry's content on every send it can be
+        // sent, so it never carries an old persona name, toggle or variable. Once the card is rebuilt
+        // anyway those slots are dropped, and no CBS time is spent on them. A CBS error ends the send
+        // as one in an active entry does.
+        const renderedRetained = new Map<string, OpenAIChat>();
+        if (!reasons.has("initial") && !reasons.has("expired")) {
+            for (const slot of retained) {
+                if (reasons.has("entryChanged")) {
+                    break;
+                }
+                const chat: OpenAIChat = {
+                    role: "system",
+                    content: parse(resolvePosition(inactive.get(slot.entry)!.text), {
+                        chatRef: chatTarget,
+                        chara: currentChar,
+                    }),
+                };
+                if (loreTextHash(chat.content) === slot.text) {
+                    renderedRetained.set(slot.entry, chat);
+                } else {
+                    reasons.add("entryChanged");
+                }
+            }
+        }
+        const placed = composeLoreSnapshot({ previous, reasons, entries, retained: renderedRetained });
+        lorePlaced = {
+            mode: "snapshot",
+            full: unformated.lorebook,
+            card: placed.card,
+            retained: placed.retained,
+            tail: placed.tail,
+            cardTokens: 0,
+            retainedTokens: 0,
+            tailTokens: 0,
+            snapshot: { previous, reasons, entries, renderedRetained, next: placed.next, prefix: null },
+        };
+        unformated.lorebook = placed.card;
     }
 
     const descActives = lorepmt.actives.filter(
@@ -1756,11 +1880,15 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 case "lorebook": {
                     const cardTokens = await tokenizeChatArray(unformated.lorebook);
                     addSection("lorebook", cardTokens);
-                    if (loreSplit) {
+                    if (lorePlaced) {
                         // The tail is counted here, wrapper included, so history trimming leaves room for it.
-                        loreSplit.cardTokens = cardTokens;
-                        loreSplit.tailTokens = loreSplit.tail ? await tokenizeChatArray([loreSplit.tail]) : 0;
-                        addSection("lorebook", loreSplit.tailTokens);
+                        lorePlaced.cardTokens = cardTokens;
+                        lorePlaced.tailTokens = lorePlaced.tail ? await tokenizeChatArray([lorePlaced.tail]) : 0;
+                        addSection("lorebook", lorePlaced.tailTokens);
+                        // Part of `cardTokens`, so it adds nothing to the running total.
+                        for (const chat of lorePlaced.retained) {
+                            lorePlaced.retainedTokens += await tokenizeChat(chat);
+                        }
                     }
                     break;
                 }
@@ -2112,6 +2240,53 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryRun: MemoryRun | null = null;
     /** The no-memory trim ledger after the trim loop: its headroom and the entries it would drop next. */
     let trimLedger: { headroom: number; next: OpenAIChat[] } | null = null;
+    /**
+     * Counts the card and the tail again after they changed past the first template pass, and moves
+     * the `lorebook` section and the trim headroom by the difference. The difference has either sign:
+     * entries that leave the tail for the card each add a message's overhead.
+     */
+    const recountLore = async (placed: LorePlaced) => {
+        let cardTokens = 0;
+        for (const chat of placed.card) {
+            cardTokens += await tokenizeChat(chat);
+        }
+        let retainedTokens = 0;
+        for (const chat of placed.retained) {
+            retainedTokens += await tokenizeChat(chat);
+        }
+        const tailTokens = placed.tail ? await tokenizeChat(placed.tail) : 0;
+        const delta = cardTokens + tailTokens - placed.cardTokens - placed.tailTokens;
+        addSection("lorebook", delta);
+        if (trimLedger) {
+            trimLedger.headroom -= delta;
+        }
+        placed.cardTokens = cardTokens;
+        placed.retainedTokens = retainedTokens;
+        placed.tailTokens = tailTokens;
+    };
+    /**
+     * A reason to rebuild the snapshot's card that shows only after the first template pass. The card
+     * and the tail are placed again from the texts already rendered, and counted again.
+     */
+    const addLoreReason = async (placed: LorePlaced, reason: "memoryRebuilt" | "prefixChanged") => {
+        const snapshot = placed.snapshot;
+        if (!snapshot || snapshot.reasons.has(reason)) {
+            return;
+        }
+        snapshot.reasons.add(reason);
+        const next = composeLoreSnapshot({
+            previous: snapshot.previous,
+            reasons: snapshot.reasons,
+            entries: snapshot.entries,
+            retained: snapshot.renderedRetained,
+        });
+        placed.card = next.card;
+        placed.retained = next.retained;
+        placed.tail = next.tail;
+        snapshot.next = next.next;
+        unformated.lorebook = next.card;
+        await recountLore(placed);
+    };
     if (useMemory) {
         // The entries before the step, for the sources of the copies an algorithm returns.
         const beforeMemory = chats.map((chat) => ({ chat, signature: entrySignature(chat) }));
@@ -2167,6 +2342,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 memoryTask = step.memoryTask;
                 memoryVectorWarm = step.memoryVectorWarm;
                 memoryPlacement = selected.placement;
+                // A long-term prefix that was built on this send changes the prompt after the card, so the
+                // card can be rebuilt at no extra cost. A preview's step runs without the previous memory
+                // snapshot and always reports a build, which says nothing about the next send.
+                if (
+                    lorePlaced &&
+                    !host.memoryJob.preview &&
+                    (selected.placement?.longTermRebuilt ?? selected.placement?.rebuilt)
+                ) {
+                    await addLoreReason(lorePlaced, "memoryRebuilt");
+                }
                 memoryReceipt = step.receipt;
                 memoryRun = {
                     kind: "structuredMemory",
@@ -2420,10 +2605,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         unformated.chats.splice(depth, 0, chat);
     }
 
-    if (loreSplit && promptTemplate) {
+    if (lorePlaced && promptTemplate) {
         // The tail goes right before the latest user turn. In a prompt without one (no user message, or
         // no `chat` card whose range holds it) it would land at the end of the prompt, so the card sends
-        // every entry instead, and the section count follows what is sent.
+        // every active entry instead, as with the setting off, and the section count follows what is
+        // sent. Nothing is reported or kept for a later send.
         const userIndex = latestUserHistory ? unformated.chats.indexOf(latestUserHistory) : -1;
         const hasUserTurn =
             userIndex !== -1 &&
@@ -2435,17 +2621,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 return start < end && start <= userIndex && userIndex < end;
             });
         if (!hasUserTurn) {
-            let movedTokens = 0;
-            for (const chat of loreSplit.moved) {
-                movedTokens += await tokenizeChat(chat);
-            }
-            const delta = movedTokens - loreSplit.tailTokens;
-            addSection("lorebook", delta);
-            if (trimLedger) {
-                trimLedger.headroom -= delta;
-            }
-            unformated.lorebook = loreSplit.full;
-            loreSplit = null;
+            lorePlaced.card = lorePlaced.full;
+            lorePlaced.retained = [];
+            lorePlaced.tail = null;
+            await recountLore(lorePlaced);
+            unformated.lorebook = lorePlaced.full;
+            lorePlaced = null;
         }
     }
 
@@ -2640,6 +2821,15 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     break;
                 }
                 case "lorebook": {
+                    if (lorePlaced?.snapshot) {
+                        // The entries in front of the card. When they differ from the last send's, the cache
+                        // from there on is lost whatever the card holds.
+                        const prefix = lorePrefixHash(formated);
+                        lorePlaced.snapshot.prefix = prefix;
+                        if (lorePlaced.snapshot.previous && lorePlaced.snapshot.previous.prefix !== prefix) {
+                            await addLoreReason(lorePlaced, "prefixChanged");
+                        }
+                    }
                     pushPrompts(unformated.lorebook);
                     break;
                 }
@@ -2814,11 +3004,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         formated.splice(formated.length - depthPrompt.depth, 0, entry);
     }
 
-    if (loreSplit?.tail) {
+    if (lorePlaced?.tail) {
         // Before volatile memory is placed at the same spot, so the order is lore, memory, user turn.
         // It is no memory entry, and never removable: the card's entries are not either.
-        entrySections.set(loreSplit.tail, "volatile");
-        formated.splice(volatilePlace(formated, provenanceOf, latestUserSource), 0, loreSplit.tail);
+        entrySections.set(lorePlaced.tail, "volatile");
+        formated.splice(volatilePlace(formated, provenanceOf, latestUserSource), 0, lorePlaced.tail);
     }
 
     if (memoryVolatile) {
@@ -3177,6 +3367,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         for (const chat of historyLimit > 0 ? history.slice(-historyLimit) : []) chat.cachePoint = true;
     }
 
+    /** Why the snapshot's card was rebuilt on this send; none for a reuse and for the other placements. */
+    const loreRebuildReason = lorePlaced?.snapshot ? loreCacheReason(lorePlaced.snapshot.reasons) : undefined;
+    // The snapshot is complete once the format pass reached the card and hashed what precedes it.
+    const nextLoreSnapshot: LoreSnapshotNext | null =
+        lorePlaced?.snapshot && lorePlaced.snapshot.prefix !== null
+            ? { ...lorePlaced.snapshot.next, prefix: lorePlaced.snapshot.prefix }
+            : null;
+
     // estimate tokens
     let outputTokens = db.maxResponse;
     if (inputTokens + reservedTokens + outputTokens > maxContextTokens) {
@@ -3213,13 +3411,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             memoryTagHolders,
             hadMemoryEntries: memoryEntries.size > 0,
             lore: lorepmt,
-            ...(loreSplit
+            ...(lorePlaced
                 ? {
                       loreCache: {
-                          mode: "split" as const,
-                          card: loreSplit.cardTokens,
-                          retained: 0,
-                          tail: loreSplit.tailTokens,
+                          mode: lorePlaced.mode,
+                          card: lorePlaced.cardTokens,
+                          retained: lorePlaced.retainedTokens,
+                          tail: lorePlaced.tailTokens,
+                          ...(loreRebuildReason ? { reason: loreRebuildReason } : {}),
                       },
                   }
                 : {}),
@@ -3246,6 +3445,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         ...(memoryTask ? { memoryTask } : {}),
         ...(memoryVectorWarm ? { memoryVectorWarm } : {}),
         ...(memoryPlacement ? { memoryPlacement } : {}),
+        ...(nextLoreSnapshot ? { lorePlacement: nextLoreSnapshot } : {}),
     };
 }
 

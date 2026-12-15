@@ -521,6 +521,7 @@ export const languageEnglish = {
             "A value that is too short can break a cache that is still alive, while one that is too long only misses a free rebuild. When unsure, a longer value is safer.",
         loreCacheMode:
             "Sends keyword lorebook entries right before the latest message, so the cached part of the prompt stays the same when keywords turn entries on or off. Always-active entries stay in the template's Lorebook item.\n\n" +
+            "Snapshot keeps the whole Lorebook item as it was last built, so only newly active entries go before the latest message. It is rebuilt when the cache is likely gone anyway, and it can keep an entry in the prompt after its keyword is gone, until the next rebuild.\n\n" +
             "Moved entries read as more recent to the model. Claude models cache only with Automatic Cache Point on, so without it this setting saves nothing there.",
         halfStreaming:
             "Requests streaming in the background even when Response Streaming is off, so the progress window can show token count and speed while still revealing the reply only once complete.\n\n" +
@@ -5321,6 +5322,7 @@ export const languageEnglish = {
         label: "Lorebook prompt cache",
         off: "Off",
         split: "Separate keyword entries",
+        snapshot: "Snapshot",
         noEffect:
             "No effect with this template. It needs exactly one Lorebook item, placed before the Chat item, and no Cache Point item.",
     },

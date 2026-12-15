@@ -258,7 +258,7 @@ it("recounts both displayed totals after changing the main model with the prompt
     expect(activePreset.promptTemplate).toEqual(template);
 });
 
-it("shows snapshot as Off and saves or removes the preset's keyword separation setting", () => {
+it("shows a stored snapshot and saves or removes the preset's lore cache setting", () => {
     vi.useFakeTimers();
     installFlatDatabase({
         characters: [],
@@ -272,9 +272,10 @@ it("shows snapshot as Off and saves or removes the preset's keyword separation s
     expect([...select.options].map((option) => option.textContent)).toEqual([
         language.loreCacheMode.off,
         language.loreCacheMode.split,
+        language.loreCacheMode.snapshot,
     ]);
-    expect(select.selectedIndex).toBe(0);
-    expect(note()).toBeNull();
+    expect(select.value).toBe("snapshot");
+    expect(note()?.textContent).toContain(language.loreCacheMode.noEffect);
 
     changeSelect(select, select.options[1].value);
     flushSync();
@@ -288,6 +289,38 @@ it("shows snapshot as Off and saves or removes the preset's keyword separation s
     changeSelect(select, select.options[0].value);
     flushSync();
     expect(editedPreset.promptSettings).not.toHaveProperty("loreCacheMode");
+});
+
+it("loads and saves Snapshot and warns for either cache mode on an ineligible template", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({
+        characters: [],
+        promptSettings: { ...PRESET_DEFAULTS.promptSettings, loreCacheMode: "snapshot" },
+        promptTemplate: [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
+    });
+    const page = render({ subMenu: 1 });
+    const select = page.querySelector<HTMLSelectElement>("[data-lore-cache-mode]")!;
+    const note = () => page.querySelector("[data-lore-cache-no-effect]");
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+        language.loreCacheMode.off,
+        language.loreCacheMode.split,
+        language.loreCacheMode.snapshot,
+    ]);
+    expect(select.value).toBe("snapshot");
+    expect(note()).toBeNull();
+
+    editedPreset.promptTemplate = [];
+    flushSync();
+    expect(note()?.textContent).toContain(language.loreCacheMode.noEffect);
+    changeSelect(select, "split");
+    flushSync();
+    expect(editedPreset.promptSettings.loreCacheMode).toBe("split");
+    expect(note()?.textContent).toContain(language.loreCacheMode.noEffect);
+    changeSelect(select, "snapshot");
+    flushSync();
+    expect(editedPreset.promptSettings.loreCacheMode).toBe("snapshot");
+    expect(select.value).toBe("snapshot");
+    expect(note()?.textContent).toContain(language.loreCacheMode.noEffect);
 });
 
 it("hides the stored group role and template in prompt settings", () => {

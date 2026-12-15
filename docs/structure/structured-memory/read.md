@@ -229,6 +229,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `src/lib/Setting/Pages/MemorySettings.svelte` resolves its maximum with `resolveHypaV3Budget` and lane targets with
   `resolveLaneTargets`, as `readBudget` does, for its lane bar, amounts and timeline strip.
 - [The writer's commit](writer.md#the-writer-task) writes recorded and failed window receipts.
+- A send whose step built the `longTerm` prefix (`longTermRebuilt`) also rebuilds a `snapshot` lorebook card
+  (`memoryRebuilt`, [lore cache](../chat-pipeline.md#invariants)). Previews ignore it.
 
 ## Invariants
 
