@@ -1,6 +1,6 @@
 # Lorebook Prompt Cache Plan
 
-Status: drafted and audited 2026-12-16 at `04a241abd`. Landed: 1 (`f84070790`). The
+Status: drafted and audited 2026-12-16 at `04a241abd`. Landed: 1 (`f84070790`), 2 (`48e9d6a9a`). The
 [audit](../reports/audits/plan-runner/lorebook-prompt-cache-2026-12-16.md) left no P1 or P2 open. Its `narrowed` items,
 which the owner can undo: no rebuild for the tail's cost alone (A3, D6), and the setting acts as off without a user turn
 (B6, D2). The owner chose an opt-in setting (D1) and a user-set assumed cache lifetime that is separate from what a
