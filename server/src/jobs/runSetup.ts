@@ -11,6 +11,7 @@ import { createLuaBindings, type LuaBindings, LuaJobFatalError, type LuaWorkingC
 import { createCommandExecutor } from "../prompt/commands.ts";
 import type { EmbeddingsService } from "../prompt/embeddings.ts";
 import type { MemoryVectorWarmer } from "../prompt/memory/memoryTasks.ts";
+import type { StructuredMemoryPlacementStore } from "../prompt/memory/structured/placementState.ts";
 import type { HypaV3SeparatorLimits } from "../prompt/memory/host.ts";
 import type { DisplayReadTracker } from "../prompt/transformCache.ts";
 import type { SharedScriptCache } from "../prompt/scripts.ts";
@@ -86,6 +87,8 @@ export type GenerationRunnerDeps = {
      * gap question (Record now runs the writer inside its job).
      */
     memoryTasks?: MemoryTaskService & Partial<MemoryVectorWarmer>;
+    /** Process-local Structured Memory placement state for prefix reuse and output order stability. */
+    memoryPlacement?: StructuredMemoryPlacementStore;
     /** Web Push for chat completions; without it only the tab is notified. */
     push?: Pick<PushService, "send">;
     /** Holds requested Web Push completions until release or the deadline after the job ends. */

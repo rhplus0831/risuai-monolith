@@ -1135,7 +1135,7 @@ async function runCache() {
             });
 
             print(
-                `Provider prefix and estimated cost summary (${s.turnsReplayed} replayed, ${s.comparableTurns} comparable turns):`,
+                `Provider prefix and estimated cost summary (${s.turnsReplayed} replayed, ${s.comparableTurns} comparable turns, ${s.prefixRebuilds} prefix rebuilds, ${s.compactionCount} compactions):`,
             );
             print();
             const providerRows = ["anthropic", "openai"].map((provider) => {

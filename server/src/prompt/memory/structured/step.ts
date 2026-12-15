@@ -28,7 +28,9 @@ import type { MemoryContents } from "../../../data/memoryStore.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { blankEntry, trimHistoryToContext } from "../hypav3.ts";
-import { buildMemoryCard, preflightMemoryCard, type MemoryCard, type RequiredOverLimit } from "./card.ts";
+import { preflightMemoryCard, type MemoryCard, type RequiredOverLimit } from "./card.ts";
+import { buildPlacedMemoryCard, type PlacementOptions } from "./placement.ts";
+import type { PlacementSnapshot } from "./placementState.ts";
 import {
     coveredMessages,
     type ExcludedItem,
@@ -127,6 +129,8 @@ export type MemorySelectionInput = {
     continueMessageId: string | undefined;
     /** The text a protected tail over the context fails with. */
     tooMuchToken: string;
+    /** Optional previous committed placement snapshot and policy overrides. */
+    placement?: PlacementOptions;
 };
 
 /** A selection's prompt part and what its report says. */
@@ -153,6 +157,8 @@ export type MemorySelected = {
     lanesStage: "filled" | "empty" | "similarityFailed";
     /** Unique record texts deferred by this selection for detached cache warming. */
     deferredRecordTexts: number;
+    /** Computed placement snapshot for the caller to commit after a successful send. */
+    placement?: PlacementSnapshot;
 };
 
 /**
@@ -347,7 +353,7 @@ export async function selectMemory(
         currentTurn: retrieved.currentTurn,
         volatileBeforeLastUser: structured.volatileBeforeLastUser,
     };
-    let card = await buildMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes });
+    let card = await buildPlacedMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes }, input.placement);
     if (card.type === "requiredOverLimit") {
         return requiredAlert(card);
     }
@@ -396,10 +402,16 @@ export async function selectMemory(
         });
         if (removed.size > 0) {
             const evidence = await retrieved.evidence(removed);
-            const nextCard = await buildMemoryCard(tokenizer, {
-                ...cardOptions,
-                lanes: retrieved.lanes.map((lane) => (lane.lane === "evidence" ? { ...lane, items: evidence } : lane)),
-            });
+            const nextCard = await buildPlacedMemoryCard(
+                tokenizer,
+                {
+                    ...cardOptions,
+                    lanes: retrieved.lanes.map((lane) =>
+                        lane.lane === "evidence" ? { ...lane, items: evidence } : lane,
+                    ),
+                },
+                input.placement,
+            );
             if (nextCard.type === "requiredOverLimit") {
                 return requiredAlert(nextCard);
             }
@@ -460,6 +472,7 @@ export async function selectMemory(
         eventsStatus: retrieved.eventsStatus,
         deferredRecordTexts: retrieved.deferredRecordTexts,
         lanesStage: similarity === "failed" ? "similarityFailed" : card.items.length > 0 ? "filled" : "empty",
+        ...(card.placement ? { placement: card.placement } : {}),
     };
 }
 

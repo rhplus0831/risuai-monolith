@@ -50,16 +50,16 @@ import {
 export { itemTag } from "../../../../../shared/structuredMemory.ts";
 export type { MemoryTier } from "./lanes.ts";
 
-type CardParts = { stable: string; volatile: string };
+export type CardParts = { stable: string; volatile: string };
 
 /** What the text around the lines depends on: the flow lane's heading and the trailing current-point anchor. */
-type CardFrame = {
+export type CardFrame = {
     timeline?: boolean;
     storyDate?: MemoryStoryDate;
     currentTurn?: number;
     volatileBeforeLastUser?: boolean;
 };
-type CardInput = {
+export type CardInput = {
     maximum: number;
     lanes: readonly Lane<LaneCandidate>[];
     storyDate?: MemoryStoryDate;
@@ -345,7 +345,7 @@ type CardLines = {
     byTier: Record<MemoryTier, Map<MemoryManifestLane, string[]>>;
 };
 
-type FrameHeading = { lane: MemoryManifestLane; tiers: readonly MemoryTier[] };
+export type FrameHeading = { lane: MemoryManifestLane; tiers: readonly MemoryTier[] };
 
 function pushLine(map: Map<MemoryManifestLane, string[]>, lane: MemoryManifestLane, line: string): void {
     const listed = map.get(lane);
@@ -429,10 +429,25 @@ function linesOf(items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order"
 export const cardTextTokens = (tokenizer: MemoryTokenizer, content: string) =>
     tokenizer.tokenizeChat({ role: "system", content });
 
+/** Count rendered stable and volatile parts as one system message each. */
+export async function cardPartsTokens(tokenizer: MemoryTokenizer, { stable, volatile }: CardParts): Promise<number> {
+    return (
+        (await cardTextTokens(tokenizer, stable)) + (volatile === "" ? 0 : await cardTextTokens(tokenizer, volatile))
+    );
+}
+
+/** Render `items` into stable and volatile card parts using their lane, tier, and order. */
+export function renderCardParts(
+    items: readonly Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier">[],
+    frame: CardFrame = {},
+): CardParts & { hasPrefixItems: boolean } {
+    return renderParts(linesOf(items), frame);
+}
+
 /** The real frame, including the header, required lines and each nonempty part's own system message. */
-async function frameTokens(
+export async function cardFrameTokens(
     tokenizer: MemoryTokenizer,
-    reserved: readonly LaneCandidate[],
+    reserved: readonly Pick<LaneItem, "id" | "lane" | "line" | "order" | "tier">[],
     headings: readonly FrameHeading[],
     frame: CardFrame,
 ): Promise<number> {
@@ -443,9 +458,73 @@ async function frameTokens(
             if (!lines.byTier[tier].has(lane)) lines.byTier[tier].set(lane, []);
         }
     }
-    const { stable, volatile } = renderParts(lines, frame);
+    return cardPartsTokens(tokenizer, renderParts(lines, frame));
+}
+
+/** Collect the lane/tier headings needed by active optional lanes. */
+export function collectFrameHeadings(lanes: readonly Lane[]): FrameHeading[] {
+    return lanes
+        .filter(({ target, items, flow }) => target > 0 && (items.length > 0 || (flow?.full.length ?? 0) > 0))
+        .map(({ lane, items, flow }) => {
+            const tiers = new Set<MemoryTier>();
+            for (const item of items) tiers.add(item.tier ?? "dynamic");
+            for (const item of flow?.full ?? []) tiers.add(item.tier ?? "dynamic");
+            return { lane, tiers: [...tiers] };
+        });
+}
+
+/** Tokenize every candidate line and optional plain form in parallel, preserving rank order. */
+export async function countCardLanes(
+    tokenizer: MemoryTokenizer,
+    lanes: readonly Lane<LaneCandidate>[],
+): Promise<Lane[]> {
     const count = (content: string) => cardTextTokens(tokenizer, content);
-    return (await count(stable)) + (volatile === "" ? 0 : await count(volatile));
+    const countItems = (items: readonly LaneCandidate[]) =>
+        Promise.all(
+            items.map(async ({ plain, ...item }) => {
+                const [tokens, plainTokens] = await Promise.all([count(item.line), plain ? count(plain.line) : 0]);
+                return {
+                    ...item,
+                    tokens,
+                    ...(plain ? { plain: { line: plain.line, tokens: plainTokens } } : {}),
+                };
+            }),
+        );
+    // `Promise.all` answers in input order, however the counts finish, so lanes and items keep their rank.
+    return Promise.all(
+        lanes.map(async (lane) => {
+            const [items, full] = await Promise.all([countItems(lane.items), countItems(lane.flow?.full ?? [])]);
+            return { ...lane, items, flow: lane.flow ? { ...lane.flow, full } : undefined };
+        }),
+    );
+}
+
+/** Validate the required lane against both its target cap and the total memory budget. */
+export async function checkRequiredLane(
+    tokenizer: MemoryTokenizer,
+    counted: readonly Lane[],
+    maximum: number,
+    frame: CardFrame,
+): Promise<{ required: Lane | undefined; reserved: LaneItem[]; reservedTokens: number } | RequiredOverLimit> {
+    const required = counted.find(({ lane }) => lane === "required");
+    const reserved = required?.items ?? [];
+    const reservedTokens = reserved.reduce((sum, { tokens }) => sum + tokens, 0);
+    const overLimit = (tokens: number, limit: number): RequiredOverLimit => ({
+        type: "requiredOverLimit",
+        pages: reserved.map(({ id, tokens: pageTokens }) => ({ id, tokens: pageTokens })),
+        tokens,
+        limit,
+    });
+    if (required && reservedTokens > required.target) {
+        return overLimit(reservedTokens, required.target);
+    }
+    if (reserved.length > 0) {
+        const alone = await cardPartsTokens(tokenizer, renderCardParts(reserved, frame));
+        if (alone > maximum) {
+            return overLimit(alone, maximum);
+        }
+    }
+    return { required, reserved, reservedTokens };
 }
 
 /**
@@ -474,7 +553,7 @@ export async function preflightMemoryCard(
                     lane !== "required" && (lane === "flow" && flow ? flow.timeline || flow.titles > 0 : target > 0),
             )
             .map(({ lane, flow }) =>
-                frameTokens(tokenizer, required[0]?.items ?? [], [{ lane, tiers: ["dynamic"] }], {
+                cardFrameTokens(tokenizer, required[0]?.items ?? [], [{ lane, tiers: ["dynamic"] }], {
                     timeline: flow?.timeline,
                     storyDate,
                     currentTurn,
@@ -509,66 +588,22 @@ export async function buildMemoryCard(
     tokenizer: MemoryTokenizer,
     { maximum, lanes, storyDate, currentTurn, volatileBeforeLastUser }: CardInput,
 ): Promise<MemoryCard | RequiredOverLimit> {
-    const count = (content: string) => cardTextTokens(tokenizer, content);
-    const partTokens = async ({ stable, volatile }: CardParts) =>
-        (await count(stable)) + (volatile === "" ? 0 : await count(volatile));
-
     const frame: CardFrame = {
         timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline),
         storyDate,
         currentTurn,
         volatileBeforeLastUser,
     };
-    const countItems = (items: readonly LaneCandidate[]) =>
-        Promise.all(
-            items.map(async ({ plain, ...item }) => {
-                const [tokens, plainTokens] = await Promise.all([count(item.line), plain ? count(plain.line) : 0]);
-                return {
-                    ...item,
-                    tokens,
-                    ...(plain ? { plain: { line: plain.line, tokens: plainTokens } } : {}),
-                };
-            }),
-        );
-    // `Promise.all` answers in input order, however the counts finish, so lanes and items keep their rank.
-    const counted: Lane[] = await Promise.all(
-        lanes.map(async (lane) => {
-            const [items, full] = await Promise.all([countItems(lane.items), countItems(lane.flow?.full ?? [])]);
-            return { ...lane, items, flow: lane.flow ? { ...lane.flow, full } : undefined };
-        }),
-    );
-
-    const required = counted.find(({ lane }) => lane === "required");
-    const reserved = required?.items ?? [];
-    const reservedTokens = reserved.reduce((sum, { tokens }) => sum + tokens, 0);
-    const overLimit = (tokens: number, limit: number): RequiredOverLimit => ({
-        type: "requiredOverLimit",
-        pages: reserved.map(({ id, tokens: pageTokens }) => ({ id, tokens: pageTokens })),
-        tokens,
-        limit,
-    });
-    if (required && reservedTokens > required.target) {
-        return overLimit(reservedTokens, required.target);
+    const counted = await countCardLanes(tokenizer, lanes);
+    const checked = await checkRequiredLane(tokenizer, counted, maximum, frame);
+    if ("type" in checked) {
+        return checked;
     }
-    const reservedLines = linesOf(reserved);
-    if (reserved.length > 0) {
-        const alone = await partTokens(renderParts(reservedLines, frame));
-        if (alone > maximum) {
-            return overLimit(alone, maximum);
-        }
-    }
+    const { required, reserved, reservedTokens } = checked;
 
     const spending = counted.filter((lane) => lane !== required);
-    const active = spending.filter(
-        ({ target, items, flow }) => target > 0 && (items.length > 0 || (flow?.full.length ?? 0) > 0),
-    );
-    const headings: FrameHeading[] = active.map(({ lane, items, flow }) => {
-        const tiers = new Set<MemoryTier>();
-        for (const item of items) tiers.add(item.tier ?? "dynamic");
-        for (const item of flow?.full ?? []) tiers.add(item.tier ?? "dynamic");
-        return { lane, tiers: [...tiers] };
-    });
-    const frameCost = await frameTokens(tokenizer, reserved, headings, frame);
+    const headings = collectFrameHeadings(spending);
+    const frameCost = await cardFrameTokens(tokenizer, reserved, headings, frame);
     const {
         included: admitted,
         excluded,
@@ -582,8 +617,8 @@ export async function buildMemoryCard(
         spend.unshift({ lane: "required", target: required.target, spent: reservedTokens });
     }
     while (included.length > 0) {
-        const parts = renderParts(linesOf(included), frame);
-        const whole = await partTokens(parts);
+        const parts = renderCardParts(included, frame);
+        const whole = await cardPartsTokens(tokenizer, parts);
         if (whole <= maximum) {
             const items = included.map(({ id, kind, lane, reason, tokens, slots }) => {
                 return { id, kind, lane, reason, tokens, verified: false, ...(slots ? { slots } : {}) };

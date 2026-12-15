@@ -31,10 +31,20 @@ import {
     scopeChat,
 } from "../../../../jobs/jobScope.ts";
 import { createLlmRequests } from "../../../../llm/requests.ts";
-import { assemblePrompt, type AssemblyHost, type AssemblyMemoryJob } from "../../../../prompt/assemble.ts";
+import {
+    assemblePrompt,
+    getGenerationModelString,
+    type AssemblyHost,
+    type AssemblyMemoryJob,
+} from "../../../../prompt/assemble.ts";
 import { createEmbeddings } from "../../../../prompt/embeddings.ts";
 import { createMemoryTaskHost, type MemoryTaskHostDeps } from "../../../../prompt/memory/memoryTaskHost.ts";
 import { createMemoryTasks, type MemoryTaskEvent } from "../../../../prompt/memory/memoryTasks.ts";
+import {
+    createPlacementStore,
+    type PlacementPolicy,
+    type PlacementScopeKey,
+} from "../../../../prompt/memory/structured/placementState.ts";
 import { reconcileMessageChanges } from "../../../../prompt/memory/structured/reconcile.ts";
 import { readMemoryRecords } from "../../../../prompt/memory/structured/step.ts";
 import { createTokenizers, type TokenizerFamily, type Tokenizers } from "../../../../prompt/tokenizers/index.ts";
@@ -85,6 +95,7 @@ export interface CacheReplayOptions {
     dir?: string;
     tokenizers?: Tokenizers;
     tokenizerFamily?: TokenizerFamily;
+    placementPolicy?: Partial<PlacementPolicy>;
 }
 
 export interface ProviderTurnDiagnostics {
@@ -103,6 +114,8 @@ export interface CacheReplayTurnResult {
     promptEntryCount: number;
     trackedItems: TrackedMemoryItem[];
     itemsDiff: MemoryItemComparison | null;
+    prefixRebuilt: boolean;
+    compactionCount: number;
     providers: Record<CacheProvider, ProviderTurnDiagnostics>;
 }
 
@@ -157,6 +170,8 @@ export interface CacheReplayResult {
     summary: {
         turnsReplayed: number;
         comparableTurns: number;
+        prefixRebuilds: number;
+        compactionCount: number;
         providers: Record<CacheProvider, ProviderReplaySummary>;
         itemChangeCounts: Record<MemoryItemChangeCategory | "excluded", number>;
         itemChangeTokens: Record<MemoryItemChangeCategory | "excluded", number>;
@@ -410,7 +425,11 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             }
         }
     });
-    store.onChatInvalidated((notice) => service.invalidate(notice));
+    const placementStore = createPlacementStore({ now: () => clock.now });
+    store.onChatInvalidated((notice) => {
+        service.invalidate(notice);
+        placementStore.invalidateChat(notice.characterId, notice.id);
+    });
     store.onMessagesChanged((notice) => reconcileMessageChanges(store, notice));
 
     const nextTerminal = () =>
@@ -518,6 +537,14 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                     gptVisionQuality: () => "high",
                 });
 
+                const placementScope: PlacementScopeKey = {
+                    chaId: CHARACTER_ID,
+                    chatId: CHAT_ID,
+                    epoch: store.epoch(),
+                    settingsFingerprint: memorySettingsFingerprint(scope),
+                    modelKey: getGenerationModelString(scope.db),
+                    volatileBeforeLastUser: effectiveStructured.volatileBeforeLastUser,
+                };
                 let preStripFormated: OpenAIChat[] = [];
                 const memoryJob: AssemblyMemoryJob = {
                     preview: false,
@@ -540,6 +567,10 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                         records: () => readMemoryRecords(store, CHARACTER_ID, CHAT_ID),
                         taskInput: () => null,
                         recordGap: async () => null,
+                        placement: {
+                            previous: placementStore.get(placementScope),
+                            ...(options.placementPolicy ? { policy: options.placementPolicy } : {}),
+                        },
                     },
                 };
 
@@ -596,6 +627,9 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                 });
                 if (assembled.type !== "prompt") {
                     throw new Error(`assemblePrompt failed on turn ${t}: ${JSON.stringify(assembled)}`);
+                }
+                if (assembled.memoryPlacement) {
+                    placementStore.commit(placementScope, assembled.memoryPlacement);
                 }
 
                 const manifestItems = assembled.generationInfo.context?.memory?.items ?? [];
@@ -670,6 +704,8 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                     promptEntryCount: assembled.formated.length,
                     trackedItems,
                     itemsDiff,
+                    prefixRebuilt: assembled.memoryPlacement?.rebuilt ?? false,
+                    compactionCount: assembled.memoryPlacement?.compactionCount ?? 0,
                     providers: providerResults,
                 });
             }
@@ -793,6 +829,8 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
         summary: {
             turnsReplayed: turnResults.length,
             comparableTurns: comparable.length,
+            prefixRebuilds: comparable.filter((row) => row.prefixRebuilt).length,
+            compactionCount: turnResults.at(-1)?.compactionCount ?? 0,
             providers: providerSummaries,
             itemChangeCounts,
             itemChangeTokens,

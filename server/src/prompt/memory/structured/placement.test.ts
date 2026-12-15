@@ -1,0 +1,1601 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import type { Message } from "../../../../../shared/database.ts";
+import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
+import type { OpenAIChat } from "../../../../../shared/openai.ts";
+import { messageSourceHash } from "../../../data/memoryStore.ts";
+import type { MemoryTokenizer } from "../host.ts";
+import { buildMemoryCard } from "./card.ts";
+import { itemKey, type Lane, type LaneCandidate, type LaneItem, type MemoryTier } from "./lanes.ts";
+import { buildPlacedMemoryCard, stabilizeLaneOrders, type PlacedMemoryCard } from "./placement.ts";
+import {
+    createPlacementStore,
+    DEFAULT_PLACEMENT_POLICY,
+    lineHash,
+    placementItemKey,
+    resolvePlacementPolicy,
+    type PlacementPolicy,
+    type PlacementScopeKey,
+    type PlacementSnapshot,
+} from "./placementState.ts";
+import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
+import { event, harness, page, section } from "./tests/retrieveHarness.ts";
+
+const charTokenizer: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
+
+const candidate = (
+    lane: LaneCandidate["lane"],
+    id: string,
+    line: string,
+    options: {
+        order?: number;
+        tier?: MemoryTier;
+        reason?: string;
+        score?: number;
+        plain?: { line: string };
+        requires?: string;
+    } = {},
+): LaneCandidate => ({
+    lane,
+    id,
+    line,
+    order: options.order ?? 0,
+    kind:
+        lane === "required" || lane === "pages"
+            ? "page"
+            : lane === "threads"
+              ? "thread"
+              : lane === "evidence"
+                ? "evidence"
+                : "event",
+    reason: options.reason ?? "selected",
+    score: options.score ?? 1,
+    ...(options.tier !== undefined ? { tier: options.tier } : {}),
+    ...(options.plain !== undefined ? { plain: options.plain } : {}),
+    ...(options.requires !== undefined ? { requires: options.requires } : {}),
+});
+
+const laneItem = (
+    lane: LaneItem["lane"],
+    id: string,
+    line: string,
+    options: { order?: number; tier?: MemoryTier; reason?: string; score?: number; tokens?: number } = {},
+): LaneItem => {
+    const { plain: _plain, ...rest } = candidate(lane, id, line, options);
+    return {
+        ...rest,
+        tokens: options.tokens ?? line.length,
+    };
+};
+
+async function placedCard(...args: Parameters<typeof buildPlacedMemoryCard>): Promise<PlacedMemoryCard> {
+    const result = await buildPlacedMemoryCard(...args);
+    if (result.type !== "card") {
+        throw new Error(`Expected memory card, got requiredOverLimit (${result.tokens}/${result.limit})`);
+    }
+    return result;
+}
+
+function baseScope(overrides: Partial<PlacementScopeKey> = {}): PlacementScopeKey {
+    return {
+        chaId: "char-1",
+        chatId: "chat-a",
+        epoch: "epoch-1",
+        settingsFingerprint: "fp-1",
+        modelKey: "claude-sonnet-4-5",
+        volatileBeforeLastUser: true,
+        ...overrides,
+    };
+}
+
+function emptySnapshot(overrides: Partial<PlacementSnapshot> = {}): PlacementSnapshot {
+    return {
+        prefixItems: [],
+        laneOrders: {},
+        prefixTokens: 0,
+        prefixFlowCount: 0,
+        committedAt: 0,
+        compactionCount: 0,
+        rebuilt: false,
+        ...overrides,
+    };
+}
+
+function flowLaneOf(
+    events: {
+        id: string;
+        order: number;
+        tier: MemoryTier;
+        fullLine: string;
+        titleLine?: string;
+        plainLine?: string;
+    }[],
+    options: { target?: number; titles?: number; timeline?: boolean } = {},
+): Lane<LaneCandidate> {
+    // Newest first, matching retrieveLanes.flowItems.
+    const newestFirst = [...events].sort((a, b) => b.order - a.order);
+    const timeline = options.timeline ?? true;
+    return {
+        lane: "flow",
+        target: options.target ?? 2000,
+        items: newestFirst.map((ev) =>
+            candidate("flow", ev.id, ev.titleLine ?? `[m:flow:${ev.id}] Turn ${ev.order + 1}: Title ${ev.id}`, {
+                order: ev.order,
+                tier: ev.tier,
+                reason: "recent",
+                score: 0,
+            }),
+        ),
+        flow: {
+            timeline,
+            titles: options.titles ?? 5,
+            full: timeline
+                ? newestFirst.map((ev) =>
+                      candidate("flow", ev.id, ev.fullLine, {
+                          order: ev.order,
+                          tier: ev.tier,
+                          reason: "timeline",
+                          score: 0,
+                          ...(ev.plainLine ? { plain: { line: ev.plainLine } } : {}),
+                      }),
+                  )
+                : [],
+        },
+    };
+}
+
+function verifiedEvent(id: string, messages: Message[], ids: string[], fields: Record<string, unknown> = {}) {
+    const byId = new Map(messages.map((m, index) => [m.chatId!, { m, index }]));
+    return event(id, ids, {
+        sources: ids.map((messageId) => {
+            const found = byId.get(messageId)!;
+            return { messageId, index: found.index, hash: messageSourceHash(found.m) };
+        }),
+        ...fields,
+    });
+}
+
+function buildSelectionInput(
+    messages: Message[],
+    options: {
+        maxContextTokens?: number;
+        memoryTokens?: number;
+        structured?: Record<string, unknown>;
+        tokenizer?: MemoryTokenizer;
+        placement?: MemorySelectionInput["placement"];
+        vectors?: Record<string, number[]>;
+    } = {},
+): MemorySelectionInput {
+    const vectorFn = options.vectors ? (text: string) => options.vectors![text] ?? [0, 1, 0] : undefined;
+    const { host } = harness(vectorFn);
+    const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
+        role: role === "char" ? "assistant" : "user",
+        content: data,
+        memo: chatId,
+    }));
+    const tokenizer = options.tokenizer ?? charTokenizer;
+    const currentTokens = chats.reduce((sum, chat) => sum + chat.content.length, 0);
+    const preset = createHypaV3Preset(
+        "Structured",
+        {
+            budgetMode: "tokens",
+            memoryBudgetTokens: options.memoryTokens ?? 4000,
+            structured: {
+                windowTurns: 1,
+                laneSplit: "manual",
+                flowEvents: 5,
+                flowKeyLineEvents: 1,
+                laneTargets: { flow: 1500, pages: 800, events: 800, evidence: 600, threads: 400 },
+                volatileBeforeLastUser: true,
+                ...options.structured,
+            },
+        },
+        "structured-placement-test",
+    );
+    return {
+        host: { ...host, db: { ...host.db, maxResponse: 0 } },
+        settings: preset.settings,
+        tokenizer,
+        chats,
+        historyStart: 0,
+        entries: readEntries(chats, messages),
+        messages,
+        currentTokens,
+        maxContextTokens: options.maxContextTokens ?? 50000,
+        continueMessageId: undefined,
+        tooMuchToken: "too much",
+        ...(options.placement ? { placement: options.placement } : {}),
+    };
+}
+
+describe("structured memory placement state store", () => {
+    it("strictly isolates snapshots across every scope key dimension", () => {
+        let now = 1000;
+        const store = createPlacementStore({ now: () => ++now });
+        const root = baseScope();
+        const variants: [string, PlacementScopeKey][] = [
+            ["root", root],
+            ["chaId", baseScope({ chaId: "char-2" })],
+            ["chatId", baseScope({ chatId: "chat-branch-b" })],
+            ["epoch", baseScope({ epoch: "epoch-2" })],
+            ["settingsFingerprint", baseScope({ settingsFingerprint: "fp-2" })],
+            ["modelKey", baseScope({ modelKey: "gpt-4.1" })],
+            ["volatileBeforeLastUser", baseScope({ volatileBeforeLastUser: false })],
+        ];
+
+        variants.forEach(([, scope], idx) => {
+            store.commit(scope, emptySnapshot({ compactionCount: idx + 1 }));
+        });
+
+        expect(store.size()).toBe(variants.length);
+        variants.forEach(([label, scope], idx) => {
+            const snap = store.get(scope);
+            expect(snap?.compactionCount, `variant ${label}`).toBe(idx + 1);
+            expect(snap?.committedAt).toBeGreaterThan(1000);
+        });
+    });
+
+    it("invalidates all scopes for one chat without touching other chats or branches", () => {
+        const store = createPlacementStore({ now: () => 5000 });
+        const s1 = baseScope({ modelKey: "claude-sonnet-4-5" });
+        const s2 = baseScope({ modelKey: "gpt-4.1", settingsFingerprint: "fp-other", volatileBeforeLastUser: false });
+        const branch = baseScope({ chatId: "chat-branch-2" });
+        const otherChar = baseScope({ chaId: "char-2" });
+
+        store.commit(s1, emptySnapshot({ compactionCount: 1 }));
+        store.commit(s2, emptySnapshot({ compactionCount: 2 }));
+        store.commit(branch, emptySnapshot({ compactionCount: 3 }));
+        store.commit(otherChar, emptySnapshot({ compactionCount: 4 }));
+        expect(store.size()).toBe(4);
+
+        store.invalidateChat("char-1", "chat-a");
+
+        expect(store.size()).toBe(2);
+        expect(store.get(s1)).toBeUndefined();
+        expect(store.get(s2)).toBeUndefined();
+        expect(store.get(branch)?.compactionCount).toBe(3);
+        expect(store.get(otherChar)?.compactionCount).toBe(4);
+
+        store.clear();
+        expect(store.size()).toBe(0);
+    });
+
+    it("enforces maxEntries LRU eviction and refreshes recency on get and commit", () => {
+        let tick = 100;
+        const store = createPlacementStore({ maxEntries: 2, now: () => ++tick });
+        const a = baseScope({ chatId: "a" });
+        const b = baseScope({ chatId: "b" });
+        const c = baseScope({ chatId: "c" });
+
+        store.commit(a, emptySnapshot({ compactionCount: 1 }));
+        store.commit(b, emptySnapshot({ compactionCount: 2 }));
+        // Touch `a` via get so `b` becomes least recently used.
+        expect(store.get(a)?.compactionCount).toBe(1);
+        store.commit(c, emptySnapshot({ compactionCount: 3 }));
+
+        expect(store.size()).toBe(2);
+        expect(store.get(b)).toBeUndefined();
+        expect(store.get(a)?.compactionCount).toBe(1);
+        expect(store.get(c)?.compactionCount).toBe(3);
+
+        // Touch `a` via re-commit with explicit positive committedAt, then insert `b` -> evicts `c`.
+        store.commit(a, emptySnapshot({ compactionCount: 10, committedAt: 777 }));
+        store.commit(b, emptySnapshot({ compactionCount: 20 }));
+        expect(store.get(c)).toBeUndefined();
+        expect(store.get(a)).toMatchObject({ compactionCount: 10, committedAt: 777 });
+        expect(store.get(b)?.compactionCount).toBe(20);
+
+        const zeroStore = createPlacementStore({ maxEntries: 0 });
+        zeroStore.commit(a, emptySnapshot());
+        expect(zeroStore.size()).toBe(0);
+        expect(zeroStore.get(a)).toBeUndefined();
+    });
+
+    it("stores only SHA-256 hashes and metadata in PlacementSnapshot with zero raw prompt text", async () => {
+        const secretPhrase = "TOP-SECRET-PASSPHRASE-99812";
+        const charterLine = `[m:charter] Charter | overview: ${secretPhrase}`;
+        const flowLine = `[m:flow:e1] Turn 1: Vault: Opened ${secretPhrase} vault.`;
+        const pageLine = `[m:ada] Ada | currentState: Guarding ${secretPhrase}`;
+
+        const card = await placedCard(charTokenizer, {
+            maximum: 5000,
+            volatileBeforeLastUser: true,
+            lanes: [
+                {
+                    lane: "required",
+                    target: 500,
+                    items: [
+                        candidate("required", "charter", charterLine, { order: 0, tier: "longTerm", reason: "always" }),
+                    ],
+                },
+                flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: flowLine }], { titles: 0 }),
+                {
+                    lane: "pages",
+                    target: 500,
+                    items: [candidate("pages", "ada", pageLine, { order: 0, tier: "dynamic" })],
+                },
+            ],
+        });
+
+        expect(card.placement).toBeDefined();
+        const serialized = JSON.stringify(card.placement);
+        expect(serialized).not.toContain(secretPhrase);
+        expect(serialized).not.toContain("Charter");
+        expect(serialized).not.toContain("Guarding");
+        expect(card.placement!.prefixItems).toHaveLength(2);
+        for (const item of card.placement!.prefixItems) {
+            expect(item.rawHash).toMatch(/^[a-f0-9]{64}$/);
+        }
+        expect(card.placement!.prefixItems.find((i) => i.id === "charter")?.rawHash).toBe(lineHash(charterLine));
+        expect(card.placement!.prefixItems.find((i) => i.id === "e1")?.rawHash).toBe(lineHash(flowLine));
+    });
+
+    it("clamps resolvePlacementPolicy overrides within safe bounds", () => {
+        expect(resolvePlacementPolicy()).toBe(DEFAULT_PLACEMENT_POLICY);
+        expect(
+            resolvePlacementPolicy({
+                lowWaterRatio: 0.01,
+                prefixFlushItems: 0,
+                prefixFlushTokens: -50,
+                flowHighWaterCount: 5,
+                flowLowWaterCount: 20,
+            }),
+        ).toEqual({
+            enabled: true,
+            lowWaterRatio: 0.1,
+            prefixFlushItems: 1,
+            prefixFlushTokens: 1,
+            flowHighWaterCount: 5,
+            flowLowWaterCount: 5,
+        });
+        expect(resolvePlacementPolicy({ lowWaterRatio: 2.5 }).lowWaterRatio).toBe(1);
+    });
+});
+
+describe("output order stabilization", () => {
+    it("preserves prior relative order for retained pages, threads, and evidence while appending new items at the end", () => {
+        const previousLaneOrders = {
+            pages: ["pages:p2", "pages:p1"],
+            threads: ["threads:t3", "threads:t1"],
+            evidence: ["evidence:m9", "evidence:m2"],
+        };
+        const current: LaneItem[] = [
+            // Retrieval flipped p1 ahead of p2 and added p3 (order 0) and p4 (order 3).
+            laneItem("pages", "p3", "[m:p3] Three", { order: 0 }),
+            laneItem("pages", "p1", "[m:p1] One", { order: 1 }),
+            laneItem("pages", "p2", "[m:p2] Two", { order: 2 }),
+            laneItem("pages", "p4", "[m:p4] Four", { order: 3 }),
+            // Threads flipped t1 ahead of t3 and added t2.
+            laneItem("threads", "t1", "[m:t1] Thread 1", { order: 0 }),
+            laneItem("threads", "t2", "[m:t2] Thread 2", { order: 1 }),
+            laneItem("threads", "t3", "[m:t3] Thread 3", { order: 2 }),
+            // Evidence flipped m2 ahead of m9 and added m5.
+            laneItem("evidence", "m2", "[m:evidence:m2] Two", { order: 2 }),
+            laneItem("evidence", "m5", "[m:evidence:m5] Five", { order: 5 }),
+            laneItem("evidence", "m9", "[m:evidence:m9] Nine", { order: 9 }),
+            // Chronological and required lanes must NOT be reordered by previousLaneOrders.
+            laneItem("flow", "e2", "[m:flow:e2] Turn 2", { order: 1 }),
+            laneItem("flow", "e1", "[m:flow:e1] Turn 1", { order: 0 }),
+            laneItem("events", "e8", "[m:events:e8] Turn 8", { order: 7 }),
+            laneItem("events", "e4", "[m:events:e4] Turn 4", { order: 3 }),
+            laneItem("required", "scene", "[m:scene] Scene", { order: 0, reason: "scene" }),
+            laneItem("required", "charter", "[m:charter] Charter", { order: 1, reason: "always" }),
+        ];
+
+        const stabilized = stabilizeLaneOrders(current, previousLaneOrders);
+        const byLane = (lane: LaneItem["lane"]) =>
+            stabilized
+                .filter((i) => i.lane === lane)
+                .toSorted((a, b) => a.order - b.order)
+                .map((i) => i.id);
+
+        expect(byLane("pages")).toEqual(["p2", "p1", "p3", "p4"]);
+        expect(byLane("threads")).toEqual(["t3", "t1", "t2"]);
+        expect(byLane("evidence")).toEqual(["m9", "m2", "m5"]);
+        expect(byLane("flow")).toEqual(["e1", "e2"]);
+        expect(byLane("events")).toEqual(["e4", "e8"]);
+        expect(byLane("required")).toEqual(["scene", "charter"]);
+    });
+
+    it("keeps rendered output order stable across turns in both split and non-split modes while keeping events chronological", async () => {
+        for (const volatileBeforeLastUser of [true, false]) {
+            const turn1 = await placedCard(charTokenizer, {
+                maximum: 5000,
+                volatileBeforeLastUser,
+                lanes: [
+                    {
+                        lane: "required",
+                        target: 500,
+                        items: [
+                            candidate("required", "scene", "[m:scene] Hall | present: Ada", {
+                                order: 0,
+                                tier: "dynamic",
+                                reason: "scene",
+                            }),
+                            candidate("required", "law", "[m:law] Law | overview: Obey", {
+                                order: 1,
+                                tier: "longTerm",
+                                reason: "always",
+                            }),
+                        ],
+                    },
+                    {
+                        lane: "pages",
+                        target: 500,
+                        items: [
+                            candidate("pages", "ada", "[m:ada] Ada | currentState: Watching", {
+                                order: 0,
+                                tier: "dynamic",
+                                score: 1,
+                            }),
+                            candidate("pages", "bram", "[m:bram] Bram | currentState: Waiting", {
+                                order: 1,
+                                tier: "dynamic",
+                                score: 0.8,
+                            }),
+                        ],
+                    },
+                    {
+                        lane: "events",
+                        target: 500,
+                        items: [
+                            candidate("events", "e5", "[m:events:e5] Turn 5: Later", {
+                                order: 4,
+                                tier: "dynamic",
+                                score: 0.95,
+                            }),
+                            candidate("events", "e2", "[m:events:e2] Turn 2: Earlier", {
+                                order: 1,
+                                tier: "dynamic",
+                                score: 0.7,
+                            }),
+                        ],
+                    },
+                    {
+                        lane: "threads",
+                        target: 500,
+                        items: [
+                            candidate("threads", "t1", "[m:t1] First thread (open)", { order: 0, tier: "dynamic" }),
+                            candidate("threads", "t2", "[m:t2] Second thread (open)", { order: 1, tier: "dynamic" }),
+                        ],
+                    },
+                ],
+            });
+
+            // Turn 2 flips retrieval ranks for pages, threads, and events, and adds a new page + thread.
+            const turn2 = await placedCard(
+                charTokenizer,
+                {
+                    maximum: 5000,
+                    volatileBeforeLastUser,
+                    lanes: [
+                        {
+                            lane: "required",
+                            target: 500,
+                            items: [
+                                candidate("required", "scene", "[m:scene] Hall | present: Ada", {
+                                    order: 0,
+                                    tier: "dynamic",
+                                    reason: "scene",
+                                }),
+                                candidate("required", "law", "[m:law] Law | overview: Obey", {
+                                    order: 1,
+                                    tier: "longTerm",
+                                    reason: "always",
+                                }),
+                            ],
+                        },
+                        {
+                            lane: "pages",
+                            target: 500,
+                            items: [
+                                candidate("pages", "bram", "[m:bram] Bram | currentState: Waiting", {
+                                    order: 0,
+                                    tier: "dynamic",
+                                    score: 1,
+                                }),
+                                candidate("pages", "cora", "[m:cora] Cora | currentState: Arrived", {
+                                    order: 1,
+                                    tier: "dynamic",
+                                    score: 0.9,
+                                }),
+                                candidate("pages", "ada", "[m:ada] Ada | currentState: Watching", {
+                                    order: 2,
+                                    tier: "dynamic",
+                                    score: 0.8,
+                                }),
+                            ],
+                        },
+                        {
+                            lane: "events",
+                            target: 500,
+                            items: [
+                                candidate("events", "e2", "[m:events:e2] Turn 2: Earlier", {
+                                    order: 1,
+                                    tier: "dynamic",
+                                    score: 0.99,
+                                }),
+                                candidate("events", "e5", "[m:events:e5] Turn 5: Later", {
+                                    order: 4,
+                                    tier: "dynamic",
+                                    score: 0.6,
+                                }),
+                            ],
+                        },
+                        {
+                            lane: "threads",
+                            target: 500,
+                            items: [
+                                candidate("threads", "t2", "[m:t2] Second thread (open)", {
+                                    order: 0,
+                                    tier: "dynamic",
+                                }),
+                                candidate("threads", "t3", "[m:t3] Third thread (open)", { order: 1, tier: "dynamic" }),
+                                candidate("threads", "t1", "[m:t1] First thread (open)", { order: 2, tier: "dynamic" }),
+                            ],
+                        },
+                    ],
+                },
+                { previous: turn1.placement },
+            );
+
+            // Retained pages keep Ada before Bram, with Cora appended at the end.
+            expect(turn2.volatile).toContain(
+                "Related pages:\n[m:ada] Ada | currentState: Watching\n[m:bram] Bram | currentState: Waiting\n[m:cora] Cora | currentState: Arrived",
+            );
+            // Retained threads keep t1 before t2, with t3 appended at the end.
+            expect(turn2.volatile).toContain(
+                "Open threads:\n[m:t1] First thread (open)\n[m:t2] Second thread (open)\n[m:t3] Third thread (open)",
+            );
+            // Events remain chronological (e2 before e5).
+            expect(turn2.volatile).toContain(
+                "Earlier events:\n[m:events:e2] Turn 2: Earlier\n[m:events:e5] Turn 5: Later",
+            );
+
+            if (!volatileBeforeLastUser) {
+                expect(turn2.placement?.prefixItems).toEqual([]);
+                expect(turn2.placement?.rebuilt).toBe(false);
+                expect(turn2.stable).toContain(
+                    "Current facts:\n[m:scene] Hall | present: Ada\n[m:law] Law | overview: Obey",
+                );
+            } else {
+                expect(turn2.placement?.rebuilt).toBe(false);
+                expect(turn2.stable).toBe(turn1.stable);
+            }
+        }
+    });
+});
+
+describe("per-item prefix re-verification and zero stale leaks", () => {
+    it("immediately invalidates and never resurrects suppressed, retracted, deleted, stale, or never records", async () => {
+        const messages: Message[] = [
+            { chatId: "m1", role: "user", data: "Met the ferryman at dusk." },
+            { chatId: "m2", role: "char", data: "We boarded the iron skiff." },
+            { chatId: "m3", role: "user", data: "Crossed the black river." },
+            { chatId: "m4", role: "char", data: "Arrived at the watchtower." },
+            { chatId: "m5", role: "user", data: "What lies ahead?" },
+            { chatId: "m6", role: "char", data: "The north gate stands open." },
+        ];
+        const e1 = verifiedEvent("e1", messages, ["m1", "m2"], {
+            title: "Ferry",
+            summary: "Boarded the iron skiff.",
+            createdRevision: 1,
+        });
+        const e2 = verifiedEvent("e2", messages, ["m3", "m4"], {
+            title: "River",
+            summary: "Crossed the black river.",
+            createdRevision: 2,
+        });
+        const charter = page("charter", {
+            title: "Charter",
+            contextMode: "always",
+            sections: [section("overview", "Never break the iron oath.")],
+        });
+
+        const turn1 = await selectMemory(buildSelectionInput(messages, { structured: { flowKeyLineEvents: 1 } }), {
+            events: [e1, e2],
+            pages: [charter],
+            threads: [],
+            stage: [],
+        });
+        expect(turn1.type).toBe("selected");
+        if (turn1.type !== "selected") throw new Error("Expected selected");
+        expect(turn1.placement?.prefixItems.map((i) => i.id)).toEqual(["charter", "e1"]);
+        expect(turn1.chats[0].content).toContain("Boarded the iron skiff.");
+        expect(turn1.chats[0].content).toContain("Never break the iron oath.");
+
+        const mutations: {
+            label: string;
+            messages: Message[];
+            events: (typeof e1)[];
+            pages: (typeof charter)[];
+            mustNotContain: string;
+        }[] = [
+            {
+                label: "suppressed event",
+                messages,
+                events: [{ ...e1, suppressed: true }, e2],
+                pages: [charter],
+                mustNotContain: "Boarded the iron skiff.",
+            },
+            {
+                label: "retracted event",
+                messages,
+                events: [{ ...e1, status: "retracted" }, e2],
+                pages: [charter],
+                mustNotContain: "Boarded the iron skiff.",
+            },
+            {
+                label: "deleted event",
+                messages,
+                events: [e2],
+                pages: [charter],
+                mustNotContain: "Boarded the iron skiff.",
+            },
+            {
+                label: "stale event after edited source message",
+                messages: messages.map((m) => (m.chatId === "m1" ? { ...m, data: "Edited dusk message." } : m)),
+                events: [e1, e2],
+                pages: [charter],
+                mustNotContain: "Boarded the iron skiff.",
+            },
+            {
+                label: "required page switched to never",
+                messages,
+                events: [e1, e2],
+                pages: [{ ...charter, contextMode: "never" }],
+                mustNotContain: "Never break the iron oath.",
+            },
+            {
+                label: "required page section suppressed",
+                messages,
+                events: [e1, e2],
+                pages: [{ ...charter, sections: [{ ...charter.sections[0], suppressed: true }] }],
+                mustNotContain: "Never break the iron oath.",
+            },
+        ];
+
+        for (const scenario of mutations) {
+            const next = await selectMemory(
+                buildSelectionInput(scenario.messages, {
+                    structured: { flowKeyLineEvents: 1 },
+                    placement: { previous: turn1.placement },
+                }),
+                { events: scenario.events, pages: scenario.pages, threads: [], stage: [] },
+            );
+            expect(next.type, scenario.label).toBe("selected");
+            if (next.type !== "selected") throw new Error("Expected selected");
+            expect(next.placement?.rebuilt, scenario.label).toBe(true);
+            expect(next.placement?.compactionCount, scenario.label).toBe(1);
+            const allText = `${next.chats.map((c) => c.content).join("\n")}\n${next.volatile?.content ?? ""}`;
+            expect(allText, scenario.label).not.toContain(scenario.mustNotContain);
+        }
+    });
+
+    it("invalidates immediately on mutated content (rawHash mismatch) with no duplicate stale + new values", async () => {
+        const turn1 = await placedCard(charTokenizer, {
+            maximum: 5000,
+            volatileBeforeLastUser: true,
+            lanes: [
+                {
+                    lane: "required",
+                    target: 500,
+                    items: [
+                        candidate("required", "charter", "[m:charter] Charter | overview: Old oath v1", {
+                            order: 0,
+                            tier: "longTerm",
+                            reason: "always",
+                        }),
+                    ],
+                },
+                flowLaneOf([
+                    {
+                        id: "e1",
+                        order: 0,
+                        tier: "longTerm",
+                        fullLine: "[m:flow:e1] Turn 1: Arrival: Original summary.",
+                    },
+                ]),
+            ],
+        });
+
+        // Mutate the always page body.
+        const editedPage = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    {
+                        lane: "required",
+                        target: 500,
+                        items: [
+                            candidate("required", "charter", "[m:charter] Charter | overview: Updated oath v2", {
+                                order: 0,
+                                tier: "longTerm",
+                                reason: "always",
+                            }),
+                        ],
+                    },
+                    flowLaneOf([
+                        {
+                            id: "e1",
+                            order: 0,
+                            tier: "longTerm",
+                            fullLine: "[m:flow:e1] Turn 1: Arrival: Original summary.",
+                        },
+                    ]),
+                ],
+            },
+            { previous: turn1.placement },
+        );
+        expect(editedPage.placement?.rebuilt).toBe(true);
+        expect(editedPage.stable).toContain("Updated oath v2");
+        expect(editedPage.stable).not.toContain("Old oath v1");
+        expect(editedPage.volatile).not.toContain("Old oath v1");
+
+        // Mutate the recorded event summary.
+        const editedEvent = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    {
+                        lane: "required",
+                        target: 500,
+                        items: [
+                            candidate("required", "charter", "[m:charter] Charter | overview: Updated oath v2", {
+                                order: 0,
+                                tier: "longTerm",
+                                reason: "always",
+                            }),
+                        ],
+                    },
+                    flowLaneOf([
+                        {
+                            id: "e1",
+                            order: 0,
+                            tier: "longTerm",
+                            fullLine: "[m:flow:e1] Turn 1: Arrival: Re-recorded summary.",
+                        },
+                    ]),
+                ],
+            },
+            { previous: editedPage.placement },
+        );
+        expect(editedEvent.placement?.rebuilt).toBe(true);
+        expect(editedEvent.stable).toContain("Re-recorded summary.");
+        expect(editedEvent.stable).not.toContain("Original summary.");
+        expect(editedEvent.volatile).not.toContain("Original summary.");
+    });
+
+    it("invalidates immediately when a new always page is added or required always pages are reordered", async () => {
+        const p1 = candidate("required", "p1", "[m:p1] Charter | overview: Law one", {
+            order: 0,
+            tier: "longTerm",
+            reason: "always",
+        });
+        const p2 = candidate("required", "p2", "[m:p2] Codex | overview: Law two", {
+            order: 1,
+            tier: "longTerm",
+            reason: "always",
+        });
+
+        const turn1 = await placedCard(charTokenizer, {
+            maximum: 5000,
+            volatileBeforeLastUser: true,
+            lanes: [{ lane: "required", target: 500, items: [p1] }],
+        });
+        expect(turn1.stable).toContain("Law one");
+
+        // Adding a new required `always` page must immediately invalidate and appear in `stable`.
+        const turn2 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [{ lane: "required", target: 500, items: [p1, p2] }],
+            },
+            { previous: turn1.placement },
+        );
+        expect(turn2.placement?.rebuilt).toBe(true);
+        expect(turn2.stable).toContain(
+            "Current facts:\n[m:p1] Charter | overview: Law one\n[m:p2] Codex | overview: Law two",
+        );
+
+        // Reordering stored `always` pages must invalidate and match the new stored order.
+        const turn3 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    {
+                        lane: "required",
+                        target: 500,
+                        items: [
+                            { ...p2, order: 0 },
+                            { ...p1, order: 1 },
+                        ],
+                    },
+                ],
+            },
+            { previous: turn2.placement },
+        );
+        expect(turn3.placement?.rebuilt).toBe(true);
+        expect(turn3.stable).toContain(
+            "Current facts:\n[m:p2] Codex | overview: Law two\n[m:p1] Charter | overview: Law one",
+        );
+    });
+
+    it("re-verifies an unchanged plain flow form cleanly without spurious invalidation", async () => {
+        const plainLine = "[m:flow:e1] Turn 1: Pact: Sealed the pact.";
+        const fullWithKeyLine = `${plainLine} "Swear it now." (Ada) ${"x".repeat(120)}`;
+        // Target only fits the plain form; low-water extension also blocks restoring the long key line.
+        const lanes: Lane<LaneCandidate>[] = [
+            flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: fullWithKeyLine, plainLine }], {
+                target: plainLine.length + 5,
+                titles: 0,
+            }),
+        ];
+
+        // Budget leaves room for plain form, not the 120-char key line.
+        const turn1 = await placedCard(
+            charTokenizer,
+            { maximum: 300, volatileBeforeLastUser: true, lanes },
+            { policy: { lowWaterRatio: 0.85 } },
+        );
+        expect(turn1.stable).toContain(plainLine);
+        expect(turn1.stable).not.toContain("Swear it now.");
+        expect(turn1.placement?.prefixItems[0]?.rawHash).toBe(lineHash(plainLine));
+
+        // Turn 2 with a new dynamic item keeps the pinned plain form byte-identical with rebuilt=false.
+        const turn2 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 500,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: fullWithKeyLine, plainLine },
+                            {
+                                id: "e2",
+                                order: 1,
+                                tier: "dynamic",
+                                fullLine: "[m:flow:e2] Turn 2: Dawn: Sun rose.",
+                            },
+                        ],
+                        { target: plainLine.length + 5, titles: 0 },
+                    ),
+                ],
+            },
+            { previous: turn1.placement, policy: { lowWaterRatio: 0.85 } },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.stable).toBe(turn1.stable);
+        expect(turn2.volatile).toContain("Turn 2: Dawn: Sun rose.");
+    });
+
+    it("bypasses prefix placement cleanly when placementPolicy.enabled is false", async () => {
+        const cardInput = {
+            maximum: 5000,
+            volatileBeforeLastUser: true,
+            lanes: [
+                flowLaneOf([
+                    { id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Arrival: At the gate." },
+                ]),
+            ],
+        };
+        const direct = await buildMemoryCard(charTokenizer, cardInput);
+        const disabled = await buildPlacedMemoryCard(charTokenizer, cardInput, { policy: { enabled: false } });
+        expect(disabled).toEqual(direct);
+        expect("placement" in disabled).toBe(false);
+    });
+
+    it("never sacrifices required or fails tiny-context sends, and compacts when pinned prefix would starve dynamic core lanes", async () => {
+        const charter = candidate("required", "charter", "[m:charter] Charter | overview: Permanent law", {
+            order: 0,
+            tier: "longTerm",
+            reason: "always",
+        });
+        const baselineRequired = await buildMemoryCard(charTokenizer, {
+            maximum: 5000,
+            volatileBeforeLastUser: true,
+            lanes: [{ lane: "required", target: 500, items: [charter] }],
+        });
+        if (baselineRequired.type !== "card") throw new Error("Expected card");
+
+        // Exact zero-headroom budget (only fits required alone): must succeed and match buildMemoryCard.
+        const zeroHeadroomInput = {
+            maximum: baselineRequired.tokens,
+            volatileBeforeLastUser: true,
+            lanes: [
+                { lane: "required" as const, target: 500, items: [charter] },
+                flowLaneOf([
+                    { id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Long event summary." },
+                ]),
+                {
+                    lane: "pages" as const,
+                    target: 300,
+                    items: [
+                        candidate("pages", "ada", "[m:ada] Ada | currentState: Ready", { order: 0, tier: "dynamic" }),
+                    ],
+                },
+            ],
+        };
+        const zeroCard = await placedCard(charTokenizer, zeroHeadroomInput);
+        expect(zeroCard.items.map((i) => i.id)).toEqual(["charter"]);
+        expect(zeroCard.stable).toBe(baselineRequired.stable);
+
+        // One token below required alone must refuse identically to buildMemoryCard.
+        const refusal = await buildPlacedMemoryCard(charTokenizer, {
+            ...zeroHeadroomInput,
+            maximum: baselineRequired.tokens - 1,
+        });
+        expect(refusal).toEqual(
+            await buildMemoryCard(charTokenizer, {
+                ...zeroHeadroomInput,
+                maximum: baselineRequired.tokens - 1,
+            }),
+        );
+        expect(refusal.type).toBe("requiredOverLimit");
+
+        // Dynamic core starvation check: Turn 1 pins two large flow items when pages/events are empty.
+        const bigFlow1 = `[m:flow:e1] Turn 1: First: ${"a".repeat(120)}`;
+        const bigFlow2 = `[m:flow:e2] Turn 2: Second: ${"b".repeat(120)}`;
+        const turn1 = await placedCard(charTokenizer, {
+            maximum: 700,
+            volatileBeforeLastUser: true,
+            lanes: [
+                { lane: "required", target: 500, items: [charter] },
+                flowLaneOf(
+                    [
+                        { id: "e1", order: 0, tier: "longTerm", fullLine: bigFlow1 },
+                        { id: "e2", order: 1, tier: "longTerm", fullLine: bigFlow2 },
+                    ],
+                    { target: 400, titles: 0 },
+                ),
+                { lane: "pages", target: 200, items: [] },
+                { lane: "events", target: 200, items: [] },
+            ],
+        });
+        expect(turn1.placement?.prefixFlowCount).toBe(2);
+
+        // Turn 2: both pages and events now have core candidates needing ~275 tokens; pinned prefix (~530 tokens)
+        // cannot leave enough headroom under maximum=700 -> must fall back to compaction instead of starving pages/events.
+        const turn2 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 700,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    { lane: "required", target: 500, items: [charter] },
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: bigFlow1 },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: bigFlow2 },
+                        ],
+                        { target: 180, titles: 0 },
+                    ),
+                    {
+                        lane: "pages",
+                        target: 200,
+                        items: [
+                            candidate("pages", "ada", `[m:ada] Ada | currentState: ${"c".repeat(110)}`, {
+                                order: 0,
+                                tier: "dynamic",
+                            }),
+                        ],
+                    },
+                    {
+                        lane: "events",
+                        target: 200,
+                        items: [
+                            candidate("events", "e9", `[m:events:e9] Turn 9: Climax: ${"d".repeat(100)}`, {
+                                order: 8,
+                                tier: "dynamic",
+                            }),
+                        ],
+                    },
+                ],
+            },
+            { previous: turn1.placement },
+        );
+        expect(turn2.placement?.rebuilt).toBe(true);
+        expect(turn2.items.some((i) => i.id === "charter")).toBe(true);
+        expect(turn2.items.some((i) => i.lane === "pages" && i.id === "ada")).toBe(true);
+        expect(turn2.items.some((i) => i.lane === "events" && i.id === "e9")).toBe(true);
+
+        // When pages/events targets are 0, their candidates do not demand core headroom and fast reuse holds.
+        const turn2ZeroTargets = await placedCard(
+            charTokenizer,
+            {
+                maximum: 700,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    { lane: "required", target: 500, items: [charter] },
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: bigFlow1 },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: bigFlow2 },
+                        ],
+                        { target: 400, titles: 0 },
+                    ),
+                    {
+                        lane: "pages",
+                        target: 0,
+                        items: [
+                            candidate("pages", "ada", `[m:ada] Ada | currentState: ${"c".repeat(200)}`, {
+                                order: 0,
+                                tier: "dynamic",
+                            }),
+                        ],
+                    },
+                    {
+                        lane: "events",
+                        target: 0,
+                        items: [
+                            candidate("events", "e9", `[m:events:e9] Turn 9: Climax: ${"d".repeat(200)}`, {
+                                order: 8,
+                                tier: "dynamic",
+                            }),
+                        ],
+                    },
+                ],
+            },
+            { previous: turn1.placement },
+        );
+        expect(turn2ZeroTargets.placement?.rebuilt).toBe(false);
+        expect(turn2ZeroTargets.stable).toBe(turn1.stable);
+    });
+});
+
+describe("staging, batch flush, flow count watermarks, and low-water headroom", () => {
+    it("holds stable byte-identical while staging newly settled flow items and avoids flow/events duplicates", async () => {
+        const makeLanes = (settledCount: number): Lane<LaneCandidate>[] => {
+            const evs = Array.from({ length: settledCount + 1 }, (_, i) => ({
+                id: `e${i + 1}`,
+                order: i,
+                tier: (i < settledCount ? "longTerm" : "dynamic") as MemoryTier,
+                fullLine: `[m:flow:e${i + 1}] Turn ${i + 1}: Event ${i + 1}: Summary ${i + 1}.`,
+            }));
+            return [
+                flowLaneOf(evs, { target: 2000, titles: 0 }),
+                {
+                    lane: "events",
+                    target: 1000,
+                    items: [
+                        // Duplicate of pinned e1 AND duplicate of staged e2 must BOTH be deduplicated out of events.
+                        candidate("events", "e1", "[m:events:e1] Turn 1: Event 1: Summary 1.", {
+                            order: 0,
+                            tier: "dynamic",
+                            score: 0.95,
+                        }),
+                        candidate("events", "e2", "[m:events:e2] Turn 2: Event 2: Summary 2.", {
+                            order: 1,
+                            tier: "dynamic",
+                            score: 0.9,
+                        }),
+                        candidate("events", "e0", "[m:events:e0] Turn 0: Ancient: Old event.", {
+                            order: -1,
+                            tier: "dynamic",
+                            score: 0.85,
+                        }),
+                    ],
+                },
+            ];
+        };
+
+        const policy: Partial<PlacementPolicy> = { prefixFlushItems: 3, prefixFlushTokens: 5000 };
+
+        // Turn 1: e1 is longTerm (committed to stable), e2 is dynamic.
+        const t1 = await placedCard(
+            charTokenizer,
+            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(1) },
+            { policy },
+        );
+        expect(t1.placement?.rebuilt).toBe(true);
+        expect(t1.placement?.compactionCount).toBe(0);
+        expect(t1.stable).toContain("[m:flow:e1]");
+
+        // Turn 2: e2 settles (stagedCount=1 < 3) -> fast reuse! stable byte-identical, e2 staged in volatile.
+        const t2 = await placedCard(
+            charTokenizer,
+            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(2) },
+            { previous: t1.placement, policy },
+        );
+        expect(t2.placement?.rebuilt).toBe(false);
+        expect(t2.placement?.compactionCount).toBe(0);
+        expect(t2.stable).toBe(t1.stable);
+        expect(t2.volatile).toContain("[m:flow:e2]");
+        expect(t2.volatile).toContain("[m:flow:e3]");
+        // Neither pinned e1 nor staged e2 may appear again in events lane; e0 still appears.
+        expect(t2.items.filter((i) => i.lane === "events").map((i) => i.id)).toEqual(["e0"]);
+
+        // Turn 3: e3 settles (stagedCount=2 < 3) -> still fast reuse, stable byte-identical.
+        const t3 = await placedCard(
+            charTokenizer,
+            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(3) },
+            { previous: t2.placement, policy },
+        );
+        expect(t3.placement?.rebuilt).toBe(false);
+        expect(t3.placement?.compactionCount).toBe(0);
+        expect(t3.stable).toBe(t1.stable);
+        expect(t3.volatile).toContain("[m:flow:e2]");
+        expect(t3.volatile).toContain("[m:flow:e3]");
+
+        // Turn 4: e4 settles (stagedCount=3 === prefixFlushItems) -> single batch flush absorbs e2, e3, e4 into stable.
+        const t4 = await placedCard(
+            charTokenizer,
+            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(4) },
+            { previous: t3.placement, policy },
+        );
+        expect(t4.placement?.rebuilt).toBe(true);
+        expect(t4.placement?.compactionCount).toBe(1);
+        expect(t4.stable).toContain("[m:flow:e1]");
+        expect(t4.stable).toContain("[m:flow:e2]");
+        expect(t4.stable).toContain("[m:flow:e3]");
+        expect(t4.stable).toContain("[m:flow:e4]");
+        expect(t4.volatile).not.toContain("[m:flow:e4]");
+        expect(t4.volatile).toContain("[m:flow:e5]");
+    });
+
+    it("triggers a single batch flush when staged tokens reach prefixFlushTokens", async () => {
+        const policy: Partial<PlacementPolicy> = { prefixFlushItems: 20, prefixFlushTokens: 300 };
+        const t1 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Start." }], {
+                        titles: 0,
+                    }),
+                ],
+            },
+            { policy },
+        );
+
+        // One medium staged item (180 chars < 300): stays on fast reuse.
+        const medium = `[m:flow:e2] Turn 2: ${"m".repeat(160)}`;
+        const t2 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Start." },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: medium },
+                        ],
+                        { titles: 0 },
+                    ),
+                ],
+            },
+            { previous: t1.placement, policy },
+        );
+        expect(t2.placement?.rebuilt).toBe(false);
+        expect(t2.placement?.compactionCount).toBe(0);
+        expect(t2.stable).toBe(t1.stable);
+
+        // Second medium staged item pushes stagedTokens >= 300 -> triggers batch flush.
+        const medium2 = `[m:flow:e3] Turn 3: ${"n".repeat(160)}`;
+        const t3 = await placedCard(
+            charTokenizer,
+            {
+                maximum: 5000,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Start." },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: medium },
+                            { id: "e3", order: 2, tier: "longTerm", fullLine: medium2 },
+                        ],
+                        { titles: 0 },
+                    ),
+                ],
+            },
+            { previous: t2.placement, policy },
+        );
+        expect(t3.placement?.rebuilt).toBe(true);
+        expect(t3.placement?.compactionCount).toBe(1);
+        expect(t3.stable).toContain("[m:flow:e2]");
+        expect(t3.stable).toContain("[m:flow:e3]");
+    });
+
+    it("batch-evicts oldest optional flow items from high-water to low-water in one sweep instead of 1-by-1 sliding", async () => {
+        const makeFlow = (count: number) =>
+            flowLaneOf(
+                Array.from({ length: count }, (_, i) => ({
+                    id: `e${i + 1}`,
+                    order: i,
+                    tier: "longTerm" as MemoryTier,
+                    fullLine: `[m:flow:e${i + 1}] Turn ${i + 1}: Step ${i + 1}.`,
+                })),
+                { target: 20000, titles: 0 },
+            );
+
+        // Small policy override: high=10, low=6, flushItems=10 (so only count watermark triggers compaction).
+        const policy: Partial<PlacementPolicy> = {
+            flowHighWaterCount: 10,
+            flowLowWaterCount: 6,
+            prefixFlushItems: 10,
+            prefixFlushTokens: 50000,
+        };
+
+        // Start with 9 items -> commits all 9 into stable.
+        let snap: PlacementSnapshot | undefined;
+        const t9 = await placedCard(
+            charTokenizer,
+            { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(9)] },
+            { policy },
+        );
+        expect(t9.placement?.prefixFlowCount).toBe(9);
+        snap = t9.placement;
+
+        // Turn 10 (totalFlowCount = 10 <= 10): still fast reuse, stable byte-identical.
+        const t10 = await placedCard(
+            charTokenizer,
+            { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(10)] },
+            { previous: snap, policy },
+        );
+        expect(t10.placement?.rebuilt).toBe(false);
+        expect(t10.stable).toBe(t9.stable);
+        snap = t10.placement;
+
+        // Turn 11 (totalFlowCount = 11 > 10): ONE batch sweep drops e1..e5 and commits e6..e11 (6 items).
+        const t11 = await placedCard(
+            charTokenizer,
+            { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(11)] },
+            { previous: snap, policy },
+        );
+        expect(t11.placement?.rebuilt).toBe(true);
+        expect(t11.placement?.compactionCount).toBe(1);
+        expect(t11.placement?.prefixFlowCount).toBe(6);
+        expect(t11.placement?.prefixItems.map((i) => i.id)).toEqual(["e11", "e10", "e9", "e8", "e7", "e6"]);
+        snap = t11.placement;
+
+        // Turns 12..15 (totalFlowCount 7..10 <= 10): ZERO rebuilds, stable stays byte-identical!
+        for (const n of [12, 13, 14, 15]) {
+            const tn = await placedCard(
+                charTokenizer,
+                { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(n)] },
+                { previous: snap, policy },
+            );
+            expect(tn.placement?.rebuilt, `turn ${n}`).toBe(false);
+            expect(tn.placement?.compactionCount, `turn ${n}`).toBe(1);
+            expect(tn.stable, `turn ${n}`).toBe(t11.stable);
+            snap = tn.placement;
+        }
+
+        // Default 200 -> 160 sweep check: 200 candidates on initial compact immediately sweep down to 160.
+        const big = await placedCard(charTokenizer, {
+            maximum: 500000,
+            volatileBeforeLastUser: true,
+            lanes: [makeFlow(200)],
+        });
+        expect(big.placement?.prefixFlowCount).toBe(160);
+        expect(big.placement?.prefixItems.some((i) => i.id === "e41")).toBe(true);
+        expect(big.placement?.prefixItems.some((i) => i.id === "e40")).toBe(false);
+    });
+
+    it("enforces low-water headroom during compaction and protects evidence-dependent flow items from overflow trimming", async () => {
+        // 1. Extension and lending cap at lowWaterRatio (0.7) so compaction leaves headroom below maximum.
+        const evs = Array.from({ length: 10 }, (_, i) => ({
+            id: `e${i + 1}`,
+            order: i,
+            tier: "longTerm" as MemoryTier,
+            fullLine: `[m:flow:e${i + 1}] Turn ${i + 1}: ${"z".repeat(70)}`,
+        }));
+        const maximum = 1000;
+        const compacted = await placedCard(
+            charTokenizer,
+            {
+                maximum,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    // Small flow target so extension would normally fill 100% of maximum without lowWaterRatio.
+                    flowLaneOf(evs, { target: 200, titles: 0 }),
+                    {
+                        lane: "pages",
+                        target: 100,
+                        items: [
+                            candidate("pages", "p1", `[m:p1] One | info: ${"p".repeat(60)}`, {
+                                order: 0,
+                                tier: "dynamic",
+                                score: 0.9,
+                            }),
+                            candidate("pages", "p2", `[m:p2] Two | info: ${"q".repeat(120)}`, {
+                                order: 1,
+                                tier: "dynamic",
+                                score: 0.8,
+                            }),
+                        ],
+                    },
+                ],
+            },
+            { policy: { lowWaterRatio: 0.7 } },
+        );
+        // Must leave significant headroom below maximum (well under 1000).
+        expect(compacted.tokens).toBeLessThan(820);
+
+        // 2. trimOverflowPrefixFlow: when core rounds push total past lowWaterMax, oldest prefix flow items
+        // are trimmed, EXCEPT one required by an admitted evidence item (no dangling evidence dependency),
+        // and spend/excluded stay consistent.
+        const depFlow = `[m:flow:e1] Turn 1: Crucial: ${"a".repeat(80)}`;
+        const freeFlow = `[m:flow:e2] Turn 2: Dispensable: ${"b".repeat(80)}`;
+        const newestFlow = `[m:flow:e3] Turn 3: Latest: ${"c".repeat(80)}`;
+        const evidenceItem = candidate("evidence", "m1", `[m:evidence:m1] user: "Crucial quote"`, {
+            order: 0,
+            tier: "dynamic",
+            score: 0.85,
+            requires: itemKey({ lane: "events", id: "e1" }),
+        });
+
+        const trimmed = await placedCard(
+            charTokenizer,
+            {
+                maximum: 650,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: depFlow },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: freeFlow },
+                            { id: "e3", order: 2, tier: "longTerm", fullLine: newestFlow },
+                        ],
+                        { target: 400, titles: 0 },
+                    ),
+                    { lane: "evidence", target: 200, items: [evidenceItem] },
+                ],
+            },
+            { policy: { lowWaterRatio: 0.65 } },
+        );
+
+        // Evidence m1 was admitted because e1 satisfied its `requires` -> e1 MUST NOT be trimmed while m1 remains.
+        expect(trimmed.items.some((i) => i.lane === "evidence" && i.id === "m1")).toBe(true);
+        expect(trimmed.items.some((i) => i.lane === "flow" && i.id === "e1")).toBe(true);
+        // Free older prefix flow item e2 is trimmed to hit low-water and recorded in excluded with updated spend.
+        expect(trimmed.items.some((i) => i.lane === "flow" && i.id === "e2")).toBe(false);
+        expect(trimmed.excluded.some((e) => e.lane === "flow" && e.id === "e2" && e.reason === "budget")).toBe(true);
+        const flowSpend = trimmed.spend.find((row) => row.lane === "flow")!.spent;
+        const expectedFlowSpent = trimmed.items.filter((i) => i.lane === "flow").reduce((sum, i) => sum + i.tokens, 0);
+        expect(flowSpend).toBe(expectedFlowSpent);
+    });
+
+    it("keeps events compacted out of flow retrievable via the events search lane when queried", async () => {
+        const messages: Message[] = [];
+        const events = [];
+        for (let i = 1; i <= 12; i++) {
+            const uId = `u${i}`;
+            const aId = `a${i}`;
+            messages.push(
+                { chatId: uId, role: "user", data: i === 1 ? "Found the emerald compass." : `Turn ${i} user step.` },
+                { chatId: aId, role: "char", data: i === 1 ? "We hid the emerald compass." : `Turn ${i} char reply.` },
+            );
+            events.push(
+                verifiedEvent(`e${i}`, messages, [uId, aId], {
+                    title: i === 1 ? "Emerald Compass" : `Step ${i}`,
+                    summary: i === 1 ? "Hid the emerald compass beneath the oak." : `Completed step ${i}.`,
+                    createdRevision: i,
+                }),
+            );
+        }
+        // Final turn inside raw window asks about the earliest compacted event ("remember").
+        messages.push(
+            { chatId: "u13", role: "user", data: "Remember what happened to the emerald compass?" },
+            { chatId: "a13", role: "char", data: "Let me recall." },
+        );
+
+        const vectors: Record<string, number[]> = {
+            "Remember what happened to the emerald compass?": [1, 0, 0],
+            "Let me recall.": [0.9, 0.1, 0],
+            "Hid the emerald compass beneath the oak.": [0.98, 0.02, 0],
+        };
+        for (let i = 2; i <= 12; i++) {
+            vectors[`Completed step ${i}.`] = [0, 1, 0];
+        }
+
+        const selected = await selectMemory(
+            buildSelectionInput(messages, {
+                vectors,
+                structured: {
+                    windowTurns: 1,
+                    flowKeyLineEvents: 1,
+                    flowEvents: 0,
+                    laneTargets: { flow: 2500, pages: 0, events: 800, evidence: 0, threads: 0 },
+                },
+                placement: {
+                    policy: { flowHighWaterCount: 8, flowLowWaterCount: 4 },
+                },
+            }),
+            { events, pages: [], threads: [], stage: [] },
+        );
+
+        expect(selected.type).toBe("selected");
+        if (selected.type !== "selected") throw new Error("Expected selected");
+        // e1 was compacted out of flow (only newest 4 kept in flow: e12..e9).
+        expect(selected.items.some((i) => i.lane === "flow" && i.id === "e1")).toBe(false);
+        expect(selected.items.filter((i) => i.lane === "flow" && i.reason === "timeline").map((i) => i.id)).toEqual([
+            "e12",
+            "e11",
+            "e10",
+            "e9",
+        ]);
+        // Yet e1 is STILL retrieved via the `events` search lane!
+        expect(selected.items.some((i) => i.lane === "events" && i.id === "e1")).toBe(true);
+        expect(selected.volatile?.content).toContain("Hid the emerald compass beneath the oak.");
+    });
+
+    it("preserves placement integrity across second-pass evidence rebuild without duplicating items", async () => {
+        const messages: Message[] = [
+            { chatId: "m1", role: "user", data: "First covered turn." },
+            { chatId: "m2", role: "char", data: "First covered reply." },
+            { chatId: "m3", role: "user", data: `Amber compass clue.\n\n${"x".repeat(700)}` },
+            { chatId: "m4", role: "char", data: `Amber compass shines.\n\n${"y".repeat(700)}` },
+            { chatId: "m5", role: "user", data: "Amber compass" },
+            { chatId: "m6", role: "char", data: "Amber compass" },
+        ];
+        const e1 = verifiedEvent("e1", messages, ["m1", "m2"], {
+            title: "Arrival",
+            summary: "Arrived at the stone pier.",
+            createdRevision: 1,
+        });
+        const charter = page("charter", {
+            title: "Charter",
+            contextMode: "always",
+            sections: [section("overview", "Keep the lighthouse lit.")],
+        });
+
+        // First selection (no previous): trims m3/m4, runs second pass to add evidence for m3, builds placement cleanly.
+        const first = await selectMemory(
+            buildSelectionInput(messages, {
+                maxContextTokens: 1400,
+                memoryTokens: 800,
+                structured: {
+                    flowKeyLineEvents: 0,
+                    laneTargets: { flow: 300, pages: 0, events: 0, evidence: 300, threads: 0 },
+                },
+            }),
+            { events: [e1], pages: [charter], threads: [], stage: [] },
+        );
+        expect(first.type).toBe("selected");
+        if (first.type !== "selected") throw new Error("Expected selected");
+        expect(first.gapTokens).toBeGreaterThan(0);
+        expect(first.items.some((i) => i.lane === "evidence")).toBe(true);
+        expect(first.placement?.prefixItems.map((i) => i.id)).toEqual(["charter", "e1"]);
+        expect(first.placement?.laneOrders.evidence?.length).toBeGreaterThan(0);
+
+        // Second selection with `previous: first.placement` also triggers Pass 2 and must reuse stable without duplicates.
+        const second = await selectMemory(
+            buildSelectionInput(messages, {
+                maxContextTokens: 1400,
+                memoryTokens: 800,
+                structured: {
+                    flowKeyLineEvents: 0,
+                    laneTargets: { flow: 300, pages: 0, events: 0, evidence: 300, threads: 0 },
+                },
+                placement: { previous: first.placement },
+            }),
+            { events: [e1], pages: [charter], threads: [], stage: [] },
+        );
+        expect(second.type).toBe("selected");
+        if (second.type !== "selected") throw new Error("Expected selected");
+        expect(second.placement?.rebuilt).toBe(false);
+        expect(second.chats[0].content).toBe(first.chats[0].content);
+        expect(second.items.some((i) => i.lane === "evidence")).toBe(true);
+        const itemKeys = second.items.map((i) => placementItemKey(i.lane, i.id, i.reason));
+        expect(new Set(itemKeys).size).toBe(itemKeys.length);
+    });
+});
+
+describe("fast-reuse edge cases and regression guards", () => {
+    it("falls through to batch compaction instead of silently dropping a newly settled staged flow item during fast-path recount trimming", async () => {
+        const e1Line = "[m:flow:e1] Turn 1: Oldest settled event summary.";
+        const e2Line = "[m:flow:e2] Turn 2: Newest settled event summary.";
+
+        const turn1 = await placedCard(charTokenizer, {
+            maximum: 5000,
+            volatileBeforeLastUser: true,
+            lanes: [flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: e1Line }], { titles: 0 })],
+        });
+        expect(turn1.placement?.prefixItems.map((i) => i.id)).toEqual(["e1"]);
+
+        // Fast-path frame cost is `stable.length + "Recent events:".length` (no newline when heading is empty).
+        // Rendering `"Recent events:\n" + e2Line` adds 1 character (`\n`), so `maximum = fastFrameCost + e2Line.length`
+        // passes spendLanes but exceeds `maximum` by 1 token in the recount trim loop.
+        // Fast reuse must NOT pop newly settled `e2` and return `rebuilt: false`; it must fall through to compaction
+        // so the newer settled event `e2` is never silently lost behind older pinned `e1`.
+        const exactTightMax = turn1.stable.length + "Recent events:".length + e2Line.length;
+        const turn2 = await placedCard(
+            charTokenizer,
+            {
+                maximum: exactTightMax,
+                volatileBeforeLastUser: true,
+                lanes: [
+                    flowLaneOf(
+                        [
+                            { id: "e1", order: 0, tier: "longTerm", fullLine: e1Line },
+                            { id: "e2", order: 1, tier: "longTerm", fullLine: e2Line },
+                        ],
+                        { target: 500, titles: 0 },
+                    ),
+                ],
+            },
+            { previous: turn1.placement },
+        );
+
+        expect(turn2.items.some((i) => i.lane === "flow" && i.id === "e2")).toBe(true);
+        expect(turn2.placement?.rebuilt).toBe(true);
+    });
+
+    it("does not trigger spurious compaction loops when only a flow title is pinned in previous.prefixItems", async () => {
+        const e1Full = `[m:flow:e1] Turn 1: Old: ${"x".repeat(260)}`;
+        const e1Title = "[m:flow:e1] Turn 1: Old";
+        const e2Full = "[m:flow:e2] Turn 2: Recent: Short.";
+        const lanes: Lane<LaneCandidate>[] = [
+            flowLaneOf(
+                [
+                    { id: "e1", order: 0, tier: "longTerm", fullLine: e1Full, titleLine: e1Title },
+                    { id: "e2", order: 1, tier: "dynamic", fullLine: e2Full },
+                ],
+                { target: 60, titles: 5 },
+            ),
+        ];
+
+        // Turn 1: e2 fits full (dynamic), e1 full is too large so e1 enters as a pinned longTerm title (`reason: "recent"`).
+        const turn1 = await placedCard(charTokenizer, {
+            maximum: 360,
+            volatileBeforeLastUser: true,
+            lanes,
+        });
+        expect(turn1.placement?.prefixItems).toHaveLength(1);
+        expect(turn1.placement?.prefixItems[0]).toMatchObject({ id: "e1", lane: "flow", reason: "recent" });
+        expect(turn1.placement?.compactionCount).toBe(0);
+
+        // Turn 2 with identical inputs must reuse the committed prefix without spurious compaction.
+        const turn2 = await placedCard(
+            charTokenizer,
+            { maximum: 360, volatileBeforeLastUser: true, lanes },
+            { previous: turn1.placement },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.placement?.compactionCount).toBe(0);
+        expect(turn2.stable).toBe(turn1.stable);
+    });
+
+    it("does not trigger spurious compaction loops when an always page is pinned and an older flow item never fit budget", async () => {
+        const charter = candidate("required", "charter", "[m:charter] Charter | overview: Rules", {
+            order: 0,
+            tier: "longTerm",
+            reason: "always",
+        });
+        const hugeFlow = `[m:flow:e1] Turn 1: Huge: ${"y".repeat(400)}`;
+        const lanes: Lane<LaneCandidate>[] = [
+            { lane: "required", target: 500, items: [charter] },
+            flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: hugeFlow }], { target: 50, titles: 0 }),
+        ];
+
+        const turn1 = await placedCard(charTokenizer, {
+            maximum: 300,
+            volatileBeforeLastUser: true,
+            lanes,
+        });
+        expect(turn1.placement?.prefixItems.map((i) => i.id)).toEqual(["charter"]);
+        expect(turn1.placement?.compactionCount).toBe(0);
+
+        // Turn 2 with identical inputs must keep fast reuse instead of incrementing compactionCount every turn.
+        const turn2 = await placedCard(
+            charTokenizer,
+            { maximum: 300, volatileBeforeLastUser: true, lanes },
+            { previous: turn1.placement },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.placement?.compactionCount).toBe(0);
+        expect(turn2.stable).toBe(turn1.stable);
+    });
+});

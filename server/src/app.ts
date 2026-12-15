@@ -76,6 +76,7 @@ import { createVertexTokenCache } from "./llm/vertexToken.ts";
 import { createEmbeddings } from "./prompt/embeddings.ts";
 import type { HypaV3SeparatorLimits } from "./prompt/memory/host.ts";
 import { createMemoryTasks, type MemoryTaskLimits, type MemoryTasks } from "./prompt/memory/memoryTasks.ts";
+import { createPlacementStore } from "./prompt/memory/structured/placementState.ts";
 import { reconcileMessageChanges } from "./prompt/memory/structured/reconcile.ts";
 import { createSharedScriptCache } from "./prompt/scripts.ts";
 import { createInlayImageCache } from "./prompt/inlayImages.ts";
@@ -764,6 +765,7 @@ export function createServerContext(options: {
     const runnerMemoryTasks: MemoryTaskService | null =
         options.memoryTasks === "disabled" ? null : (options.memoryTasks ?? memoryTasks);
     const manualMemoryTasks = memoryTasks !== null && runnerMemoryTasks === memoryTasks;
+    const memoryPlacement = createPlacementStore();
     const runnerDeps: GenerationRunnerDeps = {
         store: resources,
         kinds: resourceKinds,
@@ -782,6 +784,7 @@ export function createServerContext(options: {
         push,
         completionHolds,
         diagnostics,
+        memoryPlacement,
         ...(options.generationRandom ? { random: options.generationRandom } : {}),
         ...(options.generationEffectClock ? { effectClock: options.generationEffectClock } : {}),
         ...(options.generationHypaV3SeparatorLimits
@@ -793,6 +796,12 @@ export function createServerContext(options: {
     const defaultRunner = createGenerationRunner(runnerDeps);
     // A chat's records follow its messages whether or not a service runs the writer.
     resources.onMessagesChanged((notice) => reconcileMessageChanges(resources, notice));
+    resources.onChatInvalidated((notice) => memoryPlacement.invalidateChat(notice.characterId, notice.id));
+    changeFeed.subscribe((event) => {
+        if (event.type === "epoch" && event.epoch === resources.epoch()) {
+            memoryPlacement.clear();
+        }
+    });
     if (memoryTasks) {
         // After the live-update sockets' listener, so the clients get the `epoch` frame before any
         // status of the new registry. A superseded epoch (a newer one was published inside this

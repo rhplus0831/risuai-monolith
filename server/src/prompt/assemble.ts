@@ -89,6 +89,7 @@ import {
 } from "./memory/hypav3.ts";
 import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
 import { itemTag } from "./memory/structured/card.ts";
+import type { PlacementPolicy, PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { quietThreads } from "./memory/structured/quietThreads.ts";
 import { automaticRerecords } from "./memory/structured/reconcile.ts";
 import {
@@ -326,6 +327,11 @@ export type AssemblyMemoryJob = {
          * person's one start may hold up a send.
          */
         recordGap(input: StructuredMemoryTaskInput): Promise<number | null>;
+        /** Optional previous placement snapshot and policy overrides for prefix reuse and order stability. */
+        placement?: {
+            previous?: PlacementSnapshot;
+            policy?: Partial<PlacementPolicy>;
+        };
     };
 };
 
@@ -373,6 +379,8 @@ export type AssembledPrompt =
           memoryTask?: MemoryTaskHandOff;
           /** A selection deferred record texts; independent of writer due-ness. */
           memoryVectorWarm?: MemoryTaskBase;
+          /** Structured Memory placement snapshot to commit only after a successful send. */
+          memoryPlacement?: PlacementSnapshot;
       }
     /** The `start` trigger's `stopSending`: the send ends quietly. */
     | { type: "stopped" }
@@ -727,6 +735,7 @@ async function structuredMemoryStep(
                 maxContextTokens,
                 continueMessageId,
                 tooMuchToken: TOO_MUCH_TOKEN,
+                ...(writer.placement ? { placement: writer.placement } : {}),
             },
             stored,
         );
@@ -2061,6 +2070,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     const protectedEntries = new Set<OpenAIChat>();
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
+    let memoryPlacement: PlacementSnapshot | undefined;
     /** What the Structured Memory step has to say on the reply (`generationInfo.memory`). */
     let memoryReceipt: MemoryReceipt | undefined;
     /** The card's volatile part that the prompt takes apart from the history, placed once it is formatted. */
@@ -2110,6 +2120,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 memoryVolatile = selected.volatile;
                 memoryTask = step.memoryTask;
                 memoryVectorWarm = step.memoryVectorWarm;
+                memoryPlacement = selected.placement;
                 memoryReceipt = step.receipt;
                 memoryRun = {
                     kind: "structuredMemory",
@@ -2924,6 +2935,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         ...(memoryBlock ? { memoryBlock } : {}),
         ...(memoryTask ? { memoryTask } : {}),
         ...(memoryVectorWarm ? { memoryVectorWarm } : {}),
+        ...(memoryPlacement ? { memoryPlacement } : {}),
     };
 }
 

@@ -123,8 +123,24 @@ export function itemKey({ lane, id }: Pick<LaneItem, "lane" | "id">): string {
  *
  * `included` is in admission order. Unadmitted candidates are `budget`, restricted in timeline flow to
  * its final title window. Full flow lines and events items never show the same event in full twice.
+ *
+ * Optional `extensionMaximum` caps key-line restoration and timeline extension below `maximum` so
+ * compaction can leave prefix headroom without sacrificing core lane targets or non-flow lending.
+ * Optional `preAdmitted` seeds already-pinned prefix items into deduplication (`keys`, `fullFlow`,
+ * `row.run`), dependency satisfaction (`satisfied`), and per-lane `limit` counts without charging
+ * their tokens against `maximum` (which already excludes their frame cost).
  */
-export function spendLanes({ maximum, lanes }: { maximum: number; lanes: readonly Lane[] }): {
+export function spendLanes({
+    maximum,
+    lanes,
+    extensionMaximum,
+    preAdmitted,
+}: {
+    maximum: number;
+    lanes: readonly Lane[];
+    extensionMaximum?: number;
+    preAdmitted?: readonly LaneItem[];
+}): {
     included: LaneItem[];
     excluded: ExcludedItem[];
     spend: LaneSpend[];
@@ -136,16 +152,38 @@ export function spendLanes({ maximum, lanes }: { maximum: number; lanes: readonl
     );
     type Row = (typeof rows)[number];
 
+    const extMax = extensionMaximum === undefined ? maximum : Math.min(maximum, extensionMaximum);
     const included: LaneItem[] = [];
     const keys = new Set<string>();
     const satisfied = new Set<string>();
     const fullFlow = new Set<string>();
     let total = 0;
+
+    if (preAdmitted) {
+        for (const item of preAdmitted) {
+            const key = itemKey(item);
+            keys.add(key);
+            satisfied.add(key);
+            const row = rows.find(({ lane }) => lane.lane === item.lane);
+            if (row) {
+                row.admitted++;
+                if (item.lane === "flow" && item.reason === "timeline") {
+                    row.run.add(item.id);
+                }
+            }
+            if (item.lane === "flow" && item.reason === "timeline") {
+                fullFlow.add(item.id);
+                satisfied.add(itemKey({ lane: "events", id: item.id }));
+            }
+        }
+    }
+
     const timeline = ({ lane }: Row) => lane.lane === "flow" && lane.flow?.timeline === true;
     const titleWindow = ({ lane, run }: Row) => lane.items.filter(({ id }) => !run.has(id)).slice(0, lane.flow!.titles);
-    const admissible = ({ lane, admitted }: Row, item: LaneItem, replaced?: LaneItem) =>
+    const admissible = ({ lane, admitted }: Row, item: LaneItem, replaced?: LaneItem, budgetLimit = maximum) =>
         lane.target > 0 &&
-        total + item.tokens - (replaced?.tokens ?? 0) <= maximum &&
+        !(replaced === undefined && keys.has(itemKey(item))) &&
+        total + item.tokens - (replaced?.tokens ?? 0) <= budgetLimit &&
         (lane.limit === undefined || admitted - (replaced ? 1 : 0) < lane.limit) &&
         !(item.lane === "events" && fullFlow.has(item.id)) &&
         (item.requires === undefined || satisfied.has(item.requires));
@@ -214,7 +252,7 @@ export function spendLanes({ maximum, lanes }: { maximum: number; lanes: readonl
             const admitted = included[index];
             if (!admitted || admitted.line === item.line) continue;
             const difference = item.tokens - admitted.tokens;
-            if (total + difference > maximum) continue;
+            if (total + difference > extMax) continue;
             included[index] = { ...admitted, line: item.line, tokens: item.tokens };
             total += difference;
             row.spent += difference;
@@ -225,7 +263,7 @@ export function spendLanes({ maximum, lanes }: { maximum: number; lanes: readonl
             const titleIndex = included.findIndex((title) => itemKey(title) === itemKey(candidate));
             const title = titleIndex < 0 ? undefined : included[titleIndex];
             // Check the net cost before touching the title: a failed upgrade leaves it in place.
-            const item = fullForm(candidate, (form) => admissible(row, form, title));
+            const item = fullForm(candidate, (form) => admissible(row, form, title, extMax));
             if (!item) break;
             const previousTitles = new Set(titleWindow(row).map(({ id }) => id));
             if (title) {
@@ -238,7 +276,9 @@ export function spendLanes({ maximum, lanes }: { maximum: number; lanes: readonl
             }
             admitFull(row, item);
             for (const nextTitle of titleWindow(row)) {
-                if (!previousTitles.has(nextTitle.id) && admissible(row, nextTitle)) admit(row, nextTitle);
+                if (!previousTitles.has(nextTitle.id) && admissible(row, nextTitle, undefined, extMax)) {
+                    admit(row, nextTitle);
+                }
             }
         }
     }

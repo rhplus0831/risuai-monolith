@@ -1,6 +1,11 @@
 import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
 import { continueTurn } from "../../../shared/eligibleHistory.ts";
-import { STRUCTURED_MEMORY_ALGORITHM, type StructuredMemoryStage } from "../../../shared/structuredMemory.ts";
+import { selectedHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import {
+    normalizeStructuredMemorySettings,
+    STRUCTURED_MEMORY_ALGORITHM,
+    type StructuredMemoryStage,
+} from "../../../shared/structuredMemory.ts";
 import type { RerollAttemptWrite } from "../data/chatStore.ts";
 import {
     candidateOf,
@@ -125,6 +130,7 @@ import type { MemoryHost } from "./memory/host.ts";
 import { recordGapInJob } from "./memory/structured/recordJob.ts";
 import { shareRecordEmbeddingAllowance } from "./memory/structured/retrieve.ts";
 import { readMemoryRecords } from "./memory/structured/step.ts";
+import type { PlacementScopeKey } from "./memory/structured/placementState.ts";
 import { runEmotionMode, runInlayScreen } from "./postProcess.ts";
 import { createScriptProcessor } from "./scripts.ts";
 import { localModelRefusal } from "./transformers.ts";
@@ -1597,11 +1603,21 @@ async function runSpeaker(arg: {
                 fromChain: arg.fromChain,
                 chatAdditionalTokens: arg.chatAdditonalTokens,
             });
+        const preview = job.kind === "preview" || job.kind === "previewPrompt";
+        const placementScope: PlacementScopeKey = {
+            chaId: characterId,
+            chatId,
+            epoch: store.epoch(),
+            settingsFingerprint: memorySettingsFingerprint(scope),
+            modelKey: getGenerationModelString(db),
+            volatileBeforeLastUser: normalizeStructuredMemorySettings(selectedHypaV3Preset(db)?.settings.structured)
+                .volatileBeforeLastUser,
+        };
         // The memory steps' side of the job: its kind, the task service, the gap question, the writer
         // lease, the `memoryProgress` runs, the chat's sources, and Structured Memory's records and gap run.
         const memoryJob: AssemblyMemoryJob = {
             vectorInput: memoryTaskBase,
-            preview: job.kind === "preview" || job.kind === "previewPrompt",
+            preview,
             input: INPUT_KINDS.has(job.kind),
             tasks: !!deps.memoryTasks,
             sourceGeneration: () => scope.chatSourceGeneration,
@@ -1644,6 +1660,9 @@ async function runSpeaker(arg: {
                     }
                     state.memoryGapRecorded = true;
                     return recordGapInJob(job, deps, setup, memory, input);
+                },
+                placement: {
+                    previous: !preview && !ooc ? deps.memoryPlacement?.get(placementScope) : undefined,
                 },
             },
         };
@@ -2128,6 +2147,32 @@ async function runSpeaker(arg: {
                 return { type: "stop" };
             }
             req = await requestReply(true);
+        }
+
+        // Commit Structured Memory placement state only after the model response succeeded.
+        if (
+            !preview &&
+            !ooc &&
+            !job.signal.aborted &&
+            deps.memoryPlacement &&
+            assembled.memoryPlacement &&
+            (stream !== undefined || req.type === "success" || (req.type === "multiline" && req.result.length > 0))
+        ) {
+            const usage = req.request?.usage?.();
+            deps.memoryPlacement.commit(placementScope, {
+                ...assembled.memoryPlacement,
+                ...(usage
+                    ? {
+                          lastUsage: {
+                              inputTokens: usage.inputTokens,
+                              cacheReadTokens: usage.cacheReadTokens,
+                              ...(usage.cacheWriteTokens !== undefined
+                                  ? { cacheWriteTokens: usage.cacheWriteTokens }
+                                  : {}),
+                          },
+                      }
+                    : {}),
+            });
         }
 
         // ---- The tail: what `sendChatInner` does after the provider answers, in its order on each
