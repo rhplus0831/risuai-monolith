@@ -1628,17 +1628,17 @@ describe("fast-reuse edge cases and regression guards", () => {
             })),
             { role: "user" as const, data: "Remember the emerald?", chatId: "u1" },
         ];
-        const records = {
+        const makeRecords = (summaryLength: number) => ({
             pages: [],
             events: Array.from({ length: 10 }, (_, idx) => {
                 const id = `e${idx + 1}`;
-                const summary = (idx === 0 ? "emerald under oak" : "travel").padEnd(170, "x");
+                const summary = (idx === 0 ? "emerald under oak" : "travel").padEnd(summaryLength, "x");
                 return verifiedEvent(id, messages, [`a${idx + 1}`], { title: id, summary });
             }),
             facts: [],
             threads: [],
             stage: [],
-        };
+        });
         const plus3Tokenizer: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length + 3 };
         const makeInput = (placement?: MemorySelectionInput["placement"]): MemorySelectionInput => {
             const { host } = harness((text) => (text.includes("emerald") ? [1, 0] : [0, 1]));
@@ -1691,40 +1691,56 @@ describe("fast-reuse edge cases and regression guards", () => {
                     item.id === "e1" &&
                     (item.lane === "events" || (item.lane === "flow" && item.reason === "timeline")),
             );
+            const inTimeline = result.items.some(
+                (item) => item.id === "e1" && item.lane === "flow" && item.reason === "timeline",
+            );
+            const inEvents = result.items.filter((item) => item.id === "e1" && item.lane === "events");
             const textMatches =
                 [result.chats[0]?.content ?? "", result.volatile?.content ?? ""].join("\n").split("emerald under oak")
                     .length - 1;
-            return { fullItems, textMatches };
+            const rawA1Matches = result.chats.filter((chat) => chat.memo === "a1").length;
+            return { fullItems, inTimeline, inEvents, textMatches, rawA1Matches };
         };
 
-        const first = await selectMemory(makeInput({ policy: { rawBufferMaxTokens: 0 } }), records);
+        // Case 1 (170 chars): normal non-trimmed inclusion where all 10 events fit within low-water headroom.
+        const fittingRecords = makeRecords(170);
+        const fitFirst = await selectMemory(makeInput({ policy: { rawBufferMaxTokens: 0 } }), fittingRecords);
+        expect(fitFirst.type).toBe("selected");
+        if (fitFirst.type !== "selected") return;
+        expect(countFullE1(fitFirst)).toMatchObject({ rawA1Matches: 0, inTimeline: true, textMatches: 1 });
+        expect(countFullE1(fitFirst).fullItems).toHaveLength(1);
+
+        // Case 2 (185 chars): low-water compaction trims e1 from flow/timeline, so post-trim reselection
+        // must admit e1 into `events` on first send, repeated send, and forced rebuild.
+        const trimmedRecords = makeRecords(185);
+        const first = await selectMemory(makeInput({ policy: { rawBufferMaxTokens: 0 } }), trimmedRecords);
         expect(first.type).toBe("selected");
         if (first.type !== "selected") return;
-        // Verify a1 raw text is not kept in raw history so only memory can supply the answer.
-        expect(first.chats.some((chat) => chat.memo === "a1")).toBe(false);
+        expect(countFullE1(first)).toMatchObject({ rawA1Matches: 0, inTimeline: false, textMatches: 1 });
+        expect(countFullE1(first).inEvents).toHaveLength(1);
         expect(countFullE1(first).fullItems).toHaveLength(1);
-        expect(countFullE1(first).textMatches).toBe(1);
         expect(first.excluded.some((ex) => ex.id === "e1" && ex.lane === "events")).toBe(false);
 
         const second = await selectMemory(
             makeInput({ previous: first.placement, policy: { rawBufferMaxTokens: 0 } }),
-            records,
+            trimmedRecords,
         );
         expect(second.type).toBe("selected");
         if (second.type !== "selected") return;
-        expect(second.chats.some((chat) => chat.memo === "a1")).toBe(false);
+        expect(second.placement?.rebuilt).toBe(false);
+        expect(countFullE1(second)).toMatchObject({ rawA1Matches: 0, inTimeline: false, textMatches: 1 });
+        expect(countFullE1(second).inEvents).toHaveLength(1);
         expect(countFullE1(second).fullItems).toHaveLength(1);
-        expect(countFullE1(second).textMatches).toBe(1);
 
         const forced = await selectMemory(
             makeInput({ previous: second.placement, forceRebuild: true, policy: { rawBufferMaxTokens: 0 } }),
-            records,
+            trimmedRecords,
         );
         expect(forced.type).toBe("selected");
         if (forced.type !== "selected") return;
-        expect(forced.chats.some((chat) => chat.memo === "a1")).toBe(false);
+        expect(countFullE1(forced)).toMatchObject({ rawA1Matches: 0, inTimeline: false, textMatches: 1 });
+        expect(countFullE1(forced).inEvents).toHaveLength(1);
         expect(countFullE1(forced).fullItems).toHaveLength(1);
-        expect(countFullE1(forced).textMatches).toBe(1);
     });
 
     it("respects total cap, events target 0, evidence dependencies, excluded, and spend when prefix flow compacts", async () => {
