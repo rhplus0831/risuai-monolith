@@ -5,7 +5,7 @@ import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { messageSourceHash } from "../../../data/memoryStore.ts";
 import type { MemoryTokenizer } from "../host.ts";
-import { buildMemoryCard } from "./card.ts";
+import { buildMemoryCard, stripCardItemTags } from "./card.ts";
 import { itemKey, type Lane, type LaneCandidate, type LaneItem, type MemoryTier } from "./lanes.ts";
 import { buildPlacedMemoryCard, stabilizeLaneOrders, type PlacedMemoryCard } from "./placement.ts";
 import {
@@ -1521,7 +1521,8 @@ describe("fast-reuse edge cases and regression guards", () => {
         // passes spendLanes but exceeds `maximum` by 1 token in the recount trim loop.
         // Fast reuse must NOT pop newly settled `e2` and return `rebuilt: false`; it must fall through to compaction
         // so the newer settled event `e2` is never silently lost behind older pinned `e1`.
-        const exactTightMax = turn1.stable.length + "Recent events:".length + e2Line.length;
+        const exactTightMax =
+            stripCardItemTags(turn1.stable).length + "Recent events:".length + stripCardItemTags(e2Line).length;
         const turn2 = await placedCard(
             charTokenizer,
             {

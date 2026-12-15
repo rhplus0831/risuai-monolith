@@ -890,7 +890,7 @@ describe("the context report", () => {
                         {
                             lane: "pages",
                             target: 600,
-                            spent: "[m:ada#dynamic] Ada | currentState: Waiting patiently".length + 3,
+                            spent: "Ada | currentState: Waiting patiently".length,
                         },
                     ]),
                 });
@@ -1377,12 +1377,12 @@ describe("the context report", () => {
                         {
                             lane: "flow",
                             target: 1500,
-                            spent: "[m:flow:past] Turn 1: (Morning) past: past".length + 3,
+                            spent: "Turn 1: (Morning) past: past".length,
                         },
                         { lane: "pages", target: 0, spent: 0 },
                         { lane: "events", target: 0, spent: 0 },
                         { lane: "evidence", target: 0, spent: 0 },
-                        { lane: "threads", target: 300, spent: "[m:open] Find the key (open)".length + 3 },
+                        { lane: "threads", target: 300, spent: "Find the key (open)".length },
                     ],
                     stages: [
                         { stage: "window", reason: "chosen" },

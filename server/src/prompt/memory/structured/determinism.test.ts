@@ -15,6 +15,7 @@ import {
     flowLine,
     pageLine,
     preflightMemoryCard,
+    stripCardItemTags,
     type PageLineParts,
 } from "./card.ts";
 import type { Lane, LaneCandidate } from "./lanes.ts";
@@ -834,7 +835,11 @@ describe("trailing current-point anchor and frame accounting", () => {
             const anchorText = "Current point: Turn 4; story date 2025-04-03.";
             const stable = volatileBeforeLastUser ? RULE_HEADER : `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}`;
             const volatile = volatileBeforeLastUser ? `Current facts:\n${sceneLine}\n\n${anchorText}` : anchorText;
-            const exactRequiredTokens = stable.length + MESSAGE_OVERHEAD + volatile.length + MESSAGE_OVERHEAD;
+            const exactRequiredTokens =
+                stripCardItemTags(stable).length +
+                MESSAGE_OVERHEAD +
+                stripCardItemTags(volatile).length +
+                MESSAGE_OVERHEAD;
             const lanes: Lane<LaneCandidate>[] = [
                 {
                     lane: "required",
@@ -853,7 +858,7 @@ describe("trailing current-point anchor and frame accounting", () => {
                 type: "requiredOverLimit",
                 tokens: exactRequiredTokens,
                 limit: exactRequiredTokens - 1,
-                pages: [{ id: "scene", tokens: sceneLine.length + MESSAGE_OVERHEAD }],
+                pages: [{ id: "scene", tokens: stripCardItemTags(sceneLine).length }],
             };
             const opts = { lanes, storyDate, currentTurn: 4, volatileBeforeLastUser };
             expect(await preflightMemoryCard(tokenizer, { ...opts, maximum: exactRequiredTokens - 1 })).toEqual(
@@ -873,7 +878,11 @@ describe("trailing current-point anchor and frame accounting", () => {
             const volatileWithEvents = volatileBeforeLastUser
                 ? `Current facts:\n${sceneLine}\n\nEarlier events:\n\n${anchorText}`
                 : `Earlier events:\n\n${anchorText}`;
-            const optionalFrameTokens = stable.length + MESSAGE_OVERHEAD + volatileWithEvents.length + MESSAGE_OVERHEAD;
+            const optionalFrameTokens =
+                stripCardItemTags(stable).length +
+                MESSAGE_OVERHEAD +
+                stripCardItemTags(volatileWithEvents).length +
+                MESSAGE_OVERHEAD;
             expect(await preflightMemoryCard(tokenizer, { ...opts, maximum: optionalFrameTokens })).toEqual({
                 type: "ready",
                 embeddings: false,
@@ -911,7 +920,10 @@ describe("trailing current-point anchor and frame accounting", () => {
         expect(cardEntry.content).toContain("Current facts:\n[m:scene]");
         expect(cardEntry.content.endsWith("Current point: Turn 3.")).toBe(true);
         expect(cardEntry.content.split("Current point: Turn 3.")).toHaveLength(2);
-        const actualCardTokens = await tokenizer.tokenizeChat(cardEntry);
+        const actualCardTokens = await tokenizer.tokenizeChat({
+            ...cardEntry,
+            content: stripCardItemTags(cardEntry.content),
+        });
         expect(actualCardTokens).toBeLessThanOrEqual(selected.budget.maximum);
         expect(selected.currentTokens).toBe(req.currentTokens + actualCardTokens);
     });

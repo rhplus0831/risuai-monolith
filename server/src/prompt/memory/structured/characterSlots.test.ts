@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
+import { resolveModelInfo } from "../../../../../shared/llm/models.ts";
+import { ChatTokenCounter } from "../../../../../shared/prompt/chatTokens.ts";
+import { createTokenizers } from "../../tokenizers/index.ts";
 import {
     CHARACTER_DYNAMIC_SLOTS,
     CHARACTER_LONG_TERM_SLOTS,
@@ -21,6 +24,7 @@ import {
     extractTaggedMemoryItems,
 } from "../../../tests/fixtures/memory/structured/cacheDiagnostics.ts";
 import { scoreProbe } from "../../../tests/fixtures/memory/structured/evaluate.ts";
+import { stripCardItemTags } from "./card.ts";
 import { buildPlacedMemoryCard, type PlacedMemoryCard } from "./placement.ts";
 import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
 import { harness, page, section } from "./tests/retrieveHarness.ts";
@@ -605,8 +609,10 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         expect(turn2.stable).toBe(turn1.stable);
         expect(turn2.volatile).not.toContain("[m:ada#dynamic]");
         expect(turn2.items).toHaveLength(1);
-        expect(turn2.items[0].tokens).toBe(longLine.length + midLine.length);
-        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(longLine.length + midLine.length);
+        expect(turn2.items[0].tokens).toBe(stripCardItemTags(longLine).length + stripCardItemTags(midLine).length);
+        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(
+            stripCardItemTags(longLine).length + stripCardItemTags(midLine).length,
+        );
         expect(turn2.items[0].slots?.included).toEqual(["identity", "inventory"]);
         expect(turn2.items[0].slots?.included).not.toContain("currentState");
         expect(turn2.itemFragments).toEqual([
@@ -623,7 +629,8 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         // but final cardPartsTokens recheck exceeds maximum and pops ada#dynamic from included.
         const penalizingTokenizer: MemoryTokenizer = {
             tokenizeChat: async ({ content }) =>
-                content.length + (content.includes("Related pages:") && content.includes("[m:ada#dynamic]") ? 200 : 0),
+                content.length +
+                (content.includes("Related pages:") && content.includes("Ada | currentState: Watching") ? 200 : 0),
         };
         const longLine = "[m:ada#longTerm] Ada | identity: Archivist";
         const dynamicLine = "[m:ada#dynamic] Ada | currentState: Watching";
@@ -668,7 +675,11 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         })) as PlacedMemoryCard;
 
         // Maximum allows fastFrameCost + dynamicLine.length (~260), but penalizingTokenizer makes whole = +200 > max.
-        const maximum = turn1.stable.length + "Related pages:\n".length + dynamicLine.length + 20;
+        const maximum =
+            stripCardItemTags(turn1.stable).length +
+            "Related pages:\n".length +
+            stripCardItemTags(dynamicLine).length +
+            20;
         const turn2 = (await buildPlacedMemoryCard(
             penalizingTokenizer,
             {
@@ -683,8 +694,8 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         expect(turn2.placement?.rebuilt).toBe(false);
         expect(turn2.stable).toBe(turn1.stable);
         expect(turn2.volatile).toBe("");
-        expect(turn2.items[0].tokens).toBe(longLine.length);
-        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(longLine.length);
+        expect(turn2.items[0].tokens).toBe(stripCardItemTags(longLine).length);
+        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(stripCardItemTags(longLine).length);
         expect(turn2.items[0].slots?.included).toEqual(["identity"]);
         expect(turn2.itemFragments).toEqual([[{ tag: "[m:ada#longTerm]", slots: ["identity"] }]]);
     });
@@ -995,5 +1006,92 @@ describe("cacheDiagnostics and evaluate fragment parsing with URL-encoded IDs", 
             elsewhere: true,
             pass: false,
         });
+    });
+});
+
+describe("required cap accounting for split character pages with real ChatTokenCounter", () => {
+    it("allows ten always UUID characters within requiredCap 1500 without counting tracking tags or repeated message framing, while still refusing genuine over-cap before embedding", async () => {
+        const tokenizers = createTokenizers({ rootDir: process.cwd() });
+        const claudeCounter = new ChatTokenCounter(3, "noName", {
+            count: (text) => tokenizers.count("claude", text),
+            supportsInlayImage: () => true,
+            mainModel: () => resolveModelInfo("claude-sonnet-4-5"),
+            gptVisionQuality: () => "high",
+        });
+
+        const makeAlwaysTen = (repeatCount: number): MemoryPage[] =>
+            Array.from({ length: 10 }, (_, i) =>
+                page(`abcd1234-4321-4213-a222-12345678900${i}`, {
+                    type: "character",
+                    title: `Character ${i}`,
+                    contextMode: "always",
+                    sections: [
+                        section("identity", "Archivist" + " test".repeat(repeatCount)),
+                        section("currentState", "Walking home"),
+                    ],
+                    entries: [entryOf("goals", "goal", "find", "Find the lost map", { pinned: true })],
+                }),
+            );
+
+        const messages: Message[] = [{ role: "user", data: "Hi", chatId: "u1" }];
+        const chats: OpenAIChat[] = [{ role: "user", content: "Hi", memo: "u1" }];
+        const hiTokens = await claudeCounter.tokenizeChat(chats[0]);
+
+        const runSelect = async (pages: MemoryPage[], requiredCap: number, onEmbed?: () => void) => {
+            const { host } = harness(() => {
+                onEmbed?.();
+                return [1, 0];
+            });
+            const preset = createHypaV3Preset(
+                "Structured",
+                {
+                    budgetMode: "tokens",
+                    memoryBudgetTokens: 50000,
+                    structured: {
+                        requiredCap,
+                        volatileBeforeLastUser: true,
+                    },
+                },
+                "structured-required-cap-split-test",
+            );
+            return selectMemory(
+                {
+                    host: { ...host, db: { ...host.db, maxResponse: 400 } },
+                    settings: preset.settings,
+                    tokenizer: claudeCounter,
+                    chats,
+                    historyStart: 0,
+                    entries: readEntries(chats, messages),
+                    messages,
+                    currentTokens: hiTokens,
+                    maxContextTokens: 131072,
+                    continueMessageId: undefined,
+                    tooMuchToken: "too much",
+                },
+                { pages, events: [], facts: [], threads: [], stage: [] },
+            );
+        };
+
+        // 1. Exact reproduction case: 10 always UUID characters with 60 repeats fit comfortably under requiredCap 1500.
+        const fit = await runSelect(makeAlwaysTen(60), 1500);
+        expect(fit.type).toBe("selected");
+        if (fit.type === "selected") {
+            expect(fit.items).toHaveLength(10);
+            const requiredSpent = fit.lanes.find((l) => l.lane === "required")?.spent ?? 0;
+            expect(requiredSpent).toBeLessThanOrEqual(1500);
+            expect(requiredSpent).toBeGreaterThan(700);
+        }
+
+        // 2. Genuine over-cap case: must refuse with memoryRequiredOverCap BEFORE running any embeddings,
+        // returning per-page token costs without raising the default cap.
+        let embedCalls = 0;
+        const over = await runSelect(makeAlwaysTen(220), 1500, () => {
+            embedCalls++;
+        });
+        expect(over.type).toBe("alert");
+        if (over.type === "alert") {
+            expect(over.code).toBe("memoryRequiredOverCap");
+        }
+        expect(embedCalls).toBe(0);
     });
 });

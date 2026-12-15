@@ -28,7 +28,13 @@ import type { MemoryContents } from "../../../data/memoryStore.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { blankEntry, trimHistoryToContext } from "../hypav3.ts";
-import { preflightMemoryCard, type MemoryCard, type MemoryItemFragment, type RequiredOverLimit } from "./card.ts";
+import {
+    cardTextTokens,
+    preflightMemoryCard,
+    type MemoryCard,
+    type MemoryItemFragment,
+    type RequiredOverLimit,
+} from "./card.ts";
 import { buildPlacedMemoryCard, type PlacementOptions } from "./placement.ts";
 import {
     estimateCacheExpiry,
@@ -452,7 +458,7 @@ export async function selectMemory(
     let placedTokens = 0;
     for (const entry of [placed.card, placed.volatile]) {
         if (entry) {
-            placedTokens += await tokenizer.tokenizeChat(entry);
+            placedTokens += await cardTextTokens(tokenizer, entry.content);
         }
     }
     currentTokens += placedTokens;
@@ -532,7 +538,7 @@ export async function selectMemory(
             let nextPlacedTokens = 0;
             for (const entry of [nextPlaced.card, nextPlaced.volatile]) {
                 if (entry) {
-                    nextPlacedTokens += await tokenizer.tokenizeChat(entry);
+                    nextPlacedTokens += await cardTextTokens(tokenizer, entry.content);
                 }
             }
             const nextTokens = trimmed.currentTokens - placedTokens + nextPlacedTokens;

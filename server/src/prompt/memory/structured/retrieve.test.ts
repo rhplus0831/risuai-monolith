@@ -880,19 +880,18 @@ describe("structured memory retrieval", () => {
         const olderFull = "[m:flow:older] Turn 1: (Dawn) Arrival: Reached the gate.";
         const olderEvent = '[m:older] Turn 1: (Dawn) Arrival: Reached the gate. "The gate is open." (Ada)';
         const costs = new Map([
-            ["[m:flow:newest] Turn 2: Promise", 1],
-            ["[m:flow:older] Turn 1: Arrival", 1],
-            [newestPlain, 3],
-            [newestKeyed, 9],
-            [olderFull, 4],
-            ['[m:newest] Turn 2: (Noon) Promise: Return tomorrow. "I will return." (Ben)', 9],
-            [olderEvent, 5],
+            ["Turn 2: Promise", 1],
+            ["Turn 1: Arrival", 1],
+            ["Turn 2: (Noon) Promise: Return tomorrow.", 3],
+            ['Turn 2: (Noon) Promise: Return tomorrow. "I will return." (Ben)', 9],
+            ["Turn 1: (Dawn) Arrival: Reached the gate.", 4],
+            ['Turn 1: (Dawn) Arrival: Reached the gate. "The gate is open." (Ada)', 5],
         ]);
         const countedLines: string[] = [];
         const card = await buildMemoryCard(
             {
                 tokenizeChat: async ({ content }) => {
-                    if (content.startsWith("[m:")) countedLines.push(content);
+                    if (costs.has(content)) countedLines.push(content);
                     return content.split("\n").reduce((sum, line) => sum + (costs.get(line) ?? 0), 0);
                 },
             },
@@ -917,7 +916,9 @@ describe("structured memory retrieval", () => {
             ["events", "older", "similarity", 5],
         ]);
         expect(card.tokens).toBe(9);
-        expect(countedLines.toSorted()).toEqual([...costs.keys()].toSorted());
+        expect(countedLines.toSorted()).toEqual(
+            [...costs.keys(), 'Turn 2: (Noon) Promise: Return tomorrow. "I will return." (Ben)'].toSorted(),
+        );
     });
 
     it("retrieves an event loaded without story time, key lines, or participants", async () => {
@@ -1346,14 +1347,16 @@ describe("structured memory retrieval", () => {
         await buildMemoryCard(
             {
                 tokenizeChat: async ({ content }) => {
-                    if (content.startsWith("[m:")) counted.push(content);
+                    if (content !== "" && !content.includes("\n") && !content.startsWith("These records")) {
+                        counted.push(content);
+                    }
                     return 1;
                 },
             },
             { maximum: 10000, lanes: result.lanes },
         );
         expect(counted).toHaveLength(RETRIEVAL_LIMITS.eventCandidates + RETRIEVAL_LIMITS.threadCandidates);
-        expect(counted.join("\n")).not.toMatch(/\[m:(?:event|thread)[01]\]/);
+        expect(counted.join("\n")).not.toMatch(/\b(?:event|thread)[01]\b/);
     });
 
     it("returns a redacted failed similarity result when the embedding provider fails", async () => {

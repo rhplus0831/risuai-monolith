@@ -6,6 +6,7 @@ import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import type { MemoryEvent, MemoryPage } from "../../../../../shared/structuredMemory.ts";
 import { messageSourceHash } from "../../../data/memoryStore.ts";
 import type { MemoryTokenizer } from "../host.ts";
+import { stripCardItemTags } from "./card.ts";
 import { coveredMessages, rawWindow, type Lane, type LaneCandidate, type MemoryTier, type ReadEntry } from "./lanes.ts";
 import { buildPlacedMemoryCard, type PlacedMemoryCard } from "./placement.ts";
 import {
@@ -349,9 +350,13 @@ describe("estimated TTL expiry coalescing", () => {
         });
         expect(t3.placement?.coalescedCount).toBe(1);
 
-        // Token count conservation: currentTokens equals exact sum of card + volatile + surviving raw history.
+        // Token count conservation: currentTokens equals exact sum of tag-stripped card + volatile + surviving raw history.
         const expectedTokens =
-            t3.chats.reduce((sum, chat) => sum + chat.content.length, 0) + (t3.volatile?.content.length ?? 0);
+            t3.chats.reduce(
+                (sum, chat) =>
+                    sum + (chat.memo === "supaMemory" ? stripCardItemTags(chat.content).length : chat.content.length),
+                0,
+            ) + (t3.volatile ? stripCardItemTags(t3.volatile.content).length : 0);
         expect(t3.currentTokens).toBe(expectedTokens);
 
         // Privacy hygiene: PlacementSnapshot never leaks raw text or secrets.
@@ -724,9 +729,13 @@ describe("prefix-rebuild coalescing and asymmetry invariant", () => {
         expect(tokenizeCounts.get(t2Data.history[2])).toBe(1);
         expect(tokenizeCounts.get(t2Data.history[3])).toBe(1);
 
-        // currentTokens accurately reflects the post-Trigger-B dropped entries.
+        // currentTokens accurately reflects the post-Trigger-B dropped entries (with card tags stripped).
         const expectedTokens =
-            t2.chats.reduce((sum, chat) => sum + chat.content.length, 0) + (t2.volatile?.content.length ?? 0);
+            t2.chats.reduce(
+                (sum, chat) =>
+                    sum + (chat.memo === "supaMemory" ? stripCardItemTags(chat.content).length : chat.content.length),
+                0,
+            ) + (t2.volatile ? stripCardItemTags(t2.volatile.content).length : 0);
         expect(t2.currentTokens).toBe(expectedTokens);
     });
 

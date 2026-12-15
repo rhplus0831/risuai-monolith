@@ -10,6 +10,7 @@ import {
     itemTag,
     pageLine,
     preflightMemoryCard,
+    stripCardItemTags,
     threadLine,
 } from "./card.ts";
 import type { Lane, LaneCandidate } from "./lanes.ts";
@@ -52,20 +53,22 @@ describe("structured memory card", () => {
         const thread = "[m:promise] Await Ben's return";
         // Headers are free. The 18-token budget admits every small item, with the
         // newest flow entry plain (3 instead of 8); the 30-token detour cannot fit.
-        const costs = new Map([
-            [scene, 2],
-            [newestTitle, 1],
-            [olderTitle, 1],
-            [newestKeyed, 8],
-            [newestPlain, 3],
-            [older, 2],
-            [page, 2],
-            [later, 2],
-            [earlier, 2],
-            [large, 30],
-            [quote, 2],
-            [thread, 3],
-        ]);
+        const costs = new Map(
+            [
+                [scene, 2],
+                [newestTitle, 1],
+                [olderTitle, 1],
+                [newestKeyed, 8],
+                [newestPlain, 3],
+                [older, 2],
+                [page, 2],
+                [later, 2],
+                [earlier, 2],
+                [large, 30],
+                [quote, 2],
+                [thread, 3],
+            ].map(([line, cost]) => [stripCardItemTags(line as string), cost as number]),
+        );
         const lanes: Lane<LaneCandidate>[] = [
             { lane: "required", target: 2, items: [{ ...candidate("required", "scene", scene), kind: "page" }] },
             {
@@ -222,7 +225,7 @@ describe("structured memory card", () => {
             });
             expect(card.stable).toBe(rule);
             expect(card.volatile).toBe(volatile);
-            expect(card.tokens).toBe(rule.length + volatile.length);
+            expect(card.tokens).toBe(stripCardItemTags(rule).length + stripCardItemTags(volatile).length);
         }
     });
 
@@ -233,8 +236,8 @@ describe("structured memory card", () => {
             [rule, 2],
             [anchor, 5],
             ["Earlier events:", 1],
-            ["[m:large] large", 8],
-            ["[m:small] small", 3],
+            ["large", 8],
+            ["small", 3],
         ]);
         const card = await spentCard(
             {
@@ -284,7 +287,7 @@ describe("structured memory card", () => {
         const newer = datedEvent("new", "(2025-04-03) Lantern lit", 1);
         const stable = rule;
         const volatile = `Earlier events:\n${earlier.line}\n${newer.line}\n\n${anchor}`;
-        const maximum = stable.length + volatile.length;
+        const maximum = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
         const options = {
             storyDate,
             volatileBeforeLastUser: true,
@@ -304,7 +307,7 @@ describe("structured memory card", () => {
         const undated = candidate("events", "undated", "[m:undated] The path to the east gate was clear.", 1);
         const stable = rule;
         const volatile = `Earlier events:\n${undated.line}\n\n${anchor}`;
-        const maximum = stable.length + volatile.length;
+        const maximum = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
         const card = await spentCard(characters, {
             maximum,
             storyDate,
@@ -336,22 +339,23 @@ describe("structured memory card", () => {
         "agrees with preflight on required overflow and exact fit with volatile placement=%s",
         async (volatileBeforeLastUser) => {
             const line = "[m:scene] At the gate";
+            const strippedLine = stripCardItemTags(line);
             const lanes: Lane<LaneCandidate>[] = [
                 {
                     lane: "required",
-                    target: line.length,
+                    target: strippedLine.length,
                     items: [{ ...candidate("required", "scene", line), kind: "page" }],
                 },
             ];
             const stable = volatileBeforeLastUser ? rule : `${rule}\n\nCurrent facts:\n${line}`;
             const volatile = volatileBeforeLastUser ? `Current facts:\n${line}\n\n${anchor}` : anchor;
-            const tokens = stable.length + volatile.length;
+            const tokens = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
             const maximum = tokens - 1;
             const refusal = {
                 type: "requiredOverLimit",
                 tokens,
                 limit: maximum,
-                pages: [{ id: "scene", tokens: line.length }],
+                pages: [{ id: "scene", tokens: strippedLine.length }],
             };
             const options = { lanes, storyDate, volatileBeforeLastUser };
             expect(await buildMemoryCard(characters, { ...options, maximum })).toEqual(refusal);
@@ -385,7 +389,7 @@ describe("structured memory card", () => {
             expect(card.volatile).toContain(`Story date at the newest record: 2025-04-0${turn}.`);
             expect(card.volatile.match(/Story date at the newest record:/g)).toHaveLength(1);
             for (const lane of lanes) expect(card.volatile).toContain(`${lane} turn ${turn}`);
-            expect(card.tokens).toBe(card.stable.length + card.volatile.length);
+            expect(card.tokens).toBe(stripCardItemTags(card.stable).length + stripCardItemTags(card.volatile).length);
         }
     });
 
@@ -461,13 +465,15 @@ describe("structured memory card", () => {
         const newestPlain = "[m:flow:newest] 2 turns ago: (Noon) Promise: Return tomorrow.";
         const newestKeyed = `${newestPlain} "I will return." (Ben)`;
         const older = "[m:flow:older] 3 turns ago: (Dawn) Arrival: Reached the gate.";
-        const costs = new Map([
-            [newestTitle, 1],
-            [olderTitle, 1],
-            [newestPlain, 3],
-            [newestKeyed, 9],
-            [older, 2],
-        ]);
+        const costs = new Map(
+            [
+                [newestTitle, 1],
+                [olderTitle, 1],
+                [newestPlain, 3],
+                [newestKeyed, 9],
+                [older, 2],
+            ].map(([line, cost]) => [stripCardItemTags(line as string), cost as number]),
+        );
         for (const { maximum, newestLine, newestTokens } of [
             { maximum: 5, newestLine: newestPlain, newestTokens: 3 },
             { maximum: 11, newestLine: newestKeyed, newestTokens: 9 },
@@ -476,7 +482,7 @@ describe("structured memory card", () => {
             const card = await spentCard(
                 {
                     tokenizeChat: async ({ content }) => {
-                        if (content.startsWith("[m:")) countedLines.push(content);
+                        if (costs.has(content)) countedLines.push(content);
                         // Headers cost zero; rendered parts cost the sum of their whole lines.
                         return content.split("\n").reduce((sum, line) => sum + (costs.get(line) ?? 0), 0);
                     },
@@ -549,8 +555,12 @@ describe("structured memory card", () => {
         };
         // Two titles cost 70 when rendered, one costs 25; individually each costs one.
         const tokenizer: MemoryTokenizer = {
-            tokenizeChat: async ({ content }) =>
-                content.startsWith("[m:") ? 1 : 10 + 15 * (content.match(/\[m:/g)?.length ?? 0) ** 2,
+            tokenizeChat: async ({ content }) => {
+                if (content === "") return 0;
+                if (!content.includes("\n") && content.includes("turns ago:")) return 1;
+                const itemCount = content.split("\n").filter((line) => line.includes("turns ago:")).length;
+                return 10 + 15 * itemCount ** 2;
+            },
         };
         for (const maximum of [70, 40, 5]) {
             const card = await spentCard(tokenizer, { maximum, lanes: [lane] });
@@ -625,8 +635,16 @@ describe("structured memory card", () => {
         ];
         // Admission costs 4 + 2, but rendering costs ten for each nonempty part.
         const tokenizer: MemoryTokenizer = {
-            tokenizeChat: async ({ content }) =>
-                content.startsWith("[m:") ? (content.startsWith("[m:flow:") ? 4 : 2) : content.includes("[m:") ? 10 : 0,
+            tokenizeChat: async ({ content }) => {
+                if (content === "") return 0;
+                if (!content.includes("\n") && !content.startsWith(rule) && !content.endsWith(":")) {
+                    return content.includes("turns ago:") ? 4 : 2;
+                }
+                const hasItem = content
+                    .split("\n")
+                    .some((line) => line.includes("turns ago:") || line.startsWith("user:"));
+                return hasItem ? 10 : 0;
+            },
         };
         const roomy = await spentCard(tokenizer, { maximum: 20, lanes });
         expect(roomy.items.map(({ lane, id }) => [lane, id])).toEqual([
@@ -674,14 +692,15 @@ describe("structured memory card", () => {
             },
         ];
         const tokenizer: MemoryTokenizer = {
-            tokenizeChat: async ({ content }) =>
-                content.startsWith("[m:")
-                    ? content.includes("turns ago: (")
-                        ? 4
-                        : content.startsWith("[m:source-")
-                          ? 2
-                          : 1
-                    : 2 + 4 * (content.match(/\[m:/g)?.length ?? 0) ** 2,
+            tokenizeChat: async ({ content }) => {
+                if (content === "") return 0;
+                const isItemLine = (line: string) => line.includes("turn") || line.startsWith("user:");
+                if (!content.includes("\n") && isItemLine(content)) {
+                    return content.includes("turns ago: (") ? 4 : content.startsWith("user:") ? 2 : 1;
+                }
+                const itemCount = content.split("\n").filter(isItemLine).length;
+                return 2 + 4 * itemCount ** 2;
+            },
         };
         const roomy = await spentCard(tokenizer, { maximum: 44, lanes });
         expect(roomy.items.map(({ id }) => id)).toEqual(["newest", "raw", "source-newest", "extension"]);
@@ -715,7 +734,7 @@ describe("structured memory card", () => {
             pageItem("required", "scene", "At the gate"),
             pageItem("required", "charter", "Keep the promise"),
         ];
-        const tokens = required.reduce((sum, { line }) => sum + line.length, 0);
+        const tokens = required.reduce((sum, { line }) => sum + stripCardItemTags(line).length, 0);
         const result = await buildMemoryCard(
             { tokenizeChat: async ({ content }) => content.length },
             {
@@ -728,8 +747,8 @@ describe("structured memory card", () => {
             tokens,
             limit: tokens - 1,
             pages: [
-                { id: "scene", tokens: "[m:scene] At the gate".length },
-                { id: "charter", tokens: "[m:charter] Keep the promise".length },
+                { id: "scene", tokens: "At the gate".length },
+                { id: "charter", tokens: "Keep the promise".length },
             ],
         });
         const exact = await spentCard(
@@ -745,7 +764,10 @@ describe("structured memory card", () => {
     it("refuses required pages that fit their cap but exceed the memory maximum with the card frame", async () => {
         // Required lines cost 10 each; their rendered card, including its header, costs 25.
         const tokenizer = {
-            tokenizeChat: async ({ content }: { content: string }) => (content.startsWith("[m:") ? 10 : 25),
+            tokenizeChat: async ({ content }: { content: string }) => {
+                if (content === "") return 0;
+                return content.includes("\n") || content.startsWith(rule) ? 25 : 10;
+            },
         };
         const lanes: Lane<LaneCandidate>[] = [
             {
@@ -773,9 +795,18 @@ describe("structured memory card", () => {
         const small = pageItem("pages", "small", "Complete small page");
         const tokenizer = {
             tokenizeChat: async ({ content }: { content: string }) => {
-                if (content.startsWith("[m:large]")) return 90;
-                if (content.startsWith("[m:")) return 10;
-                return 5 + (content.match(/\[m:/g)?.length ?? 0) * 10;
+                if (content === "") return 0;
+                if (content === "First section | Last section") return 90;
+                if (!content.includes("\n") && !content.startsWith(rule) && !content.endsWith(":")) return 10;
+                const itemCount = content
+                    .split("\n")
+                    .filter(
+                        (line) =>
+                            line === "Whole scene" ||
+                            line === "Complete small page" ||
+                            line === "First section | Last section",
+                    ).length;
+                return 5 + itemCount * 10;
             },
         };
         const card = await spentCard(tokenizer, {
@@ -855,9 +886,17 @@ describe("structured memory card", () => {
     });
 
     it("recounts each rendered part as one system chat and removes whole items until the maximum holds", async () => {
-        // Independent line costs undercount a rendered part: combining two tagged lines costs 70.
-        const cost = (content: string) =>
-            content.startsWith("[m:") ? 1 : 10 + 15 * (content.match(/\[m:/g)?.length ?? 0) ** 2;
+        // Independent line costs undercount a rendered part: combining two lines costs 70.
+        const isItemLine = (line: string) =>
+            line === "2 turns ago: Promise" ||
+            line === "Promise: return tomorrow" ||
+            line === 'user: "return tomorrow"';
+        const cost = (content: string) => {
+            if (content === "") return 0;
+            if (isItemLine(content)) return 1;
+            const itemCount = content.split("\n").filter(isItemLine).length;
+            return 10 + 15 * itemCount ** 2;
+        };
         const tokenizer: MemoryTokenizer = {
             tokenizeChat: async (chat) => {
                 expect(chat.role).toBe("system");
@@ -885,7 +924,9 @@ describe("structured memory card", () => {
         expect(result.volatile).toContain("[m:e] Promise: return tomorrow");
         expect(result.volatile).not.toContain("[m:u]");
         expect(result.tokens).toBe(50);
-        expect(cost(result.stable) + cost(result.volatile)).toBeLessThanOrEqual(70);
+        expect(cost(stripCardItemTags(result.stable)) + cost(stripCardItemTags(result.volatile))).toBeLessThanOrEqual(
+            70,
+        );
         expect(result.excluded).toEqual([{ id: "u", kind: "evidence", lane: "evidence", reason: "budget" }]);
         expect(result.spend.find(({ lane }) => lane === "evidence")?.spent).toBe(0);
         const empty = await spentCard(tokenizer, { maximum: 5, lanes });

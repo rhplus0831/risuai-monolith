@@ -5,7 +5,7 @@ import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { messageSourceHash } from "../../../data/memoryStore.ts";
 import type { MemoryTokenizer } from "../host.ts";
-import { buildMemoryCard, preflightMemoryCard } from "./card.ts";
+import { buildMemoryCard, preflightMemoryCard, stripCardItemTags } from "./card.ts";
 import type { Lane, LaneCandidate, MemoryTier } from "./lanes.ts";
 import { retrieveLanes } from "./retrieve.ts";
 import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
@@ -321,8 +321,8 @@ describe("structured memory tier placement", () => {
             const expectedStable = `${RULE_HEADER}\n\n${TIMELINE_HEADING}\n${settledLine}`;
             const expectedVolatile = `Recent events:\n${dynLine}`;
             const exactBoth =
-                (await charTokenizer.tokenizeChat({ role: "system", content: expectedStable })) +
-                (await charTokenizer.tokenizeChat({ role: "system", content: expectedVolatile }));
+                (await charTokenizer.tokenizeChat({ role: "system", content: stripCardItemTags(expectedStable) })) +
+                (await charTokenizer.tokenizeChat({ role: "system", content: stripCardItemTags(expectedVolatile) }));
 
             // Exact budget for both rendered parts (including both flow headings) admits both items.
             const fitsBoth = await spentCard(charTokenizer, {
@@ -466,10 +466,13 @@ describe("structured memory tier placement", () => {
 
             // Cheapest optional lane is `pages` ("Related pages:" appended to the existing volatile part).
             const pagesFrame =
-                (await chatOverheadTokenizer.tokenizeChat({ role: "system", content: requiredOnly.stable })) +
                 (await chatOverheadTokenizer.tokenizeChat({
                     role: "system",
-                    content: `${requiredOnly.volatile}\n\nRelated pages:`,
+                    content: stripCardItemTags(requiredOnly.stable),
+                })) +
+                (await chatOverheadTokenizer.tokenizeChat({
+                    role: "system",
+                    content: stripCardItemTags(`${requiredOnly.volatile}\n\nRelated pages:`),
                 }));
             expect(await preflightMemoryCard(chatOverheadTokenizer, { ...options, maximum: pagesFrame })).toEqual({
                 type: "ready",
@@ -492,7 +495,10 @@ describe("structured memory tier placement", () => {
                 { lane: "pages", target: 200, items: [] },
             ];
             const stableText = `${RULE_HEADER}\n\nCurrent facts:\n${alwaysItem.line}`;
-            const requiredTokens = await chatOverheadTokenizer.tokenizeChat({ role: "system", content: stableText });
+            const requiredTokens = await chatOverheadTokenizer.tokenizeChat({
+                role: "system",
+                content: stripCardItemTags(stableText),
+            });
             const pagesFrameTokens =
                 requiredTokens +
                 (await chatOverheadTokenizer.tokenizeChat({ role: "system", content: "Related pages:" }));

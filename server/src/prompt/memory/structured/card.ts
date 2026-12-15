@@ -465,11 +465,37 @@ function linesOf(items: readonly RenderableCardItem[]): CardLines {
     return { byLane, byTier };
 }
 
-/** The required cap charges each tagged page line as its own system message. */
-export const cardTextTokens = (tokenizer: MemoryTokenizer, content: string) =>
-    tokenizer.tokenizeChat({ role: "system", content });
+const LEADING_ITEM_TAG = /^\[m:[^\s\]]+\] ?/gm;
 
-/** Count rendered stable and volatile parts as one system message each. */
+/** Remove internal line-leading item/fragment tracking tags so token counts match the sent prompt. */
+export function stripCardItemTags(content: string): string {
+    return content.includes("[m:") ? content.replace(LEADING_ITEM_TAG, "") : content;
+}
+
+/** Count a rendered card system message without internal tracking tags. */
+export const cardTextTokens = (tokenizer: MemoryTokenizer, content: string) =>
+    tokenizer.tokenizeChat({ role: "system", content: stripCardItemTags(content) });
+
+/** Measure per-message framing overhead so per-line and per-fragment counts do not multiply it. */
+export async function cardMessageOverhead(tokenizer: MemoryTokenizer): Promise<number> {
+    return Math.max(0, await tokenizer.tokenizeChat({ role: "system", content: "" }));
+}
+
+/** Count one card line or fragment without internal tracking tags or repeated per-message framing. */
+export async function cardLineTokens(
+    tokenizer: MemoryTokenizer,
+    content: string,
+    messageOverhead: number | Promise<number>,
+): Promise<number> {
+    const stripped = stripCardItemTags(content);
+    if (stripped === "") return 0;
+    // Submit the line count before awaiting `messageOverhead` so every candidate is queued concurrently.
+    const totalPromise = tokenizer.tokenizeChat({ role: "system", content: stripped });
+    const [total, overhead] = await Promise.all([totalPromise, messageOverhead]);
+    return total > overhead ? total - overhead : total;
+}
+
+/** Count rendered stable and volatile parts as one system message each, without internal tracking tags. */
 export async function cardPartsTokens(tokenizer: MemoryTokenizer, { stable, volatile }: CardParts): Promise<number> {
     return (
         (await cardTextTokens(tokenizer, stable)) + (volatile === "" ? 0 : await cardTextTokens(tokenizer, volatile))
@@ -525,7 +551,8 @@ export async function countCardLanes(
     tokenizer: MemoryTokenizer,
     lanes: readonly Lane<LaneCandidate>[],
 ): Promise<Lane[]> {
-    const count = (content: string) => cardTextTokens(tokenizer, content);
+    const overhead = cardMessageOverhead(tokenizer);
+    const count = (content: string) => cardLineTokens(tokenizer, content, overhead);
     const countItems = (items: readonly LaneCandidate[]) =>
         Promise.all(
             items.map(async ({ plain, fragments, ...item }) => {
