@@ -2537,6 +2537,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const template = promptTemplate;
         const historySlices = new Map<string, OpenAIChat[]>();
         const systemizedEntries = new Map<OpenAIChat, OpenAIChat>();
+        const placedPrefixOriginals = new Set<OpenAIChat>();
         for (const card of template) {
             switch (card.type) {
                 case "persona": {
@@ -2605,6 +2606,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     let chats = historySlices.get(key);
                     if (!chats) {
                         chats = unformated.chats.slice(start, end);
+                        for (const original of chats) {
+                            if (prefixMemoryEntries.has(original)) {
+                                placedPrefixOriginals.add(original);
+                            }
+                        }
                         if (asSystem) {
                             // Conversion mutates entries. Keep originals for cards that request original roles.
                             chats = chats.map((original) => {
@@ -2665,6 +2671,20 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     }
                     break;
                 }
+            }
+        }
+        if (!supaMemoryCardUsed && structuredMemory) {
+            const missingPrefix = unformated.chats.filter(
+                (chat) => prefixMemoryEntries.has(chat) && !placedPrefixOriginals.has(chat),
+            );
+            if (missingPrefix.length > 0) {
+                const firstHistory = formated.findIndex((entry) => entrySections.get(entry) === "history");
+                const insertAt =
+                    firstHistory !== -1 ? firstHistory : volatilePlace(formated, provenanceOf, latestUserSource);
+                for (const entry of missingPrefix) {
+                    entrySections.set(entry, "memory");
+                }
+                formated.splice(insertAt, 0, ...missingPrefix);
             }
         }
     } else {
@@ -2763,6 +2783,26 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         promptInfo.promptText = promptBodyformatedForChatStore;
     }
 
+    // Track prefix-memory entries whose content survived editRequest verbatim (before tag stripping)
+    // so placement state never commits items/fragments modified or removed by hooks or templates.
+    const untouchedPrefixEntries = new Set<OpenAIChat>();
+    if (memoryPlacement) {
+        const beforePrefixSignatures = beforeEdit.filter((entry) => entry.prefixMemory);
+        for (const chat of formated) {
+            if (
+                beforePrefixSignatures.some(
+                    (before) =>
+                        (chat === before.chat &&
+                            chat.memo === before.memo &&
+                            sameEntrySignature(chat, before.signature)) ||
+                        sameEntrySignature(chat, before.signature),
+                )
+            ) {
+                untouchedPrefixEntries.add(chat);
+            }
+        }
+    }
+
     // The model never reads the item tags: note the entries that hold each, then count and send without them.
     const memoryTagHolders = memoryRun?.manifest
         ? takeItemTags(memoryRun.manifest.items, formated, memoryRun.manifest.itemFragments)
@@ -2814,6 +2854,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     // omit (its last two chats are protected).
     const promptBudget = maxContextTokens - db.maxResponse - reservedTokens;
     let discount = leadingDiscount?.(false) ?? 0;
+    let recheckUntraced = false;
     if (inputTokens - discount > promptBudget) {
         // Overlapping ranges can share an entry: clearing it removes every occurrence from the prompt.
         const occurrences = new Map<OpenAIChat, number>();
@@ -2835,6 +2876,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             }
             if (!provenance || provenance.untraced) {
                 attributionExact = false;
+                recheckUntraced = true;
             }
             recheckCleared.add(chat);
             if (isBuffered) {
@@ -2875,7 +2917,54 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             clearRecheckEntry(chat, bufferedCoveredEntries.has(chat));
         }
         formated = formated.filter((v) => v.content !== "" || (v.multimodals && v.multimodals.length > 0));
-        if (memoryPlacement && recheckCleared.size > 0) {
+        if (recheckUntraced) {
+            attributionExact = false;
+        }
+    }
+    if (memoryPlacement) {
+        const keptFinal = new Set(formated);
+        let nextPrefixItems = memoryPlacement.prefixItems;
+        if (!memoryRun?.manifest || !memoryTagHolders) {
+            nextPrefixItems = [];
+        } else {
+            const survivingWhole = new Set<string>();
+            const survivingFragments = new Set<string>();
+            for (let i = 0; i < memoryRun.manifest.items.length; i++) {
+                const item = memoryRun.manifest.items[i];
+                const holder = memoryTagHolders[i];
+                if (!holder) continue;
+                if (holder.kind === "whole") {
+                    if (holder.entries.some((chat) => keptFinal.has(chat) && untouchedPrefixEntries.has(chat))) {
+                        survivingWhole.add(`${item.lane}:${item.id}`);
+                    }
+                } else {
+                    for (const fragment of holder.fragments) {
+                        if (fragment.entries.some((chat) => keptFinal.has(chat) && untouchedPrefixEntries.has(chat))) {
+                            survivingFragments.add(`${item.lane}:${item.id}#${fragment.key}`);
+                        }
+                    }
+                }
+            }
+            nextPrefixItems = memoryPlacement.prefixItems.filter((prevItem) =>
+                prevItem.fragment !== undefined
+                    ? survivingFragments.has(`${prevItem.lane}:${prevItem.id}#${prevItem.fragment}`)
+                    : survivingWhole.has(`${prevItem.lane}:${prevItem.id}`),
+            );
+        }
+        const nextPrefixTokens = nextPrefixItems.reduce((sum, item) => sum + item.tokens, 0);
+        const nextPrefixFlowCount = nextPrefixItems.filter(
+            (item) => item.lane === "flow" && item.reason === "timeline",
+        ).length;
+
+        const rawAttributionKnown =
+            !recheckUntraced &&
+            formated.every((chat) => {
+                const provenance = provenanceOf(chat);
+                return !provenance?.untraced;
+            });
+        let anchor: string | undefined;
+        let survivingBufferedTokens = 0;
+        if (rawAttributionKnown) {
             const keptFinalSources = new Set<ContextSource>();
             for (const chat of formated) {
                 const provenance = provenanceOf(chat);
@@ -2884,7 +2973,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     keptFinalSources.add(source);
                 }
             }
-            let anchor: string | undefined;
             let foundKept = false;
             for (let i = historySources.length - 1; i >= 0; i--) {
                 const source = historySources[i];
@@ -2903,19 +2991,28 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     break;
                 }
             }
-            let survivingBufferedTokens = 0;
             for (const source of bufferedCoveredSources) {
                 if (keptFinalSources.has(source)) {
                     survivingBufferedTokens += source.tokens;
                 }
             }
-            const { rawBufferAnchorId: _prevAnchor, ...restPlacement } = memoryPlacement;
-            memoryPlacement = {
-                ...restPlacement,
-                ...(anchor !== undefined ? { rawBufferAnchorId: anchor } : {}),
-                rawBufferTokens: survivingBufferedTokens,
-            };
         }
+        const {
+            rawBufferAnchorId: _prevAnchor,
+            maxSeenPrefixFlowOrder: prevMaxOrder,
+            ...restPlacement
+        } = memoryPlacement;
+        memoryPlacement = {
+            ...restPlacement,
+            prefixItems: nextPrefixItems,
+            prefixTokens: nextPrefixTokens,
+            prefixFlowCount: nextPrefixFlowCount,
+            ...(nextPrefixItems.length > 0 && prevMaxOrder !== undefined
+                ? { maxSeenPrefixFlowOrder: prevMaxOrder }
+                : {}),
+            ...(anchor !== undefined ? { rawBufferAnchorId: anchor } : {}),
+            rawBufferTokens: survivingBufferedTokens,
+        };
     }
     inputTokens -= discount;
 
@@ -3561,7 +3658,15 @@ function buildContextReport(arg: {
 
 type MemoryItemTagHolders =
     | { kind: "whole"; entries: OpenAIChat[] }
-    | { kind: "fragments"; fragments: { slots: readonly CharacterSectionSlot[]; entries: OpenAIChat[] }[] };
+    | {
+          kind: "fragments";
+          fragments: { key: string; slots: readonly CharacterSectionSlot[]; entries: OpenAIChat[] }[];
+      };
+
+function fragmentTagKey(tag: string): string {
+    const hash = tag.lastIndexOf("#");
+    return hash >= 0 && tag.endsWith("]") ? tag.slice(hash + 1, -1) : "";
+}
 
 /**
  * Each item's entries that hold its tag (or per-fragment tags for split items), by item index, with
@@ -3581,7 +3686,11 @@ function takeItemTags(
                 tags: fragments.map((fragment) => fragment.tag),
                 holder: {
                     kind: "fragments" as const,
-                    fragments: fragments.map((fragment) => ({ slots: fragment.slots, entries: [] as OpenAIChat[] })),
+                    fragments: fragments.map((fragment) => ({
+                        key: fragmentTagKey(fragment.tag),
+                        slots: fragment.slots,
+                        entries: [] as OpenAIChat[],
+                    })),
                 },
             };
         }

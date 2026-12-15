@@ -1304,4 +1304,131 @@ describe("structured memory raw history buffer and final token recheck", () => {
         expect(result.report.memory?.gapTokens).toBe(0);
         expect(result.report.memory?.coverage).toBe("gap");
     });
+
+    it("delivers required always pages once on a recent-only chat template without memory card, even with placement disabled", async () => {
+        const charter = makeAlwaysPage("charter", "Charter", "Never break the oath");
+        const scene = makeScene("At the gate", "Lanterns lit");
+        const recentOnlyTemplate = [{ type: "chat" as const, rangeStart: -3, rangeEnd: "end" as const }];
+
+        for (const enabled of [true, false]) {
+            const { formated, texts, report, memoryPlacement } = await structuredAssembly({
+                greeting: "",
+                messages: fiveMessages,
+                records: storedRecords({ pages: [scene, charter] }),
+                template: recentOnlyTemplate,
+                placement: { policy: { enabled } },
+            }).run();
+
+            // Recent raw range (-3..end) is preserved: only the last 3 raw messages appear.
+            expect(rawMemos(formated)).toEqual(["m3", "m4", "m5"]);
+            // The always page text appears exactly once and is verified in the manifest.
+            const combined = texts.join("\n");
+            expect(combined.split("Never break the oath")).toHaveLength(2);
+            const charterItem = report.memory?.items?.find((item) => item.id === "charter");
+            expect(charterItem?.verified).toBe(true);
+            if (enabled) {
+                expect(memoryPlacement?.prefixItems.some((item) => item.id === "charter")).toBe(true);
+                // Raw buffer anchor must reflect the surviving raw range (m3), not the clipped m1.
+                expect(memoryPlacement?.rawBufferAnchorId).toBe("m3");
+            }
+        }
+    });
+
+    it("respects explicit memory card position/role and strips dropped items from committed placement state after hooks", async () => {
+        const charter = makeAlwaysPage("charter", "Charter", "Never break the oath");
+        const scene = makeScene("At the gate", "Lanterns lit");
+
+        // 1. Explicit memory card with custom role & position is respected (not duplicated).
+        const explicit = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [scene, charter] }),
+            template: [
+                { type: "chat" as const, rangeStart: -3, rangeEnd: "end" as const },
+                { type: "memory" as const, role2: "user" as const },
+            ],
+        }).run();
+        expect(rawMemos(explicit.formated)).toEqual(["m3", "m4", "m5"]);
+        const memoryEntriesWithCharter = explicit.formated.filter((entry) =>
+            entry.content.includes("Never break the oath"),
+        );
+        expect(memoryEntriesWithCharter).toHaveLength(1);
+        expect(memoryEntriesWithCharter[0].role).toBe("user");
+        // Placed after the chat slice (index >= 3).
+        expect(explicit.formated.indexOf(memoryEntriesWithCharter[0])).toBeGreaterThanOrEqual(3);
+
+        // 2. When editRequest intentionally removes the prefix memory entry, both verified and placement reflect removal.
+        const hooked = structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [scene, charter] }),
+            template: [{ type: "chat" as const, rangeStart: -3, rangeEnd: "end" as const }],
+        });
+        hooked.host.runEditRequest = async (entries) =>
+            entries.filter((entry) => !entry.content.includes("Never break the oath"));
+        const hookedResult = await hooked.run();
+        expect(hookedResult.texts.join("\n")).not.toContain("Never break the oath");
+        const charterItem = hookedResult.report.memory?.items?.find((item) => item.id === "charter");
+        expect(charterItem?.verified).toBe(false);
+        expect(hookedResult.memoryPlacement?.prefixItems.some((item) => item.id === "charter")).toBe(false);
+        expect(hookedResult.memoryPlacement?.prefixTokens).toBe(0);
+    });
+
+    it("abandons prefix reuse when an editRequest hook rewrites prefix text so exact hashes cannot be verified", async () => {
+        const charter = makeAlwaysPage("charter", "Charter", "Never break the oath");
+        const hooked = structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [charter] }),
+            template: [{ type: "memory" as const }, CHAT_CARD],
+        });
+        hooked.host.runEditRequest = async (entries) =>
+            entries.map((entry) =>
+                entry.content.includes("Never break the oath")
+                    ? { ...entry, content: entry.content + "\n[hook-injected-note]" }
+                    : entry,
+            );
+        const result = await hooked.run();
+        expect(result.texts.join("\n")).toContain("[hook-injected-note]");
+        // Cannot trust pre-hook hashes after prefix text mutation: prefixItems must be cleared so next turn rebuilds safely.
+        expect(result.memoryPlacement?.prefixItems).toEqual([]);
+        expect(result.memoryPlacement?.prefixTokens).toBe(0);
+    });
+
+    it("reports partial verification, accurate memoryBlock, narrowed slots, and pruned placement when a hook drops only prefix fragments of a split character", async () => {
+        const [rawAda] = memoryRecords(["ada"], "Archivist of the North").pages;
+        const ada: MemoryPage = {
+            ...rawAda,
+            type: "character",
+            title: "Ada",
+            contextMode: "always",
+            sections: [
+                { ...rawAda.sections[0], heading: "identity", body: "Archivist of the North" },
+                { ...rawAda.sections[0], heading: "currentState", body: "Holding a brass lantern" },
+            ],
+            entries: [],
+        };
+        const hooked = structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [ada] }),
+            template: [{ type: "memory" as const }, CHAT_CARD],
+        });
+        // Drop only the prefix entry containing Ada's longTerm identity while keeping volatile currentState intact.
+        hooked.host.runEditRequest = async (entries) =>
+            entries.filter((entry) => !entry.content.includes("Archivist of the North"));
+
+        const result = await hooked.run();
+        const adaItem = result.report.memory?.items?.find((item) => item.id === "ada");
+        expect(adaItem?.verified).toBe(false);
+        expect(adaItem?.slots?.included).toEqual(["currentState"]);
+        expect(result.report.memory?.stages?.some((s) => s.stage === "card" && s.reason === "partial")).toBe(true);
+        // memoryBlock must point only to the surviving volatile entry holding currentState.
+        const volatileIdx = result.formated.findIndex((entry) => entry.content.includes("Holding a brass lantern"));
+        expect(volatileIdx).toBeGreaterThanOrEqual(0);
+        expect(result.memoryBlock).toEqual([volatileIdx]);
+        // Placement must drop the unsent longTerm fragment so the next send does not reuse a missing prefix.
+        expect(result.memoryPlacement?.prefixItems).toEqual([]);
+        expect(result.memoryPlacement?.prefixTokens).toBe(0);
+    });
 });
