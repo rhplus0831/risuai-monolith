@@ -1633,4 +1633,118 @@ describe("structured memory raw history buffer and final token recheck", () => {
             expect(sys2[1].cache_control, `${name} Claude midTerm unmarked`).toBeUndefined();
         }
     });
+
+    const chatRange = (rangeStart: number, rangeEnd: number | "end") => ({
+        type: "chat" as const,
+        rangeStart,
+        rangeEnd,
+    });
+    const plainCard = (text: string) => ({
+        type: "plain" as const,
+        type2: "main" as const,
+        role: "system" as const,
+        text,
+    });
+    const runRanges = (
+        template: NonNullable<Options["template"]>,
+        sendChatAsSystem = false,
+        ada = makeSplitCharacter(),
+    ) =>
+        structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records: storedRecords({ pages: [ada], stage: ["ada"] }),
+            db: { automaticCachePoint: !sendChatAsSystem, aiModel: "claude-sonnet-4-5-20250929" },
+            promptSettings: { sendChatAsSystem, trimStartNewChat: true },
+            template,
+        }).run();
+
+    it.each([
+        { name: "late long-term range", first: chatRange(2, "end"), second: chatRange(0, 1) },
+        { name: "late mid-term range", first: chatRange(2, "end"), second: chatRange(1, 2) },
+        { name: "overlapping long-term range", first: chatRange(0, 1), second: CHAT_CARD },
+        { name: "overlapping mid-term range", first: chatRange(0, 2), second: chatRange(1, "end") },
+        {
+            name: "overlapping systemized history",
+            first: chatRange(0, 4),
+            second: CHAT_CARD,
+            sendChatAsSystem: true,
+        },
+    ])("sends each implicit prefix tier once before history for $name", async ({ first, second, sendChatAsSystem }) => {
+        const { formated, texts } = await runRanges(
+            [plainCard("Stable rules"), first, plainCard("Between ranges"), second],
+            sendChatAsSystem,
+        );
+        const text = texts.join("\n");
+        const longTerm = "Harbor archivist";
+        const midTerm = "Unlocks the floodgate control room";
+        expect(text.split(longTerm)).toHaveLength(2);
+        expect(text.split(midTerm)).toHaveLength(2);
+        expect(text.indexOf("Stable rules")).toBeLessThan(text.indexOf(longTerm));
+        expect(text.indexOf(longTerm)).toBeLessThan(text.indexOf(midTerm));
+        expect(text.indexOf(midTerm)).toBeLessThan(text.indexOf(fiveMessages[0].data));
+        expect(text.split(fiveMessages[0].data)).toHaveLength(sendChatAsSystem ? 3 : 2);
+        expect(text.split(fiveMessages[1].data)).toHaveLength(sendChatAsSystem ? 3 : 2);
+        const markerTexts = formated
+            .filter((entry) => entry.cachePoint)
+            .map((entry) => entry.content)
+            .join("\n");
+        if (sendChatAsSystem) {
+            expect(text).toContain(`user: ${fiveMessages[0].data}`);
+            expect(markerTexts).toBe("");
+        } else {
+            expect(markerTexts).toContain("Stable rules");
+            expect(markerTexts).toContain(longTerm);
+            expect(markerTexts).not.toContain(midTerm);
+        }
+    });
+
+    it("keeps the rule header before an inventory-only prefix when chat ranges reverse and overlap", async () => {
+        const ada = makeSplitCharacter();
+        const inventoryOnly = {
+            ...ada,
+            sections: [],
+            entries: ada.entries!.filter((entry) => entry.slot === "inventory"),
+        };
+        const { texts, formated } = await runRanges([chatRange(1, 2), CHAT_CARD], false, inventoryOnly);
+        const text = texts.join("\n");
+        const inventory = "Unlocks the floodgate control room";
+        expect(text.split(RULE_HEADER)).toHaveLength(2);
+        expect(text.split(inventory)).toHaveLength(2);
+        expect(text.indexOf(RULE_HEADER)).toBeLessThan(text.indexOf(inventory));
+        expect(text.indexOf(inventory)).toBeLessThan(text.indexOf(fiveMessages[0].data));
+        expect(formated.find((entry) => entry.content.includes(inventory))?.cachePoint).toBe(true);
+    });
+
+    it("preserves a manual cache point and static card between two ordered implicit prefix tiers", async () => {
+        const { formated, texts } = await runRanges([
+            plainCard("Stable rules"),
+            chatRange(0, 1),
+            { type: "cache", name: "longTerm", depth: 1, role: "all" },
+            plainCard("Between ranges"),
+            chatRange(1, "end"),
+        ]);
+        expect(texts.slice(0, 5)).toEqual([
+            "Stable rules",
+            expect.stringContaining("Harbor archivist"),
+            "Between ranges",
+            expect.stringContaining("Unlocks the floodgate control room"),
+            fiveMessages[0].data,
+        ]);
+        expect(markedIndexes(formated)).toEqual([1]);
+    });
+
+    it("sends ordered implicit prefix tiers when no chat range selects history", async () => {
+        const { texts } = await runRanges([
+            plainCard("Stable rules"),
+            chatRange(1, 2),
+            chatRange(0, 1),
+            plainCard("After ranges"),
+        ]);
+        const text = texts.join("\n");
+        expect(text.split("Harbor archivist")).toHaveLength(2);
+        expect(text.split("Unlocks the floodgate control room")).toHaveLength(2);
+        expect(text.indexOf("Harbor archivist")).toBeLessThan(text.indexOf("Unlocks the floodgate control room"));
+        expect(text).not.toContain(fiveMessages[0].data);
+    });
 });

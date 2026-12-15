@@ -2420,6 +2420,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         unformated.postEverything.push({ role: "system", content: "[Continue the last response]" });
     }
 
+    const implicitPrefix = new Set(
+        promptTemplate && !supaMemoryCardUsed && structuredMemory
+            ? unformated.chats.filter((chat) => prefixMemoryEntries.has(chat))
+            : [],
+    );
     /** The entries `pushPrompts` made by merging, which only `formated` holds. */
     const mergedEntries = new Set<OpenAIChat>();
     function pushPrompts(cha: OpenAIChat[], section: PromptSection = "static") {
@@ -2450,6 +2455,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     !chat.cachePoint &&
                     !(chatSection === "history" && automaticCachePoints) &&
                     !(longTermMemoryEntries.has(last) !== longTermMemoryEntries.has(chat)) &&
+                    !implicitPrefix.has(chat) &&
                     !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource))
                 ) {
                     const into = provenanceOf(last);
@@ -2552,7 +2558,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const template = promptTemplate;
         const historySlices = new Map<string, OpenAIChat[]>();
         const systemizedEntries = new Map<OpenAIChat, OpenAIChat>();
-        const placedPrefixOriginals = new Set<OpenAIChat>();
+        const emittedPrefix = new Set<OpenAIChat>();
         for (const card of template) {
             switch (card.type) {
                 case "persona": {
@@ -2621,14 +2627,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     let chats = historySlices.get(key);
                     if (!chats) {
                         chats = unformated.chats.slice(start, end);
-                        for (const original of chats) {
-                            if (prefixMemoryEntries.has(original)) {
-                                placedPrefixOriginals.add(original);
-                            }
-                        }
                         if (asSystem) {
                             // Conversion mutates entries. Keep originals for cards that request original roles.
                             chats = chats.map((original) => {
+                                // Implicit prefix entries are already system messages and keep their identity.
+                                if (implicitPrefix.has(original)) return original;
                                 const cached = systemizedEntries.get(original);
                                 if (cached) return cached;
                                 const [copy] = systemizeChat([copyHistoryEntry(original)]);
@@ -2655,6 +2658,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                             });
                         }
                         historySlices.set(key, chats);
+                    }
+                    if (implicitPrefix.size > 0) {
+                        chats = chats.filter((chat) => {
+                            if (!implicitPrefix.has(chat)) return true;
+                            if (emittedPrefix.has(chat)) return false;
+                            emittedPrefix.add(chat);
+                            return true;
+                        });
                     }
                     pushPrompts(chats, "history");
                     break;
@@ -2692,45 +2703,28 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
             }
         }
-        if (!supaMemoryCardUsed && structuredMemory) {
-            const missingPrefix = unformated.chats.filter(
-                (chat) => prefixMemoryEntries.has(chat) && !placedPrefixOriginals.has(chat),
-            );
-            if (missingPrefix.length > 0) {
-                const missingLongTerm = missingPrefix.filter((entry) => longTermMemoryEntries.has(entry));
-                const missingMidTerm = missingPrefix.filter((entry) => !longTermMemoryEntries.has(entry));
-                for (const entry of missingPrefix) {
-                    entrySections.set(entry, "memory");
-                }
-                if (missingLongTerm.length > 0) {
-                    const firstMidOrHistory = formated.findIndex(
-                        (entry) =>
-                            entrySections.get(entry) === "history" ||
-                            (prefixMemoryEntries.has(entry) && !longTermMemoryEntries.has(entry)),
+        if (implicitPrefix.size > 0) {
+            let next = formated.find((entry) => entrySections.get(entry) === "history");
+            // Walk backward from history and repair any missing or misplaced tier. Valid placements
+            // keep their position relative to intervening template cards and their cache markers.
+            for (const entry of [...implicitPrefix].reverse()) {
+                const existing = formated.indexOf(entry);
+                const limit = next ? formated.indexOf(next) : formated.length;
+                if (existing === -1 || existing >= limit) {
+                    if (existing !== -1) formated.splice(existing, 1);
+                    const earlierPrefix = formated.findLastIndex(
+                        (chat, index) => index < limit && implicitPrefix.has(chat),
                     );
                     const insertAt =
-                        firstMidOrHistory !== -1
-                            ? firstMidOrHistory
-                            : volatilePlace(formated, provenanceOf, latestUserSource);
-                    formated.splice(insertAt, 0, ...missingLongTerm);
-                }
-                if (missingMidTerm.length > 0) {
-                    let lastLongTerm = -1;
-                    for (let i = formated.length - 1; i >= 0; i--) {
-                        if (longTermMemoryEntries.has(formated[i])) {
-                            lastLongTerm = i;
-                            break;
-                        }
-                    }
-                    const firstHistory = formated.findIndex((entry) => entrySections.get(entry) === "history");
-                    const insertAt =
-                        lastLongTerm !== -1 && (firstHistory === -1 || lastLongTerm < firstHistory)
-                            ? lastLongTerm + 1
-                            : firstHistory !== -1
-                              ? firstHistory
+                        earlierPrefix !== -1
+                            ? earlierPrefix + 1
+                            : next
+                              ? limit
                               : volatilePlace(formated, provenanceOf, latestUserSource);
-                    formated.splice(insertAt, 0, ...missingMidTerm);
+                    entrySections.set(entry, "memory");
+                    formated.splice(insertAt, 0, entry);
                 }
+                next = entry;
             }
         }
     } else {

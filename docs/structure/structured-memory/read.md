@@ -66,9 +66,10 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    preflight, selection, and final recheck agree on actual sent tokens. `preflightMemoryCard` disables similarity when
    no enabled optional frame has room.
 3. The card enters history as `memo: "supaMemory"`. With `volatileBeforeLastUser`, `longTerm`, optional `midTerm`, and
-   `volatile` stay in separate system entries. `volatile` bypasses history to survive chat ranges; without a `memory`
-   card, unplaced prefix entries splice once before history. `pushPrompts` keeps `longTerm` and `midTerm` unmerged, and
-   `automaticCachePoint` marks `static` plus `longTerm` before trailing history within four markers
+   `volatile` stay in separate system entries. `volatile` bypasses history to survive chat ranges. Without a `memory`
+   card, assembly places each prefix tier once in order before history, even for overlapping or reversed chat ranges.
+   Raw messages can still repeat. `pushPrompts` keeps `longTerm` and `midTerm` unmerged, and `automaticCachePoint` marks
+   `static` plus `longTerm` before trailing history within four markers
    ([prompt sections](../chat-pipeline.md#invariants)).
 4. `selectRawBuffer` retains a contiguous covered suffix before `window.start` up to `rawBufferMaxTokens` while keeping
    `windowTurns` unchanged. Buffered covered entries stay out of `evidence` and yield oldest-first under pressure
