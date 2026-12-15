@@ -4,15 +4,19 @@
 // `server/src/tests/fixtures/memory/structured/` (type stripping), no Vitest, no package script.
 //
 //   node util/memoryEval.mjs [--lang ko,en] [--turns 100,1000] [--seed N] [--dir path]
-//                            [--section eval,ledger,send,checkpoint,estimate,health,rate,cache]
+//                            [--section eval,ledger,send,checkpoint,estimate,health,rate,cache,lore]
 //                            [--json file] [--export dir] [--repeat N] [--max-context N]
 //                            [--memory-max N] [--replay-start N] [--replay-turns N]
+//                            [--lore-scenarios sessions,long,sessions-nomem,long-nomem,heavy,heavy-nomem,edits,
+//                                              long-deep,long-nomem-deep]
+//                            [--lore-description N]
 //
 // Every section states its conditions. `rate` takes 65 s of real time per case and runs only when
-// asked for. The run fails with a non-zero exit on a window that did not record, a probe label that
-// resolves to no record, or a scripted request the story did not expect; nothing is caught and shown
-// as a number. The writer here is scripted and the embedding is lexical: the figures test the read
-// path over known-good records and say nothing of a model's recall.
+// asked for, and so do `cache` and `lore`, the prompt-cache replays. The run fails with a non-zero
+// exit on a window that did not record, a probe label that resolves to no record, or a scripted
+// request the story did not expect; nothing is caught and shown as a number. The writer here is
+// scripted and the embedding is lexical: the figures test the read path over known-good records and
+// say nothing of a model's recall.
 
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -52,6 +56,11 @@ import {
 import { formatUsd } from "../shared/llm/pricing.ts";
 import { runCacheReplay } from "../server/src/tests/fixtures/memory/structured/cacheReplay.ts";
 import {
+    generateStoryDescription,
+    measureLoreDemand,
+    runLoreReplay,
+} from "../server/src/tests/fixtures/memory/structured/loreReplay.ts";
+import {
     createHealthStore,
     fileSystemOf,
     replayCheckpointPages,
@@ -65,7 +74,38 @@ import {
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURES = path.join(ROOT, "server/src/tests/fixtures/memory/structured");
-const SECTIONS = ["eval", "ledger", "send", "checkpoint", "estimate", "health", "rate", "cache"];
+const SECTIONS = ["eval", "ledger", "send", "checkpoint", "estimate", "health", "rate", "cache", "lore"];
+/** The sections that run only when asked for. */
+const OPT_IN_SECTIONS = ["rate", "cache", "lore"];
+/**
+ * The `lore` section's replays. `session`: ten turns 30 s apart, then a pause of ten minutes, which is
+ * longer than the five-minute cache lifetime; otherwise every turn comes 30 s after the last. `memory`:
+ * Structured Memory on. `heavy`: a lore budget that is short on about three turns of four. `edits`: the
+ * comment of one always-active entry is edited before two turns, with its text left as it is.
+ * `scanDepth`: how many of the latest messages lore keys are searched in, in place of the default 5; a
+ * deeper scan keeps a keyword entry active for more turns after its name was last said.
+ */
+const LORE_SCENARIOS = {
+    sessions: { session: true, memory: true },
+    long: { memory: true },
+    "sessions-nomem": { session: true, memory: false },
+    "long-nomem": { memory: false },
+    heavy: { memory: true, heavy: true },
+    "heavy-nomem": { memory: false, heavy: true },
+    edits: { memory: false, edits: true },
+    "long-deep": { memory: true, scanDepth: 20 },
+    "long-nomem-deep": { memory: false, scanDepth: 20 },
+};
+const LORE_SESSION = { turns: 10, pauseMs: 10 * 60 * 1000 };
+const LORE_TURN_INTERVAL_MS = 30_000;
+/** Every scenario replays these side by side: the three modes, and Snapshot rebuilding for cost alone. */
+const LORE_LANES = [
+    { name: "off", mode: "off" },
+    { name: "split", mode: "split" },
+    { name: "snapshot", mode: "snapshot" },
+    { name: "snapshot, rebuild every 10", mode: "snapshot", forcedRebuildEvery: 10 },
+    { name: "snapshot, rebuild every 25", mode: "snapshot", forcedRebuildEvery: 25 },
+];
 const FAMILIES = ["o200k_base", "cl100k_base", "claude"];
 const CACHE_SIZES = [1000, 2000, 4000, 8000];
 const SYNTHETIC_RUNS = { runs: 2000, inputBytes: 32 * 1024 };
@@ -98,7 +138,7 @@ const { values: args } = parseArgs({
         turns: { type: "string", default: "100,1000" },
         seed: { type: "string", default: "1" },
         dir: { type: "string" },
-        section: { type: "string", default: SECTIONS.filter((name) => name !== "rate" && name !== "cache").join(",") },
+        section: { type: "string", default: SECTIONS.filter((name) => !OPT_IN_SECTIONS.includes(name)).join(",") },
         json: { type: "string" },
         export: { type: "string" },
         repeat: { type: "string", default: "7" },
@@ -106,6 +146,8 @@ const { values: args } = parseArgs({
         "memory-max": { type: "string" },
         "replay-start": { type: "string" },
         "replay-turns": { type: "string" },
+        "lore-scenarios": { type: "string", default: Object.keys(LORE_SCENARIOS).join(",") },
+        "lore-description": { type: "string", default: "1500" },
     },
 });
 const languages = args.lang.split(",").filter(Boolean);
@@ -135,6 +177,19 @@ for (const section of sections) {
     if (!SECTIONS.includes(section)) {
         throw new Error(`Unknown section ${section}; the sections are ${SECTIONS.join(", ")}`);
     }
+}
+const loreScenarios = args["lore-scenarios"].split(",").filter(Boolean);
+for (const scenario of loreScenarios) {
+    if (!(scenario in LORE_SCENARIOS)) {
+        throw new Error(
+            `Unknown lore scenario ${scenario}; the scenarios are ${Object.keys(LORE_SCENARIOS).join(", ")}`,
+        );
+    }
+}
+// The approximate size in tokens of the character description every lore scenario replays with; 0: none.
+const loreDescriptionTokens = Number(args["lore-description"]);
+if (!Number.isSafeInteger(loreDescriptionTokens) || loreDescriptionTokens < 0) {
+    throw new Error("--lore-description must be a non-negative safe integer");
 }
 for (const family of FAMILIES) {
     if (!TOKENIZER_FAMILIES.includes(family)) {
@@ -197,6 +252,7 @@ try {
         "measure.ts",
         "cacheDiagnostics.ts",
         "cacheReplay.ts",
+        "loreReplay.ts",
         "README.md",
     ]) {
         result.sources[name] = statSync(path.join(FIXTURES, name)).size;
@@ -248,6 +304,9 @@ try {
     }
     if (sections.has("cache")) {
         await runCache();
+    }
+    if (sections.has("lore")) {
+        await runLore();
     }
     print(`Done in ${seconds(performance.now() - started)}.`);
     if (args.json) {
@@ -1248,6 +1307,190 @@ async function runCache() {
                     ];
                 }),
             );
+        }
+    }
+}
+
+/** A count per name as `name n, name n`, zero counts left out; a dash when all are zero. */
+function nonZero(counts) {
+    const parts = Object.entries(counts)
+        .filter(([, count]) => count > 0)
+        .map(([name, count]) => `${name} ${count}`);
+    return parts.length > 0 ? parts.join(", ") : "—";
+}
+
+/** A cost with a fixed number of decimals: the lanes of a replay differ past the third. */
+function usdFine(usd, digits) {
+    return usd === undefined || usd === null ? "—" : `$${usd.toFixed(digits)}`;
+}
+
+async function runLore() {
+    result.lore = {};
+    for (const language of languages) {
+        for (const turns of turnCounts) {
+            const key = `${language}-${turns}`;
+            result.lore[key] = {};
+            // Counted with the family the replays count the prompt with (their default).
+            const characterDescription = await generateStoryDescription(
+                generateStory({ language, turns, seed }),
+                loreDescriptionTokens,
+                counter("claude"),
+            );
+            // The heavy budget is the lower quartile of what the turns would use with nothing left out, so
+            // the budget pass leaves an entry out on about three turns of four.
+            let heavy = null;
+            if (loreScenarios.some((name) => LORE_SCENARIOS[name].heavy)) {
+                const demand = await measureLoreDemand({ language, turns, seed, tokenizers });
+                const sorted = [...demand].sort((a, b) => a - b);
+                const budget = sorted[Math.floor(sorted.length / 4)];
+                heavy = {
+                    budget,
+                    shortTurns: demand.filter((tokens) => tokens > budget).length,
+                    demand: { min: sorted[0], median: median(sorted), max: sorted[sorted.length - 1] },
+                };
+            }
+            for (const name of loreScenarios) {
+                const scenario = LORE_SCENARIOS[name];
+                const edits = scenario.edits
+                    ? [Math.round(turns / 3), Math.round((turns * 2) / 3)].map((turn, index) => ({
+                          turn,
+                          entry: 0,
+                          patch: { comment: `World, revision ${index + 2}` },
+                      }))
+                    : [];
+                const startedAt = performance.now();
+                const replay = await runLoreReplay({
+                    language,
+                    turns,
+                    seed,
+                    ...(hasExplicitMaxContext ? { maxContext } : {}),
+                    ...(memoryMaxTokens !== undefined ? { memoryMaxTokens } : {}),
+                    dir,
+                    tokenizers,
+                    lanes: LORE_LANES,
+                    structuredMemory: scenario.memory,
+                    turnIntervalMs: LORE_TURN_INTERVAL_MS,
+                    ...(scenario.session ? { session: LORE_SESSION } : {}),
+                    ...(scenario.heavy ? { loreBudgetTokens: heavy.budget } : {}),
+                    ...(scenario.scanDepth !== undefined ? { loreScanDepth: scenario.scanDepth } : {}),
+                    loreEdits: edits,
+                    characterDescription,
+                });
+                const elapsedMs = performance.now() - startedAt;
+                result.lore[key][name] = { ...replay, elapsedMs, ...(scenario.heavy ? { heavy } : {}) };
+
+                const c = replay.conditions;
+                print(`## lore: lorebook prompt cache replay (${key}, ${name})`);
+                print();
+                printConditions({
+                    repeats: 1,
+                    language: c.language,
+                    turns: c.turns,
+                    maxContext: c.maxContext,
+                    structuredMemory: c.structuredMemory ? "on" : "off",
+                    automaticCachePoint: c.automaticCachePoint,
+                    schedule: c.session
+                        ? `${c.session.turns} turns ${c.turnIntervalMs / 1000} s apart then a pause of ${c.session.pauseMs / 1000} s`
+                        : `every turn ${c.turnIntervalMs / 1000} s apart`,
+                    providerCacheLifetimeMs: c.providerCacheLifetimeMs,
+                    assumedCacheLifetimeMs: c.assumedCacheLifetimeMs,
+                    anthropicLookbackBlocks: c.anthropicLookbackBlocks,
+                    loreBudgetTokens: c.loreBudgetTokens,
+                    loreScanDepth: c.loreScanDepth,
+                    lorebook: `${c.lorebook.entries} entries (${c.lorebook.alwaysActive} always active)`,
+                    characterDescriptionTokens: c.characterDescriptionTokens,
+                    models: `${c.models.anthropic}/${c.models.openai}`,
+                    replayTime: seconds(elapsedMs),
+                });
+                if (scenario.heavy) {
+                    print(
+                        `Lore budget ${heavy.budget}: the lower quartile of what a turn would use with nothing left out ` +
+                            `(min ${heavy.demand.min}, median ${fmt(heavy.demand.median)}, max ${heavy.demand.max}), ` +
+                            `short on ${heavy.shortTurns} of ${turns} turns.`,
+                    );
+                    print();
+                }
+                if (c.loreEdits.length > 0) {
+                    print(
+                        `Lorebook edits: ${c.loreEdits
+                            .map((edit) => `entry ${edit.entry} (${edit.fields.join(", ")}) before turn ${edit.turn}`)
+                            .join("; ")}.`,
+                    );
+                    print();
+                }
+                const churn = replay.churn;
+                print(
+                    `Lore churn: ${fmt(churn.avgActive)} keyword entries active per turn (median ${fmt(churn.medianActive)}, ` +
+                        `max ${churn.maxActive}), ${fmt(churn.avgTurnedOn)} turning on and ${fmt(churn.avgTurnedOff)} turning off ` +
+                        `per turn, a change on ${churn.turnsWithChange} of ${Math.max(0, turns - 1)} turns, median run of ` +
+                        `${fmt(churn.medianRunLength)} turns active. Lanes saw the same active entries: ` +
+                        `${churn.lanesAgree ? "yes" : "NO"}; the same Structured Memory records: ` +
+                        `${replay.memoryRecordsIdentical ? "yes" : "NO"}.`,
+                );
+                print();
+                const first = replay.lanes[0].summary;
+                print(
+                    `Sends whose prompt lacks part of the stored history: ${first.partialHistoryTurns} of ${first.turnsReplayed}; ` +
+                        `sends on which the budget left an entry out: ${first.budgetRejectionTurns}; ` +
+                        `Structured Memory prefix rebuilds: ${first.prefixRebuilds}. ` +
+                        `First break: \`static\` is the system text before the history, which holds the lorebook card; ` +
+                        `\`raw_history\` is the ordinary turn with a lore tail or volatile memory, whose place the ` +
+                        `previous send's user message takes; \`none\` is a pure append. "static changes" counts the ` +
+                        `sends whose text before memory and history differs from the send before.`,
+                );
+                print();
+                for (const provider of ["anthropic", "openai"]) {
+                    print(`${provider} (${c.models[provider]}), one row per lane:`);
+                    print();
+                    table(
+                        [
+                            "lane",
+                            "hits (rate)",
+                            "cold turns",
+                            "read avg/med",
+                            "total USD",
+                            "USD/turn",
+                            "first break",
+                            "static changes",
+                            "lore rebuilds",
+                            "overBudget applies",
+                            "card/retained/tail med",
+                            "read avg on rebuild / reuse",
+                        ],
+                        replay.lanes.map(({ lane, summary }) => {
+                            const p = summary.providers[provider];
+                            // "forced": rebuilt only because the lane asked. A lane can also ask on a send
+                            // that another reason rebuilds anyway, which costs nothing more.
+                            const askedInVain = summary.forcedRebuildsAsked - summary.forcedRebuilds;
+                            const forced = [
+                                ...(summary.forcedRebuilds > 0 ? [`${summary.forcedRebuilds} forced`] : []),
+                                ...(askedInVain > 0 ? [`${askedInVain} asked on a send that rebuilt anyway`] : []),
+                            ];
+                            const rebuilds = summary.rebuilds
+                                ? nonZero(summary.rebuilds) + (forced.length > 0 ? ` (${forced.join(", ")})` : "")
+                                : "—";
+                            return [
+                                lane.name,
+                                `${p.cacheHits}/${p.comparableTurns} (${(p.cacheHitRate * 100).toFixed(1)}%)`,
+                                p.coldTurns,
+                                `${fmt(p.avgEffectiveCacheReadTokens)} / ${fmt(p.medianEffectiveCacheReadTokens)}`,
+                                usdFine(p.cost?.totalUsd, 4),
+                                usdFine(p.cost?.perTurnTotalUsd, 5),
+                                nonZero(p.firstBreakCategories),
+                                summary.leadingStaticChanges,
+                                rebuilds,
+                                summary.overBudgetTurns ?? "—",
+                                summary.cardTokens
+                                    ? `${fmt(summary.cardTokens.median)} / ${fmt(summary.retainedTokens.median)} / ${fmt(summary.tailTokens.median)}`
+                                    : "—",
+                                p.readOnRebuild
+                                    ? `${fmt(p.readOnRebuild.avgReadTokens)} (${p.readOnRebuild.turns}) / ${fmt(p.readOnReuse.avgReadTokens)} (${p.readOnReuse.turns})`
+                                    : "—",
+                            ];
+                        }),
+                    );
+                }
+            }
         }
     }
 }

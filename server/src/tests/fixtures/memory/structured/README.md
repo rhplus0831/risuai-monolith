@@ -46,6 +46,24 @@ the export and the rubric below, graded by a person.
 - `measure.ts`: the measurements that need no story: cache reads beside `addText`, checkpoint saves
   with a replayed attribution, the health read over many events and runs, and the revisions route
   under the real limiter on a listening server.
+- `cacheDiagnostics.ts` turns an assembled prompt into simulated Anthropic and OpenAI request bodies
+  and estimates a request's cache read, write and cost against an earlier one
+  (`comparePromptRequests`). Anthropic reads up to a breakpoint both requests share, or with
+  `anthropicLookbackBlocks` (the provider's 20 blocks) also from an earlier breakpoint the new
+  markers have moved past. `createPromptCachePool` keeps every request of a conversation as an entry
+  until it was last used a provider lifetime ago, and reads each new request from the best live one.
+- `cacheReplay.ts`: `runCacheReplay` advances the story turn by turn through the real store, writer
+  and `assemblePrompt` and compares each send with the one before. Its stubs give no lorebook entries
+  and identity CBS. `createReplayWorld` and `assembleReplayTurn` are the setup and one send, shared
+  with the lore replay.
+- `loreReplay.ts`: `runLoreReplay` replays the same story with a lorebook (`generateStoryLorebook`:
+  three always-active entries, one keyword entry every reply names, one per cast member, place and
+  item) through real activation, real CBS and the lore snapshot store, once per lane: a
+  `loreCacheMode` (off, `split`, `snapshot`, and `snapshot` forcing a rebuild on every K-th send
+  since its last one),
+  each with its own memory placement store, lore snapshot store, chat variables and cache pools, over
+  the same turns and the same writer records. It can run without Structured Memory, in sessions with
+  pauses, with lorebook edits and with a generated description (`generateStoryDescription`).
 - `util/memoryEval.mjs` (repository root): the tool that runs the sections and prints the tables.
 
 ## What the probes check
@@ -82,12 +100,13 @@ older scores based on title alone, rerun the probe if multiple open threads shar
 
 ```
 node util/memoryEval.mjs [--lang ko,en] [--turns 100,1000] [--seed N] [--dir path]
-                         [--section eval,ledger,send,checkpoint,estimate,health,rate]
+                         [--section eval,ledger,send,checkpoint,estimate,health,rate,cache,lore]
                          [--json file] [--export dir] [--repeat N] [--max-context N]
+                         [--lore-scenarios name,...] [--lore-description N]
 ```
 
-The default sections are all but `rate`, which runs six cases of 65 s of real time on a listening
-server and must be asked for. Each section prints its conditions (Node and SQLite versions, tokenizer
+The default sections are all but `rate`, `cache` and `lore`. `rate` runs six cases of 65 s of real
+time on a listening server; `cache` and `lore` are the prompt-cache replays. Each must be asked for. Each section prints its conditions (Node and SQLite versions, tokenizer
 families, the file system of `--dir`, the repeat count). `--repeat` defaults to 7 and must be a
 positive safe integer. `--max-context` (default 16384) sets the context for the send and writer.
 Both algorithms reserve a fifth of it for memory. A 100-turn English chat fits the default context,
@@ -140,6 +159,17 @@ the story did not expect. Temp databases go under `--dir` (default the OS temp d
   route for one chat whenever that chat settled two seconds or more ago, 60, 70, and 200 chats, 200
   with 40 ms after each call, 200 with a resource read before each call, and 60 beside a neighbour
   route on the same limiter. The client code does not run; the walker only reproduces its window.
+- `cache`: `runCacheReplay` per language and turn count, each send against the one before (no cache
+  lifetime, no lookback). `--replay-start`, `--replay-turns` and `--memory-max` narrow it.
+- `lore`: `runLoreReplay` per language and turn count, with the default template (`prebuiltPresets`
+  "Default Prompt"), five lanes and a cache lifetime of five minutes, both assumed and simulated.
+  `--lore-scenarios` picks from `sessions` (ten turns 30 s apart, then ten minutes of pause), `long`
+  (30 s apart throughout), their `-nomem` forms without Structured Memory, `heavy` and `heavy-nomem`
+  (a lore budget at the lower quartile of what the turns would use), `edits` (a comment-only edit of
+  an always-active entry, twice) and `long-deep` and `long-nomem-deep` (scan depth 20 instead of 5).
+  `--lore-description` sets the description's size (default 1,500 tokens; 0 for none). With
+  Structured Memory on, the record ids are random, so figures move slightly between runs; the lanes
+  of one run share the same records.
 - `--export dir` writes, per language and turn count, a `risuChat` version 2 file the app imports and
   a `probes.json` with the queries, labels, setups (each with its `target`: the turn, its event's
   title, and the reply's message id, or the page's title, and for an edit the text to write), and a

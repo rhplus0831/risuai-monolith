@@ -766,35 +766,181 @@ async function countScatteredMatchTokens(
     return scattered;
 }
 
-/**
- * Compares `target` against `baseline` (or `null` for an initial request) for the given provider,
- * combining `analyzePromptCacheDiff` char-level diagnosis with exact token-level prefix matching,
- * provider-specific cache read/write simulation, scattered-match accounting, and estimated USD cost.
- */
-export async function comparePromptRequests(input: {
-    baseline: PromptSnapshot | null;
-    target: PromptSnapshot;
-    provider: CacheProvider;
-    modelId: string;
-    tokenizer: PromptTokenizer;
-}): Promise<PromptComparisonResult> {
-    const { baseline, target, provider, modelId, tokenizer } = input;
-    const toWire = (snapshot: PromptSnapshot) =>
+/** A request as its provider receives it: the wire blocks with their tokens, and the body as JSON. */
+interface PreparedRequest {
+    blocks: TokenizedWireBlock[];
+    bodyJson: string;
+    totalTokens: number;
+}
+
+async function prepareRequest(
+    snapshot: PromptSnapshot,
+    provider: CacheProvider,
+    modelId: string,
+    tokenizer: PromptTokenizer,
+): Promise<PreparedRequest> {
+    const wire =
         provider === "anthropic"
             ? buildClaudeWireWithCategories(snapshot.formated, modelId, snapshot.entryCategories)
             : buildOpenAIWireWithCategories(snapshot.formated, modelId, snapshot.entryCategories);
+    const blocks = await tokenizeBlocks(wire.blocks, tokenizer);
+    return {
+        blocks,
+        bodyJson: JSON.stringify(wire.body),
+        totalTokens: blocks.reduce((sum, block) => sum + block.tokenCount, 0),
+    };
+}
 
-    const targetWire = toWire(target);
-    const baselineWire = baseline ? toWire(baseline) : null;
+/** What two requests share from their start. */
+interface LeadingMatch {
+    /** The leading blocks equal in section, role and text. */
+    blocks: number;
+    /** The tokens of those blocks, plus the leading tokens the first differing pair of blocks shares. */
+    tokens: number;
+    /** The tokens through the last of those blocks that is a `cache_control` breakpoint in both requests. */
+    sharedBreakpointTokens: number;
+}
 
-    const targetBlocks = await tokenizeBlocks(targetWire.blocks, tokenizer);
-    const baselineBlocks = baselineWire ? await tokenizeBlocks(baselineWire.blocks, tokenizer) : [];
+function matchLeading(
+    baselineBlocks: readonly TokenizedWireBlock[],
+    targetBlocks: readonly TokenizedWireBlock[],
+): LeadingMatch {
+    const commonLen = Math.min(baselineBlocks.length, targetBlocks.length);
+    let blocks = 0;
+    let tokens = 0;
+    let sharedBreakpointTokens = 0;
+    while (
+        blocks < commonLen &&
+        baselineBlocks[blocks].section === targetBlocks[blocks].section &&
+        baselineBlocks[blocks].role === targetBlocks[blocks].role &&
+        baselineBlocks[blocks].text === targetBlocks[blocks].text
+    ) {
+        tokens += targetBlocks[blocks].tokenCount;
+        if (baselineBlocks[blocks].cacheBreakpoint && targetBlocks[blocks].cacheBreakpoint) {
+            sharedBreakpointTokens = tokens;
+        }
+        blocks++;
+    }
+    if (blocks < commonLen) {
+        const bBlock = baselineBlocks[blocks];
+        const tBlock = targetBlocks[blocks];
+        if (bBlock.section === tBlock.section && bBlock.role === tBlock.role) {
+            const tokenLimit = Math.min(bBlock.tokenIds.length, tBlock.tokenIds.length);
+            let matchingIds = 0;
+            while (matchingIds < tokenLimit && bBlock.tokenIds[matchingIds] === tBlock.tokenIds[matchingIds]) {
+                matchingIds++;
+            }
+            tokens += matchingIds;
+        }
+    }
+    return { blocks, tokens, sharedBreakpointTokens };
+}
 
-    const totalInputTokens = targetBlocks.reduce((sum, block) => sum + block.tokenCount, 0);
-    const baselineTotalTokens = baselineBlocks.reduce((sum, block) => sum + block.tokenCount, 0);
+/**
+ * The tokens a request reads from an earlier request's cache entries under Anthropic's lookback.
+ * A request writes an entry at each of its breakpoints. For each breakpoint of a later request the
+ * provider looks for an entry at that block and at the blocks before it, `lookback` positions in all
+ * with the breakpoint's own block as the first, and reads the longest one it finds. So the read ends at
+ * the last block `j` of the shared leading blocks where the earlier request has a breakpoint and the
+ * later one has a breakpoint `b` with `j <= b <= j + lookback - 1`.
+ */
+function lookbackReadTokens(
+    baselineBlocks: readonly TokenizedWireBlock[],
+    targetBlocks: readonly TokenizedWireBlock[],
+    leadingBlocks: number,
+    lookback: number,
+): number {
+    // The nearest breakpoint of the later request at or after each of its blocks.
+    const nextBreakpoint = new Array<number>(targetBlocks.length);
+    let next = Number.POSITIVE_INFINITY;
+    for (let i = targetBlocks.length - 1; i >= 0; i--) {
+        if (targetBlocks[i].cacheBreakpoint) {
+            next = i;
+        }
+        nextBreakpoint[i] = next;
+    }
+    let read = 0;
+    let running = 0;
+    for (let j = 0; j < leadingBlocks; j++) {
+        running += targetBlocks[j].tokenCount;
+        if (baselineBlocks[j].cacheBreakpoint && nextBreakpoint[j] - j <= lookback - 1) {
+            read = running;
+        }
+    }
+    return read;
+}
 
-    const targetBodyJson = JSON.stringify(targetWire.body);
-    const baselineBodyJson = baselineWire ? JSON.stringify(baselineWire.body) : null;
+/**
+ * The provider's estimated cache read, cache write and uncached input of a request, given what it
+ * shares with the earlier request `baselineBlocks` (null: nothing is cached).
+ *
+ * Anthropic writes up to the request's last breakpoint. It reads up to the last shared block that is a
+ * breakpoint in both requests, or, with `lookback` above 0, by `lookbackReadTokens`. OpenAI reads the
+ * shared leading tokens and writes nothing that is billed. A read below `minCacheTokens` is no read.
+ */
+function estimateCacheUse(arg: {
+    provider: CacheProvider;
+    baselineBlocks: readonly TokenizedWireBlock[] | null;
+    targetBlocks: readonly TokenizedWireBlock[];
+    leading: LeadingMatch | null;
+    totalInputTokens: number;
+    minCacheTokens: number;
+    lookback: number;
+}): { cacheReadTokens: number; cacheWriteTokens: number; uncachedInputTokens: number } {
+    const { provider, baselineBlocks, targetBlocks, leading, totalInputTokens, minCacheTokens, lookback } = arg;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
+    let uncachedInputTokens = totalInputTokens;
+
+    if (provider === "anthropic") {
+        let lastTargetBreakpointTokens = 0;
+        let running = 0;
+        for (const block of targetBlocks) {
+            running += block.tokenCount;
+            if (block.cacheBreakpoint) {
+                lastTargetBreakpointTokens = running;
+            }
+        }
+        if (lastTargetBreakpointTokens >= minCacheTokens) {
+            const matchedBreakpointTokens =
+                baselineBlocks && leading
+                    ? lookback > 0
+                        ? lookbackReadTokens(baselineBlocks, targetBlocks, leading.blocks, lookback)
+                        : leading.sharedBreakpointTokens
+                    : 0;
+            cacheReadTokens = matchedBreakpointTokens >= minCacheTokens ? matchedBreakpointTokens : 0;
+            cacheWriteTokens = Math.max(0, lastTargetBreakpointTokens - cacheReadTokens);
+            uncachedInputTokens = Math.max(0, totalInputTokens - cacheReadTokens - cacheWriteTokens);
+        }
+    } else {
+        const matchedPrefixTokens = leading?.tokens ?? 0;
+        cacheReadTokens = matchedPrefixTokens >= minCacheTokens ? matchedPrefixTokens : 0;
+        cacheWriteTokens = 0;
+        uncachedInputTokens = Math.max(0, totalInputTokens - cacheReadTokens);
+    }
+    return { cacheReadTokens, cacheWriteTokens, uncachedInputTokens };
+}
+
+/** The smallest prefix the provider caches for the model, as `analyzePromptCacheDiff` reports it. */
+function minCacheTokensFor(provider: CacheProvider, modelId: string, bodyJson: string): number {
+    return analyzePromptCacheDiff(null, { wireBody: bodyJson, provider, modelId }).diagnosis.minCacheTokens;
+}
+
+async function comparePreparedRequests(arg: {
+    baseline: PreparedRequest | null;
+    target: PreparedRequest;
+    provider: CacheProvider;
+    modelId: string;
+    tokenizer: PromptTokenizer;
+    lookback: number;
+}): Promise<PromptComparisonResult> {
+    const { baseline, target, provider, modelId, tokenizer, lookback } = arg;
+    const targetBlocks = target.blocks;
+    const baselineBlocks = baseline?.blocks ?? [];
+    const totalInputTokens = target.totalTokens;
+    const baselineTotalTokens = baseline?.totalTokens ?? 0;
+    const targetBodyJson = target.bodyJson;
+    const baselineBodyJson = baseline?.bodyJson ?? null;
 
     // First run char-level diff to read provider minCacheTokens and segment alignment.
     const preliminaryDiff = analyzePromptCacheDiff(
@@ -807,41 +953,17 @@ export async function comparePromptRequests(input: {
     let firstBreakIndex: number | null = null;
     let firstBreakCategory: PromptBlockCategory | "none" = "none";
     let scatteredMatchTokens = 0;
+    let leading: LeadingMatch | null = null;
 
-    // Last cumulative token offset of a matching `cache_control` breakpoint at or before divergence.
-    let matchedBreakpointTokens = 0;
-
-    if (baselineWire) {
+    if (baseline) {
         const commonLen = Math.min(baselineBlocks.length, targetBlocks.length);
-        let prefixBlocks = 0;
-        let cumulativeTokens = 0;
-        while (
-            prefixBlocks < commonLen &&
-            baselineBlocks[prefixBlocks].section === targetBlocks[prefixBlocks].section &&
-            baselineBlocks[prefixBlocks].role === targetBlocks[prefixBlocks].role &&
-            baselineBlocks[prefixBlocks].text === targetBlocks[prefixBlocks].text
-        ) {
-            cumulativeTokens += targetBlocks[prefixBlocks].tokenCount;
-            if (baselineBlocks[prefixBlocks].cacheBreakpoint && targetBlocks[prefixBlocks].cacheBreakpoint) {
-                matchedBreakpointTokens = cumulativeTokens;
-            }
-            prefixBlocks++;
-        }
-        matchedPrefixTokens = cumulativeTokens;
+        leading = matchLeading(baselineBlocks, targetBlocks);
+        const prefixBlocks = leading.blocks;
+        matchedPrefixTokens = leading.tokens;
 
         if (prefixBlocks < commonLen) {
             firstBreakIndex = prefixBlocks;
             firstBreakCategory = targetBlocks[prefixBlocks].category;
-            const bBlock = baselineBlocks[prefixBlocks];
-            const tBlock = targetBlocks[prefixBlocks];
-            if (bBlock.section === tBlock.section && bBlock.role === tBlock.role) {
-                const tokenLimit = Math.min(bBlock.tokenIds.length, tBlock.tokenIds.length);
-                let matchingIds = 0;
-                while (matchingIds < tokenLimit && bBlock.tokenIds[matchingIds] === tBlock.tokenIds[matchingIds]) {
-                    matchingIds++;
-                }
-                matchedPrefixTokens += matchingIds;
-            }
             scatteredMatchTokens = await countScatteredMatchTokens(
                 baselineBlocks,
                 targetBlocks,
@@ -859,29 +981,15 @@ export async function comparePromptRequests(input: {
         }
     }
 
-    let cacheReadTokens = 0;
-    let cacheWriteTokens = 0;
-    let uncachedInputTokens = totalInputTokens;
-
-    if (provider === "anthropic") {
-        let lastTargetBreakpointTokens = 0;
-        let running = 0;
-        for (const block of targetBlocks) {
-            running += block.tokenCount;
-            if (block.cacheBreakpoint) {
-                lastTargetBreakpointTokens = running;
-            }
-        }
-        if (lastTargetBreakpointTokens >= minCacheTokens) {
-            cacheReadTokens = matchedBreakpointTokens >= minCacheTokens ? matchedBreakpointTokens : 0;
-            cacheWriteTokens = Math.max(0, lastTargetBreakpointTokens - cacheReadTokens);
-            uncachedInputTokens = Math.max(0, totalInputTokens - cacheReadTokens - cacheWriteTokens);
-        }
-    } else {
-        cacheReadTokens = matchedPrefixTokens >= minCacheTokens ? matchedPrefixTokens : 0;
-        cacheWriteTokens = 0;
-        uncachedInputTokens = Math.max(0, totalInputTokens - cacheReadTokens);
-    }
+    const { cacheReadTokens, cacheWriteTokens, uncachedInputTokens } = estimateCacheUse({
+        provider,
+        baselineBlocks: baseline ? baselineBlocks : null,
+        targetBlocks,
+        leading,
+        totalInputTokens,
+        minCacheTokens,
+        lookback,
+    });
 
     const cacheHit = cacheReadTokens > 0;
     const effectiveCacheHitRate = totalInputTokens > 0 ? cacheReadTokens / totalInputTokens : 0;
@@ -928,5 +1036,173 @@ export async function comparePromptRequests(input: {
         },
         pricingKnown,
         cost,
+    };
+}
+
+/** The lookback an option asks for: a whole number of blocks, 0 when absent or not positive. */
+function lookbackBlocks(value: number | undefined): number {
+    return value !== undefined && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
+/**
+ * Compares `target` against `baseline` (or `null` for an initial request) for the given provider,
+ * combining `analyzePromptCacheDiff` char-level diagnosis with exact token-level prefix matching,
+ * provider-specific cache read/write simulation, scattered-match accounting, and estimated USD cost.
+ *
+ * Without `anthropicLookbackBlocks` an Anthropic read ends at a block that is a breakpoint in both
+ * requests. With it (the provider's window is 20), the read follows `lookbackReadTokens`, which also
+ * finds the earlier request's breakpoints that the later one's markers have moved past.
+ */
+export async function comparePromptRequests(input: {
+    baseline: PromptSnapshot | null;
+    target: PromptSnapshot;
+    provider: CacheProvider;
+    modelId: string;
+    tokenizer: PromptTokenizer;
+    anthropicLookbackBlocks?: number;
+}): Promise<PromptComparisonResult> {
+    const { baseline, target, provider, modelId, tokenizer } = input;
+    const preparedTarget = await prepareRequest(target, provider, modelId, tokenizer);
+    const preparedBaseline = baseline ? await prepareRequest(baseline, provider, modelId, tokenizer) : null;
+    return comparePreparedRequests({
+        baseline: preparedBaseline,
+        target: preparedTarget,
+        provider,
+        modelId,
+        tokenizer,
+        lookback: lookbackBlocks(input.anthropicLookbackBlocks),
+    });
+}
+
+/**
+ * `tokenizer` with every text encoded and counted once. A replay compares the same blocks turn after
+ * turn, so the memo is what keeps a long replay's comparisons short.
+ */
+export function memoizePromptTokenizer(tokenizer: PromptTokenizer): PromptTokenizer {
+    const memo = <T>(run: (text: string) => Promise<T>) => {
+        const results = new Map<string, Promise<T>>();
+        return (text: string): Promise<T> => {
+            let result = results.get(text);
+            if (!result) {
+                result = run(text);
+                results.set(text, result);
+                // A failed call is not kept, so the next one for the text tries again.
+                result.catch(() => results.delete(text));
+            }
+            return result;
+        };
+    };
+    return { encode: memo((text) => tokenizer.encode(text)), count: memo((text) => tokenizer.count(text)) };
+}
+
+/** A request sent through a `PromptCachePool`. */
+export interface PooledPromptRequest {
+    /** No earlier request of the pool was still cached when this one was sent. */
+    cold: boolean;
+    /** How many earlier requests were still cached. */
+    liveEntries: number;
+    /** The `tag` of the earlier request this one is compared with; null when cold. */
+    baselineTag: number | null;
+    /** How long before this request that earlier one was last used (ms); null when cold. */
+    baselineAgeMs: number | null;
+    /** This request against that earlier one, or against nothing when cold. */
+    comparison: PromptComparisonResult;
+}
+
+export interface PromptCachePool {
+    /** Sends `snapshot` at `now` (ms): compares it with the pool, then adds it to the pool under `tag`. */
+    request(snapshot: PromptSnapshot, now: number, tag: number): Promise<PooledPromptRequest>;
+    /** The requests the pool holds, expired ones included until the next request drops them. */
+    size(): number;
+}
+
+/** The requests a pool keeps when its lifetime alone would keep more; the least recently used leave first. */
+const DEFAULT_POOL_ENTRIES = 32;
+
+/**
+ * One provider's prompt cache for one conversation, as far as a replay needs it. Every request sent
+ * through the pool stays as an entry until it was last used `lifetimeMs` or longer ago (0: entries
+ * never expire). A new request is compared with each live entry and reads from the one that gives the
+ * largest read (then the longest shared prefix, then the latest), which makes that entry used at `now`.
+ * So a request after a pause longer than the lifetime reads nothing, and a prompt that returns to an
+ * earlier state reads that state's entry while it lives.
+ *
+ * An entry is a whole request: reading any prefix of it keeps all of it alive, where the provider
+ * keeps each breakpoint's entry alive on its own. A request with the same wire body as a live entry
+ * replaces it. The pool holds prompt text in memory only; nothing it returns contains any.
+ */
+export function createPromptCachePool(options: {
+    provider: CacheProvider;
+    modelId: string;
+    tokenizer: PromptTokenizer;
+    lifetimeMs: number;
+    /** See `comparePromptRequests`. */
+    anthropicLookbackBlocks?: number;
+    maxEntries?: number;
+}): PromptCachePool {
+    const { provider, modelId, tokenizer } = options;
+    const lifetimeMs = Math.max(0, options.lifetimeMs);
+    const lookback = lookbackBlocks(options.anthropicLookbackBlocks);
+    const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_POOL_ENTRIES));
+    let entries: { request: PreparedRequest; lastUsedAt: number; tag: number }[] = [];
+    let minCacheTokens: number | null = null;
+
+    return {
+        async request(snapshot, now, tag) {
+            const target = await prepareRequest(snapshot, provider, modelId, tokenizer);
+            minCacheTokens ??= minCacheTokensFor(provider, modelId, target.bodyJson);
+            entries = entries.filter((entry) => lifetimeMs === 0 || now - entry.lastUsedAt < lifetimeMs);
+
+            let best: { entry: (typeof entries)[number]; read: number; shared: number } | null = null;
+            for (const entry of entries) {
+                const leading = matchLeading(entry.request.blocks, target.blocks);
+                const read = estimateCacheUse({
+                    provider,
+                    baselineBlocks: entry.request.blocks,
+                    targetBlocks: target.blocks,
+                    leading,
+                    totalInputTokens: target.totalTokens,
+                    minCacheTokens,
+                    lookback,
+                }).cacheReadTokens;
+                if (
+                    !best ||
+                    read > best.read ||
+                    (read === best.read &&
+                        (leading.tokens > best.shared ||
+                            (leading.tokens === best.shared && entry.lastUsedAt >= best.entry.lastUsedAt)))
+                ) {
+                    best = { entry, read, shared: leading.tokens };
+                }
+            }
+
+            const comparison = await comparePreparedRequests({
+                baseline: best?.entry.request ?? null,
+                target,
+                provider,
+                modelId,
+                tokenizer,
+                lookback,
+            });
+            const result: PooledPromptRequest = {
+                cold: best === null,
+                liveEntries: entries.length,
+                baselineTag: best?.entry.tag ?? null,
+                baselineAgeMs: best ? now - best.entry.lastUsedAt : null,
+                comparison,
+            };
+
+            if (best && comparison.tokenMetrics.cacheReadTokens > 0) {
+                best.entry.lastUsedAt = now;
+            }
+            entries = entries.filter((entry) => entry.request.bodyJson !== target.bodyJson);
+            entries.push({ request: target, lastUsedAt: now, tag });
+            if (entries.length > maxEntries) {
+                const kept = [...entries].sort((a, b) => b.lastUsedAt - a.lastUsedAt).slice(0, maxEntries);
+                entries = entries.filter((entry) => kept.includes(entry));
+            }
+            return result;
+        },
+        size: () => entries.length,
     };
 }

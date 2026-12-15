@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Chat, Message } from "../../../../../../shared/database.ts";
+import type { Chat, Message, character } from "../../../../../../shared/database.ts";
 import type {
     GenerationContext,
     MemoryTaskBase,
@@ -45,6 +45,7 @@ import {
     type CoalescedMaintenanceReport,
     type PlacementPolicy,
     type PlacementScopeKey,
+    type StructuredMemoryPlacementStore,
 } from "../../../../prompt/memory/structured/placementState.ts";
 import { reconcileMessageChanges } from "../../../../prompt/memory/structured/reconcile.ts";
 import { readMemoryRecords } from "../../../../prompt/memory/structured/step.ts";
@@ -75,7 +76,7 @@ import { generateStory, type StoryLanguage } from "./story.ts";
 const PROXY_KEY = "sk-proxy-SENTINEL-1111";
 const MEMORY_KEY = "memory-SENTINEL-3333";
 const TERMINAL = new Set<MemoryTaskStatus["state"]>(["done", "failed", "cancelled", "skipped"]);
-const PROVIDERS: readonly CacheProvider[] = ["anthropic", "openai"];
+export const PROVIDERS: readonly CacheProvider[] = ["anthropic", "openai"];
 
 export interface CacheReplayOptions {
     language?: StoryLanguage;
@@ -192,12 +193,12 @@ export interface CacheReplayResult {
     turns: CacheReplayTurnResult[];
 }
 
-const average = (values: readonly number[]) =>
+export const average = (values: readonly number[]) =>
     values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
 
-const safeMedian = (values: readonly number[]) => (values.length === 0 ? 0 : median(values));
+export const safeMedian = (values: readonly number[]) => (values.length === 0 ? 0 : median(values));
 
-const rangeStats = (values: readonly number[]): TokenRangeStats => {
+export const rangeStats = (values: readonly number[]): TokenRangeStats => {
     if (values.length === 0) return { min: 0, median: 0, max: 0 };
     let min = values[0];
     let max = values[0];
@@ -210,14 +211,14 @@ const rangeStats = (values: readonly number[]): TokenRangeStats => {
 
 const roundUsd = (usd: number) => Math.round(usd * 1e9) / 1e9;
 
-function makeProviderTokenizer(tokenizers: Tokenizers, family: TokenizerFamily): PromptTokenizer {
+export function makeProviderTokenizer(tokenizers: Tokenizers, family: TokenizerFamily): PromptTokenizer {
     return {
         encode: (text) => tokenizers.encode(family, text),
         count: (text) => tokenizers.count(family, text),
     };
 }
 
-function emptyBreakCounts(): Record<PromptBlockCategory | "none", number> {
+export function emptyBreakCounts(): Record<PromptBlockCategory | "none", number> {
     return {
         static: 0,
         memory_prefix: 0,
@@ -230,27 +231,93 @@ function emptyBreakCounts(): Record<PromptBlockCategory | "none", number> {
 }
 
 /**
- * Replays a deterministic story turn by turn through real Structured Memory prompt assembly and
- * writer commits, collecting per-turn and aggregate prompt-cache diagnostics for Anthropic and OpenAI.
+ * One provider's summary over a replay's comparisons: `all` holds every replayed turn's (the cost sums
+ * run over them), `comparable` the turns that had an earlier request to read from (the hit rate, the
+ * prefix and read averages and the first-break counts run over those).
  */
-export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<CacheReplayResult> {
-    const language: StoryLanguage = options.language ?? "ko";
-    const turns = options.turns ?? 30;
-    const seed = options.seed ?? 1;
-    const replayStartTurn = Math.max(1, options.replayStartTurn ?? 1);
-    const replayEndTurn = Math.min(turns, options.replayEndTurn ?? turns);
-    if (replayStartTurn > replayEndTurn) {
-        throw new Error(`Invalid replay range: start ${replayStartTurn} > end ${replayEndTurn}`);
+export function summarizeProviderComparisons(
+    provider: CacheProvider,
+    modelId: string,
+    all: readonly PromptComparisonResult[],
+    comparable: readonly PromptComparisonResult[],
+): ProviderReplaySummary {
+    const matchedPrefixes = comparable.map((d) => d.tokenMetrics.matchedPrefixTokens);
+    const cacheReads = comparable.map((d) => d.tokenMetrics.cacheReadTokens);
+    const scattered = comparable.map((d) => d.tokenMetrics.scatteredMatchTokens);
+    const cacheHits = comparable.filter((d) => d.tokenMetrics.cacheHit).length;
+    const firstBreakCategories = emptyBreakCounts();
+    for (const diff of comparable) {
+        firstBreakCategories[diff.tokenMetrics.firstBreakCategory]++;
     }
-    const maxContext = options.maxContext ?? 131072;
-    const maxResponse = options.maxResponse ?? 400;
-    const automaticCachePoint = options.automaticCachePoint ?? true;
-    const models: Record<CacheProvider, string> = {
-        anthropic: options.models?.anthropic ?? "claude-sonnet-4-5",
-        openai: options.models?.openai ?? "gpt-4.1",
+
+    const pricingKnown = all.length > 0 && all.every((d) => d.pricingKnown && d.cost !== undefined);
+    let cost: ProviderCostSummary | undefined;
+    if (pricingKnown) {
+        let uncachedInputUsd = 0;
+        let cacheReadUsd = 0;
+        let cacheWriteUsd = 0;
+        let totalUsd = 0;
+        let savedUsd = 0;
+        for (const diff of all) {
+            const c = diff.cost!;
+            uncachedInputUsd += c.inputUsd;
+            cacheReadUsd += c.cacheReadUsd;
+            cacheWriteUsd += c.cacheWriteUsd ?? 0;
+            totalUsd += c.totalUsd;
+            savedUsd += c.savedUsd ?? 0;
+        }
+        cost = {
+            uncachedInputUsd: roundUsd(uncachedInputUsd),
+            cacheReadUsd: roundUsd(cacheReadUsd),
+            cacheWriteUsd: roundUsd(cacheWriteUsd),
+            totalUsd: roundUsd(totalUsd),
+            savedUsd: roundUsd(savedUsd),
+            perTurnTotalUsd: roundUsd(all.length > 0 ? totalUsd / all.length : 0),
+        };
+    }
+
+    return {
+        provider,
+        modelId,
+        pricingKnown,
+        turnsReplayed: all.length,
+        comparableTurns: comparable.length,
+        cacheHits,
+        cacheHitRate: comparable.length > 0 ? cacheHits / comparable.length : 0,
+        avgMatchedPrefixTokens: average(matchedPrefixes),
+        medianMatchedPrefixTokens: safeMedian(matchedPrefixes),
+        avgEffectiveCacheReadTokens: average(cacheReads),
+        medianEffectiveCacheReadTokens: safeMedian(cacheReads),
+        avgScatteredMatchTokens: average(scattered),
+        firstBreakCategories,
+        cost,
     };
-    const tokenizerFamily: TokenizerFamily = options.tokenizerFamily ?? "claude";
-    const turnIntervalMs = Math.max(0, Math.floor(options.turnIntervalMs ?? 30_000));
+}
+
+/** What a replay's store, writer and story are built from. */
+export interface ReplayWorldOptions {
+    language: StoryLanguage;
+    turns: number;
+    seed: number;
+    maxContext: number;
+    maxResponse: number;
+    automaticCachePoint: boolean;
+    tokenizerFamily: TokenizerFamily;
+    memoryMaxTokens?: number;
+    windowTurns?: number;
+    volatileBeforeLastUser?: boolean;
+    dir?: string;
+    /** Left to the caller to dispose when given. */
+    tokenizers?: Tokenizers;
+}
+
+/**
+ * A replay's world: the story, a real resource store on a temp dir seeded with an empty chat, and the
+ * real Structured Memory writer task service over a scripted model. The caller advances the chat with
+ * `appendMessage` and `recordBefore`, and calls `dispose` when done.
+ */
+export function createReplayWorld(options: ReplayWorldOptions) {
+    const { language, turns, seed, maxContext, maxResponse, automaticCachePoint, tokenizerFamily } = options;
     const story = generateStory({ language, turns, seed });
 
     const ownTokenizers = options.tokenizers === undefined;
@@ -504,12 +571,238 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
         await service.drain();
     };
 
+    const effectiveStructured = normalizeStructuredMemorySettings(structuredOverrides);
+
+    const dispose = async () => {
+        service.beginShutdown();
+        await service.drain();
+        await registry.dispose();
+        cache.close();
+        store.close();
+        rmSync(dir, { recursive: true, force: true });
+        if (ownTokenizers) {
+            await tokenizers.dispose();
+        }
+    };
+
+    return {
+        story,
+        tokenizers,
+        tokenizerFamily,
+        maxContext,
+        clock,
+        kinds,
+        store,
+        kind,
+        replace,
+        hostDeps,
+        service,
+        placementStore,
+        chatRef,
+        loadScope,
+        taskBase,
+        appendMessage,
+        recordBefore,
+        effectiveStructured,
+        dispose,
+    };
+}
+
+export type ReplayWorld = ReturnType<typeof createReplayWorld>;
+
+/** What `assembleReplayTurn` hands a caller that changes the assembly host. */
+export interface ReplayTurnContext {
+    scope: JobScope;
+    chat: Chat;
+    owner: character;
+}
+
+/**
+ * One send's real `assemblePrompt` over the chat as `scope` holds it (default: as stored now). The
+ * memory job is read-only (no task service, no task input), so assembling writes nothing to the
+ * store, and the same turn can be assembled any number of times. The Structured Memory placement is
+ * read from `placementStore` and left to the caller to commit. `adaptHost` may replace host services.
+ */
+export async function assembleReplayTurn(
+    world: ReplayWorld,
+    arg: {
+        turn: number;
+        /** The send's simulated time (ms). */
+        replayNow: number;
+        scope?: JobScope;
+        placementStore: StructuredMemoryPlacementStore;
+        placementPolicy?: Partial<PlacementPolicy>;
+        adaptHost?: (host: AssemblyHost, context: ReplayTurnContext) => AssemblyHost;
+    },
+) {
+    const { store, tokenizers, tokenizerFamily, maxContext, hostDeps, chatRef, taskBase, effectiveStructured } = world;
+    const { turn, replayNow, placementStore } = arg;
+    const scope = arg.scope ?? world.loadScope();
+    if (scope.db.maxContext !== maxContext) {
+        throw new Error(`Expected scope.db.maxContext=${maxContext}, got ${scope.db.maxContext}`);
+    }
+    const chat = scopeChat(scope)!;
+    const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
+    if (!owner || owner.type !== "character") {
+        throw new Error(`Missing character ${scope.characterId} in replay scope`);
+    }
+    const { host: memoryHost } = createMemoryTaskHost({
+        scope,
+        input: taskBase(scope),
+        deps: hostDeps,
+        signal: new AbortController().signal,
+        fence: () => {},
+    });
+    const promptTokenizer = new ChatTokenCounter(3, "noName", {
+        count: (text) => tokenizers.count(tokenizerFamily, text),
+        supportsInlayImage: () => true,
+        mainModel: () => resolveModelInfo(scope.db.aiModel),
+        gptVisionQuality: () => "high",
+    });
+
+    const placementScope: PlacementScopeKey = {
+        chaId: CHARACTER_ID,
+        chatId: CHAT_ID,
+        epoch: store.epoch(),
+        settingsFingerprint: memorySettingsFingerprint(scope),
+        modelKey: getGenerationModelString(scope.db),
+        volatileBeforeLastUser: effectiveStructured.volatileBeforeLastUser,
+    };
+    let preStripFormated: OpenAIChat[] = [];
+    const memoryJob: AssemblyMemoryJob = {
+        preview: false,
+        input: true,
+        tasks: false,
+        sourceGeneration: () => scope.chatSourceGeneration,
+        vectorInput: () => taskBase(scope),
+        readSource: () => ({
+            messages: chat.message,
+            fmIndex: chat.fmIndex,
+            greeting: chat.firstMessageDisabled ? undefined : owner.firstMessage,
+        }),
+        blockingReason: () => null,
+        confirmGap: async () => "continue",
+        markStopped() {},
+        acquireWriter: async () => ({ release() {} }),
+        openRun: () => ({ update() {}, close() {}, registerStop: () => null }),
+        taskInput: () => null,
+        structuredMemory: {
+            records: () => readMemoryRecords(store, CHARACTER_ID, CHAT_ID),
+            taskInput: () => null,
+            recordGap: async () => null,
+            placement: {
+                previous: placementStore.get(placementScope),
+                now: replayNow,
+                ...(arg.placementPolicy ? { policy: arg.placementPolicy } : {}),
+            },
+        },
+    };
+
+    const baseHost: AssemblyHost = {
+        db: scope.db,
+        owner,
+        speaker: owner,
+        chatRef,
+        parse: (text) => text,
+        chat: () => chat,
+        findCharacter: () => owner,
+        userName: () => scope.effectivePersona.name,
+        personaPrompt: () => scope.effectivePersona.personaPrompt,
+        activateLore: async () => ({
+            actives: [],
+            matchLog: [],
+            budget: { used: 0, limit: 0, rejectedCount: 0, rejectedTokens: 0, rejected: [] },
+            scanned: [],
+        }),
+        scripts: {
+            process: async (_char, data) => ({ data, emoChanged: false }),
+            editRequest: async (_char, messages) => messages,
+        },
+        runStartTrigger: async () => null,
+        runEditRequest: async (messages) => {
+            preStripFormated = messages.map((entry) => ({ ...entry }));
+            return messages;
+        },
+        readInlay: async () => null,
+        readAsset: async () => null,
+        moduleAssets: () => [],
+        moduleToggles: () => "",
+        runCurrentChatFunction() {},
+        setLastMemory() {},
+        memoryTrim: { enabled: () => false, confirm: async () => "trim" },
+        memory: memoryHost,
+        writeMemory() {},
+        endMemoryProgress() {},
+        stage() {},
+        captionImage: async () => {
+            throw new Error("Unexpected image caption during cache replay");
+        },
+        tokenizer: promptTokenizer,
+        tokenScope: tokenizerFamily,
+        getModelInfo: (id) => resolveModelInfo(id),
+        fence() {},
+        memoryJob,
+    };
+
+    const assemblyHost = arg.adaptHost ? arg.adaptHost(baseHost, { scope, chat, owner }) : baseHost;
+
+    // No `stopOverLoreBudget`: production passes it unless the chat turned the lore budget warning off
+    // (`ui.loreBudgetStop`), and a send it stops is not a request. The replay is a chat with the warning
+    // off, where entries over the budget are left out and the send goes on.
+    const assembled = await assemblePrompt(assemblyHost, {
+        chatAdditonalTokens: 3,
+        continue: false,
+        generationId: `cache-replay-t${turn}`,
+        stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+    });
+    if (assembled.type !== "prompt") {
+        throw new Error(`assemblePrompt failed on turn ${turn}: ${JSON.stringify(assembled)}`);
+    }
+    return { assembled, preStripFormated, placementScope, scope };
+}
+
+/**
+ * Replays a deterministic story turn by turn through real Structured Memory prompt assembly and
+ * writer commits, collecting per-turn and aggregate prompt-cache diagnostics for Anthropic and OpenAI.
+ */
+export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<CacheReplayResult> {
+    const language: StoryLanguage = options.language ?? "ko";
+    const turns = options.turns ?? 30;
+    const seed = options.seed ?? 1;
+    const replayStartTurn = Math.max(1, options.replayStartTurn ?? 1);
+    const replayEndTurn = Math.min(turns, options.replayEndTurn ?? turns);
+    if (replayStartTurn > replayEndTurn) {
+        throw new Error(`Invalid replay range: start ${replayStartTurn} > end ${replayEndTurn}`);
+    }
+    const maxContext = options.maxContext ?? 131072;
+    const maxResponse = options.maxResponse ?? 400;
+    const automaticCachePoint = options.automaticCachePoint ?? true;
+    const models: Record<CacheProvider, string> = {
+        anthropic: options.models?.anthropic ?? "claude-sonnet-4-5",
+        openai: options.models?.openai ?? "gpt-4.1",
+    };
+    const tokenizerFamily: TokenizerFamily = options.tokenizerFamily ?? "claude";
+    const turnIntervalMs = Math.max(0, Math.floor(options.turnIntervalMs ?? 30_000));
+    const world = createReplayWorld({
+        language,
+        turns,
+        seed,
+        maxContext,
+        maxResponse,
+        automaticCachePoint,
+        tokenizerFamily,
+        memoryMaxTokens: options.memoryMaxTokens,
+        windowTurns: options.windowTurns,
+        volatileBeforeLastUser: options.volatileBeforeLastUser,
+        dir: options.dir,
+        tokenizers: options.tokenizers,
+    });
+    const { story, tokenizers, clock, store, placementStore, appendMessage, recordBefore, effectiveStructured } = world;
+
     const providerTokenizers: Record<CacheProvider, PromptTokenizer> = {
         anthropic: makeProviderTokenizer(tokenizers, "claude"),
         openai: makeProviderTokenizer(tokenizers, "o200k_base"),
     };
-
-    const effectiveStructured = normalizeStructuredMemorySettings(structuredOverrides);
 
     const turnResults: CacheReplayTurnResult[] = [];
     let prevTrackedItems: TrackedMemoryItem[] | null = null;
@@ -528,122 +821,12 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             appendMessage({ chatId: turn.userId, role: "user", data: turn.user });
 
             if (t >= replayStartTurn) {
-                const scope = loadScope();
-                if (scope.db.maxContext !== maxContext) {
-                    throw new Error(`Expected scope.db.maxContext=${maxContext}, got ${scope.db.maxContext}`);
-                }
-                const chat = scopeChat(scope)!;
-                const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
-                if (!owner || owner.type !== "character") {
-                    throw new Error(`Missing character ${scope.characterId} in replay scope`);
-                }
-                const { host: memoryHost } = createMemoryTaskHost({
-                    scope,
-                    input: taskBase(scope),
-                    deps: hostDeps,
-                    signal: new AbortController().signal,
-                    fence: () => {},
+                const { assembled, preStripFormated, placementScope } = await assembleReplayTurn(world, {
+                    turn: t,
+                    replayNow,
+                    placementStore,
+                    placementPolicy: options.placementPolicy,
                 });
-                const promptTokenizer = new ChatTokenCounter(3, "noName", {
-                    count: (text) => tokenizers.count(tokenizerFamily, text),
-                    supportsInlayImage: () => true,
-                    mainModel: () => resolveModelInfo(scope.db.aiModel),
-                    gptVisionQuality: () => "high",
-                });
-
-                const placementScope: PlacementScopeKey = {
-                    chaId: CHARACTER_ID,
-                    chatId: CHAT_ID,
-                    epoch: store.epoch(),
-                    settingsFingerprint: memorySettingsFingerprint(scope),
-                    modelKey: getGenerationModelString(scope.db),
-                    volatileBeforeLastUser: effectiveStructured.volatileBeforeLastUser,
-                };
-                let preStripFormated: OpenAIChat[] = [];
-                const memoryJob: AssemblyMemoryJob = {
-                    preview: false,
-                    input: true,
-                    tasks: false,
-                    sourceGeneration: () => scope.chatSourceGeneration,
-                    vectorInput: () => taskBase(scope),
-                    readSource: () => ({
-                        messages: chat.message,
-                        fmIndex: chat.fmIndex,
-                        greeting: chat.firstMessageDisabled ? undefined : owner.firstMessage,
-                    }),
-                    blockingReason: () => null,
-                    confirmGap: async () => "continue",
-                    markStopped() {},
-                    acquireWriter: async () => ({ release() {} }),
-                    openRun: () => ({ update() {}, close() {}, registerStop: () => null }),
-                    taskInput: () => null,
-                    structuredMemory: {
-                        records: () => readMemoryRecords(store, CHARACTER_ID, CHAT_ID),
-                        taskInput: () => null,
-                        recordGap: async () => null,
-                        placement: {
-                            previous: placementStore.get(placementScope),
-                            now: replayNow,
-                            ...(options.placementPolicy ? { policy: options.placementPolicy } : {}),
-                        },
-                    },
-                };
-
-                const assemblyHost: AssemblyHost = {
-                    db: scope.db,
-                    owner,
-                    speaker: owner,
-                    chatRef,
-                    parse: (text) => text,
-                    chat: () => chat,
-                    findCharacter: () => owner,
-                    userName: () => scope.effectivePersona.name,
-                    personaPrompt: () => scope.effectivePersona.personaPrompt,
-                    activateLore: async () => ({
-                        actives: [],
-                        matchLog: [],
-                        budget: { used: 0, limit: 0, rejectedCount: 0, rejectedTokens: 0, rejected: [] },
-                        scanned: [],
-                    }),
-                    scripts: {
-                        process: async (_char, data) => ({ data, emoChanged: false }),
-                        editRequest: async (_char, messages) => messages,
-                    },
-                    runStartTrigger: async () => null,
-                    runEditRequest: async (messages) => {
-                        preStripFormated = messages.map((entry) => ({ ...entry }));
-                        return messages;
-                    },
-                    readInlay: async () => null,
-                    readAsset: async () => null,
-                    moduleAssets: () => [],
-                    moduleToggles: () => "",
-                    runCurrentChatFunction() {},
-                    setLastMemory() {},
-                    memoryTrim: { enabled: () => false, confirm: async () => "trim" },
-                    memory: memoryHost,
-                    writeMemory() {},
-                    endMemoryProgress() {},
-                    stage() {},
-                    captionImage: async () => {
-                        throw new Error("Unexpected image caption during cache replay");
-                    },
-                    tokenizer: promptTokenizer,
-                    tokenScope: tokenizerFamily,
-                    getModelInfo: (id) => resolveModelInfo(id),
-                    fence() {},
-                    memoryJob,
-                };
-
-                const assembled = await assemblePrompt(assemblyHost, {
-                    chatAdditonalTokens: 3,
-                    continue: false,
-                    generationId: `cache-replay-t${t}`,
-                    stageTimings: { stage1Duration: 0, stage2Duration: 0 },
-                });
-                if (assembled.type !== "prompt") {
-                    throw new Error(`assemblePrompt failed on turn ${t}: ${JSON.stringify(assembled)}`);
-                }
                 if (assembled.memoryPlacement) {
                     placementStore.commit(placementScope, assembled.memoryPlacement);
                 }
@@ -737,15 +920,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             }
         }
     } finally {
-        service.beginShutdown();
-        await service.drain();
-        await registry.dispose();
-        cache.close();
-        store.close();
-        rmSync(dir, { recursive: true, force: true });
-        if (ownTokenizers) {
-            await tokenizers.dispose();
-        }
+        await world.dispose();
     }
 
     const comparable = turnResults.slice(1);
@@ -775,59 +950,12 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
 
     const providerSummaries = {} as Record<CacheProvider, ProviderReplaySummary>;
     for (const provider of PROVIDERS) {
-        const allDiffs = turnResults.map((row) => row.providers[provider].vsPrevious);
-        const compDiffs = comparable.map((row) => row.providers[provider].vsPrevious);
-        const matchedPrefixes = compDiffs.map((d) => d.tokenMetrics.matchedPrefixTokens);
-        const cacheReads = compDiffs.map((d) => d.tokenMetrics.cacheReadTokens);
-        const scattered = compDiffs.map((d) => d.tokenMetrics.scatteredMatchTokens);
-        const cacheHits = compDiffs.filter((d) => d.tokenMetrics.cacheHit).length;
-        const firstBreakCategories = emptyBreakCounts();
-        for (const diff of compDiffs) {
-            firstBreakCategories[diff.tokenMetrics.firstBreakCategory]++;
-        }
-
-        const pricingKnown = allDiffs.length > 0 && allDiffs.every((d) => d.pricingKnown && d.cost !== undefined);
-        let cost: ProviderCostSummary | undefined;
-        if (pricingKnown) {
-            let uncachedInputUsd = 0;
-            let cacheReadUsd = 0;
-            let cacheWriteUsd = 0;
-            let totalUsd = 0;
-            let savedUsd = 0;
-            for (const diff of allDiffs) {
-                const c = diff.cost!;
-                uncachedInputUsd += c.inputUsd;
-                cacheReadUsd += c.cacheReadUsd;
-                cacheWriteUsd += c.cacheWriteUsd ?? 0;
-                totalUsd += c.totalUsd;
-                savedUsd += c.savedUsd ?? 0;
-            }
-            cost = {
-                uncachedInputUsd: roundUsd(uncachedInputUsd),
-                cacheReadUsd: roundUsd(cacheReadUsd),
-                cacheWriteUsd: roundUsd(cacheWriteUsd),
-                totalUsd: roundUsd(totalUsd),
-                savedUsd: roundUsd(savedUsd),
-                perTurnTotalUsd: roundUsd(turnResults.length > 0 ? totalUsd / turnResults.length : 0),
-            };
-        }
-
-        providerSummaries[provider] = {
+        providerSummaries[provider] = summarizeProviderComparisons(
             provider,
-            modelId: models[provider],
-            pricingKnown,
-            turnsReplayed: turnResults.length,
-            comparableTurns: comparable.length,
-            cacheHits,
-            cacheHitRate: comparable.length > 0 ? cacheHits / comparable.length : 0,
-            avgMatchedPrefixTokens: average(matchedPrefixes),
-            medianMatchedPrefixTokens: safeMedian(matchedPrefixes),
-            avgEffectiveCacheReadTokens: average(cacheReads),
-            medianEffectiveCacheReadTokens: safeMedian(cacheReads),
-            avgScatteredMatchTokens: average(scattered),
-            firstBreakCategories,
-            cost,
-        };
+            models[provider],
+            turnResults.map((row) => row.providers[provider].vsPrevious),
+            comparable.map((row) => row.providers[provider].vsPrevious),
+        );
     }
 
     return {
