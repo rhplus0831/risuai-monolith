@@ -4,8 +4,9 @@
 // `server/src/tests/fixtures/memory/structured/` (type stripping), no Vitest, no package script.
 //
 //   node util/memoryEval.mjs [--lang ko,en] [--turns 100,1000] [--seed N] [--dir path]
-//                            [--section eval,ledger,send,checkpoint,estimate,health,rate]
+//                            [--section eval,ledger,send,checkpoint,estimate,health,rate,cache]
 //                            [--json file] [--export dir] [--repeat N] [--max-context N]
+//                            [--memory-max N] [--replay-start N] [--replay-turns N]
 //
 // Every section states its conditions. `rate` takes 65 s of real time per case and runs only when
 // asked for. The run fails with a non-zero exit on a window that did not record, a probe label that
@@ -48,6 +49,8 @@ import {
     summarizeScores,
     writerLedger,
 } from "../server/src/tests/fixtures/memory/structured/evaluate.ts";
+import { formatUsd } from "../shared/llm/pricing.ts";
+import { runCacheReplay } from "../server/src/tests/fixtures/memory/structured/cacheReplay.ts";
 import {
     createHealthStore,
     fileSystemOf,
@@ -62,7 +65,7 @@ import {
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURES = path.join(ROOT, "server/src/tests/fixtures/memory/structured");
-const SECTIONS = ["eval", "ledger", "send", "checkpoint", "estimate", "health", "rate"];
+const SECTIONS = ["eval", "ledger", "send", "checkpoint", "estimate", "health", "rate", "cache"];
 const FAMILIES = ["o200k_base", "cl100k_base", "claude"];
 const CACHE_SIZES = [1000, 2000, 4000, 8000];
 const SYNTHETIC_RUNS = { runs: 2000, inputBytes: 32 * 1024 };
@@ -95,11 +98,14 @@ const { values: args } = parseArgs({
         turns: { type: "string", default: "100,1000" },
         seed: { type: "string", default: "1" },
         dir: { type: "string" },
-        section: { type: "string", default: SECTIONS.filter((name) => name !== "rate").join(",") },
+        section: { type: "string", default: SECTIONS.filter((name) => name !== "rate" && name !== "cache").join(",") },
         json: { type: "string" },
         export: { type: "string" },
         repeat: { type: "string", default: "7" },
         "max-context": { type: "string", default: "16384" },
+        "memory-max": { type: "string" },
+        "replay-start": { type: "string" },
+        "replay-turns": { type: "string" },
     },
 });
 const languages = args.lang.split(",").filter(Boolean);
@@ -109,7 +115,20 @@ const repeats = Number(args.repeat);
 if (!Number.isSafeInteger(repeats) || repeats < 1) {
     throw new Error("--repeat must be a positive safe integer");
 }
+const hasExplicitMaxContext = process.argv.some((arg) => arg === "--max-context" || arg.startsWith("--max-context="));
 const maxContext = Number(args["max-context"]);
+const memoryMaxTokens = args["memory-max"] !== undefined ? Number(args["memory-max"]) : undefined;
+if (memoryMaxTokens !== undefined && (!Number.isSafeInteger(memoryMaxTokens) || memoryMaxTokens < 1)) {
+    throw new Error("--memory-max must be a positive safe integer");
+}
+const replayStartTurn = args["replay-start"] !== undefined ? Number(args["replay-start"]) : undefined;
+if (replayStartTurn !== undefined && (!Number.isSafeInteger(replayStartTurn) || replayStartTurn < 1)) {
+    throw new Error("--replay-start must be a positive safe integer");
+}
+const replayTurnsCount = args["replay-turns"] !== undefined ? Number(args["replay-turns"]) : undefined;
+if (replayTurnsCount !== undefined && (!Number.isSafeInteger(replayTurnsCount) || replayTurnsCount < 1)) {
+    throw new Error("--replay-turns must be a positive safe integer");
+}
 const dir = args.dir ?? os.tmpdir();
 const sections = new Set(args.section.split(",").filter(Boolean));
 for (const section of sections) {
@@ -170,7 +189,16 @@ const started = performance.now();
 
 try {
     // --- sizes of the source ---
-    for (const name of ["story.ts", "scriptedWriter.ts", "harness.ts", "evaluate.ts", "measure.ts", "README.md"]) {
+    for (const name of [
+        "story.ts",
+        "scriptedWriter.ts",
+        "harness.ts",
+        "evaluate.ts",
+        "measure.ts",
+        "cacheDiagnostics.ts",
+        "cacheReplay.ts",
+        "README.md",
+    ]) {
         result.sources[name] = statSync(path.join(FIXTURES, name)).size;
     }
     result.sources["util/memoryEval.mjs"] = statSync(fileURLToPath(import.meta.url)).size;
@@ -217,6 +245,9 @@ try {
     }
     if (sections.has("rate")) {
         await runRate();
+    }
+    if (sections.has("cache")) {
+        await runCache();
     }
     print(`Done in ${seconds(performance.now() - started)}.`);
     if (args.json) {
@@ -1064,4 +1095,171 @@ async function runRate() {
             `the client code itself did not run, and the seeding requests count against the same per-IP window.`,
     );
     print();
+}
+
+async function runCache() {
+    result.cache = {};
+    for (const language of languages) {
+        for (const turns of turnCounts) {
+            const key = `${language}-${turns}`;
+            const startTurn = replayStartTurn ?? 1;
+            const endTurn = replayTurnsCount !== undefined ? Math.min(turns, startTurn + replayTurnsCount - 1) : turns;
+            const replay = await runCacheReplay({
+                language,
+                turns,
+                seed,
+                replayStartTurn: startTurn,
+                replayEndTurn: endTurn,
+                ...(hasExplicitMaxContext ? { maxContext } : {}),
+                ...(memoryMaxTokens !== undefined ? { memoryMaxTokens } : {}),
+                dir,
+                tokenizers,
+            });
+            result.cache[key] = replay;
+
+            const c = replay.conditions;
+            const s = replay.summary;
+            print(`## cache: multi-turn prompt cache replay (${key})`);
+            print();
+            printConditions({
+                repeats: 1,
+                language: c.language,
+                turns: c.turns,
+                replayRange: `${c.replayStartTurn}-${c.replayEndTurn}`,
+                maxContext: c.maxContext,
+                memoryMaxTokens: c.memoryMaxTokens ?? "ratio",
+                windowTurns: c.windowTurns,
+                volatileBeforeLastUser: c.volatileBeforeLastUser,
+                automaticCachePoint: c.automaticCachePoint,
+                models: `${c.models.anthropic}/${c.models.openai}`,
+            });
+
+            print(
+                `Provider prefix and estimated cost summary (${s.turnsReplayed} replayed, ${s.comparableTurns} comparable turns):`,
+            );
+            print();
+            const providerRows = ["anthropic", "openai"].map((provider) => {
+                const p = s.providers[provider];
+                return [
+                    provider,
+                    p.modelId,
+                    `${p.cacheHits}/${p.comparableTurns} (${(p.cacheHitRate * 100).toFixed(1)}%)`,
+                    `${fmt(p.avgMatchedPrefixTokens)} / ${fmt(p.medianMatchedPrefixTokens)}`,
+                    `${fmt(p.avgEffectiveCacheReadTokens)} / ${fmt(p.medianEffectiveCacheReadTokens)}`,
+                    fmt(p.avgScatteredMatchTokens),
+                    p.cost ? formatUsd(p.cost.uncachedInputUsd) : "—",
+                    p.cost ? formatUsd(p.cost.cacheReadUsd) : "—",
+                    p.cost ? formatUsd(p.cost.cacheWriteUsd) : "—",
+                    p.cost ? formatUsd(p.cost.totalUsd) : "—",
+                    p.cost ? formatUsd(p.cost.perTurnTotalUsd) : "—",
+                ];
+            });
+            table(
+                [
+                    "provider",
+                    "model",
+                    "hits (rate)",
+                    "matched prefix avg/med",
+                    "cache read avg/med",
+                    "scattered avg",
+                    "uncached USD",
+                    "read USD",
+                    "write USD",
+                    "total USD",
+                    "USD/turn",
+                ],
+                providerRows,
+            );
+
+            print(`First-break causes across ${s.comparableTurns} comparable turns:`);
+            print();
+            const breakCategories = [
+                "static",
+                "memory_prefix",
+                "raw_history",
+                "memory_volatile",
+                "latest_user",
+                "other",
+                "none",
+            ];
+            table(
+                ["provider", ...breakCategories],
+                ["anthropic", "openai"].map((provider) => {
+                    const counts = s.providers[provider].firstBreakCategories;
+                    return [provider, ...breakCategories.map((cat) => counts[cat])];
+                }),
+            );
+
+            print(`Memory item change totals across ${s.comparableTurns} comparable turns:`);
+            print();
+            const itemCategories = [
+                "unchanged",
+                "order_only",
+                "relative_time_only",
+                "content_changed",
+                "added",
+                "excluded",
+            ];
+            table(
+                ["category", "items", "tokens"],
+                itemCategories.map((cat) => [cat, s.itemChangeCounts[cat], s.itemChangeTokens[cat]]),
+            );
+
+            table(
+                ["section tokens", "min", "median", "max"],
+                [
+                    ["memory card", s.memoryCardTokens.min, s.memoryCardTokens.median, s.memoryCardTokens.max],
+                    ["raw history", s.rawHistoryTokens.min, s.rawHistoryTokens.median, s.rawHistoryTokens.max],
+                ],
+            );
+
+            const sampleTurns = selectSampleTurns(replay.turns);
+            print(`Turn-by-turn progression (${sampleTurns.length} of ${replay.turns.length} turns shown):`);
+            print();
+            table(
+                [
+                    "turn",
+                    "items",
+                    "card tok",
+                    "raw tok",
+                    "anth in/pfx/rd/wr",
+                    "anth break",
+                    "oai in/pfx/rd",
+                    "oai break",
+                    "item churn (unch/ord/rt/chg/add/exc)",
+                ],
+                sampleTurns.map((row) => {
+                    const a = row.providers.anthropic.vsPrevious.tokenMetrics;
+                    const o = row.providers.openai.vsPrevious.tokenMetrics;
+                    const d = row.itemsDiff?.counts;
+                    return [
+                        row.turn,
+                        row.memoryItemCount,
+                        row.memoryCardTokens,
+                        row.rawHistoryTokens,
+                        `${a.totalInputTokens}/${a.matchedPrefixTokens}/${a.cacheReadTokens}/${a.cacheWriteTokens}`,
+                        a.firstBreakCategory,
+                        `${o.totalInputTokens}/${o.matchedPrefixTokens}/${o.cacheReadTokens}`,
+                        o.firstBreakCategory,
+                        d
+                            ? `${d.unchanged}/${d.order_only}/${d.relative_time_only}/${d.content_changed}/${d.added}/${d.excluded}`
+                            : "—",
+                    ];
+                }),
+            );
+        }
+    }
+}
+
+function selectSampleTurns(turns) {
+    if (turns.length <= 16) return turns;
+    const picked = new Set([0, 1, 2, 3, 4, 5, 6, 7, turns.length - 3, turns.length - 2, turns.length - 1]);
+    const step = Math.max(1, Math.floor((turns.length - 1) / 12));
+    for (let i = 0; i < turns.length; i += step) {
+        picked.add(i);
+    }
+    return [...picked]
+        .filter((idx) => idx >= 0 && idx < turns.length)
+        .sort((a, b) => a - b)
+        .map((idx) => turns[idx]);
 }
