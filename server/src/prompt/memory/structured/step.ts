@@ -30,7 +30,12 @@ import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { blankEntry, trimHistoryToContext } from "../hypav3.ts";
 import { preflightMemoryCard, type MemoryCard, type MemoryItemFragment, type RequiredOverLimit } from "./card.ts";
 import { buildPlacedMemoryCard, type PlacementOptions } from "./placement.ts";
-import { resolvePlacementPolicy, type PlacementSnapshot } from "./placementState.ts";
+import {
+    estimateCacheExpiry,
+    resolvePlacementPolicy,
+    type CoalescedMaintenanceReport,
+    type PlacementSnapshot,
+} from "./placementState.ts";
 import { firstRawAnchorId, selectRawBuffer, yieldBufferedCovered } from "./rawBuffer.ts";
 import {
     coveredMessages,
@@ -355,15 +360,25 @@ export async function selectMemory(
     if (preflight.type === "requiredOverLimit") return requiredAlert(preflight);
 
     const history = chats.slice(historyStart);
+    const previous = input.placement?.previous;
     const policy = resolvePlacementPolicy(input.placement?.policy);
+    const now = input.placement?.now ?? Date.now();
+    const cacheExpiryEstimate = estimateCacheExpiry(previous, now, policy);
+    const ttlExpiredCoalesce =
+        policy.enabled &&
+        policy.coalesceMaintenance &&
+        structured.volatileBeforeLastUser &&
+        cacheExpiryEstimate?.expired === true;
+
     const useRawBuffer = structured.volatileBeforeLastUser && policy.enabled && policy.rawBufferMaxTokens > 0;
-    const rawBuffer = useRawBuffer
+    let rawBuffer = useRawBuffer
         ? await selectRawBuffer({
               entries,
               history,
               window,
-              previousAnchorId: input.placement?.previous?.rawBufferAnchorId,
+              previousAnchorId: previous?.rawBufferAnchorId,
               policy,
+              forceTrim: ttlExpiredCoalesce,
               tokenizer,
           })
         : {
@@ -373,7 +388,8 @@ export async function selectMemory(
               trimmed: false,
               tokenByIndex: new Map<number, number>(),
           };
-    const effectiveDropped = rawBuffer.dropped;
+    const initialEffectiveDropped = rawBuffer.dropped;
+    let effectiveDropped = initialEffectiveDropped;
 
     const retrieved = await retrieveLanes(
         host,
@@ -386,9 +402,46 @@ export async function selectMemory(
         currentTurn: retrieved.currentTurn,
         volatileBeforeLastUser: structured.volatileBeforeLastUser,
     };
-    let card = await buildPlacedMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes }, input.placement);
+    const placementOptions: PlacementOptions = {
+        ...(input.placement ?? {}),
+        now,
+        ...(ttlExpiredCoalesce ? { forceRebuild: true } : {}),
+    };
+    let card = await buildPlacedMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes }, placementOptions);
     if (card.type === "requiredOverLimit") {
         return requiredAlert(card);
+    }
+
+    const prefixRebuiltCoalesce =
+        policy.enabled &&
+        policy.coalesceMaintenance &&
+        structured.volatileBeforeLastUser &&
+        !ttlExpiredCoalesce &&
+        card.placement?.rebuilt === true &&
+        previous !== undefined;
+    let rawBufferCoalesced = false;
+    const coalescedDropped = new Set<number>();
+    if (prefixRebuiltCoalesce && useRawBuffer && rawBuffer.buffered.size > 0) {
+        const coalescedBuffer = await selectRawBuffer({
+            entries,
+            history,
+            window,
+            previousAnchorId: previous.rawBufferAnchorId,
+            policy,
+            forceTrim: true,
+            tokenizer,
+            tokenByIndex: rawBuffer.tokenByIndex,
+        });
+        if (coalescedBuffer.buffered.size < rawBuffer.buffered.size) {
+            for (const index of coalescedBuffer.dropped) {
+                if (!initialEffectiveDropped.has(index)) {
+                    coalescedDropped.add(index);
+                }
+            }
+            rawBuffer = coalescedBuffer;
+            effectiveDropped = rawBuffer.dropped;
+            rawBufferCoalesced = true;
+        }
     }
     let placed = cardEntries(card, structured.volatileBeforeLastUser);
 
@@ -442,23 +495,26 @@ export async function selectMemory(
     });
     let gapTokens = trimmed.gap.tokens;
     let similarity = retrieved.similarity;
-    if (targets.evidence > 0 && trimmed.history.length < raw.length) {
+    if (targets.evidence > 0 && (trimmed.history.length < raw.length || coalescedDropped.size > 0)) {
         const kept = new Set(trimmed.history);
         const removed = new Set<number>();
-        history.forEach((entry, index) => {
-            if (
-                index < window.start &&
-                (entries[index].messageId !== undefined ||
-                    (entries[index].greeting !== undefined && window.dropped.has(index))) &&
-                !effectiveDropped.has(index) &&
-                !pinned.has(entry) &&
-                !kept.has(entry)
-            ) {
-                removed.add(index);
-            }
-        });
-        if (removed.size > 0) {
-            const evidence = await retrieved.evidence(removed);
+        if (trimmed.history.length < raw.length) {
+            history.forEach((entry, index) => {
+                if (
+                    index < window.start &&
+                    (entries[index].messageId !== undefined ||
+                        (entries[index].greeting !== undefined && window.dropped.has(index))) &&
+                    !effectiveDropped.has(index) &&
+                    !pinned.has(entry) &&
+                    !kept.has(entry)
+                ) {
+                    removed.add(index);
+                }
+            });
+        }
+        if (removed.size > 0 || coalescedDropped.size > 0) {
+            const evidenceTrimmed = coalescedDropped.size > 0 ? new Set([...removed, ...coalescedDropped]) : removed;
+            const evidence = await retrieved.evidence(evidenceTrimmed);
             const nextCard = await buildPlacedMemoryCard(
                 tokenizer,
                 {
@@ -467,7 +523,7 @@ export async function selectMemory(
                         lane.lane === "evidence" ? { ...lane, items: evidence } : lane,
                     ),
                 },
-                input.placement,
+                placementOptions,
             );
             if (nextCard.type === "requiredOverLimit") {
                 return requiredAlert(nextCard);
@@ -527,7 +583,26 @@ export async function selectMemory(
         card.items.filter(({ lane, reason }) => lane === "flow" && reason === "timeline").map(({ id }) => id),
     );
     const bufferedCoveredEntries = trimmed.history.filter((entry) => bufferedEntrySet.has(entry));
-    const prevTrimCount = input.placement?.previous?.rawBufferTrimCount ?? 0;
+    const rebuildDetail = card.placementRebuildDetail;
+    let coalescedMaintenance: CoalescedMaintenanceReport | undefined;
+    if (ttlExpiredCoalesce) {
+        coalescedMaintenance = {
+            reason: "estimated_ttl_expired",
+            rawBufferCoalesced: rawBuffer.trimmed,
+            timelineCompacted: rebuildDetail?.timelineCompacted ?? false,
+            tierPromoted: rebuildDetail?.tierPromoted ?? false,
+        };
+    } else if (prefixRebuiltCoalesce && rawBufferCoalesced) {
+        coalescedMaintenance = {
+            reason: "prefix_rebuilt",
+            rawBufferCoalesced: true,
+            timelineCompacted: rebuildDetail?.timelineCompacted ?? false,
+            tierPromoted: rebuildDetail?.tierPromoted ?? false,
+        };
+    }
+    const prevTrimCount = previous?.rawBufferTrimCount ?? 0;
+    const prevCoalescedCount = previous?.coalescedCount ?? 0;
+    const coalescedCount = prevCoalescedCount + (coalescedMaintenance ? 1 : 0);
     const rawBufferAnchorId = firstRawAnchorId(entries, keptFinalHistory, history);
     const placement: PlacementSnapshot | undefined = card.placement
         ? {
@@ -536,6 +611,9 @@ export async function selectMemory(
               rawBufferTokens: bufferedTokens,
               rawBufferTrimCount: prevTrimCount + (rawBuffer.trimmed ? 1 : 0),
               rawBufferTrimmed: rawBuffer.trimmed,
+              ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+              ...(coalescedMaintenance ? { coalescedMaintenance } : {}),
+              coalescedCount,
           }
         : undefined;
     return {

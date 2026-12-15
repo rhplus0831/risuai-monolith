@@ -42,6 +42,7 @@ import { createMemoryTaskHost, type MemoryTaskHostDeps } from "../../../../promp
 import { createMemoryTasks, type MemoryTaskEvent } from "../../../../prompt/memory/memoryTasks.ts";
 import {
     createPlacementStore,
+    type CoalescedMaintenanceReport,
     type PlacementPolicy,
     type PlacementScopeKey,
 } from "../../../../prompt/memory/structured/placementState.ts";
@@ -96,6 +97,8 @@ export interface CacheReplayOptions {
     tokenizers?: Tokenizers;
     tokenizerFamily?: TokenizerFamily;
     placementPolicy?: Partial<PlacementPolicy>;
+    /** Simulated wall-clock interval between consecutive turns in ms (default `30_000` = 30 s). */
+    turnIntervalMs?: number;
 }
 
 export interface ProviderTurnDiagnostics {
@@ -118,6 +121,8 @@ export interface CacheReplayTurnResult {
     compactionCount: number;
     rawBufferTrimmed: boolean;
     rawBufferTokens: number;
+    coalescedReason: CoalescedMaintenanceReport["reason"] | null;
+    estimatedTtlExpired: boolean;
     providers: Record<CacheProvider, ProviderTurnDiagnostics>;
 }
 
@@ -168,6 +173,7 @@ export interface CacheReplayResult {
         automaticCachePoint: boolean;
         models: Record<CacheProvider, string>;
         tokenizerFamily: TokenizerFamily;
+        turnIntervalMs: number;
     };
     summary: {
         turnsReplayed: number;
@@ -175,6 +181,8 @@ export interface CacheReplayResult {
         prefixRebuilds: number;
         compactionCount: number;
         rawBufferTrims: number;
+        coalescedTurns: number;
+        estimatedTtlExpiries: number;
         providers: Record<CacheProvider, ProviderReplaySummary>;
         itemChangeCounts: Record<MemoryItemChangeCategory | "excluded", number>;
         itemChangeTokens: Record<MemoryItemChangeCategory | "excluded", number>;
@@ -242,6 +250,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
         openai: options.models?.openai ?? "gpt-4.1",
     };
     const tokenizerFamily: TokenizerFamily = options.tokenizerFamily ?? "claude";
+    const turnIntervalMs = Math.max(0, Math.floor(options.turnIntervalMs ?? 30_000));
     const story = generateStory({ language, turns, seed });
 
     const ownTokenizers = options.tokenizers === undefined;
@@ -514,6 +523,8 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
     try {
         for (let t = 1; t <= replayEndTurn; t++) {
             const turn = story.turns[t - 1];
+            const replayNow = 1_000_000 + (t - 1) * turnIntervalMs;
+            clock.now = Math.max(clock.now, replayNow);
             appendMessage({ chatId: turn.userId, role: "user", data: turn.user });
 
             if (t >= replayStartTurn) {
@@ -572,6 +583,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                         recordGap: async () => null,
                         placement: {
                             previous: placementStore.get(placementScope),
+                            now: replayNow,
                             ...(options.placementPolicy ? { policy: options.placementPolicy } : {}),
                         },
                     },
@@ -711,6 +723,8 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
                     compactionCount: assembled.memoryPlacement?.compactionCount ?? 0,
                     rawBufferTrimmed: assembled.memoryPlacement?.rawBufferTrimmed ?? false,
                     rawBufferTokens: assembled.memoryPlacement?.rawBufferTokens ?? 0,
+                    coalescedReason: assembled.memoryPlacement?.coalescedMaintenance?.reason ?? null,
+                    estimatedTtlExpired: assembled.memoryPlacement?.cacheExpiryEstimate?.expired ?? false,
                     providers: providerResults,
                 });
             }
@@ -830,6 +844,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             automaticCachePoint,
             models,
             tokenizerFamily,
+            turnIntervalMs,
         },
         summary: {
             turnsReplayed: turnResults.length,
@@ -837,6 +852,8 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             prefixRebuilds: comparable.filter((row) => row.prefixRebuilt).length,
             compactionCount: turnResults.at(-1)?.compactionCount ?? 0,
             rawBufferTrims: comparable.filter((row) => row.rawBufferTrimmed).length,
+            coalescedTurns: comparable.filter((row) => row.coalescedReason !== null).length,
+            estimatedTtlExpiries: comparable.filter((row) => row.estimatedTtlExpired).length,
             providers: providerSummaries,
             itemChangeCounts,
             itemChangeTokens,

@@ -789,5 +789,45 @@ describe("structured memory cache diagnostics", () => {
                 expect(stats.medianEffectiveCacheReadTokens).toBe(0);
             }
         });
+
+        it("tracks estimated TTL expiries and coalesced turns deterministically via turnIntervalMs", async () => {
+            const tokenizers = createStubTokenizers();
+            const base = {
+                language: "en" as const,
+                turns: 20,
+                seed: 17,
+                replayStartTurn: 14,
+                replayEndTurn: 17,
+                tokenizers,
+            };
+
+            // Default 30s interval stays well under 5-minute TTL -> zero estimated TTL expiries.
+            const shortGap = await runCacheReplay({ ...base, turnIntervalMs: 30_000 });
+            expect(shortGap.conditions.turnIntervalMs).toBe(30_000);
+            expect(shortGap.summary.estimatedTtlExpiries).toBe(0);
+
+            // Interval >= 300_000ms triggers estimated TTL expiry and coalesced maintenance on every comparable turn.
+            const expiredGap = await runCacheReplay({ ...base, turnIntervalMs: 300_000 });
+            expect(expiredGap.conditions.turnIntervalMs).toBe(300_000);
+            expect(expiredGap.summary.comparableTurns).toBe(3);
+            expect(expiredGap.summary.estimatedTtlExpiries).toBe(3);
+            expect(expiredGap.summary.coalescedTurns).toBe(3);
+            expect(expiredGap.turns[0].estimatedTtlExpired).toBe(false);
+            expect(expiredGap.turns[0].coalescedReason).toBeNull();
+            for (const row of expiredGap.turns.slice(1)) {
+                expect(row.estimatedTtlExpired).toBe(true);
+                expect(row.coalescedReason).toBe("estimated_ttl_expired");
+            }
+
+            // Disabling coalesceMaintenance still reports estimated TTL expiries without coalescing turns.
+            const expiredNoCoalesce = await runCacheReplay({
+                ...base,
+                turnIntervalMs: 300_000,
+                placementPolicy: { coalesceMaintenance: false },
+            });
+            expect(expiredNoCoalesce.summary.estimatedTtlExpiries).toBe(3);
+            expect(expiredNoCoalesce.summary.coalescedTurns).toBe(0);
+            expect(expiredNoCoalesce.turns.every((row) => row.coalescedReason === null)).toBe(true);
+        });
     });
 });

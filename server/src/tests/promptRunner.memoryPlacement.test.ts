@@ -679,4 +679,117 @@ describe("prompt runner and app memory placement commit timing", () => {
         expect(clearSpy).toHaveBeenCalledTimes(1);
         expect(placementStore.size()).toBe(0);
     });
+
+    it("separates pre-send estimated cache expiry from post-send observed provider telemetry and omits observedCache without usage", async () => {
+        const { chaId } = await seedStructuredChat();
+
+        // Send 1: provider reports cached_tokens > 0 -> observedCache records hit: true with source: "observed".
+        replyQueue.push({
+            chunks: ["First reply."],
+            usage: {
+                prompt_tokens: 420,
+                completion_tokens: 18,
+                total_tokens: 438,
+                prompt_tokens_details: { cached_tokens: 300 },
+            },
+        });
+        expect(await runJob("send", chaId)).toMatchObject({ type: "done" });
+        const [scope, snap1] = commitSpy.mock.calls[0] as [
+            placementState.PlacementScopeKey,
+            placementState.PlacementSnapshot,
+        ];
+        expect(snap1.cacheExpiryEstimate).toBeUndefined();
+        expect(snap1.observedCache).toEqual({
+            hit: true,
+            cacheReadTokens: 300,
+            cacheWriteTokens: 0,
+            inputTokens: 420,
+            source: "observed",
+        });
+
+        // Send 2 immediately after (estimated NOT expired), while provider reports cached_tokens: 0 (observed MISS!).
+        replyQueue.push({
+            chunks: ["Second reply."],
+            usage: {
+                prompt_tokens: 460,
+                completion_tokens: 15,
+                total_tokens: 475,
+                prompt_tokens_details: { cached_tokens: 0 },
+            },
+        });
+        expect(await runJob("send", chaId, { input: "Check the harbor gate." })).toMatchObject({ type: "done" });
+        const [, snap2] = commitSpy.mock.calls[1] as [
+            placementState.PlacementScopeKey,
+            placementState.PlacementSnapshot,
+        ];
+        expect(snap2.cacheExpiryEstimate).toMatchObject({
+            expired: false,
+            ttlMs: placementState.DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs,
+            source: "estimated",
+        });
+        expect(snap2.observedCache).toEqual({
+            hit: false,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            inputTokens: 460,
+            source: "observed",
+        });
+
+        // Send 3: backdate committedAt past TTL (estimated EXPIRED), while provider still reports cached_tokens: 350 (observed HIT!).
+        placementStore.commit(scope, {
+            ...snap2,
+            committedAt: Math.max(
+                1,
+                snap2.committedAt - placementState.DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs - 10_000,
+            ),
+        });
+        commitSpy.mockClear();
+
+        replyQueue.push({
+            chunks: ["Third reply."],
+            usage: {
+                prompt_tokens: 500,
+                completion_tokens: 14,
+                total_tokens: 514,
+                prompt_tokens_details: { cached_tokens: 350 },
+            },
+        });
+        expect(await runJob("send", chaId, { input: "Check the lantern oil." })).toMatchObject({ type: "done" });
+        const [, snap3] = commitSpy.mock.calls[0] as [
+            placementState.PlacementScopeKey,
+            placementState.PlacementSnapshot,
+        ];
+        expect(snap3.cacheExpiryEstimate).toMatchObject({
+            expired: true,
+            ttlMs: placementState.DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs,
+            source: "estimated",
+        });
+        expect(snap3.coalescedMaintenance?.reason).toBe("estimated_ttl_expired");
+        expect(snap3.observedCache).toEqual({
+            hit: true,
+            cacheReadTokens: 350,
+            cacheWriteTokens: 0,
+            inputTokens: 500,
+            source: "observed",
+        });
+
+        // Send 4: provider omits usage completely -> observedCache MUST be absent (never stale from Send 3).
+        commitSpy.mockClear();
+        replyQueue.push({ chunks: ["Fourth reply without usage."] });
+        expect(await runJob("send", chaId, { input: "Look out over the strait." })).toMatchObject({ type: "done" });
+        const [, snap4] = commitSpy.mock.calls[0] as [
+            placementState.PlacementScopeKey,
+            placementState.PlacementSnapshot,
+        ];
+        expect(snap4.observedCache).toBeUndefined();
+        expect(snap4.lastUsage).toBeUndefined();
+
+        // Privacy hygiene: serialized snapshots contain no raw prompt text or secrets.
+        for (const snap of [snap1, snap2, snap3, snap4]) {
+            const serialized = JSON.stringify(snap);
+            expect(serialized).not.toContain("Harbor Charter");
+            expect(serialized).not.toContain("silver lantern");
+            expect(serialized).not.toContain("ferryman");
+        }
+    });
 });

@@ -599,7 +599,10 @@ describe("selectMemory raw history buffering", () => {
                 windowTurns: 1,
                 laneTargets: { flow: 0, pages: 0, events: 0, evidence: 600, threads: 0 },
                 flowEvents: 0,
-                placement: { previous, policy: { rawBufferMaxTokens: 500, rawBufferLowWaterTokens: 0 } },
+                placement: {
+                    previous,
+                    policy: { rawBufferMaxTokens: 500, rawBufferLowWaterTokens: 0, coalesceMaintenance: false },
+                },
             }),
             { events: [e1, e2], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -656,7 +659,7 @@ describe("selectMemory raw history buffering", () => {
                 laneTargets: { flow: 400, pages: 0, events: 400, evidence: 0, threads: 0 },
                 flowEvents: 5,
                 flowKeyLineEvents: 0,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
                 embeddings: h.host.embeddings,
             }),
             { events: [e1, e2], threads: [], pages: [charter], facts: [], stage: [] },
@@ -708,7 +711,7 @@ describe("selectMemory raw history buffering", () => {
                 memoryBudgetTokens: 400,
                 maxContextTokens: 2000,
                 extraTokens: 0,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -724,7 +727,7 @@ describe("selectMemory raw history buffering", () => {
                 memoryBudgetTokens: 400,
                 maxContextTokens: 2000,
                 extraTokens: 2000 - roomy.currentTokens + 35,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -745,7 +748,7 @@ describe("selectMemory raw history buffering", () => {
                 memoryBudgetTokens: 400,
                 maxContextTokens: 2000,
                 extraTokens: 2000 - roomy.currentTokens + 80,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -767,7 +770,7 @@ describe("selectMemory raw history buffering", () => {
                 memoryBudgetTokens: 400,
                 maxContextTokens: 2000,
                 extraTokens: 2000 - roomy.currentTokens + 100,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -834,7 +837,7 @@ describe("selectMemory raw history buffering", () => {
                 continueMessageId: "m1",
                 memoryBudgetTokens: 400,
                 maxContextTokens: 2000,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -854,7 +857,7 @@ describe("selectMemory raw history buffering", () => {
                 memoryBudgetTokens: 400,
                 maxContextTokens: 2000,
                 extraTokens: 2000 - roomy.currentTokens + 48,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -916,7 +919,7 @@ describe("selectMemory raw history buffering", () => {
                 laneTargets: { flow: 0, pages: 0, events: 0, evidence: 400, threads: 0 },
                 flowEvents: 0,
                 maxContextTokens: 2000,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -935,7 +938,7 @@ describe("selectMemory raw history buffering", () => {
                 flowEvents: 0,
                 maxContextTokens: 2000,
                 extraTokens: 2000 - roomy.currentTokens + 10,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -970,7 +973,7 @@ describe("selectMemory raw history buffering", () => {
                 laneTargets: { flow: 0, pages: 0, events: 0, evidence: 400, threads: 0 },
                 flowEvents: 0,
                 maxContextTokens: 2000,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [tightEvent], threads: [], pages: [charter], facts: [], stage: [] },
         );
@@ -988,7 +991,7 @@ describe("selectMemory raw history buffering", () => {
                 flowEvents: 0,
                 maxContextTokens: 2000,
                 extraTokens: 2000 - tightRoomy.currentTokens + 40,
-                placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+                placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             }),
             { events: [tightEvent], threads: [], pages: [charter], facts: [], stage: [] },
         );

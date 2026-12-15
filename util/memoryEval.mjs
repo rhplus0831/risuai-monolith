@@ -1131,11 +1131,12 @@ async function runCache() {
                 windowTurns: c.windowTurns,
                 volatileBeforeLastUser: c.volatileBeforeLastUser,
                 automaticCachePoint: c.automaticCachePoint,
+                turnIntervalMs: c.turnIntervalMs,
                 models: `${c.models.anthropic}/${c.models.openai}`,
             });
 
             print(
-                `Provider prefix and estimated cost summary (${s.turnsReplayed} replayed, ${s.comparableTurns} comparable turns, ${s.prefixRebuilds} prefix rebuilds, ${s.compactionCount} compactions, ${s.rawBufferTrims} raw buffer trims):`,
+                `Provider prefix and estimated cost summary (${s.turnsReplayed} replayed, ${s.comparableTurns} comparable turns, ${s.prefixRebuilds} prefix rebuilds, ${s.compactionCount} compactions, ${s.rawBufferTrims} raw buffer trims, ${s.coalescedTurns} coalesced turns, ${s.estimatedTtlExpiries} estimated TTL expiries):`,
             );
             print();
             const providerRows = ["anthropic", "openai"].map((provider) => {

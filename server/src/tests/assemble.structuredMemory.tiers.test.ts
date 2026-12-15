@@ -1059,7 +1059,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 windowTurns: 1,
                 laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
-            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             template: [
                 { type: "plain" as const, type2: "main" as const, role: "system" as const, text: "Rules" },
                 { type: "memory" as const },
@@ -1146,7 +1146,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 windowTurns: 1,
                 laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
-            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             db: { automaticCachePoint: true },
             promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
             template: [{ type: "plain", type2: "main", role: "system", text: "Rules" }, { type: "memory" }, CHAT_CARD],
@@ -1164,7 +1164,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 windowTurns: 1,
                 laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
-            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             db: { automaticCachePoint: true },
             promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
             template: [{ type: "plain", type2: "main", role: "system", text: "Rules" }, { type: "memory" }, CHAT_CARD],
@@ -1202,7 +1202,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 windowTurns: 1,
                 laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
-            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             db: { automaticCachePoint: false },
             promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
             // Split chat ranges so [0..3] (m0, m1, m2) merge into one removable system entry and [3..end] stay separate protected!
@@ -1225,7 +1225,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 windowTurns: 1,
                 laneTargets: { flow: 200, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
-            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             db: { automaticCachePoint: false },
             promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
             template: [
@@ -1280,7 +1280,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 flowEvents: 0,
                 laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
-            placement: { previous, policy: { rawBufferMaxTokens: 500 } },
+            placement: { previous, policy: { rawBufferMaxTokens: 500, coalesceMaintenance: false } },
             template: [
                 { type: "plain" as const, type2: "main" as const, role: "system" as const, text: "Rules" },
                 { type: "memory" as const },

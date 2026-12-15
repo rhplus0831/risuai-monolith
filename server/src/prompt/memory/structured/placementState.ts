@@ -20,6 +20,10 @@ export interface PlacementPolicy {
     rawBufferMaxTokens: number;
     /** Target buffered covered tokens kept after a raw-buffer batch trim (`<= rawBufferMaxTokens`); `0` resets to `window.start`. */
     rawBufferLowWaterTokens: number;
+    /** Piggyback timeline compaction, staged tier promotion, and raw-buffer trim onto prefix rebuilds or estimated TTL expiry. */
+    coalesceMaintenance: boolean;
+    /** Elapsed ms since `previous.committedAt` after which the provider cache is estimated expired; `0` disables TTL estimation. */
+    estimatedCacheTtlMs: number;
 }
 
 export const DEFAULT_PLACEMENT_POLICY: PlacementPolicy = {
@@ -31,6 +35,8 @@ export const DEFAULT_PLACEMENT_POLICY: PlacementPolicy = {
     flowLowWaterCount: 160,
     rawBufferMaxTokens: 4000,
     rawBufferLowWaterTokens: 0,
+    coalesceMaintenance: true,
+    estimatedCacheTtlMs: 5 * 60 * 1000,
 };
 
 export interface PlacementScopeKey {
@@ -57,6 +63,28 @@ export interface CommittedPrefixItem {
     order: number;
 }
 
+export interface CacheExpiryEstimate {
+    expired: boolean;
+    elapsedMs: number;
+    ttlMs: number;
+    source: "estimated";
+}
+
+export interface ObservedCacheTelemetry {
+    hit: boolean;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    inputTokens: number;
+    source: "observed";
+}
+
+export interface CoalescedMaintenanceReport {
+    reason: "prefix_rebuilt" | "estimated_ttl_expired";
+    rawBufferCoalesced: boolean;
+    timelineCompacted: boolean;
+    tierPromoted: boolean;
+}
+
 export interface PlacementSnapshot {
     prefixItems: readonly CommittedPrefixItem[];
     /** Previous output order (`${lane}:${id}`) of non-chronological lanes (`pages`, `threads`, `evidence`). */
@@ -76,6 +104,14 @@ export interface PlacementSnapshot {
     rawBufferTrimCount?: number;
     /** Whether this send performed a batch trim of the raw buffer. */
     rawBufferTrimmed?: boolean;
+    /** Pre-send elapsed-time estimate of provider cache expiry (distinct from post-send observed telemetry). */
+    cacheExpiryEstimate?: CacheExpiryEstimate;
+    /** Post-send provider-reported cache usage (distinct from pre-send estimated expiry). */
+    observedCache?: ObservedCacheTelemetry;
+    /** Present when this send coalesced maintenance work onto a prefix rebuild or estimated TTL expiry. */
+    coalescedMaintenance?: CoalescedMaintenanceReport;
+    /** Cumulative count of sends that performed coalesced maintenance. */
+    coalescedCount?: number;
     lastUsage?: {
         cacheReadTokens?: number;
         cacheWriteTokens?: number;
@@ -103,6 +139,28 @@ export function lineHash(line: string): string {
     return createHash("sha256").update(line, "utf8").digest("hex");
 }
 
+/**
+ * Estimates before sending whether the provider's prompt cache has likely expired based on elapsed
+ * wall-clock time since `previous.committedAt`. Always marked `source: "estimated"` so callers never
+ * confuse a pre-send heuristic with post-send observed provider telemetry.
+ */
+export function estimateCacheExpiry(
+    previous: PlacementSnapshot | undefined,
+    now: number,
+    policy: Pick<PlacementPolicy, "estimatedCacheTtlMs">,
+): CacheExpiryEstimate | undefined {
+    if (!previous || policy.estimatedCacheTtlMs <= 0) {
+        return undefined;
+    }
+    const elapsedMs = Math.max(0, now - previous.committedAt);
+    return {
+        expired: elapsedMs >= policy.estimatedCacheTtlMs,
+        elapsedMs,
+        ttlMs: policy.estimatedCacheTtlMs,
+        source: "estimated",
+    };
+}
+
 /** Merge optional overrides onto `DEFAULT_PLACEMENT_POLICY` with safe numeric bounds. */
 export function resolvePlacementPolicy(overrides?: Partial<PlacementPolicy>): PlacementPolicy {
     if (!overrides) return DEFAULT_PLACEMENT_POLICY;
@@ -128,6 +186,10 @@ export function resolvePlacementPolicy(overrides?: Partial<PlacementPolicy>): Pl
             Math.floor(overrides.rawBufferLowWaterTokens ?? DEFAULT_PLACEMENT_POLICY.rawBufferLowWaterTokens),
         ),
     );
+    const estimatedCacheTtlMs = Math.max(
+        0,
+        Math.floor(overrides.estimatedCacheTtlMs ?? DEFAULT_PLACEMENT_POLICY.estimatedCacheTtlMs),
+    );
     return {
         enabled: overrides.enabled ?? DEFAULT_PLACEMENT_POLICY.enabled,
         lowWaterRatio: Math.min(1, Math.max(0.1, overrides.lowWaterRatio ?? DEFAULT_PLACEMENT_POLICY.lowWaterRatio)),
@@ -143,6 +205,8 @@ export function resolvePlacementPolicy(overrides?: Partial<PlacementPolicy>): Pl
         flowLowWaterCount,
         rawBufferMaxTokens,
         rawBufferLowWaterTokens,
+        coalesceMaintenance: overrides.coalesceMaintenance ?? DEFAULT_PLACEMENT_POLICY.coalesceMaintenance,
+        estimatedCacheTtlMs,
     };
 }
 

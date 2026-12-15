@@ -26,6 +26,8 @@ export interface SelectRawBufferInput {
     policy: RawBufferPolicy;
     forceTrim?: boolean;
     tokenizer: MemoryTokenizer;
+    /** Optional pre-computed token counts by history index to avoid re-tokenizing on a coalesced re-trim. */
+    tokenByIndex?: ReadonlyMap<number, number>;
 }
 
 export interface RawBufferSelection {
@@ -81,7 +83,7 @@ function difference(source: ReadonlySet<number>, exclude: ReadonlySet<number>): 
  */
 export async function selectRawBuffer(arg: SelectRawBufferInput): Promise<RawBufferSelection> {
     const { entries, history, window, previousAnchorId, policy, forceTrim, tokenizer } = arg;
-    const tokenByIndex = new Map<number, number>();
+    const tokenByIndex = new Map<number, number>(arg.tokenByIndex);
 
     if (!policy.enabled || policy.rawBufferMaxTokens <= 0 || window.dropped.size === 0) {
         return {
@@ -104,22 +106,22 @@ export async function selectRawBuffer(arg: SelectRawBufferInput): Promise<RawBuf
 
     const lowWaterLimit = Math.min(policy.rawBufferMaxTokens, Math.max(0, policy.rawBufferLowWaterTokens));
 
-    /** Walk backwards from `window.start - 1` keeping contiguous covered turn groups up to `lowWaterLimit`. */
-    const fillLowWater = async (): Promise<{ buffered: Set<number>; bufferedTokens: number }> => {
+    /** Walk backwards from `window.start - 1` (down to `minIndex`) keeping contiguous covered turn groups up to `lowWaterLimit`. */
+    const fillLowWater = async (minIndex = 0): Promise<{ buffered: Set<number>; bufferedTokens: number }> => {
         const buffered = new Set<number>();
         let bufferedTokens = 0;
         if (lowWaterLimit <= 0) {
             return { buffered, bufferedTokens };
         }
         let i = window.start - 1;
-        while (i >= 0) {
+        while (i >= minIndex) {
             if (!window.dropped.has(i)) {
                 i--;
                 continue;
             }
             if (
                 entries[i]?.role === "char" &&
-                i - 1 >= 0 &&
+                i - 1 >= minIndex &&
                 window.dropped.has(i - 1) &&
                 entries[i - 1]?.role === "user"
             ) {
@@ -145,13 +147,13 @@ export async function selectRawBuffer(arg: SelectRawBufferInput): Promise<RawBuf
         return { buffered, bufferedTokens };
     };
 
-    if (previousAnchorId === undefined || forceTrim) {
+    if (previousAnchorId === undefined) {
         const { buffered, bufferedTokens } = await fillLowWater();
         return {
             buffered,
             dropped: difference(window.dropped, buffered),
             bufferedTokens,
-            trimmed: Boolean(forceTrim && previousAnchorId !== undefined),
+            trimmed: false,
             tokenByIndex,
         };
     }
@@ -166,6 +168,26 @@ export async function selectRawBuffer(arg: SelectRawBufferInput): Promise<RawBuf
                 totalBuffered += await tokensOf(index);
             }
         }
+        if (forceTrim) {
+            if (totalBuffered <= lowWaterLimit) {
+                const buffered = new Set(candidates);
+                return {
+                    buffered,
+                    dropped: difference(window.dropped, buffered),
+                    bufferedTokens: totalBuffered,
+                    trimmed: false,
+                    tokenByIndex,
+                };
+            }
+            const { buffered, bufferedTokens } = await fillLowWater(anchorIndex);
+            return {
+                buffered,
+                dropped: difference(window.dropped, buffered),
+                bufferedTokens,
+                trimmed: buffered.size < candidates.length,
+                tokenByIndex,
+            };
+        }
         if (totalBuffered <= policy.rawBufferMaxTokens) {
             const buffered = new Set(candidates);
             return {
@@ -176,12 +198,12 @@ export async function selectRawBuffer(arg: SelectRawBufferInput): Promise<RawBuf
                 tokenByIndex,
             };
         }
-        const { buffered, bufferedTokens } = await fillLowWater();
+        const { buffered, bufferedTokens } = await fillLowWater(anchorIndex);
         return {
             buffered,
             dropped: difference(window.dropped, buffered),
             bufferedTokens,
-            trimmed: true,
+            trimmed: buffered.size < candidates.length,
             tokenByIndex,
         };
     }

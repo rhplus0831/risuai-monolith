@@ -1663,6 +1663,7 @@ async function runSpeaker(arg: {
                 },
                 placement: {
                     previous: !preview && !ooc ? deps.memoryPlacement?.get(placementScope) : undefined,
+                    now: Date.now(),
                 },
             },
         };
@@ -2161,6 +2162,7 @@ async function runSpeaker(arg: {
             const usage = req.request?.usage?.();
             deps.memoryPlacement.commit(placementScope, {
                 ...assembled.memoryPlacement,
+                committedAt: Date.now(),
                 ...(usage
                     ? {
                           lastUsage: {
@@ -2169,6 +2171,13 @@ async function runSpeaker(arg: {
                               ...(usage.cacheWriteTokens !== undefined
                                   ? { cacheWriteTokens: usage.cacheWriteTokens }
                                   : {}),
+                          },
+                          observedCache: {
+                              hit: (usage.cacheReadTokens ?? 0) > 0,
+                              cacheReadTokens: usage.cacheReadTokens ?? 0,
+                              cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+                              inputTokens: usage.inputTokens ?? 0,
+                              source: "observed",
                           },
                       }
                     : {}),

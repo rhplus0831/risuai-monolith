@@ -90,7 +90,8 @@ import {
 } from "./memory/hypav3.ts";
 import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
 import { itemTag, type MemoryItemFragment } from "./memory/structured/card.ts";
-import type { PlacementPolicy, PlacementSnapshot } from "./memory/structured/placementState.ts";
+import type { PlacementOptions } from "./memory/structured/placement.ts";
+import type { PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { quietThreads } from "./memory/structured/quietThreads.ts";
 import { RAW_BUFFER_GREETING_ANCHOR } from "./memory/structured/rawBuffer.ts";
 import { automaticRerecords } from "./memory/structured/reconcile.ts";
@@ -330,10 +331,7 @@ export type AssemblyMemoryJob = {
          */
         recordGap(input: StructuredMemoryTaskInput): Promise<number | null>;
         /** Optional previous placement snapshot and policy overrides for prefix reuse and order stability. */
-        placement?: {
-            previous?: PlacementSnapshot;
-            policy?: Partial<PlacementPolicy>;
-        };
+        placement?: PlacementOptions;
     };
 };
 

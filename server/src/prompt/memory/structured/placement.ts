@@ -25,9 +25,11 @@ import {
     type MemoryTier,
 } from "./lanes.ts";
 import {
+    estimateCacheExpiry,
     lineHash,
     placementItemKey,
     resolvePlacementPolicy,
+    type CacheExpiryEstimate,
     type CommittedPrefixItem,
     type PlacementPolicy,
     type PlacementSnapshot,
@@ -51,10 +53,21 @@ import {
 export type PlacementOptions = {
     previous?: PlacementSnapshot;
     policy?: Partial<PlacementPolicy>;
+    /** Wall-clock timestamp (ms) used for `committedAt` and pre-send cache TTL expiry estimation. */
+    now?: number;
+    /** Bypass fast prefix reuse and run the batch rebuild/compaction path in this turn. */
+    forceRebuild?: boolean;
+};
+
+export type PlacementRebuildDetail = {
+    tierPromoted: boolean;
+    timelineCompacted: boolean;
 };
 
 export type PlacedMemoryCard = MemoryCard & {
     placement?: PlacementSnapshot;
+    /** Metadata describing what work ran when the prefix rebuilt on a turn with a previous snapshot. */
+    placementRebuildDetail?: PlacementRebuildDetail;
 };
 
 const STABILIZED_LANES: readonly MemoryManifestLane[] = ["pages", "threads", "evidence"];
@@ -248,8 +261,10 @@ function buildPlacementSnapshot(
     included: readonly LaneItem[],
     rebuilt: boolean,
     compactionCount: number,
+    now: number,
     previous?: PlacementSnapshot,
     maxSeenPrefixFlowOrder?: number,
+    cacheExpiryEstimate?: CacheExpiryEstimate,
 ): PlacementSnapshot {
     const laneOrders = extractLaneOrders(included);
     if (!rebuilt && previous) {
@@ -261,9 +276,11 @@ function buildPlacementSnapshot(
             ...(previous.maxSeenPrefixFlowOrder !== undefined
                 ? { maxSeenPrefixFlowOrder: previous.maxSeenPrefixFlowOrder }
                 : {}),
-            committedAt: 0,
+            committedAt: now,
             compactionCount: previous.compactionCount,
             rebuilt: false,
+            ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+            ...(previous.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
         };
     }
 
@@ -306,9 +323,30 @@ function buildPlacementSnapshot(
         prefixTokens,
         prefixFlowCount,
         ...(maxSeenPrefixFlowOrder !== undefined ? { maxSeenPrefixFlowOrder } : {}),
-        committedAt: 0,
+        committedAt: now,
         compactionCount,
         rebuilt,
+        ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+        ...(previous?.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
+    };
+}
+
+function computeRebuildDetail(
+    previous: PlacementSnapshot,
+    nextPrefixItems: readonly CommittedPrefixItem[],
+    flowCompacted: boolean,
+): PlacementRebuildDetail {
+    const prevByKey = new Map(previous.prefixItems.map((item) => [item.key, item]));
+    const prefixChanged =
+        nextPrefixItems.length !== previous.prefixItems.length ||
+        nextPrefixItems.some((item, idx) => {
+            const prev = previous.prefixItems[idx];
+            return !prev || prev.key !== item.key || prev.rawHash !== item.rawHash || prev.tier !== item.tier;
+        });
+    const hasNewlySettled = nextPrefixItems.some((item) => !prevByKey.has(item.key));
+    return {
+        tierPromoted: hasNewlySettled || prefixChanged,
+        timelineCompacted: flowCompacted,
     };
 }
 
@@ -386,9 +424,9 @@ function trimOverflowPrefixFlow(
     spend: LaneSpend[],
     compactFrameCost: number,
     lowWaterMax: number,
-): void {
+): boolean {
     let estimatedWhole = compactFrameCost + admitted.reduce((sum, item) => sum + item.tokens, 0);
-    if (estimatedWhole <= lowWaterMax) return;
+    if (estimatedWhole <= lowWaterMax) return false;
 
     const admittedEvents = new Set(admitted.filter((item) => item.lane === "events").map((item) => item.id));
     const evidenceDeps = new Set(
@@ -417,6 +455,7 @@ function trimOverflowPrefixFlow(
         );
 
     const spendRow = spend.find((row) => row.lane === "flow");
+    let trimmedAny = false;
     for (const candidate of trimmable) {
         if (estimatedWhole <= lowWaterMax) break;
         const index = admitted.indexOf(candidate);
@@ -425,7 +464,9 @@ function trimOverflowPrefixFlow(
         excluded.push({ id: candidate.id, kind: candidate.kind, lane: candidate.lane, reason: "budget" });
         if (spendRow) spendRow.spent -= candidate.tokens;
         estimatedWhole -= candidate.tokens;
+        trimmedAny = true;
     }
+    return trimmedAny;
 }
 
 /**
@@ -439,6 +480,9 @@ export async function buildPlacedMemoryCard(
 ): Promise<PlacedMemoryCard | RequiredOverLimit> {
     const policy = resolvePlacementPolicy(placementOptions?.policy);
     const previous = placementOptions?.previous;
+    const now = placementOptions?.now ?? Date.now();
+    const forceRebuild = placementOptions?.forceRebuild === true;
+    const cacheExpiryEstimate = estimateCacheExpiry(previous, now, policy);
 
     if (!policy.enabled) {
         return buildMemoryCard(tokenizer, cardInput);
@@ -492,9 +536,11 @@ export async function buildPlacedMemoryCard(
                         laneOrders: extractLaneOrders(included),
                         prefixTokens: 0,
                         prefixFlowCount: 0,
-                        committedAt: 0,
+                        committedAt: now,
                         compactionCount: previous?.compactionCount ?? 0,
                         rebuilt: false,
+                        ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+                        ...(previous?.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
                     },
                 };
             }
@@ -516,9 +562,11 @@ export async function buildPlacedMemoryCard(
                 laneOrders: {},
                 prefixTokens: 0,
                 prefixFlowCount: 0,
-                committedAt: 0,
+                committedAt: now,
                 compactionCount: previous?.compactionCount ?? 0,
                 rebuilt: false,
+                ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+                ...(previous?.coalescedCount !== undefined ? { coalescedCount: previous.coalescedCount } : {}),
             },
         };
     }
@@ -736,6 +784,7 @@ export async function buildPlacedMemoryCard(
     const effectiveFlushTokens = Math.min(policy.prefixFlushTokens, Math.max(256, Math.floor(maximum * 0.25)));
 
     const canTryFastReuse =
+        !forceRebuild &&
         previous !== undefined &&
         previous.prefixItems.length > 0 &&
         !prefixInvalidated &&
@@ -874,7 +923,15 @@ export async function buildPlacedMemoryCard(
                             ...toManifestWithFragments(included, true),
                             excluded,
                             spend,
-                            placement: buildPlacementSnapshot(included, false, previous.compactionCount, previous),
+                            placement: buildPlacementSnapshot(
+                                included,
+                                false,
+                                previous.compactionCount,
+                                now,
+                                previous,
+                                undefined,
+                                cacheExpiryEstimate,
+                            ),
                         };
                     }
                     // Never trim pinned prefix items or newly settled staged full flow items on the fast path;
@@ -903,9 +960,13 @@ export async function buildPlacedMemoryCard(
     const flowLane = spending.find(({ lane }) => lane === "flow");
     const evictFlowToLowWater =
         flowLane?.flow?.timeline === true &&
-        ((!previous && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
+        ((forceRebuild && flowLane.flow.full.length > policy.flowLowWaterCount) ||
+            (!previous && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
             totalFlowCount > policy.flowHighWaterCount ||
-            (prefixInvalidated && flowLane.flow.full.length >= policy.flowHighWaterCount));
+            (prefixInvalidated && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
+            (policy.coalesceMaintenance &&
+                previous !== undefined &&
+                flowLane.flow.full.length > policy.flowLowWaterCount));
     const keepFlowFloor =
         !evictFlowToLowWater &&
         flowLane?.flow?.timeline === true &&
@@ -951,9 +1012,10 @@ export async function buildPlacedMemoryCard(
         lanes: compactSpending,
     });
 
-    if (hasPrefixCandidates) {
-        trimOverflowPrefixFlow(admitted, excluded, spend, compactFrameCost, lowWaterMax);
-    }
+    const flowEvicted = evictFlowToLowWater && (flowLane?.flow?.full.length ?? 0) > policy.flowLowWaterCount;
+    const flowOverflowTrimmed = hasPrefixCandidates
+        ? trimOverflowPrefixFlow(admitted, excluded, spend, compactFrameCost, lowWaterMax)
+        : false;
 
     const included = stabilizeLaneOrders([...reserved, ...admitted], previous?.laneOrders);
     if (required) {
@@ -969,6 +1031,15 @@ export async function buildPlacedMemoryCard(
         if (whole <= maximum) {
             const hasPrefix = included.some(hasPrefixContent);
             const rebuilt = hasPrefix || hadPrefix;
+            const placement = buildPlacementSnapshot(
+                included,
+                rebuilt,
+                nextCompactionCount,
+                now,
+                previous,
+                maxSeenPrefixFlowOrder,
+                cacheExpiryEstimate,
+            );
             return {
                 type: "card",
                 ...parts,
@@ -976,13 +1047,16 @@ export async function buildPlacedMemoryCard(
                 ...toManifestWithFragments(included, true),
                 excluded,
                 spend,
-                placement: buildPlacementSnapshot(
-                    included,
-                    rebuilt,
-                    nextCompactionCount,
-                    previous,
-                    maxSeenPrefixFlowOrder,
-                ),
+                placement,
+                ...(rebuilt && previous
+                    ? {
+                          placementRebuildDetail: computeRebuildDetail(
+                              previous,
+                              placement.prefixItems,
+                              flowEvicted || flowOverflowTrimmed,
+                          ),
+                      }
+                    : {}),
             };
         }
         const { id, kind, lane, tokens } = included.pop()!;
@@ -990,6 +1064,15 @@ export async function buildPlacedMemoryCard(
         spend.find((row) => row.lane === lane)!.spent -= tokens;
     }
 
+    const emptyPlacement = buildPlacementSnapshot(
+        [],
+        hadPrefix,
+        nextCompactionCount,
+        now,
+        previous,
+        maxSeenPrefixFlowOrder,
+        cacheExpiryEstimate,
+    );
     return {
         type: "card",
         stable: "",
@@ -999,6 +1082,15 @@ export async function buildPlacedMemoryCard(
         items: [],
         excluded,
         spend,
-        placement: buildPlacementSnapshot([], hadPrefix, nextCompactionCount, previous, maxSeenPrefixFlowOrder),
+        placement: emptyPlacement,
+        ...(hadPrefix && previous
+            ? {
+                  placementRebuildDetail: computeRebuildDetail(
+                      previous,
+                      emptyPlacement.prefixItems,
+                      flowEvicted || flowOverflowTrimmed,
+                  ),
+              }
+            : {}),
     };
 }
