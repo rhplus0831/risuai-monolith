@@ -381,7 +381,7 @@ describe("structured memory job hand-offs", () => {
                 behavior: "matches the saved scene charge to the bound plugin model's refusal",
             },
         ])("$behavior", async ({ body, overCap, plugin }) => {
-            const limit = plugin ? 15 : 14;
+            const limit = plugin ? 8 : 7;
             const presetRecord = (await single("hypaV3Presets")).data;
             const priorSettings = presetRecord.items.find(
                 ({ id }: { id: string }) => id === presetRecord.selectedId,

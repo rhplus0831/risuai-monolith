@@ -101,7 +101,7 @@ import {
 } from "../jobs/jobScope.ts";
 import { jobChatTokenCounter, jobMemoryBlockingReason } from "../prompt/runner.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
-import { cardTextTokens } from "../prompt/memory/structured/card.ts";
+import { countCardLanes } from "../prompt/memory/structured/card.ts";
 import { readBudget, type ReadEntry } from "../prompt/memory/structured/lanes.ts";
 import { prepareRetrieval, RETRIEVAL_LIMITS } from "../prompt/memory/structured/retrieve.ts";
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
@@ -307,7 +307,10 @@ async function savedSceneBudget(
         { tokens: { ...tokens, count: (text, tokenScope) => tokens.count(text, tokenScope, signal) } },
         scope,
     );
-    const charges = await Promise.all(required.items.map(({ line }) => cardTextTokens(counter, line)));
+    const [countedRequired] = await countCardLanes(counter, [
+        { lane: "required", target: settings.requiredCap, items: required.items },
+    ]);
+    const charges = countedRequired.items.map(({ tokens: itemTokens }) => itemTokens);
     return {
         tokens: charges[required.items.findIndex(({ id }) => id === scene.id)] ?? 0,
         requiredTokens: charges.reduce((sum, charge) => sum + charge, 0),
