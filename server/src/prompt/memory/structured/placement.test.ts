@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import { resolveModelInfo } from "../../../../../shared/llm/models.ts";
@@ -2045,8 +2045,9 @@ describe("fast-reuse edge cases and regression guards", () => {
         expect(withEdited.items.map((i) => i.id).toSorted()).toEqual(["e1", "e2", "e3"]);
     });
 
-    it("distinguishes budget-excluded middle timeline events from genuine insertions, unsuppressions, retractions, boundary deletions, and order inversions", async () => {
+    it("distinguishes unchanged budget-excluded timeline events from inserted, restored, removed, and reordered candidates", async () => {
         const tokenizers = createTokenizers({ rootDir: process.cwd() });
+        onTestFinished(() => tokenizers.dispose());
         const countCache = new Map<string, Promise<number>>();
         const claudeCounter = new ChatTokenCounter(3, "noName", {
             count: (text) => {
@@ -2062,28 +2063,33 @@ describe("fast-reuse edge cases and regression guards", () => {
             gptVisionQuality: () => "high",
         });
 
-        const pages = Array.from({ length: 10 }, (_, i) =>
-            page(`p${i}`, {
-                type: "character",
-                title: `Person${i}`,
-                contextMode: "auto",
-                sections: [section("currentState", "at the gate" + " stone".repeat(2600))],
-            }),
-        );
+        const makePages = (stateSize: number) =>
+            Array.from({ length: 10 }, (_, i) =>
+                page(`p${i}`, {
+                    type: "character",
+                    title: `Person${i}`,
+                    contextMode: "auto",
+                    sections: [section("currentState", "at the gate" + " stone".repeat(stateSize))],
+                }),
+            );
+        const pages = makePages(2600);
         const stage = pages.map((p) => p.id);
         const fixedNow = 1_700_000_000_000;
+        const e40Summary = "travelling at noon";
 
         const buildScenario = (
             settledCount: number,
             options: {
                 extraEvents?: (messages: Message[]) => ReturnType<typeof verifiedEvent>[];
                 mutateEvents?: (events: ReturnType<typeof verifiedEvent>[]) => ReturnType<typeof verifiedEvent>[];
+                stateSize?: number;
+                editSource?: boolean;
             } = {},
         ) => {
             const messages: Message[] = [
                 ...Array.from({ length: settledCount }, (_, idx) => ({
                     role: "char" as const,
-                    data: `char reply ${idx + 1}`,
+                    data: idx + 1 === 40 && options.editSource ? "edited char reply 40" : `char reply ${idx + 1}`,
                     chatId: `a${idx + 1}`,
                 })),
                 ...Array.from({ length: 3 }, (_, idx) => ({
@@ -2099,7 +2105,7 @@ describe("fast-reuse edge cases and regression guards", () => {
                 return verifiedEvent(id, messages, [`a${n}`], {
                     title: id,
                     createdRevision: n,
-                    summary: (n <= 32 ? "emerald under oak" : "travel") + " room".repeat(382),
+                    summary: (n === 40 ? e40Summary : n <= 32 ? "emerald under oak" : "travel") + " room".repeat(382),
                 });
             });
             if (options.extraEvents) {
@@ -2108,7 +2114,13 @@ describe("fast-reuse edge cases and regression guards", () => {
             if (options.mutateEvents) {
                 events = options.mutateEvents(events);
             }
-            const records = { pages, events, facts: [], threads: [], stage };
+            const records = {
+                pages: options.stateSize === undefined ? pages : makePages(options.stateSize),
+                events,
+                facts: [],
+                threads: [],
+                stage,
+            };
             const chats: OpenAIChat[] = messages.map(({ role, data, chatId }) => ({
                 role: role === "char" ? "assistant" : "user",
                 content: data,
@@ -2322,5 +2334,51 @@ describe("fast-reuse edge cases and regression guards", () => {
         );
         expect(withOrderInversion.placement?.rebuilt).toBe(true);
         expect(withOrderInversion.placement?.rebuildReason).toBe("longTerm_changed");
+
+        const roomy = buildScenario(55, { stateSize: 2200 });
+        const absentScenarios = {
+            hidden: buildScenario(55, {
+                mutateEvents: (events) => events.map((ev) => (ev.id === "e40" ? { ...ev, suppressed: true } : ev)),
+            }),
+            stale: buildScenario(55, { editSource: true }),
+        };
+        // Keep the original citations when editing the source; restoring its text makes them match again.
+        absentScenarios.stale.records.events = base.records.events;
+        expect(turn1.items.some((item) => item.id === "e40")).toBe(false);
+        expect(turn1.chats.some((chat) => chat.memo === "a40")).toBe(false);
+        for (const [label, scenario] of Object.entries(absentScenarios)) {
+            const absent = await runSelect(scenario, turn1.placement);
+            expect(absent.placement?.rebuildScope, label).toBe("none");
+            expect(
+                absent.items.some((item) => item.id === "e40"),
+                label,
+            ).toBe(false);
+            expect(
+                absent.chats.some((chat) => chat.memo === "a40"),
+                label,
+            ).toBe(true);
+
+            const restored = await runSelect(roomy, absent.placement);
+            const repeated = await runSelect(roomy, restored.placement);
+            expect.soft(restored.placement?.rebuildReason, label).toBe("longTerm_changed");
+            expect.soft(repeated.placement?.rebuildScope, label).toBe("none");
+            expect.soft(repeated.placement?.compactionCount, label).toBe(restored.placement?.compactionCount);
+            for (const result of [restored, repeated]) {
+                expect
+                    .soft(
+                        result.items.filter((item) => item.id === "e40"),
+                        label,
+                    )
+                    .toEqual([expect.objectContaining({ lane: "flow", reason: "timeline" })]);
+                const text = [...result.chats, result.volatile].map((chat) => chat?.content).join("\n");
+                expect.soft(text.split(e40Summary), label).toHaveLength(2);
+                expect
+                    .soft(
+                        result.chats.some((chat) => chat.memo === "a40"),
+                        label,
+                    )
+                    .toBe(false);
+            }
+        }
     });
 });

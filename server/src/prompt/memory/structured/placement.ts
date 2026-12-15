@@ -317,6 +317,7 @@ function buildPlacementSnapshot(
         midTermRebuilt?: boolean;
         rebuildScope?: PlacementRebuildScope;
         rebuildReason?: PlacementRebuildReason;
+        reusedPrefixFlowIds?: readonly string[];
     },
 ): PlacementSnapshot {
     const laneOrders = extractLaneOrders(included);
@@ -332,6 +333,8 @@ function buildPlacementSnapshot(
                 ? "midTerm"
                 : "none");
     const rebuildReason: PlacementRebuildReason = options?.rebuildReason ?? (rebuilt ? "longTerm_changed" : "none");
+    const seenPrefixFlowIds = options?.reusedPrefixFlowIds ?? previous?.seenPrefixFlowIds;
+    const seenPrefixFlowCount = options?.reusedPrefixFlowIds?.length ?? previous?.seenPrefixFlowCount;
 
     if (!longTermRebuilt && !midTermRebuilt && previous) {
         return {
@@ -345,10 +348,8 @@ function buildPlacementSnapshot(
             ...(previous.maxSeenPrefixFlowId !== undefined
                 ? { maxSeenPrefixFlowId: previous.maxSeenPrefixFlowId }
                 : {}),
-            ...(previous.seenPrefixFlowCount !== undefined
-                ? { seenPrefixFlowCount: previous.seenPrefixFlowCount }
-                : {}),
-            ...(previous.seenPrefixFlowIds !== undefined ? { seenPrefixFlowIds: previous.seenPrefixFlowIds } : {}),
+            ...(seenPrefixFlowCount !== undefined ? { seenPrefixFlowCount } : {}),
+            ...(seenPrefixFlowIds !== undefined ? { seenPrefixFlowIds } : {}),
             committedAt: now,
             compactionCount: previous.compactionCount,
             rebuilt: false,
@@ -379,10 +380,8 @@ function buildPlacementSnapshot(
             ...(previous.maxSeenPrefixFlowId !== undefined
                 ? { maxSeenPrefixFlowId: previous.maxSeenPrefixFlowId }
                 : {}),
-            ...(previous.seenPrefixFlowCount !== undefined
-                ? { seenPrefixFlowCount: previous.seenPrefixFlowCount }
-                : {}),
-            ...(previous.seenPrefixFlowIds !== undefined ? { seenPrefixFlowIds: previous.seenPrefixFlowIds } : {}),
+            ...(seenPrefixFlowCount !== undefined ? { seenPrefixFlowCount } : {}),
+            ...(seenPrefixFlowIds !== undefined ? { seenPrefixFlowIds } : {}),
             committedAt: now,
             compactionCount: previous.compactionCount,
             rebuilt: false,
@@ -862,6 +861,7 @@ export async function buildPlacedMemoryCard(
     // Validate committed flow relative order and resolve the previous boundary by stable event id
     // so suppressing or retracting an earlier event never shifts out a newly settled event.
     let resolvedBoundaryOrder: number | undefined;
+    let reusedPrefixFlowIds: string[] | undefined;
     if (previous && prevLongTermItems.length > 0 && !longTermInvalidated) {
         const sortedCommittedFlow = committedFlowOrderPairs.toSorted(
             (a, b) => a.prevOrder - b.prevOrder || byCodePoint(a.id, b.id),
@@ -903,10 +903,11 @@ export async function buildPlacedMemoryCard(
                     }
                     if (!longTermInvalidated) {
                         const prevSeenSet = prevSeenIds !== undefined ? new Set(prevSeenIds) : undefined;
-                        let countAtOrBeforeBoundary = 0;
-                        for (const [id, order] of flowBoundary.orderById) {
+                        const currentSeenIds: string[] = [];
+                        for (const id of flowBoundary.seenIds) {
+                            const order = flowBoundary.orderById.get(id)!;
                             if (order <= boundaryOrder) {
-                                countAtOrBeforeBoundary++;
+                                currentSeenIds.push(id);
                                 if (prevSeenSet !== undefined) {
                                     // Distinguish already-seen budget-excluded events from genuine insertions/unsuppressions.
                                     if (
@@ -931,10 +932,15 @@ export async function buildPlacedMemoryCard(
                         if (
                             !longTermInvalidated &&
                             previous.seenPrefixFlowCount !== undefined &&
-                            countAtOrBeforeBoundary > previous.seenPrefixFlowCount
+                            currentSeenIds.length > previous.seenPrefixFlowCount
                         ) {
                             // An earlier event was inserted before the previous boundary.
                             longTermInvalidated = true;
+                        }
+                        if (!longTermInvalidated) {
+                            // Refresh candidate visibility on reuse so an absent, budget-skipped event
+                            // can trigger a rebuild if it returns inside the same stable boundary.
+                            reusedPrefixFlowIds = currentSeenIds;
                         }
                     }
                 }
@@ -1212,6 +1218,7 @@ export async function buildPlacedMemoryCard(
                                 {
                                     longTermRebuilt: false,
                                     midTermRebuilt,
+                                    ...(reusedPrefixFlowIds !== undefined ? { reusedPrefixFlowIds } : {}),
                                     rebuildScope: midTermRebuilt ? "midTerm" : "none",
                                     rebuildReason: midTermRebuilt
                                         ? midTermInvalidated

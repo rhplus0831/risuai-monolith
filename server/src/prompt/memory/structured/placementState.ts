@@ -109,9 +109,9 @@ export interface PlacementSnapshot {
     maxSeenPrefixFlowOrder?: number;
     /** Event id of the highest-order prefix-eligible `flow` candidate seen when this snapshot was built. */
     maxSeenPrefixFlowId?: string;
-    /** Count of unique prefix-eligible `flow` candidate ids at or before `maxSeenPrefixFlowId` when built. */
+    /** Count of unique prefix-eligible `flow` candidate ids through `maxSeenPrefixFlowId` on the latest send. */
     seenPrefixFlowCount?: number;
-    /** Ordered prefix-eligible `flow` candidate ids at or before `maxSeenPrefixFlowId` when built. */
+    /** Ordered prefix-eligible `flow` candidate ids through `maxSeenPrefixFlowId` on the latest send. */
     seenPrefixFlowIds?: readonly string[];
     committedAt: number;
     compactionCount: number;

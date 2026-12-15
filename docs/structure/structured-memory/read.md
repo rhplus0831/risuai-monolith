@@ -18,8 +18,8 @@
 - `server/src/prompt/memory/structured/card.ts`: card rendering and reservation, every lane's lines counted at once
   without tracking tags or per-line framing; `buildMemoryCard`, `RequiredOverLimit`, `pageLine`, `itemTag`,
   `stripCardItemTags`.
-- `server/src/prompt/memory/structured/placementState.ts`: process-local hash-only placement state and policy defaults;
-  `DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`.
+- `server/src/prompt/memory/structured/placementState.ts` defines process-local placement metadata, line hashes and
+  policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`).
 - `server/src/prompt/memory/structured/placement.ts`: committed `longTerm`/`midTerm` prefix reuse, independent `midTerm`
   refresh, lane order stabilization, and low-water compaction; `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
@@ -92,6 +92,11 @@ dependency on an event and removes that event's exclusion. A title alone does ne
 `trimOverflowPrefixFlow` trims oldest prefix `flow` items to low-water headroom and re-runs `spendLanes` over the
 surviving timeline set so retrieved `events` previously deduplicated against `fullFlow` are re-evaluated. Background
 warming uses `structuredMemoryEmbeddingLanes` even if a small send floors a positive share to zero.
+
+On prefix reuse, `maxSeenPrefixFlowId` keeps the timeline boundary fixed while `seenPrefixFlowIds` tracks eligible
+candidates through that boundary on the latest send, including those skipped for budget. A hidden or stale event leaves
+this list. If it returns inside the span, selection reconsiders it during a rebuild. Newer events can still appear in
+the volatile block until the next batch.
 
 The `retrieve.ts` header owns stable `Turn N` labels (precomputed once per send via `completedTurnsByEntry`), absolute
 per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With
