@@ -40,6 +40,7 @@ import {
     estimateCacheExpiry,
     resolvePlacementPolicy,
     type CoalescedMaintenanceReport,
+    type PlacementRebuildReason,
     type PlacementSnapshot,
 } from "./placementState.ts";
 import { firstRawAnchorId, selectRawBuffer, yieldBufferedCovered } from "./rawBuffer.ts";
@@ -157,14 +158,22 @@ export type MemorySelected = {
     protectedEntries: OpenAIChat[];
     /** Covered pre-window entries retained in the raw buffer: recheck yields these before uncovered history. */
     bufferedCoveredEntries: OpenAIChat[];
+    /** The card's mid-term part when `useDynamicSlot` places it at the start of the `dynamic` slot. */
+    midTerm: OpenAIChat | null;
     /** The card's volatile part when it stays out of `chats`; assembly places it. */
     volatile: OpenAIChat | null;
-    /** Whether leading `chats` entries carry tiered prefix memory (`longTerm` / `midTerm`). */
+    /** Whether leading `chats` entries carry tiered `longTerm` prefix memory. */
     prefixMemory: boolean;
-    /** Number of leading `chats` entries belonging to tiered prefix memory (`0`, `1`, or `2`). */
+    /** Number of leading `chats` entries belonging to tiered `longTerm` prefix memory (`0` or `1`). */
     prefixMemoryCount: number;
-    /** Whether `chats[0]` specifically carries `longTerm` prefix items (distinct from `midTerm`). */
+    /** Whether `chats[0]` specifically carries `longTerm` prefix items. */
     longTermPrefixMemory: boolean;
+    /** Whether this selection ran in split `dynamic`-slot mode. */
+    useDynamicSlot: boolean;
+    /** Whether `previous` had committed `longTerm` items prior to this selection. */
+    hadPreviousLongTerm?: boolean;
+    /** Tags of newly settled `longTerm` candidates staged into `volatile` during fast reuse. */
+    stagedLongTermTags?: readonly string[];
     /** The tokens of the history the trim dropped. */
     gapTokens: number;
     /** What the report says of the history that left the prompt. */
@@ -214,6 +223,16 @@ export type MemorySendManifest = {
     stages: readonly ContextMemoryStage[];
     /** The writer stage's reason, on an input job with a memory task service. */
     writerStage?: string;
+    /** Pre-recheck placement decision metadata verified against the final prompt in `buildContextReport`. */
+    placementPlan?: {
+        useDynamicSlot: boolean;
+        tracked: boolean;
+        hadPreviousLongTerm: boolean;
+        plannedPrefixCount: number;
+        longTermRebuilt: boolean;
+        rebuildReason?: PlacementRebuildReason;
+        stagedLongTermTags: readonly string[];
+    };
 };
 
 /**
@@ -304,11 +323,13 @@ function cardEntries(
     }
     const entry = (content: string): OpenAIChat => ({ role: "system", memo: "supaMemory", content });
     if (!apart) {
-        const joined = [stable, ...(midTerm ? [midTerm] : []), ...(volatile ? [volatile] : [])].join("\n\n");
+        const joined = [stable, ...(midTerm ? [midTerm] : []), ...(volatile ? [volatile] : [])]
+            .filter(Boolean)
+            .join("\n\n");
         return { card: entry(joined), midTerm: null, volatile: null };
     }
     return {
-        card: entry(stable),
+        card: stable === "" ? null : entry(stable),
         midTerm: midTerm ? entry(midTerm) : null,
         volatile: volatile === "" ? null : entry(volatile),
     };
@@ -630,7 +651,7 @@ export async function selectMemory(
               coalescedCount,
           }
         : undefined;
-    const leadingCards = [...(placed.card ? [placed.card] : []), ...(placed.midTerm ? [placed.midTerm] : [])];
+    const leadingCards = placed.card ? [placed.card] : [];
     const hasTieredPrefix = leadingCards.length > 0 && card.hasPrefixItems && useDynamicSlot;
     return {
         type: "selected",
@@ -638,10 +659,14 @@ export async function selectMemory(
         currentTokens: trimmed.currentTokens,
         protectedEntries: [...raw.slice(protectedStart), ...pinned],
         bufferedCoveredEntries,
+        midTerm: placed.midTerm,
         volatile: placed.volatile,
         prefixMemory: hasTieredPrefix,
         prefixMemoryCount: hasTieredPrefix ? leadingCards.length : 0,
         longTermPrefixMemory: placed.card !== null && card.hasLongTermItems === true && useDynamicSlot,
+        useDynamicSlot,
+        ...(card.hadPreviousLongTerm !== undefined ? { hadPreviousLongTerm: card.hadPreviousLongTerm } : {}),
+        ...(card.stagedLongTermTags ? { stagedLongTermTags: card.stagedLongTermTags } : {}),
         gapTokens,
         coverage: gapTokens > 0 || unseen ? "gap" : "covered",
         // The preset's headroom and extra are the summarizer's: this budget spends neither.
@@ -715,5 +740,18 @@ export function sendManifest(
             ...(gap !== undefined ? [{ stage: "gap" as const, reason: gap }] : []),
         ],
         ...(writerStage !== undefined ? { writerStage } : {}),
+        placementPlan: {
+            useDynamicSlot: selected.useDynamicSlot,
+            tracked: selected.placement !== undefined,
+            hadPreviousLongTerm: selected.hadPreviousLongTerm === true,
+            plannedPrefixCount: selected.placement
+                ? selected.placement.prefixItems.length
+                : selected.longTermPrefixMemory
+                  ? 1
+                  : 0,
+            longTermRebuilt: selected.placement?.longTermRebuilt ?? selected.placement?.rebuilt ?? false,
+            ...(selected.placement?.rebuildReason ? { rebuildReason: selected.placement.rebuildReason } : {}),
+            stagedLongTermTags: selected.stagedLongTermTags ?? [],
+        },
     };
 }

@@ -851,3 +851,210 @@ it("paints a visible alert above an ordinary popup and restores the popup after 
     closePopupEditorSession(popup.id, "unmount");
     await popup.closed;
 });
+
+describe("requestdata per-reply memory and cache diagnostics", () => {
+    function baseContext(overrides: Record<string, unknown> = {}) {
+        return {
+            v: 1 as const,
+            maxContext: 20_000,
+            maxResponse: 1_000,
+            input: 18_000,
+            sections: [
+                { kind: "memory" as const, tokens: 2_000 },
+                { kind: "lorebook" as const, tokens: 600 },
+                { kind: "history" as const, tokens: 15_400 },
+            ],
+            adjustment: 0,
+            attributionExact: true,
+            history: { total: 6, kept: 3, totalUser: 3, keptUser: 2, droppedTokens: 1_500 },
+            lore: {
+                budgetUsed: 600,
+                budget: 2_000,
+                rejectedCount: 0,
+                rejectedTokens: 0,
+                active: 1,
+                cache: { mode: "snapshot" as const, card: 600, retained: 0, tail: 0 },
+            },
+            memory: {
+                kind: "structuredMemory" as const,
+                tokens: 2_000,
+                dynamic: 820,
+                coverage: "covered" as const,
+                placement: { action: "reused" as const, midTermIncluded: true },
+            },
+            tokenScope: "scope",
+            historyDigest: "digest",
+            ...overrides,
+        };
+    }
+
+    it("renders separate long-term memory, dynamic section, lorebook, and provider cache rows alongside usage", async () => {
+        alertRequestData({
+            idx: 3,
+            chatRef: { chaId: "char-1", chatId: "chat-1" },
+            message: { chatId: "m-reply", role: "char", data: "Hello", time: 1_000 },
+            genInfo: {
+                model: "claude-sonnet-4-5-20250929",
+                generationId: "gen-1",
+                requestId: "req-42",
+                inputTokens: 18_000,
+                outputTokens: 200,
+                maxContext: 20_000,
+                usage: {
+                    inputTokens: 18_000,
+                    uncachedInputTokens: 4_800,
+                    cacheReadTokens: 12_000,
+                    cacheWriteTokens: 1_200,
+                    outputTokens: 200,
+                    totalTokens: 18_200,
+                    source: "provider",
+                },
+                context: baseContext(),
+            },
+        });
+        await showAlert();
+        const panel = dialogPanel();
+        expect(panel.querySelector("[data-geninfo-provider-usage]")).not.toBeNull();
+        expect(panel.querySelector("[data-geninfo-cache-diagnostics]")).not.toBeNull();
+        expect(panel.querySelector("[data-geninfo-long-term]")?.textContent?.trim()).toBe(
+            language.promptInspector.longTermReused,
+        );
+        expect(panel.querySelector("[data-geninfo-dynamic]")?.textContent?.trim()).toBe(
+            `${language.promptInspector.dynamicMidTermIncluded} · ${language.promptInspector.dynamicMemoryTokens((820).toLocaleString())}`,
+        );
+        expect(panel.querySelector("[data-geninfo-lorebook]")?.textContent?.trim()).toBe(
+            language.promptInspector.loreSnapshotReused,
+        );
+        expect(panel.querySelector("[data-geninfo-provider-cache]")?.textContent?.trim()).toBe(
+            language.promptInspector.providerCacheSummary(
+                (18_000).toLocaleString(),
+                (12_000).toLocaleString(),
+                (1_200).toLocaleString(),
+            ),
+        );
+    });
+
+    it("shows placement diagnostics even without provider usage, distinguishes rebuild reasons and staged reuse, and safely displays legacy reports", async () => {
+        // 1. Rebuilt with ttl_expired and no usage -> placement rows shown, provider cache marked unavailable.
+        alertRequestData({
+            idx: 4,
+            message: { chatId: "m-rebuilt", role: "char", data: "Reply", time: 2_000 },
+            genInfo: {
+                model: "claude-sonnet-4-5-20250929",
+                generationId: "gen-2",
+                inputTokens: 10_000,
+                outputTokens: 100,
+                maxContext: 20_000,
+                context: baseContext({
+                    lore: {
+                        budgetUsed: 400,
+                        budget: 2_000,
+                        rejectedCount: 0,
+                        rejectedTokens: 0,
+                        active: 1,
+                        cache: {
+                            mode: "snapshot" as const,
+                            card: 400,
+                            retained: 0,
+                            tail: 0,
+                            reason: "memoryRebuilt" as const,
+                        },
+                    },
+                    memory: {
+                        kind: "structuredMemory" as const,
+                        tokens: 1_500,
+                        dynamic: 300,
+                        coverage: "covered" as const,
+                        placement: {
+                            action: "rebuilt" as const,
+                            reason: "ttl_expired" as const,
+                            midTermIncluded: false,
+                        },
+                    },
+                }),
+            },
+        });
+        await showAlert();
+        let panel = dialogPanel();
+        expect(panel.querySelector("[data-geninfo-provider-usage]")).toBeNull();
+        expect(panel.querySelector("[data-geninfo-long-term]")?.textContent?.trim()).toBe(
+            language.promptInspector.longTermRebuiltReasons.ttl_expired,
+        );
+        expect(panel.querySelector("[data-geninfo-lorebook]")?.textContent?.trim()).toBe(
+            language.promptInspector.loreSnapshotReasons.memoryRebuilt,
+        );
+        expect(panel.querySelector("[data-geninfo-provider-cache]")?.textContent?.trim()).toBe(
+            language.promptInspector.diagUnavailable,
+        );
+        await hideAlert();
+        alertStore.answer("");
+        await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+
+        // 2. Staged reuse + cacheReadTokens === 0 -> still reports reused with staged note (never misinterprets read=0 as rebuild!).
+        alertRequestData({
+            idx: 5,
+            message: { chatId: "m-staged", role: "char", data: "Reply", time: 3_000 },
+            genInfo: {
+                model: "gpt-4o",
+                generationId: "gen-3",
+                inputTokens: 8_000,
+                outputTokens: 100,
+                maxContext: 20_000,
+                usage: {
+                    inputTokens: 8_000,
+                    uncachedInputTokens: 8_000,
+                    cacheReadTokens: 0,
+                    outputTokens: 100,
+                    totalTokens: 8_100,
+                    source: "provider",
+                },
+                context: baseContext({
+                    memory: {
+                        kind: "structuredMemory" as const,
+                        tokens: 1_200,
+                        dynamic: 400,
+                        coverage: "covered" as const,
+                        placement: {
+                            action: "reused" as const,
+                            staged: true,
+                            midTermIncluded: true,
+                        },
+                    },
+                }),
+            },
+        });
+        await showAlert();
+        panel = dialogPanel();
+        expect(panel.querySelector("[data-geninfo-long-term]")?.textContent?.trim()).toBe(
+            language.promptInspector.longTermReusedStaged,
+        );
+        await hideAlert();
+        alertStore.answer("");
+        await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+
+        // 3. Legacy Structured Memory report without `placement` -> safely shows unavailable for long-term placement.
+        alertRequestData({
+            idx: 6,
+            message: { chatId: "m-legacy", role: "char", data: "Legacy", time: 4_000 },
+            genInfo: {
+                model: "gpt-4o",
+                generationId: "gen-4",
+                inputTokens: 5_000,
+                outputTokens: 100,
+                maxContext: 20_000,
+                context: baseContext({
+                    memory: {
+                        kind: "structuredMemory" as const,
+                        tokens: 900,
+                        coverage: "covered" as const,
+                    },
+                }),
+            },
+        });
+        await showAlert();
+        panel = dialogPanel();
+        expect(panel.querySelector("[data-geninfo-long-term]")?.textContent?.trim()).toBe(
+            language.promptInspector.diagUnavailable,
+        );
+    });
+});

@@ -57,8 +57,8 @@ reports and prompt editing.
 
 ### Context report
 
-- `shared/contextReport.ts`: generation context accounting (`ContextReport`, `parseContextReport`, `historyDigest`).
-  `lore.cache` reports the lore cache placement below.
+- `shared/contextReport.ts`: generation context accounting (`ContextReport`, `parseContextReport`, `historyDigest`),
+  including `memory.placement` and `lore.cache` diagnostics shown in `AlertComp.svelte`.
 - `shared/eligibleHistory.ts`: stored-history selection (`eligibleHistory`, `continueTurn`).
 
 ### Composer and drafts
@@ -81,8 +81,8 @@ reports and prompt editing.
   `neighborCandidateId`).
 - `src/ts/process/rerollHistory.ts`: screen reroll history and failed-reroll restoration (`createRerollHistory`,
   `restoreRerolledReplies`).
-- `shared/rerollCandidates.ts`: turn boundary (`rerollTurnStart`) and the per-key merge (`restoredScriptstate`) used for
-  candidate and bundle switches and recovery.
+- `shared/rerollCandidates.ts`: turn boundary (`rerollTurnStart`), bounded candidate copy (`candidateOf`, retaining a
+  compact `ContextReport` for per-candidate diagnostics), and the per-key merge (`restoredScriptstate`).
 
 ### Slash commands and search
 
@@ -320,11 +320,11 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   (`shared/prompt.ts`) holds (one `lorebook` card and at least one `dynamic` card after it). `split` moves card-bound
   `system` entries that are not both `constant` and `cacheable` to one `<Active Lorebook Entries>` entry (`splitLore`),
   section `volatile`. Card and tail count in `lorebook` before history trimming.
-- The template's first `dynamic` card takes the lore tail, then volatile Structured Memory. Without a `dynamic` card in
-  the active preset template, dynamic splitting is off: Structured Memory renders a single-tier card (and does not pin
-  prefix memory or `rawBuffer`), and `loreCacheMode` does not apply. System entries on the two sides of a `dynamic` card
-  never merge, even on a send with no dynamic text. Implicit memory prefix entries go in front of the card, and a
-  character `depth_prompt` counts without the dynamic text.
+- The template's first `dynamic` card takes Structured Memory `midTerm`, then the lore tail, then volatile Structured
+  Memory. Without a `dynamic` card in the active preset template, dynamic splitting is off: Structured Memory renders a
+  single-tier card (and does not pin prefix memory or `rawBuffer`), and `loreCacheMode` does not apply. System entries
+  on the two sides of a `dynamic` card never merge, even on a send with no dynamic text. Implicit `longTerm` memory
+  prefix entries go in front of the card, and a character `depth_prompt` counts without the dynamic text.
 - Global `db.preferDynamicSlot` (default `true`) is checked against the active preset template's `dynamic` card via
   `checkDynamicSlotPreference` (`shared/prompt.ts`) whenever Structured Memory or `loreCacheMode` is active, unless the
   preset sets `promptSettings.ignoreDynamicSlotPreference`. On mismatch, `DefaultChatScreen.svelte`
@@ -335,11 +335,11 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   `initial`, `expired`, `entryChanged` and `overBudget` before the count. `memoryRebuilt` and `prefixChanged` rebuild
   later and correct the count by the signed difference. Every job reads the store; only a successful send commits, timed
   at its reply request.
-- `db.automaticCachePoint` without a template `cache` card places markers after the final recheck. It marks the last
-  non-blank leading static entry, optionally marks the leading Structured Memory `longTerm` prefix entry (or prefix
-  memory without `longTerm`) before history and volatile memory, and puts remaining markers (up to three, max four
-  total) on the last non-blank history entries before volatile or end. It skips other memory entries and shared objects.
-  See [LLM requests](llm-requests.md#invariants) for the provider cap.
+- `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck, bounded
+  before the first `dynamic` card even when dynamic text is empty. It marks the last non-blank leading static entry,
+  leading Structured Memory `longTerm` prefix before history and `dynamic`, post-memory pre-history/pre-dynamic static
+  (`lorebook`), and remaining pre-dynamic non-blank history entries (up to three), skipping other memory entries and
+  shared objects ([LLM requests](llm-requests.md#invariants)).
 - Removing [inlay](#inlays) metadata or media leaves its tags in chat text.
 
 ### Lore matching
@@ -453,10 +453,11 @@ lore.
 - With `loreCacheMode` set, moved entries read as more recent at the template's `dynamic` card, and any history placed
   after that card is not marked by `automaticCachePoint`. Decision: Lorebook Prompt Cache D2 and D4
   ([archive](../archived-plan/README.md)).
-- A `dynamic` card is obeyed wherever the template has it. In front of the history, its changes cost the cache of all of
-  it (`templateCheck` warns when a `dynamic` card precedes the first `chat` card). A manual `cache` card that marks an
-  entry behind it covers changing text. Behind an assistant prefill, it ends the prefill on sends with dynamic text.
-  Decision: the block marks the place (owner, 2026-12-16).
+- A `dynamic` card is obeyed wherever the template has it. `dynamicSlotBeforeMemory` and `templateCheck` warn when it
+  precedes an explicit `memory` card; `dynamicSlotBeforeChat` informs when placed before all `chat` cards that
+  post-dynamic chat messages do not reuse cache on dynamic changes. A manual `cache` card that marks an entry behind it
+  covers changing text. Behind an assistant prefill, it ends the prefill on sends with dynamic text. Decision: the block
+  marks the place (owner, 2026-12-16).
 - `snapshot` keeps an entry after its keyword is gone until a rebuild. A late rebuild can add tokens after the trim.
   Changing a kept entry's key, comment or order rebuilds the card. A `presetChain` switch that changes the prompt before
   the card rebuilds it. Decision: Lorebook Prompt Cache D5 and D7 ([archive](../archived-plan/README.md)).

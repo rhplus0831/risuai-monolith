@@ -742,12 +742,12 @@ describe("structured memory job hand-offs", () => {
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
                 expect(mains()).toHaveLength(1);
                 const entries = (mains()[0].body.messages as { content: string }[]).map(({ content }) => content);
-                const expectedEntry = apart ? datedEvent : `${rule}\n\n${datedEvent}`;
+                const expectedEntry = `${rule}\n\n${datedEvent}`;
                 expect(entries).toContainEqual(expect.stringContaining(expectedEntry));
                 expect(entries.join("\n").split(anchor)).toHaveLength(2);
+                expect(entries.join("\n").split(rule)).toHaveLength(2);
                 if (apart) {
-                    expect(entries.at(-2)).toBe(datedEvent);
-                    expect(entries.join("\n")).not.toContain(rule);
+                    expect(entries.at(-2)).toBe(expectedEntry);
                 }
 
                 const reply = (await readChat(chaId)).data.message.at(-1) as Message;
@@ -769,9 +769,10 @@ describe("structured memory job hand-offs", () => {
                 if (terminal?.type !== "done") throw new Error("Preview failed");
                 const { context, messages, memoryBlock } = terminal.result as GenerationPreviewResult;
                 const entries = messages.map(({ content }) => content);
-                expect(entries).toContainEqual(`<Previous Conversation>${rule}</Previous Conversation>`);
+                expect(entries).not.toContainEqual(`<Previous Conversation>${rule}</Previous Conversation>`);
+                expect(entries.join("\n").split(rule)).toHaveLength(2);
                 expect(entries.join("\n").split(anchor)).toHaveLength(2);
-                expect(memoryBlock?.map((index) => entries[index])).toEqual([datedEvent]);
+                expect(memoryBlock?.map((index) => entries[index])).toEqual([`${rule}\n\n${datedEvent}`]);
                 expect(parseContextReport(context)?.memory?.items?.map(({ lane }) => lane)).toEqual(["events"]);
                 expect(upstream).toEqual([]);
             });

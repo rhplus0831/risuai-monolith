@@ -370,6 +370,49 @@ describe("parseContextReport", () => {
         }
     });
 
+    it("accepts legacy reports without memory.placement and validates placement actions, reasons, staged, and midTermIncluded", () => {
+        const stored = (placement?: unknown) => ({
+            ...report(),
+            memory: {
+                kind: "structuredMemory" as const,
+                tokens: 40,
+                coverage: "covered" as const,
+                ...(placement !== undefined ? { placement } : {}),
+            },
+        });
+        expect(parseContextReport(stored())).toEqual(stored());
+        for (const valid of [
+            { action: "initial", midTermIncluded: true },
+            { action: "reused", midTermIncluded: false },
+            { action: "reused", staged: true, midTermIncluded: true },
+            { action: "rebuilt", reason: "longTerm_changed", midTermIncluded: true },
+            { action: "rebuilt", reason: "longTerm_flush" },
+            { action: "rebuilt", reason: "flow_high_water" },
+            { action: "rebuilt", reason: "budget_pressure" },
+            { action: "rebuilt", reason: "ttl_expired", midTermIncluded: false },
+            { action: "rebuilt", reason: "forced" },
+            { action: "none", midTermIncluded: false },
+            { action: "unsplit" },
+            { action: "unknown" },
+        ]) {
+            expect(parseContextReport(stored(valid)), JSON.stringify(valid)).toEqual(stored(valid));
+        }
+        for (const invalid of [
+            null,
+            "reused",
+            {},
+            { action: "bogus" },
+            { action: "rebuilt" },
+            { action: "rebuilt", reason: "midTerm_changed" },
+            { action: "reused", reason: "longTerm_changed" },
+            { action: "initial", staged: true },
+            { action: "reused", staged: "yes" },
+            { action: "none", midTermIncluded: "no" },
+        ]) {
+            expect(parseContextReport(stored(invalid)), JSON.stringify(invalid)).toBeNull();
+        }
+    });
+
     it("refuses a bad rejected lore list: not a list, too long, a bad name or count, a hole", () => {
         expect(parseContextReport(changed((copy) => (copy.lore.rejected = "Far kingdom")))).toBeNull();
         expect(parseContextReport(changed((copy) => (copy.lore.rejected[0].name = 7)))).toBeNull();

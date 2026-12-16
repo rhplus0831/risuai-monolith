@@ -833,13 +833,12 @@ describe("trailing current-point anchor and frame accounting", () => {
             };
             const sceneLine = "[m:scene] Scene | place: Gate";
             const anchorText = "Current point: Turn 4; story date 2025-04-03.";
-            const stable = useDynamicSlot ? RULE_HEADER : `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}`;
-            const volatile = useDynamicSlot ? `Current facts:\n${sceneLine}\n\n${anchorText}` : anchorText;
-            const exactRequiredTokens =
-                stripCardItemTags(stable).length +
-                MESSAGE_OVERHEAD +
-                stripCardItemTags(volatile).length +
-                MESSAGE_OVERHEAD;
+            const stable = useDynamicSlot ? "" : `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}`;
+            const volatile = useDynamicSlot
+                ? `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}\n\n${anchorText}`
+                : anchorText;
+            const stableTokens = stable === "" ? 0 : stripCardItemTags(stable).length + MESSAGE_OVERHEAD;
+            const exactRequiredTokens = stableTokens + stripCardItemTags(volatile).length + MESSAGE_OVERHEAD;
             const lanes: Lane<LaneCandidate>[] = [
                 {
                     lane: "required",
@@ -876,13 +875,9 @@ describe("trailing current-point anchor and frame accounting", () => {
 
             // Optional frame exact boundary with events heading + anchor.
             const volatileWithEvents = useDynamicSlot
-                ? `Current facts:\n${sceneLine}\n\nEarlier events:\n\n${anchorText}`
+                ? `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}\n\nEarlier events:\n\n${anchorText}`
                 : `Earlier events:\n\n${anchorText}`;
-            const optionalFrameTokens =
-                stripCardItemTags(stable).length +
-                MESSAGE_OVERHEAD +
-                stripCardItemTags(volatileWithEvents).length +
-                MESSAGE_OVERHEAD;
+            const optionalFrameTokens = stableTokens + stripCardItemTags(volatileWithEvents).length + MESSAGE_OVERHEAD;
             expect(await preflightMemoryCard(tokenizer, { ...opts, maximum: optionalFrameTokens })).toEqual({
                 type: "ready",
                 embeddings: false,

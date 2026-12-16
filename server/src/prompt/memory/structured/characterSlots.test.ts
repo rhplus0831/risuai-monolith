@@ -248,7 +248,7 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(turn1.itemFragments).toHaveLength(10);
 
         const longTerm1 = turn1.chats[0].content;
-        const midTerm1 = turn1.chats[1].content;
+        const midTerm1 = turn1.midTerm!.content;
         const volatile1 = turn1.volatile!.content;
         expect(longTerm1).toContain("Character profiles:");
         expect(longTerm1).not.toContain("Ongoing details:");
@@ -309,7 +309,7 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(turn2.placement?.rebuildScope).toBe("none");
         expect(turn2.placement?.compactionCount).toBe(turn1.placement?.compactionCount);
         expect(turn2.chats[0].content).toBe(longTerm1);
-        expect(turn2.chats[1].content).toBe(midTerm1);
+        expect(turn2.midTerm!.content).toBe(midTerm1);
         expect(turn2.volatile!.content).toContain("Sprinting across the eastern courtyard");
         expect(turn2.volatile!.content).toContain("Sprained ankle (03)");
         expect(turn2.volatile!.content).not.toContain("Standing watch at post 03");
@@ -378,12 +378,12 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         );
         expect(turn3.placement?.rebuilt).toBe(false);
         expect(turn3.placement?.longTermRebuilt).toBe(false);
-        expect(turn3.placement?.midTermRebuilt).toBe(true);
-        expect(turn3.placement?.rebuildScope).toBe("midTerm");
-        expect(turn3.placement?.rebuildReason).toBe("midTerm_changed");
+        expect(turn3.placement?.midTermRebuilt).toBe(false);
+        expect(turn3.placement?.rebuildScope).toBe("none");
+        expect(turn3.placement?.rebuildReason).toBe("none");
         expect(turn3.chats[0].content).toBe(stable1);
-        expect(turn3.chats[1].content).toContain("Sworn enemy after the harbor betrayal");
-        expect(turn3.chats[1].content).not.toContain("Allied with scout 05");
+        expect(turn3.midTerm!.content).toContain("Sworn enemy after the harbor betrayal");
+        expect(turn3.midTerm!.content).not.toContain("Allied with scout 05");
         expect(turn3.volatile!.content).not.toContain("Allied with scout 05");
     });
 
@@ -428,10 +428,10 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         );
         expect(afterSuppress.placement?.rebuilt).toBe(false);
         expect(afterSuppress.placement?.longTermRebuilt).toBe(false);
-        expect(afterSuppress.placement?.midTermRebuilt).toBe(true);
-        expect(afterSuppress.placement?.rebuildScope).toBe("midTerm");
+        expect(afterSuppress.placement?.midTermRebuilt).toBe(false);
+        expect(afterSuppress.placement?.rebuildScope).toBe("none");
         expect(afterSuppress.chats[0].content).toBe(baseline.chats[0].content);
-        expect(afterSuppress.chats[1].content).not.toContain("Brass lantern #06");
+        expect(afterSuppress.midTerm!.content).not.toContain("Brass lantern #06");
         expect(afterSuppress.volatile!.content).not.toContain("Brass lantern #06");
 
         // 3. Hide char-07 with contextMode: "never".
@@ -500,8 +500,10 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         );
         expect(turn2.placement?.rebuilt).toBe(false);
         expect(turn2.chats[0].content).toBe(stable1);
-        expect(turn2.volatile!.content).toContain("[m:ada#midTerm]");
-        expect(turn2.volatile!.content).toContain("Iron key to cellar");
+        expect(turn2.midTerm!.content).toContain("Ongoing details:");
+        expect(turn2.midTerm!.content).toContain("[m:ada#midTerm]");
+        expect(turn2.midTerm!.content).toContain("Iron key to cellar");
+        expect(turn2.volatile!.content).not.toContain("[m:ada#midTerm]");
         expect(turn2.volatile!.content).toContain("[m:ada#dynamic]");
         expect(turn2.items).toHaveLength(1);
         expect(turn2.items[0].slots?.included).toEqual(["identity", "currentState", "inventory"]);
@@ -523,9 +525,9 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(turn3.chats[0].content).toContain("[m:ada#longTerm]");
         expect(turn3.chats[0].content).toContain("[m:ben#longTerm]");
         expect(turn3.chats[0].content).toContain("[m:cora#longTerm]");
-        expect(turn3.chats[1].content).toContain("[m:ada#midTerm]");
-        expect(turn3.chats[1].content).toContain("[m:ben#midTerm]");
-        expect(turn3.chats[1].content).toContain("[m:cora#midTerm]");
+        expect(turn3.midTerm!.content).toContain("[m:ada#midTerm]");
+        expect(turn3.midTerm!.content).toContain("[m:ben#midTerm]");
+        expect(turn3.midTerm!.content).toContain("[m:cora#midTerm]");
         expect(turn3.volatile!.content).not.toContain("[m:ada#midTerm]");
         expect(turn3.volatile!.content).not.toContain("[m:ben#longTerm]");
         expect(turn3.volatile!.content).not.toContain("[m:ben#midTerm]");
@@ -545,10 +547,9 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         );
         expect(turn4.placement?.rebuilt).toBe(false);
         expect(turn4.chats[0].content).toBe(turn3.chats[0].content);
-        expect(turn4.chats[1].content).toBe(turn3.chats[1].content);
         expect(turn4.chats[0].content).not.toContain("[m:dave#");
+        expect(turn4.midTerm!.content).toContain("[m:dave#midTerm]");
         expect(turn4.volatile!.content).toContain("[m:dave#longTerm]");
-        expect(turn4.volatile!.content).toContain("[m:dave#midTerm]");
         expect(turn4.volatile!.content).toContain("[m:dave#dynamic]");
     });
 });
@@ -636,20 +637,14 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         expect(turn2.type).toBe("card");
         expect(turn2.placement?.rebuilt).toBe(false);
         expect(turn2.stable).toBe(turn1.stable);
+        expect(turn2.midTerm).toBeUndefined();
         expect(turn2.volatile).not.toContain("[m:ada#dynamic]");
         expect(turn2.items).toHaveLength(1);
-        expect(turn2.items[0].tokens).toBe(stripCardItemTags(longLine).length + stripCardItemTags(midLine).length);
-        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(
-            stripCardItemTags(longLine).length + stripCardItemTags(midLine).length,
-        );
-        expect(turn2.items[0].slots?.included).toEqual(["identity", "inventory"]);
+        expect(turn2.items[0].tokens).toBe(stripCardItemTags(longLine).length);
+        expect(turn2.spend.find(({ lane }) => lane === "pages")?.spent).toBe(stripCardItemTags(longLine).length);
+        expect(turn2.items[0].slots?.included).toEqual(["identity"]);
         expect(turn2.items[0].slots?.included).not.toContain("currentState");
-        expect(turn2.itemFragments).toEqual([
-            [
-                { tag: "[m:ada#longTerm]", slots: ["identity"] },
-                { tag: "[m:ada#midTerm]", slots: ["inventory"] },
-            ],
-        ]);
+        expect(turn2.itemFragments).toEqual([[{ tag: "[m:ada#longTerm]", slots: ["identity"] }]]);
         expect(turn2.excluded.some(({ id }) => id === "ada")).toBe(false);
     });
 
@@ -761,7 +756,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             stage: ["ada"],
         });
         expect(turn1.chats[0].content).toContain("[m:ada#longTerm]");
-        expect(turn1.chats[1].content).toContain("[m:ada#midTerm]");
+        expect(turn1.midTerm!.content).toContain("[m:ada#midTerm]");
         expect(turn1.volatile!.content).toContain("[m:ada#dynamic]");
         expect(turn1.items).toHaveLength(1);
         expect(turn1.items[0].lane).toBe("required");
@@ -828,10 +823,10 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         );
         expect(reqTurn2.placement?.rebuilt).toBe(false);
         expect(reqTurn2.placement?.longTermRebuilt).toBe(false);
-        expect(reqTurn2.placement?.midTermRebuilt).toBe(true);
+        expect(reqTurn2.placement?.midTermRebuilt).toBe(false);
         expect(reqTurn2.chats[0].content).toBe(reqTurn1.chats[0].content);
-        expect(reqTurn2.chats[1].content).toContain("[m:ada#midTerm]");
-        expect(reqTurn2.chats[1].content).toContain("Wax seal of the guild");
+        expect(reqTurn2.midTerm!.content).toContain("[m:ada#midTerm]");
+        expect(reqTurn2.midTerm!.content).toContain("Wax seal of the guild");
     });
 
     it("preserves pinned character fragments when selection reason shifts from onStage to named", async () => {
@@ -903,15 +898,21 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             stage: ["dyn", "ghost", "legacy"],
         });
 
-        // Legacy prose relationships render in the dedicated midTerm entry (filtered to on-stage cast `Dyn`, excluding `Outsider`).
-        expect(selected.chats[0].content).not.toContain("[m:legacy#midTerm]");
-        expect(selected.chats[1].content).toContain("[m:legacy#midTerm]");
-        expect(selected.chats[1].content).toContain("Dyn: Old friend");
-        expect(selected.chats[1].content).not.toContain("Outsider");
+        // Legacy prose relationships render in the dedicated midTerm entry (filtered to on-stage cast `Dyn`, excluding `Outsider`),
+        // with RULE_HEADER leading `midTerm` because no longTerm items exist.
+        expect(selected.chats.some((c) => c.memo === "supaMemory")).toBe(false);
+        expect(
+            selected.midTerm!.content.startsWith(
+                "These records are authoritative for the past, and the scene for the present; recent messages win over both.",
+            ),
+        ).toBe(true);
+        expect(selected.midTerm!.content).toContain("[m:legacy#midTerm]");
+        expect(selected.midTerm!.content).toContain("Dyn: Old friend");
+        expect(selected.midTerm!.content).not.toContain("Outsider");
 
         // Dynamic-only and knowledge/unaware-only characters render solely in volatile with zero prefix fragments.
-        expect(selected.chats[0].content).not.toContain("[m:dyn#");
-        expect(selected.chats[0].content).not.toContain("[m:ghost#");
+        expect(selected.midTerm!.content).not.toContain("[m:dyn#");
+        expect(selected.midTerm!.content).not.toContain("[m:ghost#");
         expect(selected.volatile!.content).toContain("[m:dyn#dynamic]");
         expect(selected.volatile!.content).toContain(
             '[m:ghost#dynamic] Ghost | does not know: "The cellar door opens at midnight"',

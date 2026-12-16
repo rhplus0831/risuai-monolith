@@ -22,6 +22,7 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
     let dynamicItems = 0;
     let firstChatIndex = -1;
     let firstDynamicIndex = -1;
+    let lastMemoryIndex = -1;
     let reachEnd = false;
 
     for (let i = 0; i < temp.length; i++) {
@@ -51,6 +52,8 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
             hasDescription = true;
         } else if (c.type === "lorebook") {
             hasLorebook = true;
+        } else if (c.type === "memory") {
+            lastMemoryIndex = i;
         } else if (c.type === "dynamic") {
             if (firstDynamicIndex === -1) {
                 firstDynamicIndex = i;
@@ -86,9 +89,14 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
     if (dynamicItems > 1) {
         warnings.push("Multiple dynamic content entries found, only the first one is used");
     }
+    if (firstDynamicIndex !== -1 && lastMemoryIndex > firstDynamicIndex) {
+        warnings.push(
+            "Dynamic content entry is placed before a memory entry, which prevents long-term memory from reusing prompt cache",
+        );
+    }
     if (firstDynamicIndex !== -1 && firstChatIndex !== -1 && firstDynamicIndex < firstChatIndex) {
         warnings.push(
-            "Dynamic content entry is placed before chat history, which invalidates chat prompt caching on every turn",
+            "Dynamic content entry is placed before chat history; chat messages after it will not reuse prompt cache when dynamic content changes",
         );
     }
     if (!reachEnd) {

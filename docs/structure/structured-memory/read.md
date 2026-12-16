@@ -20,16 +20,16 @@
   `stripCardItemTags`.
 - `server/src/prompt/memory/structured/placementState.ts` defines process-local placement metadata, line hashes and
   policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`).
-- `server/src/prompt/memory/structured/placement.ts`: committed `longTerm`/`midTerm` prefix reuse, independent `midTerm`
-  refresh, lane order stabilization, and low-water compaction; `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
+- `server/src/prompt/memory/structured/placement.ts`: committed `longTerm` prefix reuse, dynamic-slot `midTerm`
+  rendering, lane order stabilization, and low-water compaction; `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
   `readEntries`, `selectMemory`, `writerState`, `sendManifest`.
 - `server/src/prompt/assemble.ts`: job-side selection, placement and report; `structuredMemoryStep`, `takeItemTags`.
 - `server/src/prompt/memory/structured/testRun.ts`: detached writer command; `runMemoryTest`.
-- `shared/contextReport.ts`: report contract; `ContextReport.memory`, `reportedMemoryExclusions`,
-  `CONTEXT_MEMORY_EXCLUDED`.
+- `shared/contextReport.ts`: report contract; `ContextReport.memory` (including `placement`),
+  `reportedMemoryExclusions`, `CONTEXT_MEMORY_EXCLUDED`.
 - `src/ts/process/index.svelte.ts`: preview entrypoint; `previewChatReport`. `shared/jobs.ts`: preview result contract;
   `GenerationPreviewResult`.
 - The panel's coordinator and tab components are listed in [the panel guide](panel.md#files).
@@ -65,12 +65,11 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    lines and character fragments strip line-leading `[m:...]` tracking tags and subtract per-message framing overhead so
    preflight, selection, and final recheck agree on actual sent tokens. `preflightMemoryCard` disables similarity when
    no enabled optional frame has room.
-3. The card enters history as `memo: "supaMemory"`. With a template `dynamic` card (`useDynamicSlot`), `longTerm`,
-   optional `midTerm`, and `volatile` stay in separate system entries, and `volatile` lands at the first `dynamic` card
-   to survive chat ranges. Without a `memory` card, assembly places prefix tiers once in order before history and
-   `dynamic`, even for overlapping or reversed ranges. `pushPrompts` keeps `longTerm` and `midTerm` unmerged;
-   `automaticCachePoint` marks `static` plus `longTerm` before trailing history within four markers
-   ([prompt sections](../chat-pipeline.md#invariants)).
+3. The card enters history as `memo: "supaMemory"`. With a template `dynamic` card (`useDynamicSlot`), `longTerm` sits
+   in the `memory` card (omitted when empty; `RULE_HEADER` leads the first populated tier), while `midTerm`
+   (`Ongoing details:`) and `volatile` land at the first `dynamic` card (`midTerm → lore tail → volatile`). Without a
+   `memory` card, assembly places an implicit `longTerm` prefix once before history and `dynamic`. See
+   [prompt sections](../chat-pipeline.md#invariants) for `automaticCachePoint`.
 4. `selectRawBuffer` retains a contiguous covered suffix before `window.start` up to `rawBufferMaxTokens` while keeping
    `windowTurns` unchanged. Buffered covered entries stay out of `evidence` and yield oldest-first under pressure
    without adding `gapTokens`. `trimHistoryToContext` preserves the window and continue target; only selection's
@@ -101,15 +100,15 @@ the volatile block until the next batch.
 
 The `retrieve.ts` header owns stable `Turn N` labels (precomputed once per send via `completedTurnsByEntry`), absolute
 per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With a
-template `dynamic` card (`useDynamicSlot`), `buildPlacedMemoryCard` validates and reuses `longTerm` and `midTerm`
-independently: `midTerm` changes or drops refresh `midTerm` immediately without rebuilding `longTerm`, compacting the
-timeline, or force-trimming `rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance
-onto one turn. The runner sets the TTL to the main connection's
-[assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the send's last
-reply request as `committedAt`, as providers count from there. Character pages split across `CHARACTER_LONG_TERM_SLOTS`,
-`CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain single-line when `useDynamicSlot` is
-false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in [chat pipeline](../chat-pipeline.md#invariants) for
-mismatch enforcement and the `card.ts` header for layout.
+template `dynamic` card (`useDynamicSlot`), `buildPlacedMemoryCard` pins and validates only `longTerm` in the cached
+prefix while emitting the latest `midTerm` selection into the dynamic slot on every turn: `midTerm` edits, additions, or
+deletions leave `longTerm` and preceding lore snapshots untouched without compacting the timeline or force-trimming
+`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. The runner
+sets the TTL to the main connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and
+commits the start of the send's last reply request as `committedAt`, as providers count from there. Character pages
+split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and
+remain single-line when `useDynamicSlot` is false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in
+[chat pipeline](../chat-pipeline.md#invariants) for mismatch enforcement and the `card.ts` header for layout.
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
 keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's
@@ -221,9 +220,11 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - Each `laneSplit` mode ignores the other's settings. Switching preserves `laneTargets` and `laneShares` so switching
   back shows the previous values. The reply's `generationInfo.context` holds the report and its `lanes` targets.
   `generationInfo.memory` holds its [receipt](#receipts).
-- The report's `memory.dynamic` is the final token count of the `volatile` part, included in `memory.tokens`. It is 0
-  when the active template has no `dynamic` card (`useDynamicSlot` off), and absent in older reports or when an
-  `editRequest` hook rewrote or removed the part. See `buildContextReport` in `server/src/prompt/assemble.ts`.
+- The report's `memory.dynamic` sums the final token counts of the `midTerm` and `volatile` parts once each (excluding
+  any lorebook tail), included in `memory.tokens`. It is 0 when `useDynamicSlot` is off or both parts are empty, and
+  absent in older reports or when any placed dynamic memory part was removed or altered. `memory.placement` persists the
+  verified per-reply placement decision (`action`, optional `reason`, `staged`, `midTermIncluded`) for Generation Info
+  in `AlertComp.svelte`. See `buildContextReport` in `server/src/prompt/assemble.ts`.
 
 ## Coupling
 

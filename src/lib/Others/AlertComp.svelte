@@ -34,8 +34,9 @@
     import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { registerAlertLayer } from "src/ts/alertQueue";
     import { openPromptInspector } from "src/ts/promptInspector.svelte";
+    import { parseContextReport, type ContextReport } from "../../../shared/contextReport.ts";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
-    import { cacheHitRate } from "../../../shared/llm/usage.ts";
+    import { cacheHitRate, isMessageTokenUsage, type MessageTokenUsage } from "../../../shared/llm/usage.ts";
     import {
         activeChatList,
         chatInstallVersion,
@@ -96,6 +97,72 @@
     /** A `requestdata` dialog's own generation info and message, captured when it was opened. */
     const requestInfo = $derived($alertStore.type === "requestdata" ? $alertStore.generationInfo : undefined);
     const requestMessage = $derived(requestInfo?.message);
+    const requestContext = $derived(requestInfo ? parseContextReport(requestInfo.genInfo.context) : null);
+    const requestUsage = $derived<MessageTokenUsage | null>(
+        requestInfo && isMessageTokenUsage(requestInfo.genInfo.usage) ? requestInfo.genInfo.usage : null,
+    );
+
+    function formatLongTermPlacement(context: ContextReport): string | null {
+        if (context.memory?.kind !== "structuredMemory") return null;
+        const pi = language.promptInspector;
+        const placement = context.memory.placement;
+        if (!placement || placement.action === "unknown") return pi.diagUnavailable;
+        switch (placement.action) {
+            case "initial":
+                return pi.longTermInitial;
+            case "reused":
+                return placement.staged ? pi.longTermReusedStaged : pi.longTermReused;
+            case "rebuilt":
+                return placement.reason ? pi.longTermRebuiltReasons[placement.reason] : pi.diagUnavailable;
+            case "none":
+                return pi.longTermNone;
+            case "unsplit":
+                return pi.longTermUnsplit;
+        }
+    }
+
+    function formatDynamicDiagnostics(context: ContextReport): string | null {
+        const pi = language.promptInspector;
+        if (context.memory?.kind === "structuredMemory") {
+            const placement = context.memory.placement;
+            if (placement?.action === "unsplit") return pi.dynamicNotUsed;
+            const parts: string[] = [];
+            if (placement?.midTermIncluded === true) {
+                parts.push(pi.dynamicMidTermIncluded);
+            } else if (placement?.midTermIncluded === false) {
+                parts.push(pi.dynamicMidTermAbsent);
+            }
+            if (context.memory.dynamic !== undefined) {
+                parts.push(pi.dynamicMemoryTokens(context.memory.dynamic.toLocaleString()));
+            } else if (parts.length > 0) {
+                parts.push(pi.dynamicMemoryUnknown);
+            }
+            return parts.length > 0 ? parts.join(" · ") : pi.diagUnavailable;
+        }
+        if (context.lore.cache) {
+            return pi.dynamicLoreTokens(context.lore.cache.tail.toLocaleString());
+        }
+        return null;
+    }
+
+    function formatLorebookDiagnostics(context: ContextReport): string {
+        const pi = language.promptInspector;
+        const cache = context.lore.cache;
+        if (!cache) return pi.loreCacheOff;
+        if (cache.mode === "split") return pi.loreCacheSplit;
+        if (!cache.reason) return pi.loreSnapshotReused;
+        return pi.loreSnapshotReasons[cache.reason];
+    }
+
+    function formatProviderCacheDiagnostics(usage: MessageTokenUsage | null): string {
+        const pi = language.promptInspector;
+        if (!usage) return pi.diagUnavailable;
+        return pi.providerCacheSummary(
+            usage.inputTokens.toLocaleString(),
+            usage.cacheReadTokens.toLocaleString(),
+            usage.cacheWriteTokens !== undefined ? usage.cacheWriteTokens.toLocaleString() : undefined,
+        );
+    }
     /** The alert shown now, for closes that must close only this one (a later write after an await). */
     const shown = $derived($alertStore);
     const shownHandle = $derived.by(() => {
@@ -621,58 +688,117 @@
                     >
                 </div>
                 {#if generationInfoMenuIndex === 0}
-                    {#if requestInfo.genInfo.usage}
-                        {@const u = requestInfo.genInfo.usage}
-                        {@const hit = cacheHitRate(u)}
+                    {@const showPlacementDiagnostics =
+                        requestContext !== null &&
+                        (requestContext.memory?.kind === "structuredMemory" || requestContext.lore.cache !== undefined)}
+                    {#if requestUsage || showPlacementDiagnostics}
                         <div
-                            class="mt-3 rounded-md border border-darkborderc bg-bgcolor/70 p-3 text-sm"
-                            data-geninfo-provider-usage
+                            class="mt-3 grid grid-cols-1 gap-3 {requestUsage && showPlacementDiagnostics
+                                ? 'md:grid-cols-2'
+                                : ''}"
                         >
-                            <div class="mb-2 flex items-center justify-between text-xs font-semibold text-textcolor2">
-                                <span>{language.promptInspector.actualUsage}</span>
-                                {#if requestInfo.genInfo.cost}
-                                    <span class="text-textcolor tabular-nums">
-                                        {formatUsd(requestInfo.genInfo.cost.totalUsd)}
-                                        {#if requestInfo.genInfo.cost.savedUsd}
-                                            <span class="ml-1 text-emerald-400">
-                                                (-{formatUsd(requestInfo.genInfo.cost.savedUsd)})
+                            {#if requestUsage}
+                                {@const u = requestUsage}
+                                {@const hit = cacheHitRate(u)}
+                                <div
+                                    class="rounded-md border border-darkborderc bg-bgcolor/70 p-3 text-sm"
+                                    data-geninfo-provider-usage
+                                >
+                                    <div
+                                        class="mb-2 flex items-center justify-between text-xs font-semibold text-textcolor2"
+                                    >
+                                        <span>{language.promptInspector.actualUsage}</span>
+                                        {#if requestInfo.genInfo.cost}
+                                            <span class="text-textcolor tabular-nums">
+                                                {formatUsd(requestInfo.genInfo.cost.totalUsd)}
+                                                {#if requestInfo.genInfo.cost.savedUsd}
+                                                    <span class="ml-1 text-emerald-400">
+                                                        (-{formatUsd(requestInfo.genInfo.cost.savedUsd)})
+                                                    </span>
+                                                {/if}
                                             </span>
                                         {/if}
-                                    </span>
-                                {/if}
-                            </div>
-                            <div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs tabular-nums">
-                                <span class="text-emerald-400">{language.promptInspector.cacheRead}</span>
-                                <span class="justify-self-end text-emerald-400">
-                                    {u.cacheReadTokens.toLocaleString()}
-                                    {language.tokens}
-                                    {#if hit !== null}({Math.round(hit * 100)}%){/if}
-                                </span>
-                                <span class="text-amber-400">{language.promptInspector.uncachedInput}</span>
-                                <span class="justify-self-end text-amber-400">
-                                    {u.uncachedInputTokens.toLocaleString()}
-                                    {language.tokens}
-                                </span>
-                                {#if u.cacheWriteTokens}
-                                    <span class="text-sky-400">{language.promptInspector.cacheWrite}</span>
-                                    <span class="justify-self-end text-sky-400">
-                                        {u.cacheWriteTokens.toLocaleString()}
-                                        {language.tokens}
-                                    </span>
-                                {/if}
-                                {#if u.reasoningTokens}
-                                    <span class="text-violet-400">{language.promptInspector.thinkingTokens}</span>
-                                    <span class="justify-self-end text-violet-400">
-                                        {u.reasoningTokens.toLocaleString()}
-                                        {language.tokens}
-                                    </span>
-                                {/if}
-                                <span class="text-textcolor2">{language.promptInspector.outputTokens}</span>
-                                <span class="justify-self-end text-textcolor2">
-                                    {u.outputTokens.toLocaleString()}
-                                    {language.tokens}
-                                </span>
-                            </div>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs tabular-nums">
+                                        <span class="text-emerald-400">{language.promptInspector.cacheRead}</span>
+                                        <span class="justify-self-end text-emerald-400">
+                                            {u.cacheReadTokens.toLocaleString()}
+                                            {language.tokens}
+                                            {#if hit !== null}({Math.round(hit * 100)}%){/if}
+                                        </span>
+                                        <span class="text-amber-400">{language.promptInspector.uncachedInput}</span>
+                                        <span class="justify-self-end text-amber-400">
+                                            {u.uncachedInputTokens.toLocaleString()}
+                                            {language.tokens}
+                                        </span>
+                                        {#if u.cacheWriteTokens}
+                                            <span class="text-sky-400">{language.promptInspector.cacheWrite}</span>
+                                            <span class="justify-self-end text-sky-400">
+                                                {u.cacheWriteTokens.toLocaleString()}
+                                                {language.tokens}
+                                            </span>
+                                        {/if}
+                                        {#if u.reasoningTokens}
+                                            <span class="text-violet-400"
+                                                >{language.promptInspector.thinkingTokens}</span
+                                            >
+                                            <span class="justify-self-end text-violet-400">
+                                                {u.reasoningTokens.toLocaleString()}
+                                                {language.tokens}
+                                            </span>
+                                        {/if}
+                                        <span class="text-textcolor2">{language.promptInspector.outputTokens}</span>
+                                        <span class="justify-self-end text-textcolor2">
+                                            {u.outputTokens.toLocaleString()}
+                                            {language.tokens}
+                                        </span>
+                                    </div>
+                                </div>
+                            {/if}
+                            {#if showPlacementDiagnostics && requestContext}
+                                {@const longTermLine = formatLongTermPlacement(requestContext)}
+                                {@const dynamicLine = formatDynamicDiagnostics(requestContext)}
+                                <div
+                                    class="rounded-md border border-darkborderc bg-bgcolor/70 p-3 text-sm"
+                                    data-geninfo-cache-diagnostics
+                                >
+                                    <div class="mb-2 text-xs font-semibold text-textcolor2">
+                                        {language.promptInspector.replyDiagnosticsTitle}
+                                    </div>
+                                    <div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                                        {#if longTermLine !== null}
+                                            <span class="text-textcolor2">{language.promptInspector.diagLongTerm}</span>
+                                            <span
+                                                class="justify-self-end text-right text-textcolor"
+                                                data-geninfo-long-term
+                                            >
+                                                {longTermLine}
+                                            </span>
+                                        {/if}
+                                        {#if dynamicLine !== null}
+                                            <span class="text-textcolor2">{language.promptInspector.diagDynamic}</span>
+                                            <span
+                                                class="justify-self-end text-right text-textcolor tabular-nums"
+                                                data-geninfo-dynamic
+                                            >
+                                                {dynamicLine}
+                                            </span>
+                                        {/if}
+                                        <span class="text-textcolor2">{language.promptInspector.diagLorebook}</span>
+                                        <span class="justify-self-end text-right text-textcolor" data-geninfo-lorebook>
+                                            {formatLorebookDiagnostics(requestContext)}
+                                        </span>
+                                        <span class="text-textcolor2">{language.promptInspector.diagProviderCache}</span
+                                        >
+                                        <span
+                                            class="justify-self-end text-right text-textcolor tabular-nums"
+                                            data-geninfo-provider-cache
+                                        >
+                                            {formatProviderCacheDiagnostics(requestUsage)}
+                                        </span>
+                                    </div>
+                                </div>
+                            {/if}
                         </div>
                     {/if}
                     <div class="mt-4 flex justify-center w-full">

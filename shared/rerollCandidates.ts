@@ -1,4 +1,4 @@
-import { parseContextReport } from "./contextReport.ts";
+import { parseContextReport, type ContextReport } from "./contextReport.ts";
 import type { Chat, Message, MessageCandidate, ScriptstateSnapshot } from "./database.ts";
 import { isMessageGenerationCost, isMessageTokenUsage } from "./llm/usage.ts";
 import { isMessageTranslation } from "./translation/messageTranslation.ts";
@@ -147,12 +147,43 @@ export function normalizeCandidateFields<T extends object>(input: T, refuse?: (f
     return result;
 }
 
+function compactCandidateContext(raw: unknown): ContextReport | undefined {
+    const parsed = parseContextReport(raw);
+    if (!parsed) return undefined;
+    if (parsed.memory?.placement === undefined && parsed.lore.cache === undefined) return undefined;
+    const { trim: _trim, memory, lore, ...rest } = parsed;
+    let compactMemory = memory;
+    if (memory) {
+        const {
+            items: _items,
+            excluded: _excluded,
+            excludedTotal: _excludedTotal,
+            quietThreads: _quietThreads,
+            quietTotal: _quietTotal,
+            lanes: _lanes,
+            stages: _stages,
+            ...memoryRest
+        } = memory;
+        compactMemory = memoryRest;
+    }
+    const { rejected: _rejected, ...compactLore } = lore;
+    return structuredClone({
+        ...rest,
+        ...(compactMemory ? { memory: compactMemory } : {}),
+        lore: compactLore,
+    });
+}
+
 /** The selected reply's bounded metadata copy; the caller supplies a new id or the slot's existing id. */
 export function candidateOf(message: Message, id: string): MessageCandidate {
     const result: MessageCandidate = { id, data: message.data };
     if (message.generationInfo) {
-        const { context: _context, ...info } = message.generationInfo;
-        result.generationInfo = structuredClone(info);
+        const { context, ...info } = message.generationInfo;
+        const compactContext = compactCandidateContext(context);
+        result.generationInfo = {
+            ...structuredClone(info),
+            ...(compactContext ? { context: compactContext } : {}),
+        };
     }
     if (message.promptInfo) {
         const { promptText: _prompt, ...info } = message.promptInfo;

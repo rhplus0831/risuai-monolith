@@ -148,6 +148,32 @@ export const CONTEXT_MEMORY_STAGES = ["window", "lanes", "gap", "card", "writer"
 /** One named memory-ledger stage and its reason code. */
 export type ContextMemoryStage = { stage: (typeof CONTEXT_MEMORY_STAGES)[number]; reason: string };
 
+/** How Structured Memory placed long-term memory in a single send's prompt. */
+export const CONTEXT_MEMORY_PLACEMENT_ACTIONS = ["initial", "reused", "rebuilt", "none", "unsplit", "unknown"] as const;
+export type ContextMemoryPlacementAction = (typeof CONTEXT_MEMORY_PLACEMENT_ACTIONS)[number];
+
+/** Why Structured Memory rebuilt its long-term prefix on a send (`memory.placement.reason`). */
+export const CONTEXT_MEMORY_PLACEMENT_REASONS = [
+    "longTerm_changed",
+    "longTerm_flush",
+    "flow_high_water",
+    "budget_pressure",
+    "ttl_expired",
+    "forced",
+] as const;
+export type ContextMemoryPlacementReason = (typeof CONTEXT_MEMORY_PLACEMENT_REASONS)[number];
+
+/** Per-send Structured Memory placement summary persisted in `ContextReport.memory.placement`. */
+export type ContextMemoryPlacement = {
+    action: ContextMemoryPlacementAction;
+    /** Present when `action === "rebuilt"`. */
+    reason?: ContextMemoryPlacementReason;
+    /** True when `action === "reused"` and newly settled long-term candidates survived in the dynamic slot. */
+    staged?: boolean;
+    /** Whether mid-term memory content survived in the dynamic slot (`false` when none was sent). */
+    midTermIncluded?: boolean;
+};
+
 /** Versioned context accounting stored with a generation; validate stored values with `parseContextReport`. */
 export type ContextReport = {
     v: 1;
@@ -311,6 +337,8 @@ export type ContextReport = {
         writer?: ContextMemoryWriter;
         /** Structured Memory: the send's memory ledger, in stage order. */
         stages?: readonly ContextMemoryStage[];
+        /** Structured Memory: how long-term and mid-term memory were placed in the final prompt. */
+        placement?: ContextMemoryPlacement;
     };
     lore: {
         /** The budget pass total, before @@inject_lore edits; not the emitted lore tokens. */
@@ -521,7 +549,8 @@ export function parseContextReport(value: unknown): ContextReport | null {
             (memory.gapTokens !== undefined && !isCount(memory.gapTokens)) ||
             (memory.confirmedThrough !== undefined && typeof memory.confirmedThrough !== "string") ||
             (memory.writer !== undefined && !isMemoryWriter(memory.writer)) ||
-            (memory.stages !== undefined && !isMemoryStages(memory.stages))
+            (memory.stages !== undefined && !isMemoryStages(memory.stages)) ||
+            (memory.placement !== undefined && !isMemoryPlacement(memory.placement))
         ) {
             return null;
         }
@@ -714,6 +743,27 @@ function isMemoryWriter(value: unknown): boolean {
 /** `memory.stages`: known stages, each with a reason code. */
 function isMemoryStages(value: unknown): boolean {
     return everyRow(value, (row) => oneOf(CONTEXT_MEMORY_STAGES, row.stage) && typeof row.reason === "string");
+}
+
+/** `memory.placement`: per-send long-term and mid-term placement summary. */
+function isMemoryPlacement(value: unknown): boolean {
+    if (!isRecord(value) || !oneOf(CONTEXT_MEMORY_PLACEMENT_ACTIONS, value.action)) {
+        return false;
+    }
+    if (value.action === "rebuilt") {
+        if (!oneOf(CONTEXT_MEMORY_PLACEMENT_REASONS, value.reason)) {
+            return false;
+        }
+    } else if (value.reason !== undefined) {
+        return false;
+    }
+    if (value.staged !== undefined && (value.action !== "reused" || typeof value.staged !== "boolean")) {
+        return false;
+    }
+    if (value.midTermIncluded !== undefined && typeof value.midTermIncluded !== "boolean") {
+        return false;
+    }
+    return true;
 }
 
 type HistoryMessage = Pick<Message, "chatId" | "role" | "data" | "disabled">;

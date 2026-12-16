@@ -214,10 +214,11 @@ describe("structured memory tier placement", () => {
             });
 
             expect(card.hasPrefixItems).toBe(false);
-            expect(card.stable).toBe(RULE_HEADER);
-            // When no stable flow block exists, the dynamic flow block keeps the full timeline heading.
+            expect(card.stable).toBe("");
+            // When no stable or midTerm block exists, RULE_HEADER leads volatile once and dynamic flow keeps the timeline heading.
             expect(card.volatile).toBe(
                 [
+                    RULE_HEADER,
                     "Current facts:\n[m:scene] Gate | present: Ada",
                     `${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached the gate.`,
                     "Open threads:\n[m:t1] Guard the gate (open)",
@@ -259,11 +260,13 @@ describe("structured memory tier placement", () => {
                 lanes: midAndDynamicLanes,
                 useDynamicSlot: true,
             });
-            expect(timelineCard.hasPrefixItems).toBe(true);
+            expect(timelineCard.hasPrefixItems).toBe(false);
             expect(timelineCard.hasLongTermItems).toBe(false);
             expect(timelineCard.hasMidTermItems).toBe(true);
-            expect(timelineCard.stable).toBe(RULE_HEADER);
-            expect(timelineCard.midTerm).toBe(`${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached.`);
+            expect(timelineCard.stable).toBe("");
+            expect(timelineCard.midTerm).toBe(
+                `${RULE_HEADER}\n\n${TIMELINE_HEADING}\n[m:flow:e1] Turn 1: Arrival: Reached.`,
+            );
             expect(timelineCard.volatile).toBe("Recent events:\n[m:flow:e2] Turn 2: Pact: Sealed.");
 
             const titleOnlyLanes: Lane<LaneCandidate>[] = [
@@ -351,8 +354,8 @@ describe("structured memory tier placement", () => {
             expect(oneShort.tokens).toBeLessThanOrEqual(exactBoth - 1);
             expect(oneShort.items.map(({ id }) => id)).toEqual(["e2"]);
             expect(oneShort.hasPrefixItems).toBe(false);
-            expect(oneShort.stable).toBe(RULE_HEADER);
-            expect(oneShort.volatile).toBe(`${TIMELINE_HEADING}\n${dynLine}`);
+            expect(oneShort.stable).toBe("");
+            expect(oneShort.volatile).toBe(`${RULE_HEADER}\n\n${TIMELINE_HEADING}\n${dynLine}`);
         });
 
         it("preserves legacy lane-based card layout and hasPrefixItems=false when useDynamicSlot is false", async () => {
@@ -853,7 +856,8 @@ describe("structured memory tier placement", () => {
             expect(noPrefixOnPass2.items.some(({ lane }) => lane === "evidence")).toBe(true);
             expect(noPrefixOnPass2.items.some(({ lane }) => lane === "flow")).toBe(false);
             expect(noPrefixOnPass2.prefixMemory).toBe(false);
-            expect(noPrefixOnPass2.chats[0].content).toBe(RULE_HEADER);
+            expect(noPrefixOnPass2.chats.some((c) => c.memo === "supaMemory")).toBe(false);
+            expect(noPrefixOnPass2.volatile?.content).toContain(RULE_HEADER);
         });
 
         it("keeps the stable prefix entry byte-identical across turns while scene, threads, currentTurn, and key-line flow mutate", async () => {

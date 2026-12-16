@@ -135,7 +135,8 @@ Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and
   state. The message itself carries the selected reply. `normalizeCandidateFields` refuses malformed fields for tab chat
   imports and strict op writes. Non-strict server reads and imports drop invalid fields. The server owns
   `candidatesRevision`.
-- `candidateOf` omits `generationInfo.context` and `promptInfo.promptText`. `selectCandidateChange` refreshes the
+- `candidateOf` omits `promptInfo.promptText` and omits `generationInfo.context` unless `memory.placement` or
+  `lore.cache` diagnostics are present (keeping a list-stripped `ContextReport`). `selectCandidateChange` refreshes the
   departing slot. It can evict older alternatives to fit the byte budget and refuses a switch if the pair cannot fit
   with either checkpoint active. See [reroll](chat-pipeline.md#reroll) and
   [append checkpoint cleanup](server-resources.md#chat-writes-and-checkpoints).

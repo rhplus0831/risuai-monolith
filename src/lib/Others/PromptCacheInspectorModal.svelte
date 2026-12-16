@@ -67,6 +67,8 @@
 
     let targetId = $state<string | null>(null);
     let baselineId = $state<string | null>(null);
+    let targetUnmatched = $state(false);
+    const isTargetedRequest = $derived(Boolean(request.targetRequestId || request.targetMessageId));
 
     let loadingRecords = $state(false);
     let recordError = $state<string | null>(null);
@@ -186,22 +188,30 @@
         if (list.length === 0) {
             targetId = null;
             baselineId = null;
+            targetUnmatched = Boolean(request.targetRequestId || request.targetMessageId);
             return;
         }
-        let picked: PromptSnapshotSummary | undefined;
         if (request.targetRequestId) {
-            picked = list.find(
+            const exact = list.find(
                 (item) => item.requestId === request.targetRequestId || item.id === request.targetRequestId,
             );
+            targetId = exact?.id ?? null;
+            baselineId = pickPreviousSnapshotId(list, targetId);
+            targetUnmatched = !exact;
+            return;
         }
-        if (!picked && request.targetMessageId) {
-            picked = list.findLast((item) => item.messageId === request.targetMessageId);
+        if (request.targetMessageId) {
+            const byMessage = list.filter((item) => item.messageId === request.targetMessageId);
+            const unique = byMessage.length === 1 ? byMessage[0] : undefined;
+            targetId = unique?.id ?? null;
+            baselineId = pickPreviousSnapshotId(list, targetId);
+            targetUnmatched = !unique;
+            return;
         }
-        if (!picked) {
-            picked = list.findLast((item) => item.hasWireBody) ?? list.at(-1);
-        }
+        const picked = list.findLast((item) => item.hasWireBody) ?? list.at(-1);
         targetId = picked?.id ?? null;
         baselineId = pickPreviousSnapshotId(list, targetId);
+        targetUnmatched = false;
     }
 
     async function loadList(signal?: AbortSignal) {
@@ -278,6 +288,7 @@
     function openTurnDiff(item: PromptSnapshotSummary) {
         targetId = item.id;
         baselineId = pickPreviousSnapshotId(items, item.id);
+        targetUnmatched = false;
         tab = "diff";
     }
 
@@ -521,8 +532,10 @@
                     {listError}
                 </div>
             {:else if items.length === 0}
-                <div class="flex h-48 items-center justify-center text-sm text-textcolor2">
-                    {language.promptInspector.emptyChat}
+                <div class="flex h-48 items-center justify-center text-sm text-textcolor2" data-inspector-empty>
+                    {isTargetedRequest
+                        ? language.promptInspector.targetSnapshotMissing
+                        : language.promptInspector.emptyChat}
                 </div>
             {:else if tab === "overview" && totals}
                 <!-- TAB 1: SESSION OVERVIEW -->
@@ -762,8 +775,15 @@
                             <select
                                 class="w-full rounded-md border border-darkborderc bg-darkbg px-2 py-1.5 text-xs text-textcolor"
                                 bind:value={targetId}
+                                onchange={() => {
+                                    targetUnmatched = false;
+                                    baselineId = pickPreviousSnapshotId(items, targetId);
+                                }}
                                 data-inspector-target-select
                             >
+                                {#if targetId === null}
+                                    <option value={null}>{language.promptInspector.noTargetOption}</option>
+                                {/if}
                                 {#each items as item, idx (item.id)}
                                     <option value={item.id}>
                                         {itemLabel(item, idx)}{item.hasWireBody
@@ -858,6 +878,13 @@
                     {:else if recordError}
                         <div class="rounded-md border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">
                             {recordError}
+                        </div>
+                    {:else if targetUnmatched && !targetSummary}
+                        <div
+                            class="rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
+                            data-inspector-target-missing
+                        >
+                            {language.promptInspector.targetSnapshotMissing}
                         </div>
                     {:else if diffResult}
                         <!-- Cache-Break Diagnosis Banner -->

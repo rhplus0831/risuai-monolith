@@ -286,9 +286,9 @@ describe("structured memory card", () => {
     it("admits two dated events at exact fit with one anchor in the volatile card", async () => {
         const earlier = datedEvent("old", "(2025-04-01) Bridge crossing");
         const newer = datedEvent("new", "(2025-04-03) Lantern lit", 1);
-        const stable = rule;
-        const volatile = `Earlier events:\n${earlier.line}\n${newer.line}\n\n${anchor}`;
-        const maximum = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
+        const stable = "";
+        const volatile = `${rule}\n\nEarlier events:\n${earlier.line}\n${newer.line}\n\n${anchor}`;
+        const maximum = stripCardItemTags(volatile).length;
         const options = {
             storyDate,
             useDynamicSlot: true,
@@ -300,15 +300,15 @@ describe("structured memory card", () => {
 
         const tight = await spentCard(characters, { ...options, maximum: maximum - 1 });
         expect(tight.items.map(({ id }) => id)).toEqual(["old"]);
-        expect(tight.volatile).toBe(`Earlier events:\n${earlier.line}\n\n${anchor}`);
+        expect(tight.volatile).toBe(`${rule}\n\nEarlier events:\n${earlier.line}\n\n${anchor}`);
     });
 
     it("admits a smaller undated event while retaining the single volatile story anchor", async () => {
         const dated = datedEvent("old", "(2025-04-01) At the bridge, the party waited for the next crossing");
         const undated = candidate("events", "undated", "[m:undated] The path to the east gate was clear.", 1);
-        const stable = rule;
-        const volatile = `Earlier events:\n${undated.line}\n\n${anchor}`;
-        const maximum = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
+        const stable = "";
+        const volatile = `${rule}\n\nEarlier events:\n${undated.line}\n\n${anchor}`;
+        const maximum = stripCardItemTags(volatile).length;
         const card = await spentCard(characters, {
             maximum,
             storyDate,
@@ -330,9 +330,15 @@ describe("structured memory card", () => {
             useDynamicSlot: apart,
             lanes: [{ lane: "events", target: 1000, items: [event] }],
         });
-        expect(card.stable).toBe(rule);
+        expect(card.stable).toBe(apart ? "" : rule);
         expect(card.volatile).toBe(
-            date ? `Earlier events:\n${event.line}\n\n${anchor}` : `Earlier events:\n${event.line}`,
+            apart
+                ? date
+                    ? `${rule}\n\nEarlier events:\n${event.line}\n\n${anchor}`
+                    : `${rule}\n\nEarlier events:\n${event.line}`
+                : date
+                  ? `Earlier events:\n${event.line}\n\n${anchor}`
+                  : `Earlier events:\n${event.line}`,
         );
     });
 
@@ -348,8 +354,8 @@ describe("structured memory card", () => {
                     items: [{ ...candidate("required", "scene", line), kind: "page" }],
                 },
             ];
-            const stable = useDynamicSlot ? rule : `${rule}\n\nCurrent facts:\n${line}`;
-            const volatile = useDynamicSlot ? `Current facts:\n${line}\n\n${anchor}` : anchor;
+            const stable = useDynamicSlot ? "" : `${rule}\n\nCurrent facts:\n${line}`;
+            const volatile = useDynamicSlot ? `${rule}\n\nCurrent facts:\n${line}\n\n${anchor}` : anchor;
             const tokens = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
             const maximum = tokens - 1;
             const refusal = {
@@ -373,7 +379,7 @@ describe("structured memory card", () => {
         },
     );
 
-    it("keeps only the invariant rule stable as the scene, date and every active lane change", async () => {
+    it("keeps stable empty when no longTerm items exist and delivers the rule header once in volatile", async () => {
         const lanes = ["required", "flow", "pages", "events", "evidence", "threads"] as const;
         for (const turn of [1, 2]) {
             const card = await spentCard(characters, {
@@ -386,7 +392,8 @@ describe("structured memory card", () => {
                     items: [candidate(lane, lane, `[m:${lane}] ${lane} turn ${turn}`)],
                 })),
             });
-            expect(card.stable).toBe(rule);
+            expect(card.stable).toBe("");
+            expect(card.volatile.startsWith(`${rule}\n\n`)).toBe(true);
             expect(card.volatile).toContain(`Story date at the newest record: 2025-04-0${turn}.`);
             expect(card.volatile.match(/Story date at the newest record:/g)).toHaveLength(1);
             for (const lane of lanes) expect(card.volatile).toContain(`${lane} turn ${turn}`);

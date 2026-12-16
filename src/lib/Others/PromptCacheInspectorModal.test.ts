@@ -163,4 +163,125 @@ describe("PromptCacheInspectorModal", () => {
         expect(firstBreak?.textContent).toContain("System Instruction");
         expect(firstBreak?.textContent).toContain("10:05");
     });
+
+    it("prioritizes targetRequestId across rerolls on the same messageId and never silently falls back to another request when missing", async () => {
+        const makeSnap = (id: string, messageId: string, text: string): PromptSnapshotRecord => ({
+            id,
+            requestId: id,
+            jobId: `job-${id}`,
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId,
+            messageIndex: 3,
+            replyPreview: text,
+            modelId: "claude-sonnet-4-5-20250929",
+            provider: "Anthropic",
+            endpoint: "https://api.anthropic.com/v1/messages",
+            createdAt: 10_000,
+            usage: {
+                inputTokens: 4_000,
+                uncachedInputTokens: 1_000,
+                cacheReadTokens: 3_000,
+                outputTokens: 120,
+                totalTokens: 4_120,
+                source: "provider",
+            },
+            cost: null,
+            hasWireBody: true,
+            wireBodyBytes: 100,
+            truncated: false,
+            wireBody: JSON.stringify({
+                system: [{ type: "text", text }],
+                messages: [{ role: "user", content: "Hi" }],
+            }),
+        });
+
+        const baseSnap = makeSnap("req-base", "m-1", "Baseline system");
+        const rerollA = makeSnap("req-reroll-a", "m-2", "Candidate A prompt");
+        const rerollB = makeSnap("req-reroll-b", "m-2", "Candidate B prompt");
+
+        mockList.mockResolvedValue({
+            chaId: "char-1",
+            chatId: "chat-1",
+            items: [{ ...baseSnap }, { ...rerollA }, { ...rerollB }],
+            totals: {
+                turns: 3,
+                turnsWithUsage: 3,
+                turnsWithSnapshot: 3,
+                inputTokens: 12_000,
+                uncachedInputTokens: 3_000,
+                cacheReadTokens: 9_000,
+                cacheWriteTokens: 0,
+                outputTokens: 360,
+                reasoningTokens: 0,
+                totalTokens: 12_360,
+                totalUsd: 0,
+                savedUsd: 0,
+                avgCacheHitRate: 0.75,
+            },
+        });
+        mockRead.mockImplementation(async (id) =>
+            id === "req-base" ? baseSnap : id === "req-reroll-a" ? rerollA : id === "req-reroll-b" ? rerollB : null,
+        );
+
+        // 1. Opening Candidate A by targetRequestId selects req-reroll-a (NOT the newer req-reroll-b on the same messageId m-2!).
+        const targetA = document.createElement("div");
+        document.body.appendChild(targetA);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target: targetA,
+                props: {
+                    request: {
+                        chatRef: { chaId: "char-1", chatId: "chat-1" },
+                        tab: "diff",
+                        targetMessageId: "m-2",
+                        targetRequestId: "req-reroll-a",
+                    },
+                },
+            }),
+        );
+        await flushAsync();
+        const selectA = targetA.querySelector<HTMLSelectElement>("[data-inspector-target-select]")!;
+        expect(selectA.value).toBe("req-reroll-a");
+        expect(targetA.querySelector("[data-inspector-target-missing]")).toBeNull();
+
+        // 2. Opening a reply whose targetRequestId was evicted/not recorded MUST NOT fall back to m-2's other candidate or list.at(-1)!
+        const targetMissing = document.createElement("div");
+        document.body.appendChild(targetMissing);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target: targetMissing,
+                props: {
+                    request: {
+                        chatRef: { chaId: "char-1", chatId: "chat-1" },
+                        tab: "diff",
+                        targetMessageId: "m-2",
+                        targetRequestId: "req-evicted",
+                    },
+                },
+            }),
+        );
+        await flushAsync();
+        expect(targetMissing.querySelector("[data-inspector-target-missing]")).not.toBeNull();
+        expect(targetMissing.querySelector("[data-cache-diagnosis]")).toBeNull();
+
+        // 3. Opening a legacy reply with no targetRequestId on a messageId with multiple ambiguous snapshots also refuses to guess.
+        const targetAmbiguous = document.createElement("div");
+        document.body.appendChild(targetAmbiguous);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target: targetAmbiguous,
+                props: {
+                    request: {
+                        chatRef: { chaId: "char-1", chatId: "chat-1" },
+                        tab: "diff",
+                        targetMessageId: "m-2",
+                        targetRequestId: null,
+                    },
+                },
+            }),
+        );
+        await flushAsync();
+        expect(targetAmbiguous.querySelector("[data-inspector-target-missing]")).not.toBeNull();
+    });
 });

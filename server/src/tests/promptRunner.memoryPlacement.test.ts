@@ -157,7 +157,7 @@ describe("prompt runner and app memory placement commit timing", () => {
     }
 
     async function runJob(
-        kind: "send" | "continue" | "preview" | "previewPrompt",
+        kind: "send" | "continue" | "reroll" | "preview" | "previewPrompt",
         characterId: string,
         extra: Partial<GenerationContext> = {},
         options: { chatId?: string } = {},
@@ -928,5 +928,135 @@ describe("prompt runner and app memory placement commit timing", () => {
         // Chat history must remain untouched: no user message appended on refusal.
         const afterChat = await readChat();
         expect(afterChat.data.message).toEqual(beforeChat.data.message);
+    });
+
+    it("persists per-reply placement diagnostics, requestId, and usage across sends, reroll candidates, restart, and post-reply memory receipt updates", async () => {
+        const { chaId, chatId } = await seedStructuredChat();
+        const readChat = async () =>
+            (
+                await api("/api/resources/read", {
+                    method: "POST",
+                    body: JSON.stringify({ chats: [{ characterId: chaId, id: chatId }] }),
+                })
+            ).body.chats[0];
+
+        // Send 1: initial build.
+        replyQueue.push({
+            chunks: ["First reply."],
+            usage: {
+                prompt_tokens: 400,
+                completion_tokens: 20,
+                total_tokens: 420,
+                prompt_tokens_details: { cached_tokens: 0 },
+            },
+        });
+        expect(await runJob("send", chaId, { input: "Check the harbor charter." })).toMatchObject({ type: "done" });
+        const afterSend1 = await readChat();
+        const reply1 = afterSend1.data.message.at(-1);
+        expect(reply1.generationInfo.context.memory.placement).toEqual({
+            action: "initial",
+            midTermIncluded: false,
+        });
+        expect(typeof reply1.generationInfo.requestId).toBe("string");
+        expect(reply1.generationInfo.usage.cacheReadTokens).toBe(0);
+
+        // Send 2: reuses long-term prefix while Send 1's stored diagnostics remain "initial".
+        replyQueue.push({
+            chunks: ["Second reply."],
+            usage: {
+                prompt_tokens: 450,
+                completion_tokens: 22,
+                total_tokens: 472,
+                prompt_tokens_details: { cached_tokens: 310 },
+            },
+        });
+        expect(await runJob("send", chaId, { input: "Check the beacon light." })).toMatchObject({ type: "done" });
+        const afterSend2 = await readChat();
+        const storedReply1 = afterSend2.data.message.find((m: Message) => m.chatId === reply1.chatId)!;
+        const reply2 = afterSend2.data.message.at(-1);
+        expect(storedReply1.generationInfo.context.memory.placement.action).toBe("initial");
+        expect(reply2.generationInfo.context.memory.placement).toEqual({
+            action: "reused",
+            midTermIncluded: false,
+        });
+        expect(reply2.generationInfo.requestId).not.toBe(storedReply1.generationInfo.requestId);
+        expect(reply2.generationInfo.usage.cacheReadTokens).toBe(310);
+
+        // Edit long-term charter page and reroll Send 2's reply -> Candidate 0 retains "reused" + original requestId,
+        // while active Candidate 1 records "rebuilt" ("longTerm_changed") + new requestId!
+        const currentContents = store.memory.readContents(chaId, chatId, {
+            kinds: [],
+            bodies: ["pages", "events", "threads", "facts"],
+        })!;
+        writeMemory(store, chaId, chatId, {
+            pages: currentContents.bodies!.pages!.map((p) =>
+                p.id === "charter"
+                    ? { ...p, sections: p.sections.map((s) => ({ ...s, body: "Two gold lanterns at dusk." })) }
+                    : p,
+            ),
+            events: currentContents.bodies!.events!,
+            threads: currentContents.bodies!.threads ?? [],
+            facts: currentContents.bodies!.facts ?? [],
+        });
+
+        replyQueue.push({
+            chunks: ["Rerolled second reply."],
+            usage: {
+                prompt_tokens: 460,
+                completion_tokens: 24,
+                total_tokens: 484,
+                prompt_tokens_details: { cached_tokens: 80 },
+            },
+        });
+        expect(await runJob("reroll", chaId, { rerollMessageId: reply2.chatId })).toMatchObject({ type: "done" });
+        const afterReroll = await readChat();
+        const rerolledReply2 = afterReroll.data.message.find((m: Message) => m.chatId === reply2.chatId)!;
+        expect(rerolledReply2.candidates).toHaveLength(2);
+        expect(rerolledReply2.candidates[0].generationInfo.context.memory.placement).toEqual({
+            action: "reused",
+            midTermIncluded: false,
+        });
+        expect(rerolledReply2.candidates[0].generationInfo.requestId).toBe(reply2.generationInfo.requestId);
+        expect(rerolledReply2.generationInfo.context.memory.placement).toEqual({
+            action: "rebuilt",
+            reason: "longTerm_changed",
+            midTermIncluded: false,
+        });
+        expect(rerolledReply2.generationInfo.requestId).not.toBe(reply2.generationInfo.requestId);
+
+        // Simulated server restart (clearing in-memory placementStore) and post-reply writer receipt patch
+        // preserve per-reply placement diagnostics, requestId, usage, AND the writer receipt together.
+        placementStore.clear();
+        const patchRes = await batch({
+            chats: [
+                {
+                    characterId: chaId,
+                    chatId,
+                    baseRevision: afterReroll.revision,
+                    ops: [
+                        {
+                            op: "setMessage",
+                            message: {
+                                ...rerolledReply2,
+                                generationInfo: {
+                                    ...rerolledReply2.generationInfo,
+                                    memory: { state: "recorded", events: 1 },
+                                },
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(patchRes.status, JSON.stringify(patchRes.body)).toBe(200);
+        const afterReceipt = await readChat();
+        const patchedReply2 = afterReceipt.data.message.find((m: Message) => m.chatId === reply2.chatId)!;
+        expect(patchedReply2.generationInfo.memory).toEqual({ state: "recorded", events: 1 });
+        expect(patchedReply2.generationInfo.context.memory.placement).toEqual({
+            action: "rebuilt",
+            reason: "longTerm_changed",
+            midTermIncluded: false,
+        });
+        expect(patchedReply2.generationInfo.usage.cacheReadTokens).toBe(80);
     });
 });

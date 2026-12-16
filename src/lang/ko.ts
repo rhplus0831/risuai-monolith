@@ -4650,8 +4650,10 @@ export const languageKorean = {
         statusNoSlot:
             "이 템플릿에 동적 구간 카드가 없습니다. 구조화 메모리는 단일 합본 카드로 전송되고 로어북 프롬프트 캐시는 적용되지 않습니다.",
         statusNoTemplate: "이 프리셋은 프롬프트 템플릿을 사용하지 않아 동적 구간을 배치할 수 없습니다.",
+        statusBeforeMemory:
+            "동적 구간이 메모리 카드보다 앞에 있어 동적 내용이 바뀔 때 장기 기억 캐시를 재사용할 수 없습니다. 메모리 카드 뒤로 옮겨 주세요.",
         statusBeforeChat:
-            "동적 구간이 채팅 기록보다 앞에 있어 매 턴 대화 프롬프트 캐시가 무효화됩니다. 마지막 채팅 턴 바로 앞에 배치하는 것을 권장합니다.",
+            "동적 구간이 모든 채팅보다 앞에 배치되어 있습니다. 앞쪽의 장기 기억과 로어북은 캐시를 재사용할 수 있으며, 동적 구간 뒤의 채팅은 동적 내용이 바뀔 때 캐시를 재사용하지 않습니다.",
         statusMismatchMissing:
             "'동적 구간 사용 선호'(켜짐) 설정과 맞지 않습니다. 구조화 메모리 또는 로어북 프롬프트 캐시를 사용하는 채팅에서는 동적 구간을 추가하거나 아래 예외 옵션을 체크해야 전송할 수 있습니다.",
         statusMismatchUnexpected:
@@ -5439,6 +5441,49 @@ export const languageKorean = {
         presetPrevious: "직전 응답",
         presetLastHit: "직전 캐시 히트",
         noBaselineOption: "없음 (대상 프롬프트만 보기)",
+        noTargetOption: "선택된 요청 없음",
+        targetSnapshotMissing:
+            "이 응답의 요청과 일치하는 프롬프트 스냅샷이 없습니다. 다른 턴을 비교하려면 위 목록에서 기록된 요청을 직접 선택해 주세요.",
+        replyDiagnosticsTitle: "메모리 · 캐시 구성",
+        diagLongTerm: "장기 기억",
+        diagDynamic: "동적 구간",
+        diagLorebook: "로어북",
+        diagProviderCache: "공급자 캐시",
+        diagUnavailable: "확인 불가",
+        longTermInitial: "최초 구성",
+        longTermReused: "기존 구성 유지",
+        longTermReusedStaged: "기존 구성 유지 · 새 기록은 동적 구간에 반영",
+        longTermNone: "대상 없음",
+        longTermUnsplit: "단일 카드 전송 (동적 구간 미사용)",
+        longTermRebuiltReasons: {
+            longTerm_changed: "장기 기억 재구성 · 장기 정보 변경",
+            longTerm_flush: "장기 기억 재구성 · 대기 기록 일괄 편입",
+            flow_high_water: "장기 기억 재구성 · 타임라인 상한 도달",
+            budget_pressure: "장기 기억 재구성 · 메모리 예산 조정",
+            ttl_expired: "장기 기억 재구성 · 캐시 유효 시간 만료 추정",
+            forced: "장기 기억 재구성 · 강제 재구성",
+        },
+        dynamicNotUsed: "동적 구간 미사용",
+        dynamicMidTermIncluded: "최신 중기 기억 포함",
+        dynamicMidTermAbsent: "중기 기억 없음",
+        dynamicMemoryTokens: (tokens: string) => `동적 메모리 ${tokens}토큰`,
+        dynamicMemoryUnknown: "동적 메모리 토큰 확인 불가",
+        dynamicLoreTokens: (tokens: string) => `동적 로어북 ${tokens}토큰`,
+        loreCacheOff: "캐시 모드 꺼짐",
+        loreCacheSplit: "키워드 항목 분리",
+        loreSnapshotReused: "스냅샷 유지",
+        loreSnapshotReasons: {
+            initial: "스냅샷 최초 구성",
+            expired: "스냅샷 재구성 · 유효 시간 만료 추정",
+            entryChanged: "스냅샷 재구성 · 로어 항목 변경",
+            prefixChanged: "스냅샷 재구성 · 앞 구간 변경",
+            memoryRebuilt: "스냅샷 재구성 · 장기 기억 재구성",
+            overBudget: "스냅샷 재구성 · 로어 예산 초과",
+        },
+        providerCacheSummary: (input: string, read: string, write?: string) =>
+            write !== undefined
+                ? `입력 ${input}토큰 중 읽기 ${read}토큰 · 쓰기 ${write}토큰`
+                : `입력 ${input}토큰 중 읽기 ${read}토큰`,
         jumpToBreak: "최초 변경 지점으로 이동",
         filterFirstBreak: "최초 분기점",
         filterChanged: "변경 블록만",

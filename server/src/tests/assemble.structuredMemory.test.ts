@@ -256,8 +256,9 @@ describe("the context report", () => {
             expect(prefix(second)).toBe(prefix(first));
             expect(prefix(first)).toContain("Unchanging system");
             expect(prefix(first)).toContain("Unchanging description");
-            expect(prefix(first)).toContain(rule);
             expect(prefix(first)).toContain(fiveMessages[3].data);
+            expect(first.texts.at(-2)).toContain(rule);
+            expect(second.texts.at(-2)).toContain(rule);
             expect(first.texts.at(-1)).toBe(fiveMessages[4].data);
             expect(second.texts.at(-1)).toBe(first.texts.at(-1));
             for (const text of ["Scene one", "2025-04-01", "First task"]) expect(first.texts.at(-2)).toContain(text);
@@ -307,16 +308,17 @@ describe("the context report", () => {
                 records.threads[0].title = "Open the gate";
                 const second = await assembly.run();
                 for (const [result, history, markers, task] of [
-                    [first, fiveMessages, [0, 4, 5, 6], "Find the key"],
-                    [second, assembly.chat.message, [0, 6, 7, 8], "Open the gate"],
+                    [first, fiveMessages, [0, 2, 3, 4], "Find the key"],
+                    [second, assembly.chat.message, [0, 4, 5, 6], "Open the gate"],
                 ] as const) {
-                    // The static card directly touches systemized history, with no new-chat separator.
-                    expect(result.texts.slice(0, 3)).toEqual(["Stable instructions", rule, "Before history"]);
-                    expect(result.texts.slice(3, -2)).toEqual(
+                    // Without long-term items, no empty memory card splits the leading static cards; rule leads volatile.
+                    expect(result.texts[0]).toBe("Stable instructions\n\nBefore history");
+                    expect(result.texts.slice(1, -2)).toEqual(
                         history
                             .slice(0, -1)
                             .map((entry) => `${entry.role === "char" ? "assistant" : "user"}: ${entry.data}`),
                     );
+                    expect(result.texts.at(-2)).toContain(rule);
                     expect(result.texts.at(-2)).toContain(task);
                     expect(result.texts.at(-1)).toBe(`user: ${history.at(-1)!.data}`);
                     expect(result.formated.flatMap((entry, index) => (entry.cachePoint ? [index] : []))).toEqual(
@@ -326,14 +328,14 @@ describe("the context report", () => {
                 }
                 // m4 is the oldest history boundary still marked on the second turn.
                 const prefix = (entries: OpenAIChat[]) =>
-                    entries.slice(0, 7).map(({ role, content }) => ({ role, content }));
+                    entries.slice(0, 5).map(({ role, content }) => ({ role, content }));
                 expect(prefix(second.formated)).toEqual(prefix(first.formated));
                 expect(first.texts.at(-2)).not.toBe(second.texts.at(-2));
                 // Even without automatic markers, the latest user and section boundaries stay separate.
                 assembly.host.db.automaticCachePoint = false;
                 const unmarked = await assembly.run();
-                expect(unmarked.texts.slice(0, 3)).toEqual(["Stable instructions", rule, "Before history"]);
-                expect(unmarked.texts.slice(3, -2).join("\n\n")).toBe(
+                expect(unmarked.texts[0]).toBe("Stable instructions\n\nBefore history");
+                expect(unmarked.texts.slice(1, -2).join("\n\n")).toBe(
                     assembly.chat.message
                         .slice(0, -1)
                         .map((entry) => `${entry.role === "char" ? "assistant" : "user"}: ${entry.data}`)
@@ -1308,14 +1310,10 @@ describe("the context report", () => {
                 const result = await assembly.run();
                 expect(result.texts.at(-1)).toBe(fiveMessages[4].data);
                 expect(result.formated[0].memo).toBe("supaMemory");
-                expect(result.texts[apart ? 1 : 0]).toContain("\nTurn 1: (Morning) past: past");
-                expect(result.formated).toHaveLength(apart ? 3 : 2);
-                expect(result.texts[apart ? 1 : 0]).toContain("\nFind the key (open)");
-                if (apart) {
-                    expect(result.texts[0]).not.toContain("Find the key");
-                    expect(result.texts[0]).toBe(rule);
-                    expect(result.texts[1]).toContain("Turn 1:");
-                }
+                expect(result.texts[0]).toContain(rule);
+                expect(result.texts[0]).toContain("\nTurn 1: (Morning) past: past");
+                expect(result.formated).toHaveLength(2);
+                expect(result.texts[0]).toContain("\nFind the key (open)");
                 expect(result.texts.join("\n")).not.toContain("[m:");
                 expect(result.report.memory!.items).toEqual(
                     expect.arrayContaining([
@@ -1347,7 +1345,7 @@ describe("the context report", () => {
                 expect(result.generationInfo.inputTokens).toBe(
                     await countPromptTokens(assembly.host.tokenizer, result.formated),
                 );
-                expect(result.memoryBlock).toEqual(apart ? [1] : [0]);
+                expect(result.memoryBlock).toEqual([0]);
                 expect(result.report.memory!.items!.map(({ verified }) => verified)).toEqual([true, true]);
             }
             const legacy = await contextAssembly({ messages: fiveMessages, maxContext: 4000 }).run();

@@ -28,12 +28,14 @@ import {
 } from "./lanes.ts";
 
 /**
- * The memory card: a stable part and a volatile part, in that order, each one text the prompt can place
- * on its own. When `useDynamicSlot` is on, items are placed by their output `tier`: `longTerm`
- * then `midTerm` blocks follow the rule header in `stable`, while `dynamic` items (and items with no
- * explicit tier) go to `volatile`, which the prompt places at the template's `dynamic` card. When
- * `useDynamicSlot` is off, required pages and recent flow stay in `stable` and the remaining lanes go to
- * `volatile` (joined into one card by the caller).
+ * The memory card: a stable part, an optional mid-term part, and a volatile part, each one text the
+ * prompt can place on its own. When `useDynamicSlot` is on, items are placed by their output `tier`:
+ * `longTerm` blocks sit in `stable` (omitted when empty so custom `innerFormat` wrappers are never
+ * rendered empty), `midTerm` blocks sit in `midTerm` at the start of the template's `dynamic` slot,
+ * and `dynamic` items (and items with no explicit tier) go to `volatile` at the end of the `dynamic`
+ * slot. `RULE_HEADER` leads whichever populated tier appears first (`stable`, else `midTerm`, else
+ * `volatile`). When `useDynamicSlot` is off, required pages and recent flow stay in `stable` and the
+ * remaining lanes go to `volatile` (joined into one card by the caller).
  *
  * - Current-point anchor: placed at the end of the volatile part (never in `stable`) when `currentTurn`
  *   and/or `storyDate` is supplied. Each dated event carries its own absolute story date, and flow/event
@@ -80,7 +82,7 @@ export type CardInput = {
 export type MemoryCard = CardParts & {
     type: "card";
     tokens: number;
-    /** True when split placement is enabled and at least one admitted item rendered into `stable` or `midTerm`. */
+    /** True when split placement is enabled and at least one admitted item rendered into `stable` (`longTerm`). */
     hasPrefixItems: boolean;
     /** True when split placement is enabled and at least one admitted item rendered into `stable` (`longTerm`). */
     hasLongTermItems?: boolean;
@@ -437,14 +439,23 @@ function renderParts(
     const midTermBlocks = tierBlocks("midTerm");
     const volatileBlocks = tierBlocks("dynamic");
     if (anchor) volatileBlocks.push(anchor);
-    const midTerm = midTermBlocks.join("\n\n");
+    const hasLongTerm = longTermBlocks.length > 0;
+    const hasMidTerm = midTermBlocks.length > 0;
+    const stable = hasLongTerm ? [RULE_HEADER, ...longTermBlocks].join("\n\n") : "";
+    const midTerm = hasMidTerm ? (hasLongTerm ? midTermBlocks : [RULE_HEADER, ...midTermBlocks]).join("\n\n") : "";
+    const volatile =
+        !hasLongTerm && !hasMidTerm
+            ? volatileBlocks.length > 0
+                ? [RULE_HEADER, ...volatileBlocks].join("\n\n")
+                : ""
+            : volatileBlocks.join("\n\n");
     return {
-        stable: [RULE_HEADER, ...longTermBlocks].join("\n\n"),
+        stable,
         ...(midTerm !== "" ? { midTerm } : {}),
-        volatile: volatileBlocks.join("\n\n"),
-        hasPrefixItems: longTermBlocks.length > 0 || midTermBlocks.length > 0,
-        hasLongTermItems: longTermBlocks.length > 0,
-        hasMidTermItems: midTermBlocks.length > 0,
+        volatile,
+        hasPrefixItems: hasLongTerm,
+        hasLongTermItems: hasLongTerm,
+        hasMidTermItems: hasMidTerm,
     };
 }
 
@@ -512,7 +523,7 @@ export async function cardPartsTokens(
     { stable, midTerm, volatile }: CardParts,
 ): Promise<number> {
     return (
-        (await cardTextTokens(tokenizer, stable)) +
+        (stable === "" ? 0 : await cardTextTokens(tokenizer, stable)) +
         (midTerm ? await cardTextTokens(tokenizer, midTerm) : 0) +
         (volatile === "" ? 0 : await cardTextTokens(tokenizer, volatile))
     );

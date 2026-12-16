@@ -4,6 +4,7 @@ import {
     canInsertDynamicSlotBeforeLastTurn,
     checkDynamicSlotPreference,
     dynamicSlotBeforeChat,
+    dynamicSlotBeforeMemory,
     hasDynamicSlot,
     insertDynamicSlotBeforeLastTurn,
     loreCacheApplies,
@@ -18,7 +19,8 @@ const beforeLast: PromptItem = { type: "chat", rangeStart: 0, rangeEnd: -1 };
 const lastTurn: PromptItem = { type: "chat", rangeStart: -1, rangeEnd: "end" };
 
 describe("dynamic slot helpers", () => {
-    it("detects presence and chat-order hazard of dynamic slots", () => {
+    it("detects presence, before-memory warning, and before-chat placement of dynamic slots", () => {
+        const memory: PromptItem = { type: "memory" };
         expect(hasDynamicSlot(undefined)).toBe(false);
         expect(hasDynamicSlot([lore, fullChat])).toBe(false);
         expect(hasDynamicSlot([lore, beforeLast, dynamic, lastTurn])).toBe(true);
@@ -26,6 +28,12 @@ describe("dynamic slot helpers", () => {
         expect(dynamicSlotBeforeChat([lore, beforeLast, dynamic, lastTurn])).toBe(false);
         expect(dynamicSlotBeforeChat([lore, dynamic, fullChat])).toBe(true);
         expect(dynamicSlotBeforeChat([lore, dynamic])).toBe(false);
+
+        expect(dynamicSlotBeforeMemory(undefined)).toBe(false);
+        expect(dynamicSlotBeforeMemory([memory, lore, dynamic, fullChat])).toBe(false);
+        expect(dynamicSlotBeforeMemory([dynamic, memory, lore, fullChat])).toBe(true);
+        expect(dynamicSlotBeforeMemory([memory, dynamic, memory, fullChat])).toBe(true);
+        expect(dynamicSlotBeforeMemory([lore, dynamic, fullChat])).toBe(false);
     });
 
     it("enforces dynamic slot preference symmetrically unless opted out or unused", () => {
@@ -147,23 +155,44 @@ describe("dynamic slot helpers", () => {
         ]);
     });
 
-    it("requires an explicit dynamic slot in loreCacheApplies and warns in templateCheck when dynamic precedes chat", () => {
+    it("requires an explicit dynamic slot in loreCacheApplies and warns in templateCheck when dynamic precedes memory or chat", () => {
         expect(loreCacheApplies([lore, fullChat])).toBe(false);
         expect(loreCacheApplies([lore, beforeLast, dynamic, lastTurn])).toBe(true);
+        expect(loreCacheApplies([{ type: "memory" }, lore, dynamic, fullChat])).toBe(true);
         expect(loreCacheApplies([dynamic, lore, fullChat])).toBe(false);
 
-        const warnings = templateCheck({
+        const beforeChatWarnings = templateCheck({
             promptTemplate: [
                 { type: "plain", type2: "main", role: "system", text: "Main" },
                 { type: "plain", type2: "globalNote", role: "system", text: "Note" },
                 { type: "description" },
+                { type: "memory" },
                 lore,
                 dynamic,
                 fullChat,
             ],
         });
-        expect(warnings).toContain(
-            "Dynamic content entry is placed before chat history, which invalidates chat prompt caching on every turn",
+        expect(beforeChatWarnings).toContain(
+            "Dynamic content entry is placed before chat history; chat messages after it will not reuse prompt cache when dynamic content changes",
+        );
+        expect(beforeChatWarnings).not.toContain(
+            "Dynamic content entry is placed before a memory entry, which prevents long-term memory from reusing prompt cache",
+        );
+
+        const beforeMemoryWarnings = templateCheck({
+            promptTemplate: [
+                { type: "plain", type2: "main", role: "system", text: "Main" },
+                { type: "plain", type2: "globalNote", role: "system", text: "Note" },
+                { type: "description" },
+                lore,
+                beforeLast,
+                dynamic,
+                { type: "memory" },
+                lastTurn,
+            ],
+        });
+        expect(beforeMemoryWarnings).toContain(
+            "Dynamic content entry is placed before a memory entry, which prevents long-term memory from reusing prompt cache",
         );
     });
 });

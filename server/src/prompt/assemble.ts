@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
 import {
+    CONTEXT_MEMORY_PLACEMENT_REASONS,
     type ContextLoreCacheReason,
+    type ContextMemoryPlacement,
+    type ContextMemoryPlacementReason,
     type ContextReport,
     type ContextSectionKind,
     type ContextTrimEntry,
@@ -1898,10 +1901,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     const historySources: ContextSource[] = [];
     /** The memory step's entries (and their copies in the `memory` card). */
     const memoryEntries = new Set<OpenAIChat>();
-    /** Prefix memory entries carrying stable (`longTerm`/`midTerm`) items eligible for a dedicated cache point. */
+    /** Prefix memory entries carrying stable (`longTerm`) items eligible for a dedicated cache point. */
     const prefixMemoryEntries = new Set<OpenAIChat>();
-    /** Long-term prefix memory entries (`RULE_HEADER` + `longTerm`) kept distinct from `midTerm` for cache boundaries. */
+    /** Long-term prefix memory entries (`RULE_HEADER` + `longTerm`) kept distinct from dynamic tiers for cache boundaries. */
     const longTermMemoryEntries = new Set<OpenAIChat>();
+    /** Mid-term memory entries placed at the start of the template's `dynamic` slot. */
+    const midTermMemoryEntries = new Set<OpenAIChat>();
+    /** Dynamic/volatile memory entries placed at the end of the template's `dynamic` slot. */
+    const volatileMemoryEntries = new Set<OpenAIChat>();
+    /** Prompt entries placed ahead of the template's first `dynamic` card prior to volatile splicing. */
+    const preDynamicEntries = new Set<OpenAIChat>();
     /**
      * What each prompt entry carries, by identity, once a merge made it (`pushPrompts` merges into a
      * copy of the previous entry, since a later chat range can push that same object again).
@@ -2340,6 +2349,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryPlacement: PlacementSnapshot | undefined;
     /** What the Structured Memory step has to say on the reply (`generationInfo.memory`). */
     let memoryReceipt: MemoryReceipt | undefined;
+    /** The card's mid-term part placed at the start of the template's first `dynamic` slot. */
+    let memoryMidTerm: OpenAIChat | null = null;
     /** The card's volatile part that the prompt takes apart from the history, placed once it is formatted. */
     let memoryVolatile: OpenAIChat | null = null;
     /** The memory branch that ran, for the report. */
@@ -2445,6 +2456,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         bufferedCoveredSources.add(source);
                     }
                 }
+                memoryMidTerm = selected.midTerm;
                 memoryVolatile = selected.volatile;
                 memoryTask = step.memoryTask;
                 memoryVectorWarm = step.memoryVectorWarm;
@@ -3111,9 +3123,24 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         shiftDynamic(formated.indexOf(entry), 1);
     }
 
+    if (dynamicAt !== null) {
+        for (let i = 0; i < dynamicAt; i++) {
+            preDynamicEntries.add(formated[i]);
+        }
+    }
+
+    if (memoryMidTerm && dynamicAt !== null) {
+        memoryEntries.add(memoryMidTerm);
+        midTermMemoryEntries.add(memoryMidTerm);
+        entrySections.set(memoryMidTerm, "volatile");
+        const at = dynamicAt;
+        formated.splice(at, 0, memoryMidTerm);
+        shiftDynamic(at, 1);
+    }
+
     if (lorePlaced?.tail && dynamicAt !== null) {
-        // Before volatile memory is placed at the same spot, so the order is lore, then memory.
-        // It is no memory entry, and never removable: the card's entries are not either.
+        // Placed after mid-term memory and before dynamic memory so the dynamic slot order is
+        // mid-term memory -> dynamic lorebook -> dynamic memory. Carries no memory provenance.
         entrySections.set(lorePlaced.tail, "volatile");
         const at = dynamicAt;
         formated.splice(at, 0, lorePlaced.tail);
@@ -3122,6 +3149,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
 
     if (memoryVolatile && dynamicAt !== null) {
         memoryEntries.add(memoryVolatile);
+        volatileMemoryEntries.add(memoryVolatile);
         entrySections.set(memoryVolatile, "volatile");
         formated.splice(dynamicAt, 0, memoryVolatile);
     }
@@ -3140,6 +3168,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             section: entrySections.get(chat),
             prefixMemory: prefixMemoryEntries.has(chat),
             longTermMemory: longTermMemoryEntries.has(chat),
+            midTermMemory: midTermMemoryEntries.has(chat),
+            volatileMemory: volatileMemoryEntries.has(chat),
+            preDynamic: preDynamicEntries.has(chat),
             bufferedCovered: bufferedCoveredEntries.has(chat),
         };
     });
@@ -3156,6 +3187,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 sameEntrySignature(chat, beforeEdit[i].signature),
         );
     if (!attributionExact) {
+        midTermMemoryEntries.clear();
+        volatileMemoryEntries.clear();
+        preDynamicEntries.clear();
         traceEditedEntries(
             formated,
             beforeEdit,
@@ -3164,6 +3198,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             entrySections,
             prefixMemoryEntries,
             longTermMemoryEntries,
+            midTermMemoryEntries,
+            volatileMemoryEntries,
+            preDynamicEntries,
             bufferedCoveredEntries,
             bufferedCoveredSources,
         );
@@ -3442,24 +3479,36 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             return provenance && !provenance.memory && provenance.sources.length > 0 ? "history" : undefined;
         };
         const eligible = (chat: OpenAIChat) => occurrences.get(chat) === 1 && !blankEntry(chat);
+        const volatileIndex = formated.findIndex((chat) => sectionOf(chat) === "volatile");
+        const dynamicLimit =
+            dynamicAt === null
+                ? formated.length
+                : volatileIndex !== -1
+                  ? volatileIndex
+                  : formated.findLastIndex((chat) => preDynamicEntries.has(chat)) + 1;
+
         let anchor: OpenAIChat | undefined;
-        for (const chat of formated) {
-            if (sectionOf(chat) !== "static") break;
+        let firstNonStaticIndex = dynamicLimit;
+        for (let i = 0; i < dynamicLimit; i++) {
+            const chat = formated[i];
+            if (sectionOf(chat) !== "static") {
+                firstNonStaticIndex = i;
+                break;
+            }
             anchor = chat;
         }
         const staticMarked = Boolean(anchor && eligible(anchor));
         if (staticMarked) anchor!.cachePoint = true;
-        const firstHistoryIndex = formated.findIndex((chat) => sectionOf(chat) === "history");
-        const volatileIndex = formated.findIndex((chat) => sectionOf(chat) === "volatile");
-        const prefixLimit = Math.min(
-            firstHistoryIndex === -1 ? formated.length : firstHistoryIndex,
-            volatileIndex === -1 ? formated.length : volatileIndex,
+
+        const firstHistoryIndex = formated.findIndex(
+            (chat, index) => index < dynamicLimit && sectionOf(chat) === "history",
         );
+        const prefixLimit = firstHistoryIndex === -1 ? dynamicLimit : firstHistoryIndex;
         let longTermAnchor: OpenAIChat | undefined;
         let memoryAnchor: OpenAIChat | undefined;
         for (let i = 0; i < prefixLimit; i++) {
             const chat = formated[i];
-            if (chat !== anchor && prefixMemoryEntries.has(chat) && eligible(chat)) {
+            if (!chat.cachePoint && prefixMemoryEntries.has(chat) && eligible(chat)) {
                 memoryAnchor = chat;
                 if (longTermMemoryEntries.has(chat)) {
                     longTermAnchor = chat;
@@ -3468,11 +3517,23 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
         const chosenMemoryAnchor = longTermAnchor ?? memoryAnchor;
         if (chosenMemoryAnchor) chosenMemoryAnchor.cachePoint = true;
-        const prefixMarkers = (staticMarked ? 1 : 0) + (chosenMemoryAnchor ? 1 : 0);
+
+        let postPrefixStaticAnchor: OpenAIChat | undefined;
+        if (dynamicAt !== null) {
+            for (let i = firstNonStaticIndex; i < prefixLimit; i++) {
+                const chat = formated[i];
+                if (sectionOf(chat) === "static" && !chat.cachePoint && eligible(chat)) {
+                    postPrefixStaticAnchor = chat;
+                }
+            }
+            if (postPrefixStaticAnchor) postPrefixStaticAnchor.cachePoint = true;
+        }
+
+        const prefixMarkers = (staticMarked ? 1 : 0) + (chosenMemoryAnchor ? 1 : 0) + (postPrefixStaticAnchor ? 1 : 0);
         const historyLimit = Math.min(3, Math.max(0, 4 - prefixMarkers));
         const history = formated
-            .slice(0, volatileIndex === -1 ? formated.length : volatileIndex)
-            .filter((chat) => sectionOf(chat) === "history" && eligible(chat));
+            .slice(0, dynamicLimit)
+            .filter((chat) => sectionOf(chat) === "history" && !chat.cachePoint && eligible(chat));
         for (const chat of historyLimit > 0 ? history.slice(-historyLimit) : []) chat.cachePoint = true;
     }
 
@@ -3520,7 +3581,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             memoryTagHolders,
             hadMemoryEntries: memoryEntries.size > 0,
             entrySections,
-            memoryVolatilePlaced: memoryVolatile !== null,
+            midTermMemoryEntries,
+            volatileMemoryEntries,
+            memoryMidTermPlaced: memoryMidTerm !== null && dynamicAt !== null,
+            memoryVolatilePlaced: memoryVolatile !== null && dynamicAt !== null,
+            survivingPrefixCount: memoryPlacement?.prefixItems.length ?? 0,
             lore: lorepmt,
             ...(lorePlaced
                 ? {
@@ -3757,6 +3822,9 @@ function traceEditedEntries(
         section: PromptSection | undefined;
         prefixMemory: boolean;
         longTermMemory: boolean;
+        midTermMemory: boolean;
+        volatileMemory: boolean;
+        preDynamic: boolean;
         bufferedCovered: boolean;
     }[],
     mergedProvenance: Map<OpenAIChat, EntryProvenance>,
@@ -3764,6 +3832,9 @@ function traceEditedEntries(
     entrySections: Map<OpenAIChat, PromptSection>,
     prefixMemoryEntries: Set<OpenAIChat>,
     longTermMemoryEntries: Set<OpenAIChat>,
+    midTermMemoryEntries: Set<OpenAIChat>,
+    volatileMemoryEntries: Set<OpenAIChat>,
+    preDynamicEntries: Set<OpenAIChat>,
     bufferedCoveredEntries: Set<OpenAIChat>,
     bufferedCoveredSources: ReadonlySet<ContextSource>,
 ) {
@@ -3779,6 +3850,10 @@ function traceEditedEntries(
         if (original?.section) entrySections.set(chat, original.section);
         if (original?.prefixMemory) prefixMemoryEntries.add(chat);
         if (original?.longTermMemory) longTermMemoryEntries.add(chat);
+        if (original?.preDynamic) preDynamicEntries.add(chat);
+        const signatureUnchanged = original ? sameEntrySignature(chat, original.signature) : false;
+        if (original?.midTermMemory && signatureUnchanged) midTermMemoryEntries.add(chat);
+        if (original?.volatileMemory && signatureUnchanged) volatileMemoryEntries.add(chat);
         const source = !isMemoryEntry(chat) && chat.memo !== undefined ? messageSourceById.get(chat.memo) : undefined;
         if (original?.bufferedCovered || (!original && source && bufferedCoveredSources.has(source))) {
             bufferedCoveredEntries.add(chat);
@@ -3788,7 +3863,7 @@ function traceEditedEntries(
             : source
               ? { sources: [source], memory: false, untraced: false }
               : null;
-        if (provenance?.memory && original && !sameEntrySignature(chat, original.signature)) {
+        if (provenance?.memory && original && !signatureUnchanged) {
             provenance = { ...provenance, untraced: true };
         }
         if (original || source) {
@@ -3818,6 +3893,9 @@ function traceEditedEntries(
         if (matched?.section) entrySections.set(chat, matched.section);
         if (matched?.prefixMemory) prefixMemoryEntries.add(chat);
         if (matched?.longTermMemory) longTermMemoryEntries.add(chat);
+        if (matched?.midTermMemory) midTermMemoryEntries.add(chat);
+        if (matched?.volatileMemory) volatileMemoryEntries.add(chat);
+        if (matched?.preDynamic) preDynamicEntries.add(chat);
         if (matched?.bufferedCovered) bufferedCoveredEntries.add(chat);
         const provenance =
             isMemoryEntry(chat) && !matched?.provenance?.memory
@@ -3869,8 +3947,16 @@ function buildContextReport(arg: {
     hadMemoryEntries: boolean;
     /** Each entry's prompt section; `traceEditedEntries` carries it to the entries `editRequest` returned. */
     entrySections: ReadonlyMap<OpenAIChat, PromptSection>;
+    /** Traced mid-term memory entries placed at the start of the `dynamic` slot. */
+    midTermMemoryEntries: ReadonlySet<OpenAIChat>;
+    /** Traced dynamic/volatile memory entries placed at the end of the `dynamic` slot. */
+    volatileMemoryEntries: ReadonlySet<OpenAIChat>;
+    /** Whether Structured Memory's mid-term card part was placed at the `dynamic` slot on this send. */
+    memoryMidTermPlaced: boolean;
     /** Whether Structured Memory's volatile card part was placed apart from the history on this send. */
     memoryVolatilePlaced: boolean;
+    /** Count of `longTerm` prefix items whose tag and untouched prefix entry survived into the final prompt. */
+    survivingPrefixCount: number;
     lore: LoreActivation;
     /** How the lore cache setting placed the card-bound entries; absent when it did not take effect. */
     loreCache?: NonNullable<ContextReport["lore"]["cache"]>;
@@ -3882,10 +3968,12 @@ function buildContextReport(arg: {
     let memoryTokens = 0;
     let tracedMemorySurvives = false;
     let untracedMemory = false;
-    // Structured Memory's volatile part: a traced memory entry in the `volatile` section. The lore
-    // cache's tail shares that section but carries no memory provenance.
+    // Structured Memory's dynamic-slot parts (mid-term + volatile): traced memory entries in the `volatile`
+    // section. The lore cache's tail shares that section but carries no memory provenance.
     let memoryDynamicTokens = 0;
-    let memoryDynamicSurvives = false;
+    let tracedMidTermCount = 0;
+    let tracedVolatileCount = 0;
+    let untracedDynamicMemory = false;
     for (const chat of arg.formated) {
         const provenance = arg.provenanceOf(chat);
         if (!provenance) {
@@ -3898,17 +3986,29 @@ function buildContextReport(arg: {
             if (provenance.untraced || provenance.sources.length > 0) {
                 attributionExact = false;
                 untracedMemory = true;
+                if (arg.entrySections.get(chat) === "volatile" || !arg.entrySections.has(chat)) {
+                    untracedDynamicMemory = true;
+                }
             } else {
                 tracedMemorySurvives = true;
                 const tokens = arg.recheckTokens.get(chat) ?? 0;
                 memoryTokens += tokens;
                 if (arg.entrySections.get(chat) === "volatile") {
-                    memoryDynamicSurvives = true;
                     memoryDynamicTokens += tokens;
+                    if (arg.midTermMemoryEntries.has(chat)) {
+                        tracedMidTermCount++;
+                    }
+                    if (arg.volatileMemoryEntries.has(chat)) {
+                        tracedVolatileCount++;
+                    }
                 }
             }
         }
     }
+    const memoryDynamicConfirmed =
+        tracedMidTermCount === (arg.memoryMidTermPlaced ? 1 : 0) &&
+        tracedVolatileCount === (arg.memoryVolatilePlaced ? 1 : 0) &&
+        !untracedDynamicMemory;
 
     const history = { total: 0, kept: 0, totalUser: 0, keptUser: 0, droppedTokens: 0 };
     let historyTokens = 0;
@@ -4044,11 +4144,25 @@ function buildContextReport(arg: {
             items.length === 0 &&
             [...bufferedClearedSources].some((source) => !source.empty && !kept.has(source));
         const budgetReduced = arg.memoryRun.budgetReduced ?? [];
+        const placementReport =
+            arg.memoryRun.kind === "structuredMemory"
+                ? resolveContextMemoryPlacement({
+                      manifest,
+                      survivingPrefixCount: arg.survivingPrefixCount,
+                      memoryTagHolders: arg.memoryTagHolders,
+                      keptFinal: new Set(arg.formated),
+                      provenanceOf: arg.provenanceOf,
+                      memoryMidTermPlaced: arg.memoryMidTermPlaced,
+                      tracedMidTermCount,
+                      untracedDynamicMemory,
+                      untracedMemory,
+                  })
+                : undefined;
         report.memory = {
             kind: arg.memoryRun.kind,
             tokens: memoryTokens,
-            // A placed volatile part that left no traced entry (a hook rewrote or removed it) has no count.
-            ...(arg.memoryRun.kind === "structuredMemory" && (!arg.memoryVolatilePlaced || memoryDynamicSurvives)
+            // Dynamic memory sums mid-term and dynamic parts once each; omit when any placed part was removed or altered.
+            ...(arg.memoryRun.kind === "structuredMemory" && memoryDynamicConfirmed
                 ? { dynamic: memoryDynamicTokens }
                 : {}),
             ...(arg.memoryRun.budget !== undefined ? { budget: arg.memoryRun.budget } : {}),
@@ -4068,6 +4182,7 @@ function buildContextReport(arg: {
                       ? "unknown"
                       : arg.memoryRun.coverage,
             ...(manifest ? memoryManifestFields(manifest, items, lateGapTokens, verified.anyFragmentSurvived) : {}),
+            ...(placementReport ? { placement: placementReport } : {}),
         };
         const meter = arg.memoryRun.meter;
         if (meter) {
@@ -4102,15 +4217,89 @@ function buildContextReport(arg: {
 }
 
 type MemoryItemTagHolders =
-    | { kind: "whole"; entries: OpenAIChat[] }
+    | { kind: "whole"; tag: string; entries: OpenAIChat[] }
     | {
           kind: "fragments";
-          fragments: { key: string; slots: readonly CharacterSectionSlot[]; entries: OpenAIChat[] }[];
+          fragments: { key: string; tag: string; slots: readonly CharacterSectionSlot[]; entries: OpenAIChat[] }[];
       };
 
 function fragmentTagKey(tag: string): string {
     const hash = tag.lastIndexOf("#");
     return hash >= 0 && tag.endsWith("]") ? tag.slice(hash + 1, -1) : "";
+}
+
+function resolveContextMemoryPlacement(arg: {
+    manifest: MemorySendManifest | undefined;
+    survivingPrefixCount: number;
+    memoryTagHolders: readonly MemoryItemTagHolders[] | null;
+    keptFinal: ReadonlySet<OpenAIChat>;
+    provenanceOf: (chat: OpenAIChat) => EntryProvenance | null;
+    memoryMidTermPlaced: boolean;
+    tracedMidTermCount: number;
+    untracedDynamicMemory: boolean;
+    untracedMemory: boolean;
+}): ContextMemoryPlacement | undefined {
+    const plan = arg.manifest?.placementPlan;
+    if (!plan) return undefined;
+    if (!plan.useDynamicSlot) {
+        return { action: "unsplit" };
+    }
+    const midTermIncluded = arg.untracedDynamicMemory
+        ? undefined
+        : arg.memoryMidTermPlaced
+          ? arg.tracedMidTermCount === 1
+          : false;
+    const withMidTerm = (base: Omit<ContextMemoryPlacement, "midTermIncluded">): ContextMemoryPlacement => ({
+        ...base,
+        ...(midTermIncluded !== undefined ? { midTermIncluded } : {}),
+    });
+
+    if (!plan.tracked) {
+        if (plan.plannedPrefixCount === 0 && !arg.untracedMemory) {
+            return withMidTerm({ action: "none" });
+        }
+        return withMidTerm({ action: "unknown" });
+    }
+    if (arg.survivingPrefixCount < plan.plannedPrefixCount) {
+        return withMidTerm({ action: "unknown" });
+    }
+    if (!plan.hadPreviousLongTerm && plan.plannedPrefixCount === 0) {
+        return withMidTerm({ action: "none" });
+    }
+    if (!plan.hadPreviousLongTerm && plan.plannedPrefixCount > 0) {
+        return withMidTerm({ action: "initial" });
+    }
+    if (!plan.longTermRebuilt) {
+        let stagedSurvived = false;
+        if (plan.stagedLongTermTags.length > 0 && arg.memoryTagHolders) {
+            const stagedSet = new Set(plan.stagedLongTermTags);
+            const entrySurvivedTraced = (chat: OpenAIChat) =>
+                arg.keptFinal.has(chat) && !arg.provenanceOf(chat)?.untraced;
+            for (const holder of arg.memoryTagHolders) {
+                if (holder.kind === "whole") {
+                    if (stagedSet.has(holder.tag) && holder.entries.some(entrySurvivedTraced)) {
+                        stagedSurvived = true;
+                        break;
+                    }
+                } else if (
+                    holder.fragments.some((frag) => stagedSet.has(frag.tag) && frag.entries.some(entrySurvivedTraced))
+                ) {
+                    stagedSurvived = true;
+                    break;
+                }
+            }
+        }
+        return withMidTerm({
+            action: "reused",
+            ...(stagedSurvived ? { staged: true } : {}),
+        });
+    }
+    const rawReason = plan.rebuildReason;
+    const reason: ContextMemoryPlacementReason =
+        rawReason && (CONTEXT_MEMORY_PLACEMENT_REASONS as readonly string[]).includes(rawReason)
+            ? (rawReason as ContextMemoryPlacementReason)
+            : "longTerm_changed";
+    return withMidTerm({ action: "rebuilt", reason });
 }
 
 /**
@@ -4133,16 +4322,18 @@ function takeItemTags(
                     kind: "fragments" as const,
                     fragments: fragments.map((fragment) => ({
                         key: fragmentTagKey(fragment.tag),
+                        tag: fragment.tag,
                         slots: fragment.slots,
                         entries: [] as OpenAIChat[],
                     })),
                 },
             };
         }
+        const tag = itemTag(item);
         return {
             kind: "whole" as const,
-            tags: [itemTag(item)],
-            holder: { kind: "whole" as const, entries: [] as OpenAIChat[] },
+            tags: [tag],
+            holder: { kind: "whole" as const, tag, entries: [] as OpenAIChat[] },
         };
     });
     for (const chat of new Set(formated)) {

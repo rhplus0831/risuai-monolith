@@ -26,6 +26,7 @@
     import {
         canInsertDynamicSlotBeforeLastTurn,
         dynamicSlotBeforeChat,
+        dynamicSlotBeforeMemory,
         hasDynamicSlot,
         insertDynamicSlotBeforeLastTurn,
         loreCacheApplies,
@@ -130,6 +131,7 @@
     const presetHasDynamicSlot = $derived(hasDynamicSlot(editedPreset.promptTemplate));
     const presetCanAutoInsertDynamic = $derived(canInsertDynamicSlotBeforeLastTurn(editedPreset.promptTemplate));
     const presetDynamicBeforeChat = $derived(dynamicSlotBeforeChat(editedPreset.promptTemplate));
+    const presetDynamicBeforeMemory = $derived(dynamicSlotBeforeMemory(editedPreset.promptTemplate));
     const presetPreferenceMismatch = $derived.by(() => {
         if (ignoreDynamicSlotPreference) return null;
         if (preferDynamicSlot && !presetHasDynamicSlot) return "missing" as const;
@@ -449,8 +451,13 @@
                       ? language.promptCacheSection.statusHasSlot
                       : language.promptCacheSection.statusNoSlot}
             </span>
+            {#if presetDynamicBeforeMemory}
+                <span class="text-warning-500" data-dynamic-slot-before-memory>
+                    {language.promptCacheSection.statusBeforeMemory}
+                </span>
+            {/if}
             {#if presetDynamicBeforeChat}
-                <span class="text-warning-500" data-dynamic-slot-before-chat>
+                <span class="text-textcolor2" data-dynamic-slot-before-chat>
                     {language.promptCacheSection.statusBeforeChat}
                 </span>
             {/if}

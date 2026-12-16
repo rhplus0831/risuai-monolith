@@ -52,13 +52,25 @@ export function hasDynamicSlot(template: readonly PromptItem[] | null | undefine
     return Array.isArray(template) && template.some((item) => isPromptItem(item) && item.type === "dynamic");
 }
 
-/** Whether `template` places its first `dynamic` slot before its first `chat` item (breaks history caching). */
+/**
+ * Whether `template` places its first `dynamic` slot before its first `chat` item. Allowed for
+ * memory-centric presets, though chat messages placed after `dynamic` will not reuse prompt cache
+ * when dynamic content changes.
+ */
 export function dynamicSlotBeforeChat(template: readonly PromptItem[] | null | undefined): boolean {
     if (!Array.isArray(template)) return false;
     const firstDynamic = template.findIndex((item) => isPromptItem(item) && item.type === "dynamic");
     if (firstDynamic === -1) return false;
     const firstChat = template.findIndex((item) => isPromptItem(item) && item.type === "chat");
     return firstChat !== -1 && firstDynamic < firstChat;
+}
+
+/** Whether `template` places its first `dynamic` slot before an explicit `memory` item. */
+export function dynamicSlotBeforeMemory(template: readonly PromptItem[] | null | undefined): boolean {
+    if (!Array.isArray(template)) return false;
+    const firstDynamic = template.findIndex((item) => isPromptItem(item) && item.type === "dynamic");
+    if (firstDynamic === -1) return false;
+    return template.some((item, index) => index > firstDynamic && isPromptItem(item) && item.type === "memory");
 }
 
 export type DynamicSlotMismatch = "missing" | "unexpected";

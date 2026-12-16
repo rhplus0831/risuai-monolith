@@ -5342,8 +5342,10 @@ export const languageEnglish = {
         statusNoSlot:
             "No Dynamic Content item in this template. Structured Memory sends as one combined card and Lorebook prompt cache stays off.",
         statusNoTemplate: "This preset does not use a prompt template, so Dynamic Content cannot be placed.",
+        statusBeforeMemory:
+            "Dynamic Content is placed before a Memory item, so long-term memory cannot reuse prompt cache when dynamic content changes. Move Dynamic Content after Memory.",
         statusBeforeChat:
-            "Dynamic Content is placed before chat history, which invalidates chat prompt caching on every turn. Place it right before the final chat turn instead.",
+            "Dynamic Content is placed before chat history. Prefix sections before Dynamic Content remain cacheable, while chat messages after it do not reuse cache when dynamic content changes.",
         statusMismatchMissing:
             "Conflicts with 'Prefer Dynamic Content slot' (ON). Add a Dynamic Content item or enable the opt-out below before sending in chats that use Structured Memory or Lorebook prompt cache.",
         statusMismatchUnexpected:
@@ -5597,6 +5599,49 @@ export const languageEnglish = {
         presetPrevious: "Previous reply",
         presetLastHit: "Last cache hit",
         noBaselineOption: "None (inspect target only)",
+        noTargetOption: "None selected",
+        targetSnapshotMissing:
+            "No saved prompt snapshot matches this reply's request. Select a recorded request above to compare other turns.",
+        replyDiagnosticsTitle: "Memory & Cache Placement",
+        diagLongTerm: "Long-term memory",
+        diagDynamic: "Dynamic section",
+        diagLorebook: "Lorebook",
+        diagProviderCache: "Provider cache",
+        diagUnavailable: "Unavailable",
+        longTermInitial: "Initial build",
+        longTermReused: "Reused",
+        longTermReusedStaged: "Reused · new records staged in dynamic section",
+        longTermNone: "No long-term items",
+        longTermUnsplit: "Combined card (no Dynamic Content slot)",
+        longTermRebuiltReasons: {
+            longTerm_changed: "Rebuilt · long-term records changed",
+            longTerm_flush: "Rebuilt · staged records merged",
+            flow_high_water: "Rebuilt · timeline limit reached",
+            budget_pressure: "Rebuilt · memory budget pressure",
+            ttl_expired: "Rebuilt · estimated cache expiry",
+            forced: "Rebuilt · forced rebuild",
+        },
+        dynamicNotUsed: "Not used",
+        dynamicMidTermIncluded: "Latest mid-term included",
+        dynamicMidTermAbsent: "No mid-term items",
+        dynamicMemoryTokens: (tokens: string) => `Dynamic memory ${tokens} tokens`,
+        dynamicMemoryUnknown: "Dynamic memory tokens unavailable",
+        dynamicLoreTokens: (tokens: string) => `Dynamic lorebook ${tokens} tokens`,
+        loreCacheOff: "Cache mode off",
+        loreCacheSplit: "Keyword entries separated",
+        loreSnapshotReused: "Snapshot reused",
+        loreSnapshotReasons: {
+            initial: "Initial snapshot",
+            expired: "Snapshot rebuilt · estimated expiry",
+            entryChanged: "Snapshot rebuilt · entry changed",
+            prefixChanged: "Snapshot rebuilt · preceding prompt changed",
+            memoryRebuilt: "Snapshot rebuilt · long-term memory rebuilt",
+            overBudget: "Snapshot rebuilt · over lore budget",
+        },
+        providerCacheSummary: (input: string, read: string, write?: string) =>
+            write !== undefined
+                ? `Read ${read} · Write ${write} of ${input} input tokens`
+                : `Read ${read} of ${input} input tokens`,
         jumpToBreak: "Jump to first break",
         filterFirstBreak: "First break",
         filterChanged: "Changed only",

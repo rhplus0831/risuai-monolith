@@ -950,8 +950,8 @@ describe("prefix-rebuild coalescing and asymmetry invariant", () => {
 
     it("reports timelineCompacted as false when a prefix rebuild had fewer flow events than flowLowWaterCount and trimmed no flow items", async () => {
         const flow = flowLaneOf([
-            { id: "e1", order: 0, tier: "midTerm", fullLine: "[m:flow:e1] Turn 1: E1: First event" },
-            { id: "e2", order: 1, tier: "midTerm", fullLine: "[m:flow:e2] Turn 2: E2: Second event" },
+            { id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: E1: First event" },
+            { id: "e2", order: 1, tier: "longTerm", fullLine: "[m:flow:e2] Turn 2: E2: Second event" },
         ]);
         const required: Lane<LaneCandidate> = {
             lane: "required",
@@ -1238,7 +1238,7 @@ describe("Pass 2 evidence rebuild and rollback safety with coalescing", () => {
         expect(t1.type).toBe("selected");
         if (t1.type !== "selected") return;
         expect(t1.chats[0].content).toContain("Harbor archivist");
-        expect(t1.chats[1].content).toContain("Brass key");
+        expect(t1.midTerm?.content).toContain("Brass key");
 
         // Turn 2: advance conversation so m3..m4 become covered & buffered in rawBuffer, AND mutate ONLY Ada's midTerm inventory.
         // longTerm must stay byte-identical, timeline must NOT compact, and rawBuffer must NOT force-trim!
@@ -1254,15 +1254,15 @@ describe("Pass 2 evidence rebuild and rollback safety with coalescing", () => {
         if (t2.type !== "selected") return;
         expect(t2.placement?.rebuilt).toBe(false);
         expect(t2.placement?.longTermRebuilt).toBe(false);
-        expect(t2.placement?.midTermRebuilt).toBe(true);
-        expect(t2.placement?.rebuildScope).toBe("midTerm");
-        expect(t2.placement?.rebuildReason).toBe("midTerm_changed");
+        expect(t2.placement?.midTermRebuilt).toBe(false);
+        expect(t2.placement?.rebuildScope).toBe("none");
+        expect(t2.placement?.rebuildReason).toBe("none");
         expect(t2.placement?.compactionCount).toBe(t1.placement?.compactionCount);
         expect(t2.placement?.rawBufferTrimmed).toBe(false);
         expect(t2.placement?.coalescedMaintenance).toBeUndefined();
         expect(t2.chats[0].content).toBe(t1.chats[0].content);
-        expect(t2.chats[1].content).toContain("Silver compass");
-        expect(t2.chats[1].content).not.toContain("Brass key");
+        expect(t2.midTerm?.content).toContain("Silver compass");
+        expect(t2.midTerm?.content).not.toContain("Brass key");
         expect(t2.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m3", "m4"]);
 
         // Turn 3: Ada's midTerm inventory is removed completely -> dropped immediately with zero stale leak,
@@ -1279,11 +1279,14 @@ describe("Pass 2 evidence rebuild and rollback safety with coalescing", () => {
         if (t3.type !== "selected") return;
         expect(t3.placement?.rebuilt).toBe(false);
         expect(t3.placement?.longTermRebuilt).toBe(false);
-        expect(t3.placement?.midTermRebuilt).toBe(true);
-        expect(t3.placement?.rebuildScope).toBe("midTerm");
+        expect(t3.placement?.midTermRebuilt).toBe(false);
+        expect(t3.placement?.rebuildScope).toBe("none");
         expect(t3.placement?.rawBufferTrimmed).toBe(false);
         expect(t3.chats[0].content).toBe(t1.chats[0].content);
-        expect(t3.chats.map((c) => c.content).join("\n")).not.toContain("Silver compass");
+        expect(t3.midTerm).toBeNull();
+        expect([t3.chats.map((c) => c.content).join("\n"), t3.volatile?.content ?? ""].join("\n")).not.toContain(
+            "Silver compass",
+        );
         expect(t3.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m3", "m4"]);
     });
 });

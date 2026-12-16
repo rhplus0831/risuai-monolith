@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseContextReport } from "../../../shared/contextReport.ts";
-import type { Message } from "../../../shared/database.ts";
+import type { loreBook, Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import { activateLore } from "../../../shared/lore/activation.ts";
 import { hasDynamicSlot, insertDynamicSlotBeforeLastTurn } from "../../../shared/prompt.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
@@ -10,6 +11,7 @@ import type { MemoryEvent, MemoryFact, MemoryPage } from "../../../shared/struct
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { getClaudeCacheControls, limitCacheControls } from "../llm/claudeObserver.ts";
 import { assemblePrompt, type AssemblyMemoryJob } from "../prompt/assemble.ts";
+import type { LoreSnapshot } from "../prompt/lorePlacement.ts";
 import type { PlacementPolicy, PlacementSnapshot } from "../prompt/memory/structured/placementState.ts";
 import type { MemoryRecords } from "../prompt/memory/structured/step.ts";
 import {
@@ -103,7 +105,7 @@ function structuredAssembly(
         records?: MemoryRecords;
         settings?: Record<string, unknown>;
         useDynamicSlot?: boolean;
-        placement?: { previous?: PlacementSnapshot; policy?: Partial<PlacementPolicy> };
+        placement?: { previous?: PlacementSnapshot; now?: number; policy?: Partial<PlacementPolicy> };
     },
 ) {
     const records = options.records ?? storedRecords();
@@ -397,7 +399,7 @@ describe("structured memory layered cache point alignment", () => {
         expect(result.formated[1].cachePoint).toBeUndefined();
     });
 
-    it("does not mark a RULE_HEADER-only memory entry when only dynamic items exist and keeps static plus three history markers", async () => {
+    it("omits empty prefix memory when only dynamic items exist, delivers RULE_HEADER once in volatile, and keeps static plus history markers", async () => {
         const messages: Entry[] = [
             { chatId: "m1", role: "user", data: "First user" },
             { chatId: "m2", role: "char", data: "First char" },
@@ -406,7 +408,7 @@ describe("structured memory layered cache point alignment", () => {
             { chatId: "m5", role: "user", data: "Latest user" },
         ];
         // Only scene (dynamic), thread (dynamic), and 1 eligible event inside flowKeyLineEvents=1 (dynamic):
-        // nothing reaches longTerm/midTerm, so stable is RULE_HEADER alone (hasPrefixItems=false).
+        // nothing reaches longTerm/midTerm, so stable is empty and RULE_HEADER leads volatile once.
         const records = storedRecords({
             pages: [makeScene()],
             events: [
@@ -431,12 +433,13 @@ describe("structured memory layered cache point alignment", () => {
             ],
         }).run();
 
-        // [0] static, [1] RULE_HEADER only, [2] m3, [3] m4, [4] volatile, [5] m5 (m1/m2 covered by e1)
-        expect(result.texts[1]).toBe(RULE_HEADER);
-        expect(result.formated[1].cachePoint).toBeUndefined();
+        // [0] static, [1] m3, [2] m4, [3] volatile (with RULE_HEADER), [4] m5 (m1/m2 covered by e1)
+        expect(result.texts.join("\n").split(RULE_HEADER)).toHaveLength(2);
+        expect(result.texts.at(-2)).toContain(RULE_HEADER);
         expect(result.texts.at(-2)).toContain("At the gate | location: Lanterns lit");
         expect(result.texts.at(-2)).toContain("Step forward.");
-        expect(markedIndexes(result.formated)).toEqual([0, 2, 3]);
+        expect(markedIndexes(result.formated)).toEqual([0, 1, 2]);
+        expect(result.report.memory?.placement).toEqual({ action: "none", midTermIncluded: false });
 
         // With 4 raw history messages before volatile, all 3 history cache points are used alongside static.
         const fourHistoryResult = await structuredAssembly({
@@ -454,10 +457,10 @@ describe("structured memory layered cache point alignment", () => {
                 CHAT_CARD,
             ],
         }).run();
-        // [0] static, [1] RULE_HEADER, [2..5] m1..m4, [6] volatile, [7] m5
-        expect(fourHistoryResult.texts[1]).toBe(RULE_HEADER);
-        expect(fourHistoryResult.formated[1].cachePoint).toBeUndefined();
-        expect(markedIndexes(fourHistoryResult.formated)).toEqual([0, 3, 4, 5]);
+        // [0] static, [1..4] m1..m4, [5] volatile (with RULE_HEADER), [6] m5
+        expect(fourHistoryResult.texts.at(-2)).toContain(RULE_HEADER);
+        expect(fourHistoryResult.formated[5].cachePoint).toBeUndefined();
+        expect(markedIndexes(fourHistoryResult.formated)).toEqual([0, 2, 3, 4]);
     });
 
     it("marks prefixMemory plus three trailing history entries when there is no leading static entry", async () => {
@@ -591,11 +594,11 @@ describe("structured memory layered cache point alignment", () => {
         expect(second.texts.join("\n")).not.toContain("Binding law");
         expect(second.texts.join("\n")).not.toContain("Boarded the ferry.");
         expect(second.texts.join("\n")).not.toContain("Entered the gate.");
-        // Only scene remains (dynamic) -> stable is RULE_HEADER only, unmarked; 3 history entries get markers.
-        expect(second.texts[1]).toBe(RULE_HEADER);
-        expect(second.formated[1].cachePoint).toBeUndefined();
-        // [0] static, [1] RULE_HEADER, [2..7] m1..m6 (none covered anymore), [8] volatile, [9] m7
-        expect(markedIndexes(second.formated)).toEqual([0, 5, 6, 7]);
+        // Only scene remains (dynamic) -> no prefix memory message is emitted; 3 history entries get markers.
+        expect(second.texts.at(-2)).toContain(RULE_HEADER);
+        expect(second.formated[7].cachePoint).toBeUndefined();
+        // [0] static, [1..6] m1..m6 (none covered anymore), [7] volatile (with RULE_HEADER), [8] m7
+        expect(markedIndexes(second.formated)).toEqual([0, 4, 5, 6]);
     });
 });
 
@@ -670,10 +673,10 @@ describe("split character fragment verification, context reports, and preview in
         expect(result.texts.join("\n")).not.toContain("[m:");
         expect(result.texts[1]).toContain("Ada | identity: Harbor archivist | abilities: - Cartography:");
         expect(result.texts[1]).not.toContain("Ada | inventory: - Brass Key:");
-        expect(result.texts[2]).toContain("Ada | inventory: - Brass Key:");
+        expect(result.texts.at(-3)).toContain("Ada | inventory: - Brass Key:");
         expect(result.texts.at(-2)).toContain("Ada | currentState: Inspecting the sluice gate | condition: - Fatigue:");
-        // [0] static, [1] longTerm memory, [2] midTerm memory, [3..6] m1..m4, [7] volatile memory, [8] m5
-        expect(result.memoryBlock).toEqual([1, 2, 7]);
+        // [0] static, [1] longTerm memory, [2..5] m1..m4, [6] midTerm memory, [7] volatile memory, [8] m5
+        expect(result.memoryBlock).toEqual([1, 6, 7]);
 
         const parsed = parseContextReport(result.report);
         expect(parsed).not.toBeNull();
@@ -724,7 +727,7 @@ describe("split character fragment verification, context reports, and preview in
                 editRequest: (entries) => entries.filter((entry) => !entry.content.includes("[m:ada#dynamic]")),
             }).run();
             expect(droppedVolatile.texts.join("\n")).not.toContain("[m:");
-            expect(droppedVolatile.memoryBlock).toEqual([1, 2]);
+            expect(droppedVolatile.memoryBlock).toEqual([1, 6]);
             const parsedDropVolatile = parseContextReport(droppedVolatile.report);
             expect(parsedDropVolatile).not.toBeNull();
             expect(cardStage(parsedDropVolatile!)).toEqual({ stage: "card", reason: "partial" });
@@ -734,7 +737,7 @@ describe("split character fragment verification, context reports, and preview in
             expect(adaDropVolatile.verified).toBe(false);
             expect(adaDropVolatile.slots?.included).toEqual(["identity", "abilities", "inventory"]);
 
-            // Case 2: editRequest drops longTerm and midTerm prefix entries while volatile survives.
+            // Case 2: editRequest drops longTerm and midTerm entries while volatile survives.
             const droppedStable = await structuredAssembly({
                 ...baseOptions,
                 editRequest: (entries) =>
@@ -744,12 +747,13 @@ describe("split character fragment verification, context reports, and preview in
                     ),
             }).run();
             expect(droppedStable.texts.join("\n")).not.toContain("[m:");
-            // Prefix entries removed -> volatile shifts earlier ([0]=static, [1..4]=m1..m4, [5]=volatile, [6]=m5).
+            // longTerm + midTerm removed -> volatile shifts earlier ([0]=static, [1..4]=m1..m4, [5]=volatile, [6]=m5).
             expect(droppedStable.memoryBlock).toEqual([5]);
             const parsedDropStable = parseContextReport(droppedStable.report);
             expect(parsedDropStable).not.toBeNull();
             expect(cardStage(parsedDropStable!)).toEqual({ stage: "card", reason: "partial" });
             expect(parsedDropStable!.memory?.coverage).toBe("unknown");
+            expect(parsedDropStable!.memory).not.toHaveProperty("dynamic");
             const adaDropStable = parsedDropStable!.memory!.items!.find(({ id }) => id === "ada")!;
             expect(adaDropStable.verified).toBe(false);
             expect(adaDropStable.slots?.included).toEqual(["currentState", "condition"]);
@@ -764,6 +768,7 @@ describe("split character fragment verification, context reports, and preview in
             const parsedDropMid = parseContextReport(droppedMidTermLine.report);
             expect(parsedDropMid).not.toBeNull();
             expect(cardStage(parsedDropMid!)).toEqual({ stage: "card", reason: "partial" });
+            expect(parsedDropMid!.memory).not.toHaveProperty("dynamic");
             const adaDropMid = parsedDropMid!.memory!.items!.find(({ id }) => id === "ada")!;
             expect(adaDropMid.verified).toBe(false);
             expect(adaDropMid.slots?.included).toEqual(["identity", "currentState", "condition", "abilities"]);
@@ -801,17 +806,17 @@ describe("split character fragment verification, context reports, and preview in
                 editRequest,
             });
             const { formated, texts, report } = await assembly.run();
-            // [0] longTerm memory, [1] midTerm memory, [2..5] m1..m4, [6] volatile memory, [7] m5
+            // [0] longTerm memory, [1..4] m1..m4, [5] midTerm memory, [6] volatile memory, [7] m5
             expect(texts[0]).toContain("Harbor archivist");
-            expect(texts[1]).toContain("Brass Key");
+            expect(texts[5]).toContain("Brass Key");
             return { formated, sent: texts[6], memory: report.memory!, tokenizer: assembly.host.tokenizer };
         };
 
         for (const editRequest of [undefined, copy]) {
             const { formated, sent, memory, tokenizer } = await send(editRequest);
             expect(sent).toContain("Inspecting the sluice gate");
-            expect(memory.dynamic).toBe(await countPromptTokens(tokenizer, [formated[6]]));
-            expect(memory.tokens).toBe(await countPromptTokens(tokenizer, [formated[0], formated[1], formated[6]]));
+            expect(memory.dynamic).toBe(await countPromptTokens(tokenizer, [formated[5], formated[6]]));
+            expect(memory.tokens).toBe(await countPromptTokens(tokenizer, [formated[0], formated[5], formated[6]]));
         }
         for (const editRequest of [rewrite, (entries: OpenAIChat[]) => rewrite(copy(entries))]) {
             const { sent, memory } = await send(editRequest);
@@ -1525,17 +1530,18 @@ describe("structured memory raw history buffer and final token recheck", () => {
 
         expect(t2.memoryPlacement?.rebuilt).toBe(false);
         expect(t2.memoryPlacement?.longTermRebuilt).toBe(false);
-        expect(t2.memoryPlacement?.midTermRebuilt).toBe(true);
-        expect(t2.memoryPlacement?.rebuildScope).toBe("midTerm");
-        expect(t2.memoryPlacement?.rebuildReason).toBe("midTerm_changed");
-        // [0] static, [1] longTerm (marked!), [2] midTerm (updated!), [3..6] m1..m4, [7] volatile, [8] m5
+        expect(t2.memoryPlacement?.midTermRebuilt).toBe(false);
+        expect(t2.memoryPlacement?.rebuildScope).toBe("none");
+        expect(t2.memoryPlacement?.rebuildReason).toBe("none");
+        // [0] static, [1] longTerm (marked!), [2..5] m1..m4, [6] midTerm (at dynamic!), [7] volatile, [8] m5
         expect(t2.texts[1]).toBe(t1.texts[1]);
-        expect(t2.texts[2]).toContain("Cracked silver compass (updated)");
-        expect(t2.texts[2]).not.toContain("Opens the north canal lock");
-        expect(markedIndexes(t1.formated)).toEqual([0, 1, 5, 6]);
-        expect(markedIndexes(t2.formated)).toEqual([0, 1, 5, 6]);
+        expect(t2.texts[6]).toContain("Cracked silver compass (updated)");
+        expect(t2.texts[6]).not.toContain("Unlocks the floodgate control room");
+        expect(markedIndexes(t1.formated)).toEqual([0, 1, 4, 5]);
+        expect(markedIndexes(t2.formated)).toEqual([0, 1, 4, 5]);
+        expect(t2.formated.slice(0, 6)).toEqual(t1.formated.slice(0, 6));
 
-        // Verify through the real Claude adapter + limitCacheControls that system[0..1] (including longTerm cache_control) match byte-for-byte.
+        // Verify through the real Claude adapter + limitCacheControls that system[0..1] AND history breakpoints match byte-for-byte.
         const llmRecords = makeRecords({
             preset: { aiModel: "claude-sonnet-4-5-20250929" },
             secrets: { claudeAPIKey: SECRETS.claudeAPIKey },
@@ -1549,13 +1555,13 @@ describe("structured memory raw history buffer and final token recheck", () => {
             const sent2 = JSON.parse(calls[1].body);
             expect(getClaudeCacheControls(sent1).length).toBeLessThanOrEqual(4);
             expect(getClaudeCacheControls(sent2).length).toBeLessThanOrEqual(4);
-            expect(sent1.system).toHaveLength(3);
-            expect(sent2.system).toHaveLength(3);
-            // static + longTerm (indices 0 and 1) are byte-identical and end with cache_control!
-            expect(sent2.system.slice(0, 2)).toEqual(sent1.system.slice(0, 2));
+            expect(sent1.system).toHaveLength(2);
+            expect(sent2.system).toHaveLength(2);
+            // static + longTerm (indices 0 and 1) AND pre-dynamic history messages are byte-identical!
+            expect(sent2.system).toEqual(sent1.system);
             expect(sent2.system[1].cache_control).toEqual({ type: "ephemeral" });
-            expect(sent2.system[2].text).toContain("Cracked silver compass (updated)");
-            expect(sent2.system[2].cache_control).toBeUndefined();
+            expect(sent2.messages.slice(0, 4)).toEqual(sent1.messages.slice(0, 4));
+            expect(JSON.stringify(sent2.messages)).toContain("Cracked silver compass (updated)");
         } finally {
             await registry.dispose();
         }
@@ -1626,6 +1632,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
             entries.map((entry) => {
                 if (entry.content.includes("Archivist area")) return "longTerm";
                 if (entry.content.includes("inventory:")) return "midTerm";
+                if (entry.content.includes("Current point:")) return "volatile";
                 return "history";
             });
 
@@ -1649,7 +1656,8 @@ describe("structured memory raw history buffer and final token recheck", () => {
             const order1 = blockOrderOf(turn1.formated);
             const longIdx = order1.indexOf("longTerm");
             const midIdx = order1.indexOf("midTerm");
-            const histIdx = order1.indexOf("history");
+            const firstHistIdx = order1.indexOf("history");
+            const lastHistIdx = order1.lastIndexOf("history");
             expect(
                 order1.filter((b) => b === "longTerm"),
                 `${name} longTerm once`,
@@ -1658,16 +1666,19 @@ describe("structured memory raw history buffer and final token recheck", () => {
                 order1.filter((b) => b === "midTerm"),
                 `${name} midTerm once`,
             ).toHaveLength(1);
+            expect(longIdx, `${name} longTerm before history`).toBeLessThan(firstHistIdx);
             expect(longIdx, `${name} longTerm before midTerm`).toBeLessThan(midIdx);
-            expect(midIdx, `${name} midTerm before history`).toBeLessThan(histIdx);
             expect(turn1.formated[longIdx].cachePoint, `${name} longTerm marked`).toBe(true);
             expect(turn1.formated[midIdx].cachePoint, `${name} midTerm unmarked`).toBeUndefined();
 
-            // Mutate only midTerm on turn 2 and verify Claude wire payload up to longTerm (including cache_control) is byte-identical.
+            // Mutate only midTerm on turn 2 and verify the entire pre-dynamic prefix (longTerm + pre-dynamic history) is byte-identical.
             const turn2 = await runTemplate(template, "Silver key v2", turn1.memoryPlacement);
             expect(blockOrderOf(turn2.formated), `${name} turn2 order`).toEqual(order1);
             expect(turn2.memoryPlacement?.longTermRebuilt, `${name} longTermRebuilt`).toBe(false);
-            expect(turn2.memoryPlacement?.midTermRebuilt, `${name} midTermRebuilt`).toBe(true);
+            expect(turn2.memoryPlacement?.midTermRebuilt, `${name} midTermRebuilt`).toBe(false);
+            expect(turn2.formated.slice(0, midIdx), `${name} pre-dynamic prefix identical`).toEqual(
+                turn1.formated.slice(0, midIdx),
+            );
 
             const wire1 = toClaudeWireBody(turn1.formated, "claude-sonnet-4-5-20250929");
             const wire2 = toClaudeWireBody(turn2.formated, "claude-sonnet-4-5-20250929");
@@ -1677,14 +1688,13 @@ describe("structured memory raw history buffer and final token recheck", () => {
             expect(getClaudeCacheControls(wire2).length).toBeLessThanOrEqual(4);
             const sys1 = wire1.system ?? [];
             const sys2 = wire2.system ?? [];
-            expect(sys1.length).toBeGreaterThanOrEqual(2);
-            expect(sys2.length).toBeGreaterThanOrEqual(2);
+            expect(sys1).toHaveLength(1);
+            expect(sys2).toHaveLength(1);
             expect(sys2[0], `${name} Claude system[0] byte-identical`).toEqual(sys1[0]);
             expect(sys2[0].cache_control, `${name} Claude longTerm breakpoint`).toEqual({
                 type: "ephemeral",
             });
-            expect(sys2[1].text, `${name} Claude midTerm updated`).toContain("Silver key v2");
-            expect(sys2[1].cache_control, `${name} Claude midTerm unmarked`).toBeUndefined();
+            expect(JSON.stringify(wire2.messages), `${name} Claude midTerm updated`).toContain("Silver key v2");
         }
     });
 
@@ -1714,46 +1724,47 @@ describe("structured memory raw history buffer and final token recheck", () => {
         }).run();
 
     it.each([
-        { name: "late long-term range", first: chatRange(2, "end"), second: chatRange(0, 1) },
-        { name: "late mid-term range", first: chatRange(2, "end"), second: chatRange(1, 2) },
+        { name: "late long-term range", first: chatRange(1, "end"), second: chatRange(0, 1) },
+        { name: "late history slice", first: chatRange(2, "end"), second: chatRange(1, 2) },
         { name: "overlapping long-term range", first: chatRange(0, 1), second: CHAT_CARD },
-        { name: "overlapping mid-term range", first: chatRange(0, 2), second: chatRange(1, "end") },
+        { name: "overlapping history range", first: chatRange(0, 2), second: chatRange(1, "end") },
         {
             name: "overlapping systemized history",
             first: chatRange(0, 4),
             second: CHAT_CARD,
             sendChatAsSystem: true,
         },
-    ])("sends each implicit prefix tier once before history for $name", async ({ first, second, sendChatAsSystem }) => {
-        const { formated, texts } = await runRanges(
-            [plainCard("Stable rules"), first, plainCard("Between ranges"), second],
-            sendChatAsSystem,
-        );
-        const text = texts.join("\n");
-        const longTerm = "Harbor archivist";
-        const midTerm = "Unlocks the floodgate control room";
-        expect(text.split(longTerm)).toHaveLength(2);
-        expect(text.split(midTerm)).toHaveLength(2);
-        expect(text.indexOf("Stable rules")).toBeLessThan(text.indexOf(longTerm));
-        expect(text.indexOf(longTerm)).toBeLessThan(text.indexOf(midTerm));
-        expect(text.indexOf(midTerm)).toBeLessThan(text.indexOf(fiveMessages[0].data));
-        expect(text.split(fiveMessages[0].data)).toHaveLength(sendChatAsSystem ? 3 : 2);
-        expect(text.split(fiveMessages[1].data)).toHaveLength(sendChatAsSystem ? 3 : 2);
-        const markerTexts = formated
-            .filter((entry) => entry.cachePoint)
-            .map((entry) => entry.content)
-            .join("\n");
-        if (sendChatAsSystem) {
-            expect(text).toContain(`user: ${fiveMessages[0].data}`);
-            expect(markerTexts).toBe("");
-        } else {
-            expect(markerTexts).toContain("Stable rules");
-            expect(markerTexts).toContain(longTerm);
-            expect(markerTexts).not.toContain(midTerm);
-        }
-    });
+    ])(
+        "sends implicit long-term prefix once before history and mid-term once at dynamic for $name",
+        async ({ first, second, sendChatAsSystem }) => {
+            const { formated, texts } = await runRanges(
+                [plainCard("Stable rules"), first, plainCard("Between ranges"), second],
+                sendChatAsSystem,
+            );
+            const text = texts.join("\n");
+            const longTerm = "Harbor archivist";
+            const midTerm = "Unlocks the floodgate control room";
+            expect(text.split(longTerm)).toHaveLength(2);
+            expect(text.split(midTerm)).toHaveLength(2);
+            expect(text.indexOf("Stable rules")).toBeLessThan(text.indexOf(longTerm));
+            const firstPresentHistory = fiveMessages.find((m) => text.includes(m.data))!.data;
+            expect(text.indexOf(longTerm)).toBeLessThan(text.indexOf(firstPresentHistory));
+            expect(text.indexOf(longTerm)).toBeLessThan(text.indexOf(midTerm));
+            const markerTexts = formated
+                .filter((entry) => entry.cachePoint)
+                .map((entry) => entry.content)
+                .join("\n");
+            if (sendChatAsSystem) {
+                expect(markerTexts).toBe("");
+            } else {
+                expect(markerTexts).toContain("Stable rules");
+                expect(markerTexts).toContain(longTerm);
+                expect(markerTexts).not.toContain(midTerm);
+            }
+        },
+    );
 
-    it("keeps the rule header before an inventory-only prefix when chat ranges reverse and overlap", async () => {
+    it("delivers RULE_HEADER once on mid-term memory at dynamic without marking mid-term as prefix when no long-term items exist", async () => {
         const ada = makeSplitCharacter();
         const inventoryOnly = {
             ...ada,
@@ -1766,11 +1777,11 @@ describe("structured memory raw history buffer and final token recheck", () => {
         expect(text.split(RULE_HEADER)).toHaveLength(2);
         expect(text.split(inventory)).toHaveLength(2);
         expect(text.indexOf(RULE_HEADER)).toBeLessThan(text.indexOf(inventory));
-        expect(text.indexOf(inventory)).toBeLessThan(text.indexOf(fiveMessages[0].data));
-        expect(formated.find((entry) => entry.content.includes(inventory))?.cachePoint).toBe(true);
+        expect(text.indexOf(fiveMessages[0].data)).toBeLessThan(text.indexOf(inventory));
+        expect(formated.find((entry) => entry.content.includes(inventory))?.cachePoint).toBeUndefined();
     });
 
-    it("preserves a manual cache point and static card between two ordered implicit prefix tiers", async () => {
+    it("preserves a manual cache point on implicit long-term prefix and places mid-term at dynamic", async () => {
         const { formated, texts } = await runRanges([
             plainCard("Stable rules"),
             chatRange(0, 1),
@@ -1779,23 +1790,19 @@ describe("structured memory raw history buffer and final token recheck", () => {
             chatRange(1, "end"),
             { type: "dynamic" },
         ]);
-        expect(texts.slice(0, 5)).toEqual([
+        expect(texts.slice(0, 4)).toEqual([
             "Stable rules",
             expect.stringContaining("Harbor archivist"),
             "Between ranges",
-            expect.stringContaining("Unlocks the floodgate control room"),
             fiveMessages[0].data,
         ]);
+        expect(texts.at(-2)).toContain("Unlocks the floodgate control room");
+        expect(texts.at(-1)).toContain("Inspecting the sluice gate");
         expect(markedIndexes(formated)).toEqual([1]);
     });
 
-    it("sends ordered implicit prefix tiers when no chat range selects history", async () => {
-        const { texts } = await runRanges([
-            plainCard("Stable rules"),
-            chatRange(1, 2),
-            chatRange(0, 1),
-            plainCard("After ranges"),
-        ]);
+    it("sends implicit long-term prefix and dynamic mid-term when no chat range selects history", async () => {
+        const { texts } = await runRanges([plainCard("Stable rules"), chatRange(0, 1), plainCard("After ranges")]);
         const text = texts.join("\n");
         expect(text.split("Harbor archivist")).toHaveLength(2);
         expect(text.split("Unlocks the floodgate control room")).toHaveLength(2);
@@ -1821,21 +1828,24 @@ describe("structured memory raw history buffer and final token recheck", () => {
             template: [plainCard("Stable rules"), chatRange(0, 0), { type: "dynamic" as const }],
             rest: [],
         },
-    ])("sends volatile memory at a dynamic card $name, behind the implicit prefix tiers", async (row) => {
-        const { texts, formated } = await runRanges(row.template);
-        const before = row.before ?? 0;
-        expect(texts).toEqual([
-            "Stable rules",
-            expect.stringContaining("Harbor archivist"),
-            expect.stringContaining("Unlocks the floodgate control room"),
-            ...row.rest.slice(0, before),
-            expect.stringContaining("Inspecting the sluice gate"),
-            ...row.rest.slice(before),
-        ]);
-        // No automatic marker covers the volatile entry or anything behind it.
-        expect(markedIndexes(formated).filter((index) => index >= 3 + before)).toEqual([]);
-        expect(markedIndexes(formated).slice(0, 2)).toEqual([0, 1]);
-    });
+    ])(
+        "sends mid-term and volatile memory at a dynamic card $name, behind the implicit long-term prefix",
+        async (row) => {
+            const { texts, formated } = await runRanges(row.template);
+            const before = row.before ?? 0;
+            expect(texts).toEqual([
+                "Stable rules",
+                expect.stringContaining("Harbor archivist"),
+                ...row.rest.slice(0, before),
+                expect.stringContaining("Unlocks the floodgate control room"),
+                expect.stringContaining("Inspecting the sluice gate"),
+                ...row.rest.slice(before),
+            ]);
+            // No automatic marker covers mid-term, volatile, or anything behind the dynamic card.
+            expect(markedIndexes(formated).filter((index) => index >= 2 + before)).toEqual([]);
+            expect(markedIndexes(formated).slice(0, 2)).toEqual([0, 1]);
+        },
+    );
 
     it("preserves combined Structured Memory once without a dynamic or memory card across sliced and overlapping chat ranges", async () => {
         const records = storedRecords({
@@ -1869,5 +1879,207 @@ describe("structured memory raw history buffer and final token recheck", () => {
         }).run();
         const overlapJoined = overlapping.texts.join("\n");
         expect(overlapJoined.split("Harbor archivist")).toHaveLength(2);
+    });
+});
+
+const USER_LONG_TERM_INNER_FORMAT = `# Pre-previous Context, Summaries of earlier(pre-previous) plotlines retrieved based on their relevance to the current context.
+(Guideline: This serves as long-term memory. Use it to ensure continuity in plot progression and character recollection without re-summarizing this content. By default, assume the flow of time follows the chapter(if specified) order unless indicated otherwise. Also, characters should not mention specific dates when recalling the past, unless the day holds special significance.)
+
+{{slot}}`;
+
+describe("memory-centric preset with custom innerFormat, lorebook snapshot, and mid-term updates", () => {
+    it("renders custom memory innerFormat once and keeps long-term memory and lorebook snapshot byte-identical across condition and inventory changes", async () => {
+        const FIXED_NOW = 1_700_000_000_000;
+        const loreEntries: loreBook[] = [
+            {
+                key: "world",
+                secondkey: "",
+                comment: "World rule",
+                mode: "normal",
+                alwaysActive: true,
+                selective: false,
+                insertorder: 10,
+                content: "The harbor bell tolls at dusk and seals the outer sluice.",
+            },
+        ];
+
+        const makeCharacter = (inventoryText: string, conditionText: string): MemoryPage => {
+            const [base] = memoryRecords(["ada"], "placeholder").pages;
+            return {
+                ...base,
+                type: "character",
+                title: "Ada",
+                contextMode: "always",
+                sections: [{ ...base.sections[0], heading: "identity", body: "Harbor archivist" }],
+                relationships: [],
+                entries: [
+                    {
+                        id: "ada-inv",
+                        slot: "inventory",
+                        label: "Brass Key",
+                        text: inventoryText,
+                        pinned: true,
+                        updatedAt: 1,
+                        provenance: [],
+                        sources: [],
+                        locked: false,
+                    },
+                    {
+                        id: "ada-cond",
+                        slot: "condition",
+                        label: "Fatigue",
+                        text: conditionText,
+                        pinned: true,
+                        updatedAt: 1,
+                        provenance: [],
+                        sources: [],
+                        locked: false,
+                    },
+                ],
+            };
+        };
+
+        let currentAda = makeCharacter("Unlocks the floodgate control room", "Drenched from rain");
+        const records = storedRecords({ pages: [currentAda], stage: ["ada"] });
+        const assembly = structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records,
+            settings: { laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } },
+            db: {
+                automaticCachePoint: true,
+                aiModel: "claude-sonnet-4-5-20250929",
+            },
+            promptSettings: { loreCacheMode: "snapshot" },
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "System instructions" },
+                { type: "memory", innerFormat: USER_LONG_TERM_INNER_FORMAT },
+                { type: "lorebook" },
+                { type: "dynamic" },
+                { type: "chat", rangeStart: -3, rangeEnd: "end" },
+            ],
+        });
+        assembly.host.activateLore = (settings) =>
+            activateLore(
+                {
+                    character: { name: assembly.host.owner.name, globalLore: loreEntries },
+                    chat: assembly.chat,
+                    moduleLorebooks: [],
+                    loreBookDepth: 2,
+                    loreBookToken: 1000,
+                    userName: "User",
+                    ...settings,
+                },
+                {
+                    findCharacterName: (id) => assembly.host.findCharacter(id).name,
+                    parseCBS: assembly.host.parse,
+                    tokenize: assembly.host.memory.tokenize,
+                    getChatVar: () => "null",
+                    setChatVar: () => {},
+                    pickHashRand: (seed, text) => seed + text.length,
+                    testRegex: (pattern, flags, text) => new RegExp(pattern, flags).test(text),
+                },
+            );
+
+        let previousMemory: PlacementSnapshot | undefined;
+        let previousLore: LoreSnapshot | undefined;
+
+        const sendTurn = async (inventoryText: string, conditionText: string) => {
+            currentAda = makeCharacter(inventoryText, conditionText);
+            records.pages = [currentAda];
+            const baseStructured = assembly.host.memoryJob.structuredMemory!;
+            assembly.host.memoryJob.structuredMemory = {
+                ...baseStructured,
+                placement: {
+                    previous: previousMemory,
+                    now: FIXED_NOW,
+                },
+            };
+            assembly.host.lorePlacement = {
+                previous: previousLore,
+                now: FIXED_NOW,
+                ttlMs: 300_000,
+            };
+            const out = await assembly.run();
+            if (out.memoryPlacement) {
+                previousMemory = { ...out.memoryPlacement, committedAt: FIXED_NOW };
+            }
+            if (out.lorePlacement) {
+                previousLore = { ...out.lorePlacement, committedAt: FIXED_NOW };
+            }
+            return out;
+        };
+
+        const baseline = await sendTurn("Unlocks the floodgate control room", "Drenched from rain");
+        const afterCondition = await sendTurn("Unlocks the floodgate control room", "Warmed by the brazier");
+        const afterInventory = await sendTurn("Rusted iron lantern", "Warmed by the brazier");
+
+        for (const turn of [baseline, afterCondition, afterInventory]) {
+            const joined = turn.texts.join("\n");
+            expect(joined).not.toContain("[m:");
+            expect(joined.split("# Pre-previous Context")).toHaveLength(2);
+            expect(joined.split("(Guideline: This serves as long-term memory.")).toHaveLength(2);
+            expect(joined.split("Harbor archivist")).toHaveLength(2);
+            expect(joined.split("Ongoing details:")).toHaveLength(2);
+        }
+
+        // Order in baseline: [0] system, [1] longTerm memory, [2] lorebook, [3] midTerm memory (at dynamic), [4] volatile memory (at dynamic), [5..7] m3..m5
+        const loreIndex = baseline.texts.findIndex((text) => text.includes("The harbor bell tolls at dusk"));
+        const midTermIndex = baseline.texts.findIndex((text) => text.includes("Ongoing details:"));
+        const volatileIndex = baseline.texts.findIndex((text) => text.includes("Fatigue"));
+        expect(loreIndex).toBe(2);
+        expect(midTermIndex).toBe(3);
+        expect(volatileIndex).toBe(4);
+
+        // Pre-dynamic prefix ([0] system, [1] longTerm memory, [2] lorebook) stays byte-identical in role, content, and cachePoint.
+        const prefixSlice = (formated: readonly OpenAIChat[]) =>
+            formated.slice(0, 3).map(({ role, content, cachePoint }) => ({ role, content, cachePoint }));
+        expect(prefixSlice(afterCondition.formated)).toEqual(prefixSlice(baseline.formated));
+        expect(prefixSlice(afterInventory.formated)).toEqual(prefixSlice(baseline.formated));
+        expect(baseline.formated[1].cachePoint).toBe(true);
+        expect(baseline.formated[2].cachePoint).toBe(true);
+        expect(baseline.formated[3].cachePoint).toBeUndefined();
+        expect(baseline.formated[4].cachePoint).toBeUndefined();
+
+        // Lorebook snapshot is reused without prefixChanged or memoryRebuilt across both condition and inventory edits.
+        expect(baseline.report.lore.cache).toMatchObject({ mode: "snapshot", reason: "initial" });
+        expect(afterCondition.report.lore.cache).not.toHaveProperty("reason");
+        expect(afterInventory.report.lore.cache).not.toHaveProperty("reason");
+
+        // Long-term memory placement is reused without rebuild across both edits, and stale midTerm/dynamic values do not leak.
+        expect(baseline.report.memory?.placement).toEqual({ action: "initial", midTermIncluded: true });
+        expect(afterCondition.report.memory?.placement).toEqual({ action: "reused", midTermIncluded: true });
+        expect(afterInventory.report.memory?.placement).toEqual({ action: "reused", midTermIncluded: true });
+        expect(afterCondition.memoryPlacement?.longTermRebuilt).toBe(false);
+        expect(afterInventory.memoryPlacement?.longTermRebuilt).toBe(false);
+        expect(afterInventory.texts.join("\n")).toContain("Rusted iron lantern");
+        expect(afterInventory.texts.join("\n")).not.toContain("Unlocks the floodgate control room");
+        expect(afterInventory.texts.join("\n")).toContain("Warmed by the brazier");
+        expect(afterInventory.texts.join("\n")).not.toContain("Drenched from rain");
+
+        // Verify through the real Claude request path + limitCacheControls that system[0..2] (including lorebook cache_control) match byte-for-byte.
+        const llmRecords = makeRecords({
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            secrets: { claudeAPIKey: SECRETS.claudeAPIKey },
+        });
+        const { registry, calls } = requestHarness(llmRecords, () => json({ content: [{ type: "text", text: "ok" }] }));
+        try {
+            for (const turn of [baseline, afterCondition, afterInventory]) {
+                await runRequest(registry, requestBody({ formated: turn.formated.map((e) => ({ ...e })) }));
+            }
+            expect(calls).toHaveLength(3);
+            const [sent1, sent2, sent3] = calls.map((call) => JSON.parse(call.body));
+            for (const sent of [sent1, sent2, sent3]) {
+                expect(getClaudeCacheControls(sent).length).toBeLessThanOrEqual(4);
+                expect(sent.system[0].cache_control).toEqual({ type: "ephemeral" });
+                expect(sent.system[1].cache_control).toEqual({ type: "ephemeral" });
+                expect(sent.system[2].cache_control).toEqual({ type: "ephemeral" });
+                expect(sent.system[3].cache_control).toBeUndefined();
+            }
+            expect(sent2.system.slice(0, 3)).toEqual(sent1.system.slice(0, 3));
+            expect(sent3.system.slice(0, 3)).toEqual(sent1.system.slice(0, 3));
+        } finally {
+            await registry.dispose();
+        }
     });
 });

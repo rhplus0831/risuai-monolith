@@ -90,14 +90,28 @@ it("shows dynamic slot status, mismatch warnings, one-click auto-insert, opt-out
     flushSync();
     expect(editedPreset.promptSettings).not.toHaveProperty("loreCacheMode");
 
-    // Moving dynamic ahead of chat raises the before-chat cache warning.
+    // Moving dynamic ahead of chat shows the before-chat cache notice without raising a before-memory warning when memory precedes dynamic.
     editedPreset.promptTemplate = [
+        { type: "memory" },
         { type: "lorebook" },
         { type: "dynamic" },
-        { type: "chat", rangeStart: 0, rangeEnd: "end" },
+        { type: "chat", rangeStart: -3, rangeEnd: "end" },
     ];
     flushSync();
     expect(page.querySelector("[data-dynamic-slot-before-chat]")).not.toBeNull();
+    expect(page.querySelector("[data-dynamic-slot-before-memory]")).toBeNull();
+
+    // Moving dynamic ahead of an explicit memory item raises the before-memory warning.
+    editedPreset.promptTemplate = [
+        { type: "dynamic" },
+        { type: "memory" },
+        { type: "lorebook" },
+        { type: "chat", rangeStart: 0, rangeEnd: "end" },
+    ];
+    flushSync();
+    expect(page.querySelector("[data-dynamic-slot-before-memory]")?.textContent).toContain(
+        language.promptCacheSection.statusBeforeMemory,
+    );
 
     // Positive-start trailing chat range hides one-click auto-insert because splitting safely is not possible.
     editedPreset.promptTemplate = [
