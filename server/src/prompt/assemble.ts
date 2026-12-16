@@ -439,7 +439,7 @@ type LorePlaced = {
     card: OpenAIChat[];
     /** The entries in `card` that are not active on this send (a reused snapshot's). */
     retained: OpenAIChat[];
-    /** The entry that goes to the template's `dynamic` card, else right before the latest user turn, if any. */
+    /** The entry that goes to the template's `dynamic` card, if any. */
     tail: OpenAIChat | null;
     cardTokens: number;
     /** The part of `cardTokens` the `retained` entries take. */
@@ -1296,6 +1296,78 @@ async function hypaV3Step(
 }
 
 /**
+ * Whether the preset's own prompt template is in effect and declares an explicit `dynamic` slot
+ * (utility-bot override templates never use the preset's dynamic slot).
+ */
+export function effectiveTemplateHasDynamicSlot(
+    db: Pick<Database, "promptTemplate" | "promptSettings">,
+    char: { utilityBot?: boolean } | null | undefined,
+): boolean {
+    const usingPromptTemplate = !!db.promptTemplate;
+    const utilityBotTemplate = Boolean(char?.utilityBot && !(usingPromptTemplate && db.promptSettings?.utilOverride));
+    return usingPromptTemplate && !utilityBotTemplate && hasDynamicSlot(db.promptTemplate);
+}
+
+/**
+ * Checks whether the effective prompt template's `dynamic` slot disagrees with `db.preferDynamicSlot`
+ * when Structured Memory or Lorebook prompt caching is configured (unless opted out or overridden by
+ * a utility-bot template). Shared by pre-mutation job admission (`runner.ts`) and `assemblePrompt`.
+ */
+export function checkServerDynamicSlotMismatch(arg: {
+    db: Pick<
+        Database,
+        | "preferDynamicSlot"
+        | "promptTemplate"
+        | "promptSettings"
+        | "memoryAlgorithmType"
+        | "hanuraiEnable"
+        | "hypav2"
+        | "hypaV3"
+        | "supaModelType"
+    >;
+    char: { utilityBot?: boolean; type?: "character" | "group"; supaMemory?: boolean } | null | undefined;
+    owner?: { supaMemory?: boolean; type?: "character" | "group" } | null | undefined;
+    chat: Chat | null | undefined;
+    memoryTrimEnabled?: boolean;
+    usesDynamicContent?: boolean;
+    presetName?: string;
+}): { type: "alert"; error: string; code: GenerationErrorCode } | null {
+    const usingPromptTemplate = !!arg.db.promptTemplate;
+    const utilityBotTemplate = Boolean(
+        arg.char?.utilityBot && !(usingPromptTemplate && arg.db.promptSettings?.utilOverride),
+    );
+    if (utilityBotTemplate) return null;
+    const loreCacheConfigured =
+        arg.db.promptSettings?.loreCacheMode === "split" || arg.db.promptSettings?.loreCacheMode === "snapshot";
+    let usesDynamicContent = arg.usesDynamicContent;
+    if (usesDynamicContent === undefined) {
+        const memoryAlgorithm = arg.chat ? chatMemoryAlgorithm(arg.db, arg.chat) : arg.db.memoryAlgorithmType;
+        const memoryOwner = arg.owner ?? arg.char;
+        const structuredActive =
+            memoryAlgorithm === STRUCTURED_MEMORY_ALGORITHM &&
+            ((arg.chat && memoryOwner ? chatMemoryEnabled(arg.chat, memoryOwner, arg.db) : false) ||
+                arg.memoryTrimEnabled === true);
+        usesDynamicContent = structuredActive || loreCacheConfigured;
+    }
+    const mismatch = checkDynamicSlotPreference({
+        preferDynamicSlot: arg.db.preferDynamicSlot !== false,
+        promptTemplate: usingPromptTemplate ? arg.db.promptTemplate : null,
+        ignoreDynamicSlotPreference: arg.db.promptSettings?.ignoreDynamicSlotPreference,
+        usesDynamicContent,
+    });
+    if (!mismatch) return null;
+    const subject = arg.presetName ? `The prompt preset "${arg.presetName}"` : "This prompt preset";
+    return {
+        type: "alert",
+        code: "dynamicSlotPreferenceMismatch",
+        error:
+            mismatch === "missing"
+                ? `${subject} has no Dynamic Content item, which conflicts with the 'Prefer Dynamic Content slot' setting. Add a Dynamic Content item to the prompt template or opt out in Prompt Settings.`
+                : `${subject} has a Dynamic Content item, which conflicts with the 'Prefer Dynamic Content slot' setting being turned off. Remove the Dynamic Content item or opt out in Prompt Settings.`,
+    };
+}
+
+/**
  * Assembles each speaker's round after `server/src/prompt/runner.ts` locks a continued message.
  * When input processing applies, it runs on the admitted preset before the picked presetChain is applied.
  */
@@ -1396,35 +1468,20 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             { type: "postEverything" },
         ];
     }
-    const templateHasDynamicSlot = presetTemplateInEffect && hasDynamicSlot(promptTemplate);
+    const templateHasDynamicSlot = effectiveTemplateHasDynamicSlot(db, currentChar);
     const loreCacheConfigured =
-        presetTemplateInEffect &&
-        (db.promptSettings?.loreCacheMode === "split" || db.promptSettings?.loreCacheMode === "snapshot");
+        db.promptSettings?.loreCacheMode === "split" || db.promptSettings?.loreCacheMode === "snapshot";
     const dynamicSlotMismatchAlert = (
         usesDynamicContent: boolean,
-    ): { type: "alert"; error: string; code: GenerationErrorCode } | null => {
-        if (utilityBotTemplate) return null;
-        const mismatch = checkDynamicSlotPreference({
-            preferDynamicSlot: db.preferDynamicSlot !== false,
-            promptTemplate: usingPromptTemplate ? promptTemplate : null,
-            ignoreDynamicSlotPreference: db.promptSettings?.ignoreDynamicSlotPreference,
-            usesDynamicContent,
-        });
-        if (!mismatch) return null;
-        return {
-            type: "alert",
-            code: "dynamicSlotPreferenceMismatch",
-            error:
-                mismatch === "missing"
-                    ? "This prompt preset has no Dynamic Content item, which conflicts with the 'Prefer Dynamic Content slot' setting. Add a Dynamic Content item to the prompt template or opt out in Prompt Settings."
-                    : "This prompt preset has a Dynamic Content item, which conflicts with the 'Prefer Dynamic Content slot' setting being turned off. Remove the Dynamic Content item or opt out in Prompt Settings.",
-        };
-    };
-    const earlyMemoryAlgorithm = chatMemoryAlgorithm(db, currentChat);
-    const earlyStructuredMemory =
-        earlyMemoryAlgorithm === STRUCTURED_MEMORY_ALGORITHM &&
-        (chatMemoryEnabled(currentChat, nowChatroom, db) || host.memoryTrim.enabled());
-    const earlyDynamicMismatch = dynamicSlotMismatchAlert(earlyStructuredMemory || loreCacheConfigured);
+    ): { type: "alert"; error: string; code: GenerationErrorCode } | null =>
+        checkServerDynamicSlotMismatch({ db, char: currentChar, chat: currentChat, usesDynamicContent });
+    const earlyDynamicMismatch = checkServerDynamicSlotMismatch({
+        db,
+        char: currentChar,
+        owner: nowChatroom,
+        chat: currentChat,
+        memoryTrimEnabled: host.memoryTrim.enabled(),
+    });
     if (earlyDynamicMismatch) {
         return earlyDynamicMismatch;
     }
@@ -1567,8 +1624,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
     /**
      * With `promptSettings.loreCacheMode` in effect: where the card-bound entries go, and their counts
-     * from the first template pass. Null when the setting is off or does not apply, and once a prompt
-     * without a `dynamic` card turns out to have no user turn.
+     * from the first template pass. Null when the setting is off or does not apply.
      */
     let lorePlaced: LorePlaced | null = null;
     // `promptSettings` belongs to the template, so it is read only with the preset's template in effect.
@@ -2687,7 +2743,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
 
     const implicitPrefix = new Set(
         promptTemplate && !supaMemoryCardUsed && structuredMemory
-            ? unformated.chats.filter((chat) => prefixMemoryEntries.has(chat))
+            ? unformated.chats.filter((chat) =>
+                  templateHasDynamicSlot ? prefixMemoryEntries.has(chat) : memoryEntries.has(chat),
+              )
             : [],
     );
     /**

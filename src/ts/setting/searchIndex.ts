@@ -55,7 +55,12 @@ import {
     memoryTopItems,
 } from "./memorySettingsData";
 import { modelAdditionalParamsItems, modelSettingsItems, modelSettingsSections } from "./modelSettingsData";
-import { promptCacheGlobalItems, promptSettingsItems, promptSettingsSections } from "./promptSettingsData";
+import {
+    promptCacheGlobalItems,
+    promptCacheSections,
+    promptSettingsItems,
+    promptSettingsSections,
+} from "./promptSettingsData";
 import {
     translationSettingsHeader,
     translationSettingsItems,
@@ -187,7 +192,7 @@ placeSections(modelSettingsSections, { menu: MODEL_SETTINGS_MENU });
 placeItems(modelParameterItems, { menu: MODEL_PROFILES_SETTINGS_MENU });
 placeItems(chatFormatSettingsItems, { menu: MODEL_PROFILES_SETTINGS_MENU, opener: "profile.chatFormat" });
 placeItems(allBasicParameterItems, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PARAMETERS_TAB });
-placeItems(promptCacheGlobalItems, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PARAMETERS_TAB });
+placeSections(promptCacheSections, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PARAMETERS_TAB });
 placeSections(promptSettingsSections, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_OTHERS_TAB });
 placeItems(memoryTopItems, { menu: MEMORY_SETTINGS_MENU });
 placeItems(memorySupaMemoryItems, { menu: MEMORY_SETTINGS_MENU, available: supaMemoryBranch });

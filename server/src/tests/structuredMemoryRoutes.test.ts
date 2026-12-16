@@ -1199,6 +1199,63 @@ it("returns the saved scene without a token budget when another listed page disa
     }
 });
 
+it("counts saved scene requiredTokens with split character tiers when the active template has a dynamic slot", async () => {
+    const s = await server();
+    bindChat(s);
+    const registry = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const profiles = registry.get("modelProfiles")!;
+    const current = s.store.get(profiles, "main")!;
+    s.store.put(
+        profiles,
+        "main",
+        (current.data as object[]).map((profile) => ({ ...profile, modelId: "reverse_proxy", customTokenizer: "tik" })),
+        current.revision,
+    );
+    const scene = {
+        ...page("scene", "Harbor"),
+        type: "scene" as const,
+        title: "Scene",
+        contextMode: "always" as const,
+    };
+    const multiTierChar = {
+        ...page("ada", "Ada"),
+        type: "character" as const,
+        contextMode: "always" as const,
+        sections: [
+            { heading: "identity", body: "Harbor archivist", provenance: [], sources: [], locked: false, updatedAt: 1 },
+            {
+                heading: "currentState",
+                body: "Watching the tide",
+                provenance: [],
+                sources: [],
+                locked: false,
+                updatedAt: 1,
+            },
+        ],
+    };
+    s.write({ pages: [scene, multiTierChar] });
+    const route = `${base}/records/pages/scene?sceneBudget=1`;
+    const combinedBudget = (await answer(await s.request(route))) as { sceneBudget: { requiredTokens: number } };
+    const presetsKind = registry.get("presets")!;
+    const presetsRec = s.store.get(presetsKind, "main")!;
+    s.store.put(
+        presetsKind,
+        "main",
+        (presetsRec.data as Record<string, unknown>[]).map((preset) => ({
+            ...preset,
+            promptTemplate: [
+                { type: "lorebook" },
+                { type: "chat", rangeStart: 0, rangeEnd: -1 },
+                { type: "dynamic" },
+                { type: "chat", rangeStart: -1, rangeEnd: "end" },
+            ],
+        })),
+        presetsRec.revision,
+    );
+    const splitBudget = (await answer(await s.request(route))) as { sceneBudget: { requiredTokens: number } };
+    expect(splitBudget.sceneBudget.requiredTokens).toBeGreaterThan(combinedBudget.sceneBudget.requiredTokens);
+});
+
 it("aborts scene-budget token counting with the request signal", async () => {
     const entered = deferred<AbortSignal | undefined>();
     const count: tokenCounters.TokenCounter["count"] = async (_text, _scope, signal) => {

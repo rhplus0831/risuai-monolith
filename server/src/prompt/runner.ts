@@ -59,7 +59,6 @@ import { responseRejection } from "../../../shared/llm/responseChecks.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { oocTail, oocToggleValues } from "../../../shared/ooc.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
-import { hasDynamicSlot } from "../../../shared/prompt.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -123,6 +122,8 @@ import {
     type AssemblyMemoryRun,
     type MemoryTaskHandOff,
     assemblePrompt,
+    checkServerDynamicSlotMismatch,
+    effectiveTemplateHasDynamicSlot,
     getGenerationModelString,
 } from "./assemble.ts";
 import { type EmbeddingEnv, postJson } from "./embeddings.ts";
@@ -429,6 +430,28 @@ async function runSend(
             const picked = scopeWithPreset(scope, found);
             admitProviderModels(picked, job.hooks.providers);
             chain = { scope: picked, presetId: found.id };
+        }
+    }
+
+    // Refuse dynamic-slot preference mismatches before destructive reroll removal, input triggers, or
+    // appending a user message. `assemblePrompt` rechecks later for runtime changes (such as trim-
+    // activated memory).
+    if (!preview && (!chain || "scope" in chain)) {
+        const effectiveScope = chain && "scope" in chain ? chain.scope : scope;
+        const effectivePresetId = chain && "scope" in chain ? chain.presetId : job.context.presetId;
+        const effectivePresetName = effectivePresetId
+            ? effectiveScope.db.botPresets.find((preset) => preset.id === effectivePresetId)?.name
+            : undefined;
+        const effectiveChat = scopeChat(effectiveScope);
+        const effectiveChar = resolveEffectiveCharacter(store, kinds, characterId, effectiveChat)?.character ?? owner;
+        const earlyMismatch = checkServerDynamicSlotMismatch({
+            db: effectiveScope.db,
+            char: effectiveChar,
+            chat: effectiveChat,
+            presetName: effectivePresetName,
+        });
+        if (earlyMismatch) {
+            throw new SendError(earlyMismatch.error, { stage: "assembly", code: earlyMismatch.code });
         }
     }
 
@@ -1606,15 +1629,13 @@ async function runSpeaker(arg: {
                 chatAdditionalTokens: arg.chatAdditonalTokens,
             });
         const preview = job.kind === "preview" || job.kind === "previewPrompt";
-        const usingPresetTemplate =
-            !!db.promptTemplate && !(currentChar.utilityBot && !db.promptSettings?.utilOverride);
         const placementScope: PlacementScopeKey = {
             chaId: characterId,
             chatId,
             epoch: store.epoch(),
             settingsFingerprint: memorySettingsFingerprint(scope),
             modelKey: getGenerationModelString(db),
-            useDynamicSlot: usingPresetTemplate && hasDynamicSlot(db.promptTemplate),
+            useDynamicSlot: effectiveTemplateHasDynamicSlot(db, currentChar),
         };
         // The lore snapshot of this chat, model and greeting: entries with `@@is_greeting` belong to one
         // greeting, so two greetings never share a card.

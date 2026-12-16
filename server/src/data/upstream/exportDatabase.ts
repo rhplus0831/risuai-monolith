@@ -180,6 +180,7 @@ const METATRON_ONLY_SETTINGS = [
     "sendKeyDesktop",
     "sendKeyMobile",
     "assumedCacheMinutes",
+    "preferDynamicSlot",
     "credentials",
     "modelPresets",
     "modelProfiles",
@@ -410,6 +411,9 @@ export function buildUpstreamDatabase(
         upstreamPreset(preset, modelPreset, profiles, mainProfile, db.openAIKey, keys.proxyKey),
     );
     forwardSelectedPreset(db, promptPresets, promptPreset, modelPreset, profiles);
+    if (isPlainObject(db.promptSettings)) {
+        delete db.promptSettings.ignoreDynamicSlotPreference;
+    }
 
     // Personas.
     for (const entry of personas) {
@@ -629,6 +633,9 @@ function upstreamPreset(
         if (!PROMPT_ONLY_FIELDS.has(field)) {
             out[field] = plainClone(presetFieldValue(record, field));
         }
+    }
+    if (isPlainObject(out.promptSettings)) {
+        delete out.promptSettings.ignoreDynamicSlotPreference;
     }
     for (const field of ["aiModel", "subModel", "seperateModels", "seperateModelsForAxModels"] as const) {
         out[field] = plainClone(modelPresetRootValue(modelPreset, profiles, field));

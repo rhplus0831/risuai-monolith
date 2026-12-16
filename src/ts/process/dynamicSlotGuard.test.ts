@@ -115,10 +115,83 @@ describe("dynamicSlotGuard", () => {
         expect(refused).toBe(true);
         expect(mocks.openSetting).toHaveBeenCalledWith(
             expect.objectContaining({
-                label: language.parametersAndCache,
-                target: expect.objectContaining({ tab: 1 }),
+                kind: "section",
+                id: "prompt.cache",
+                label: language.promptCacheSection.title,
+                target: expect.objectContaining({ tab: 1, sectionId: "prompt.cache" }),
             }),
         );
+    });
+
+    it("detects missing mismatch for lore-only legacy presets with no template and omits auto-insert", async () => {
+        const ref = seedChat({
+            preferDynamicSlot: true,
+            structuredMemory: false,
+            promptTemplate: undefined,
+            promptSettings: { loreCacheMode: "snapshot" },
+        });
+        expect(findDynamicSlotMismatch(ref)?.mismatch).toBe("missing");
+
+        mocks.alertSelect.mockResolvedValue("0");
+        const refused = await refuseDynamicSlotMismatch(ref);
+        expect(refused).toBe(false);
+        // Without a template, option 0 is opt-out (auto-insert is omitted).
+        expect(mocks.alertSelect.mock.calls[0]?.[0]).not.toContain(language.promptCacheSection.mismatchInsertAction);
+        expect(settings.presets[0].promptSettings.ignoreDynamicSlotPreference).toBe(true);
+    });
+
+    it("omits auto-insert for positive-start chat ranges that cannot be safely split", async () => {
+        const ref = seedChat({
+            preferDynamicSlot: true,
+            promptTemplate: [
+                { type: "lorebook" },
+                { type: "chat", rangeStart: 0, rangeEnd: 1 },
+                { type: "chat", rangeStart: 1, rangeEnd: "end" },
+            ],
+        });
+        expect(findDynamicSlotMismatch(ref)?.mismatch).toBe("missing");
+        mocks.alertSelect.mockResolvedValue("2"); // Cancel (after optOut, openSettings)
+        const refused = await refuseDynamicSlotMismatch(ref);
+        expect(refused).toBe(true);
+        expect(mocks.alertSelect.mock.calls[0]?.[0]).not.toContain(language.promptCacheSection.mismatchInsertAction);
+    });
+
+    it("aborts without mutating a stale preset if binding changes while the dialog is open", async () => {
+        const ref = seedChat({
+            preferDynamicSlot: true,
+            promptTemplate: [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
+        });
+        settings.presets.push({
+            ...settings.presets[0],
+            id: "p2",
+            name: "Other Preset",
+            promptTemplate: [
+                { type: "lorebook" },
+                { type: "chat", rangeStart: 0, rangeEnd: -1 },
+                { type: "dynamic" },
+                { type: "chat", rangeStart: -1, rangeEnd: "end" },
+            ],
+        });
+        mocks.alertSelect.mockImplementation(async () => {
+            // Simulate another tab rebinding the chat to p2 while the dialog is open.
+            const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+            setChatMeta(ref, { promptPresetId: "p2" });
+            return "1"; // optOut
+        });
+
+        const refused = await refuseDynamicSlotMismatch(ref);
+        expect(refused).toBe(true);
+        expect(settings.presets[0].promptSettings.ignoreDynamicSlotPreference).toBeUndefined();
+    });
+
+    it("returns null when a pinned character version snapshot is unresolved rather than falling back to head", async () => {
+        const ref = seedChat({
+            preferDynamicSlot: true,
+            promptTemplate: [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
+        });
+        const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+        setChatMeta(ref, { characterVersionId: "unloaded-pin-v1" });
+        expect(findDynamicSlotMismatch(ref)).toBeNull();
     });
 
     it("skips mismatch checks when neither Structured Memory nor Lorebook cache is active", () => {

@@ -26,7 +26,12 @@ import {
     memoryTopItems,
 } from "./memorySettingsData";
 import { modelAdditionalParamsItems, modelSettingsItems, modelSettingsSections } from "./modelSettingsData";
-import { promptSettingsItems, promptSettingsSections } from "./promptSettingsData";
+import {
+    promptCacheGlobalItems,
+    promptCacheSections,
+    promptSettingsItems,
+    promptSettingsSections,
+} from "./promptSettingsData";
 import { itemsById } from "./sections";
 import { storageSettingsHeader, storageSettingsItems, storageSettingsSections } from "./storageSettingsData";
 import {
@@ -91,9 +96,9 @@ const PAGES: SectionedPage[] = [
     },
     {
         name: "prompt",
-        leaves: [promptSettingsItems],
+        leaves: [promptCacheGlobalItems, promptSettingsItems],
         header: [],
-        sections: promptSettingsSections,
+        sections: [...promptCacheSections, ...promptSettingsSections],
     },
     {
         name: "memory",

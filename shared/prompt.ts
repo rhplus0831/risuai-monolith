@@ -32,17 +32,32 @@ export type PromptSettings = {
     ignoreDynamicSlotPreference?: boolean;
 };
 
+function isPromptItem(item: unknown): item is PromptItem {
+    return item !== null && typeof item === "object" && typeof (item as { type?: unknown }).type === "string";
+}
+
+function findTrailingSplittableEndChat(template: readonly PromptItem[]): number {
+    for (let i = template.length - 1; i >= 0; i--) {
+        const item = template[i];
+        if (!isPromptItem(item)) continue;
+        if (item.type === "chat" && (item.rangeEnd === "end" || item.rangeStart === -1000)) {
+            return item.rangeStart <= 0 ? i : -1;
+        }
+    }
+    return -1;
+}
+
 /** Whether `template` declares at least one `dynamic` slot item. */
 export function hasDynamicSlot(template: readonly PromptItem[] | null | undefined): boolean {
-    return Array.isArray(template) && template.some((item) => item.type === "dynamic");
+    return Array.isArray(template) && template.some((item) => isPromptItem(item) && item.type === "dynamic");
 }
 
 /** Whether `template` places its first `dynamic` slot before its first `chat` item (breaks history caching). */
 export function dynamicSlotBeforeChat(template: readonly PromptItem[] | null | undefined): boolean {
     if (!Array.isArray(template)) return false;
-    const firstDynamic = template.findIndex((item) => item.type === "dynamic");
+    const firstDynamic = template.findIndex((item) => isPromptItem(item) && item.type === "dynamic");
     if (firstDynamic === -1) return false;
-    const firstChat = template.findIndex((item) => item.type === "chat");
+    const firstChat = template.findIndex((item) => isPromptItem(item) && item.type === "chat");
     return firstChat !== -1 && firstDynamic < firstChat;
 }
 
@@ -72,26 +87,31 @@ export function checkDynamicSlotPreference(arg: {
 }
 
 /**
+ * Whether `insertDynamicSlotBeforeLastTurn` can safely place a `dynamic` slot right before the final
+ * turn without altering short-history behavior or placing dynamic text after trailing cards.
+ * Requires no existing `dynamic` slot and a trailing end-covering `chat` item with `rangeStart <= 0`.
+ */
+export function canInsertDynamicSlotBeforeLastTurn(template: readonly PromptItem[] | null | undefined): boolean {
+    if (!Array.isArray(template) || hasDynamicSlot(template)) {
+        return false;
+    }
+    return findTrailingSplittableEndChat(template) !== -1;
+}
+
+/**
  * Inserts a `dynamic` slot immediately before the final chat message in `template`.
  * Splits the trailing `chat` item around `-1` when it covers more than the last message.
+ * Returns an unchanged copy if a `dynamic` slot already exists or no safe split point exists.
  */
 export function insertDynamicSlotBeforeLastTurn(template: readonly PromptItem[]): PromptItem[] {
-    if (hasDynamicSlot(template)) {
+    if (!Array.isArray(template) || hasDynamicSlot(template)) {
+        return Array.isArray(template) ? [...template] : [];
+    }
+    const lastEndChat = findTrailingSplittableEndChat(template);
+    if (lastEndChat === -1) {
         return [...template];
     }
     const next = [...template];
-    let lastEndChat = -1;
-    for (let i = next.length - 1; i >= 0; i--) {
-        const item = next[i];
-        if (item.type === "chat" && (item.rangeEnd === "end" || item.rangeStart === -1000)) {
-            lastEndChat = i;
-            break;
-        }
-    }
-    if (lastEndChat === -1) {
-        next.push({ type: "dynamic" });
-        return next;
-    }
     const card = next[lastEndChat] as PromptItemChat;
     if (card.rangeStart === -1) {
         next.splice(lastEndChat, 0, { type: "dynamic" });
@@ -107,17 +127,13 @@ export function insertDynamicSlotBeforeLastTurn(template: readonly PromptItem[])
         );
         return next;
     }
-    if (card.rangeStart < -1) {
-        next.splice(
-            lastEndChat,
-            1,
-            { ...card, rangeStart: card.rangeStart, rangeEnd: -1 },
-            { type: "dynamic" },
-            { ...card, rangeStart: -1, rangeEnd: "end" },
-        );
-        return next;
-    }
-    next.splice(lastEndChat, 0, { type: "dynamic" });
+    next.splice(
+        lastEndChat,
+        1,
+        { ...card, rangeStart: card.rangeStart, rangeEnd: -1 },
+        { type: "dynamic" },
+        { ...card, rangeStart: -1, rangeEnd: "end" },
+    );
     return next;
 }
 
@@ -138,7 +154,9 @@ export function loreCacheApplies(template: readonly PromptItem[] | null | undefi
     let firstChat = -1;
     let firstDynamic = -1;
     for (let i = 0; i < template.length; i++) {
-        const type = template[i].type;
+        const item = template[i];
+        if (!isPromptItem(item)) continue;
+        const type = item.type;
         if (type === "cache") {
             return false;
         }
@@ -207,7 +225,7 @@ export interface PromptItemCache {
 /**
  * Where the text that can change on every send goes, kept apart so the prompt in front of it stays
  * cacheable: the lorebook cache's tail, then Structured Memory's volatile part. Only a template's first
- * one counts. Without one, that text goes right before the latest user turn.
+ * one counts. Without one, dynamic splitting and lorebook prompt caching stay off.
  */
 export interface PromptItemDynamic {
     type: "dynamic";

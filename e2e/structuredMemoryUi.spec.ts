@@ -5,7 +5,8 @@ import type { CustomModel, Message } from "../shared/database.ts";
 import { createHypaV3Preset } from "../shared/hypaV3Presets.ts";
 import { LLMFlags, LLMFormat, LLMTokenizer } from "../shared/llm.ts";
 import type { HypaV3Preset } from "../shared/memory.ts";
-import { normalizeModelPreset, normalizeModelProfile } from "../shared/presets.ts";
+import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../shared/presets.ts";
+import { prebuiltPresets } from "../shared/presetTemplates.ts";
 import { SECTION_FIELDS } from "../shared/sections.ts";
 import {
     CHARACTER_SECTION_SLOTS,
@@ -143,6 +144,13 @@ async function withChat(
         const profile = normalizeModelProfile({ name: model.name, modelId: model.id, maxContext: 16_000 });
         const slot = { profileId: profile.id };
         const preset = normalizeModelPreset({ name: model.name, mainSlot: slot, subSlot: slot });
+        const promptPreset = normalizePreset(
+            {
+                ...prebuiltPresets.OAI2,
+                name: "Harbor prompt",
+            },
+            { id: randomUUID() },
+        );
         const memoryPreset = createHypaV3Preset("Harbor memory", options.memorySettings);
         const settings = [
             [
@@ -156,6 +164,7 @@ async function withChat(
                     contextMeter: true,
                 },
             ],
+            ["presets", presets, [...presets.data, promptPreset]],
             ["modelPresets", models, [...models.data, preset]],
             ["modelProfiles", profiles, [...profiles.data, profile]],
             ["customModels", custom, [...custom.data, model]],
@@ -204,7 +213,7 @@ async function withChat(
                                 note: "",
                                 localLore: [],
                                 modelPresetId: preset.id,
-                                promptPresetId: presets.data[0].id,
+                                promptPresetId: promptPreset.id,
                                 bindedPersona: personas.data[0].id,
                                 memoryPresetId: memoryPreset.id,
                                 memoryMode: "structuredMemory",

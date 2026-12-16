@@ -155,6 +155,21 @@ describe("lorebook prompt cache", () => {
         expect(loreCacheApplies(template)).toBe(false);
     });
 
+    it("refuses lore-only legacy presets with no template when preferDynamicSlot is on and not opted out", async () => {
+        const ctx = assembly([keyword], {
+            template: null,
+            promptSettings: { loreCacheMode: "snapshot" },
+            db: { preferDynamicSlot: true },
+        });
+        const res = await assemblePrompt(ctx.host, {
+            chatAdditonalTokens: 3,
+            continue: false,
+            generationId: "lore-legacy-mismatch",
+            stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+        });
+        expect(res).toMatchObject({ type: "alert", code: "dynamicSlotPreferenceMismatch" });
+    });
+
     it("uses the preset only when it overrides the utility bot template", async () => {
         const character = { utilityBot: true };
         await expectOff({ character });

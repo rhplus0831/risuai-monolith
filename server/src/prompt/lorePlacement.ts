@@ -8,9 +8,8 @@ import { DEFAULT_PLACEMENT_POLICY, lineHash } from "./memory/structured/placemen
  * Where the lorebook entries of a `lorebook` card go when `PromptSettings.loreCacheMode` is in effect.
  * A keyword that turns an entry on or off changes the card, and with it everything a provider cached
  * after the card. Entries that can come and go are therefore sent in one entry (the tail) at the
- * template's `dynamic` card, or without one right before the latest user turn, where a change costs
- * only their own tokens. `"snapshot"` also keeps the card as the last send built it, entries that
- * turned off included, until the cache is lost anyway.
+ * template's `dynamic` card, where a change costs only their own tokens. `"snapshot"` also keeps the
+ * card as the last send built it, entries that turned off included, until the cache is lost anyway.
  *
  * The placement functions are pure: none reads or writes state, and no entry is rendered here, since
  * rendering spends the job's CBS allowance and assembly rendered each once. The one piece of state is

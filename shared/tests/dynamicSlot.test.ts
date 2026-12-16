@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+    canInsertDynamicSlotBeforeLastTurn,
     checkDynamicSlotPreference,
     dynamicSlotBeforeChat,
     hasDynamicSlot,
@@ -106,6 +107,39 @@ describe("dynamic slot helpers", () => {
             lastTurn,
         ]);
         expect(insertDynamicSlotBeforeLastTurn([lore, beforeLast, dynamic, lastTurn])).toEqual([
+            lore,
+            beforeLast,
+            dynamic,
+            lastTurn,
+        ]);
+
+        // Positive rangeStart or templates without an end-covering chat card decline unsafe auto-insertion.
+        const positiveSplit: PromptItem[] = [
+            lore,
+            { type: "chat", rangeStart: 0, rangeEnd: 1 },
+            { type: "chat", rangeStart: 1, rangeEnd: "end" },
+        ];
+        expect(canInsertDynamicSlotBeforeLastTurn(positiveSplit)).toBe(false);
+        expect(insertDynamicSlotBeforeLastTurn(positiveSplit)).toEqual(positiveSplit);
+
+        const noEndChat: PromptItem[] = [lore, { type: "chat", rangeStart: 0, rangeEnd: 2 }];
+        expect(canInsertDynamicSlotBeforeLastTurn(noEndChat)).toBe(false);
+        expect(insertDynamicSlotBeforeLastTurn(noEndChat)).toEqual(noEndChat);
+
+        expect(canInsertDynamicSlotBeforeLastTurn([lore, fullChat])).toBe(true);
+        expect(canInsertDynamicSlotBeforeLastTurn([lore, beforeLast, dynamic, lastTurn])).toBe(false);
+    });
+
+    it("tolerates malformed null or non-object template entries without throwing", () => {
+        const malformed = [null, undefined, 42, lore, fullChat] as unknown as PromptItem[];
+        expect(hasDynamicSlot(malformed)).toBe(false);
+        expect(dynamicSlotBeforeChat(malformed)).toBe(false);
+        expect(loreCacheApplies(malformed)).toBe(false);
+        expect(canInsertDynamicSlotBeforeLastTurn(malformed)).toBe(true);
+        expect(insertDynamicSlotBeforeLastTurn(malformed)).toEqual([
+            null,
+            undefined,
+            42,
             lore,
             beforeLast,
             dynamic,

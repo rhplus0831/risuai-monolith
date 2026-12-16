@@ -41,7 +41,7 @@ import { displaySettingsSections } from "./displaySettingsData.svelte";
 import { interactionSettingsSections } from "./interactionSettingsData";
 import { memorySettingsSections } from "./memorySettingsData";
 import { modelSettingsSections } from "./modelSettingsData";
-import { promptSettingsSections } from "./promptSettingsData";
+import { promptCacheSections, promptSettingsSections } from "./promptSettingsData";
 import {
     getFullSettingsData,
     searchSettings,
@@ -63,6 +63,7 @@ const ALL_SECTIONS = [
     ...translationSettingsSections,
     ...displaySettingsSections,
     ...modelSettingsSections,
+    ...promptCacheSections,
     ...promptSettingsSections,
     ...memorySettingsSections,
 ];

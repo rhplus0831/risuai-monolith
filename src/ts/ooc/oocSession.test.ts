@@ -201,7 +201,7 @@ describe("OOC questions", () => {
             kind: "preview",
             label: "send",
             context: { oocExchangeId: id },
-            callerErrorCodes: ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead"],
+            callerErrorCodes: ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead", "dynamicSlotPreferenceMismatch"],
         });
         expect(io.request).not.toHaveBeenCalled();
         const writes = acknowledge();
@@ -1470,5 +1470,54 @@ describe("OOC auxiliary plugin admission", () => {
         expect(io.job).not.toHaveBeenCalled();
         expect(io.request).not.toHaveBeenCalled();
         expect(io.authFetch).not.toHaveBeenCalled();
+    });
+
+    it("keeps a saved partial answer when dynamicSlotPreferenceMismatch refuses a retry", async () => {
+        await prepareRoute("preview job");
+        const stream = streamAnswer();
+        const run = m.ooc.askOoc(ref, "Explain the scene");
+        await settle();
+        stream.controller.enqueue({ "0": "Partial OOC answer" });
+        await settle();
+        m.ooc.stopOoc(ref);
+        await run;
+        const id = onlyExchange().id;
+        expect(partialDrafts()).toHaveLength(1);
+        expect(m.ooc.readOocState(ref).streamingText).toBe("Partial OOC answer");
+        const partials = partialDrafts().map((key) => [key, localStorage.getItem(key)]);
+        const before = plain(stored());
+        acknowledge();
+
+        // Server preview refusal with dynamicSlotPreferenceMismatch must preserve the recoverable partial.
+        io.job.mockResolvedValueOnce({
+            outcome: "started",
+            terminal: {
+                type: "error",
+                epoch: "epoch",
+                status: 400,
+                reason: "failed",
+                message: "Dynamic slot mismatch",
+                code: "dynamicSlotPreferenceMismatch",
+            },
+        });
+        io.request.mockClear();
+        const { language } = await import("src/lang");
+        expect(await m.ooc.retryOoc(ref, id)).toEqual({
+            status: "failed",
+            error: {
+                kind: "dynamicSlotPreferenceMismatch",
+                message: language.ooc.dynamicSlotPreferenceMismatch,
+                exchangeId: id,
+            },
+        });
+        expect(m.ooc.readOocState(ref)).toMatchObject({
+            busy: false,
+            streamingExchangeId: id,
+            streamingText: "Partial OOC answer",
+            error: { kind: "dynamicSlotPreferenceMismatch" },
+        });
+        expect(partialDrafts().map((key) => [key, localStorage.getItem(key)])).toEqual(partials);
+        expect(plain(stored())).toEqual(before);
+        expect(io.request).not.toHaveBeenCalled();
     });
 });

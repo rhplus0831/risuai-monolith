@@ -873,4 +873,60 @@ describe("prompt runner and app memory placement commit timing", () => {
             expect(serialized).not.toContain("ferryman");
         }
     });
+
+    it("refuses dynamicSlotPreferenceMismatch before mutating chat history and names the effective preset", async () => {
+        const { chaId, chatId } = await seedStructuredChat();
+        const readChat = async () =>
+            (
+                await api("/api/resources/read", {
+                    method: "POST",
+                    body: JSON.stringify({ chats: [{ characterId: chaId, id: chatId }] }),
+                })
+            ).body.chats[0];
+        const beforeChat = await readChat();
+        const presetsRec = await single("presets");
+        const currentPresets = presetsRec.data as Record<string, any>[];
+        const noDynamicPreset = {
+            ...currentPresets[0],
+            id: "preset-no-dynamic",
+            name: "Legacy No-Dynamic",
+            promptTemplate: [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
+            promptSettings: {
+                ...(currentPresets[0]?.promptSettings ?? {}),
+                ignoreDynamicSlotPreference: false,
+            },
+        };
+        const writeRes = await batch({
+            ops: [
+                {
+                    kind: "presets",
+                    id: "main",
+                    baseRevision: presetsRec.revision,
+                    data: [...currentPresets, noDynamicPreset],
+                },
+            ],
+            chats: [
+                {
+                    characterId: chaId,
+                    chatId,
+                    baseRevision: beforeChat.revision,
+                    ops: [{ op: "meta", set: { promptPresetId: "preset-no-dynamic" } }],
+                },
+            ],
+        });
+        expect(writeRes.status, JSON.stringify(writeRes.body)).toBe(200);
+
+        const terminal = await runJob("send", chaId, {
+            input: "Should not be appended.",
+            presetId: "preset-no-dynamic",
+        });
+        expect(terminal).toMatchObject({
+            type: "error",
+            code: "dynamicSlotPreferenceMismatch",
+            message: expect.stringContaining("Legacy No-Dynamic"),
+        });
+        // Chat history must remain untouched: no user message appended on refusal.
+        const afterChat = await readChat();
+        expect(afterChat.data.message).toEqual(beforeChat.data.message);
+    });
 });

@@ -767,6 +767,7 @@ describe("structured memory cache diagnostics", () => {
             });
             expect(combined.conditions.useDynamicSlot).toBe(false);
             expect(combined.turns).toHaveLength(3);
+            expect(combined.turns.some((row) => row.trackedItems.length > 0)).toBe(true);
             expect(combined.turns.every((row) => row.trackedItems.every((item) => item.part === "prefix"))).toBe(true);
         });
 

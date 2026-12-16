@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseContextReport } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
-import { insertDynamicSlotBeforeLastTurn } from "../../../shared/prompt.ts";
+import { hasDynamicSlot, insertDynamicSlotBeforeLastTurn } from "../../../shared/prompt.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { MemoryEvent, MemoryFact, MemoryPage } from "../../../shared/structuredMemory.ts";
@@ -170,7 +170,10 @@ function structuredAssembly(
     };
     const wantDynamic = options.useDynamicSlot ?? true;
     const baseTemplate = options.template ?? [{ type: "memory" as const }, CHAT_CARD];
-    const template = wantDynamic ? insertDynamicSlotBeforeLastTurn(baseTemplate) : options.template;
+    let template = wantDynamic ? insertDynamicSlotBeforeLastTurn(baseTemplate) : options.template;
+    if (wantDynamic && Array.isArray(template) && !hasDynamicSlot(template)) {
+        template = [...template, { type: "dynamic" as const }];
+    }
     return contextAssembly({
         ...options,
         template,
@@ -1832,5 +1835,39 @@ describe("structured memory raw history buffer and final token recheck", () => {
         // No automatic marker covers the volatile entry or anything behind it.
         expect(markedIndexes(formated).filter((index) => index >= 3 + before)).toEqual([]);
         expect(markedIndexes(formated).slice(0, 2)).toEqual([0, 1]);
+    });
+
+    it("preserves combined Structured Memory once without a dynamic or memory card across sliced and overlapping chat ranges", async () => {
+        const records = storedRecords({
+            pages: [makeSplitCharacter()],
+            stage: ["ada"],
+        });
+        const sliced = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records,
+            useDynamicSlot: false,
+            template: [plainCard("Stable rules"), chatRange(-1, "end")],
+            db: { automaticCachePoint: true, aiModel: "claude-sonnet-4-5-20250929" },
+        }).run();
+        const slicedJoined = sliced.texts.join("\n");
+        expect(slicedJoined).toContain("Harbor archivist");
+        expect(slicedJoined).toContain("Inspecting the sluice gate");
+        expect(slicedJoined.split("Harbor archivist")).toHaveLength(2);
+        // Combined card without dynamic slot is NOT marked as a cacheable prefix entry.
+        const memoryIndex = sliced.formated.findIndex((entry) => entry.content.includes("Harbor archivist"));
+        expect(memoryIndex).toBe(1);
+        expect(sliced.formated[memoryIndex].cachePoint).toBeUndefined();
+
+        const overlapping = await structuredAssembly({
+            greeting: "",
+            messages: fiveMessages,
+            records,
+            useDynamicSlot: false,
+            template: [plainCard("Stable rules"), CHAT_CARD, CHAT_CARD],
+            db: { automaticCachePoint: true, aiModel: "claude-sonnet-4-5-20250929" },
+        }).run();
+        const overlapJoined = overlapping.texts.join("\n");
+        expect(overlapJoined.split("Harbor archivist")).toHaveLength(2);
     });
 });

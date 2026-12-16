@@ -137,6 +137,8 @@ export const languageEnglish = {
         oocExchangeGone: "This OOC session exchange is no longer available.",
         oocAnchorGone: "The OOC session's anchor message is no longer available. Refresh the session to ask again.",
         oocMemoryAhead: "The chat's memory has moved past this OOC session segment. Refresh the session to ask again.",
+        dynamicSlotPreferenceMismatch:
+            "Resolve the prompt preset's Dynamic Content slot mismatch in Prompt Settings before asking in the OOC session.",
         saveFailed: "The OOC answer's save could not be confirmed. Copy the answer to keep it.",
         stopped: "The OOC session question was stopped. No answer was saved.",
         chatGone: "This chat was removed or replaced. The OOC session action could not be completed.",
@@ -520,7 +522,7 @@ export const languageEnglish = {
             "- Only the main model's connection applies.\n\n" +
             "A value that is too short can break a cache that is still alive, while one that is too long only misses a free rebuild. When unsure, a longer value is safer.",
         loreCacheMode:
-            "Sends keyword lorebook entries right before the latest message, or to the template's Dynamic Content item if it has one, so the cached part of the prompt stays the same when keywords turn entries on or off. Always-active entries stay in the template's Lorebook item.\n\n" +
+            "Sends keyword lorebook entries to the template's Dynamic Content item so the cached part of the prompt stays the same when keywords turn entries on or off. Always-active entries stay in the template's Lorebook item. Requires a Dynamic Content item placed after the Lorebook item.\n\n" +
             "Snapshot keeps the whole Lorebook item as it was last built, so only newly active entries are moved. It is rebuilt when the cache is likely gone anyway, and it can keep an entry in the prompt after its keyword is gone, until the next rebuild.\n\n" +
             "Moved entries read as more recent to the model. Claude models cache only with Automatic Cache Point on, so without it this setting saves nothing there.",
         halfStreaming:
@@ -5343,9 +5345,9 @@ export const languageEnglish = {
         statusBeforeChat:
             "Dynamic Content is placed before chat history, which invalidates chat prompt caching on every turn. Place it right before the final chat turn instead.",
         statusMismatchMissing:
-            "Conflicts with 'Prefer Dynamic Content slot' (ON). Add a Dynamic Content item or enable the opt-out below before sending.",
+            "Conflicts with 'Prefer Dynamic Content slot' (ON). Add a Dynamic Content item or enable the opt-out below before sending in chats that use Structured Memory or Lorebook prompt cache.",
         statusMismatchUnexpected:
-            "Conflicts with 'Prefer Dynamic Content slot' (OFF). Remove the Dynamic Content item or enable the opt-out below before sending.",
+            "Conflicts with 'Prefer Dynamic Content slot' (OFF). Remove the Dynamic Content item or enable the opt-out below before sending in chats that use Structured Memory or Lorebook prompt cache.",
         addDynamicSlot: "Insert Dynamic Content before final turn",
         openMemorySetting: "Open Memory setting",
         openPromptSettings: "Open Prompt settings",

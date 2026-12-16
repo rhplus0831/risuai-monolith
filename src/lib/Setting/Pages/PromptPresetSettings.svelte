@@ -24,6 +24,7 @@
     import { alertError } from "src/ts/alert";
     import { isBiasEntry } from "../../../../shared/presets.ts";
     import {
+        canInsertDynamicSlotBeforeLastTurn,
         dynamicSlotBeforeChat,
         hasDynamicSlot,
         insertDynamicSlotBeforeLastTurn,
@@ -127,6 +128,7 @@
     const preferDynamicSlot = $derived(settings.memoryTranslateMedia.preferDynamicSlot !== false);
     const presetHasTemplate = $derived(Array.isArray(editedPreset.promptTemplate));
     const presetHasDynamicSlot = $derived(hasDynamicSlot(editedPreset.promptTemplate));
+    const presetCanAutoInsertDynamic = $derived(canInsertDynamicSlotBeforeLastTurn(editedPreset.promptTemplate));
     const presetDynamicBeforeChat = $derived(dynamicSlotBeforeChat(editedPreset.promptTemplate));
     const presetPreferenceMismatch = $derived.by(() => {
         if (ignoreDynamicSlotPreference) return null;
@@ -135,7 +137,12 @@
         return null;
     });
     function addDynamicSlotToPreset() {
-        if (!Array.isArray(editedPreset.promptTemplate)) return;
+        if (
+            !Array.isArray(editedPreset.promptTemplate) ||
+            !canInsertDynamicSlotBeforeLastTurn(editedPreset.promptTemplate)
+        ) {
+            return;
+        }
         editedPreset.promptTemplate = insertDynamicSlotBeforeLastTurn(editedPreset.promptTemplate);
     }
     function openPreferDynamicSlotSetting() {
@@ -425,7 +432,11 @@
         <OobaSettings instructionMode={modelInfo.id === "ooba"} />
     {/if}
 
-    <div class="mt-6 flex flex-col border-t border-darkborderc pt-4" data-prompt-cache-section>
+    <div
+        class="mt-6 flex flex-col border-t border-darkborderc pt-4"
+        data-prompt-cache-section
+        data-settings-section="prompt.cache"
+    >
         <h3 class="text-lg font-semibold text-textcolor">{language.promptCacheSection.title}</h3>
         <div
             class="mt-2 flex flex-col gap-1.5 rounded-md border border-darkborderc bg-bgcolor/40 p-3 text-xs text-textcolor2"
@@ -453,7 +464,7 @@
                 </span>
             {/if}
             <div class="mt-1 flex flex-wrap items-center gap-2">
-                {#if presetHasTemplate && !presetHasDynamicSlot}
+                {#if presetCanAutoInsertDynamic}
                     <span data-add-dynamic-slot>
                         <Button size="sm" styled="outlined" onclick={addDynamicSlotToPreset}>
                             {language.promptCacheSection.addDynamicSlot}
@@ -476,8 +487,14 @@
         </div>
         <span class="mt-1 text-xs text-textcolor2">{language.promptCacheSection.ignorePreferenceHelp}</span>
 
-        <span class="mt-4 text-textcolor">{language.loreCacheMode.label} <Help key="loreCacheMode" /></span>
-        <SelectInput bind:value={() => loreCacheMode, setLoreCacheMode} data-lore-cache-mode>
+        <label class="mt-4 text-textcolor" for="prompt-lore-cache-mode"
+            >{language.loreCacheMode.label} <Help key="loreCacheMode" /></label
+        >
+        <SelectInput
+            id="prompt-lore-cache-mode"
+            bind:value={() => loreCacheMode, setLoreCacheMode}
+            data-lore-cache-mode
+        >
             <option value="">{language.loreCacheMode.off}</option>
             <option value="split">{language.loreCacheMode.split}</option>
             <option value="snapshot">{language.loreCacheMode.snapshot}</option>

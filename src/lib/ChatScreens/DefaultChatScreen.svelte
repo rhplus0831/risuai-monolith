@@ -1431,6 +1431,12 @@
         if (refused()) {
             return;
         }
+        const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
+        if (!continueResponse && ref.chaId !== "§playground" && snapshot.input.trim() && hook) {
+            await runDraftHook(ref, hook, { ...snapshot, revision: composerRevision });
+            return;
+        }
+
         if (findDynamicSlotMismatch(ref)) {
             if (await refuseDynamicSlotMismatch(ref)) {
                 return;
@@ -1438,12 +1444,6 @@
             if (!shown() || refused()) {
                 return;
             }
-        }
-
-        const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
-        if (!continueResponse && ref.chaId !== "§playground" && snapshot.input.trim() && hook) {
-            await runDraftHook(ref, hook, { ...snapshot, revision: composerRevision });
-            return;
         }
 
         const input = composerSendText(snapshot);
@@ -1817,10 +1817,28 @@
             return;
         }
         if (findDynamicSlotMismatch(ref)) {
+            const pressedOwner = chatOwnerToken(ref.chaId);
+            const pressedCarrierId = carrier?.chatId ?? null;
+            const beforeMessages = currentChat?.message ?? [];
+            const beforeTailSignature = JSON.stringify(beforeMessages.slice(rerollTurnStart(beforeMessages)));
             if (await refuseDynamicSlotMismatch(ref)) {
                 return;
             }
-            if (isScreenBusy(ref) || refuseOrphanedOverrides(ref)) {
+            const now = currentChatRef();
+            carrier = currentChat ? rerollCarrier(currentChat) : null;
+            const afterMessages = currentChat?.message ?? [];
+            const afterTailSignature = JSON.stringify(afterMessages.slice(rerollTurnStart(afterMessages)));
+            if (
+                now?.chaId !== ref.chaId ||
+                now.chatId !== ref.chatId ||
+                chatOwnerToken(ref.chaId) !== pressedOwner ||
+                isScreenBusy(ref) ||
+                refuseOrphanedOverrides(ref) ||
+                (carrier?.chatId ?? null) !== pressedCarrierId ||
+                neighborCandidateId(carrier, 1) ||
+                rerollHistory.canForward(ref) ||
+                afterTailSignature !== beforeTailSignature
+            ) {
                 return;
             }
         }
@@ -1882,10 +1900,25 @@
             return;
         }
         if (findDynamicSlotMismatch(ref)) {
+            const beforeOwner = chatOwnerToken(ref.chaId);
+            const beforeChat = findChat(ref);
+            const beforeTailSignature = beforeChat
+                ? JSON.stringify(beforeChat.message.slice(rerollTurnStart(beforeChat.message)))
+                : null;
             if (await refuseDynamicSlotMismatch(ref)) {
                 return;
             }
-            if (isScreenBusy(ref) || refuseOrphanedOverrides(ref)) {
+            const afterChat = findChat(ref);
+            const afterTailSignature = afterChat
+                ? JSON.stringify(afterChat.message.slice(rerollTurnStart(afterChat.message)))
+                : null;
+            if (
+                chatOwnerToken(ref.chaId) !== beforeOwner ||
+                isScreenBusy(ref) ||
+                refuseOrphanedOverrides(ref) ||
+                beforeTailSignature === null ||
+                afterTailSignature !== beforeTailSignature
+            ) {
                 return;
             }
         }

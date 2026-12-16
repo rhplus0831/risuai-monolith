@@ -44,6 +44,7 @@ import { waitForResourceFlush } from "../storage/resourceFlushWait";
 import { beginMutationScope, flushResources } from "../storage/resourceSync.svelte";
 import { chatStatusKey, isChatBusy } from "../process/chatStatus.svelte";
 import { beginLocalSend } from "../process/localSends";
+import { findDynamicSlotMismatch } from "../process/dynamicSlotGuard";
 import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "../process/loreOverrides";
 import { resolvedEffectiveCharacterNow } from "../storage/characterVersions.svelte";
 import { requestChatData, type requestDataResponse, type StreamResponseChunk } from "../process/request/request";
@@ -95,7 +96,12 @@ type Flight = {
 const states = new Map<string, OocSessionState>();
 const flights = new Map<string, Flight>();
 const recoveredPartialWatches = new Map<string, () => void>();
-const callerErrorCodes = ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead"] as const;
+const callerErrorCodes = [
+    "oocExchangeGone",
+    "oocAnchorGone",
+    "oocMemoryAhead",
+    "dynamicSlotPreferenceMismatch",
+] as const;
 
 onChatTrashed(stopOoc);
 onChatRemoved(({ chaId, chatId }) => {
@@ -302,6 +308,7 @@ function guard(ref: ChatRef, ownFlight?: Flight): LocalOocErrorKind | null {
     // step; neither may await here, between the reservation and the question's write.
     if (resolvedEffectiveCharacterNow(ref).missingVersionId !== undefined) return "characterVersionGone";
     if (refuseOrphanedOverrides(ref)) return "loreOrphans";
+    if (findDynamicSlotMismatch(ref)) return "dynamicSlotPreferenceMismatch";
     const anchor = findChat(ref)?.oocSegment?.anchorMessageId;
     if (anchor != null && !heldMessageById(ref, anchor)) return "anchorGone";
     return null;
@@ -339,9 +346,10 @@ async function runQuestion(
     flights.set(key, flight);
     state.busy = true;
     state.error = null;
-    if (retryId) clearPartial(ref, retryId);
-    state.streamingText = "";
-    state.streamingExchangeId = retryId ?? null;
+    if (!retryId) {
+        state.streamingText = "";
+        state.streamingExchangeId = null;
+    }
     const epoch = getResourceEpoch();
     flight.persist = () => {
         if (epoch === getResourceEpoch() && sameChat(ref, owner) && flights.get(key) === flight)
@@ -362,6 +370,7 @@ async function runQuestion(
             const exchange = exchangeOf(ref, input.exchangeId);
             if (!exchange) return problem(state, "oocExchangeGone", "refused", input.exchangeId);
             if (exchange.segment !== chat.oocSegment?.id || exchange.answer !== undefined) {
+                if (exchange.answer !== undefined) clearPartial(ref, input.exchangeId);
                 return problem(state, "retryUnavailable", "refused", input.exchangeId);
             }
         } else {
@@ -392,8 +401,39 @@ async function runQuestion(
             state.picks = [];
             flight.exchangeId = exchange.id;
         }
+        let savedPartial: { key: string; raw: string | null; text: string } | null = null;
+        if (retryId) {
+            const partialKey = partialPrefix(ref) + retryId;
+            let raw: string | null = null;
+            try {
+                raw = localStorage.getItem(partialKey);
+            } catch {
+                raw = null;
+            }
+            if (raw !== null || (state.streamingExchangeId === retryId && state.streamingText !== "")) {
+                savedPartial = {
+                    key: partialKey,
+                    raw,
+                    text: state.streamingExchangeId === retryId ? state.streamingText : "",
+                };
+            }
+            clearPartial(ref, retryId);
+        }
+        state.streamingText = "";
         state.streamingExchangeId = flight.exchangeId!;
-        return await answerQuestion(ref, owner, state, flight);
+        const outcome = await answerQuestion(ref, owner, state, flight);
+        if (savedPartial && outcome.status !== "done" && outcome.error.kind === "dynamicSlotPreferenceMismatch") {
+            try {
+                if (savedPartial.raw !== null) localStorage.setItem(savedPartial.key, savedPartial.raw);
+            } catch {
+                /* Ignore storage errors on partial restore. */
+            }
+            if (savedPartial.text) {
+                state.streamingExchangeId = retryId!;
+                state.streamingText = savedPartial.text;
+            }
+        }
+        return outcome;
     } catch {
         return problem(
             state,

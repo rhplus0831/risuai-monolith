@@ -202,6 +202,27 @@ describe("buildUpstreamDatabase: settings", () => {
         expect(excluded(defaults.report, "metatron-settings")).toBeUndefined();
     });
 
+    it("omits fork-specific preferDynamicSlot and ignoreDynamicSlotPreference from upstream exports", async () => {
+        const snapshot = await snapshotOf((w) => {
+            w.put(SECTION_KIND.memoryTranslateMedia, "main", { preferDynamicSlot: false });
+            w.put("presets", "main", [
+                {
+                    id: "p-optout",
+                    name: "OptOut Preset",
+                    promptSettings: { ignoreDynamicSlotPreference: true, sendName: true },
+                },
+            ]);
+        });
+        const { db, report } = exportOf(snapshot, { promptPresetId: "p-optout" });
+        expect(db).not.toHaveProperty("preferDynamicSlot");
+        expect(excluded(report, "metatron-settings")?.examples).toContain("preferDynamicSlot");
+        expect((db.promptSettings as Record<string, unknown> | undefined)?.ignoreDynamicSlotPreference).toBeUndefined();
+        expect(
+            ((db.botPresets as Record<string, any>[])[0]?.promptSettings as Record<string, unknown> | undefined)
+                ?.ignoreDynamicSlotPreference,
+        ).toBeUndefined();
+    });
+
     it("omits all six configured response minimums from an upstream export", async () => {
         const minimums = {
             minResponseLengthModel: 1,

@@ -1188,7 +1188,7 @@ async function runCache() {
                 maxContext: c.maxContext,
                 memoryMaxTokens: c.memoryMaxTokens ?? "ratio",
                 windowTurns: c.windowTurns,
-                volatileBeforeLastUser: c.volatileBeforeLastUser,
+                useDynamicSlot: c.useDynamicSlot,
                 automaticCachePoint: c.automaticCachePoint,
                 turnIntervalMs: c.turnIntervalMs,
                 models: `${c.models.anthropic}/${c.models.openai}`,

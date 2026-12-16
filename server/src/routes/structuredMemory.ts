@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { resolveEffectiveCharacter } from "../jobs/effectiveCharacter.ts";
+import { effectiveTemplateHasDynamicSlot } from "../prompt/assemble.ts";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readChatBindingIds } from "../../../shared/chatBinding.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
@@ -285,8 +287,10 @@ async function savedSceneBudget(
     const { pageNameMessages } = RETRIEVAL_LIMITS;
     const { messages, reset } = store.readRecentHistory(characterId, chatId, pageNameMessages);
     const entries: ReadEntry[] = messages.map(({ chatId: messageId, role, data: text }) => ({ messageId, role, text }));
+    const owner =
+        resolveEffectiveCharacter(store, kinds, characterId, chat)?.character ??
+        scope.db.characters.find(({ chaId }) => chaId === characterId);
     if (!reset && entries.length < pageNameMessages) {
-        const owner = scope.db.characters.find(({ chaId }) => chaId === characterId);
         const greeting = writerGreeting(owner, chat);
         if (greeting)
             entries.unshift({ messageId: undefined, role: "char", text: greeting.text, greeting: greeting.source });
@@ -302,6 +306,7 @@ async function savedSceneBudget(
         settings,
         targets: readBudget(preset.settings, scope.db.maxContext, scope.db.maxResponse).targets,
         window: { start: 0, dropped: new Set() },
+        useDynamicSlot: effectiveTemplateHasDynamicSlot(scope.db, owner),
     });
     const counter = jobChatTokenCounter(
         { tokens: { ...tokens, count: (text, tokenScope) => tokens.count(text, tokenScope, signal) } },

@@ -13,7 +13,16 @@ export const promptCacheGlobalItems: SettingItem[] = [
         bindKey: "automaticCachePoint",
         helpKey: "automaticCachePoint",
         showExperimental: true,
-        keywords: ["cache", "point", "prompt", "automatic", "experimental"],
+        keywords: ["cache", "point", "prompt", "automatic", "experimental", "lorebook", "dynamic"],
+    },
+];
+
+/** The Prompt Cache section in Parameters & Cache (`PromptPresetSettings.svelte`). */
+export const promptCacheSections: SettingSection[] = [
+    {
+        id: "prompt.cache",
+        labelKey: "promptCacheSection.title",
+        items: promptCacheGlobalItems,
     },
 ];
 

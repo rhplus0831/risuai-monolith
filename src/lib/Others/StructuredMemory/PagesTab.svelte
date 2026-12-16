@@ -61,6 +61,7 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { tabTokenScope } from "src/ts/tokenizer";
     import { chatHypaV3Preset } from "../../../../shared/chatMemory.ts";
+    import { hasDynamicSlot } from "../../../../shared/prompt.ts";
     import { selectSingleFileHandle } from "src/ts/util";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
@@ -1276,6 +1277,11 @@
             settings.hypaV3Presets.selectedId,
             chatEntry(ref),
         );
+        const promptPreset = ids.presetId ? settings.presets.find((entry) => entry.id === ids.presetId) : undefined;
+        const useDynamicSlot =
+            !!promptPreset?.promptTemplate &&
+            !(effectiveCard.utilityBot && !promptPreset.promptSettings?.utilOverride) &&
+            hasDynamicSlot(promptPreset.promptTemplate);
         const key = JSON.stringify([
             ref.chaId,
             ref.chatId,
@@ -1290,6 +1296,7 @@
             pluginModel,
             preset?.id,
             preset?.settings.structured?.requiredCap,
+            useDynamicSlot,
             // Wait for the refreshed page before counting against its revision.
             untrack(() => manualRefresh ?? refresh),
         ]);

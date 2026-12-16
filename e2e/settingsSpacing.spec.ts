@@ -99,7 +99,6 @@ const pages: SettingsView[] = [
             "acc.requestInfoInsideChat",
             "acc.inlayErrorResponse",
             "adv.exp.googleToken",
-            "adv.exp.cachePoint",
             "adv.exp.claudeRet",
             "adv.plainFetch",
             "display.useLegacyGUI",
@@ -423,7 +422,7 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
                 await content.locator('select:has(option[value="supaMemory"])').selectOption("supaMemory");
             },
             field: ["adv.lbDepth", "adv.lbToken"],
-            row: ["adv.remPunc", "acc.localActivationInGlobalLorebook", "acc.bulkEnabling"],
+            row: ["memory.preferDynamicSlot", "adv.remPunc", "acc.localActivationInGlobalLorebook", "acc.bulkEnabling"],
         });
 
         // Choose the profile in `src/lib/Setting/Pages/ModelProfilesSettings.svelte` to expose the Jinja fields.
@@ -454,10 +453,10 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
                     const { editedMainProfile } = await import("/src/ts/storage/settingsViews.svelte.ts");
                     editedMainProfile.instructChatTemplate = "jinja";
                 });
-                await content.getByRole("button", { name: "Parameters", exact: true }).click();
+                await content.getByRole("button", { name: "Parameters & Cache", exact: true }).click();
                 await content.getByRole("button", { name: "Ooba Settings", exact: true, expanded: false }).click();
             },
-            row: ["params.maxContextOverride"],
+            row: ["params.maxContextOverride", "adv.exp.cachePoint"],
             field: [...parameterFields, ...chatFormat],
         });
         await visit({
@@ -469,7 +468,7 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
                     const { editedMainProfile } = await import("/src/ts/storage/settingsViews.svelte.ts");
                     editedMainProfile.modelId = "openrouter";
                 }),
-            row: ["params.maxContextOverride"],
+            row: ["params.maxContextOverride", "adv.exp.cachePoint"],
             field: [
                 ...parameterFields,
                 "params.seed",

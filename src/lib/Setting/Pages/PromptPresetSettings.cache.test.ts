@@ -30,15 +30,25 @@ it("shows dynamic slot status, mismatch warnings, one-click auto-insert, opt-out
     installFlatDatabase({
         characters: [],
         preferDynamicSlot: true,
+        useExperimental: false,
+        automaticCachePoint: false,
         promptSettings: { ...PRESET_DEFAULTS.promptSettings, loreCacheMode: "snapshot" },
         promptTemplate: [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
     });
 
     const page = render();
     expect(page.textContent).toContain(language.parametersAndCache);
+    expect(page.querySelector('[data-settings-section="prompt.cache"]')).not.toBeNull();
     expect(page.querySelector('[data-dynamic-slot-mismatch="missing"]')).not.toBeNull();
     expect(page.querySelector("[data-lore-cache-no-effect]")?.textContent).toContain(language.loreCacheMode.noEffect);
-    expect(page.querySelector('[data-setting-id="adv.exp.cachePoint"]')).not.toBeNull();
+    const cachePointInput = page.querySelector<HTMLInputElement>(
+        '[data-setting-id="adv.exp.cachePoint"] input[type="checkbox"]',
+    )!;
+    expect(cachePointInput).not.toBeNull();
+    expect(cachePointInput.checked).toBe(false);
+    cachePointInput.click();
+    flushSync();
+    expect(settings.providers.automaticCachePoint).toBe(true);
 
     // Clicking one-click auto-insert splits the chat item around a dynamic card and clears both warnings.
     page.querySelector<HTMLButtonElement>("[data-add-dynamic-slot] button")!.click();
@@ -65,11 +75,17 @@ it("shows dynamic slot status, mismatch warnings, one-click auto-insert, opt-out
     expect(editedPreset.promptSettings.ignoreDynamicSlotPreference).toBe(true);
     expect(page.querySelector("[data-dynamic-slot-mismatch]")).toBeNull();
 
-    // Lorebook cache select persists split / snapshot / removal cleanly.
+    // Lorebook cache select has a label, reflects initial value, and persists split / snapshot / removal cleanly.
     const select = page.querySelector<HTMLSelectElement>("[data-lore-cache-mode]")!;
+    expect(select.id).toBe("prompt-lore-cache-mode");
+    expect(page.querySelector('label[for="prompt-lore-cache-mode"]')).not.toBeNull();
+    expect(select.value).toBe("snapshot");
     changeSelect(select, "split");
     flushSync();
     expect(editedPreset.promptSettings.loreCacheMode).toBe("split");
+    changeSelect(select, "snapshot");
+    flushSync();
+    expect(editedPreset.promptSettings.loreCacheMode).toBe("snapshot");
     changeSelect(select, "");
     flushSync();
     expect(editedPreset.promptSettings).not.toHaveProperty("loreCacheMode");
@@ -82,4 +98,13 @@ it("shows dynamic slot status, mismatch warnings, one-click auto-insert, opt-out
     ];
     flushSync();
     expect(page.querySelector("[data-dynamic-slot-before-chat]")).not.toBeNull();
+
+    // Positive-start trailing chat range hides one-click auto-insert because splitting safely is not possible.
+    editedPreset.promptTemplate = [
+        { type: "lorebook" },
+        { type: "chat", rangeStart: 0, rangeEnd: 1 },
+        { type: "chat", rangeStart: 1, rangeEnd: "end" },
+    ];
+    flushSync();
+    expect(page.querySelector("[data-add-dynamic-slot]")).toBeNull();
 });
