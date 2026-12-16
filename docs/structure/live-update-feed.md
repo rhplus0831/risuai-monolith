@@ -7,7 +7,8 @@
 - Not here: the socket's client and the save loop it feeds ([live updates](live-updates.md#feed-connection)); the
   store's commits, chat summaries, and the epoch ([server resources](server-resources.md)); jobs, the job socket and
   channel ([server generation](server-generation.md)); the memory tasks of `memoryTask` frames
-  ([memory](memory.md#background-memory-task)).
+  ([memory](memory.md#background-memory-task)); the translation runs of `translation` frames
+  ([translation](translation.md#server-progress-and-cancel)).
 
 ## Files
 
@@ -17,7 +18,7 @@
   `attachWebSocket` in `server/src/app.ts` dispatches `/api/events/ws` (`EVENT_FEED_PATH`) outside the HTTP app and its
   limiter. See `createEventSockets` for JWT admission and `proto` logging.
 - `shared/events.ts`: `EventFeedFrame`, `EventFeedClientMessage`, `ChatStreaming`, `ChatStreamingSnapshot`,
-  `MemoryTaskEntry`, `GenerationProgressEntry`.
+  `MemoryTaskEntry`, `GenerationProgressEntry`, `TranslationProgressEntry`, `TranslationRunOutcome`.
 - `shared/resources.ts`: what a `change` frame carries (`ChangeSet`, `ChatDeltaBody`, `ChatRowDeltaBody`) and its sizes
   (`MAX_FEED_PATCH_BYTES`, `SMALL_FEED_PATCH_BYTES`, `MAX_FEED_PUBLICATION_PATCH_BYTES`).
 - `server/src/data/chatStore.ts`, feed parts: a by-id group's [entry](#feed-chat-entries) and the writer's own change
@@ -158,8 +159,10 @@ rewrote, trashed ones included, a ref with summary and trash mark and no body; a
 
 - Resource, chat, and order refs in `change` frames describe only committed store writes
   ([Invariants](server-resources.md#invariants)); `publishStreaming` can publish locks without a write, and
-  `memoryTask`, `handoff`, and `generation` frames describe process-local transitions (`shared/events.ts`). Keep
-  `generation` and `hello.generations` content-free as specified by `GenerationProgressEntry`.
+  `memoryTask`, `handoff`, `generation`, and `translation` frames describe process-local transitions
+  (`shared/events.ts`). Keep `generation` and `hello.generations` content-free as specified by
+  `GenerationProgressEntry`, and `translation` and `hello.translations` as specified by `TranslationProgressEntry`: no
+  message text and no failure text. A run's `ended` follows the `change` frame of its write.
 - A frame is never split ([Publication budget](#publication-budget)); a frame a socket cannot take closes that socket
   ([Frame admission](#frame-admission)).
 - Addressed remote-command notices use `sendToClient`, never `feed.publish`; reconnect registration repeats open

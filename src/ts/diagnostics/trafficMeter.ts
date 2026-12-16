@@ -85,6 +85,7 @@ const FEED_KINDS: ReadonlySet<string> = new Set([
     "memoryTask",
     "handoff",
     "generation",
+    "translation",
     "clients",
     "remoteCommand",
     "remoteCommandState",
@@ -175,7 +176,9 @@ export function trafficGroup(key: string): TrafficGroup {
         if (route === "hello") {
             return "data";
         }
-        return route === "generation" || route === "memoryTask" || route === "handoff" ? "chat" : "other";
+        return route === "generation" || route === "translation" || route === "memoryTask" || route === "handoff"
+            ? "chat"
+            : "other";
     }
     if (route === READ_ROUTE) {
         return detail === "chats" ? "chat" : detail === "records" ? "data" : "other";

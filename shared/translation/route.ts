@@ -7,6 +7,17 @@ import { isMessageTranslation } from "./messageTranslation.ts";
  */
 export const TRANSLATE_MESSAGE_PATH = "/api/translate/message";
 
+/**
+ * `DELETE` here cancels the message's translation run in flight (`TranslateCancelAnswer`); the
+ * run's callers get 409 `cancelled` and nothing is written.
+ */
+export function translateMessageCancelPath(characterId: string, chatId: string, messageId: string): string {
+    return `${TRANSLATE_MESSAGE_PATH}/${encodeURIComponent(characterId)}/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}`;
+}
+
+/** A cancel's answer: whether the message had a run in flight, which is now ended. */
+export type TranslateCancelAnswer = { cancelled: boolean };
+
 /** The body: the message, and the ids the chat displays with (`chatDisplayIds`). */
 export interface TranslateMessageBody {
     characterId: string;

@@ -14,17 +14,19 @@
     /**
      * A message row's translation status, under its body and outside the body element (`Chat.svelte`'s
      * `bodyRoot`, which copy, partial edit and selection read): waiting for its turn, running with the
-     * time since it started, or failed with Retry and dismiss. The state's label is the live region;
-     * the elapsed time ticks once a second beside it, so a screen reader announces each state once
-     * rather than every second.
+     * provider request it is on when the run makes several (`2/6`), the time since it started, and its
+     * re-sent attempts, or failed with Retry and dismiss. With `onCancel`, a waiting or running state
+     * has a Cancel button. The state's label is the live region; the part, the time and the retries
+     * change beside it, so a screen reader announces each state once rather than every second.
      */
     interface Props {
         status: StoredTranslationStatus;
         onRetry?: () => void;
         onDismiss?: () => void;
+        onCancel?: () => void;
     }
 
-    let { status, onRetry, onDismiss }: Props = $props();
+    let { status, onRetry, onDismiss, onCancel }: Props = $props();
 
     let now = $state(Date.now());
     $effect(() => {
@@ -57,7 +59,24 @@
     {/if}
     <span role="status" class:text-danger-500={status.kind === "failed"}>{label}</span>
     {#if status.kind === "running"}
+        {#if status.part}
+            <span class="tabular-nums" data-translation-part>{status.part.index}/{status.part.total}</span>
+        {/if}
         <span class="tabular-nums" data-translation-elapsed>· {formatTranslationElapsed(now - status.startedAt)}</span>
+        {#if status.retry}
+            <span data-translation-retry
+                >· {language.serverJob.retried.replace("{count}", () => String(status.retry))}</span
+            >
+        {/if}
+    {/if}
+    {#if status.kind !== "failed" && onCancel}
+        <button
+            type="button"
+            class="rounded px-1 text-textcolor underline underline-offset-2 hover:opacity-80"
+            onclick={() => onCancel?.()}
+        >
+            {language.cancel}
+        </button>
     {:else if status.kind === "failed"}
         <button
             type="button"

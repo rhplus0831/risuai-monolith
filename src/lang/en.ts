@@ -2976,6 +2976,7 @@ export const languageEnglish = {
         retry: "Retry",
         dismiss: "Dismiss",
         sendsAfterTranslation: "Sends after translation",
+        cancelFailed: (error: string) => `The translation could not be cancelled: ${error}`,
     },
     togglePresets: {
         title: "Toggle preset",

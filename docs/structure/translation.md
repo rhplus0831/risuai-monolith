@@ -58,12 +58,14 @@ language see [settings-i18n](settings-i18n.md).
 ### Server translation
 
 - `server/src/translation/runner.ts`: detached stored-message translator; `createTranslationRunner`, `handOff`,
-  `TRANSLATION_DEADLINE_MS`, `MAX_RUNNING_TRANSLATIONS`. The `createTranslationRunner` contract owns admission,
-  lifetime/write fencing, and detached request restrictions; consult it before changing provider or plugin integration.
-- `server/src/routes/translate.ts`: authenticated HTTP boundary; `registerTranslateRoutes`
-  ([server-generation](server-generation.md)).
+  `cancel`, `snapshot`, `TRANSLATION_DEADLINE_MS`, `MAX_RUNNING_TRANSLATIONS`. The `createTranslationRunner` contract
+  owns admission, lifetime/write fencing, and detached request restrictions; consult it before changing provider or
+  plugin integration.
+- `server/src/routes/translate.ts`: authenticated HTTP boundary, the POST and the cancel `DELETE`;
+  `registerTranslateRoutes` ([server-generation](server-generation.md)).
 - `shared/translation/route.ts`: tab/server request and answer contract; `TRANSLATE_MESSAGE_PATH`,
-  `TranslateMessageBody`, `TranslateMessageAnswer`, `isTranslateMessageAnswer`.
+  `translateMessageCancelPath`, `TranslateMessageBody`, `TranslateMessageAnswer`, `TranslateCancelAnswer`,
+  `isTranslateMessageAnswer`.
 
 ### Stored translation
 
@@ -76,9 +78,10 @@ language see [settings-i18n](settings-i18n.md).
   and stored requests in the tab.
 - `src/ts/translator/storedTranslation.svelte.ts`: tab requests, display choices and edit sessions;
   `usesStoredTranslation`, `freshTranslation`, `heldMessage`, `requestStoredTranslation`, `followStoredTranslations`,
-  `isStoredTranslationPending`, `storedTranslationRequest`, `storedTranslationStatus`,
-  `dismissStoredTranslationFailure`, `storedTranslationChoice`, `setStoredTranslationChoice`,
-  `beginStoredTranslationEdit`, `saveStoredTranslationEdit`.
+  `isStoredTranslationPending`, `storedTranslationStatus`, `cancelStoredTranslation`, `dismissStoredTranslationFailure`,
+  `storedTranslationChoice`, `setStoredTranslationChoice`, `beginStoredTranslationEdit`, `saveStoredTranslationEdit`.
+- `src/ts/translator/translationRuns.svelte.ts`: the server's runs from the feed; `replaceTranslationRuns`,
+  `noteTranslationFrame`, `resetTranslationRuns`, `translationRunFor`, `onTranslationRunEnd`.
 - `src/ts/translator/translationBusy.svelte.ts`: `delayedBusySince` holds a busy indicator back for
   `TRANSLATION_BUSY_DELAY_MS` (300 ms).
 - `shared/translation/messageTranslation.ts`: stored-record validation and freshness; `isMessageTranslation`,
@@ -92,7 +95,8 @@ language see [settings-i18n](settings-i18n.md).
 - `src/lib/ChatScreens/ChatBody.svelte`: translation rendering; `markParsing`, `storedPath`, `storedTranslationShown`,
   `shownBody`.
 - `src/lib/ChatScreens/TranslationStatus.svelte`: the status line on both paths, after `bodyRoot` and outside it.
-  `Chat.svelte` passes `translationStatus` and `retryStoredTranslation`.
+  `Chat.svelte` passes `translationStatus`, `retryStoredTranslation` and, on the stored path only, a Cancel that calls
+  `cancelStoredTranslation`.
 - `src/lib/ChatScreens/PartialEditController.svelte`: partial-edit dispatch and draft retention; `translatedView`,
   `saveTranslation`, `writeTranslation`.
 
@@ -194,12 +198,13 @@ The write carries the translation the run started from (`expectTranslation`). A 
 translation yields `ignored`, preserving a hand edit saved during the run. The runner maps the pipeline's
 `EmptyTranslationError` to 502. A source emptied by Exclude Chain-of-Thought can store an empty translation.
 
-`storedTranslationRequest` is `waiting` through the save and the slot queue, then `running` from the POST's
-`beforeDispatch` until the request settles, `heldCatchesUp` included. A follow runs from its start, and a repeated
-follow (`followAgain`) keeps that start. The `translationFailed` paths (a failed save, transport, deadline, a non-OK
-answer, a malformed answer) keep a failure for manual requests and follows: its force, the source hash and the held
-`translatedAt`. Refusals keep none. `storedTranslationStatus` shows it only while the message is not pending and both
-values still match. A new request or `dismissStoredTranslationFailure` clears it.
+This tab's request is `waiting` through the save and the slot queue, then `running` from the POST's `beforeDispatch`
+until the request settles, `heldCatchesUp` included. A follow runs from its start, and a repeated follow (`followAgain`)
+keeps that start. The `translationFailed` paths (a failed save, transport, deadline, a non-OK answer, a malformed
+answer) keep a failure for manual requests and follows: its force, the source hash and the held `translatedAt`. Refusals
+and cancels keep none. `storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first,
+else this tab's request, else the failure while the message is not pending and both values still match. A new request or
+`dismissStoredTranslationFailure` clears the failure.
 
 ### Send hand-off
 
@@ -216,8 +221,10 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
 2. Follow requests use the same POST and refresh flow. See `requestStoredTranslation` for joining, retrying and why a
    follow skips the save barrier. `follow.report` queues an `alertError` notice behind any question, so it cannot
    replace the next send's question.
-3. Notices are best effort: a tab disconnected when the job sent one has no loading state or failure notice, but still
-   gets the stored translation through its chat refresh.
+3. Notices are best effort: a tab disconnected when the job sent one gets no follow request and no failure alert. Its
+   row still shows the run from the feed once connected (after a reload or on another device too), keeps a `failed` end
+   it saw as the row's failure ([server progress and cancel](#server-progress-and-cancel)), and gets the stored
+   translation through its chat refresh.
 4. A Draft hook with translation mode ([chat pipeline](chat-pipeline.md#send)) sends the typed main box text as
    `context.inputOriginal`; the input stage appends the user message with it as a fresh record
    (`targetLanguage: "original"`, no `presetId`; [server generation](server-generation.md#prompt-job-execution)). The
@@ -227,6 +234,36 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
    carry the same queued attachments. A page reload loses the match and the server translates as usual.
 6. The record is visible on the [stored path](#stored-display-and-edits). In a bilingual pair the sent text is the
    original and the typed text the translation.
+
+### Server progress and cancel
+
+1. Each run has a `runId` (also its requests' job id) and reports through `publishTranslation` to the
+   [live-update feed](live-update-feed.md), content-free and in the run's epoch: `running` at its start and whenever the
+   part or retry count it shows changes, and `ended` once, after the `change` frame of its write. A joiner publishes
+   nothing; `snapshot` is `hello.translations`. A publisher that throws is logged and never reaches the run.
+2. `part` counts provider requests over batches times steps, shown only above one. `translateProtectingLines` plans its
+   batches before the first request and reports each through `onBatch`; `runTranslatorPipeline` passes `step` to
+   `runStep`. Send Text As-Is is one batch, and a batch's per-chunk fallback requests stay in its parts.
+3. `retry` counts the re-sent attempts of the current request (`reportRetry` of the outer loop and of the adapter) and
+   starts again at the next request. The end's `outcome` is `applied`, `ignored` (also a 404 or 409 end and a superseded
+   run), `cancelled`, or `failed` (429 or 5xx).
+4. `translationRuns.svelte.ts` holds the runs: hello replaces them, frames upsert or remove one by `runId`, and the
+   start is converted to the tab's clock once per run. `eventFeed.ts` clears them with generation progress. The row
+   shows the message's newest run over this tab's request or failure, with `part`, the time and `retry`.
+   `isStoredTranslationPending` stays this tab's, so a toggle in another tab joins the run through a normal request.
+5. A `failed` end of a run the tab saw, while it has no request for the message and holds it, keeps a failure for the
+   row without an alert; its Retry is forced when the held translation is fresh. A failure the row already shows, such
+   as this tab's own, keeps its force.
+6. The status line's Cancel (stored path only, `cancelStoredTranslation`) drops the message's `followAgain` and
+   withdraws this tab's request while its POST is not dispatched (saving, queued, or a question open): it settles at
+   once and never dispatches, while a save under way goes on. When the POST went out, the request is a follow, or the
+   feed shows a run, it sends `DELETE /api/translate/message/:characterId/:chatId/:messageId`.
+7. `cancel` in the runner ends the run: its callers get 409 `cancelled`, nothing is written, its work counts against
+   capacity until it settles, and the next request starts a new run. A cancel is silent: no alert, failure record or
+   sound. `cancelled: false` changes nothing; a failed `DELETE` alerts `translationStatus.cancelFailed`, and a 412 goes
+   to `epochMismatch`.
+8. An `ended` `cancelled` frame withdraws an undispatched follow and drops `followAgain`, so neither starts the
+   cancelled translation again; this tab's own manual request stays.
 
 ### Stored display and edits
 
@@ -281,7 +318,8 @@ on experimental fallback. Forward requests to that endpoint use `translatorInput
 - `llmTranslationTarget` selects the LLM path. With `"message"`, `storedTranslation` treats a valid record as fresh
   while its `sourceHash` matches `Message.data`, even after a language or preset change. An empty translation is valid.
   `"rendered"` uses `translateHTML` and the browser cache. `normalizeMemoryTranslateMedia` defaults other values to
-  `"message"`. Pending requests with their phase, failure records and explicit show/hide choices are tab-local.
+  `"message"`. Pending requests with their phase, failure records and explicit show/hide choices are tab-local. The runs
+  in flight are process-local on the server and reach every tab through the feed.
 - Browser LLM cache: LocalForage `LLMTranslateCache` (`LLMCacheStorage`) is separate from `Message.translation`. See
   `llmCacheKeyPrefix`, `readLLMCacheEntry`, `searchLLMCache` and `exportLLMCacheAsJSON` for key, blank-read and raw
   export rules. `llmInFlight` and `llmGenerations` track live producers by key.
@@ -370,15 +408,17 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   `pnpm --silent test:agent src/ts/parser/tests/sentenceBreaks.test.ts src/ts/setting/translationSettingsData.test.ts src/lib/Setting/Pages/Translation/TranslatorPresetSettings.test.ts`.
 - `translationExport.test.ts` checks bindings, callbacks, the card snapshot and the masked HTML download for saved and
   unsaved chats. `storedTranslation.test.ts` controls the save, POST, confirmation and refresh separately to exercise
-  the tab's queue, edit checks, follows, request phases and failure records. `Chat.test.ts` covers the status line and
-  the rendered path's delay; `DefaultChatScreen.drafts.test.ts` the composer's indicator.
+  the tab's queue, edit checks, follows, request phases, failure records, feed runs and cancels.
+  `translationRuns.test.ts` covers the feed's run set. `Chat.test.ts` covers the status line, its Cancel and the
+  rendered path's delay; `DefaultChatScreen.drafts.test.ts` the composer's indicator.
 - For `.risutl` files, `presets.test.ts` uses identity transforms for encryption and RPack to construct malformed inputs
   and check version selection. `presetsCodec.test.ts` runs encrypted round trips and checks the wire payload. Both use
   `withoutIds` from `src/ts/translator/tests/presetFields.ts` to omit generated preset and step IDs while comparing
   profile references.
 - `server/src/tests/translate.test.ts` documents its real-app `Echo` harness. `server/src/tests/translateHarness.ts`
   `createTranslationRunnerHarness` drives the runner with fake LLM requests, token counts and maintenance gate for
-  `translate.runner.test.ts` and `translate.pipeline.test.ts`.
+  `translate.runner.test.ts`, `translate.pipeline.test.ts` and `translate.progress.test.ts` (the feed frames and
+  `cancel`, with a `feed` the store and the runner publish to).
 - `translateHtmlLifetime.test.ts` and `translateHtmlWorkers.test.ts` use `globalFetchFromResponse` in
   `src/ts/tests/globalApiMock.ts` to hold provider answers. The workers test controls deadlines with fake timers.
 - Combine flattening: `pnpm --silent test:agent src/ts/util.test.ts`. `translatorLLM`, `translatorMedia`,

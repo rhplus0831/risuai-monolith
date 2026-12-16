@@ -18,6 +18,8 @@ export interface TranslatorStepRequest {
     messages: TranslatorChatMessage[];
     maxResponse: number;
     model: TranslatorStepModel;
+    /** Which of the steps that run this is: `index` from 1 of `total`. */
+    step: { index: number; total: number };
 }
 
 /** What one step's prompt is filled with. */
@@ -265,11 +267,14 @@ export function isProtectedTranslationLine(line: string): boolean {
  * between two protected lines in a row (`{{img::a}}\n{{img::b}}` gets one, three newlines become
  * four). A blank or whitespace-only chunk is kept without a call. The whole result is trimmed.
  * Bounded groups use indexed anchors to share a request. Invalid framing falls back to individual
- * chunks; transport errors end the run.
+ * chunks; transport errors end the run. The batches are planned before the first request, and
+ * `onBatch` hears each one's position (`index` from 1) right before its first request; a batch's
+ * per-chunk fallback requests belong to that batch.
  */
 export async function translateProtectingLines(
     text: string,
     translateChunk: (chunk: string) => Promise<string>,
+    onBatch?: (index: number, total: number) => void,
 ): Promise<string> {
     const chunks: { text: string; translatable: boolean }[] = [{ text: "", translatable: true }];
     for (const line of text.split("\n")) {
@@ -330,22 +335,29 @@ export async function translateProtectingLines(
             translated[batch[i].index] = segments ? segments[i] : (await translateChunk(batch[i].trimmed)).trim();
         }
     };
+    // Chunks are grouped in order until the next one would take a group past 6000 characters; a
+    // chunk over 6000 characters is a batch of its own.
+    const batches: (typeof pending)[] = [];
     let batch: typeof pending = [];
     let size = 0;
     for (const chunk of pending) {
         if (size + chunk.trimmed.length > 6000 && batch.length) {
-            await translateBatch(batch);
+            batches.push(batch);
             batch = [];
             size = 0;
         }
         if (chunk.trimmed.length > 6000) {
-            await translateBatch([chunk]);
+            batches.push([chunk]);
         } else {
             batch.push(chunk);
             size += chunk.trimmed.length;
         }
     }
-    if (batch.length) await translateBatch(batch);
+    if (batch.length) batches.push(batch);
+    for (const [index, planned] of batches.entries()) {
+        onBatch?.(index + 1, batches.length);
+        await translateBatch(planned);
+    }
     return translated.join("\n").trim();
 }
 
@@ -387,8 +399,9 @@ export async function runTranslatorPipeline(
 ): Promise<string> {
     let prevOutput = input.sourceText;
     const outputsByKey = new Map<string, string>();
+    const steps = translatorStepsToRun(input.steps);
 
-    for (const step of translatorStepsToRun(input.steps)) {
+    for (const [index, step] of steps.entries()) {
         const messages = buildTranslatorStepMessages(step, {
             sourceText: input.sourceText,
             prevOutput,
@@ -399,7 +412,12 @@ export async function runTranslatorPipeline(
             history: input.history,
         });
         const output = stripTranslatorReasoning(
-            await runStep({ messages, maxResponse: step.maxResponse, model: step.model }),
+            await runStep({
+                messages,
+                maxResponse: step.maxResponse,
+                model: step.model,
+                step: { index: index + 1, total: steps.length },
+            }),
         );
         prevOutput = output;
         if (step.outputKey !== undefined) {

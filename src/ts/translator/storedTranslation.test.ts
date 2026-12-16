@@ -131,6 +131,7 @@ async function boot(options: { translation?: MessageTranslation; persona?: boole
         mismatches.push(epoch);
     });
     const stored = await import("./storedTranslation.svelte");
+    const runs = await import("./translationRuns.svelte");
     const sync = await import("../storage/resourceSync.svelte");
     const held = (id = "a") => chat.findChat(ref)!.message.find((message) => message.chatId === id);
     /** The server's copy after the runner stored `translation` on message `id` (the chat's refresh). */
@@ -150,7 +151,7 @@ async function boot(options: { translation?: MessageTranslation; persona?: boole
                 }),
             ) as Chat,
         });
-    return { chat, stored, sync, selection, settings: views.settings, held, hydrate, mismatches };
+    return { chat, stored, runs, sync, selection, settings: views.settings, held, hydrate, mismatches };
 }
 
 const fetchCalls: FetchCall[] = [];
@@ -852,22 +853,21 @@ describe("the request's phase and its failure", () => {
 
         // Two hand-offs take both of the tab's slots; the server already runs them.
         stored.followStoredTranslations(ref, ["first", "second"], { report: vi.fn() });
-        expect(stored.storedTranslationRequest(ref, "first")).toEqual({ kind: "running", startedAt: 10_000 });
+        expect(stored.storedTranslationStatus(ref, "first")).toEqual({ kind: "running", startedAt: 10_000 });
         const work = stored.requestStoredTranslation(ref, "a", { force: false });
-        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "waiting" });
         expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
         await vi.advanceTimersByTimeAsync(1_000);
         save.resolve({ discarded: [], refused: [] });
         await vi.advanceTimersByTimeAsync(1_000);
         // Saved, and queued behind the hand-offs.
         expect(requestedIds()).toEqual(["first", "second"]);
-        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "waiting" });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
 
         answers.get("first")!.resolve(ignored());
         await vi.advanceTimersByTimeAsync(0);
         expect(requestedIds()).toEqual(["first", "second", "a"]);
-        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 12_000 });
-        expect(stored.storedTranslationRequest(ref, "first")).toBeNull();
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 12_000 });
+        expect(stored.storedTranslationStatus(ref, "first")).toBeNull();
 
         // The answer alone does not end it: it runs until the held message holds the translation.
         const T = tr("ㄱ", "A", { translatedAt: 3 });
@@ -877,11 +877,10 @@ describe("the request's phase and its failure", () => {
         expect(hydrate("a", T)).toBe(true);
         await vi.advanceTimersByTimeAsync(100);
         await expect(work).resolves.toBe(true);
-        expect(stored.storedTranslationRequest(ref, "a")).toBeNull();
         expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
         answers.get("second")!.resolve(ignored());
         await vi.advanceTimersByTimeAsync(0);
-        expect(stored.storedTranslationRequest(ref, "second")).toBeNull();
+        expect(stored.storedTranslationStatus(ref, "second")).toBeNull();
     });
 
     it("keeps running, from the same start, when a hand-off follows again after the request settles", async () => {
@@ -898,17 +897,17 @@ describe("the request's phase and its failure", () => {
         const running = stored.requestStoredTranslation(ref, "a", { force: false });
         await vi.advanceTimersByTimeAsync(0);
         expect(answers).toHaveLength(1);
-        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
         await vi.advanceTimersByTimeAsync(4_000);
         stored.followStoredTranslations(ref, ["a"], { report: vi.fn() });
         answers[0].resolve(ignored());
         await expect(running).resolves.toBe(false);
-        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
         await vi.advanceTimersByTimeAsync(0);
         expect(answers).toHaveLength(2);
-        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
         answers[1].resolve(ignored());
-        await vi.waitFor(() => expect(stored.storedTranslationRequest(ref, "a")).toBeNull());
+        await vi.waitFor(() => expect(stored.storedTranslationStatus(ref, "a")).toBeNull());
     });
 
     it("keeps a failed translation for the row while it applies: hidden while pending and after an edit of the text, shown again for the same text, cleared by a new request or a dismiss", async () => {
@@ -970,6 +969,380 @@ describe("the request's phase and its failure", () => {
         await expect(fresh.requestStoredTranslation(ref, "a", { force: false })).resolves.toBe(false);
         expect(hoisted.alerts.confirm).toHaveBeenLastCalledWith(language.translationReplaceEdited);
         expect(fresh.storedTranslationStatus(ref, "a")).toBeNull();
+    });
+});
+
+// The server's runs from the feed (`translationRuns.svelte.ts`, fed here as frames) and the row's Cancel.
+describe("server runs from the feed and the row's cancel", () => {
+    const running = (messageId: string, extra: Record<string, unknown> = {}) => ({
+        state: "running",
+        runId: `run-${messageId}`,
+        characterId: "c",
+        chatId: "k",
+        messageId,
+        startedAt: 1_000,
+        at: 1_000,
+        ...extra,
+    });
+    const ending = (messageId: string, outcome: string, runId = `run-${messageId}`) => ({
+        state: "ended",
+        runId,
+        characterId: "c",
+        chatId: "k",
+        messageId,
+        outcome,
+    });
+    const ignored = () => json(200, { outcome: "ignored", translation: null });
+    const posts = () => fetchCalls.filter(({ init }) => init.method === "POST");
+    const deletes = () => fetchCalls.filter(({ init }) => init.method === "DELETE");
+    const requestedIds = () => posts().map(({ init }) => JSON.parse(init.body as string).messageId);
+    /** POSTs dispatch and wait for the test; a DELETE answers `cancel()`. */
+    function scripted(cancel: () => Promise<Response> = async () => json(200, { cancelled: true })) {
+        const answers = new Map<string, Deferred<Response>>();
+        answerWith(async ({ init, options }) => {
+            if (init.method === "DELETE") return cancel();
+            options?.beforeDispatch?.();
+            const entry = deferred<Response>();
+            answers.set(JSON.parse(init.body as string).messageId, entry);
+            return entry.promise;
+        });
+        return answers;
+    }
+
+    it("shows the message's run over this tab's waiting request, over a failure, and with no request; the pending state stays this tab's", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(50_000);
+        const { stored, runs } = await boot();
+        // A run from elsewhere, three seconds old when its frame arrives.
+        runs.noteTranslationFrame(running("a", { at: 4_000, part: { index: 2, total: 6 }, retry: 1 }));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({
+            kind: "running",
+            startedAt: 47_000,
+            part: { index: 2, total: 6 },
+            retry: 1,
+        });
+        expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+        runs.noteTranslationFrame(ending("a", "applied"));
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+
+        answerWith(async () => json(503, { error: "Busy" }));
+        await stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "failed", force: false });
+        runs.noteTranslationFrame(running("a", { runId: "second" }));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 50_000 });
+        runs.noteTranslationFrame(ending("a", "applied", "second"));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "failed", force: false });
+
+        const save = deferred<{ discarded: string[]; refused: string[] }>();
+        hoisted.flush.run = () => save.promise;
+        const work = stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        runs.noteTranslationFrame(running("a", { runId: "third" }));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 50_000 });
+        expect(stored.isStoredTranslationPending(ref, "a")).toBe(true);
+        runs.noteTranslationFrame(ending("a", "applied", "third"));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        answerWith(async () => ignored());
+        save.resolve({ discarded: [], refused: [] });
+        await expect(work).resolves.toBe(false);
+    });
+
+    it("keeps a failed run it saw for the row without an alert, forced when the held translation is fresh; not an unseen run's, another end, a message it does not hold, or while this tab requests it", async () => {
+        const { stored, runs, hydrate } = await boot();
+        runs.noteTranslationFrame(running("a"));
+        runs.noteTranslationFrame(ending("a", "failed"));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "failed", force: false });
+        stored.dismissStoredTranslationFailure(ref, "a");
+        // A retry of a message holding a fresh translation must be forced, else it answers `fresh`.
+        expect(hydrate("a", tr("ㄱ", "A", { translatedAt: 5 }))).toBe(true);
+        runs.noteTranslationFrame(running("a"));
+        runs.noteTranslationFrame(ending("a", "failed"));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "failed", force: true });
+        // The failure is the held translation's: another one arriving hides it.
+        expect(hydrate("a", tr("ㄴ", "A", { translatedAt: 6 }), 3)).toBe(true);
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+
+        runs.noteTranslationFrame(ending("a", "failed", "never-seen"));
+        for (const outcome of ["applied", "ignored", "cancelled"]) {
+            runs.noteTranslationFrame(running("a"));
+            runs.noteTranslationFrame(ending("a", outcome));
+        }
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+        runs.noteTranslationFrame(running("zz"));
+        runs.noteTranslationFrame(ending("zz", "failed"));
+        expect(stored.storedTranslationStatus(ref, "zz")).toBeNull();
+
+        // This tab's own request reports its own failure.
+        const save = deferred<{ discarded: string[]; refused: string[] }>();
+        hoisted.flush.run = () => save.promise;
+        answerWith(async () => ignored());
+        const work = stored.requestStoredTranslation(ref, "b", { force: false });
+        runs.noteTranslationFrame(running("b"));
+        runs.noteTranslationFrame(ending("b", "failed"));
+        expect(stored.storedTranslationStatus(ref, "b")).toEqual({ kind: "waiting" });
+        save.resolve({ discarded: [], refused: [] });
+        await work;
+        expect(stored.storedTranslationStatus(ref, "b")).toBeNull();
+        expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(language.translationSourceChanged);
+    });
+
+    it("keeps this tab's own failure when the feed tells the same run's end later: a consent's force is not lost", async () => {
+        const { stored, runs } = await boot({ translation: tr("Hand edited", "Old source", { edited: true }) });
+        hoisted.alerts.confirm.mockResolvedValue(true);
+        answerWith(async () => {
+            runs.noteTranslationFrame(running("a"));
+            return json(504, {});
+        });
+        await expect(stored.requestStoredTranslation(ref, "a", { force: false })).resolves.toBe(false);
+        // The held hand edit is stale, so the end alone would say that a retry needs no force.
+        runs.noteTranslationFrame(ending("a", "failed"));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "failed", force: true });
+    });
+
+    it("asks the server to cancel a hand-off whose follow is still queued, also when the feed shows no run", async () => {
+        const { stored } = await boot();
+        const answers = scripted();
+        stored.followStoredTranslations(ref, ["first", "second", "a"], { report: vi.fn() });
+        await vi.waitFor(() => expect(answers.size).toBe(2));
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(deletes().map(({ path }) => path)).toEqual(["/api/translate/message/c/k/a"]);
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+        answers.get("first")!.resolve(ignored());
+        answers.get("second")!.resolve(ignored());
+        await vi.waitFor(() => expect(stored.isStoredTranslationPending(ref, "second")).toBe(false));
+        expect(requestedIds()).toEqual(["first", "second"]);
+    });
+
+    it("withdraws a request that is saving: it settles at once and says nothing, its save goes on and never dispatches, and a new request starts meanwhile", async () => {
+        const { stored } = await boot();
+        const answers = scripted();
+        const save = deferred<{ discarded: string[]; refused: string[] }>();
+        hoisted.flush.run = () => save.promise;
+        const withdrawn = stored.requestStoredTranslation(ref, "a", { force: false });
+        await stored.cancelStoredTranslation(ref, "a");
+        await expect(withdrawn).resolves.toBe(false);
+        expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+
+        const next = stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        save.resolve({ discarded: [], refused: [] });
+        await vi.waitFor(() => expect(answers.size).toBe(1));
+        answers.get("a")!.resolve(ignored());
+        await expect(next).resolves.toBe(false);
+        expect(fetchCalls).toHaveLength(1);
+        expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(language.translationSourceChanged);
+
+        // A save that fails after the withdrawal neither alerts nor leaves a failure.
+        hoisted.alerts.error.mockReset();
+        const failing = deferred<{ discarded: string[]; refused: string[] }>();
+        hoisted.flush.run = () => failing.promise;
+        const again = stored.requestStoredTranslation(ref, "a", { force: false });
+        await stored.cancelStoredTranslation(ref, "a");
+        await expect(again).resolves.toBe(false);
+        failing.reject(new Error("disk full"));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+        expect(fetchCalls).toHaveLength(1);
+    });
+
+    it("withdraws a request queued for a slot: it leaves the queue and never dispatches when a slot frees", async () => {
+        const { stored } = await boot();
+        const answers = scripted();
+        stored.followStoredTranslations(ref, ["first", "second"], { report: vi.fn() });
+        const queued = stored.requestStoredTranslation(ref, "a", { force: false });
+        const behind = stored.requestStoredTranslation(ref, "b", { force: false });
+        await vi.waitFor(() => expect(requestedIds()).toEqual(["first", "second"]));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        await stored.cancelStoredTranslation(ref, "a");
+        await expect(queued).resolves.toBe(false);
+        expect(deletes()).toEqual([]);
+        answers.get("first")!.resolve(ignored());
+        await vi.waitFor(() => expect(requestedIds()).toEqual(["first", "second", "b"]));
+        answers.get("second")!.resolve(ignored());
+        answers.get("b")!.resolve(ignored());
+        await behind;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(requestedIds()).toEqual(["first", "second", "b"]);
+
+        // Withdrawn while its slot's request authenticates: the request is never sent once that ends.
+        hoisted.alerts.error.mockReset();
+        const auth = deferred<void>();
+        const sent = vi.fn();
+        answerWith(async ({ options }) => {
+            await auth.promise;
+            options?.beforeDispatch?.();
+            sent();
+            return ignored();
+        });
+        const authenticating = stored.requestStoredTranslation(ref, "a", { force: false });
+        await vi.waitFor(() => expect(fetchCalls).toHaveLength(4));
+        await stored.cancelStoredTranslation(ref, "a");
+        await expect(authenticating).resolves.toBe(false);
+        auth.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(sent).not.toHaveBeenCalled();
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("withdraws a request whose question is open, before the save and after a stale-edit answer; a yes afterwards sends nothing", async () => {
+        const { stored } = await boot({ translation: tr("Hand edited", "Old source", { edited: true }) });
+        const answers = scripted();
+        const question = deferred<boolean>();
+        hoisted.alerts.confirm.mockImplementationOnce(() => question.promise);
+        const flush = vi.fn(async () => ({ discarded: [], refused: [] }));
+        hoisted.flush.run = flush;
+        const asked = stored.requestStoredTranslation(ref, "a", { force: false });
+        await vi.waitFor(() => expect(hoisted.alerts.confirm).toHaveBeenCalledTimes(1));
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        await stored.cancelStoredTranslation(ref, "a");
+        await expect(asked).resolves.toBe(false);
+        question.resolve(true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(flush).not.toHaveBeenCalled();
+        expect(fetchCalls).toEqual([]);
+
+        // The server finds the stale hand edit after the run: the question makes the request undispatched again.
+        const { stored: fresh } = await boot();
+        const staleAnswers = scripted();
+        const second = deferred<boolean>();
+        hoisted.alerts.confirm.mockImplementationOnce(() => second.promise);
+        const after = fresh.requestStoredTranslation(ref, "a", { force: false });
+        await vi.waitFor(() => expect(staleAnswers.size).toBe(1));
+        staleAnswers.get("a")!.resolve(json(409, { error: "staleEditedTranslation" }));
+        await vi.waitFor(() => expect(hoisted.alerts.confirm).toHaveBeenCalledTimes(2));
+        expect(fresh.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        await fresh.cancelStoredTranslation(ref, "a");
+        await expect(after).resolves.toBe(false);
+        second.resolve(true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(fresh.isStoredTranslationPending(ref, "a")).toBe(false);
+        expect(fresh.storedTranslationStatus(ref, "a")).toBeNull();
+        expect(posts()).toHaveLength(1);
+        expect(deletes()).toEqual([]);
+        expect(answers.size).toBe(0);
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("asks the server to cancel a dispatched request: its 409 cancelled settles without an alert, a failure or a sound, and the follow-again is dropped; a follow's too", async () => {
+        const { stored, settings } = await boot();
+        settings.memoryTranslateMedia.playMessageOnTranslateEnd = true;
+        const sound = vi.fn();
+        vi.stubGlobal(
+            "Audio",
+            class {
+                constructor() {
+                    sound();
+                }
+                play() {
+                    return Promise.resolve();
+                }
+            },
+        );
+        try {
+            const answers = scripted();
+            const work = stored.requestStoredTranslation(ref, "a", { force: false });
+            await vi.waitFor(() => expect(answers.size).toBe(1));
+            const reporter = { report: vi.fn() };
+            stored.followStoredTranslations(ref, ["a"], reporter);
+            await stored.cancelStoredTranslation(ref, "a");
+            expect(deletes()).toHaveLength(1);
+            expect(deletes()[0].path).toBe("/api/translate/message/c/k/a");
+            expect(deletes()[0].init).toMatchObject({ method: "DELETE", cache: "no-store" });
+            expect(new Headers(deletes()[0].init.headers).get("x-resource-epoch")).toBe("e1");
+            // Running until its POST settles.
+            expect(stored.storedTranslationStatus(ref, "a")).toMatchObject({ kind: "running" });
+            answers.get("a")!.resolve(json(409, { error: "cancelled" }));
+            await expect(work).resolves.toBe(false);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+            expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+            expect(posts()).toHaveLength(1);
+
+            // A follow whose run another tab cancelled.
+            stored.followStoredTranslations(ref, ["b"], reporter);
+            await vi.waitFor(() => expect(answers.size).toBe(2));
+            answers.get("b")!.resolve(json(409, { error: "cancelled" }));
+            await vi.waitFor(() => expect(stored.isStoredTranslationPending(ref, "b")).toBe(false));
+            expect(stored.storedTranslationStatus(ref, "b")).toBeNull();
+            expect(reporter.report).not.toHaveBeenCalled();
+            expect(hoisted.alerts.error).not.toHaveBeenCalled();
+            expect(sound).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("asks the server for a run only the feed shows; cancelled: false changes nothing, a failed cancel alerts, a 412 goes to the restore handling, and nothing is sent without a run", async () => {
+        const { stored, runs, mismatches } = await boot();
+        let cancel = async (): Promise<Response> => json(200, { cancelled: false });
+        const answers = scripted(() => cancel());
+        runs.noteTranslationFrame(running("a"));
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(deletes()).toHaveLength(1);
+        expect(stored.storedTranslationStatus(ref, "a")).toMatchObject({ kind: "running" });
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+
+        cancel = async () => {
+            throw new Error("offline");
+        };
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(hoisted.alerts.error).toHaveBeenLastCalledWith(language.translationStatus.cancelFailed("offline"));
+        cancel = async () => json(429, { error: "Too many requests" });
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(hoisted.alerts.error).toHaveBeenLastCalledWith(
+            language.translationStatus.cancelFailed("Too many requests"),
+        );
+        cancel = async () => json(412, { error: "EpochMismatch", epoch: "e2" });
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(mismatches).toEqual(["e2"]);
+        expect(hoisted.alerts.error).toHaveBeenCalledTimes(2);
+        runs.noteTranslationFrame(ending("a", "applied"));
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(deletes()).toHaveLength(4);
+
+        // A dispatched request whose run had already ended goes on to its own answer.
+        hoisted.alerts.error.mockReset();
+        cancel = async () => json(200, { cancelled: false });
+        const work = stored.requestStoredTranslation(ref, "a", { force: false });
+        await vi.waitFor(() => expect(answers.size).toBe(1));
+        await stored.cancelStoredTranslation(ref, "a");
+        expect(deletes()).toHaveLength(5);
+        expect(stored.isStoredTranslationPending(ref, "a")).toBe(true);
+        answers.get("a")!.resolve(ignored());
+        await expect(work).resolves.toBe(false);
+        expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(language.translationSourceChanged);
+    });
+
+    it("a cancelled end on the feed withdraws a follow that has not dispatched and drops a follow-again, and leaves this tab's own queued request", async () => {
+        const { stored, runs } = await boot();
+        const answers = scripted();
+        const reporter = { report: vi.fn() };
+        stored.followStoredTranslations(ref, ["first", "second"], reporter);
+        await vi.waitFor(() => expect(requestedIds()).toEqual(["first", "second"]));
+        // Queued behind them: a follow of a hand-off, then this tab's own request.
+        const follow = stored.requestStoredTranslation(ref, "a", { force: false, follow: reporter });
+        const own = stored.requestStoredTranslation(ref, "b", { force: false });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // A newer hand-off of a message whose request has dispatched waits to follow again.
+        stored.followStoredTranslations(ref, ["first"], reporter);
+
+        runs.noteTranslationFrame(ending("a", "cancelled"));
+        runs.noteTranslationFrame(ending("b", "cancelled"));
+        runs.noteTranslationFrame(ending("first", "cancelled"));
+        await expect(follow).resolves.toBe(false);
+        expect(stored.isStoredTranslationPending(ref, "b")).toBe(true);
+        answers.get("first")!.resolve(json(409, { error: "cancelled" }));
+        await vi.waitFor(() => expect(requestedIds()).toEqual(["first", "second", "b"]));
+        answers.get("second")!.resolve(ignored());
+        answers.get("b")!.resolve(ignored());
+        await own;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(requestedIds()).toEqual(["first", "second", "b"]);
+        expect(stored.isStoredTranslationPending(ref, "first")).toBe(false);
+        expect(reporter.report).not.toHaveBeenCalled();
     });
 });
 

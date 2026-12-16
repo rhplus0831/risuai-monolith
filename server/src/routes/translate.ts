@@ -1,6 +1,6 @@
 import type { Hono, MiddlewareHandler } from "hono";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
-import { TRANSLATE_MESSAGE_PATH } from "../../../shared/translation/route.ts";
+import { TRANSLATE_MESSAGE_PATH, type TranslateCancelAnswer } from "../../../shared/translation/route.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
@@ -49,8 +49,13 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
  * `chatBindingMismatch` (an id that is not the chat's bound one), `characterVersionGone` with
  * `versionId` (the chat is pinned to a character version snapshot that is gone), or a chat replaced
  * meanwhile;
+ * 409 `cancelled` when the run was cancelled;
  * 429 past the running cap; 502 when the translation
  * request failed; 503 during maintenance and shutdown (Retry-After: 5); 504 past the deadline.
+ *
+ * `DELETE /api/translate/message/:characterId/:chatId/:messageId` cancels the message's run in
+ * flight and answers `{ cancelled }` (`TranslateCancelAnswer`): false when no run was in flight.
+ * Authenticated and rate-limited like the POST; 400 for an invalid id, 412 `EpochMismatch`.
  */
 export function registerTranslateRoutes(
     app: Hono<AppEnv>,
@@ -97,5 +102,20 @@ export function registerTranslateRoutes(
             },
             result.status,
         );
+    });
+
+    app.delete(`${TRANSLATE_MESSAGE_PATH}/:characterId/:chatId/:messageId`, limiter, authenticated, (c) => {
+        c.header("Cache-Control", "no-store");
+        const characterId = c.req.param("characterId");
+        const chatId = c.req.param("chatId");
+        const messageId = c.req.param("messageId");
+        if (!isValidResourceId(characterId) || !isValidResourceId(chatId) || !isValidResourceId(messageId)) {
+            return c.json({ error: "characterId, chatId and messageId must be ids" }, 400);
+        }
+        if (c.req.header(RESOURCE_EPOCH_HEADER) !== store.epoch()) {
+            return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
+        }
+        const cancelled = runner.cancel({ characterId, chatId, messageId });
+        return c.json({ cancelled } satisfies TranslateCancelAnswer);
     });
 }

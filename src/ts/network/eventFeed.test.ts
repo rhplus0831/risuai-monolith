@@ -175,6 +175,63 @@ describe("generation progress on the live feed", () => {
     });
 });
 
+describe("translation runs on the live feed", () => {
+    const run = { runId: "run", characterId: "c", chatId: "k", messageId: "m", startedAt: 1000, at: 1000 };
+    const ref = { chaId: "c", chatId: "k" };
+
+    it("replaces runs from same-epoch hellos, routes running and ended frames, and ignores another epoch", async () => {
+        const runs = await import("../translator/translationRuns.svelte");
+        const ws = await started();
+        ws.frame({ type: "hello", epoch: "E1", translations: [run] });
+        expect(runs.translationRunFor(ref, "m")?.runId).toBe("run");
+        ws.frame({ type: "hello", epoch: "E1" });
+        expect(runs.translationRunFor(ref, "m")).toBeNull();
+        ws.frame({ type: "translation", epoch: "E1", state: "running", ...run });
+        expect(runs.translationRunFor(ref, "m")?.runId).toBe("run");
+        ws.frame({ type: "translation", epoch: "E2", state: "running", ...run, messageId: "wrong-epoch" });
+        ws.frame({ type: "translation", epoch: "E2", state: "ended", ...run, outcome: "applied" });
+        expect(runs.translationRunFor(ref, "m")?.runId).toBe("run");
+        expect(runs.translationRunFor(ref, "wrong-epoch")).toBeNull();
+        ws.frame({ type: "translation", epoch: "E1", state: "ended", ...run, outcome: "applied" });
+        expect(runs.translationRunFor(ref, "m")).toBeNull();
+    });
+
+    it("clears the runs when the socket closes before an ended frame, and on another epoch", async () => {
+        const runs = await import("../translator/translationRuns.svelte");
+        const ws = await started();
+        ws.frame({ type: "hello", epoch: "E1", translations: [run] });
+        expect(runs.translationRunFor(ref, "m")).not.toBeNull();
+        ws.close();
+        expect(runs.translationRunFor(ref, "m")).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(1000);
+        const next = FakeSocket.instances.at(-1)!;
+        next.frame({ type: "hello", epoch: "E1", translations: [run] });
+        expect(runs.translationRunFor(ref, "m")).not.toBeNull();
+        next.frame({ type: "epoch", epoch: "E2" });
+        expect(runs.translationRunFor(ref, "m")).toBeNull();
+    });
+
+    it("clears the runs on a reconnect reconciliation epoch mismatch and on a hello of another epoch", async () => {
+        const runs = await import("../translator/translationRuns.svelte");
+        const ws = await started();
+        ws.frame({ type: "hello", epoch: "E1", translations: [run] });
+        await vi.advanceTimersByTimeAsync(0);
+        ws.close();
+        await vi.advanceTimersByTimeAsync(1000);
+        const next = FakeSocket.instances.at(-1)!;
+        mocks.listRevisions.mockRejectedValueOnce(new ResourceEpochMismatchError("restored"));
+        next.frame({ type: "hello", epoch: "E1", translations: [run] });
+        expect(runs.translationRunFor(ref, "m")).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(runs.translationRunFor(ref, "m")).toBeNull();
+
+        runs.replaceTranslationRuns([run]);
+        next.frame({ type: "hello", epoch: "E2", translations: [run] });
+        expect(runs.translationRunFor(ref, "m")).toBeNull();
+    });
+});
+
 describe("the live-update socket client", () => {
     it("trusts a reconciled feed until 45 seconds of silence, even before the watchdog runs", async () => {
         vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");

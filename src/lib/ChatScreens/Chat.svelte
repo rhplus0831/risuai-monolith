@@ -196,6 +196,7 @@
     import { llmTranslationCacheKey, readLLMCacheEntry, writeLLMCacheEntry } from "../../ts/translator/translator";
     import {
         beginStoredTranslationEdit,
+        cancelStoredTranslation,
         dismissStoredTranslationFailure,
         freshTranslation,
         heldMessage,
@@ -519,8 +520,9 @@
         storedPath && displayedChat && messageId ? isStoredTranslationPending(displayedChat, messageId) : false,
     );
     /**
-     * The row's translation status line and the toggle's spinner. The stored path shows this tab's request at once
-     * (whether or not the row shows the translation) and its last failure. The rendered path shows a running
+     * The row's translation status line and the toggle's spinner. The stored path shows a server run of the message
+     * from any tab or device, else this tab's request, at once (whether or not the row shows the translation), and
+     * its last failure; its busy state is the toggle's `translating` class. The rendered path shows a running
      * translation only once `translating` has lasted `TRANSLATION_BUSY_DELAY_MS`, since cache hits and cache-only
      * probes flip it briefly; its time counts from the flip.
      */
@@ -2310,6 +2312,11 @@
                 onDismiss={() => {
                     if (displayedChat && messageId) dismissStoredTranslationFailure(displayedChat, messageId);
                 }}
+                onCancel={storedPath
+                    ? () => {
+                          if (displayedChat && messageId) void cancelStoredTranslation(displayedChat, messageId);
+                      }
+                    : undefined}
             />
         {/if}
         {#if idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && !locked && storedBilingual === null && (settings.ui.enableBlockPartialEdit || settings.ui.enableDragPartialEdit)}
@@ -2444,7 +2451,7 @@
             class={"flex items-center transition-colors button-icon-translate " +
                 (translationToggleDisabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:text-blue-500") +
                 (translationViewOn ? " text-blue-400" : "")}
-            class:translating={storedPath ? storedPending : translating}
+            class:translating={storedPath ? translationBusy : translating}
             disabled={translationToggleDisabled}
             onclick={toggleTranslation}
             title={translationBusy

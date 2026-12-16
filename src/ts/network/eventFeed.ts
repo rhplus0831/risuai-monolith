@@ -11,6 +11,11 @@ import { receiveRemoteCommandState, reconcileRemoteSends } from "./remoteSend";
 import { noteServerBuild } from "./serverUpdateNotice";
 import { get, readonly, writable } from "svelte/store";
 import { noteGenerationFrame, replaceGenerations, resetGenerationProgress } from "../process/generationProgress.svelte";
+import {
+    noteTranslationFrame,
+    replaceTranslationRuns,
+    resetTranslationRuns,
+} from "../translator/translationRuns.svelte";
 import { generationClientId } from "./generationJobs";
 import { onWithheldChange } from "../plugins/devicePlugins";
 import { EVENT_FEED_PATH, type EventFeedClientMessage, type EventFeedFrame } from "../../../shared/events.ts";
@@ -54,8 +59,8 @@ import {
  * fresh JWT (they live five minutes), and an open connection refreshes authorization in band before
  * expiry (`AUTH_REFRESH_MS`, also checked on incoming frames) so live sockets keep their presence
  * without reconnecting. A `hello` or `epoch` frame of another epoch means a restore replaced the data: the
- * save loop halts and the page reloads; `change`, `handoff`, `generation`, and `memoryTask` frames of another epoch are
- * ignored. A `change` frame's refs are dispatched before its generation locks (`streaming`) go to
+ * save loop halts and the page reloads; `change`, `handoff`, `generation`, `translation`, and `memoryTask` frames of
+ * another epoch are ignored. A `change` frame's refs are dispatched before its generation locks (`streaming`) go to
  * `src/ts/storage/chatStore.svelte.ts` (`noteRemoteStreaming`), so a fitting `begin` patch puts the
  * row in the mirror before its lock. For a chat the mirror lacks, an unloaded chat, or a patch that
  * does not fit, the lock is installed by id and the row arrives locked with the read. A `hello`
@@ -84,7 +89,9 @@ import {
  * or read epoch error resets them and the advertised map.
  * Generation progress goes to `src/ts/process/generationProgress.svelte.ts`: hello replaces the
  * running set and `generation` frames update it. An epoch mismatch or retiring a connection clears
- * that process-local progress, its output samples, and its server clock offset.
+ * that process-local progress, its output samples, and its server clock offset. Translation runs go
+ * to `src/ts/translator/translationRuns.svelte.ts` the same way (`translations`, `translation`),
+ * and are cleared in the same places.
  */
 
 const MAX_BACKOFF_MS = 30_000;
@@ -108,7 +115,7 @@ let stopped = false;
  * `close` act only while it is current: a new connection, an abandoned one, an ended attempt (its
  * close, a failed authentication), and the stop each move it on, so every late result of an older
  * connection does nothing, except that an epoch-mismatch error of an older connection's read
- * still resets memory tasks, generation progress, and the advertised map (the data was replaced, whichever connection read it).
+ * still resets memory tasks, generation progress, translation runs, and the advertised map (the data was replaced, whichever connection read it).
  */
 let generation = 0;
 let reconciledGeneration = -1;
@@ -368,7 +375,7 @@ function settleHelloWaiters() {
 
 /**
  * Ends the current connection's attempt without closing anything: its late results do nothing,
- * except that an epoch-mismatch error of its read still resets memory tasks, generation progress, and the advertised map.
+ * except that an epoch-mismatch error of its read still resets memory tasks, generation progress, translation runs, and the advertised map.
  */
 function retire(keepPresence = false) {
     clearTimeout(nameTimer);
@@ -387,6 +394,7 @@ function retire(keepPresence = false) {
     liveness = null;
     socket = null;
     resetGenerationProgress();
+    resetTranslationRuns();
     if (!keepPresence) {
         replaceConnectedClients([]);
     }
@@ -558,6 +566,7 @@ async function reconcile(
             clearAdvertised();
             resetMemoryTasks();
             resetGenerationProgress();
+            resetTranslationRuns();
             return;
         }
         if (gen !== generation) {
@@ -582,6 +591,7 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
                 clearAdvertised();
                 resetMemoryTasks();
                 resetGenerationProgress();
+                resetTranslationRuns();
                 epochMismatch(frame.epoch);
                 return;
             }
@@ -594,6 +604,7 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
             replaceHandoffOffers(frame.handoffs ?? []);
             replaceConnectedClients(frame.clients ?? []);
             replaceGenerations(frame.generations);
+            replaceTranslationRuns(frame.translations);
             const hello = noteMemoryTaskHello(frame.memoryTasks);
             if (connectedSocket !== ws) {
                 connectedSocket = ws;
@@ -635,6 +646,9 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
         case "generation":
             if (frame.epoch === loaded) noteGenerationFrame(frame);
             return;
+        case "translation":
+            if (frame.epoch === loaded) noteTranslationFrame(frame);
+            return;
         case "memoryTask":
             if (frame.epoch === loaded) {
                 noteMemoryTaskFrame(frame);
@@ -645,6 +659,7 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
                 clearAdvertised();
                 resetMemoryTasks();
                 resetGenerationProgress();
+                resetTranslationRuns();
                 epochMismatch(frame.epoch);
             }
             return;

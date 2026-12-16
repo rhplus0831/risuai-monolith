@@ -248,7 +248,7 @@ describe("translatorPipelineSignature", () => {
 describe("runTranslatorPipeline", () => {
     const input = { sourceText: "SOURCE", to: "ko", from: "en", translatorNote: "NOTE" };
 
-    it("chains the steps: each sees the stripped previous output and the earlier named outputs", async () => {
+    it("chains the steps: each sees the stripped previous output and the earlier named outputs, and its position among the steps that run", async () => {
         const requests: { messages: unknown; maxResponse: number; model: unknown }[] = [];
         const outputs = ["<think>plan</think> DRAFT", "<Thoughts>x</Thoughts>\nFINAL\n"];
         const runStep = vi.fn(async (request: { messages: unknown; maxResponse: number; model: unknown }) => {
@@ -271,11 +271,13 @@ describe("runTranslatorPipeline", () => {
                 messages: [{ role: "system", content: "Draft SOURCE into ko" }],
                 maxResponse: 11,
                 model: { mode: "inherit" },
+                step: { index: 1, total: 2 },
             },
             {
                 messages: [{ role: "system", content: "Polish DRAFT (draft DRAFT, source SOURCE, en, NOTE)" }],
                 maxResponse: 22,
                 model: { mode: "profile", profileId: "pr" },
+                step: { index: 2, total: 2 },
             },
         ]);
     });
@@ -296,6 +298,7 @@ describe("runTranslatorPipeline", () => {
             ],
             maxResponse: 1000,
             model: { mode: "inherit" },
+            step: { index: 1, total: 1 },
         });
         await expect(runTranslatorPipeline({ steps: [], ...input }, runStep)).resolves.toBe("SOURCE");
         expect(runStep).toHaveBeenCalledTimes(1);
@@ -478,6 +481,35 @@ describe("translateProtectingLines", () => {
             [parts[4]],
             ["tail"],
         ]);
+    });
+
+    it("plans the batches first and tells each one's position right before its first request; a batch's fallback requests stay in it", async () => {
+        const parts = ["a".repeat(3000), "b".repeat(3000), "c".repeat(3000), "e".repeat(6001), "tail"];
+        const events: string[] = [];
+        // The two-paragraph batch answers without its anchors, so its paragraphs are sent one by one.
+        const translate = vi.fn(async (text: string) => {
+            events.push(`request ${text.slice(0, 5)}`);
+            return text.startsWith("<<SEG") ? "unframed" : text;
+        });
+        const onBatch = vi.fn((index: number, total: number) => events.push(`batch ${index}/${total}`));
+        const source = parts.join("\n\n");
+        expect(await translateProtectingLines(source, translate, onBatch)).toBe(source);
+        expect(events).toEqual([
+            "batch 1/4",
+            "request <<SEG",
+            "request aaaaa",
+            "request bbbbb",
+            "batch 2/4",
+            "request ccccc",
+            "batch 3/4",
+            "request eeeee",
+            "batch 4/4",
+            "request tail",
+        ]);
+        // A text without a translatable chunk sends nothing and has no batch.
+        onBatch.mockClear();
+        await expect(translateProtectingLines("{{img::a}}\n\n", translate, onBatch)).resolves.toBe("{{img::a}}");
+        expect(onBatch).not.toHaveBeenCalled();
     });
 });
 

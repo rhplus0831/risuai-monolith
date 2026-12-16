@@ -8,6 +8,7 @@ import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 import type { GenerationRunner, RunningJob } from "../jobs/generationJobs.ts";
 import * as localModels from "../prompt/transformers.ts";
+import { translateMessageCancelPath } from "../../../shared/translation/route.ts";
 import { TRANSLATION_DEADLINE_MS, type TranslateMessageRequest } from "../translation/runner.ts";
 import { allowListenerOrigin, createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
 import { deferred, group, m, silenceTranslationLogs, tr } from "./translateHarness.ts";
@@ -775,6 +776,41 @@ describe("POST /api/translate/message with the Echo model", () => {
             translation: { text: "pong", presetId: "steps" },
         });
         expect(runner().runningCount()).toBe(0);
+    });
+
+    it("DELETE cancels the run in flight: authentication, the ids, the epoch, the POST's 409 cancelled, nothing written, and false with no run", async () => {
+        await seed();
+        const cancel = (path = translateMessageCancelPath("c", "k", "r"), epoch?: string | null) =>
+            client.request(path, { method: "DELETE" }, epoch);
+        const denied = await client.request(translateMessageCancelPath("c", "k", "r"), {
+            method: "DELETE",
+            headers: { "risu-auth": await client.signer.jwt({ breakSignature: true }) },
+        });
+        expect(denied.status).toBe(400);
+        expect(await denied.json()).toEqual({ error: "Invalid Signature" });
+        const invalid = await cancel(translateMessageCancelPath("c", "k", "\u0001"));
+        expect(invalid.status).toBe(400);
+        expect(await invalid.json()).toEqual({ error: "characterId, chatId and messageId must be ids" });
+
+        const held = holdProvider();
+        const translating = translate(req("r"));
+        await held.answered;
+        expect(runner().runningCount()).toBe(1);
+        const stale = await cancel(undefined, "stale");
+        expect(stale.status).toBe(412);
+        expect(await stale.json()).toEqual({ error: "EpochMismatch", epoch: client.epoch });
+        expect((await cancel(undefined, null)).status).toBe(412);
+        expect(runner().runningCount()).toBe(1);
+
+        const cancelled = await cancel();
+        expect(cancelled.status).toBe(200);
+        expect(cancelled.headers.get("cache-control")).toBe("no-store");
+        expect(await cancelled.json()).toEqual({ cancelled: true });
+        expect(await translating).toMatchObject({ status: 409, body: { error: "cancelled" } });
+        held.release();
+        await turns();
+        expect((await message("r")).translation).toBeUndefined();
+        expect(await (await cancel()).json()).toEqual({ cancelled: false });
     });
 
     it("a run outlives its HTTP request: the tab's disconnect does not end it, and the translation lands", async () => {

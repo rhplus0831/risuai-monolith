@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
 import type { Message, MessageTranslation } from "../../../shared/database.ts";
+import type { EventFeedFrame, TranslationProgressEntry, TranslationRunOutcome } from "../../../shared/events.ts";
 import type { GenerationContext } from "../../../shared/jobs.ts";
 import type { RequestArgs } from "../../../shared/llm/request.ts";
 import { isChatConflict, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
@@ -17,6 +18,7 @@ import {
     stripTranslatorReasoning,
     translateProtectingLines,
     translatorHistorySlotCounts,
+    translatorStepsToRun,
 } from "../../../shared/translation/pipeline.ts";
 import { readChatTranslationSettings, resolveTranslatorPreset } from "../../../shared/translation/chatSettings.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
@@ -111,6 +113,9 @@ class TranslationEnd extends Error {
 
 class TranslationSuperseded extends Error {}
 
+/** The error a cancelled run's callers get (409). */
+const CANCELLED = "cancelled";
+
 const failure = (status: TranslateFailureStatus, error: string): TranslateMessageResult => ({
     ok: false,
     status,
@@ -134,12 +139,42 @@ const DETACHED_CHANNEL: JobChannel = {
 /** A run's end: its controller, and the absolute deadline every check reads from the clock. */
 type RunLife = { controller: AbortController; deadlineAt: number };
 
+/** A translation run's progress or end on the live-update feed. */
+export type TranslationFrame = Extract<EventFeedFrame, { type: "translation" }>;
+
+/**
+ * What the feed shows of a run. Changes before `started` ride on the start frame; nothing is
+ * published after `ended`.
+ */
+type RunProgress = {
+    readonly runId: string;
+    readonly epoch: string;
+    readonly characterId: string;
+    readonly chatId: string;
+    readonly messageId: string;
+    readonly startedAt: number;
+    part: { index: number; total: number } | null;
+    retry: number;
+    started: boolean;
+    ended: boolean;
+};
+
+/** How the work reports where it is: the batch it starts, the step it sends, and each re-sent attempt. */
+type ProgressSink = {
+    batch: (index: number, total: number) => void;
+    step: (index: number, total: number) => void;
+    retry: () => void;
+};
+
 type Run = {
     controller: AbortController;
     /** The hash of the committed text this run translates. */
     sourceHash: string;
     /** What every caller of the run gets: the work's result, or the end the controller was aborted with. */
     result: Promise<TranslateMessageResult>;
+    progress: RunProgress;
+    /** Set when `cancel` ended the run: its end is `cancelled` on the feed. */
+    cancelled: boolean;
 };
 
 /** Lifecycle shared by HTTP translation, detached send hand-offs, maintenance and server shutdown. */
@@ -163,6 +198,13 @@ export type TranslationRunner = ReturnType<typeof createTranslationRunner>;
  *   JSON schema settings) is evaluated over the chat with a run-wide budget and cannot write.
  * - The history slots are built from the run's committed chat copy, once, when the first
  *   pipeline run starts, with the main model's tokenizer (`tokens`).
+ * - Every run reports its progress through `publishTranslation` (content-free, in the run's epoch):
+ *   `running` at its start and whenever the part or the retry count it shows changes, and `ended`
+ *   once, when its result settles (after the `change` frame of its write). A joiner publishes
+ *   nothing. `snapshot` lists the runs in flight for `hello`. A publisher that throws is logged and
+ *   never affects the run.
+ * - `cancel` ends a message's run: its callers get 409 `cancelled`, nothing is written, and its work
+ *   keeps counting against capacity until it settles, as for any ended run.
  */
 export function createTranslationRunner(deps: {
     store: ResourceStore;
@@ -176,6 +218,8 @@ export function createTranslationRunner(deps: {
     now?: () => number;
     /** The CBS wall times of a run (`serverCbsLimits`; default the production ones, tests lengthen them). */
     cbsTimeLimits?: ServerCbsTimeLimits;
+    /** Where the runs' progress and ends go (the app's change feed). */
+    publishTranslation?: (frame: TranslationFrame) => void;
 }) {
     const { store, kinds, gate, lock, llm } = deps;
     const now = deps.now ?? Date.now;
@@ -185,8 +229,78 @@ export function createTranslationRunner(deps: {
     let paused = false;
     let closed = false;
 
-    const keyOf = (request: TranslateMessageRequest) =>
+    const keyOf = (request: Pick<TranslateMessageRequest, "characterId" | "chatId" | "messageId">) =>
         `${request.characterId}\u0000${request.chatId}\u0000${request.messageId}`;
+
+    const entryOf = (progress: RunProgress): TranslationProgressEntry => ({
+        runId: progress.runId,
+        characterId: progress.characterId,
+        chatId: progress.chatId,
+        messageId: progress.messageId,
+        startedAt: progress.startedAt,
+        at: now(),
+        ...(progress.part && progress.part.total > 1 ? { part: { ...progress.part } } : {}),
+        ...(progress.retry > 0 ? { retry: progress.retry } : {}),
+    });
+
+    /** What a frame of the run shows besides the time. */
+    const shown = (progress: RunProgress) =>
+        `${progress.part && progress.part.total > 1 ? `${progress.part.index}/${progress.part.total}` : ""}:${progress.retry}`;
+
+    /** Only in the run's epoch; a publisher that throws is logged and never reaches the run. */
+    const publish = (progress: RunProgress, frame: () => TranslationFrame) => {
+        try {
+            if (!deps.publishTranslation || progress.epoch !== store.epoch()) return;
+            deps.publishTranslation(frame());
+        } catch (error) {
+            console.error("[translate] progress publish failed:", error instanceof Error ? error.name : typeof error);
+        }
+    };
+
+    const publishRunning = (progress: RunProgress) =>
+        publish(progress, () => ({
+            type: "translation",
+            epoch: progress.epoch,
+            state: "running",
+            ...entryOf(progress),
+        }));
+
+    /** Applies a change to a live run's progress and publishes it once started, when what it shows changed. */
+    const advance = (progress: RunProgress, change: () => void) => {
+        if (progress.ended) return;
+        const before = shown(progress);
+        change();
+        if (progress.started && shown(progress) !== before) publishRunning(progress);
+    };
+
+    /**
+     * The work's progress sink: a part counts provider requests over batches times steps, and the
+     * retry count belongs to the request it was sent for.
+     */
+    const sinkOf = (progress: RunProgress, steps: number): ProgressSink => {
+        let batch = { index: 1, total: 1 };
+        return {
+            batch: (index, total) =>
+                advance(progress, () => {
+                    batch = { index, total };
+                    progress.part = { index: (index - 1) * steps + 1, total: total * steps };
+                    progress.retry = 0;
+                }),
+            step: (index, total) =>
+                advance(progress, () => {
+                    progress.part = { index: (batch.index - 1) * total + index, total: batch.total * total };
+                    progress.retry = 0;
+                }),
+            retry: () => advance(progress, () => (progress.retry += 1)),
+        };
+    };
+
+    /** A settled result as the feed tells it: a 404 or 409 end leaves the stored message as it was. */
+    const outcomeOf = (run: Run, result: TranslateMessageResult): TranslationRunOutcome => {
+        if (result.ok) return result.outcome === "applied" ? "applied" : "ignored";
+        if (run.cancelled) return "cancelled";
+        return result.status === 429 || result.status >= 500 ? "failed" : "ignored";
+    };
 
     const admission = ({
         characterId,
@@ -245,13 +359,15 @@ export function createTranslationRunner(deps: {
         message: Message,
         life: RunLife,
         epoch: string,
+        runId: string,
+        progress: RunProgress,
     ): Promise<TranslateMessageResult> {
         const { controller } = life;
         const signal = controller.signal;
-        const runId = `translate-${randomUUID()}`;
         const db = scope.request.db;
         const redactor = createRedactor([...collectSecrets(db), ...secretValues(scope.db, "secrets")]);
         const preset = selectedPreset(scope);
+        const sink = sinkOf(progress, translatorStepsToRun(preset.steps).length);
         const to = scope.db.translator || "en";
         const from = scope.db.translatorInputLanguage ?? "";
         const sourceHash = translationSourceHash(message.data);
@@ -287,6 +403,7 @@ export function createTranslationRunner(deps: {
         );
         const spec = (arg: RequestArgs): JobRequestSpec => ({
             jobId: runId,
+            reportRetry: sink.retry,
             loaded: scope.request,
             mode: "translate",
             arg,
@@ -375,8 +492,9 @@ export function createTranslationRunner(deps: {
                     translatorNote,
                     history,
                 },
-                async ({ messages, maxResponse, model }) => {
+                async ({ messages, maxResponse, model, step }) => {
                     assertCurrentSource();
+                    sink.step(step.index, step.total);
                     // A step on a profile runs on that profile (a missing one fails the run), an
                     // inheriting step on the `translate` slot of the run's model preset.
                     const response: requestDataResponse = await requestChatDataOuter(
@@ -392,6 +510,7 @@ export function createTranslationRunner(deps: {
                         {
                             db,
                             signal,
+                            reportRetry: sink.retry,
                             attempt: async (arg) => {
                                 // The outer loop yields a turn before each attempt; check the run
                                 // after that turn.
@@ -426,14 +545,17 @@ export function createTranslationRunner(deps: {
                 },
             );
         };
-        // Send Text As-Is passes the whole source to the pipeline in one run. Otherwise the pipeline
-        // batches chunks around protected lines. A source the reasoning strip left blank needs no request.
-        const text =
-            excludeThoughts && sourceText.trim() === ""
-                ? ""
-                : preset.sendTextAsIs === true
-                  ? await translateText(sourceText)
-                  : await translateProtectingLines(sourceText, translateText);
+        // Send Text As-Is passes the whole source to the pipeline in one run (one batch). Otherwise the
+        // pipeline batches chunks around protected lines. A source the reasoning strip left blank needs no request.
+        let text = "";
+        if (!excludeThoughts || sourceText.trim() !== "") {
+            if (preset.sendTextAsIs === true) {
+                sink.batch(1, 1);
+                text = await translateText(sourceText);
+            } else {
+                text = await translateProtectingLines(sourceText, translateText, sink.batch);
+            }
+        }
 
         const translation: MessageTranslation = {
             text,
@@ -624,6 +746,20 @@ export function createTranslationRunner(deps: {
         }
         // Providers receive independent request settings even when runs share the chat.
         if (batch?.multiple) scope = { ...scope, request: structuredClone(scope.request) };
+        const runId = `translate-${randomUUID()}`;
+        // The work reports its first batch before its first await, so its progress exists first.
+        const progress: RunProgress = {
+            runId,
+            epoch,
+            characterId: request.characterId,
+            chatId: request.chatId,
+            messageId: request.messageId,
+            startedAt: now(),
+            part: null,
+            retry: 0,
+            started: false,
+            ended: false,
+        };
         const controller = new AbortController();
         const life: RunLife = { controller, deadlineAt: Date.now() + TRANSLATION_DEADLINE_MS };
         const deadline = setTimeout(
@@ -637,7 +773,7 @@ export function createTranslationRunner(deps: {
                 once: true,
             });
         });
-        const done = work(request, scope, message, life, epoch).then(
+        const done = work(request, scope, message, life, epoch, runId, progress).then(
             (result) => result,
             (error) => settle(request, controller.signal.aborted ? controller.signal.reason : error),
         );
@@ -647,14 +783,33 @@ export function createTranslationRunner(deps: {
             controller,
             sourceHash: translationSourceHash(message.data),
             result: Promise.race([done, ended]),
+            progress,
+            cancelled: false,
         };
         runs.set(key, run);
-        void run.result.finally(() => {
+        progress.started = true;
+        publishRunning(progress);
+        const finish = (outcome: TranslationRunOutcome) => {
             clearTimeout(deadline);
             if (runs.get(key) === run) {
                 runs.delete(key);
             }
-        });
+            progress.ended = true;
+            publish(progress, () => ({
+                type: "translation",
+                epoch,
+                state: "ended",
+                runId,
+                characterId: request.characterId,
+                chatId: request.chatId,
+                messageId: request.messageId,
+                outcome,
+            }));
+        };
+        void run.result.then(
+            (result) => finish(outcomeOf(run, result)),
+            () => finish("failed"),
+        );
         return run.result;
     }
 
@@ -743,6 +898,30 @@ export function createTranslationRunner(deps: {
     return {
         translate: (request: TranslateMessageRequest) => translate(request),
         handOff,
+
+        /**
+         * Ends the message's run in flight: its callers get 409 `cancelled` and it writes nothing. A
+         * request after it starts a new run. Returns whether there was a run.
+         */
+        cancel(target: Pick<TranslateMessageRequest, "characterId" | "chatId" | "messageId">): boolean {
+            const key = keyOf(target);
+            const run = runs.get(key);
+            if (!run || run.controller.signal.aborted) {
+                return false;
+            }
+            run.cancelled = true;
+            run.controller.abort(new TranslationEnd(409, CANCELLED));
+            runs.delete(key);
+            return true;
+        },
+
+        /** The runs in flight in the current epoch, for the feed's `hello`. */
+        snapshot(): TranslationProgressEntry[] {
+            const epoch = store.epoch();
+            return [...runs.values()]
+                .filter((run) => run.progress.epoch === epoch && !run.progress.ended)
+                .map((run) => entryOf(run.progress));
+        },
 
         /** Maintenance began: every run ends (503) and new ones are refused until `resume`. */
         pause(reason: string) {

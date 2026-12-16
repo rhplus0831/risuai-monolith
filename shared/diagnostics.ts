@@ -423,6 +423,7 @@ export const ROUTE_TEMPLATES = [
     "/api/transform",
     "/api/transform/continue",
     "/api/translate/message",
+    "/api/translate/message/:characterId/:chatId/:messageId",
     "/api/memory/tasks",
     "/api/memory/tasks/:characterId/:chatId",
     "/api/memory/structured/revisions",

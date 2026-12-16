@@ -1807,6 +1807,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             memoryTasks: [],
             handoffs: [],
             generations: [],
+            translations: [],
             clients: [],
             digest: expect.stringMatching(/^[0-9a-f]{32}$/),
             cursor: expect.any(Number),

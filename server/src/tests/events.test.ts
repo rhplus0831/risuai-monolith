@@ -6,7 +6,12 @@ import { Duplex } from "node:stream";
 import { serve } from "@hono/node-server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as WsClient, WebSocketServer } from "ws";
-import type { EventFeedFrame, GenerationProgressEntry, MemoryTaskEntry } from "../../../shared/events.ts";
+import type {
+    EventFeedFrame,
+    GenerationProgressEntry,
+    MemoryTaskEntry,
+    TranslationProgressEntry,
+} from "../../../shared/events.ts";
 import { revisionDigest, type ResourceRevisionListing } from "../../../shared/resources.ts";
 import { DEFAULT_RESOURCE_KINDS, type ResourceKind } from "../data/kinds.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
@@ -555,6 +560,7 @@ describe("the live-update socket on the server", () => {
             memoryTasks: [],
             handoffs: [],
             generations: [],
+            translations: [],
             clients: [],
             digest: expect.stringMatching(/^[0-9a-f]{32}$/),
             cursor: 0,
@@ -570,6 +576,7 @@ describe("the live-update socket on the server", () => {
             memoryTasks: [],
             handoffs: [],
             generations: [],
+            translations: [],
             clients: [],
             digest: expect.stringMatching(/^[0-9a-f]{32}$/),
             cursor: 0,
@@ -761,6 +768,7 @@ describe("the live-update socket on the server", () => {
             memoryTasks: [],
             handoffs: [],
             generations: [],
+            translations: [],
             clients: [],
             digest: revisionDigest(listing),
             cursor: expect.any(Number),
@@ -1113,6 +1121,7 @@ describe("createEventSockets", () => {
         cursor?: () => number,
         generations?: () => GenerationProgressEntry[],
         build?: () => string | null,
+        translations?: () => TranslationProgressEntry[],
     ) {
         const feed = createChangeFeed();
         const sockets = createEventSockets({
@@ -1125,6 +1134,7 @@ describe("createEventSockets", () => {
             cursor,
             generations,
             build,
+            translations,
         });
         const node = http.createServer((_req, res) => res.end());
         node.on("upgrade", (req, socket, head) => {
@@ -1207,6 +1217,64 @@ describe("createEventSockets", () => {
             const later = connect(url);
             clients.push(later);
             expect(await frameAt(later, 0)).toEqual(hello([]));
+        } finally {
+            sockets.close();
+            await Promise.all(clients.map((client) => client.closed));
+        }
+    });
+
+    it("samples running translations in every hello and delivers their progress and ends as published", async () => {
+        const entry: TranslationProgressEntry = {
+            runId: "run",
+            characterId: "c",
+            chatId: "k",
+            messageId: "m",
+            startedAt: 100,
+            at: 110,
+            part: { index: 2, total: 6 },
+            retry: 1,
+        };
+        let translations = [entry];
+        const { feed, sockets, url } = await host(
+            async () => true,
+            () => [],
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            () => translations,
+        );
+        const first = connect(url);
+        const clients = [first];
+        try {
+            expect(await frameAt(first, 0)).toEqual({
+                type: "hello",
+                rerollInPlace: true,
+                epoch: "E",
+                streaming: [],
+                memoryTasks: [],
+                clients: [],
+                translations: [entry],
+            });
+            const progress = { type: "translation", epoch: "E", state: "running", ...entry, at: 120 } as const;
+            const ended = {
+                type: "translation",
+                epoch: "E",
+                state: "ended",
+                runId: "run",
+                characterId: "c",
+                chatId: "k",
+                messageId: "m",
+                outcome: "cancelled",
+            } as const satisfies ChangeFeedEvent;
+            feed.publish(progress);
+            feed.publish(ended);
+            expect(await frameAt(first, 1)).toEqual(progress);
+            expect(await frameAt(first, 2)).toEqual(ended);
+            translations = [];
+            const later = connect(url);
+            clients.push(later);
+            expect(await frameAt(later, 0)).toMatchObject({ type: "hello", translations: [] });
         } finally {
             sockets.close();
             await Promise.all(clients.map((client) => client.closed));

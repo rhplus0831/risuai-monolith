@@ -11,6 +11,7 @@ import {
     type GenerationProgressEntry,
     type HandoffOffer,
     type MemoryTaskEntry,
+    type TranslationProgressEntry,
 } from "../../../shared/events.ts";
 import type { ChangeFeed, ChangeFeedEvent } from "../data/changeFeed.ts";
 import { isValidResourceId } from "../data/resourceStore.ts";
@@ -37,7 +38,8 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
  * the number never changes admission or behavior. On connect the socket sends
  * `hello` with the epoch, current generation locks (`streaming`), and every chat's memory task
  * status (`memoryTasks`), open handoff offers (`handoffs`), running job progress (`generations`),
- * registered clients (`clients`), and an optional revision-listing `digest`, all sampled synchronously
+ * running translations (`translations`), registered clients (`clients`), and an optional
+ * revision-listing `digest`, all sampled synchronously
  * before adding the socket and sending hello.
  * A text `register` message sets this socket's presence. The newest registration per client id wins;
  * names use at most 64 UTF-16 units and the list keeps the newest 64 clients. Join, leave and change
@@ -76,6 +78,8 @@ export function createEventSockets(options: {
     handoffs?: () => HandoffOffer[];
     /** Content-free running job progress, sampled synchronously with the other hello snapshots. */
     generations?: () => GenerationProgressEntry[];
+    /** Content-free running translations, sampled synchronously with the other hello snapshots. */
+    translations?: () => TranslationProgressEntry[];
     /** After presence is stored and published; failures are logged without closing the socket. */
     onRegister?: (client: FeedClient) => void;
 }) {
@@ -135,6 +139,7 @@ export function createEventSockets(options: {
                 };
             case "handoff":
             case "generation":
+            case "translation":
                 return { ...event };
             case "epoch":
                 return { type: "epoch", epoch: event.epoch };
@@ -291,6 +296,7 @@ export function createEventSockets(options: {
                 clients: currentClients(),
                 ...(options.handoffs ? { handoffs: options.handoffs() } : {}),
                 ...(options.generations ? { generations: options.generations() } : {}),
+                ...(options.translations ? { translations: options.translations() } : {}),
             };
             try {
                 if (digest) frame.digest = digest();

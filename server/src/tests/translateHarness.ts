@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { MessageTranslation } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import type { ChangeFeed } from "../data/changeFeed.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
@@ -16,6 +17,7 @@ import {
     createTranslationRunner,
     MAX_RUNNING_TRANSLATIONS,
     type TranslateMessageRequest,
+    type TranslationFrame,
 } from "../translation/runner.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 
@@ -151,9 +153,20 @@ export function createTranslationRunnerHarness() {
         return pending;
     }
 
-    function build(options: { now?: () => number } = {}) {
+    /**
+     * `feed`: the store publishes its commits there, and the runner its progress unless
+     * `publishTranslation` says otherwise.
+     */
+    function build(
+        options: {
+            now?: () => number;
+            feed?: ChangeFeed;
+            publishTranslation?: (frame: TranslationFrame) => void;
+        } = {},
+    ) {
+        const { feed, ...runnerOptions } = options;
         const lock = createGenerationLock();
-        store = createResourceStore({ file: ":memory:", kinds, guard: lock });
+        store = createResourceStore({ file: ":memory:", kinds, guard: lock, ...(feed ? { feed } : {}) });
         ids = {
             presetId: single("presets").data[0].id,
             modelPresetId: single("modelPresets").data[0].id,
@@ -189,7 +202,8 @@ export function createTranslationRunnerHarness() {
                 },
             },
             rootDir,
-            ...options,
+            ...(feed ? { publishTranslation: (frame: TranslationFrame) => feed.publish(frame) } : {}),
+            ...runnerOptions,
         });
         return { runner, store, lock };
     }

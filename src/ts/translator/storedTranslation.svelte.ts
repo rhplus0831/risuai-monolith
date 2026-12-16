@@ -7,6 +7,7 @@ import { isMessageTranslation, storedTranslation } from "../../../shared/transla
 import {
     isTranslateMessageAnswer,
     TRANSLATE_MESSAGE_PATH,
+    translateMessageCancelPath,
     type TranslateMessageBody,
 } from "../../../shared/translation/route.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
@@ -28,6 +29,7 @@ import { authFetch } from "../storage/serverAuth";
 import { settings } from "../storage/settingsViews.svelte";
 import sendSound from "../../etc/send.mp3";
 import { createTranslationSlots } from "./translationSlots";
+import { onTranslationRunEnd, translationRunFor, type TranslationRunEnd } from "./translationRuns.svelte";
 
 /**
  * The tab side of the stored translation: with the LLM translator on
@@ -35,7 +37,8 @@ import { createTranslationSlots } from "./translationSlots";
  * (`Message.translation`, fresh by its source hash), asks the server runner for one
  * (`POST /api/translate/message`), and writes a hand edit (`setMessageTranslation`, `edited: true`).
  * The answer is not shown by itself: the row shows the held message, which the chat's resource
- * refresh brings up to date, and the request stays pending until it does (bounded).
+ * refresh brings up to date, and the request stays pending until it does (bounded). The server's runs
+ * of every tab and device come from the live-update feed (`translationRuns.svelte.ts`).
  */
 
 // Each POST stays open for the run. Leave room for saves, reads and renders on HTTP/1.1.
@@ -54,10 +57,16 @@ const messageKey = (ref: ChatRef, messageId: string) => `${ref.chaId}\u0000${ref
  * POST's dispatch until the request settles, the wait for the held translation included; a follow
  * runs from its start, since the server already runs it.
  */
-export type StoredTranslationRequest = { kind: "waiting" } | { kind: "running"; startedAt: number };
+type StoredTranslationRequest = { kind: "waiting" } | { kind: "running"; startedAt: number };
 
-/** What a row shows of its message's translation: a request in this tab, or its last failure. */
-export type StoredTranslationStatus = StoredTranslationRequest | { kind: "failed"; force: boolean };
+/**
+ * What a row shows of its message's translation: a server run from the feed (with the provider
+ * request it is on, `part`, and its re-sent attempts, `retry`), this tab's request, or the last failure.
+ */
+export type StoredTranslationStatus =
+    | { kind: "waiting" }
+    | { kind: "running"; startedAt: number; part?: { index: number; total: number }; retry?: number }
+    | { kind: "failed"; force: boolean };
 
 /** The failure of the message's last request in this tab, and what the message held when it failed. */
 interface StoredTranslationFailure {
@@ -75,6 +84,23 @@ const requests = new SvelteMap<string, StoredTranslationRequest>();
 /** The last failed request per message; a new request for the message clears it (reactive). */
 const failures = new SvelteMap<string, StoredTranslationFailure>();
 const inFlight = new Map<string, Promise<boolean>>();
+
+/**
+ * This tab's request for a message, as a cancel sees it. Until its POST is dispatched it can be
+ * withdrawn: it settles at once, says nothing more, and never dispatches.
+ */
+interface StoredTranslationAttempt {
+    readonly follow: boolean;
+    /** The POST went out; a question after its answer makes the request undispatched again. */
+    dispatched: boolean;
+    withdrawn: boolean;
+    /** Aborts the slot wait and the authentication of the current POST (set once it has a controller). */
+    abort: (() => void) | null;
+    withdraw(): void;
+}
+const attempts = new Map<string, StoredTranslationAttempt>();
+/** The abort reason of a withdrawn request. */
+const WITHDRAWN = new Error("The translation request was withdrawn");
 /**
  * Messages whose newer hand-off arrived while this tab's request was running (a Continue's):
  * that request may have joined the older run, so another follows once it settles.
@@ -117,20 +143,26 @@ export function isStoredTranslationPending(ref: ChatRef, messageId: string): boo
     return requests.has(messageKey(ref, messageId));
 }
 
-/** The phase of this tab's request for the message; null when none runs. Tracked. */
-export function storedTranslationRequest(ref: ChatRef, messageId: string): StoredTranslationRequest | null {
-    return requests.get(messageKey(ref, messageId)) ?? null;
-}
-
 const heldTranslatedAt = (message: { readonly translation?: unknown }) =>
     isMessageTranslation(message.translation) ? message.translation.translatedAt : null;
 
 /**
- * The row's status: this tab's request for the message, else its last failure while it still
- * applies (the message is not pending, and its text and held translation are the ones the request
- * failed on, so an edit or a translation from elsewhere hides it); null otherwise. Tracked.
+ * The row's status: a server run of the message from the feed (whoever started it, also over this
+ * tab's waiting request or a failure), else this tab's request for the message, else its last
+ * failure while it still applies (the message is not pending, and its text and held translation are
+ * the ones the request failed on, so an edit or a translation from elsewhere hides it); null
+ * otherwise. Tracked.
  */
 export function storedTranslationStatus(ref: ChatRef, messageId: string): StoredTranslationStatus | null {
+    const run = translationRunFor(ref, messageId);
+    if (run) {
+        return {
+            kind: "running",
+            startedAt: run.startedAt,
+            ...(run.part ? { part: run.part } : {}),
+            ...(run.retry ? { retry: run.retry } : {}),
+        };
+    }
     const key = messageKey(ref, messageId);
     const request = requests.get(key);
     if (request) return request;
@@ -185,6 +217,11 @@ export function setStoredTranslationChoice(ref: ChatRef, messageId: string, show
  * stored translation (`fresh`), or the request starts a run of its own (a failed run is tried once
  * more). A follow while a request for the message runs follows again once it settles (it may have
  * joined an older text's run); the message stays pending meanwhile.
+ *
+ * A run cancelled on the server (`cancelStoredTranslation`, here or elsewhere) settles the request
+ * false without an alert, a failure, or a sound. A `cancelled` end on the feed withdraws a follow
+ * that has not dispatched its POST yet and drops a pending follow-again, so neither starts the
+ * cancelled translation again.
  */
 export function requestStoredTranslation(
     ref: ChatRef,
@@ -200,8 +237,27 @@ export function requestStoredTranslation(
         return running;
     }
     const target = { chaId: ref.chaId, chatId: ref.chatId };
-    const work = runRequest(target, messageId, options.force, options.follow ?? null).finally(() => {
+    let settleWithdrawn!: (value: boolean) => void;
+    const withdrawn = new Promise<boolean>((resolve) => (settleWithdrawn = resolve));
+    const attempt: StoredTranslationAttempt = {
+        follow: options.follow !== undefined,
+        dispatched: false,
+        withdrawn: false,
+        abort: null,
+        withdraw() {
+            if (attempt.withdrawn || attempt.dispatched) return;
+            attempt.withdrawn = true;
+            attempt.abort?.();
+            settleWithdrawn(false);
+        },
+    };
+    // A withdrawn request settles at once; its work goes on (a save under way) without a word or a dispatch.
+    const work = Promise.race([
+        runRequest(target, messageId, options.force, options.follow ?? null, attempt),
+        withdrawn,
+    ]).finally(() => {
         inFlight.delete(key);
+        attempts.delete(key);
         const again = followAgain.get(key);
         followAgain.delete(key);
         if (again) {
@@ -212,8 +268,81 @@ export function requestStoredTranslation(
         }
     });
     inFlight.set(key, work);
+    attempts.set(key, attempt);
     return work;
 }
+
+/**
+ * The row's Cancel: drops the message's follow-again, withdraws this tab's request for it while its
+ * POST is not dispatched (saving, queued, or a question open; a save under way continues), and asks
+ * the server to cancel its run (`DELETE`) when that POST went out, the request follows a hand-off
+ * (the server runs it already, also while the feed is down), or the feed shows a run. The request
+ * then settles through its 409 `cancelled`, silently. A server without a run to cancel
+ * changes nothing. A failed cancel alerts; a 412 `EpochMismatch` goes to the restore handling.
+ */
+export async function cancelStoredTranslation(ref: ChatRef, messageId: string): Promise<void> {
+    const key = messageKey(ref, messageId);
+    followAgain.delete(key);
+    const attempt = attempts.get(key);
+    const onServer =
+        attempt?.dispatched === true || attempt?.follow === true || translationRunFor(ref, messageId) !== null;
+    attempt?.withdraw();
+    if (!onServer) return;
+    try {
+        const response = await authFetch(translateMessageCancelPath(ref.chaId, ref.chatId, messageId), {
+            method: "DELETE",
+            cache: "no-store",
+            headers: { [RESOURCE_EPOCH_HEADER]: getResourceEpoch() },
+        });
+        let answer: { error?: unknown; epoch?: unknown } = {};
+        try {
+            const parsed: unknown = await response.json();
+            if (typeof parsed === "object" && parsed !== null) answer = parsed;
+        } catch {}
+        if (response.status === 412 && answer.error === "EpochMismatch") {
+            epochMismatch(typeof answer.epoch === "string" ? answer.epoch : "");
+            return;
+        }
+        if (!response.ok) {
+            alertError(
+                language.translationStatus.cancelFailed(
+                    typeof answer.error === "string" && answer.error ? answer.error : `HTTP ${response.status}`,
+                ),
+            );
+        }
+    } catch (error) {
+        alertError(language.translationStatus.cancelFailed(error instanceof Error ? error.message : String(error)));
+    }
+}
+
+/**
+ * A run's end from the feed. `cancelled`: an undispatched follow and a follow-again would start the
+ * translation again, so they go (this tab's own manual request stays). `failed` of a run this tab
+ * saw running, while this tab has no request for the message and holds it: kept for the row as a
+ * failure, without an alert (the requesting tab alerts), retried forced when the held translation is
+ * fresh. A failure the row already shows stays: this tab's own request can settle before the end
+ * arrives, and it knows the force it had.
+ */
+function noteRunEnd(end: TranslationRunEnd) {
+    const ref = { chaId: end.characterId, chatId: end.chatId };
+    const key = messageKey(ref, end.messageId);
+    if (end.outcome === "cancelled") {
+        followAgain.delete(key);
+        const attempt = attempts.get(key);
+        if (attempt?.follow) attempt.withdraw();
+        return;
+    }
+    if (end.outcome !== "failed" || !end.seen || requests.has(key)) return;
+    if (storedTranslationStatus(ref, end.messageId)?.kind === "failed") return;
+    const held = heldMessage(ref, end.messageId);
+    if (!held) return;
+    failures.set(key, {
+        force: storedTranslation(held) !== null,
+        sourceHash: translationSourceHash(held.data),
+        translatedAt: heldTranslatedAt(held),
+    });
+}
+onTranslationRunEnd(noteRunEnd);
 
 const sameIds = (a: ReturnType<typeof chatDisplayIds>, b: ReturnType<typeof chatDisplayIds>) =>
     a.presetId === b.presetId && a.modelPresetId === b.modelPresetId && a.personaId === b.personaId;
@@ -223,6 +352,7 @@ async function runRequest(
     messageId: string,
     force: boolean,
     follow: StoredTranslationFollow | null,
+    attempt: StoredTranslationAttempt,
 ): Promise<boolean> {
     const report = follow ? (message: string) => follow.report(message) : alertError;
     const auxRefusal = auxRequestRefusal();
@@ -272,7 +402,8 @@ async function runRequest(
         sourceHash = translationSourceHash(message.data);
         if (message.translation?.edited) handEdit = { ...message.translation };
         if (!force && handEdit && handEdit.sourceHash !== sourceHash) {
-            if (!(await alertConfirm(language.translationReplaceEdited))) return false;
+            const replace = await alertConfirm(language.translationReplaceEdited);
+            if (attempt.withdrawn || !replace) return false;
             force = true;
         }
 
@@ -280,6 +411,7 @@ async function runRequest(
         // or its text edited). This saves every pending change, not only this chat's.
         try {
             const { discarded, refused } = await waitForResourceFlush(flushResources());
+            if (attempt.withdrawn) return false;
             if (discarded.includes(`chats/${ref.chaId}/${ref.chatId}`)) {
                 alertError(language.translationSourceChanged);
                 return false;
@@ -289,6 +421,7 @@ async function runRequest(
                 return false;
             }
         } catch (error) {
+            if (attempt.withdrawn) return false;
             if (error instanceof GenerationBlockedError) {
                 alertError(language.chatGenerating);
             } else {
@@ -311,6 +444,7 @@ async function runRequest(
     const deadline = Date.now() + ANSWER_TIMEOUT_MS;
     const controller = new AbortController();
     const { signal } = controller;
+    attempt.abort = () => controller.abort(WITHDRAWN);
     const timer = setTimeout(() => controller.abort(new Error("No answer in time")), ANSWER_TIMEOUT_MS);
     let release: (() => void) | undefined;
     let response: Response;
@@ -351,11 +485,13 @@ async function runRequest(
                 },
                 {
                     beforeDispatch: () => {
+                        if (attempt.withdrawn) throw WITHDRAWN;
                         if (Date.now() >= deadline) {
                             throw new Error("No answer in time");
                         }
                         dispatchRefusal = auxRequestRefusal();
                         if (dispatchRefusal) throw new Error(dispatchRefusal);
+                        attempt.dispatched = true;
                         if (!follow) requests.set(key, { kind: "running", startedAt: Date.now() });
                     },
                 },
@@ -370,6 +506,7 @@ async function runRequest(
         exchange.catch(() => {});
         ({ sent: response, parsed: answer } = await Promise.race([exchange, expired]));
     } catch (error) {
+        if (attempt.withdrawn) return false;
         if (dispatchRefusal) report(dispatchRefusal);
         else fail(`${language.translationFailed}: ${error instanceof Error ? error.message : error}`);
         return false;
@@ -388,14 +525,21 @@ async function runRequest(
     }
     if (!response.ok) {
         const error = typeof refusal.error === "string" ? refusal.error : "";
+        if (response.status === 409 && error === "cancelled") {
+            // Cancelled on the server, from this tab or another: nothing to report.
+            return false;
+        }
         if (response.status === 409 && error === "generating") {
             report(language.chatGenerating);
         } else if (response.status === 409 && error === "staleEditedTranslation") {
             if (!follow && !force) {
-                // The run is over: the row waits while the question is open, and a yes starts a forced request.
+                // The run is over: the row waits while the question is open (a cancel withdraws it), and
+                // a yes starts a forced request.
+                attempt.dispatched = false;
                 requests.set(key, { kind: "waiting" });
-                if (await alertConfirm(language.translationReplaceEdited))
-                    return runRequest(ref, messageId, true, null);
+                const replace = await alertConfirm(language.translationReplaceEdited);
+                if (attempt.withdrawn) return false;
+                if (replace) return runRequest(ref, messageId, true, null, attempt);
             }
             if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {

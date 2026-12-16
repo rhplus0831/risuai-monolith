@@ -59,7 +59,8 @@ holds and token routes.
 These routes require JWT and epoch and use the authenticated limiter.
 
 - `POST /api/translate/message` (`server/src/routes/translate.ts`, `registerTranslateRoutes`) submits a stored message
-  to [translation](translation.md) in `server/src/translation/runner.ts`.
+  to [translation](translation.md) in `server/src/translation/runner.ts`; `DELETE` on
+  `/api/translate/message/:characterId/:chatId/:messageId` [cancels](translation.md#server-progress-and-cancel) its run.
 - `POST /api/memory/tasks` and `DELETE /api/memory/tasks/:characterId/:chatId` (`server/src/routes/memoryTasks.ts`,
   `registerMemoryTaskRoutes`) start and cancel [memory tasks](memory.md).
 

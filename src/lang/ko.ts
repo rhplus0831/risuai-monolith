@@ -2848,6 +2848,7 @@ export const languageKorean = {
         retry: "다시 시도",
         dismiss: "닫기",
         sendsAfterTranslation: "번역 후 전송",
+        cancelFailed: (error: string) => `번역을 취소하지 못했습니다: ${error}`,
     },
     togglePresets: {
         title: "토글 프리셋",

@@ -141,6 +141,7 @@ import {
     reloadChatKey,
 } from "src/ts/stores.svelte";
 import { readLLMCacheEntry, writeLLMCacheEntry } from "src/ts/translator/translator";
+import { noteTranslationFrame, resetTranslationRuns } from "src/ts/translator/translationRuns.svelte";
 import PopupEditor from "../Others/PopupEditor.svelte";
 import PopupList from "../UI/PopupList.svelte";
 import Chat from "./Chat.svelte";
@@ -549,6 +550,7 @@ describe("chat row form submissions", () => {
 
 afterEach(() => {
     vi.useRealTimers();
+    resetTranslationRuns();
     popupStore.children = null;
     popupStore.openId = 0;
     for (const instance of mounted.splice(0)) {
@@ -1273,6 +1275,52 @@ describe("the stored path: the status line", () => {
         expect(ui.status()).toBeNull();
         expect(fetchCalls).toHaveLength(2);
     });
+
+    it("shows the message's server run from the feed without a request here: its part, time and retries beside the announced state, the toggle's spin, and a Cancel that asks the server", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(100_000);
+        boot("ks3");
+        settings.ui.showTranslationLoading = false;
+        const cancels: { path: string; method?: string }[] = [];
+        hoisted.auth.fetch = async (path, init) => {
+            cancels.push({ path, method: init.method });
+            return json(200, { cancelled: true });
+        };
+        const ui = render();
+        await ui.expectText("A");
+        const run = { runId: "r", characterId: "c", chatId: "ks3", messageId: "a", startedAt: 1_000 };
+        noteTranslationFrame({ state: "running", ...run, at: 13_000, part: { index: 2, total: 6 } });
+        flushSync();
+        expect(ui.status()!.dataset.translationStatus).toBe("running");
+        expect(ui.statusLabel()).toBe(language.translationStatus.running);
+        expect(ui.statusTime()).toBe("· 0:12");
+        expect(ui.status()!.querySelector("[data-translation-part]")!.textContent).toBe("2/6");
+        expect(ui.toggle().classList.contains("translating")).toBe(true);
+        expect(ui.toggleIcon().contains("lucide-loader-circle")).toBe(true);
+        expect(ui.text()).toBe("A");
+
+        // A later frame neither moves the start nor keeps an old count.
+        await vi.advanceTimersByTimeAsync(3_000);
+        noteTranslationFrame({ state: "running", ...run, at: 20_000, part: { index: 3, total: 6 }, retry: 1 });
+        flushSync();
+        const retried = language.serverJob.retried.replace("{count}", "1");
+        expect(ui.status()!.textContent!.replace(/\s+/g, " ").trim()).toBe(
+            `${language.translationStatus.running} 3/6 · 0:15 · ${retried} ${language.cancel}`,
+        );
+        expect(ui.statusLabel()).toBe(language.translationStatus.running);
+
+        ui.click(ui.button(language.cancel));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(cancels).toEqual([{ path: "/api/translate/message/c/ks3/a", method: "DELETE" }]);
+        // The line stays until the run's end arrives.
+        expect(ui.status()!.dataset.translationStatus).toBe("running");
+        noteTranslationFrame({ state: "ended", ...run, outcome: "cancelled" });
+        flushSync();
+        expect(ui.status()).toBeNull();
+        expect(ui.toggle().classList.contains("translating")).toBe(false);
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+    });
 });
 
 describe("the stored path: the full editor", () => {
@@ -1564,6 +1612,8 @@ describe("the rendered path is unchanged", () => {
         expect(ui.statusLabel()).toBe(language.translationStatus.running);
         expect(ui.statusTime()).toBe("· 0:00");
         expect(ui.toggleIcon().contains("lucide-loader-circle")).toBe(true);
+        // The rendered path's translation is this tab's own and has no Cancel.
+        expect(ui.status()!.querySelector("button")).toBeNull();
         await vi.advanceTimersByTimeAsync(700);
         flushSync();
         expect(ui.statusTime()).toBe("· 0:01");

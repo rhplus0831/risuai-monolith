@@ -60,8 +60,10 @@ Identifiers the flows below name are not repeated here.
 - `registerClient` sends the latest device name after 250 ms of quiet. A hello or change to handoff acceptance, host
   mode or [withheld plugins](plugin-sandbox.md#off-on-this-device) sends it immediately and cancels the timer.
   [Handoff registration](network-jobs.md#job-recovery) determines the worker flag.
-- See `generationProgress.svelte.ts` for the lifetime of `hello.generations` and `generation` progress. The hello task
-  snapshot and `memoryTask` frames feed the [memory task fences](memory.md#background-memory-task).
+- See `generationProgress.svelte.ts` for the lifetime of `hello.generations` and `generation` progress, and
+  `translationRuns.svelte.ts` for `hello.translations` and `translation` runs, cleared at the same points
+  ([translation](translation.md#server-progress-and-cancel)). The hello task snapshot and `memoryTask` frames feed the
+  [memory task fences](memory.md#background-memory-task).
 - The opt-in [traffic meter](diagnostics.md#browser) counts outgoing `register` and `auth` frames on send and incoming
   frame bytes before admission, with malformed JSON counted under `other`.
 - The [reroll screen](chat-pipeline.md#reroll) uses `hello.rerollInPlace` through `serverRerollsInPlace` and

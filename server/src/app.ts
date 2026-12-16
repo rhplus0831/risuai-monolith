@@ -463,6 +463,7 @@ export function createServerContext(options: {
         streaming: () => generationJobs.streamingSnapshot(),
         handoffs: () => generationJobs.handoffSnapshot(),
         generations: () => generationJobs.generationSnapshot(),
+        translations: () => translationRunner.snapshot(),
         onRegister: (client) => remoteCommands.onRegister(client),
         memoryTasks: () =>
             memoryTasks?.snapshot().map(({ chatRef, status }) => ({
@@ -701,6 +702,7 @@ export function createServerContext(options: {
         tokens: tokenCounter,
         rootDir: options.rootDir,
         ...(options.cbsTimeLimits ? { cbsTimeLimits: options.cbsTimeLimits } : {}),
+        publishTranslation: (frame) => changeFeed.publish(frame),
     });
     // A restore or an import replaces the settings: live requests end, new ones wait (503).
     snapshots.onMaintenance(async () => {

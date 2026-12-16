@@ -70,10 +70,40 @@ export type GenerationProgressEntry = {
 };
 
 /**
+ * A server translation run's content-free progress (`server/src/translation/runner.ts`): which
+ * message it translates, never the message's text or a failure's text.
+ */
+export type TranslationProgressEntry = {
+    /** One run of the message; the message's next run has another id. */
+    runId: string;
+    characterId: string;
+    chatId: string;
+    messageId: string;
+    /** The run's start and this sample, in server-clock milliseconds. */
+    startedAt: number;
+    at: number;
+    /**
+     * The provider request the run is on, counted over batches times steps (`index` from 1); only on
+     * a run of more than one. A batch's per-chunk fallback requests count as that batch's parts.
+     */
+    part?: { index: number; total: number };
+    /** Re-sent attempts of the current request; absent before the first. */
+    retry?: number;
+};
+
+/**
+ * How a translation run ended: its translation stored (`applied`), dropped because the message, its
+ * text, or its stored translation changed or a newer run replaced it (`ignored`, also a 404 or 409
+ * end), `cancelled` through the cancel route, or `failed` (a 429 or 5xx end).
+ */
+export type TranslationRunOutcome = "applied" | "ignored" | "cancelled" | "failed";
+
+/**
  * A frame of the live-update socket, server to client:
  * - `hello`: sent once on every connection with the database epoch, current generation locks
  *   (`streaming`), every chat's memory task status (`memoryTasks`), and optional open handoff offers
- *   (`handoffs`), running job progress (`generations`), and connected clients (`clients`); these
+ *   (`handoffs`), running job progress (`generations`), running translations (`translations`), and
+ *   connected clients (`clients`); these
  *   snapshots replace the client's whole sets. The optional `digest` fingerprints the revision listing
  *   sampled with those snapshots. A matching advertised map reconciles locally; otherwise the client reads
  *   `GET /api/resources/revisions`, as a digest-checked log replay up to the optional `cursor`
@@ -87,6 +117,8 @@ export type GenerationProgressEntry = {
  *   the client as its `change` frame first;
  * - `handoff`: a content-free job handoff offer opened or closed;
  * - `generation`: a content-free running job's progress or its end, process-local like `memoryTask` and `handoff`;
+ * - `translation`: a content-free translation run's progress or its end, process-local like `generation`;
+ *   a run's `ended` comes after the `change` frame of its write;
  * - `clients`: the whole registered-client list; presence is process-local and has no epoch;
  * - `remoteCommand`: a content-free pickup or stop notice to one command target;
  * - `remoteCommandState`: a content-free state change to one command sender;
@@ -106,6 +138,7 @@ export type EventFeedFrame =
           build?: string;
           handoffs?: HandoffOffer[];
           generations?: GenerationProgressEntry[];
+          translations?: TranslationProgressEntry[];
           clients?: FeedClient[];
       }
     | { type: "change"; epoch: string; changes: ChangeSet; streaming?: ChatStreaming[]; cursor?: number }
@@ -114,6 +147,17 @@ export type EventFeedFrame =
     | ({ type: "generation"; epoch: string } & (
           | ({ state: "running" } & GenerationProgressEntry)
           | { state: "ended"; jobId: string; characterId: string; chatId: string }
+      ))
+    | ({ type: "translation"; epoch: string } & (
+          | ({ state: "running" } & TranslationProgressEntry)
+          | {
+                state: "ended";
+                runId: string;
+                characterId: string;
+                chatId: string;
+                messageId: string;
+                outcome: TranslationRunOutcome;
+            }
       ))
     | { type: "clients"; clients: FeedClient[] }
     | { type: "remoteCommand"; epoch: string; commandId: string; stop?: true }
