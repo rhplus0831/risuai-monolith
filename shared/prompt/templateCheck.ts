@@ -20,6 +20,8 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
     let hasDescription = false;
     let hasLorebook = false;
     let dynamicItems = 0;
+    let firstChatIndex = -1;
+    let firstDynamicIndex = -1;
     let reachEnd = false;
 
     for (let i = 0; i < temp.length; i++) {
@@ -32,6 +34,9 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
                 mainPrompts++;
             }
         } else if (c.type === "chat") {
+            if (firstChatIndex === -1) {
+                firstChatIndex = i;
+            }
             if (c.rangeStart !== -1000) {
                 if (c.rangeStart !== 0) {
                     startRanges.push(c.rangeStart);
@@ -47,6 +52,9 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
         } else if (c.type === "lorebook") {
             hasLorebook = true;
         } else if (c.type === "dynamic") {
+            if (firstDynamicIndex === -1) {
+                firstDynamicIndex = i;
+            }
             dynamicItems++;
         }
     }
@@ -77,6 +85,11 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
     }
     if (dynamicItems > 1) {
         warnings.push("Multiple dynamic content entries found, only the first one is used");
+    }
+    if (firstDynamicIndex !== -1 && firstChatIndex !== -1 && firstDynamicIndex < firstChatIndex) {
+        warnings.push(
+            "Dynamic content entry is placed before chat history, which invalidates chat prompt caching on every turn",
+        );
     }
     if (!reachEnd) {
         warnings.push('No chat entry found with range end set to "Until chat end"');

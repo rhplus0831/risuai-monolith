@@ -349,6 +349,27 @@ describe("prompt runner and app memory placement commit timing", () => {
         const setupBatch = await batch({
             ops: [
                 {
+                    kind: "presets",
+                    id: "main",
+                    baseRevision: presets.revision,
+                    data: presets.data.map((p: any) =>
+                        p.id === presetId
+                            ? {
+                                  ...p,
+                                  promptTemplate: [
+                                      { type: "plain", text: "", role: "system", type2: "main" },
+                                      { type: "description" },
+                                      { type: "memory" },
+                                      { type: "chat", rangeStart: 0, rangeEnd: -1 },
+                                      { type: "dynamic" },
+                                      { type: "chat", rangeStart: -1, rangeEnd: "end" },
+                                      { type: "postEverything" },
+                                  ],
+                              }
+                            : p,
+                    ),
+                },
+                {
                     kind: "modelProfiles",
                     id: "main",
                     baseRevision: profiles.revision,
@@ -420,7 +441,6 @@ describe("prompt runner and app memory placement commit timing", () => {
                                                   evidence: 0,
                                                   threads: 0,
                                               },
-                                              volatileBeforeLastUser: true,
                                           },
                                       },
                                   }
@@ -481,7 +501,7 @@ describe("prompt runner and app memory placement commit timing", () => {
             chatId: "k",
             epoch: store.epoch(),
             modelKey: "custom-test-cache-model",
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
         });
         expect(committedSnap.prefixItems.map((i) => i.id)).toEqual(["charter", "e1"]);
         expect(committedSnap.rebuilt).toBe(true);

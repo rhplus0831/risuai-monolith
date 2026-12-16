@@ -592,7 +592,6 @@ const structuredDefaults = {
     eventsPerGroup: 10,
     threadReminderTurns: 10,
     chapterAuto: false,
-    volatileBeforeLastUser: true,
 };
 
 const structuredCustom = {
@@ -634,7 +633,6 @@ const structuredCustom = {
     eventsPerGroup: 30,
     threadReminderTurns: 200,
     chapterAuto: true,
-    volatileBeforeLastUser: true,
 };
 
 describe("Structured Memory settings", () => {
@@ -706,23 +704,6 @@ describe("Structured Memory settings", () => {
                 normalizeStructuredMemorySettings({ laneTargets: { flow: value }, flowKeyLineEvents: value }),
             ).toMatchObject({ laneTargets: { flow: 1500 }, flowKeyLineEvents: 3 });
         }
-    });
-
-    it("defaults volatile placement on with an explicit opt-out and normalizes it independently of other settings", () => {
-        for (const [value, expected] of [
-            [true, true],
-            [false, false],
-            [undefined, true],
-            [null, true],
-            [1, true],
-            ["true", true],
-        ] as const) {
-            expect(normalizeStructuredMemorySettings({ volatileBeforeLastUser: value, windowTurns: 2 })).toMatchObject({
-                volatileBeforeLastUser: expected,
-                windowTurns: 2,
-            });
-        }
-        expect(normalizeStructuredMemorySettings(undefined).volatileBeforeLastUser).toBe(true);
     });
 
     it("keeps valid stage connections and clears only invalid fields", () => {
@@ -1119,7 +1100,7 @@ describe("hypaV3Presets", () => {
         const expected = structuredClone(bootSnapshot.hypaV3Presets) as {
             settings: { structured: Record<string, unknown> };
         }[];
-        Object.assign(expected[0].settings.structured, { patchBatchEvents: 3, volatileBeforeLastUser: true });
+        Object.assign(expected[0].settings.structured, { patchBatchEvents: 3 });
         expect(withoutIds(out.items)).toEqual(expected);
         expect(out.items[0].id).toMatch(UUID_V4);
         expect(out.selectedId).toBe(out.items[0].id);

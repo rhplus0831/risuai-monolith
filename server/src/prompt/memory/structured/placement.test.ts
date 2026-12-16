@@ -86,7 +86,7 @@ function baseScope(overrides: Partial<PlacementScopeKey> = {}): PlacementScopeKe
         epoch: "epoch-1",
         settingsFingerprint: "fp-1",
         modelKey: "claude-sonnet-4-5",
-        volatileBeforeLastUser: true,
+        useDynamicSlot: true,
         ...overrides,
     };
 }
@@ -189,7 +189,7 @@ function buildSelectionInput(
                 flowEvents: 5,
                 flowKeyLineEvents: 1,
                 laneTargets: { flow: 1500, pages: 800, events: 800, evidence: 600, threads: 400 },
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 ...options.structured,
             },
         },
@@ -223,7 +223,7 @@ describe("structured memory placement state store", () => {
             ["epoch", baseScope({ epoch: "epoch-2" })],
             ["settingsFingerprint", baseScope({ settingsFingerprint: "fp-2" })],
             ["modelKey", baseScope({ modelKey: "gpt-4.1" })],
-            ["volatileBeforeLastUser", baseScope({ volatileBeforeLastUser: false })],
+            ["useDynamicSlot", baseScope({ useDynamicSlot: false })],
         ];
 
         variants.forEach(([, scope], idx) => {
@@ -241,7 +241,7 @@ describe("structured memory placement state store", () => {
     it("invalidates all scopes for one chat without touching other chats or branches", () => {
         const store = createPlacementStore({ now: () => 5000 });
         const s1 = baseScope({ modelKey: "claude-sonnet-4-5" });
-        const s2 = baseScope({ modelKey: "gpt-4.1", settingsFingerprint: "fp-other", volatileBeforeLastUser: false });
+        const s2 = baseScope({ modelKey: "gpt-4.1", settingsFingerprint: "fp-other", useDynamicSlot: false });
         const branch = baseScope({ chatId: "chat-branch-2" });
         const otherChar = baseScope({ chaId: "char-2" });
 
@@ -302,7 +302,7 @@ describe("structured memory placement state store", () => {
 
         const card = await placedCard(charTokenizer, {
             maximum: 5000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 {
                     lane: "required",
@@ -412,10 +412,10 @@ describe("output order stabilization", () => {
     });
 
     it("keeps rendered output order stable across turns in both split and non-split modes while keeping events chronological", async () => {
-        for (const volatileBeforeLastUser of [true, false]) {
+        for (const useDynamicSlot of [true, false]) {
             const turn1 = await placedCard(charTokenizer, {
                 maximum: 5000,
-                volatileBeforeLastUser,
+                useDynamicSlot,
                 lanes: [
                     {
                         lane: "required",
@@ -481,7 +481,7 @@ describe("output order stabilization", () => {
                 charTokenizer,
                 {
                     maximum: 5000,
-                    volatileBeforeLastUser,
+                    useDynamicSlot,
                     lanes: [
                         {
                             lane: "required",
@@ -566,7 +566,7 @@ describe("output order stabilization", () => {
                 "Earlier events:\n[m:events:e2] Turn 2: Earlier\n[m:events:e5] Turn 5: Later",
             );
 
-            if (!volatileBeforeLastUser) {
+            if (!useDynamicSlot) {
                 expect(turn2.placement?.prefixItems).toEqual([]);
                 expect(turn2.placement?.rebuilt).toBe(false);
                 expect(turn2.stable).toContain(
@@ -689,7 +689,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
     it("invalidates immediately on mutated content (rawHash mismatch) with no duplicate stale + new values", async () => {
         const turn1 = await placedCard(charTokenizer, {
             maximum: 5000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 {
                     lane: "required",
@@ -718,7 +718,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     {
                         lane: "required",
@@ -753,7 +753,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     {
                         lane: "required",
@@ -798,7 +798,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
 
         const turn1 = await placedCard(charTokenizer, {
             maximum: 5000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [{ lane: "required", target: 500, items: [p1] }],
         });
         expect(turn1.stable).toContain("Law one");
@@ -808,7 +808,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [{ lane: "required", target: 500, items: [p1, p2] }],
             },
             { previous: turn1.placement },
@@ -823,7 +823,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     {
                         lane: "required",
@@ -857,7 +857,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
         // Budget leaves room for plain form, not the 120-char key line.
         const turn1 = await placedCard(
             charTokenizer,
-            { maximum: 300, volatileBeforeLastUser: true, lanes },
+            { maximum: 300, useDynamicSlot: true, lanes },
             { policy: { lowWaterRatio: 0.85 } },
         );
         expect(turn1.stable).toContain(plainLine);
@@ -869,7 +869,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 500,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -895,7 +895,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
     it("bypasses prefix placement cleanly when placementPolicy.enabled is false", async () => {
         const cardInput = {
             maximum: 5000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 flowLaneOf([
                     { id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Arrival: At the gate." },
@@ -916,7 +916,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
         });
         const baselineRequired = await buildMemoryCard(charTokenizer, {
             maximum: 5000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [{ lane: "required", target: 500, items: [charter] }],
         });
         if (baselineRequired.type !== "card") throw new Error("Expected card");
@@ -924,7 +924,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
         // Exact zero-headroom budget (only fits required alone): must succeed and match buildMemoryCard.
         const zeroHeadroomInput = {
             maximum: baselineRequired.tokens,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 { lane: "required" as const, target: 500, items: [charter] },
                 flowLaneOf([
@@ -961,7 +961,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
         const bigFlow2 = `[m:flow:e2] Turn 2: Second: ${"b".repeat(120)}`;
         const turn1 = await placedCard(charTokenizer, {
             maximum: 700,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 { lane: "required", target: 500, items: [charter] },
                 flowLaneOf(
@@ -983,7 +983,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 700,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     { lane: "required", target: 500, items: [charter] },
                     flowLaneOf(
@@ -1027,7 +1027,7 @@ describe("per-item prefix re-verification and zero stale leaks", () => {
             charTokenizer,
             {
                 maximum: 700,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     { lane: "required", target: 500, items: [charter] },
                     flowLaneOf(
@@ -1107,7 +1107,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Turn 1: e1 is longTerm (committed to stable), e2 is dynamic.
         const t1 = await placedCard(
             charTokenizer,
-            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(1) },
+            { maximum: 5000, useDynamicSlot: true, lanes: makeLanes(1) },
             { policy },
         );
         expect(t1.placement?.rebuilt).toBe(true);
@@ -1117,7 +1117,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Turn 2: e2 settles (stagedCount=1 < 3) -> fast reuse! stable byte-identical, e2 staged in volatile.
         const t2 = await placedCard(
             charTokenizer,
-            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(2) },
+            { maximum: 5000, useDynamicSlot: true, lanes: makeLanes(2) },
             { previous: t1.placement, policy },
         );
         expect(t2.placement?.rebuilt).toBe(false);
@@ -1131,7 +1131,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Turn 3: e3 settles (stagedCount=2 < 3) -> still fast reuse, stable byte-identical.
         const t3 = await placedCard(
             charTokenizer,
-            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(3) },
+            { maximum: 5000, useDynamicSlot: true, lanes: makeLanes(3) },
             { previous: t2.placement, policy },
         );
         expect(t3.placement?.rebuilt).toBe(false);
@@ -1143,7 +1143,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Turn 4: e4 settles (stagedCount=3 === prefixFlushItems) -> single batch flush absorbs e2, e3, e4 into stable.
         const t4 = await placedCard(
             charTokenizer,
-            { maximum: 5000, volatileBeforeLastUser: true, lanes: makeLanes(4) },
+            { maximum: 5000, useDynamicSlot: true, lanes: makeLanes(4) },
             { previous: t3.placement, policy },
         );
         expect(t4.placement?.rebuilt).toBe(true);
@@ -1162,7 +1162,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: "[m:flow:e1] Turn 1: Start." }], {
                         titles: 0,
@@ -1178,7 +1178,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -1201,7 +1201,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
             charTokenizer,
             {
                 maximum: 5000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -1245,7 +1245,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         let snap: PlacementSnapshot | undefined;
         const t9 = await placedCard(
             charTokenizer,
-            { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(9)] },
+            { maximum: 50000, useDynamicSlot: true, lanes: [makeFlow(9)] },
             { policy },
         );
         expect(t9.placement?.prefixFlowCount).toBe(9);
@@ -1254,7 +1254,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Turn 10 (totalFlowCount = 10 <= 10): still fast reuse, stable byte-identical.
         const t10 = await placedCard(
             charTokenizer,
-            { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(10)] },
+            { maximum: 50000, useDynamicSlot: true, lanes: [makeFlow(10)] },
             { previous: snap, policy },
         );
         expect(t10.placement?.rebuilt).toBe(false);
@@ -1264,7 +1264,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Turn 11 (totalFlowCount = 11 > 10): ONE batch sweep drops e1..e5 and commits e6..e11 (6 items).
         const t11 = await placedCard(
             charTokenizer,
-            { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(11)] },
+            { maximum: 50000, useDynamicSlot: true, lanes: [makeFlow(11)] },
             { previous: snap, policy },
         );
         expect(t11.placement?.rebuilt).toBe(true);
@@ -1277,7 +1277,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         for (const n of [12, 13, 14, 15]) {
             const tn = await placedCard(
                 charTokenizer,
-                { maximum: 50000, volatileBeforeLastUser: true, lanes: [makeFlow(n)] },
+                { maximum: 50000, useDynamicSlot: true, lanes: [makeFlow(n)] },
                 { previous: snap, policy },
             );
             expect(tn.placement?.rebuilt, `turn ${n}`).toBe(false);
@@ -1289,7 +1289,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
         // Default 200 -> 160 sweep check: 200 candidates on initial compact immediately sweep down to 160.
         const big = await placedCard(charTokenizer, {
             maximum: 500000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [makeFlow(200)],
         });
         expect(big.placement?.prefixFlowCount).toBe(160);
@@ -1310,7 +1310,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
             charTokenizer,
             {
                 maximum,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     // Small flow target so extension would normally fill 100% of maximum without lowWaterRatio.
                     flowLaneOf(evs, { target: 200, titles: 0 }),
@@ -1354,7 +1354,7 @@ describe("staging, batch flush, flow count watermarks, and low-water headroom", 
             charTokenizer,
             {
                 maximum: 650,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -1514,7 +1514,7 @@ describe("fast-reuse edge cases and regression guards", () => {
 
         const turn1 = await placedCard(charTokenizer, {
             maximum: 5000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [flowLaneOf([{ id: "e1", order: 0, tier: "longTerm", fullLine: e1Line }], { titles: 0 })],
         });
         expect(turn1.placement?.prefixItems.map((i) => i.id)).toEqual(["e1"]);
@@ -1530,7 +1530,7 @@ describe("fast-reuse edge cases and regression guards", () => {
             charTokenizer,
             {
                 maximum: exactTightMax,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -1565,7 +1565,7 @@ describe("fast-reuse edge cases and regression guards", () => {
         // Turn 1: e2 fits full (dynamic), e1 full is too large so e1 enters as a pinned longTerm title (`reason: "recent"`).
         const turn1 = await placedCard(charTokenizer, {
             maximum: 360,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes,
         });
         expect(turn1.placement?.prefixItems).toHaveLength(1);
@@ -1575,7 +1575,7 @@ describe("fast-reuse edge cases and regression guards", () => {
         // Turn 2 with identical inputs must reuse the committed prefix without spurious compaction.
         const turn2 = await placedCard(
             charTokenizer,
-            { maximum: 360, volatileBeforeLastUser: true, lanes },
+            { maximum: 360, useDynamicSlot: true, lanes },
             { previous: turn1.placement },
         );
         expect(turn2.placement?.rebuilt).toBe(false);
@@ -1597,7 +1597,7 @@ describe("fast-reuse edge cases and regression guards", () => {
 
         const turn1 = await placedCard(charTokenizer, {
             maximum: 300,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes,
         });
         expect(turn1.placement?.prefixItems.map((i) => i.id)).toEqual(["charter"]);
@@ -1606,7 +1606,7 @@ describe("fast-reuse edge cases and regression guards", () => {
         // Turn 2 with identical inputs must keep fast reuse instead of incrementing compactionCount every turn.
         const turn2 = await placedCard(
             charTokenizer,
-            { maximum: 300, volatileBeforeLastUser: true, lanes },
+            { maximum: 300, useDynamicSlot: true, lanes },
             { previous: turn1.placement },
         );
         expect(turn2.placement?.rebuilt).toBe(false);
@@ -1659,7 +1659,7 @@ describe("fast-reuse edge cases and regression guards", () => {
                         flowEvents: 0,
                         flowKeyLineEvents: 3,
                         laneTargets: { flow: 2150, pages: 0, events: 400, evidence: 0, threads: 0 },
-                        volatileBeforeLastUser: true,
+                        useDynamicSlot: true,
                     },
                 },
                 "structured-placement-retrieved-event-test",
@@ -1757,7 +1757,7 @@ describe("fast-reuse edge cases and regression guards", () => {
         // 1. With events target > 0 and evidence depending on e1, trimming e1 from flow must re-admit e1 in events (or keep in flow) and preserve evidence.
         const withEvents = await placedCard(charTokenizer, {
             maximum: 900,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 flowLaneOf(flowEvents, { target: 750, titles: 0 }),
                 {
@@ -1805,7 +1805,7 @@ describe("fast-reuse edge cases and regression guards", () => {
         // 2. With events target = 0, trimming e1 from flow must NOT admit e1 into events.
         const closedEvents = await placedCard(charTokenizer, {
             maximum: 900,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 flowLaneOf(flowEvents, { target: 750, titles: 0 }),
                 {
@@ -1871,7 +1871,7 @@ describe("fast-reuse edge cases and regression guards", () => {
                         laneSplit: "auto",
                         flowEvents: 8,
                         flowKeyLineEvents: 3,
-                        volatileBeforeLastUser: true,
+                        useDynamicSlot: true,
                     },
                 },
                 "structured-placement-suppress-repro",
@@ -1959,7 +1959,7 @@ describe("fast-reuse edge cases and regression guards", () => {
         const makeLine = (id: string, body: string) => `[m:flow:${id}] ${body}`;
         const t1 = await placedCard(charTokenizer, {
             maximum: 2000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 flowLaneOf(
                     [
@@ -1977,7 +1977,7 @@ describe("fast-reuse edge cases and regression guards", () => {
             charTokenizer,
             {
                 maximum: 2000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -2003,7 +2003,7 @@ describe("fast-reuse edge cases and regression guards", () => {
             charTokenizer,
             {
                 maximum: 2000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -2026,7 +2026,7 @@ describe("fast-reuse edge cases and regression guards", () => {
             charTokenizer,
             {
                 maximum: 2000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     flowLaneOf(
                         [
@@ -2145,7 +2145,7 @@ describe("fast-reuse edge cases and regression guards", () => {
                         laneSplit: "auto",
                         flowEvents: 8,
                         flowKeyLineEvents: 3,
-                        volatileBeforeLastUser: true,
+                        useDynamicSlot: true,
                     },
                 },
                 "structured-placement-budget-skip-repro",

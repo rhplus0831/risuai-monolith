@@ -58,7 +58,7 @@ function makeSelectionInput(overrides: {
     prefixChats?: OpenAIChat[];
     greeting?: MemoryGreetingSource | null;
     windowTurns?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
     maxContextTokens?: number;
     memoryBudgetTokens?: number;
     extraTokens?: number;
@@ -87,7 +87,6 @@ function makeSelectionInput(overrides: {
                 flowEvents: overrides.flowEvents ?? 5,
                 flowKeyLineEvents: overrides.flowKeyLineEvents ?? 1,
                 laneTargets: overrides.laneTargets ?? { flow: 400, pages: 0, events: 0, evidence: 0, threads: 0 },
-                volatileBeforeLastUser: overrides.volatileBeforeLastUser ?? true,
             },
         },
         "raw-buffer-test",
@@ -109,6 +108,7 @@ function makeSelectionInput(overrides: {
         maxContextTokens: overrides.maxContextTokens ?? 10000,
         continueMessageId: overrides.continueMessageId,
         tooMuchToken: "TOO_MUCH",
+        useDynamicSlot: overrides.useDynamicSlot ?? true,
         ...(overrides.placement ? { placement: overrides.placement } : {}),
     };
 }
@@ -516,7 +516,7 @@ describe("selectMemory raw history buffering", () => {
         expect(selected.items.some((i) => i.id === "e1" || i.id === "e2")).toBe(false);
     });
 
-    it("disables raw buffering when volatileBeforeLastUser is false, policy.enabled is false, or rawBufferMaxTokens is 0", async () => {
+    it("disables raw buffering when useDynamicSlot is false, policy.enabled is false, or rawBufferMaxTokens is 0", async () => {
         const data = makeMessages([
             { id: "m1", role: "user", text: "Covered user message" },
             { id: "m2", role: "char", text: "Covered char message" },
@@ -540,15 +540,15 @@ describe("selectMemory raw history buffering", () => {
         };
 
         for (const variant of [
-            { volatileBeforeLastUser: false, policy: { enabled: true, rawBufferMaxTokens: 4000 } },
-            { volatileBeforeLastUser: true, policy: { enabled: false, rawBufferMaxTokens: 4000 } },
-            { volatileBeforeLastUser: true, policy: { enabled: true, rawBufferMaxTokens: 0 } },
+            { useDynamicSlot: false, policy: { enabled: true, rawBufferMaxTokens: 4000 } },
+            { useDynamicSlot: true, policy: { enabled: false, rawBufferMaxTokens: 4000 } },
+            { useDynamicSlot: true, policy: { enabled: true, rawBufferMaxTokens: 0 } },
         ]) {
             const selected = await selectMemory(
                 makeSelectionInput({
                     ...data,
                     windowTurns: 1,
-                    volatileBeforeLastUser: variant.volatileBeforeLastUser,
+                    useDynamicSlot: variant.useDynamicSlot,
                     placement: { previous, policy: variant.policy },
                 }),
                 { events: [e1], threads: [], pages: [charter], facts: [], stage: [] },

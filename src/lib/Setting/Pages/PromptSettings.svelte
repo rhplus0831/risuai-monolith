@@ -4,7 +4,6 @@
     import { language } from "src/lang";
     import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
     import { tokenizePreset, type PromptItem } from "src/ts/process/prompt";
-    import { loreCacheApplies } from "../../../../shared/prompt.ts";
     import { createTokenCountField } from "src/ts/tokenCountField";
     import { tokenScopeKey } from "src/ts/tokenizer";
     import { templateCheck } from "src/ts/process/templates/templateCheck";
@@ -52,16 +51,6 @@
     /** The selected preset's template for reading: `[]` while it has none (writes go to the preset). */
     function templateItems(): PromptItem[] {
         return editedPreset.promptTemplate ?? [];
-    }
-    /** The select's value: a missing or unknown stored value acts as off, so it shows as Off. */
-    const loreCacheMode = $derived.by(() => {
-        const stored = editedPreset.promptSettings.loreCacheMode;
-        return stored === "split" || stored === "snapshot" ? stored : "";
-    });
-    /** Writes the whole field, so a preset that has no `promptSettings` yet keeps the choice. */
-    function setLoreCacheMode(next: string | number) {
-        const { loreCacheMode: _stored, ...rest } = editedPreset.promptSettings;
-        editedPreset.promptSettings = next === "split" || next === "snapshot" ? { ...rest, loreCacheMode: next } : rest;
     }
     const allItemsOpen = $derived(templateItems().every((_, index) => openedItemIndices.has(index)));
     const anyItemOpen = $derived(templateItems().some((_, index) => openedItemIndices.has(index)));
@@ -410,15 +399,6 @@
     {/if}
     <span class="text-textcolor mt-4">{language.maxThoughtTagDepth}</span>
     <NumberInput bind:value={editedPreset.promptSettings.maxThoughtTagDepth} />
-    <span class="text-textcolor mt-4">{language.loreCacheMode.label} <Help key="loreCacheMode" /></span>
-    <SelectInput bind:value={() => loreCacheMode, setLoreCacheMode} data-lore-cache-mode>
-        <option value="">{language.loreCacheMode.off}</option>
-        <option value="split">{language.loreCacheMode.split}</option>
-        <option value="snapshot">{language.loreCacheMode.snapshot}</option>
-    </SelectInput>
-    {#if loreCacheMode !== "" && !loreCacheApplies(editedPreset.promptTemplate)}
-        <span class="mt-1 text-xs text-textcolor2" data-lore-cache-no-effect>{language.loreCacheMode.noEffect}</span>
-    {/if}
     <span class="text-textcolor mt-4"
         >{language.customPromptTemplateToggle} <Help key="customPromptTemplateToggle" /></span
     >

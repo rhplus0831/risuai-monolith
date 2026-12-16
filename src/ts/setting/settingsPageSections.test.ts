@@ -19,7 +19,12 @@ import {
     interactionSettingsItems,
     interactionSettingsSections,
 } from "./interactionSettingsData";
-import { memorySettingsItems, memorySettingsSections, memorySupaMemoryItems } from "./memorySettingsData";
+import {
+    memorySettingsItems,
+    memorySettingsSections,
+    memorySupaMemoryItems,
+    memoryTopItems,
+} from "./memorySettingsData";
 import { modelAdditionalParamsItems, modelSettingsItems, modelSettingsSections } from "./modelSettingsData";
 import { promptSettingsItems, promptSettingsSections } from "./promptSettingsData";
 import { itemsById } from "./sections";
@@ -93,7 +98,7 @@ const PAGES: SectionedPage[] = [
     {
         name: "memory",
         leaves: [memorySettingsItems],
-        header: memorySupaMemoryItems,
+        header: [...memoryTopItems, ...memorySupaMemoryItems],
         sections: memorySettingsSections,
     },
     {

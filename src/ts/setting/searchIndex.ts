@@ -48,9 +48,14 @@ import {
     interactionSettingsSections,
 } from "./interactionSettingsData";
 import { languageSettingsItems } from "./languageSettingsData.svelte";
-import { memorySettingsItems, memorySettingsSections, memorySupaMemoryItems } from "./memorySettingsData";
+import {
+    memorySettingsItems,
+    memorySettingsSections,
+    memorySupaMemoryItems,
+    memoryTopItems,
+} from "./memorySettingsData";
 import { modelAdditionalParamsItems, modelSettingsItems, modelSettingsSections } from "./modelSettingsData";
-import { promptSettingsItems, promptSettingsSections } from "./promptSettingsData";
+import { promptCacheGlobalItems, promptSettingsItems, promptSettingsSections } from "./promptSettingsData";
 import {
     translationSettingsHeader,
     translationSettingsItems,
@@ -182,7 +187,9 @@ placeSections(modelSettingsSections, { menu: MODEL_SETTINGS_MENU });
 placeItems(modelParameterItems, { menu: MODEL_PROFILES_SETTINGS_MENU });
 placeItems(chatFormatSettingsItems, { menu: MODEL_PROFILES_SETTINGS_MENU, opener: "profile.chatFormat" });
 placeItems(allBasicParameterItems, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PARAMETERS_TAB });
+placeItems(promptCacheGlobalItems, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PARAMETERS_TAB });
 placeSections(promptSettingsSections, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_OTHERS_TAB });
+placeItems(memoryTopItems, { menu: MEMORY_SETTINGS_MENU });
 placeItems(memorySupaMemoryItems, { menu: MEMORY_SETTINGS_MENU, available: supaMemoryBranch });
 placeSections(memorySettingsSections, { menu: MEMORY_SETTINGS_MENU });
 // Rendered under the emotion method's select, which gates nothing.
@@ -239,7 +246,7 @@ const MODEL_TABS: PageEntry[] = [
 ];
 
 const PROMPT_TABS: Record<number, (lang: Language) => string> = {
-    [PROMPT_PARAMETERS_TAB]: (lang) => lang.parameters,
+    [PROMPT_PARAMETERS_TAB]: (lang) => lang.parametersAndCache,
     [PROMPT_OTHERS_TAB]: (lang) => lang.others,
 };
 
@@ -295,6 +302,7 @@ export function getFullSettingsData() {
         languageSettingsItems,
         translationSettingsItems,
         modelSettingsItems,
+        promptCacheGlobalItems,
         promptSettingsItems,
         memorySettingsItems,
         voiceSettingsItems,

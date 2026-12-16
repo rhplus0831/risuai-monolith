@@ -159,7 +159,7 @@ it("edits only consumed settings in the Structured Memory section and shares the
         [...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].find((input) =>
             input.closest("label")?.textContent?.includes(label),
         )!;
-    const checkbox = () => kindBox(text.volatileBeforeLastUser);
+    const checkbox = () => kindBox(language.preferDynamicSlot);
     const assertControls = (conditional: string | null) => {
         const allowed = [
             selectWith("structuredMemory"),
@@ -246,6 +246,7 @@ it("edits only consumed settings in the Structured Memory section and shares the
     const wasChecked = checkbox().checked;
     checkbox().click();
     flushSync();
+    expect(settings.memoryTranslateMedia.preferDynamicSlot).toBe(!wasChecked);
     expect(preset().structured).toMatchObject({
         language: "Korean",
         instructions: "Remember promises.",
@@ -255,7 +256,6 @@ it("edits only consumed settings in the Structured Memory section and shares the
         flowEvents: 2,
         requiredCap: 900,
         laneTargets: { pages: 444, events: 111, evidence: 222, threads: 333 },
-        volatileBeforeLastUser: !wasChecked,
     });
     change(control(hypa.memoryBudgetTokensLabel) as HTMLInputElement, "3456");
     change(control(text.cadence) as HTMLSelectElement, "tokens");
@@ -308,7 +308,6 @@ it("edits only consumed settings in the Structured Memory section and shares the
 
 it.each([
     ["omitUserMessages", "omit-user-messages", "omitUserMessagesHelp", false],
-    ["volatileBeforeLastUser", "volatile-before-last-user", "volatileBeforeLastUserHelp", true],
     ["chapterAuto", "chapter-auto", "chapterAutoHelp", false],
 ] as const)("writes %s only in the selected preset when its checkbox is toggled", (key, attribute, help, initial) => {
     settings.ui.memoryAlgorithmType = "structuredMemory";

@@ -789,6 +789,17 @@
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.memorySettings}</h2>
 
+<div class="mb-2 mt-4 flex items-center" data-setting-id="memory.preferDynamicSlot" data-prefer-dynamic-slot>
+    <Check
+        name={language.preferDynamicSlot}
+        bind:check={
+            () => settings.memoryTranslateMedia.preferDynamicSlot !== false,
+            (value) => (settings.memoryTranslateMedia.preferDynamicSlot = value)
+        }
+    />
+</div>
+<span class="mb-4 text-xs text-textcolor2" data-prefer-dynamic-slot-help>{language.preferDynamicSlotHelp}</span>
+
 <span class="text-textcolor mt-4">{language.chatMemory.legacyAlgorithm}</span>
 <span class="mb-2 text-xs text-textcolor2">{language.chatMemory.legacyAlgorithmHelp}</span>
 
@@ -1337,18 +1348,6 @@
     <span class="mb-4 text-xs text-textcolor2" data-structured-memory-screening-help>{text.screeningHelp}</span>
     <StructuredMemoryPrompts {structured} presetId={currentHypaV3.id} setStructured={setStructuredForPreset} />
     {@render sectionTitle("display", text.sections.display)}
-    <div class="mb-2 flex items-center" data-structured-memory-volatile-before-last-user>
-        <Check
-            name={text.volatileBeforeLastUser}
-            bind:check={
-                () => structured.volatileBeforeLastUser,
-                (value) => setStructured(preset, (next) => (next.volatileBeforeLastUser = value))
-            }
-        />
-    </div>
-    <span class="mb-4 text-xs text-textcolor2" data-structured-memory-volatile-before-last-user-help
-        >{text.volatileBeforeLastUserHelp}</span
-    >
     <span class="text-textcolor">{text.highlightMode}</span>
     <SelectInput
         className="mb-2"

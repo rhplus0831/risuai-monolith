@@ -138,6 +138,7 @@ function buildSelectionInput(
         memoryTokens?: number;
         structured?: Record<string, unknown>;
         placement?: MemorySelectionInput["placement"];
+        useDynamicSlot?: boolean;
         tokenizer?: MemoryTokenizer;
     } = {},
 ): MemorySelectionInput {
@@ -162,7 +163,6 @@ function buildSelectionInput(
                 flowKeyLineEvents: 0,
                 requiredCap: 4000,
                 laneTargets: { flow: 0, pages: 16000, events: 0, evidence: 0, threads: 0 },
-                volatileBeforeLastUser: true,
                 ...options.structured,
             },
         },
@@ -180,6 +180,7 @@ function buildSelectionInput(
         maxContextTokens: 100000,
         continueMessageId: undefined,
         tooMuchToken: "too much",
+        useDynamicSlot: options.useDynamicSlot ?? true,
         ...(options.placement ? { placement: options.placement } : {}),
     };
 }
@@ -613,7 +614,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         // Turn 1: initial build pins longTerm + midTerm in stable.
         const turn1 = (await buildPlacedMemoryCard(charTokenizer, {
             maximum: 4000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [makeLane(smallDynamic, 2000)],
         })) as PlacedMemoryCard;
         expect(turn1.type).toBe("card");
@@ -626,7 +627,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             charTokenizer,
             {
                 maximum: tightMax,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [makeLane(hugeDynamic, 200)],
             },
             { previous: turn1.placement },
@@ -698,7 +699,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
 
         const turn1 = (await buildPlacedMemoryCard(charTokenizer, {
             maximum: 4000,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [makeLane()],
         })) as PlacedMemoryCard;
 
@@ -712,7 +713,7 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
             penalizingTokenizer,
             {
                 maximum,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [makeLane()],
             },
             { previous: turn1.placement },
@@ -728,14 +729,14 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         expect(turn2.itemFragments).toEqual([[{ tag: "[m:ada#longTerm]", slots: ["identity"] }]]);
     });
 
-    it("preserves classic unsplit single-line character pages with no fragment tags when volatileBeforeLastUser is false", async () => {
+    it("preserves classic unsplit single-line character pages with no fragment tags when useDynamicSlot is false", async () => {
         const ada = fullCharacter(1, { id: "ada", title: "Ada", relationshipTargetId: "ben" });
         const ben = fullCharacter(2, { id: "ben", title: "Ben" });
 
         const selected = await runSelect(
             baseMessages,
             { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
-            { structured: { volatileBeforeLastUser: false } },
+            { useDynamicSlot: false },
         );
 
         expect(selected.volatile).toBeNull();
@@ -1081,7 +1082,7 @@ describe("required cap accounting for split character pages with real ChatTokenC
                     memoryBudgetTokens: 50000,
                     structured: {
                         requiredCap,
-                        volatileBeforeLastUser: true,
+                        useDynamicSlot: true,
                     },
                 },
                 "structured-required-cap-split-test",

@@ -215,6 +215,7 @@ export interface Database {
     aiModel: string;
     jailbreakToggle: boolean;
     loreBookDepth: number;
+    preferDynamicSlot: boolean;
     loreBookToken: number;
     cipherChat: boolean;
     loreBook: {

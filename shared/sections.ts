@@ -139,6 +139,7 @@ export const SECTION_FIELDS = {
     /** Memory, lorebook depth, translation, TTS, and image-generation settings. */
     memoryTranslateMedia: [
         "loreBookDepth",
+        "preferDynamicSlot",
         "supaMemoryPrompt",
         "translator",
         "sdProvider",

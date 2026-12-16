@@ -81,7 +81,7 @@ function selectionInput(
     host: MemorySelectionInput["host"],
     messages: Message[],
     options: {
-        volatileBeforeLastUser?: boolean;
+        useDynamicSlot?: boolean;
         flowEvents?: number;
         flowKeyLineEvents?: number;
         laneTargets?: { flow: number; pages: number; events: number; evidence: number; threads: number };
@@ -102,7 +102,6 @@ function selectionInput(
                 windowTurns: options.windowTurns ?? 1,
                 flowEvents: options.flowEvents ?? 2,
                 flowKeyLineEvents: options.flowKeyLineEvents ?? 1,
-                volatileBeforeLastUser: options.volatileBeforeLastUser ?? true,
                 laneTargets: options.laneTargets ?? { flow: 1500, pages: 0, events: 1500, evidence: 0, threads: 0 },
             }),
         }).settings,
@@ -115,6 +114,7 @@ function selectionInput(
         maxContextTokens: options.maxContextTokens ?? 100000,
         continueMessageId: undefined,
         tooMuchToken: "TOO_MUCH_TOKEN",
+        useDynamicSlot: options.useDynamicSlot ?? true,
     };
 }
 
@@ -219,7 +219,7 @@ describe("stable turn numbers across history mutations", () => {
 
         const first = await selectMemory(
             selectionInput(h.host, messagesTurn3, {
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
                 flowEvents: 2,
                 flowKeyLineEvents: 2,
                 laneTargets: { flow: 1500, pages: 0, events: 1500, evidence: 0, threads: 0 },
@@ -228,7 +228,7 @@ describe("stable turn numbers across history mutations", () => {
         );
         const second = await selectMemory(
             selectionInput(h.host, messagesTurn4, {
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
                 flowEvents: 2,
                 flowKeyLineEvents: 2,
                 laneTargets: { flow: 1500, pages: 0, events: 1500, evidence: 0, threads: 0 },
@@ -403,7 +403,7 @@ describe("stable turn numbers across history mutations", () => {
         );
         const before = await selectMemory(
             selectionInput(h.host, messages, {
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
                 flowEvents: 4,
                 laneTargets: { flow: 1500, pages: 0, events: 1500, evidence: 0, threads: 0 },
             }),
@@ -411,7 +411,7 @@ describe("stable turn numbers across history mutations", () => {
         );
         const after = await selectMemory(
             selectionInput(h.host, editedMessages, {
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
                 flowEvents: 4,
                 laneTargets: { flow: 1500, pages: 0, events: 1500, evidence: 0, threads: 0 },
             }),
@@ -756,8 +756,8 @@ describe("trailing current-point anchor and frame accounting", () => {
     const storyDate: MemoryStoryDate = { year: 2025, month: 4, day: 3 };
 
     it.each([false, true])(
-        "places the single trailing anchor only in volatile for volatileBeforeLastUser=%s across anchor variants",
-        async (volatileBeforeLastUser) => {
+        "places the single trailing anchor only in volatile for useDynamicSlot=%s across anchor variants",
+        async (useDynamicSlot) => {
             const cases: {
                 storyDate?: MemoryStoryDate;
                 currentTurn?: number;
@@ -773,7 +773,7 @@ describe("trailing current-point anchor and frame accounting", () => {
                     maximum: 10000,
                     storyDate: variant.storyDate,
                     currentTurn: variant.currentTurn,
-                    volatileBeforeLastUser,
+                    useDynamicSlot,
                     lanes: [
                         {
                             lane: "required",
@@ -808,14 +808,14 @@ describe("trailing current-point anchor and frame accounting", () => {
 
     it.each([false, true])(
         "returns an empty zero-token card when no items are admitted even with storyDate and currentTurn set (apart=%s)",
-        async (volatileBeforeLastUser) => {
+        async (useDynamicSlot) => {
             const overheadTokenizer: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length + 4 };
             for (const itemsList of [[], [candidate("events", "ev1", "[m:ev1] Turn 1: Event: Body")]]) {
                 const card = await spentCard(overheadTokenizer, {
                     maximum: 10,
                     storyDate,
                     currentTurn: 7,
-                    volatileBeforeLastUser,
+                    useDynamicSlot,
                     lanes: [{ lane: "events", target: 1000, items: itemsList }],
                 });
                 expect(card).toMatchObject({ stable: "", volatile: "", tokens: 0, items: [] });
@@ -825,7 +825,7 @@ describe("trailing current-point anchor and frame accounting", () => {
 
     it.each([false, true])(
         "charges message overhead and anchor accurately in preflight and required refusal (apart=%s)",
-        async (volatileBeforeLastUser) => {
+        async (useDynamicSlot) => {
             // Non-zero per-message overhead verifies volatile transition from empty to non-empty is charged.
             const MESSAGE_OVERHEAD = 4;
             const tokenizer: MemoryTokenizer = {
@@ -833,8 +833,8 @@ describe("trailing current-point anchor and frame accounting", () => {
             };
             const sceneLine = "[m:scene] Scene | place: Gate";
             const anchorText = "Current point: Turn 4; story date 2025-04-03.";
-            const stable = volatileBeforeLastUser ? RULE_HEADER : `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}`;
-            const volatile = volatileBeforeLastUser ? `Current facts:\n${sceneLine}\n\n${anchorText}` : anchorText;
+            const stable = useDynamicSlot ? RULE_HEADER : `${RULE_HEADER}\n\nCurrent facts:\n${sceneLine}`;
+            const volatile = useDynamicSlot ? `Current facts:\n${sceneLine}\n\n${anchorText}` : anchorText;
             const exactRequiredTokens =
                 stripCardItemTags(stable).length +
                 MESSAGE_OVERHEAD +
@@ -860,7 +860,7 @@ describe("trailing current-point anchor and frame accounting", () => {
                 limit: exactRequiredTokens - 1,
                 pages: [{ id: "scene", tokens: stripCardItemTags(sceneLine).length }],
             };
-            const opts = { lanes, storyDate, currentTurn: 4, volatileBeforeLastUser };
+            const opts = { lanes, storyDate, currentTurn: 4, useDynamicSlot };
             expect(await preflightMemoryCard(tokenizer, { ...opts, maximum: exactRequiredTokens - 1 })).toEqual(
                 refusal,
             );
@@ -875,7 +875,7 @@ describe("trailing current-point anchor and frame accounting", () => {
             expect(card).toMatchObject({ stable, volatile, tokens: exactRequiredTokens });
 
             // Optional frame exact boundary with events heading + anchor.
-            const volatileWithEvents = volatileBeforeLastUser
+            const volatileWithEvents = useDynamicSlot
                 ? `Current facts:\n${sceneLine}\n\nEarlier events:\n\n${anchorText}`
                 : `Earlier events:\n\n${anchorText}`;
             const optionalFrameTokens =
@@ -894,7 +894,7 @@ describe("trailing current-point anchor and frame accounting", () => {
         },
     );
 
-    it("never undercounts budget when volatileBeforeLastUser=false joins stable and volatile into one system entry", async () => {
+    it("never undercounts budget when useDynamicSlot=false joins stable and volatile into one system entry", async () => {
         const h = harness();
         const MESSAGE_OVERHEAD = 5;
         const tokenizer: MemoryTokenizer = {
@@ -903,7 +903,7 @@ describe("trailing current-point anchor and frame accounting", () => {
         const messages = makeMessages(2, "Continue.");
         const scene = page("scene", { type: "scene", sections: [section("place", "Harbor")] });
         const req = selectionInput(h.host, messages, {
-            volatileBeforeLastUser: false,
+            useDynamicSlot: false,
             flowEvents: 0,
             laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
             memoryBudgetTokens: 1000,
@@ -1161,7 +1161,7 @@ describe("deterministic rendering and lane invariants", () => {
             lanes: retrieved.lanes,
             storyDate: retrieved.storyDate,
             currentTurn: retrieved.currentTurn,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
         });
         const timelineIds = fullCard.items
             .filter(({ lane, reason }) => lane === "flow" && reason === "timeline")
@@ -1194,7 +1194,7 @@ describe("deterministic rendering and lane invariants", () => {
                     windowTurns: 1,
                     flowEvents: 2,
                     flowKeyLineEvents: 1,
-                    volatileBeforeLastUser: true,
+                    useDynamicSlot: true,
                     laneSplit: "manual",
                     laneTargets: { flow: 800, pages: 0, events: 800, evidence: 0, threads: 0 },
                 },
@@ -1222,6 +1222,7 @@ describe("deterministic rendering and lane invariants", () => {
                 },
             },
             db: {
+                preferDynamicSlot: false,
                 memoryAlgorithmType: "structuredMemory",
                 hypaModel: h.host.db.hypaModel,
                 hypaCustomSettings: h.host.db.hypaCustomSettings,

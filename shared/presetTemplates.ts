@@ -316,6 +316,14 @@ export const prebuiltPresets = {
             {
                 type: "chat",
                 rangeStart: -2,
+                rangeEnd: -1,
+            },
+            {
+                type: "dynamic",
+            },
+            {
+                type: "chat",
+                rangeStart: -1,
                 rangeEnd: "end",
             },
             {

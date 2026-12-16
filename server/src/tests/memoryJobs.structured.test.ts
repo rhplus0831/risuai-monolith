@@ -687,13 +687,16 @@ describe("structured memory job hand-offs", () => {
                         flowEvents: 0,
                         laneSplit: "manual",
                         laneTargets: { flow: 0, events: 200, pages: 0, threads: 0, evidence: 0 },
-                        volatileBeforeLastUser: apart,
                     },
                 });
                 const presets = (await single("presets")).data;
                 const preset = presets.find(({ id }: { id: string }) => id === presetId);
                 onTestFinished(() => patchPreset("presets", { promptTemplate: preset.promptTemplate ?? null }));
-                await patchPreset("presets", { promptTemplate: [{ type: "chat", rangeStart, rangeEnd: "end" }] });
+                await patchPreset("presets", {
+                    promptTemplate: apart
+                        ? [{ type: "dynamic" }, { type: "chat", rangeStart, rangeEnd: "end" }]
+                        : [{ type: "chat", rangeStart, rangeEnd: "end" }],
+                });
 
                 const history = [
                     { role: "char", chatId: "old", data: "We crossed the bridge." },

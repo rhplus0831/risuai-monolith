@@ -11,6 +11,7 @@ import { isPlainObject, normalizeSection, type SectionSpec } from "./shared.ts";
  */
 const spec: SectionSpec<"memoryTranslateMedia"> = {
     loreBookDepth: ["number", 5],
+    preferDynamicSlot: ["boolean", true],
     supaMemoryPrompt: ["string", ""],
     translator: ["string", ""],
     sdProvider: ["string", ""],

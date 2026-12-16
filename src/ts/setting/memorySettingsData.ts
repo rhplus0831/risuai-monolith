@@ -6,6 +6,13 @@ import { itemsById } from "./sections";
 // punctuation removal inside the SupaMemory block (`supaMemory.ts` is its only reader).
 export const memorySettingsItems: SettingItem[] = [
     {
+        id: "memory.preferDynamicSlot",
+        type: "check",
+        labelKey: "preferDynamicSlot",
+        bindKey: "preferDynamicSlot",
+        keywords: ["dynamic", "slot", "cache", "prompt", "memory", "lorebook"],
+    },
+    {
         id: "adv.lbDepth",
         type: "number",
         labelKey: "loreBookDepth",
@@ -41,6 +48,9 @@ export const memorySettingsItems: SettingItem[] = [
         helpKey: "removePunctuationHypa",
     },
 ];
+
+/** Rendered at the very top of `MemorySettings.svelte` (above algorithm selection). */
+export const memoryTopItems: SettingItem[] = itemsById(memorySettingsItems, ["memory.preferDynamicSlot"]);
 
 /** Rendered in place inside the SupaMemory block, outside any section. */
 export const memorySupaMemoryItems: SettingItem[] = itemsById(memorySettingsItems, ["adv.remPunc"]);

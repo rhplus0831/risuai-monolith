@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseContextReport } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import { insertDynamicSlotBeforeLastTurn } from "../../../shared/prompt.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { MemoryEvent, MemoryFact, MemoryPage } from "../../../shared/structuredMemory.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { getClaudeCacheControls, limitCacheControls } from "../llm/claudeObserver.ts";
-import type { AssemblyMemoryJob } from "../prompt/assemble.ts";
+import { assemblePrompt, type AssemblyMemoryJob } from "../prompt/assemble.ts";
 import type { PlacementPolicy, PlacementSnapshot } from "../prompt/memory/structured/placementState.ts";
 import type { MemoryRecords } from "../prompt/memory/structured/step.ts";
 import {
@@ -101,6 +102,7 @@ function structuredAssembly(
     options: Options & {
         records?: MemoryRecords;
         settings?: Record<string, unknown>;
+        useDynamicSlot?: boolean;
         placement?: { previous?: PlacementSnapshot; policy?: Partial<PlacementPolicy> };
     },
 ) {
@@ -117,7 +119,6 @@ function structuredAssembly(
                 flowEvents: 5,
                 flowKeyLineEvents: 1,
                 laneTargets: { flow: 600, pages: 0, events: 0, evidence: 0, threads: 300 },
-                volatileBeforeLastUser: true,
                 ...options.settings,
             },
         },
@@ -167,12 +168,17 @@ function structuredAssembly(
             ...(options.placement ? { placement: options.placement } : {}),
         },
     };
+    const wantDynamic = options.useDynamicSlot ?? true;
+    const baseTemplate = options.template ?? [{ type: "memory" as const }, CHAT_CARD];
+    const template = wantDynamic ? insertDynamicSlotBeforeLastTurn(baseTemplate) : options.template;
     return contextAssembly({
         ...options,
+        template,
         maxContext: options.maxContext ?? 10000,
         hypaV3: true,
         memoryJob: job,
         db: {
+            preferDynamicSlot: wantDynamic,
             memoryAlgorithmType: "structuredMemory",
             hypaV3Presets: [preset],
             hypaV3PresetId: 0,
@@ -241,36 +247,43 @@ describe("structured memory layered cache point alignment", () => {
         }
     });
 
-    it("marks prefixMemory in legacy (no-template) layout both with and without leading static text", async () => {
+    it("keeps legacy (no-template) layout unsplit when preferDynamicSlot is false and refuses it when preferDynamicSlot is true", async () => {
         const records = storedRecords({
             pages: [makeScene(), makeAlwaysPage()],
         });
+
+        const refused = await assemblePrompt(
+            structuredAssembly({
+                greeting: "",
+                messages: fiveMessages,
+                records,
+                useDynamicSlot: false,
+                template: null,
+                db: { preferDynamicSlot: true, mainPrompt: "Legacy rules", automaticCachePoint: true },
+            }).host,
+            {
+                chatAdditonalTokens: 3,
+                continue: false,
+                generationId: "legacy-mismatch",
+                stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+            },
+        );
+        expect(refused).toMatchObject({ type: "alert", code: "dynamicSlotPreferenceMismatch" });
 
         const withStatic = await structuredAssembly({
             greeting: "",
             messages: fiveMessages,
             records,
+            useDynamicSlot: false,
             template: null,
-            db: { mainPrompt: "Legacy rules", automaticCachePoint: true },
+            db: { preferDynamicSlot: false, mainPrompt: "Legacy rules", automaticCachePoint: true },
         }).run();
-        // [0] main, [1] <Previous Conversation>prefixMemory, [2..5] m1..m4, [6] volatile, [7] m5
+        // Legacy no-template layout has no dynamic slot, so memory stays joined in one card.
         expect(withStatic.texts[0]).toBe("Legacy rules");
         expect(withStatic.texts[1]).toContain("<Previous Conversation>");
         expect(withStatic.texts[1]).toContain("Charter | overview: Never break the oath");
-        expect(withStatic.texts.at(-2)).toContain("At the gate | location: Lanterns lit");
-        expect(markedIndexes(withStatic.formated)).toEqual([0, 1, 4, 5]);
-
-        const withoutStatic = await structuredAssembly({
-            greeting: "",
-            messages: fiveMessages,
-            records,
-            template: null,
-            db: { mainPrompt: "", automaticCachePoint: true },
-        }).run();
-        // [0] <Previous Conversation>prefixMemory, [1..4] m1..m4, [5] volatile, [6] m5
-        expect(withoutStatic.texts[0]).toContain("Charter | overview: Never break the oath");
-        // No leading static marker frees the 4th slot for a third history marker (total = 4).
-        expect(markedIndexes(withoutStatic.formated)).toEqual([0, 2, 3, 4]);
+        expect(withStatic.texts[1]).toContain("At the gate | location: Lanterns lit");
+        expect(markedIndexes(withStatic.formated)).toEqual([0, 4, 5, 6]);
     });
 
     it("preserves prefixMemory cache points across sendChatAsSystem and cloning editRequest hooks, both with and without a memory card", async () => {
@@ -462,7 +475,7 @@ describe("structured memory layered cache point alignment", () => {
         expect(markedIndexes(result.formated)).toEqual([0, 2, 3, 4]);
     });
 
-    it("preserves legacy automaticCachePoint behavior when volatileBeforeLastUser is false and for other memory algorithms", async () => {
+    it("preserves legacy automaticCachePoint behavior when no dynamic slot is present and for other memory algorithms", async () => {
         const records = storedRecords({
             pages: [makeScene(), makeAlwaysPage()],
         });
@@ -470,7 +483,7 @@ describe("structured memory layered cache point alignment", () => {
             greeting: "",
             messages: fiveMessages,
             records,
-            settings: { volatileBeforeLastUser: false },
+            useDynamicSlot: false,
             db: { automaticCachePoint: true },
             template: [
                 { type: "plain", type2: "main", role: "system", text: "Stable rules" },
@@ -928,14 +941,14 @@ describe("split character fragment verification, context reports, and preview in
         ]);
     });
 
-    it("keeps classic unsplit verification and single memoryBlock entry when volatileBeforeLastUser is false", async () => {
+    it("keeps classic unsplit verification and single memoryBlock entry when no dynamic slot is present", async () => {
         const ada = makeSplitCharacter("ada", "Ada", "always");
         const result = await structuredAssembly({
             greeting: "",
             messages: fiveMessages,
             records: storedRecords({ pages: [ada], stage: ["ada"] }),
+            useDynamicSlot: false,
             settings: {
-                volatileBeforeLastUser: false,
                 laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 },
             },
             template: [
@@ -1761,6 +1774,7 @@ describe("structured memory raw history buffer and final token recheck", () => {
             { type: "cache", name: "longTerm", depth: 1, role: "all" },
             plainCard("Between ranges"),
             chatRange(1, "end"),
+            { type: "dynamic" },
         ]);
         expect(texts.slice(0, 5)).toEqual([
             "Stable rules",

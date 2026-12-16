@@ -45,6 +45,7 @@
     } from "../../ts/stores.svelte";
     import { chatBinding } from "../../ts/storage/chatBinding.svelte";
     import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
+    import { findDynamicSlotMismatch, refuseDynamicSlotMismatch } from "src/ts/process/dynamicSlotGuard";
     import { askLoreBudgetStop, wantsLoreBudgetStop } from "src/ts/process/loreBudgetStop";
     import type { ServerSendResult } from "src/ts/process/serverGeneration";
     import { onDestroy, tick, untrack } from "svelte";
@@ -1430,6 +1431,14 @@
         if (refused()) {
             return;
         }
+        if (findDynamicSlotMismatch(ref)) {
+            if (await refuseDynamicSlotMismatch(ref)) {
+                return;
+            }
+            if (!shown() || refused()) {
+                return;
+            }
+        }
 
         const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
         if (!continueResponse && ref.chaId !== "§playground" && snapshot.input.trim() && hook) {
@@ -1577,6 +1586,10 @@
             return refuseOrphanedOverrides(ref);
         };
         if (refused() || !snapshot.draft.trim()) return;
+        if (findDynamicSlotMismatch(ref)) {
+            if (await refuseDynamicSlotMismatch(ref)) return;
+            if (!selected() || refused() || !snapshot.draft.trim()) return;
+        }
         const input = composerSendText(snapshot, "draft");
         // A draft send can relay as an ordinary Send. Check before `idsFor` so a refusal keeps an earlier uncertain id.
         const pluginRefused = () => {
@@ -1803,6 +1816,14 @@
         if (refuseOrphanedOverrides(ref)) {
             return;
         }
+        if (findDynamicSlotMismatch(ref)) {
+            if (await refuseDynamicSlotMismatch(ref)) {
+                return;
+            }
+            if (isScreenBusy(ref) || refuseOrphanedOverrides(ref)) {
+                return;
+            }
+        }
         if (carrier && serverRerollsInPlace()) {
             openMenu = false;
             const rerollTarget = {
@@ -1859,6 +1880,14 @@
         }
         if (refuseOrphanedOverrides(ref)) {
             return;
+        }
+        if (findDynamicSlotMismatch(ref)) {
+            if (await refuseDynamicSlotMismatch(ref)) {
+                return;
+            }
+            if (isScreenBusy(ref) || refuseOrphanedOverrides(ref)) {
+                return;
+            }
         }
         const chat = findChat(ref);
         if (!chat) {

@@ -13,7 +13,10 @@ import { memoryRecords } from "./memoryFixtures.ts";
 afterEach(() => vi.restoreAllMocks());
 
 const card: PromptItem = { type: "lorebook" };
-const template = [card, CHAT_CARD];
+const beforeLast: PromptItem = { type: "chat", rangeStart: 0, rangeEnd: -1 };
+const dynamic: PromptItem = { type: "dynamic" };
+const last: PromptItem = { type: "chat", rangeStart: -1, rangeEnd: "end" };
+const template = [card, beforeLast, dynamic, last];
 const tail = (...texts: string[]) =>
     "<Active Lorebook Entries>\n" + texts.join("\n\n") + "\n</Active Lorebook Entries>";
 
@@ -322,7 +325,7 @@ describe("lorebook snapshot assembly", () => {
 
     it("lowers the lore section when Structured Memory builds its long-term prefix", async () => {
         const { send, host } = conversation([mist, entry("@@probability 100\nWind", { alwaysActive: true })], {
-            template: [card, { type: "memory" }, CHAT_CARD],
+            template: [card, { type: "memory" }, beforeLast, dynamic, last],
             maxContext: 4000,
             hypaV3: true,
             db: { memoryAlgorithmType: "structuredMemory" },
@@ -382,10 +385,11 @@ describe("lorebook snapshot assembly", () => {
         expect(utility.lorePlacement).toBeUndefined();
     });
 
-    it("sends only active lore without a snapshot or report when the prompt has no user turn", async () => {
-        const { send, chat, host } = conversation([mist, cloud]);
-        await send("fog");
-        chat.message[0].role = "char";
+    it("sends only active lore without a snapshot or report when the template has no dynamic card", async () => {
+        const { send, host } = conversation([mist, cloud], {
+            template: [card, CHAT_CARD],
+            promptSettings: { loreCacheMode: "snapshot", ignoreDynamicSlotPreference: true },
+        });
         const result = await send("rain");
         expect(result.texts).toEqual(["Cloud", "Hi!", "rain"]);
         expect(result.report.lore).not.toHaveProperty("cache");

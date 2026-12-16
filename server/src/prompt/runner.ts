@@ -59,6 +59,7 @@ import { responseRejection } from "../../../shared/llm/responseChecks.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { oocTail, oocToggleValues } from "../../../shared/ooc.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
+import { hasDynamicSlot } from "../../../shared/prompt.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -1605,14 +1606,15 @@ async function runSpeaker(arg: {
                 chatAdditionalTokens: arg.chatAdditonalTokens,
             });
         const preview = job.kind === "preview" || job.kind === "previewPrompt";
+        const usingPresetTemplate =
+            !!db.promptTemplate && !(currentChar.utilityBot && !db.promptSettings?.utilOverride);
         const placementScope: PlacementScopeKey = {
             chaId: characterId,
             chatId,
             epoch: store.epoch(),
             settingsFingerprint: memorySettingsFingerprint(scope),
             modelKey: getGenerationModelString(db),
-            volatileBeforeLastUser: normalizeStructuredMemorySettings(selectedHypaV3Preset(db)?.settings.structured)
-                .volatileBeforeLastUser,
+            useDynamicSlot: usingPresetTemplate && hasDynamicSlot(db.promptTemplate),
         };
         // The lore snapshot of this chat, model and greeting: entries with `@@is_greeting` belong to one
         // greeting, so two greetings never share a card.

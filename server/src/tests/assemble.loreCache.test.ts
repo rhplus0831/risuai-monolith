@@ -19,7 +19,9 @@ afterEach(() => vi.restoreAllMocks());
 
 const card: PromptItem = { type: "lorebook" };
 const dynamic: PromptItem = { type: "dynamic" };
-const template = [card, CHAT_CARD];
+const beforeLast: PromptItem = { type: "chat", rangeStart: 0, rangeEnd: -1 };
+const last: PromptItem = { type: "chat", rangeStart: -1, rangeEnd: "end" };
+const template = [card, beforeLast, dynamic, last];
 const split = { loreCacheMode: "split" };
 const question = { chatId: "u", data: "bell" };
 const tail = "<Active Lorebook Entries>\nChime\n</Active Lorebook Entries>";
@@ -126,17 +128,21 @@ describe("lorebook prompt cache", () => {
 
     const excluded: [string, PromptItem[] | null][] = [
         ["no template", null],
-        ["no lorebook", [CHAT_CARD]],
-        ["two lorebooks", [card, card, CHAT_CARD]],
-        ["no chat", [card]],
-        ["lorebook after the first chat", [CHAT_CARD, card, CHAT_CARD]],
-        ["a cache point", [card, CHAT_CARD, { type: "cache", name: "Manual", depth: 1, role: "all" }]],
+        ["no dynamic card", [card, CHAT_CARD]],
+        ["no lorebook", [CHAT_CARD, dynamic]],
+        ["two lorebooks", [card, card, beforeLast, dynamic, last]],
+        ["no chat", [card, dynamic]],
+        ["lorebook after the first chat", [beforeLast, card, dynamic, last]],
+        ["a cache point", [card, beforeLast, dynamic, last, { type: "cache", name: "Manual", depth: 1, role: "all" }]],
         ["a dynamic card in front of the lorebook", [dynamic, card, CHAT_CARD, dynamic]],
     ];
 
     async function expectOff(options: Partial<Options>) {
         const off = await assembly([keyword], { ...options, promptSettings: {} }).run();
-        const result = await assembly([keyword], options).run();
+        const result = await assembly([keyword], {
+            ...options,
+            promptSettings: { ...split, ignoreDynamicSlotPreference: true, ...options.promptSettings },
+        }).run();
         expect(off.report.lore.active).toBe(1);
         expect(result.formated).toStrictEqual(off.formated);
         expect(result.report).toStrictEqual(off.report);
@@ -159,15 +165,39 @@ describe("lorebook prompt cache", () => {
         expect(overridden.texts).toEqual(["Hi!", tail, "bell"]);
     });
 
-    it("acts as Off when no user message exists or the chat range omits it", async () => {
-        await expectOff({ messages: [{ ...question, role: "char" }] });
-        await expectOff({ template: [card, { type: "chat", rangeStart: 0, rangeEnd: -1 }] });
+    it("refuses sending when dynamic slot preference disagrees unless the prompt opts out", async () => {
+        const missing = await assemblePrompt(
+            assembly([keyword], { template: [card, CHAT_CARD], db: { preferDynamicSlot: true } }).host,
+            {
+                chatAdditonalTokens: 3,
+                continue: false,
+                generationId: "mismatch-missing",
+                stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+            },
+        );
+        expect(missing).toMatchObject({ type: "alert", code: "dynamicSlotPreferenceMismatch" });
+
+        const unexpected = await assemblePrompt(
+            assembly([keyword], { template, db: { preferDynamicSlot: false } }).host,
+            {
+                chatAdditonalTokens: 3,
+                continue: false,
+                generationId: "mismatch-unexpected",
+                stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+            },
+        );
+        expect(unexpected).toMatchObject({ type: "alert", code: "dynamicSlotPreferenceMismatch" });
+
+        const optedOut = await assembly([keyword], {
+            template,
+            db: { preferDynamicSlot: false },
+            promptSettings: { ...split, ignoreDynamicSlotPreference: true },
+        }).run();
+        expect(optedOut.texts).toEqual(["Hi!", tail, "bell"]);
     });
 
     describe("with a dynamic card", () => {
         const rule = (text: string): PromptItem => ({ type: "plain", type2: "normal", role: "system", text });
-        const beforeLast: PromptItem = { type: "chat", rangeStart: 0, rangeEnd: -1 };
-        const last: PromptItem = { type: "chat", rangeStart: -1, rangeEnd: "end" };
         const send = (template: PromptItem[], options: Partial<Options> = {}, entries = [keyword, tower]) =>
             assembly(entries, { template, messages: [{ chatId: "m", data: "Where?" }, question], ...options }).run();
 
@@ -207,7 +237,6 @@ describe("lorebook prompt cache", () => {
         ])("stays in its place with a character depth prompt at %i", async (depth, expected) => {
             const character = { depth_prompt: { depth, prompt: "Depth" } };
             expect((await send([card, beforeLast, dynamic, last], { character })).texts).toEqual(expected);
-            expect((await send([card, CHAT_CARD], { character })).texts).toEqual(expected);
         });
     });
 
@@ -257,7 +286,9 @@ describe("lorebook prompt cache", () => {
                 card,
                 { type: "plain", type2: "main", role: "system", text: "{{position::place}} slot" },
                 { type: "description" },
-                CHAT_CARD,
+                beforeLast,
+                dynamic,
+                last,
             ],
         }).run();
         expect(formated.map(({ role, content }) => [role, content])).toEqual([
@@ -282,11 +313,11 @@ describe("lorebook prompt cache", () => {
         },
     );
 
-    it("places the tail before the latest user on Continue, ahead of the reply prefix", async () => {
+    it("places the tail at the dynamic slot on Continue, ahead of the continued reply", async () => {
         const { texts } = await assembly([keyword], {
             messages: [question, { chatId: "a", role: "char", data: "Ding" }],
         }).run({ continue: true, continueMessageId: "a" });
-        expect(texts).toEqual(["Hi!", tail, "bell", "Ding", "[Continue the last response]"]);
+        expect(texts).toEqual(["Hi!", "bell", tail, "Ding", "[Continue the last response]"]);
     });
 
     it("keeps automatic markers before the tail with sendChatAsSystem", async () => {
@@ -309,7 +340,7 @@ describe("lorebook prompt cache", () => {
 
     /** A Structured Memory send whose card holds one open thread, all of it volatile. */
     const threadMemory: Partial<Options> = {
-        template: [card, { type: "memory" }, CHAT_CARD],
+        template: [card, { type: "memory" }, beforeLast, dynamic, last],
         hypaV3: true,
         maxContext: 4000,
         db: { memoryAlgorithmType: "structuredMemory" },
@@ -326,7 +357,7 @@ describe("lorebook prompt cache", () => {
     };
 
     it.each([
-        ["the latest user", [card, { type: "memory" }, CHAT_CARD], ["Hi!", "tail", "memory", "bell"]],
+        ["the latest user", [card, { type: "memory" }, beforeLast, dynamic, last], ["Hi!", "tail", "memory", "bell"]],
         [
             "the history at a dynamic card",
             [card, { type: "memory" }, dynamic, CHAT_CARD],
@@ -355,15 +386,15 @@ describe("lorebook prompt cache", () => {
             expect(report.memory?.dynamic).toBe(await host.tokenizer.tokenizeChat(memoryEntry));
         }
 
-        // The tail is still sent when the preset keeps the whole card in one place, and with another memory.
-        const unsplit = createHypaV3Preset("Unsplit", { structured: { volatileBeforeLastUser: false } }, "unsplit");
+        // Without a dynamic slot (and with opt-out), Structured Memory stays in one card and lore cache stays off.
         const whole = await assembly([keyword], {
             ...threadMemory,
-            db: { ...threadMemory.db, hypaV3Presets: [unsplit], hypaV3PresetId: unsplit.id },
+            template: [card, { type: "memory" }, CHAT_CARD],
+            promptSettings: { ...split, ignoreDynamicSlotPreference: true },
         }).run();
-        expect(whole.texts.slice(-2)).toEqual([tail, "bell"]);
         expect(whole.texts.join("\n")).toContain("Find the key");
         expect(whole.report.memory).toMatchObject({ kind: "structuredMemory", dynamic: 0 });
+        expect(whole.report.lore).not.toHaveProperty("cache");
         const other = await assembly([keyword], { ...threadMemory, db: {} }).run();
         expect(other.texts.slice(-2)).toEqual([tail, "bell"]);
         expect(other.report.memory?.kind).toBe("hypaV3");

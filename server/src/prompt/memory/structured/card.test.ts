@@ -291,7 +291,7 @@ describe("structured memory card", () => {
         const maximum = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
         const options = {
             storyDate,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [{ lane: "events", target: maximum, items: [earlier, newer] }] satisfies Lane<LaneCandidate>[],
         };
         const exact = await spentCard(characters, { ...options, maximum });
@@ -312,7 +312,7 @@ describe("structured memory card", () => {
         const card = await spentCard(characters, {
             maximum,
             storyDate,
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [{ lane: "events", target: maximum, items: [dated, undated] }],
         });
         expect(card.items.map(({ id }) => id)).toEqual(["undated"]);
@@ -327,7 +327,7 @@ describe("structured memory card", () => {
         const card = await spentCard(characters, {
             maximum: 1000,
             storyDate: date,
-            volatileBeforeLastUser: apart,
+            useDynamicSlot: apart,
             lanes: [{ lane: "events", target: 1000, items: [event] }],
         });
         expect(card.stable).toBe(rule);
@@ -338,7 +338,7 @@ describe("structured memory card", () => {
 
     it.each([false, true])(
         "agrees with preflight on required overflow and exact fit with volatile placement=%s",
-        async (volatileBeforeLastUser) => {
+        async (useDynamicSlot) => {
             const line = "[m:scene] At the gate";
             const strippedLine = stripCardItemTags(line);
             const lanes: Lane<LaneCandidate>[] = [
@@ -348,8 +348,8 @@ describe("structured memory card", () => {
                     items: [{ ...candidate("required", "scene", line), kind: "page" }],
                 },
             ];
-            const stable = volatileBeforeLastUser ? rule : `${rule}\n\nCurrent facts:\n${line}`;
-            const volatile = volatileBeforeLastUser ? `Current facts:\n${line}\n\n${anchor}` : anchor;
+            const stable = useDynamicSlot ? rule : `${rule}\n\nCurrent facts:\n${line}`;
+            const volatile = useDynamicSlot ? `Current facts:\n${line}\n\n${anchor}` : anchor;
             const tokens = stripCardItemTags(stable).length + stripCardItemTags(volatile).length;
             const maximum = tokens - 1;
             const refusal = {
@@ -358,7 +358,7 @@ describe("structured memory card", () => {
                 limit: maximum,
                 pages: [{ id: "scene", tokens: strippedLine.length }],
             };
-            const options = { lanes, storyDate, volatileBeforeLastUser };
+            const options = { lanes, storyDate, useDynamicSlot };
             expect(await buildMemoryCard(characters, { ...options, maximum })).toEqual(refusal);
             expect(await preflightMemoryCard(characters, { ...options, maximum })).toEqual(refusal);
             const exact = await spentCard(characters, { ...options, maximum: tokens });
@@ -378,7 +378,7 @@ describe("structured memory card", () => {
         for (const turn of [1, 2]) {
             const card = await spentCard(characters, {
                 maximum: 10000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 storyDate: { year: 2025, month: 4, day: turn },
                 lanes: lanes.map((lane) => ({
                     lane,
@@ -1013,7 +1013,7 @@ describe("structured memory card", () => {
             const { tokenizer, abort, stats } = makeAbortableTokenizer();
             const pendingPreflight = preflightMemoryCard(tokenizer, {
                 maximum: 50_000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     { lane: "required", target: 1500, items: [] },
                     { lane: "events", target: 4000, items: [] },
@@ -1059,7 +1059,7 @@ describe("structured memory card", () => {
             const { tokenizer, abort, stats } = makeAbortableTokenizer();
             const pendingPreflight = preflightMemoryCard(tokenizer, {
                 maximum: 50_000,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
                 lanes: [
                     {
                         lane: "required",

@@ -697,7 +697,7 @@ describe("structured memory cache diagnostics", () => {
             vi.useRealTimers();
         });
 
-        it("replays turns deterministically with privacy hygiene and supports volatileBeforeLastUser=false", async () => {
+        it("replays turns deterministically with privacy hygiene and supports useDynamicSlot=false", async () => {
             const tokenizers = createStubTokenizers();
             const baseOptions = {
                 language: "en" as const,
@@ -758,14 +758,14 @@ describe("structured memory cache diagnostics", () => {
             expect(serialized).not.toContain('"content":');
             expect(serialized).not.toContain("These records are authoritative");
 
-            // Backwards-compatible volatileBeforeLastUser=false mode runs cleanly and places items in prefix.
+            // Combined useDynamicSlot=false mode runs cleanly and places items in prefix.
             const combined = await runCacheReplay({
                 ...baseOptions,
                 replayStartTurn: 16,
                 replayEndTurn: 18,
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
             });
-            expect(combined.conditions.volatileBeforeLastUser).toBe(false);
+            expect(combined.conditions.useDynamicSlot).toBe(false);
             expect(combined.turns).toHaveLength(3);
             expect(combined.turns.every((row) => row.trackedItems.every((item) => item.part === "prefix"))).toBe(true);
         });

@@ -202,8 +202,11 @@ Pages live in `src/lib/Setting/Pages/`.
 - `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value` and `onchange`.
   `PromptSettings` supplies the preset's definitions and map inside an accordion with an `oocForcedCount` badge. The
   [OOC panel](ui-theming.md#dialogs-popovers-and-portals) supplies the chat's map.
-- The Settings tab's lorebook prompt cache select writes `promptSettings.loreCacheMode` (`"split"`, `"snapshot"`, or no
-  key for Off). Other stored values show as Off. A note appears when `loreCacheApplies` rejects the preset's template.
+- `PromptPresetSettings.svelte`'s Parameters & Cache tab hosts the Prompt Cache section: dynamic-slot status, warnings,
+  `insertDynamicSlotBeforeLastTurn`, `promptSettings.ignoreDynamicSlotPreference`, `promptSettings.loreCacheMode`
+  (`"split"`, `"snapshot"`, or Off; warns when `loreCacheApplies` rejects the template), and global experimental
+  `automaticCachePoint` (`adv.exp.cachePoint`, via `promptCacheGlobalItems`). Global `preferDynamicSlot` sits at the top
+  of `MemorySettings.svelte` (`memoryTopItems`).
 
 ### Languages
 

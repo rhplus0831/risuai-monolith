@@ -15,6 +15,7 @@
     import SliderInput from "src/lib/UI/GUI/SliderInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
+    import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
     import OobaSettings from "./OobaSettings.svelte";
     import Accordion from "src/lib/UI/Accordion.svelte";
     import PromptSettings from "./PromptSettings.svelte";
@@ -22,6 +23,12 @@
     import { selectSingleFile } from "src/ts/util";
     import { alertError } from "src/ts/alert";
     import { isBiasEntry } from "../../../../shared/presets.ts";
+    import {
+        dynamicSlotBeforeChat,
+        hasDynamicSlot,
+        insertDynamicSlotBeforeLastTurn,
+        loreCacheApplies,
+    } from "../../../../shared/prompt.ts";
     import { getModelInfoForMode, LLMFormat } from "src/ts/model/modellist";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
     import SettingRenderer from "../SettingRenderer.svelte";
@@ -29,8 +36,9 @@
     import SettingsSections from "../SettingsSections.svelte";
     import { setCustomComponents } from "src/ts/setting/customComponents";
     import BanCharacterSetSettings from "./Advanced/BanCharacterSetSettings.svelte";
-    import { promptSettingsSections } from "src/ts/setting/promptSettingsData";
-    import { currentJump } from "src/ts/setting/settingJump.svelte";
+    import { promptCacheGlobalItems, promptSettingsSections } from "src/ts/setting/promptSettingsData";
+    import { currentJump, openSetting } from "src/ts/setting/settingJump.svelte";
+    import { MEMORY_SETTINGS_MENU } from "src/ts/settingsMenu";
 
     setCustomComponents<"PromptPreset">({ BanCharacterSetSettings });
 
@@ -102,6 +110,44 @@
     const jumpTab = currentJump()?.tab;
     let submenu = $state(settings.ui.useLegacyGUI ? -1 : typeof jumpTab === "number" ? jumpTab : 1);
     let modelInfo = $derived(getModelInfoForMode("model", editedScope()));
+
+    const loreCacheMode = $derived.by(() => {
+        const stored = editedPreset.promptSettings.loreCacheMode;
+        return stored === "split" || stored === "snapshot" ? stored : "";
+    });
+    function setLoreCacheMode(next: string | number) {
+        const { loreCacheMode: _stored, ...rest } = editedPreset.promptSettings;
+        editedPreset.promptSettings = next === "split" || next === "snapshot" ? { ...rest, loreCacheMode: next } : rest;
+    }
+    const ignoreDynamicSlotPreference = $derived(editedPreset.promptSettings.ignoreDynamicSlotPreference === true);
+    function setIgnoreDynamicSlotPreference(next: boolean) {
+        const { ignoreDynamicSlotPreference: _stored, ...rest } = editedPreset.promptSettings;
+        editedPreset.promptSettings = next ? { ...rest, ignoreDynamicSlotPreference: true } : rest;
+    }
+    const preferDynamicSlot = $derived(settings.memoryTranslateMedia.preferDynamicSlot !== false);
+    const presetHasTemplate = $derived(Array.isArray(editedPreset.promptTemplate));
+    const presetHasDynamicSlot = $derived(hasDynamicSlot(editedPreset.promptTemplate));
+    const presetDynamicBeforeChat = $derived(dynamicSlotBeforeChat(editedPreset.promptTemplate));
+    const presetPreferenceMismatch = $derived.by(() => {
+        if (ignoreDynamicSlotPreference) return null;
+        if (preferDynamicSlot && !presetHasDynamicSlot) return "missing" as const;
+        if (!preferDynamicSlot && presetHasDynamicSlot) return "unexpected" as const;
+        return null;
+    });
+    function addDynamicSlotToPreset() {
+        if (!Array.isArray(editedPreset.promptTemplate)) return;
+        editedPreset.promptTemplate = insertDynamicSlotBeforeLastTurn(editedPreset.promptTemplate);
+    }
+    function openPreferDynamicSlotSetting() {
+        openSetting({
+            kind: "item",
+            id: "memory.preferDynamicSlot",
+            label: language.preferDynamicSlot,
+            breadcrumb: [language.memorySettings],
+            target: { menu: MEMORY_SETTINGS_MENU },
+            available: true,
+        });
+    }
 </script>
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.prompt}</h2>
@@ -131,7 +177,7 @@
             class="p-2 flex-1 border-r border-darkborderc"
             class:bg-darkbutton={submenu === 1}
         >
-            <span>{language.parameters}</span>
+            <span>{language.parametersAndCache}</span>
         </button>
         <button
             onclick={() => {
@@ -378,6 +424,75 @@
     {#if (settings.providers.reverseProxyOobaMode && modelInfo.id === "reverse_proxy") || modelInfo.id === "ooba"}
         <OobaSettings instructionMode={modelInfo.id === "ooba"} />
     {/if}
+
+    <div class="mt-6 flex flex-col border-t border-darkborderc pt-4" data-prompt-cache-section>
+        <h3 class="text-lg font-semibold text-textcolor">{language.promptCacheSection.title}</h3>
+        <div
+            class="mt-2 flex flex-col gap-1.5 rounded-md border border-darkborderc bg-bgcolor/40 p-3 text-xs text-textcolor2"
+            data-dynamic-slot-status
+        >
+            <span>
+                {!presetHasTemplate
+                    ? language.promptCacheSection.statusNoTemplate
+                    : presetHasDynamicSlot
+                      ? language.promptCacheSection.statusHasSlot
+                      : language.promptCacheSection.statusNoSlot}
+            </span>
+            {#if presetDynamicBeforeChat}
+                <span class="text-warning-500" data-dynamic-slot-before-chat>
+                    {language.promptCacheSection.statusBeforeChat}
+                </span>
+            {/if}
+            {#if presetPreferenceMismatch === "missing"}
+                <span class="text-warning-500" data-dynamic-slot-mismatch="missing">
+                    {language.promptCacheSection.statusMismatchMissing}
+                </span>
+            {:else if presetPreferenceMismatch === "unexpected"}
+                <span class="text-warning-500" data-dynamic-slot-mismatch="unexpected">
+                    {language.promptCacheSection.statusMismatchUnexpected}
+                </span>
+            {/if}
+            <div class="mt-1 flex flex-wrap items-center gap-2">
+                {#if presetHasTemplate && !presetHasDynamicSlot}
+                    <span data-add-dynamic-slot>
+                        <Button size="sm" styled="outlined" onclick={addDynamicSlotToPreset}>
+                            {language.promptCacheSection.addDynamicSlot}
+                        </Button>
+                    </span>
+                {/if}
+                <span data-open-memory-dynamic-setting>
+                    <Button size="sm" styled="outlined" onclick={openPreferDynamicSlotSetting}>
+                        {language.promptCacheSection.openMemorySetting}
+                    </Button>
+                </span>
+            </div>
+        </div>
+
+        <div class="mt-4 flex items-center" data-ignore-dynamic-slot-preference>
+            <Check
+                name={language.promptCacheSection.ignorePreference}
+                bind:check={() => ignoreDynamicSlotPreference, setIgnoreDynamicSlotPreference}
+            />
+        </div>
+        <span class="mt-1 text-xs text-textcolor2">{language.promptCacheSection.ignorePreferenceHelp}</span>
+
+        <span class="mt-4 text-textcolor">{language.loreCacheMode.label} <Help key="loreCacheMode" /></span>
+        <SelectInput bind:value={() => loreCacheMode, setLoreCacheMode} data-lore-cache-mode>
+            <option value="">{language.loreCacheMode.off}</option>
+            <option value="split">{language.loreCacheMode.split}</option>
+            <option value="snapshot">{language.loreCacheMode.snapshot}</option>
+        </SelectInput>
+        {#if loreCacheMode !== "" && !loreCacheApplies(editedPreset.promptTemplate)}
+            <span class="mt-1 text-xs text-textcolor2" data-lore-cache-no-effect>{language.loreCacheMode.noEffect}</span
+            >
+        {/if}
+
+        <div class="mt-6 flex flex-col border-t border-darkborderc pt-4" data-prompt-cache-global>
+            <span class="text-sm font-medium text-textcolor">{language.promptCacheSection.globalTitle}</span>
+            <span class="mb-2 text-xs text-textcolor2">{language.promptCacheSection.globalDesc}</span>
+            <SettingRenderer items={promptCacheGlobalItems} {modelInfo} />
+        </div>
+    </div>
 {/if}
 
 {#if submenu === 3 || submenu === -1}

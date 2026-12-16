@@ -267,6 +267,8 @@ it("extends the user input submitted with a buffered Continue", async () => {
 });
 
 it("previews a prompt with a null stored memory source and preserves the event", async () => {
+    await patchPreset("presets", presetId, { promptSettings: { ignoreDynamicSlotPreference: true } });
+    onTestFinished(() => patchPreset("presets", presetId, { promptSettings: {} }));
     const chaId = await seedCharacter(
         {
             name: "Ann",

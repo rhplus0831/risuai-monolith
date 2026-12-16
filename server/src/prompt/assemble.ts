@@ -42,7 +42,13 @@ import type {
 } from "../../../shared/jobs.ts";
 import { mergeHypaV2Write, mergeHypaV3SelectionWrite, type SerializableHypaV3Data } from "../../../shared/memory.ts";
 import type { MultiModal, OpenAIChat } from "../../../shared/openai.ts";
-import type { PromptItem, PromptItemPlain, PromptItemTyped } from "../../../shared/prompt.ts";
+import {
+    checkDynamicSlotPreference,
+    hasDynamicSlot,
+    type PromptItem,
+    type PromptItemPlain,
+    type PromptItemTyped,
+} from "../../../shared/prompt.ts";
 import type { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { imageTokenModel, openAIImageAdapter } from "../../../shared/prompt/imageTokens.ts";
 import {
@@ -772,6 +778,7 @@ async function structuredMemoryStep(
         currentTokens: number;
         maxContextTokens: number;
         tokenizer: MemoryTokenizer;
+        useDynamicSlot: boolean;
     },
 ): Promise<StructuredMemoryStepResult> {
     const job = host.memoryJob;
@@ -794,6 +801,7 @@ async function structuredMemoryStep(
                 maxContextTokens,
                 continueMessageId,
                 tooMuchToken: TOO_MUCH_TOKEN,
+                useDynamicSlot: arg.useDynamicSlot,
                 ...(writer.placement ? { placement: writer.placement } : {}),
             },
             stored,
@@ -1376,7 +1384,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     // Whether the preset's own template is the one in effect. Lore placement is decided for that
     // template only, never for the utility-bot one below.
     let presetTemplateInEffect = usingPromptTemplate;
-    if (currentChar.utilityBot && !(usingPromptTemplate && db.promptSettings.utilOverride)) {
+    const utilityBotTemplate = currentChar.utilityBot && !(usingPromptTemplate && db.promptSettings.utilOverride);
+    if (utilityBotTemplate) {
         presetTemplateInEffect = false;
         promptTemplate = [
             { type: "plain", text: "", role: "system", type2: "main" },
@@ -1386,6 +1395,38 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             { type: "plain", text: "", role: "system", type2: "globalNote" },
             { type: "postEverything" },
         ];
+    }
+    const templateHasDynamicSlot = presetTemplateInEffect && hasDynamicSlot(promptTemplate);
+    const loreCacheConfigured =
+        presetTemplateInEffect &&
+        (db.promptSettings?.loreCacheMode === "split" || db.promptSettings?.loreCacheMode === "snapshot");
+    const dynamicSlotMismatchAlert = (
+        usesDynamicContent: boolean,
+    ): { type: "alert"; error: string; code: GenerationErrorCode } | null => {
+        if (utilityBotTemplate) return null;
+        const mismatch = checkDynamicSlotPreference({
+            preferDynamicSlot: db.preferDynamicSlot !== false,
+            promptTemplate: usingPromptTemplate ? promptTemplate : null,
+            ignoreDynamicSlotPreference: db.promptSettings?.ignoreDynamicSlotPreference,
+            usesDynamicContent,
+        });
+        if (!mismatch) return null;
+        return {
+            type: "alert",
+            code: "dynamicSlotPreferenceMismatch",
+            error:
+                mismatch === "missing"
+                    ? "This prompt preset has no Dynamic Content item, which conflicts with the 'Prefer Dynamic Content slot' setting. Add a Dynamic Content item to the prompt template or opt out in Prompt Settings."
+                    : "This prompt preset has a Dynamic Content item, which conflicts with the 'Prefer Dynamic Content slot' setting being turned off. Remove the Dynamic Content item or opt out in Prompt Settings.",
+        };
+    };
+    const earlyMemoryAlgorithm = chatMemoryAlgorithm(db, currentChat);
+    const earlyStructuredMemory =
+        earlyMemoryAlgorithm === STRUCTURED_MEMORY_ALGORITHM &&
+        (chatMemoryEnabled(currentChat, nowChatroom, db) || host.memoryTrim.enabled());
+    const earlyDynamicMismatch = dynamicSlotMismatchAlert(earlyStructuredMemory || loreCacheConfigured);
+    if (earlyDynamicMismatch) {
+        return earlyDynamicMismatch;
     }
 
     if (!currentChar.utilityBot && !promptTemplate) {
@@ -2225,6 +2266,10 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             host.fence();
         }
     }
+    const postTrimDynamicMismatch = dynamicSlotMismatchAlert((useMemory && structuredMemory) || loreCacheConfigured);
+    if (postTrimDynamicMismatch) {
+        return postTrimDynamicMismatch;
+    }
 
     /**
      * The history entries the final re-check never removes (HypaV3's select-only or initial tail,
@@ -2313,6 +2358,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     currentTokens,
                     maxContextTokens,
                     tokenizer: memoryTokenizer,
+                    useDynamicSlot: templateHasDynamicSlot,
                 });
                 host.fence();
                 if (step.type === "error") {
@@ -2610,32 +2656,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         unformated.chats.splice(depth, 0, chat);
     }
 
-    if (lorePlaced && promptTemplate && !promptTemplate.some((card) => card.type === "dynamic")) {
-        // Without a `dynamic` card the tail goes right before the latest user turn. In a prompt without
-        // one (no user message, or no `chat` card whose range holds it) it would land at the end of the
-        // prompt, so the card sends every active entry instead, as with the setting off, and the section
-        // count follows what is sent. Nothing is reported or kept for a later send. A `dynamic` card
-        // gives the tail a place of its own, so there the placement stays.
-        const userIndex = latestUserHistory ? unformated.chats.indexOf(latestUserHistory) : -1;
-        const hasUserTurn =
-            userIndex !== -1 &&
-            promptTemplate.some((card) => {
-                if (card.type !== "chat") {
-                    return false;
-                }
-                const { start, end } = chatRange(card);
-                return start < end && start <= userIndex && userIndex < end;
-            });
-        if (!hasUserTurn) {
-            lorePlaced.card = lorePlaced.full;
-            lorePlaced.retained = [];
-            lorePlaced.tail = null;
-            await recountLore(lorePlaced);
-            unformated.lorebook = lorePlaced.full;
-            lorePlaced = null;
-        }
-    }
-
     if (triggerResult) {
         if (triggerResult.additonalSysPrompt.promptend) {
             unformated.postEverything.push({ role: "system", content: triggerResult.additonalSysPrompt.promptend });
@@ -2672,8 +2692,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     );
     /**
      * The index in `formated` the dynamic text (the lore tail, then volatile memory) goes to: where the
-     * format pass reached the template's first `dynamic` card. Null without one, and then that text goes
-     * to `volatilePlace`. Entries placed in front of it later move it along.
+     * format pass reached the template's first `dynamic` card. Null without one. Entries placed in front
+     * of it later move it along.
      */
     let dynamicAt: number | null = null;
     /** Keeps `dynamicAt` on its place after `formated` gained (`1`) or lost (`-1`) the entry at `index`. */
@@ -2993,11 +3013,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         (chat, index) => index < limit && implicitPrefix.has(chat),
                     );
                     const insertAt =
-                        earlierPrefix !== -1
-                            ? earlierPrefix + 1
-                            : next || dynamicAt !== null
-                              ? limit
-                              : volatilePlace(formated, provenanceOf, latestUserSource);
+                        earlierPrefix !== -1 ? earlierPrefix + 1 : next || dynamicAt !== null ? limit : formated.length;
                     entrySections.set(entry, "memory");
                     formated.splice(insertAt, 0, entry);
                     shiftDynamic(insertAt, 1);
@@ -3037,22 +3053,19 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         shiftDynamic(formated.indexOf(entry), 1);
     }
 
-    /** Where the next piece of dynamic text goes: the `dynamic` card's place, else `volatilePlace`. */
-    const dynamicPlace = () => dynamicAt ?? volatilePlace(formated, provenanceOf, latestUserSource);
-    if (lorePlaced?.tail) {
-        // Before volatile memory is placed at the same spot, so the order is lore, memory, then what
-        // follows (the user turn at `volatilePlace`). It is no memory entry, and never removable: the
-        // card's entries are not either.
+    if (lorePlaced?.tail && dynamicAt !== null) {
+        // Before volatile memory is placed at the same spot, so the order is lore, then memory.
+        // It is no memory entry, and never removable: the card's entries are not either.
         entrySections.set(lorePlaced.tail, "volatile");
-        const at = dynamicPlace();
+        const at = dynamicAt;
         formated.splice(at, 0, lorePlaced.tail);
         shiftDynamic(at, 1);
     }
 
-    if (memoryVolatile) {
+    if (memoryVolatile && dynamicAt !== null) {
         memoryEntries.add(memoryVolatile);
         entrySections.set(memoryVolatile, "volatile");
-        formated.splice(dynamicPlace(), 0, memoryVolatile);
+        formated.splice(dynamicAt, 0, memoryVolatile);
     }
 
     // With protected entries, an entry `editRequest` returns stays removable only when it is one the
@@ -3628,26 +3641,6 @@ function signatureBuckets<T>() {
 }
 
 const isMemoryEntry = (chat: OpenAIChat) => chat.memo === "supaMemory" || chat.memo === "hypaMemory";
-
-/**
- * Where the card's volatile part goes in `formated`: right before the last entry holding the latest
- * user message, by provenance because entries merge. A range may have left that message out: then right
- * after the last memory entry, else at the end.
- */
-function volatilePlace(
-    formated: readonly OpenAIChat[],
-    provenanceOf: (chat: OpenAIChat) => EntryProvenance | null,
-    latestUser: ContextSource | undefined,
-): number {
-    const holding = latestUser
-        ? formated.findLastIndex((chat) => provenanceOf(chat)?.sources.includes(latestUser))
-        : -1;
-    if (holding !== -1) {
-        return holding;
-    }
-    const memoryEntry = formated.findLastIndex((chat) => provenanceOf(chat)?.memory);
-    return memoryEntry !== -1 ? memoryEntry + 1 : formated.length;
-}
 
 /**
  * Gives copies returned by memory their stored-message source first, else the first unclaimed

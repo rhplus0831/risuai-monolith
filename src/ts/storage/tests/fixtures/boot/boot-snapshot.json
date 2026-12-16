@@ -113,6 +113,7 @@
     "authorNote"
   ],
   "loreBookDepth": 5,
+  "preferDynamicSlot": true,
   "loreBookToken": 8000,
   "username": "User",
   "userIcon": "",
@@ -556,8 +557,7 @@
           "highlightChangeGrade": 5,
           "eventsPerGroup": 10,
           "threadReminderTurns": 10,
-          "chapterAuto": false,
-          "volatileBeforeLastUser": true
+          "chapterAuto": false
         }
       }
     }

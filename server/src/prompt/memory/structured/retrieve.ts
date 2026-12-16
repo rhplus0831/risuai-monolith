@@ -231,6 +231,8 @@ type RetrievalInput = {
     settings: StructuredMemorySettings;
     /** Lane targets resolved from the send's applied memory maximum and split. */
     targets: StructuredMemorySettings["laneTargets"];
+    /** Whether the prompt template has a `dynamic` slot that receives split dynamic memory. */
+    useDynamicSlot?: boolean;
 };
 
 type RetrievedLanes = {
@@ -1508,7 +1510,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
         ),
         recentTexts,
         facts: (input.facts ?? []).filter((fact) => !fact.suppressed && fact.fact.trim() !== ""),
-        splitCharacterTiers: settings.volatileBeforeLastUser,
+        splitCharacterTiers: Boolean(input.useDynamicSlot),
     };
     const required = requiredPages(reading);
     const lanes: Lane<LaneCandidate>[] = [

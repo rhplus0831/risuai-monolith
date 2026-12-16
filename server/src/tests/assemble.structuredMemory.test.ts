@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONTEXT_MEMORY_EXCLUDED } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import { insertDynamicSlotBeforeLastTurn } from "../../../shared/prompt.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { loadJobScope, scopeChat } from "../jobs/jobScope.ts";
@@ -44,6 +45,7 @@ describe("the context report", () => {
             options: Options & {
                 records?: MemoryRecords;
                 settings?: Record<string, unknown>;
+                useDynamicSlot?: boolean;
                 preview?: boolean;
                 gapConfirmTokens?: number;
             },
@@ -110,11 +112,18 @@ describe("the context report", () => {
                     }),
                 },
             };
+            const wantDynamic = options.useDynamicSlot ?? options.template != null;
+            const template =
+                options.template != null && wantDynamic
+                    ? insertDynamicSlotBeforeLastTurn(options.template)
+                    : options.template;
             const assembly = contextAssembly({
                 ...options,
+                template,
                 hypaV3: true,
                 memoryJob: job,
                 db: {
+                    preferDynamicSlot: wantDynamic,
                     ...options.db,
                     memoryAlgorithmType: "structuredMemory",
                     hypaV3Presets: [preset],
@@ -355,7 +364,7 @@ describe("the context report", () => {
                 records,
                 messages: fiveMessages,
                 maxContext: 4000,
-                settings: { volatileBeforeLastUser: false },
+                useDynamicSlot: false,
                 template: [
                     { type: "memory" },
                     { type: "plain", type2: "normal", role: "user", text: "After memory" },
@@ -713,6 +722,7 @@ describe("the context report", () => {
                 messages,
                 greeting: "",
                 maxContext: 6000,
+                template: [{ type: "memory" }, CHAT_CARD],
                 settings: { flowEvents: 1, laneTargets: { flow: 1500, pages: 0, events: 0, evidence: 0, threads: 0 } },
             }).run();
             expect(rawIds(result.formated)).toEqual(["u3", "a3", "u4"]);
@@ -857,8 +867,8 @@ describe("the context report", () => {
                         flowEvents: 0,
                         requiredCap: 1200,
                         laneTargets: { pages: 600, events: 0, evidence: 0, threads: 0 },
-                        volatileBeforeLastUser: true,
                     },
+                    useDynamicSlot: true,
                     template: [{ type: "memory" }, CHAT_CARD],
                     editRequest: (entries) =>
                         entries.map((entry) => ({
@@ -1292,7 +1302,7 @@ describe("the context report", () => {
                         ),
                         fiveMessages,
                     ),
-                    settings: { volatileBeforeLastUser: apart },
+                    useDynamicSlot: apart,
                     template: [{ type: "memory" }, { type: "chat", rangeStart: -1, rangeEnd: "end" }],
                 });
                 const result = await assembly.run();
@@ -1328,7 +1338,7 @@ describe("the context report", () => {
                         ),
                         fiveMessages,
                     ),
-                    settings: { volatileBeforeLastUser: apart },
+                    useDynamicSlot: apart,
                     template: [{ type: "memory" }, { type: "chat", rangeStart: -1, rangeEnd: "end" }],
                 });
                 const result = await assembly.run();
@@ -1431,6 +1441,7 @@ describe("the context report", () => {
                     hypaV3: true,
                     maxContext: 2000,
                     db: {
+                        preferDynamicSlot: false,
                         memoryAlgorithmType: "structuredMemory",
                         hanuraiEnable: legacy,
                         hypav2: legacy,
@@ -1454,7 +1465,7 @@ describe("the context report", () => {
             const { run, host } = contextAssembly({
                 messages: messages.map((message) => ({ ...message, data: message.data.repeat(8) })),
                 maxContext: 180,
-                db: { memoryAlgorithmType: "structuredMemory" },
+                db: { preferDynamicSlot: false, memoryAlgorithmType: "structuredMemory" },
             });
             const confirm = vi.fn(async () => "trim" as const);
             host.memoryTrim.confirm = confirm;

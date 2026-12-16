@@ -21,20 +21,114 @@ export type PromptSettings = {
     /**
      * How lorebook entries are placed to keep the prompt in front of the chat history unchanged between
      * sends (see `loreCacheApplies` for the templates it works with). `"split"`: always-active entries
-     * stay in the `lorebook` card and the other entries go to the template's `dynamic` card, or without
-     * one right before the latest user turn. Missing or any other value: every entry stays in the card.
+     * stay in the `lorebook` card and the other entries go to the template's `dynamic` card. Missing or
+     * any other value: every entry stays in the card.
      */
     loreCacheMode?: "split" | "snapshot";
+    /**
+     * Allow this prompt preset to send even when its template's `dynamic` card presence disagrees with
+     * the global `preferDynamicSlot` preference.
+     */
+    ignoreDynamicSlotPreference?: boolean;
 };
+
+/** Whether `template` declares at least one `dynamic` slot item. */
+export function hasDynamicSlot(template: readonly PromptItem[] | null | undefined): boolean {
+    return Array.isArray(template) && template.some((item) => item.type === "dynamic");
+}
+
+/** Whether `template` places its first `dynamic` slot before its first `chat` item (breaks history caching). */
+export function dynamicSlotBeforeChat(template: readonly PromptItem[] | null | undefined): boolean {
+    if (!Array.isArray(template)) return false;
+    const firstDynamic = template.findIndex((item) => item.type === "dynamic");
+    if (firstDynamic === -1) return false;
+    const firstChat = template.findIndex((item) => item.type === "chat");
+    return firstChat !== -1 && firstDynamic < firstChat;
+}
+
+export type DynamicSlotMismatch = "missing" | "unexpected";
+
+/**
+ * Checks whether a prompt template's explicit `dynamic` slot agrees with the global
+ * `preferDynamicSlot` setting whenever Structured Memory or Lorebook prompt caching is active.
+ */
+export function checkDynamicSlotPreference(arg: {
+    preferDynamicSlot: boolean;
+    promptTemplate: readonly PromptItem[] | null | undefined;
+    ignoreDynamicSlotPreference?: boolean;
+    usesDynamicContent: boolean;
+}): DynamicSlotMismatch | null {
+    if (!arg.usesDynamicContent || arg.ignoreDynamicSlotPreference === true) {
+        return null;
+    }
+    const hasSlot = hasDynamicSlot(arg.promptTemplate);
+    if (arg.preferDynamicSlot && !hasSlot) {
+        return "missing";
+    }
+    if (!arg.preferDynamicSlot && hasSlot) {
+        return "unexpected";
+    }
+    return null;
+}
+
+/**
+ * Inserts a `dynamic` slot immediately before the final chat message in `template`.
+ * Splits the trailing `chat` item around `-1` when it covers more than the last message.
+ */
+export function insertDynamicSlotBeforeLastTurn(template: readonly PromptItem[]): PromptItem[] {
+    if (hasDynamicSlot(template)) {
+        return [...template];
+    }
+    const next = [...template];
+    let lastEndChat = -1;
+    for (let i = next.length - 1; i >= 0; i--) {
+        const item = next[i];
+        if (item.type === "chat" && (item.rangeEnd === "end" || item.rangeStart === -1000)) {
+            lastEndChat = i;
+            break;
+        }
+    }
+    if (lastEndChat === -1) {
+        next.push({ type: "dynamic" });
+        return next;
+    }
+    const card = next[lastEndChat] as PromptItemChat;
+    if (card.rangeStart === -1) {
+        next.splice(lastEndChat, 0, { type: "dynamic" });
+        return next;
+    }
+    if (card.rangeStart === -1000 || card.rangeStart === 0) {
+        next.splice(
+            lastEndChat,
+            1,
+            { ...card, rangeStart: 0, rangeEnd: -1 },
+            { type: "dynamic" },
+            { ...card, rangeStart: -1, rangeEnd: "end" },
+        );
+        return next;
+    }
+    if (card.rangeStart < -1) {
+        next.splice(
+            lastEndChat,
+            1,
+            { ...card, rangeStart: card.rangeStart, rangeEnd: -1 },
+            { type: "dynamic" },
+            { ...card, rangeStart: -1, rangeEnd: "end" },
+        );
+        return next;
+    }
+    next.splice(lastEndChat, 0, { type: "dynamic" });
+    return next;
+}
 
 /**
  * Whether `PromptSettings.loreCacheMode` can take effect with `template`: it has exactly one `lorebook`
- * card, that card comes before the first `chat` card and before the first `dynamic` card if there is
- * one, and it has no `cache` card. A `cache` card puts its markers by depth from its own place, so text
- * moved in front of the latest user turn could land inside the part a marker covers. A `dynamic` card in
- * front of the `lorebook` card would put text that changes on every send before the card: taking
- * entries out of the card would then save nothing, and the snapshot's prefix hash would not see that
- * text. A missing template never applies.
+ * card, at least one `dynamic` card, that `lorebook` card comes before the first `chat` card and before
+ * the first `dynamic` card, and it has no `cache` card. A `cache` card puts its markers by depth from
+ * its own place, so dynamic text could land inside the part a marker covers. A `dynamic` card in front
+ * of the `lorebook` card would put text that changes on every send before the card: taking entries out
+ * of the card would then save nothing, and the snapshot's prefix hash would not see that text. A
+ * missing template or one without a `dynamic` card never applies.
  */
 export function loreCacheApplies(template: readonly PromptItem[] | null | undefined): boolean {
     if (!template) {
@@ -60,7 +154,7 @@ export function loreCacheApplies(template: readonly PromptItem[] | null | undefi
         }
     }
     return (
-        lorebook !== -1 && firstChat !== -1 && lorebook < firstChat && (firstDynamic === -1 || lorebook < firstDynamic)
+        lorebook !== -1 && firstChat !== -1 && firstDynamic !== -1 && lorebook < firstChat && lorebook < firstDynamic
     );
 }
 

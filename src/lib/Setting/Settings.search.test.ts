@@ -374,14 +374,14 @@ describe("a search jump", () => {
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(PROMPT_SETTINGS_MENU);
         await settle();
-        const TAB_LABELS = [language.parameters, language.prompt, language.others];
+        const TAB_LABELS = [language.parametersAndCache, language.prompt, language.others];
         const tabButtons = (pressed: boolean) =>
             [...page()!.querySelectorAll<HTMLButtonElement>("button")]
                 .filter((button) => TAB_LABELS.includes(button.textContent?.trim() ?? ""))
                 .filter((button) => button.classList.contains("bg-darkbutton") === pressed)
                 .map((button) => button.textContent?.trim());
         expect(tabButtons(true)).toEqual([language.others]);
-        expect(tabButtons(false)).toEqual([language.parameters, language.prompt]);
+        expect(tabButtons(false)).toEqual([language.parametersAndCache, language.prompt]);
         await settle();
         expect(ringed()).toEqual([page()!.querySelector('[data-setting-id="adv.addPrompt"] > *')]);
         vi.advanceTimersByTime(SETTING_HIGHLIGHT_MS);

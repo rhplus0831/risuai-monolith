@@ -65,10 +65,10 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    lines and character fragments strip line-leading `[m:...]` tracking tags and subtract per-message framing overhead so
    preflight, selection, and final recheck agree on actual sent tokens. `preflightMemoryCard` disables similarity when
    no enabled optional frame has room.
-3. The card enters history as `memo: "supaMemory"`. With `volatileBeforeLastUser`, `longTerm`, optional `midTerm`, and
-   `volatile` stay in separate system entries. `volatile` bypasses history to survive chat ranges. Without a `memory`
-   card, assembly places each tier once in order before history and a `dynamic` card, even for overlapping or reversed
-   chat ranges. Raw messages can still repeat. `pushPrompts` keeps `longTerm` and `midTerm` unmerged, and
+3. The card enters history as `memo: "supaMemory"`. With a template `dynamic` card (`useDynamicSlot`), `longTerm`,
+   optional `midTerm`, and `volatile` stay in separate system entries, and `volatile` lands at the first `dynamic` card
+   to survive chat ranges. Without a `memory` card, assembly places prefix tiers once in order before history and
+   `dynamic`, even for overlapping or reversed ranges. `pushPrompts` keeps `longTerm` and `midTerm` unmerged;
    `automaticCachePoint` marks `static` plus `longTerm` before trailing history within four markers
    ([prompt sections](../chat-pipeline.md#invariants)).
 4. `selectRawBuffer` retains a contiguous covered suffix before `window.start` up to `rawBufferMaxTokens` while keeping
@@ -100,15 +100,16 @@ this list. If it returns inside the span, selection reconsiders it during a rebu
 the volatile block until the next batch.
 
 The `retrieve.ts` header owns stable `Turn N` labels (precomputed once per send via `completedTurnsByEntry`), absolute
-per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With
-`volatileBeforeLastUser`, `buildPlacedMemoryCard` validates and reuses `longTerm` and `midTerm` independently: `midTerm`
-changes or drops refresh `midTerm` immediately without rebuilding `longTerm`, compacting the timeline, or force-trimming
-`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. The runner
-sets the TTL to the main connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and
-commits the start of the send's last reply request as `committedAt`, as providers count from there. Character pages
-split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and
-remain single-line when `volatileBeforeLastUser` is false. See `normalizeStructuredMemorySettings` for the preset toggle
-and the `card.ts` header for layout.
+per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With a
+template `dynamic` card (`useDynamicSlot`), `buildPlacedMemoryCard` validates and reuses `longTerm` and `midTerm`
+independently: `midTerm` changes or drops refresh `midTerm` immediately without rebuilding `longTerm`, compacting the
+timeline, or force-trimming `rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance
+onto one turn. The runner sets the TTL to the main connection's
+[assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the send's last
+reply request as `committedAt`, as providers count from there. Character pages split across `CHARACTER_LONG_TERM_SLOTS`,
+`CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain single-line when `useDynamicSlot` is
+false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in [chat pipeline](../chat-pipeline.md#invariants) for
+mismatch enforcement and the `card.ts` header for layout.
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
 keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's
@@ -221,8 +222,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
   back shows the previous values. The reply's `generationInfo.context` holds the report and its `lanes` targets.
   `generationInfo.memory` holds its [receipt](#receipts).
 - The report's `memory.dynamic` is the final token count of the `volatile` part, included in `memory.tokens`. It is 0
-  with `volatileBeforeLastUser` off, and absent in older reports or when an `editRequest` hook rewrote or removed the
-  part. See `buildContextReport` in `server/src/prompt/assemble.ts`.
+  when the active template has no `dynamic` card (`useDynamicSlot` off), and absent in older reports or when an
+  `editRequest` hook rewrote or removed the part. See `buildContextReport` in `server/src/prompt/assemble.ts`.
 
 ## Coupling
 

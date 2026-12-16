@@ -1485,11 +1485,6 @@ export interface StructuredMemorySettings {
     threadReminderTurns: number;
     /** Makes at most one chapter when a detached writer finishes recording its windows. Defaults to false. */
     chapterAuto: boolean;
-    /**
-     * The memory card's volatile part goes to the prompt template's `dynamic` card, else right before
-     * the latest user message; the stable part stays.
-     */
-    volatileBeforeLastUser: boolean;
 }
 
 export type StructuredMemoryStage = keyof StructuredMemorySettings["stageProfiles"];
@@ -3229,8 +3224,6 @@ function memorySettings(input: unknown, screeningList: (value: unknown) => strin
             STRUCTURED_MEMORY_LIMITS.threadReminderTurnsMax,
         ),
         chapterAuto: typeof source.chapterAuto === "boolean" ? source.chapterAuto : false,
-        volatileBeforeLastUser:
-            typeof source.volatileBeforeLastUser === "boolean" ? source.volatileBeforeLastUser : true,
     };
 }
 

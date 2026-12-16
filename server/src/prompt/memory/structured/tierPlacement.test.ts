@@ -140,7 +140,7 @@ describe("structured memory tier placement", () => {
                 lanes,
                 storyDate,
                 currentTurn: 4,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
             });
 
             expect(card.hasPrefixItems).toBe(true);
@@ -210,7 +210,7 @@ describe("structured memory tier placement", () => {
                 maximum: 5000,
                 lanes,
                 currentTurn: 2,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
             });
 
             expect(card.hasPrefixItems).toBe(false);
@@ -257,7 +257,7 @@ describe("structured memory tier placement", () => {
             const timelineCard = await spentCard(charTokenizer, {
                 maximum: 5000,
                 lanes: midAndDynamicLanes,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
             });
             expect(timelineCard.hasPrefixItems).toBe(true);
             expect(timelineCard.hasLongTermItems).toBe(false);
@@ -288,7 +288,7 @@ describe("structured memory tier placement", () => {
             const titleOnlyCard = await spentCard(charTokenizer, {
                 maximum: 5000,
                 lanes: titleOnlyLanes,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
             });
             expect(titleOnlyCard.hasPrefixItems).toBe(true);
             expect(titleOnlyCard.stable).toBe(`${RULE_HEADER}\n\nRecent events:\n[m:flow:e1] Turn 1: Arrival`);
@@ -335,7 +335,7 @@ describe("structured memory tier placement", () => {
             const fitsBoth = await spentCard(charTokenizer, {
                 maximum: exactBoth,
                 lanes,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
             });
             expect(fitsBoth.items.map(({ id }) => id)).toEqual(["e2", "e1"]);
             expect(fitsBoth.hasPrefixItems).toBe(true);
@@ -346,7 +346,7 @@ describe("structured memory tier placement", () => {
             const oneShort = await spentCard(charTokenizer, {
                 maximum: exactBoth - 1,
                 lanes,
-                volatileBeforeLastUser: true,
+                useDynamicSlot: true,
             });
             expect(oneShort.tokens).toBeLessThanOrEqual(exactBoth - 1);
             expect(oneShort.items.map(({ id }) => id)).toEqual(["e2"]);
@@ -355,7 +355,7 @@ describe("structured memory tier placement", () => {
             expect(oneShort.volatile).toBe(`${TIMELINE_HEADING}\n${dynLine}`);
         });
 
-        it("preserves legacy lane-based card layout and hasPrefixItems=false when volatileBeforeLastUser is false", async () => {
+        it("preserves legacy lane-based card layout and hasPrefixItems=false when useDynamicSlot is false", async () => {
             const lanes: Lane<LaneCandidate>[] = [
                 {
                     lane: "required",
@@ -414,7 +414,7 @@ describe("structured memory tier placement", () => {
                 lanes,
                 storyDate,
                 currentTurn: 3,
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
             });
 
             expect(card.hasPrefixItems).toBe(false);
@@ -452,7 +452,7 @@ describe("structured memory tier placement", () => {
                 { lane: "pages", target: 200, items: [] },
                 { lane: "events", target: 200, items: [] },
             ];
-            const options = { lanes, storyDate, currentTurn: 5, volatileBeforeLastUser: true };
+            const options = { lanes, storyDate, currentTurn: 5, useDynamicSlot: true };
 
             const requiredOnly = await spentCard(chatOverheadTokenizer, {
                 ...options,
@@ -515,7 +515,7 @@ describe("structured memory tier placement", () => {
                 await preflightMemoryCard(chatOverheadTokenizer, {
                     lanes,
                     maximum: pagesFrameTokens,
-                    volatileBeforeLastUser: true,
+                    useDynamicSlot: true,
                 }),
             ).toEqual({ type: "ready", embeddings: false });
 
@@ -524,7 +524,7 @@ describe("structured memory tier placement", () => {
                 await preflightMemoryCard(chatOverheadTokenizer, {
                     lanes,
                     maximum: pagesFrameTokens + 1,
-                    volatileBeforeLastUser: true,
+                    useDynamicSlot: true,
                 }),
             ).toEqual({ type: "ready", embeddings: true });
         });
@@ -700,6 +700,7 @@ describe("structured memory tier placement", () => {
                 maxContextTokens: number;
                 memoryTokens?: number;
                 structured?: Record<string, unknown>;
+                useDynamicSlot?: boolean;
                 tokenizer?: MemoryTokenizer;
             },
         ): MemorySelectionInput {
@@ -722,7 +723,6 @@ describe("structured memory tier placement", () => {
                         flowEvents: 5,
                         flowKeyLineEvents: 1,
                         laneTargets: { flow: 600, pages: 0, events: 0, evidence: 600, threads: 0 },
-                        volatileBeforeLastUser: true,
                         ...options.structured,
                     },
                 },
@@ -740,6 +740,7 @@ describe("structured memory tier placement", () => {
                 maxContextTokens: options.maxContextTokens,
                 continueMessageId: undefined,
                 tooMuchToken: "too much",
+                useDynamicSlot: options.useDynamicSlot ?? true,
             };
         }
 
@@ -958,7 +959,7 @@ describe("structured memory tier placement", () => {
             expect(turn2.volatile!.content).toContain("Current point: Turn 5; story date 2025-04-02.");
         });
 
-        it("sets prefixMemory to false and joins the card when volatileBeforeLastUser is false", async () => {
+        it("sets prefixMemory to false and joins the card when useDynamicSlot is false", async () => {
             const messages: Message[] = [
                 { chatId: "m1", role: "user", data: "Hello" },
                 { chatId: "m2", role: "char", data: "Hi there" },
@@ -972,7 +973,7 @@ describe("structured memory tier placement", () => {
             const result = await selectMemory(
                 buildSelectionInput(messages, {
                     maxContextTokens: 4000,
-                    structured: { volatileBeforeLastUser: false },
+                    useDynamicSlot: false,
                 }),
                 { events: [], pages: [charter], threads: [], stage: [] },
             );

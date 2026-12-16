@@ -29,11 +29,11 @@ import {
 
 /**
  * The memory card: a stable part and a volatile part, in that order, each one text the prompt can place
- * on its own. When `volatileBeforeLastUser` is on, items are placed by their output `tier`: `longTerm`
+ * on its own. When `useDynamicSlot` is on, items are placed by their output `tier`: `longTerm`
  * then `midTerm` blocks follow the rule header in `stable`, while `dynamic` items (and items with no
- * explicit tier) go to `volatile`, which the prompt places at the template's `dynamic` card, else before
- * the latest user message. When `volatileBeforeLastUser` is off, required pages and recent flow stay in
- * `stable` and the remaining lanes go to `volatile`.
+ * explicit tier) go to `volatile`, which the prompt places at the template's `dynamic` card. When
+ * `useDynamicSlot` is off, required pages and recent flow stay in `stable` and the remaining lanes go to
+ * `volatile` (joined into one card by the caller).
  *
  * - Current-point anchor: placed at the end of the volatile part (never in `stable`) when `currentTurn`
  *   and/or `storyDate` is supplied. Each dated event carries its own absolute story date, and flow/event
@@ -66,14 +66,14 @@ export type CardFrame = {
     timeline?: boolean;
     storyDate?: MemoryStoryDate;
     currentTurn?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
 };
 export type CardInput = {
     maximum: number;
     lanes: readonly Lane<LaneCandidate>[];
     storyDate?: MemoryStoryDate;
     currentTurn?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
 };
 
 /** The card's answer. `items` are in admission order, none verified yet. */
@@ -137,7 +137,7 @@ const CARD_LANES: Record<MemoryManifestLane, { part: keyof CardParts; heading: s
 };
 const TIMELINE_HEADING = "Recent events (oldest first; the last ones may already be in the messages below):";
 
-/** Tier-specific headings when `volatileBeforeLastUser` splits records into `longTerm`, `midTerm`, and `dynamic`. */
+/** Tier-specific headings when `useDynamicSlot` splits records into `longTerm`, `midTerm`, and `dynamic`. */
 const TIER_LANE_HEADINGS: Record<MemoryTier, Partial<Record<MemoryManifestLane, string>>> = {
     longTerm: {
         required: "Current facts:",
@@ -395,10 +395,10 @@ function pushLine(map: Map<MemoryManifestLane, string[]>, lane: MemoryManifestLa
  */
 function renderParts(
     lines: CardLines,
-    { timeline = false, storyDate, currentTurn, volatileBeforeLastUser }: CardFrame = {},
+    { timeline = false, storyDate, currentTurn, useDynamicSlot }: CardFrame = {},
 ): CardParts & { hasPrefixItems: boolean; hasLongTermItems?: boolean; hasMidTermItems?: boolean } {
     const anchor = anchorLine(storyDate, currentTurn);
-    if (!volatileBeforeLastUser) {
+    if (!useDynamicSlot) {
         const blocks = (part: "stable" | "volatile") =>
             MEMORY_MANIFEST_LANES.filter((lane) => CARD_LANES[lane].part === part && lines.byLane.has(lane)).map(
                 (lane) =>
@@ -644,7 +644,7 @@ export async function checkRequiredLane(
  */
 export async function preflightMemoryCard(
     tokenizer: MemoryTokenizer,
-    { maximum, lanes, storyDate, currentTurn, volatileBeforeLastUser }: CardInput,
+    { maximum, lanes, storyDate, currentTurn, useDynamicSlot }: CardInput,
 ): Promise<RequiredOverLimit | { type: "ready"; embeddings: boolean }> {
     const required = lanes.filter(({ lane }) => lane === "required");
     const card = await buildMemoryCard(tokenizer, {
@@ -652,7 +652,7 @@ export async function preflightMemoryCard(
         lanes: required,
         storyDate,
         currentTurn,
-        volatileBeforeLastUser,
+        useDynamicSlot,
     });
     if (card.type === "requiredOverLimit") return card;
     const frames = await Promise.all(
@@ -666,7 +666,7 @@ export async function preflightMemoryCard(
                     timeline: flow?.timeline,
                     storyDate,
                     currentTurn,
-                    volatileBeforeLastUser,
+                    useDynamicSlot,
                 }),
             ),
     );
@@ -695,13 +695,13 @@ export async function preflightMemoryCard(
  */
 export async function buildMemoryCard(
     tokenizer: MemoryTokenizer,
-    { maximum, lanes, storyDate, currentTurn, volatileBeforeLastUser }: CardInput,
+    { maximum, lanes, storyDate, currentTurn, useDynamicSlot }: CardInput,
 ): Promise<MemoryCard | RequiredOverLimit> {
     const frame: CardFrame = {
         timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline),
         storyDate,
         currentTurn,
-        volatileBeforeLastUser,
+        useDynamicSlot,
     };
     const counted = await countCardLanes(tokenizer, lanes);
     const checked = await checkRequiredLane(tokenizer, counted, maximum, frame);
@@ -732,7 +732,7 @@ export async function buildMemoryCard(
             const items = included.map(({ id, kind, lane, reason, tokens, slots }) => {
                 return { id, kind, lane, reason, tokens, verified: false, ...(slots ? { slots } : {}) };
             });
-            const itemFragments = volatileBeforeLastUser
+            const itemFragments = useDynamicSlot
                 ? included.map((item) =>
                       item.fragments && item.fragments.length > 0
                           ? item.fragments.map(({ tag, slots }) => ({ tag, slots }))

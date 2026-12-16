@@ -16,6 +16,7 @@ import type {
 import { LLMFormat } from "../../../../../../shared/llm.ts";
 import { resolveModelInfo } from "../../../../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../../../../shared/openai.ts";
+import { insertDynamicSlotBeforeLastTurn, type PromptItem } from "../../../../../../shared/prompt.ts";
 import { ChatTokenCounter } from "../../../../../../shared/prompt/chatTokens.ts";
 import { normalizeStructuredMemorySettings } from "../../../../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../../data/kinds.ts";
@@ -88,7 +89,7 @@ export interface CacheReplayOptions {
     maxResponse?: number;
     memoryMaxTokens?: number;
     windowTurns?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
     automaticCachePoint?: boolean;
     models?: {
         anthropic?: string;
@@ -170,7 +171,7 @@ export interface CacheReplayResult {
         maxResponse: number;
         memoryMaxTokens: number | null;
         windowTurns: number;
-        volatileBeforeLastUser: boolean;
+        useDynamicSlot: boolean;
         automaticCachePoint: boolean;
         models: Record<CacheProvider, string>;
         tokenizerFamily: TokenizerFamily;
@@ -305,7 +306,7 @@ export interface ReplayWorldOptions {
     tokenizerFamily: TokenizerFamily;
     memoryMaxTokens?: number;
     windowTurns?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
     dir?: string;
     /** Left to the caller to dispose when given. */
     tokenizers?: Tokenizers;
@@ -365,20 +366,35 @@ export function createReplayWorld(options: ReplayWorldOptions) {
         credentials: { proxy: { key: PROXY_KEY } },
     }));
     replace("credentials", () => [{ id: "proxy", name: "Proxy key", type: "custom" }]);
+    const useDynamicSlot = options.useDynamicSlot ?? true;
     replace("memoryTranslateMedia", (section: Record<string, unknown>) => ({
         ...section,
+        preferDynamicSlot: useDynamicSlot,
         hypaV3: false,
         hypav2: false,
         hanuraiEnable: false,
         hypaModel: "ada",
     }));
+    replace("presets", (presets: Record<string, unknown>[]) => {
+        const existing: PromptItem[] = Array.isArray(presets[0].promptTemplate)
+            ? (presets[0].promptTemplate as PromptItem[])
+            : [
+                  { type: "plain", text: "", role: "system", type2: "main" },
+                  { type: "description" },
+                  { type: "lorebook" },
+                  { type: "memory" },
+                  { type: "chat", rangeStart: 0, rangeEnd: "end" },
+                  { type: "postEverything" },
+              ];
+        const promptTemplate = useDynamicSlot
+            ? insertDynamicSlotBeforeLastTurn(existing)
+            : existing.filter((item) => item.type !== "dynamic");
+        return [{ ...presets[0], promptTemplate }, ...presets.slice(1)];
+    });
 
     const structuredOverrides = {
         ...PINNED_PRESET.structured,
         ...(options.windowTurns !== undefined ? { windowTurns: options.windowTurns } : {}),
-        ...(options.volatileBeforeLastUser !== undefined
-            ? { volatileBeforeLastUser: options.volatileBeforeLastUser }
-            : {}),
     };
     const budgetOverrides =
         options.memoryMaxTokens !== undefined
@@ -666,7 +682,8 @@ export async function assembleReplayTurn(
         epoch: store.epoch(),
         settingsFingerprint: memorySettingsFingerprint(scope),
         modelKey: getGenerationModelString(scope.db),
-        volatileBeforeLastUser: effectiveStructured.volatileBeforeLastUser,
+        useDynamicSlot:
+            Array.isArray(scope.db.promptTemplate) && scope.db.promptTemplate.some((item) => item.type === "dynamic"),
     };
     let preStripFormated: OpenAIChat[] = [];
     const memoryJob: AssemblyMemoryJob = {
@@ -793,7 +810,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
         tokenizerFamily,
         memoryMaxTokens: options.memoryMaxTokens,
         windowTurns: options.windowTurns,
-        volatileBeforeLastUser: options.volatileBeforeLastUser,
+        useDynamicSlot: options.useDynamicSlot,
         dir: options.dir,
         tokenizers: options.tokenizers,
     });
@@ -969,7 +986,7 @@ export async function runCacheReplay(options: CacheReplayOptions = {}): Promise<
             maxResponse,
             memoryMaxTokens: options.memoryMaxTokens ?? null,
             windowTurns: effectiveStructured.windowTurns,
-            volatileBeforeLastUser: effectiveStructured.volatileBeforeLastUser,
+            useDynamicSlot: options.useDynamicSlot ?? true,
             automaticCachePoint,
             models,
             tokenizerFamily,

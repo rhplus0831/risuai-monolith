@@ -122,15 +122,6 @@ export const advancedSettingsItems: SettingItem[] = [
         condition: (ctx) => ctx.settings.ui.useExperimental,
         showExperimental: true,
     },
-    {
-        id: "adv.exp.cachePoint",
-        type: "check",
-        labelKey: "automaticCachePoint",
-        bindKey: "automaticCachePoint",
-        condition: (ctx) => ctx.settings.ui.useExperimental,
-        helpKey: "automaticCachePoint",
-        showExperimental: true,
-    },
     // More Toggles
     { id: "adv.devTools", type: "check", labelKey: "enableDevTools", bindKey: "enableDevTools" },
 
@@ -333,7 +324,6 @@ export const advancedSettingsSections: SettingSection[] = [
         items: itemsById(advancedSettingsItems, [
             "adv.streamingDisplayOpt",
             "adv.exp.googleToken",
-            "adv.exp.cachePoint",
             "adv.exp.claudeRet",
         ]),
     },

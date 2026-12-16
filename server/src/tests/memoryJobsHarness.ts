@@ -573,6 +573,7 @@ export async function startStack(options: { memoryTasks?: "disabled" | MemoryTas
         mainPrompt: "Main prompt.",
         formatingOrder: ["main", "description", "chats", "lastChat"],
         jailbreakToggle: false,
+        promptSettings: { ignoreDynamicSlotPreference: true },
     });
     await patchSettings({
         useStreaming: true,

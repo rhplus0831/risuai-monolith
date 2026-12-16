@@ -223,12 +223,11 @@ export type ContextReport = {
         /** The memory entries as sent (inner format and wrappers included); 0 when none was sent. */
         tokens: number;
         /**
-         * Structured Memory: the tokens of the card part sent apart from the history (at the template's
-         * `dynamic` card, else right before the latest user turn), as the final recheck counted it; a
-         * part of `tokens`. 0 when the send placed no such part (the preset's `volatileBeforeLastUser`
-         * is off, or the part was empty). Absent in reports written before the field, and when the part
-         * was placed but no traced volatile memory entry is in the final prompt (an `editRequest` hook
-         * rewrote or removed it).
+         * Structured Memory: the tokens of the card part sent in the prompt template's `dynamic` slot,
+         * as the final recheck counted it; a part of `tokens`. 0 when the send placed no such part (the
+         * prompt template has no `dynamic` card, or the part was empty). Absent in reports written
+         * before the field, and when the part was placed but no traced volatile memory entry is in the
+         * final prompt (an `editRequest` hook rewrote or removed it).
          */
         dynamic?: number;
         /**

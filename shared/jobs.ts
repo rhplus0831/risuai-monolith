@@ -276,6 +276,7 @@ export const GENERATION_ERROR_CODES = [
     "oocMemoryAhead",
     "groupArchived",
     "characterVersionGone",
+    "dynamicSlotPreferenceMismatch",
 ] as const;
 
 /** A machine-readable generation failure code with specialized client handling. */

@@ -58,7 +58,7 @@ function makeSelectionInput(overrides: {
     messages: Message[];
     history: OpenAIChat[];
     windowTurns?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
     maxContextTokens?: number;
     memoryBudgetTokens?: number;
     extraTokens?: number;
@@ -86,7 +86,6 @@ function makeSelectionInput(overrides: {
                 flowEvents: overrides.flowEvents ?? 5,
                 flowKeyLineEvents: overrides.flowKeyLineEvents ?? 1,
                 laneTargets: overrides.laneTargets ?? { flow: 1000, pages: 0, events: 0, evidence: 0, threads: 0 },
-                volatileBeforeLastUser: overrides.volatileBeforeLastUser ?? true,
             },
         },
         "coalesce-test",
@@ -108,6 +107,7 @@ function makeSelectionInput(overrides: {
         maxContextTokens: overrides.maxContextTokens ?? 20_000,
         continueMessageId: undefined,
         tooMuchToken: "TOO_MUCH",
+        useDynamicSlot: overrides.useDynamicSlot ?? true,
         ...(overrides.placement ? { placement: overrides.placement } : {}),
     };
 }
@@ -415,7 +415,7 @@ describe("estimated TTL expiry coalescing", () => {
         expect(selected.placement?.coalescedMaintenance?.rawBufferCoalesced).toBe(true);
     });
 
-    it("does not force prefix rebuild or raw buffer trim on TTL expiry when coalesceMaintenance is false, TTL is 0, or volatileBeforeLastUser is false", async () => {
+    it("does not force prefix rebuild or raw buffer trim on TTL expiry when coalesceMaintenance is false, TTL is 0, or useDynamicSlot is false", async () => {
         const allSpec = [
             { id: "m1", role: "user" as const, text: "Turn 1 user AAAAAAAAAAAAA" },
             { id: "m2", role: "char" as const, text: "Turn 1 char BBBBBBBBBBBBB" },
@@ -492,12 +492,12 @@ describe("estimated TTL expiry coalescing", () => {
         expect(zeroTtl.placement?.cacheExpiryEstimate).toBeUndefined();
         expect(zeroTtl.placement?.coalescedMaintenance).toBeUndefined();
 
-        // Case 3: volatileBeforeLastUser: false preserves legacy combined behavior without coalescing.
+        // Case 3: useDynamicSlot: false preserves legacy combined behavior without coalescing.
         const combined = await selectMemory(
             makeSelectionInput({
                 ...t2Data,
                 windowTurns: 1,
-                volatileBeforeLastUser: false,
+                useDynamicSlot: false,
                 placement: {
                     previous: t1.placement,
                     now: 2_000_000,
@@ -977,14 +977,14 @@ describe("prefix-rebuild coalescing and asymmetry invariant", () => {
 
         const first = await placedCard(
             charTokenizer,
-            { maximum: 4000, lanes: [required, flow], volatileBeforeLastUser: true },
+            { maximum: 4000, lanes: [required, flow], useDynamicSlot: true },
             { now: 1_000_000, policy },
         );
 
         // Rebuild via forceRebuild (same 2 flow items, 2 < 160 lowWater, zero flow compaction).
         const rebuilt = await placedCard(
             charTokenizer,
-            { maximum: 4000, lanes: [required, flow], volatileBeforeLastUser: true },
+            { maximum: 4000, lanes: [required, flow], useDynamicSlot: true },
             { previous: first.placement, now: 1_500_000, forceRebuild: true, policy },
         );
 

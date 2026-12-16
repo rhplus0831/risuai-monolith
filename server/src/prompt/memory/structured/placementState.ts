@@ -45,7 +45,7 @@ export interface PlacementScopeKey {
     epoch: string;
     settingsFingerprint: string;
     modelKey: string;
-    volatileBeforeLastUser: boolean;
+    useDynamicSlot: boolean;
 }
 
 export interface CommittedPrefixItem {
@@ -246,7 +246,7 @@ function scopeStorageKey(scope: PlacementScopeKey): string {
         scope.epoch,
         scope.settingsFingerprint,
         scope.modelKey,
-        scope.volatileBeforeLastUser,
+        scope.useDynamicSlot,
     ]);
 }
 

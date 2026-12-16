@@ -866,7 +866,7 @@ it("shows the story-date anchor with the separately placed dated event in Previe
         {
             maximum: 1000,
             storyDate: { year: 2025, month: 4, day: 3 },
-            volatileBeforeLastUser: true,
+            useDynamicSlot: true,
             lanes: [
                 {
                     lane: "events",

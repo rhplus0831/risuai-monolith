@@ -553,7 +553,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         ]);
         const scope = () => freshScope(h, "c", "structuredMemory");
         // A queued task captured for this scope without stage profiles must still match.
-        const baseline = "e8Gz4q1v4YMiwtFZc2inUTCJ8o4KR0r3R2-Xjolv8kc";
+        const baseline = "RtMJq1v5Ie6ITkXC5XlAmntpdmKk-LZ2sFY6Ln_yN70";
         expect(memorySettingsFingerprint(scope())).toBe(baseline);
         for (const stage of ["patch", "compact", "chapter", "review"] as const) {
             const current = scope();

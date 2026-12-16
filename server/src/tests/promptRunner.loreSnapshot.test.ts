@@ -32,7 +32,13 @@ beforeAll(async () => {
     created.mockRestore();
     await patchPreset("presets", presetId, {
         promptSettings: { trimStartNewChat: true, sendName: false, loreCacheMode: "snapshot" },
-        promptTemplate: [{ type: "lorebook" }, { type: "memory" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
+        promptTemplate: [
+            { type: "lorebook" },
+            { type: "memory" },
+            { type: "chat", rangeStart: 0, rangeEnd: -1 },
+            { type: "dynamic" },
+            { type: "chat", rangeStart: -1, rangeEnd: "end" },
+        ],
         regex: [],
     });
 });

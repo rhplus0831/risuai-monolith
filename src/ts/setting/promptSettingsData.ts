@@ -2,6 +2,22 @@ import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
 
 /**
+ * Global prompt-cache options rendered at the bottom of the Parameters & Cache tab in
+ * `src/lib/Setting/Pages/PromptPresetSettings.svelte`. Keeps the stable `adv.exp.cachePoint` id.
+ */
+export const promptCacheGlobalItems: SettingItem[] = [
+    {
+        id: "adv.exp.cachePoint",
+        type: "check",
+        labelKey: "automaticCachePoint",
+        bindKey: "automaticCachePoint",
+        helpKey: "automaticCachePoint",
+        showExperimental: true,
+        keywords: ["cache", "point", "prompt", "automatic", "experimental"],
+    },
+];
+
+/**
  * Registry items below the handwritten Others-tab accordions in
  * `src/lib/Setting/Pages/PromptPresetSettings.svelte`: global `providers`/`ui` options shared by every preset.
  */

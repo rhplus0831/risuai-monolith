@@ -44,7 +44,7 @@ import {
  *   previous relative order for retained items and append newly admitted items at the end in
  *   deterministic selection rank order. Chronological lanes (`flow`, `events`) keep chronological
  *   order, and `required` keeps scene / stored `always` order.
- * - Committed prefix reuse: when `volatileBeforeLastUser` and placement are enabled, verified
+ * - Committed prefix reuse: when `useDynamicSlot` and placement are enabled, verified
  *   `longTerm` / `midTerm` prefix items stay pinned verbatim in `stable` across turns while newly
  *   settled optional prefix candidates are temporarily staged into `volatile` until a batch flush
  *   threshold, count high-water mark, invalidation, or dynamic headroom pressure triggers compaction.
@@ -601,12 +601,12 @@ export async function buildPlacedMemoryCard(
         return buildMemoryCard(tokenizer, cardInput);
     }
 
-    const { maximum, lanes, storyDate, currentTurn, volatileBeforeLastUser } = cardInput;
+    const { maximum, lanes, storyDate, currentTurn, useDynamicSlot } = cardInput;
     const frame: CardFrame = {
         timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline),
         storyDate,
         currentTurn,
-        volatileBeforeLastUser,
+        useDynamicSlot,
     };
 
     const counted = await countCardLanes(tokenizer, lanes);
@@ -618,7 +618,7 @@ export async function buildPlacedMemoryCard(
     const spending = counted.filter((lane) => lane !== required);
 
     // Non-split mode: no prefix pinning, but keep non-chronological lane output order stabilized.
-    if (!volatileBeforeLastUser) {
+    if (!useDynamicSlot) {
         const headings = collectFrameHeadings(spending);
         const frameCost = await cardFrameTokens(tokenizer, reserved, headings, frame);
         const {

@@ -4628,9 +4628,6 @@ export const languageEnglish = {
                 analysisCall: "analysis",
                 patchCall: "page update",
             },
-            volatileBeforeLastUser: "Place dynamic memory before latest message",
-            volatileBeforeLastUserHelp:
-                "Moves memory that changes each turn right before your latest message so earlier prompt content stays stable. With a Dynamic Content item in the prompt template, it goes there instead.",
             screeningRefusal: "Refusal phrases to skip",
             screeningFormat: "Format-error phrases to skip",
             screeningPlaceholder: "One phrase per line",
@@ -5328,13 +5325,46 @@ export const languageEnglish = {
     newMessageButtonRightCenter: "Right Center",
     newMessageButtonTopBar: "Top Bar",
     trimStartNewChat: "Trim 'Start New Chat' Messages",
+    parametersAndCache: "Parameters & Cache",
+    preferDynamicSlot: "Prefer Dynamic Content slot",
+    preferDynamicSlotHelp:
+        "Prefers prompt templates with an explicit Dynamic Content item for Structured Memory and Lorebook prompt caching. Sends warn before running when a prompt preset disagrees unless that preset opts out.",
+    promptCacheSection: {
+        title: "Prompt Cache",
+        globalTitle: "Global Cache Settings",
+        globalDesc: "Applies to every prompt preset.",
+        ignorePreference: "Do not follow the 'Prefer Dynamic Content slot' setting for this prompt",
+        ignorePreferenceHelp:
+            "Allows sending with this prompt preset even when its Dynamic Content card presence disagrees with the Memory setting.",
+        statusHasSlot: "Dynamic Content item is present in this template.",
+        statusNoSlot:
+            "No Dynamic Content item in this template. Structured Memory sends as one combined card and Lorebook prompt cache stays off.",
+        statusNoTemplate: "This preset does not use a prompt template, so Dynamic Content cannot be placed.",
+        statusBeforeChat:
+            "Dynamic Content is placed before chat history, which invalidates chat prompt caching on every turn. Place it right before the final chat turn instead.",
+        statusMismatchMissing:
+            "Conflicts with 'Prefer Dynamic Content slot' (ON). Add a Dynamic Content item or enable the opt-out below before sending.",
+        statusMismatchUnexpected:
+            "Conflicts with 'Prefer Dynamic Content slot' (OFF). Remove the Dynamic Content item or enable the opt-out below before sending.",
+        addDynamicSlot: "Insert Dynamic Content before final turn",
+        openMemorySetting: "Open Memory setting",
+        openPromptSettings: "Open Prompt settings",
+        mismatchMissingTitle: (presetName: string) =>
+            `Prompt preset "${presetName}" has no Dynamic Content item, which conflicts with "Prefer Dynamic Content slot" (ON).`,
+        mismatchUnexpectedTitle: (presetName: string) =>
+            `Prompt preset "${presetName}" has a Dynamic Content item, which conflicts with "Prefer Dynamic Content slot" (OFF).`,
+        mismatchOptOutAction: "Do not follow preference for this prompt and send",
+        mismatchInsertAction: "Insert Dynamic Content before final turn and send",
+        mismatchOpenSettingsAction: "Open Prompt & Cache settings",
+        mismatchCancelAction: "Cancel",
+    },
     loreCacheMode: {
         label: "Lorebook prompt cache",
         off: "Off",
         split: "Separate keyword entries",
         snapshot: "Snapshot",
         noEffect:
-            "No effect with this template. It needs exactly one Lorebook item, placed before the Chat item and any Dynamic Content item, and no Cache Point item.",
+            "No effect with this template. It needs exactly one Lorebook item placed before the Chat item and before a Dynamic Content item, and no Cache Point item.",
     },
     fetchLogConsent: "Plugin {} wants to read request logs, which may include sensitive information.\n\nAllow this?",
     getFullDatabaseConsent:
@@ -5483,7 +5513,7 @@ export const languageEnglish = {
             dynamic: "Dynamic Content",
         },
         dynamicHelp:
-            "Holds what changes every send: lorebook entries moved by Lorebook prompt cache and Structured Memory's dynamic memory. Without this item they go right before the latest message; to keep that, split the Chat item around this one (range 0 to -1, then -1 to the chat end).",
+            "Holds what changes every send: lorebook entries moved by Lorebook prompt cache and Structured Memory's dynamic tier. Place it right before the final message by splitting the Chat item around it (range 0 to -1, then -1 to the chat end).",
     },
     loreBulk: {
         select: "Select",

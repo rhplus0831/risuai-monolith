@@ -4485,9 +4485,6 @@ export const languageKorean = {
                 analysisCall: "분석",
                 patchCall: "문서 업데이트",
             },
-            volatileBeforeLastUser: "동적 메모리 항목을 최근 메시지 앞에 배치",
-            volatileBeforeLastUserHelp:
-                "매 전송마다 바뀌는 메모리 항목을 최신 사용자 메시지 바로 앞에 두어 앞부분 프롬프트가 덜 바뀌게 합니다. 프롬프트 템플릿에 동적 구간 항목이 있으면 그 자리에 둡니다.",
             screeningRefusal: "기록에서 제외할 거절 응답 문구",
             screeningFormat: "기록에서 제외할 서식 오류 문구",
             screeningPlaceholder: "한 줄에 하나씩 입력",
@@ -4636,13 +4633,46 @@ export const languageKorean = {
     newMessageButtonRightCenter: "우측 중앙",
     newMessageButtonTopBar: "상단 바",
     trimStartNewChat: "'새 채팅 시작' 안내 문구 제거",
+    parametersAndCache: "파라미터 & 캐시",
+    preferDynamicSlot: "동적 구간 사용 선호",
+    preferDynamicSlotHelp:
+        "구조화 메모리와 로어북 프롬프트 캐시가 프롬프트 템플릿의 명시적인 '동적 구간' 카드를 사용하도록 선호합니다. 프롬프트 프리셋의 실제 동적 구간 유무가 이 설정과 다르면 전송 전에 경고하며, 해당 프리셋에서 예외를 체크하지 않는 한 전송을 막습니다.",
+    promptCacheSection: {
+        title: "프롬프트 캐시",
+        globalTitle: "전역 캐시 설정",
+        globalDesc: "모든 프롬프트 프리셋에 공통 적용됩니다.",
+        ignorePreference: "이 프롬프트는 동적 구간 사용 선호 옵션을 따르지 않음",
+        ignorePreferenceHelp:
+            "메모리 탭의 '동적 구간 사용 선호' 설정과 이 프롬프트의 동적 구간 유무가 달라도 경고를 띄우지 않고 전송을 허용합니다.",
+        statusHasSlot: "이 템플릿에 동적 구간 카드가 설정되어 있습니다.",
+        statusNoSlot:
+            "이 템플릿에 동적 구간 카드가 없습니다. 구조화 메모리는 단일 합본 카드로 전송되고 로어북 프롬프트 캐시는 적용되지 않습니다.",
+        statusNoTemplate: "이 프리셋은 프롬프트 템플릿을 사용하지 않아 동적 구간을 배치할 수 없습니다.",
+        statusBeforeChat:
+            "동적 구간이 채팅 기록보다 앞에 있어 매 턴 대화 프롬프트 캐시가 무효화됩니다. 마지막 채팅 턴 바로 앞에 배치하는 것을 권장합니다.",
+        statusMismatchMissing:
+            "'동적 구간 사용 선호'(켜짐) 설정과 맞지 않습니다. 동적 구간을 추가하거나 아래 예외 옵션을 체크해야 전송할 수 있습니다.",
+        statusMismatchUnexpected:
+            "'동적 구간 사용 선호'(꺼짐) 설정과 맞지 않습니다. 동적 구간을 제거하거나 아래 예외 옵션을 체크해야 전송할 수 있습니다.",
+        addDynamicSlot: "마지막 턴 앞에 동적 구간 자동 추가",
+        openMemorySetting: "메모리 설정 열기",
+        openPromptSettings: "프롬프트 설정 열기",
+        mismatchMissingTitle: (presetName: string) =>
+            `프롬프트 프리셋 "${presetName}"에 동적 구간이 설정되어 있지 않아 '동적 구간 사용 선호'(켜짐) 설정과 다릅니다.`,
+        mismatchUnexpectedTitle: (presetName: string) =>
+            `프롬프트 프리셋 "${presetName}"에 동적 구간이 설정되어 있어 '동적 구간 사용 선호'(꺼짐) 설정과 다릅니다.`,
+        mismatchOptOutAction: "이 프롬프트는 선호 옵션을 따르지 않도록 설정하고 전송",
+        mismatchInsertAction: "마지막 턴 앞에 동적 구간을 추가하고 전송",
+        mismatchOpenSettingsAction: "프롬프트 & 캐시 설정 열기",
+        mismatchCancelAction: "취소",
+    },
     loreCacheMode: {
         label: "로어북 프롬프트 캐시",
         off: "끄기",
         split: "키워드 항목 분리",
         snapshot: "스냅샷",
         noEffect:
-            "이 템플릿에서는 적용되지 않습니다. 템플릿에 로어북이 채팅 앞에 하나만 있고(동적 구간이 있으면 그보다도 앞에) 캐시 포인트가 없어야 합니다.",
+            "이 템플릿에서는 적용되지 않습니다. 템플릿에 로어북이 채팅과 동적 구간 앞에 하나만 있고, 동적 구간 카드가 존재하며, 캐시 포인트가 없어야 합니다.",
     },
     fetchLogConsent: "플러그인 {}에서 요청 로그를 열람하려고 합니다. 민감한 정보가 포함될 수 있습니다.\n\n허용할까요?",
     getFullDatabaseConsent:
@@ -5325,7 +5355,7 @@ export const languageKorean = {
             dynamic: "동적 구간",
         },
         dynamicHelp:
-            "로어북 프롬프트 캐시로 옮겨진 로어북 항목과 구조화 메모리의 동적 메모리처럼 매 전송마다 바뀌는 내용이 들어갑니다. 이 항목이 없으면 최신 메시지 바로 앞에 들어가며, 그 위치를 유지하려면 채팅 항목을 이 항목 앞뒤로 나눠 주세요(범위 0 ~ -1, 그리고 -1 ~ 채팅 끝).",
+            "로어북 프롬프트 캐시로 옮겨진 로어북 항목과 구조화 메모리의 동적 메모리처럼 매 전송마다 바뀌는 내용이 들어갑니다. 채팅 캐시를 유지하려면 채팅 항목을 이 항목 앞뒤로 나눠 마지막 메시지 직전에 배치해 주세요(범위 0 ~ -1, 그리고 -1 ~ 채팅 끝).",
     },
     loreBulk: {
         select: "선택",

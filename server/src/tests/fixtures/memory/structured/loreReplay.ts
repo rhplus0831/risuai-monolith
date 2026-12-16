@@ -85,7 +85,7 @@ export interface LoreReplayOptions {
     maxResponse?: number;
     memoryMaxTokens?: number;
     windowTurns?: number;
-    volatileBeforeLastUser?: boolean;
+    useDynamicSlot?: boolean;
     automaticCachePoint?: boolean;
     models?: { anthropic?: string; openai?: string };
     dir?: string;
@@ -257,7 +257,7 @@ export interface LoreReplayResult {
         memoryMaxTokens: number | null;
         structuredMemory: boolean;
         windowTurns: number;
-        volatileBeforeLastUser: boolean;
+        useDynamicSlot: boolean;
         automaticCachePoint: boolean;
         models: Record<CacheProvider, string>;
         tokenizerFamily: TokenizerFamily;
@@ -887,7 +887,7 @@ export async function runLoreReplay(options: LoreReplayOptions = {}): Promise<Lo
         tokenizerFamily,
         memoryMaxTokens: options.memoryMaxTokens,
         windowTurns: options.windowTurns,
-        volatileBeforeLastUser: options.volatileBeforeLastUser,
+        useDynamicSlot: options.useDynamicSlot,
         dir: options.dir,
         tokenizers,
     });
@@ -1113,13 +1113,21 @@ export async function runLoreReplay(options: LoreReplayOptions = {}): Promise<Lo
         replace("memoryTranslateMedia", (section: Record<string, unknown>) => ({
             ...section,
             loreBookDepth: loreScanDepth,
+            preferDynamicSlot: options.useDynamicSlot ?? true,
         }));
-        replace("presets", (presets: Record<string, unknown>[]) => [
-            {
-                ...presets[0],
-                promptTemplate: structuredClone(options.promptTemplate ?? prebuiltPresets.OAI2.promptTemplate),
-            },
-        ]);
+        replace("presets", (presets: Record<string, unknown>[]) => {
+            const baseTemplate = structuredClone(options.promptTemplate ?? prebuiltPresets.OAI2.promptTemplate);
+            const promptTemplate =
+                options.useDynamicSlot === false && Array.isArray(baseTemplate)
+                    ? baseTemplate.filter((item) => item.type !== "dynamic")
+                    : baseTemplate;
+            return [
+                {
+                    ...presets[0],
+                    promptTemplate,
+                },
+            ];
+        });
         // The memory step runs for a chat whose character has the memory toggle on (`chatMemoryEnabled`).
         writeCharacter((data) => ({
             ...data,
@@ -1184,7 +1192,7 @@ export async function runLoreReplay(options: LoreReplayOptions = {}): Promise<Lo
             memoryMaxTokens: options.memoryMaxTokens ?? null,
             structuredMemory,
             windowTurns: effectiveStructured.windowTurns,
-            volatileBeforeLastUser: effectiveStructured.volatileBeforeLastUser,
+            useDynamicSlot: options.useDynamicSlot ?? true,
             automaticCachePoint,
             models,
             tokenizerFamily,

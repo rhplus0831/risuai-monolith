@@ -76,8 +76,8 @@ import { chatAdoptionHold, writerPaused } from "./writer.ts";
  *   stand. The window and the message a continue extends are never dropped or excerpted, and the final
  *   recheck never removes them.
  * - A card with no item adds no entry, so it costs nothing. The volatile part goes into the card's
- *   entry, or under `volatileBeforeLastUser` stays out of the history altogether: there a chat range
- *   could cut it, and a `memory` prompt card would pull it away from the latest user message.
+ *   entry, or under `useDynamicSlot` stays out of the history altogether so assembly places it in the
+ *   template's `dynamic` card.
  * - Budget and required pages are checked before any vector access. If the cheapest enabled optional
  *   frame exhausts capacity, similarity is off, including both evidence passes. Record misses share
  *   the job's foreground allowance; the result reports deferred texts for detached warming.
@@ -143,6 +143,8 @@ export type MemorySelectionInput = {
     tooMuchToken: string;
     /** Optional previous committed placement snapshot and policy overrides. */
     placement?: PlacementOptions;
+    /** Whether the active prompt template provides a `dynamic` slot for split memory placement. */
+    useDynamicSlot?: boolean;
 };
 
 /** A selection's prompt part and what its report says. */
@@ -336,6 +338,7 @@ export async function selectMemory(
 ): Promise<MemorySelection> {
     const { host, settings, tokenizer, chats, historyStart, entries, maxContextTokens, continueMessageId } = input;
     const structured = normalizeStructuredMemorySettings(settings.structured);
+    const useDynamicSlot = input.useDynamicSlot ?? true;
     const events = reconcileEvents(records.events, input.messages);
     const continued =
         continueMessageId === undefined ? -1 : entries.findIndex(({ messageId }) => messageId === continueMessageId);
@@ -355,6 +358,7 @@ export async function selectMemory(
         stage: records.stage,
         settings: structured,
         targets,
+        useDynamicSlot,
     };
     const prepared = await prepareRetrieval(retrievalInput);
     const requiredAlert = (card: RequiredOverLimit): MemorySelection => ({
@@ -367,7 +371,7 @@ export async function selectMemory(
         lanes: prepared.lanes,
         storyDate: prepared.storyDate,
         currentTurn: prepared.currentTurn,
-        volatileBeforeLastUser: structured.volatileBeforeLastUser,
+        useDynamicSlot,
     });
     host.fence();
     if (preflight.type === "requiredOverLimit") return requiredAlert(preflight);
@@ -378,12 +382,9 @@ export async function selectMemory(
     const now = input.placement?.now ?? Date.now();
     const cacheExpiryEstimate = estimateCacheExpiry(previous, now, policy);
     const ttlExpiredCoalesce =
-        policy.enabled &&
-        policy.coalesceMaintenance &&
-        structured.volatileBeforeLastUser &&
-        cacheExpiryEstimate?.expired === true;
+        policy.enabled && policy.coalesceMaintenance && useDynamicSlot && cacheExpiryEstimate?.expired === true;
 
-    const useRawBuffer = structured.volatileBeforeLastUser && policy.enabled && policy.rawBufferMaxTokens > 0;
+    const useRawBuffer = useDynamicSlot && policy.enabled && policy.rawBufferMaxTokens > 0;
     let rawBuffer = useRawBuffer
         ? await selectRawBuffer({
               entries,
@@ -413,7 +414,7 @@ export async function selectMemory(
         maximum,
         storyDate: retrieved.storyDate,
         currentTurn: retrieved.currentTurn,
-        volatileBeforeLastUser: structured.volatileBeforeLastUser,
+        useDynamicSlot,
     };
     const placementOptions: PlacementOptions = {
         ...(input.placement ?? {}),
@@ -428,7 +429,7 @@ export async function selectMemory(
     const prefixRebuiltCoalesce =
         policy.enabled &&
         policy.coalesceMaintenance &&
-        structured.volatileBeforeLastUser &&
+        useDynamicSlot &&
         !ttlExpiredCoalesce &&
         card.placement?.rebuilt === true &&
         previous !== undefined;
@@ -456,7 +457,7 @@ export async function selectMemory(
             rawBufferCoalesced = true;
         }
     }
-    let placed = cardEntries(card, structured.volatileBeforeLastUser);
+    let placed = cardEntries(card, useDynamicSlot);
 
     let currentTokens = input.currentTokens;
     for (const index of effectiveDropped) {
@@ -541,7 +542,7 @@ export async function selectMemory(
             if (nextCard.type === "requiredOverLimit") {
                 return requiredAlert(nextCard);
             }
-            const nextPlaced = cardEntries(nextCard, structured.volatileBeforeLastUser);
+            const nextPlaced = cardEntries(nextCard, useDynamicSlot);
             let nextPlacedTokens = 0;
             for (const entry of [nextPlaced.card, nextPlaced.midTerm, nextPlaced.volatile]) {
                 if (entry) {
@@ -630,7 +631,7 @@ export async function selectMemory(
           }
         : undefined;
     const leadingCards = [...(placed.card ? [placed.card] : []), ...(placed.midTerm ? [placed.midTerm] : [])];
-    const hasTieredPrefix = leadingCards.length > 0 && card.hasPrefixItems && structured.volatileBeforeLastUser;
+    const hasTieredPrefix = leadingCards.length > 0 && card.hasPrefixItems && useDynamicSlot;
     return {
         type: "selected",
         chats: [...leadingCards, ...trimmed.history],
@@ -640,8 +641,7 @@ export async function selectMemory(
         volatile: placed.volatile,
         prefixMemory: hasTieredPrefix,
         prefixMemoryCount: hasTieredPrefix ? leadingCards.length : 0,
-        longTermPrefixMemory:
-            placed.card !== null && card.hasLongTermItems === true && structured.volatileBeforeLastUser,
+        longTermPrefixMemory: placed.card !== null && card.hasLongTermItems === true && useDynamicSlot,
         gapTokens,
         coverage: gapTokens > 0 || unseen ? "gap" : "covered",
         // The preset's headroom and extra are the summarizer's: this budget spends neither.
