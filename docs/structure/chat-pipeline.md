@@ -444,10 +444,10 @@ lore.
   sends) follows the tail, where no automatic marker caches it. The trim counts the tail and a snapshot's entries that
   are off before a missing user turn is known, so near a full context such a prompt can keep fewer or more messages than
   with the setting off, or fail where off fits. Decision: Lorebook Prompt Cache D2 and D4
-  ([plan](../plan/lorebook-prompt-cache.md)).
+  ([archive](../archived-plan/README.md)).
 - `snapshot` keeps an entry after its keyword is gone until a rebuild. A late rebuild can add tokens after the trim.
   Changing a kept entry's key, comment or order rebuilds the card. A `presetChain` switch that changes the prompt before
-  the card rebuilds it. Decision: Lorebook Prompt Cache D5 and D7 ([plan](../plan/lorebook-prompt-cache.md)).
+  the card rebuilds it. Decision: Lorebook Prompt Cache D5 and D7 ([archive](../archived-plan/README.md)).
 
 ### Gotchas
 

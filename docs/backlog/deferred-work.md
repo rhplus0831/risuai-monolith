@@ -371,3 +371,12 @@ Left by the run: the owner's deferrals of 2026-12-09 and the plan's Not In This 
 ## Test Suite Audit
 
 - [Polling cleanup](../structure/test-harness.md#timeouts). Vitest can reuse an aborted signal on a built-in retry after a timeout. A poll on that retry can continue through asynchronous teardown until the attempt finishes. Recheck cancellation at the timeout boundary when the runner exposes a fresh signal per attempt. The wrapper's separate-process retry already starts with a fresh signal.
+
+## Lorebook Prompt Cache
+
+Left by the run: what the [replay](../reports/measurements/server/lorebook-prompt-cache-2026-12-16.md) found against the plan's rebuild rules, and the items of its Not In This Plan that are still open work. Other template shapes and entry kinds were scope limits, not wanted work, and are not listed.
+
+- `snapshot` costs more than `split` when the lore budget is full (37% to 50% on Anthropic, 15% to 17% on OpenAI in the replay). A rebuild for any reason but `entryChanged` alone takes the keyword entries the last send carried into the card; one of them is soon off and retained, so the card is over the budget again, and `overBudget` applied on 38 to 46 of 99 sends (`composeLoreSnapshot` and `loreSnapshotReasons` in `server/src/prompt/lorePlacement.ts`). Which entries a rebuild takes is open.
+- A rebuild for the tail's cost alone (D6) paid only in a long session without Structured Memory and with long-lived entries: every 25th send saved 16% in English and 5% in Korean on Anthropic, while every 10th send cost 18% more in Korean, where the history a rebuild writes again is about twice the tokens. A rule would weigh that history against the tail tokens that stayed active, not count sends.
+- In `snapshot`, an edit to only the comment of an always-active entry costs one `entryChanged` rebuild and leaves the entry in the tail at full price until a rebuild for another reason (7% to 9% over the session on Anthropic with two such edits).
+- A per-connection `ttl` or 1-hour cache markers through OpenRouter, and learning the cache lifetime from reported cache reads.

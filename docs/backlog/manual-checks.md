@@ -84,6 +84,10 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Whole-source static audit (2026-12-10)** (`MCP-DG-6`). Send one real request to Anthropic and Gemini with a duplicate tool name listed by two MCP clients under different descriptors (confirmed duplicated in the request body) and check whether either provider refuses the request.
 - **Whole-source static audit (2026-12-10)** (`LLM1`). Send one real request to Mistral replaying a remembered tool exchange with no `tool_call_id` and no `tool_calls`, and check whether Mistral refuses it.
 
+- **Lorebook Prompt Cache**. With a real provider and a chat whose lorebook has both always-active and keyword entries, with the prompt preset's lore cache mode on: send a keyword that turns on an entry, then one more message. In the Prompt Cache Inspector the first break is not in the system part, and the reported cache reads include the history.
+- **Lorebook Prompt Cache**. In the same chat with the mode on `snapshot`, wait longer than the connection's assumed cache lifetime and send: the entries that were in the tail are now in the card.
+- **Lorebook Prompt Cache**. In the same chat, compare a few replies with the mode off and on, for tone and for lore quoted too literally.
+
 ## The server process, Docker, and a production deployment
 
 - **Test Suite Audit**. On native Windows, start and restart the [browser stack](../structure/playwright-harness.md) and launch a production measurement with mixed-case save and diagnostics environment names pointing at empty scratch folders. Check that each child uses its own temporary store and journal and that those scratch folders remain empty. The automated fixture simulates case-insensitive lookup.

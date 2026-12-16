@@ -2,7 +2,7 @@
 
 What the lorebook prompt-cache modes cost on the deterministic fixture chat: the setting off, `split` and `snapshot`,
 replayed over the same turns and estimated for Anthropic and OpenAI request bodies. It answers the three questions of
-the [Lorebook Prompt Cache plan](../../../plan/lorebook-prompt-cache.md) (D6 and slice 4): does `snapshot` beat `split`
+the [Lorebook Prompt Cache plan](../../../archived-plan/README.md) (D6 and slice 4): does `snapshot` beat `split`
 on a lore-heavy chat, would a long session gain from rebuilding the card for cost alone, and what an identity-only edit
 of an always-active entry costs.
 
