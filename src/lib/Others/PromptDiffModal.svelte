@@ -38,7 +38,7 @@
     // Types
     // -----------------------------------------------------------------------------
     type DiffCounts = { modifiedCount: number; addedCount: number; removedCount: number };
-    type PromptKind = "plain" | "chatml" | "typed" | "authorNote" | "chat" | "cache";
+    type PromptKind = "plain" | "chatml" | "typed" | "authorNote" | "chat" | "cache" | "dynamic";
     type SimpleDiff = "same" | "add" | "remove";
 
     type PromptCard = {
@@ -377,6 +377,14 @@
                         role: item.role,
                         header: item.type,
                         body: `${language.depth}: ${item.depth}`,
+                    });
+                    break;
+                case "dynamic":
+                    cards.push({
+                        kind: "dynamic",
+                        name: item.name || language.promptEditor.types.dynamic,
+                        header: item.type,
+                        body: null,
                     });
                     break;
                 case "chatML":

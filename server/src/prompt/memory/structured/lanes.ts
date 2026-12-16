@@ -35,7 +35,7 @@ export type { RawWindow, ReadEntry } from "../../../../../shared/structuredMemor
  * Output placement tier on the memory card, separate from retrieval lane:
  * - `longTerm`: durable records rendered at the top of the stable prefix.
  * - `midTerm`: semi-stable records rendered in the stable prefix after `longTerm`.
- * - `dynamic`: turn-volatile records rendered before the latest user message when split placement is on.
+ * - `dynamic`: turn-volatile records rendered in the volatile part when split placement is on.
  */
 export type MemoryTier = "longTerm" | "midTerm" | "dynamic";
 

@@ -433,7 +433,7 @@ type LorePlaced = {
     card: OpenAIChat[];
     /** The entries in `card` that are not active on this send (a reused snapshot's). */
     retained: OpenAIChat[];
-    /** The entry that goes right before the latest user turn, if any. */
+    /** The entry that goes to the template's `dynamic` card, else right before the latest user turn, if any. */
     tail: OpenAIChat | null;
     cardTokens: number;
     /** The part of `cardTokens` the `retained` entries take. */
@@ -1527,7 +1527,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     /**
      * With `promptSettings.loreCacheMode` in effect: where the card-bound entries go, and their counts
      * from the first template pass. Null when the setting is off or does not apply, and once a prompt
-     * turns out to have no user turn.
+     * without a `dynamic` card turns out to have no user turn.
      */
     let lorePlaced: LorePlaced | null = null;
     // `promptSettings` belongs to the template, so it is read only with the preset's template in effect.
@@ -1931,6 +1931,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 case "cache": {
                     hasCachePoint = true;
+                    break;
+                }
+                case "dynamic": {
+                    // Its text is counted where it is made: the tail with the `lorebook` card, volatile
+                    // memory by the memory step.
                     break;
                 }
             }
@@ -2605,11 +2610,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         unformated.chats.splice(depth, 0, chat);
     }
 
-    if (lorePlaced && promptTemplate) {
-        // The tail goes right before the latest user turn. In a prompt without one (no user message, or
-        // no `chat` card whose range holds it) it would land at the end of the prompt, so the card sends
-        // every active entry instead, as with the setting off, and the section count follows what is
-        // sent. Nothing is reported or kept for a later send.
+    if (lorePlaced && promptTemplate && !promptTemplate.some((card) => card.type === "dynamic")) {
+        // Without a `dynamic` card the tail goes right before the latest user turn. In a prompt without
+        // one (no user message, or no `chat` card whose range holds it) it would land at the end of the
+        // prompt, so the card sends every active entry instead, as with the setting off, and the section
+        // count follows what is sent. Nothing is reported or kept for a later send. A `dynamic` card
+        // gives the tail a place of its own, so there the placement stays.
         const userIndex = latestUserHistory ? unformated.chats.indexOf(latestUserHistory) : -1;
         const hasUserTurn =
             userIndex !== -1 &&
@@ -2664,6 +2670,18 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             ? unformated.chats.filter((chat) => prefixMemoryEntries.has(chat))
             : [],
     );
+    /**
+     * The index in `formated` the dynamic text (the lore tail, then volatile memory) goes to: where the
+     * format pass reached the template's first `dynamic` card. Null without one, and then that text goes
+     * to `volatilePlace`. Entries placed in front of it later move it along.
+     */
+    let dynamicAt: number | null = null;
+    /** Keeps `dynamicAt` on its place after `formated` gained (`1`) or lost (`-1`) the entry at `index`. */
+    const shiftDynamic = (index: number, change: 1 | -1) => {
+        if (dynamicAt !== null && (change === 1 ? index <= dynamicAt : index < dynamicAt)) {
+            dynamicAt += change;
+        }
+    };
     /** The entries `pushPrompts` made by merging, which only `formated` holds. */
     const mergedEntries = new Set<OpenAIChat>();
     function pushPrompts(cha: OpenAIChat[], section: PromptSection = "static") {
@@ -2695,7 +2713,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     !(chatSection === "history" && automaticCachePoints) &&
                     !(longTermMemoryEntries.has(last) !== longTermMemoryEntries.has(chat)) &&
                     !implicitPrefix.has(chat) &&
-                    !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource))
+                    !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource)) &&
+                    // Entries on the two sides of a `dynamic` card stay apart, with or without dynamic text.
+                    formated.length !== dynamicAt
                 ) {
                     const into = provenanceOf(last);
                     const from = provenanceOf(chat);
@@ -2934,6 +2954,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     pushPrompts(pmt, "memory");
                     break;
                 }
+                case "dynamic": {
+                    // Only the first one marks the place; a later one adds nothing.
+                    dynamicAt ??= formated.length;
+                    break;
+                }
                 case "cache": {
                     let pointer = formated.length - 1;
                     let depthRemaining = card.depth;
@@ -2953,24 +2978,29 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
         if (implicitPrefix.size > 0) {
             let next = formated.find((entry) => entrySections.get(entry) === "history");
-            // Walk backward from history and repair any missing or misplaced tier. Valid placements
-            // keep their position relative to intervening template cards and their cache markers.
+            // Walk backward from history, or from the `dynamic` card's place when that comes first, and
+            // repair any missing or misplaced tier. Valid placements keep their position relative to
+            // intervening template cards and their cache markers.
             for (const entry of [...implicitPrefix].reverse()) {
                 const existing = formated.indexOf(entry);
-                const limit = next ? formated.indexOf(next) : formated.length;
+                const limit = Math.min(next ? formated.indexOf(next) : formated.length, dynamicAt ?? formated.length);
                 if (existing === -1 || existing >= limit) {
-                    if (existing !== -1) formated.splice(existing, 1);
+                    if (existing !== -1) {
+                        formated.splice(existing, 1);
+                        shiftDynamic(existing, -1);
+                    }
                     const earlierPrefix = formated.findLastIndex(
                         (chat, index) => index < limit && implicitPrefix.has(chat),
                     );
                     const insertAt =
                         earlierPrefix !== -1
                             ? earlierPrefix + 1
-                            : next
+                            : next || dynamicAt !== null
                               ? limit
                               : volatilePlace(formated, provenanceOf, latestUserSource);
                     entrySections.set(entry, "memory");
                     formated.splice(insertAt, 0, entry);
+                    shiftDynamic(insertAt, 1);
                 }
                 next = entry;
             }
@@ -3001,20 +3031,28 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             content: parse(depthPrompt.prompt, { chatRef: chatTarget, chara: currentChar }),
         };
         entrySections.set(entry, "static");
+        // Counted from the end of the prompt without the dynamic text; on the `dynamic` card's place it
+        // goes in front of that text.
         formated.splice(formated.length - depthPrompt.depth, 0, entry);
+        shiftDynamic(formated.indexOf(entry), 1);
     }
 
+    /** Where the next piece of dynamic text goes: the `dynamic` card's place, else `volatilePlace`. */
+    const dynamicPlace = () => dynamicAt ?? volatilePlace(formated, provenanceOf, latestUserSource);
     if (lorePlaced?.tail) {
-        // Before volatile memory is placed at the same spot, so the order is lore, memory, user turn.
-        // It is no memory entry, and never removable: the card's entries are not either.
+        // Before volatile memory is placed at the same spot, so the order is lore, memory, then what
+        // follows (the user turn at `volatilePlace`). It is no memory entry, and never removable: the
+        // card's entries are not either.
         entrySections.set(lorePlaced.tail, "volatile");
-        formated.splice(volatilePlace(formated, provenanceOf, latestUserSource), 0, lorePlaced.tail);
+        const at = dynamicPlace();
+        formated.splice(at, 0, lorePlaced.tail);
+        shiftDynamic(at, 1);
     }
 
     if (memoryVolatile) {
         memoryEntries.add(memoryVolatile);
         entrySections.set(memoryVolatile, "volatile");
-        formated.splice(volatilePlace(formated, provenanceOf, latestUserSource), 0, memoryVolatile);
+        formated.splice(dynamicPlace(), 0, memoryVolatile);
     }
 
     // With protected entries, an entry `editRequest` returns stays removable only when it is one the

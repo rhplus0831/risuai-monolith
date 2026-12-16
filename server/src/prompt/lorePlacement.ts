@@ -7,9 +7,10 @@ import { DEFAULT_PLACEMENT_POLICY, lineHash } from "./memory/structured/placemen
 /**
  * Where the lorebook entries of a `lorebook` card go when `PromptSettings.loreCacheMode` is in effect.
  * A keyword that turns an entry on or off changes the card, and with it everything a provider cached
- * after the card. Entries that can come and go are therefore sent in one entry right before the latest
- * user turn (the tail), where a change costs only their own tokens. `"snapshot"` also keeps the card
- * as the last send built it, entries that turned off included, until the cache is lost anyway.
+ * after the card. Entries that can come and go are therefore sent in one entry (the tail) at the
+ * template's `dynamic` card, or without one right before the latest user turn, where a change costs
+ * only their own tokens. `"snapshot"` also keeps the card as the last send built it, entries that
+ * turned off included, until the cache is lost anyway.
  *
  * The placement functions are pure: none reads or writes state, and no entry is rendered here, since
  * rendering spends the job's CBS allowance and assembly rendered each once. The one piece of state is
@@ -50,7 +51,7 @@ export type LoreSplit = {
     card: OpenAIChat[];
     /** The entries taken out of the card, in their original order. `tail` carries their text. */
     moved: OpenAIChat[];
-    /** The entry to send right before the latest user turn; null when no moved entry has text. */
+    /** The entry to send apart from the card; null when no moved entry has text. */
     tail: OpenAIChat | null;
 };
 
@@ -267,7 +268,7 @@ export type LoreSnapshotPlacement = {
     card: OpenAIChat[];
     /** The slots' entries in `card` that are not active on this send. */
     retained: OpenAIChat[];
-    /** The entry to send right before the latest user turn; null when nothing in the tail has text. */
+    /** The entry to send apart from the card; null when nothing in the tail has text. */
     tail: OpenAIChat | null;
     /** This send's slots and tail, to commit once its reply succeeded. */
     next: Pick<LoreSnapshot, "slots" | "tail">;

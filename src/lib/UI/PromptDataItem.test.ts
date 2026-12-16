@@ -86,6 +86,7 @@ describe("PromptDataItem", () => {
             "postEverything",
             "chatML",
             "cache",
+            "dynamic",
         ];
         for (const customChainOfThought of [false, true]) {
             const target = render({ promptSettings: { customChainOfThought, sendChatAsSystem: false } });

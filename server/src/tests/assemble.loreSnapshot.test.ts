@@ -396,4 +396,17 @@ describe("lorebook snapshot assembly", () => {
         expect(result.formated).toStrictEqual(off.formated);
         expect(result.report).toStrictEqual(off.report);
     });
+
+    it("keeps the card between sends without a user turn when a dynamic card takes the tail", async () => {
+        const { send, chat } = conversation([mist, cloud], {
+            template: [card, CHAT_CARD, { type: "dynamic" }],
+        });
+        chat.message[0].role = "char";
+        const first = await send("fog");
+        expect(first.texts).toEqual(["Mist", "Hi!", "fog"]);
+        expect(first.cache).toMatchObject({ mode: "snapshot", reason: "initial" });
+        const second = await send("rain");
+        expect(second.texts).toEqual(["Mist", "Hi!", "rain", tail("Cloud")]);
+        expect(second.cache).not.toHaveProperty("reason");
+    });
 });

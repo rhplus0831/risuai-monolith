@@ -1485,7 +1485,10 @@ export interface StructuredMemorySettings {
     threadReminderTurns: number;
     /** Makes at most one chapter when a detached writer finishes recording its windows. Defaults to false. */
     chapterAuto: boolean;
-    /** The memory card's volatile part goes right before the latest user message, the stable part stays. */
+    /**
+     * The memory card's volatile part goes to the prompt template's `dynamic` card, else right before
+     * the latest user message; the stable part stays.
+     */
     volatileBeforeLastUser: boolean;
 }
 

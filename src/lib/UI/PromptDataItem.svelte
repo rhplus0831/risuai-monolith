@@ -33,6 +33,7 @@
         "postEverything",
         "chatML",
         "cache",
+        "dynamic",
         "cot",
     ];
 
@@ -113,6 +114,8 @@
                 return "chatML";
             case "cache":
                 return language.cachePoint;
+            case "dynamic":
+                return language.promptEditor.types.dynamic;
             case "cot":
                 return language.cot;
         }
@@ -210,6 +213,9 @@
         }
         if (promptItem.type === "chatML") {
             return "ChatML";
+        }
+        if (promptItem.type === "dynamic") {
+            return language.promptEditor.types.dynamic;
         }
         return "";
     }
@@ -417,6 +423,9 @@
                 <OptionInput value="assistant">{language.character}</OptionInput>
                 <OptionInput value="system">{language.systemPrompt}</OptionInput>
             </SelectInput>
+        {/if}
+        {#if promptItem.type === "dynamic"}
+            <span class="mt-2 text-sm text-textcolor2" data-dynamic-help>{language.promptEditor.dynamicHelp}</span>
         {/if}
         {#if promptItem.type === "chat"}
             {#if promptItem.rangeStart !== -1000}

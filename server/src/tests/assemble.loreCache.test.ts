@@ -16,6 +16,7 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 const card: PromptItem = { type: "lorebook" };
+const dynamic: PromptItem = { type: "dynamic" };
 const template = [card, CHAT_CARD];
 const split = { loreCacheMode: "split" };
 const question = { chatId: "u", data: "bell" };
@@ -128,6 +129,7 @@ describe("lorebook prompt cache", () => {
         ["no chat", [card]],
         ["lorebook after the first chat", [CHAT_CARD, card, CHAT_CARD]],
         ["a cache point", [card, CHAT_CARD, { type: "cache", name: "Manual", depth: 1, role: "all" }]],
+        ["a dynamic card in front of the lorebook", [dynamic, card, CHAT_CARD, dynamic]],
     ];
 
     async function expectOff(options: Partial<Options>) {
@@ -158,6 +160,53 @@ describe("lorebook prompt cache", () => {
     it("acts as Off when no user message exists or the chat range omits it", async () => {
         await expectOff({ messages: [{ ...question, role: "char" }] });
         await expectOff({ template: [card, { type: "chat", rangeStart: 0, rangeEnd: -1 }] });
+    });
+
+    describe("with a dynamic card", () => {
+        const rule = (text: string): PromptItem => ({ type: "plain", type2: "normal", role: "system", text });
+        const beforeLast: PromptItem = { type: "chat", rangeStart: 0, rangeEnd: -1 };
+        const last: PromptItem = { type: "chat", rangeStart: -1, rangeEnd: "end" };
+        const send = (template: PromptItem[], options: Partial<Options> = {}, entries = [keyword, tower]) =>
+            assembly(entries, { template, messages: [{ chatId: "m", data: "Where?" }, question], ...options }).run();
+
+        it.each([
+            ["in front of the history", [card, dynamic, CHAT_CARD], ["Tower", tail, "Hi!", "Where?", "bell"]],
+            ["between two chat cards", [card, beforeLast, dynamic, last], ["Tower", "Hi!", "Where?", tail, "bell"]],
+            ["behind the history", [card, CHAT_CARD, dynamic], ["Tower", "Hi!", "Where?", "bell", tail]],
+            [
+                "at the first of two",
+                [card, dynamic, CHAT_CARD, dynamic, rule("End")],
+                ["Tower", tail, "Hi!", "Where?", "bell", "End"],
+            ],
+        ])("sends the tail %s, counted once", async (_name, template, expected) => {
+            const { texts, report } = await send(template);
+            expect(texts).toEqual(expected);
+            expect(report.lore.cache).toEqual({ mode: "split", card: 8, retained: 0, tail: tail.length + 3 });
+            expect(report.sections.find((row) => row.kind === "lorebook")?.tokens).toBe(8 + tail.length + 3);
+        });
+
+        it("sends the tail although the chat range omits the user turn", async () => {
+            const { texts, report } = await send([card, beforeLast, dynamic]);
+            expect(texts).toEqual(["Tower", "Hi!", "Where?", tail]);
+            expect(report.lore.cache).toMatchObject({ mode: "split", tail: tail.length + 3 });
+        });
+
+        it("keeps the system entries on its sides apart with and without a tail, and only at the first one", async () => {
+            const template = [card, rule("A"), dynamic, rule("B"), dynamic, rule("C"), CHAT_CARD];
+            expect((await send(template)).texts.slice(0, 3)).toEqual(["Tower\n\nA", tail, "B\n\nC"]);
+            expect((await send(template, {}, [tower])).texts.slice(0, 2)).toEqual(["Tower\n\nA", "B\n\nC"]);
+        });
+
+        // The depth counts from the end of the prompt without the tail, as it does without the card.
+        it.each([
+            [0, ["Tower", "Hi!", "Where?", tail, "bell", "Depth"]],
+            [1, ["Tower", "Hi!", "Where?", "Depth", tail, "bell"]],
+            [2, ["Tower", "Hi!", "Depth", "Where?", tail, "bell"]],
+        ])("stays in its place with a character depth prompt at %i", async (depth, expected) => {
+            const character = { depth_prompt: { depth, prompt: "Depth" } };
+            expect((await send([card, beforeLast, dynamic, last], { character })).texts).toEqual(expected);
+            expect((await send([card, CHAT_CARD], { character })).texts).toEqual(expected);
+        });
     });
 
     it("keeps forced and unconditional lore in the card and moves gated or linked lore to the tail", async () => {
@@ -256,30 +305,39 @@ describe("lorebook prompt cache", () => {
         expect(markers.at(-1)).toBeLessThan(formated.length - 2);
     });
 
-    it("puts one tail before volatile Structured Memory and the latest user", async () => {
-        const memory = selectOnlyJob.structuredMemory;
-        const { formated } = await assembly([keyword], {
-            template: [card, { type: "memory" }, CHAT_CARD],
-            hypaV3: true,
-            maxContext: 4000,
-            db: { memoryAlgorithmType: "structuredMemory" },
-            memoryJob: {
-                ...selectOnlyJob,
-                structuredMemory: {
-                    ...memory,
-                    records: () => ({
-                        ...memory.records(),
-                        threads: [{ id: "task", title: "Find the key", who: [], state: "open" }],
-                    }),
+    it.each([
+        ["the latest user", [card, { type: "memory" }, CHAT_CARD], ["Hi!", "tail", "memory", "bell"]],
+        [
+            "the history at a dynamic card",
+            [card, { type: "memory" }, dynamic, CHAT_CARD],
+            ["tail", "memory", "Hi!", "bell"],
+        ],
+    ] satisfies [string, PromptItem[], string[]][])(
+        "puts one tail before volatile Structured Memory and %s",
+        async (_name, template, expected) => {
+            const memory = selectOnlyJob.structuredMemory;
+            const { formated } = await assembly([keyword], {
+                template,
+                hypaV3: true,
+                maxContext: 4000,
+                db: { memoryAlgorithmType: "structuredMemory" },
+                memoryJob: {
+                    ...selectOnlyJob,
+                    structuredMemory: {
+                        ...memory,
+                        records: () => ({
+                            ...memory.records(),
+                            threads: [{ id: "task", title: "Find the key", who: [], state: "open" }],
+                        }),
+                    },
                 },
-            },
-        }).run();
-        expect(formated.slice(-3)).toMatchObject([
-            { role: "system", content: tail },
-            { role: "system", content: expect.stringContaining("Find the key") },
-            { role: "user", content: "bell" },
-        ]);
-    });
+            }).run();
+            const content: Record<string, unknown> = { tail, memory: expect.stringContaining("Find the key") };
+            expect(formated.slice(-4).map((entry) => entry.content)).toEqual(
+                expected.map((part) => content[part] ?? part),
+            );
+        },
+    );
 
     it("counts the card and one trimmed, ordered, wrapped tail in the lorebook section", async () => {
         const { run, host } = assembly([

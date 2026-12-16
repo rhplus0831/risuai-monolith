@@ -190,7 +190,7 @@ Pages live in `src/lib/Setting/Pages/`.
 - `PromptSettings.svelte` expands or collapses all rows (Ctrl+Alt+O) and opens each added row. A preset switch clears
   `openedItemIndices`. The toolbar lists every `itemDefaults` type. The row selector filters `cot` by the preset's
   `promptSettings.customChainOfThought`. Add types to `itemDefaults` (checked by `satisfies`),
-  `language.promptEditor.types` and the row's `ALL_PROMPT_TYPES` and `typeLabel`.
+  `language.promptEditor.types` and the row's `ALL_PROMPT_TYPES`, `typeLabel` and `getName`.
 - The Template tab runs `templateCheck` and counts both token totals only while visible. The Settings tab skips both,
   including inline under Others. `PromptPresetSettings.svelte` counts the three legacy prompts separately when visible
   without a template. Its `trackTokens` tracks CBS changes. See [Limitations](#limitations) for template counts.

@@ -329,8 +329,9 @@ export type ContextReport = {
             /** The part of `card` taken by entries that are not active on this send; 0 for `"split"`. */
             retained: number;
             /**
-             * Tokens of the one entry right before the latest user turn that holds the other
-             * card-bound entries, its wrapper included; 0 when no such entry was sent.
+             * Tokens of the one entry sent apart from the card (at the template's `dynamic` card, else
+             * right before the latest user turn) that holds the other card-bound entries, its wrapper
+             * included; 0 when no such entry was sent.
              */
             tail: number;
             /** Why the card was built anew on this send; absent when it was not (`"split"` never sets it). */

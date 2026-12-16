@@ -294,6 +294,14 @@ describe("templateCheck", () => {
         ]);
     });
 
+    it("warns only about a second dynamic entry", () => {
+        const dynamic = item({ type: "dynamic" });
+        expect(templateCheck({ promptTemplate: [...complete, dynamic] })).toEqual([]);
+        expect(templateCheck({ promptTemplate: [...complete, dynamic, dynamic] })).toEqual([
+            "Multiple dynamic content entries found, only the first one is used",
+        ]);
+    });
+
     it("reports chat ranges whose start and end do not pair up, ignoring the -1000 sentinel and the 0 start", () => {
         const warnings = templateCheck({
             promptTemplate: [

@@ -314,12 +314,16 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   [Lore matching](#lore-matching) uses the captured chat and its card. Memory owns its token accounting.
 - Assembly keeps static, history, memory-card and volatile-memory entries apart. `pushPrompts` merges system entries
   only within one section, never across a `cachePoint`, and never merges a Structured Memory `longTerm` entry with a
-  `midTerm` entry. The latest user turn starts its own entry, so the lore tail, then volatile Structured Memory, land
-  right before it. With automatic cache points, history entries do not merge at all.
+  `midTerm` entry. The latest user turn starts its own entry, so dynamic text can land right before it. With automatic
+  cache points, history entries do not merge at all.
 - `promptSettings.loreCacheMode` applies only with the preset's own template when `loreCacheApplies`
   (`shared/prompt.ts`) holds. `split` moves card-bound `system` entries that are not both `constant` and `cacheable` to
-  one `<Active Lorebook Entries>` entry (`splitLore`), placed as `volatile` at `volatilePlace`. A prompt without a user
-  turn sends the whole card. Card and tail count in `lorebook` before history trimming.
+  one `<Active Lorebook Entries>` entry (`splitLore`), section `volatile`. Without a `dynamic` card, a prompt without a
+  user turn sends the whole card. Card and tail count in `lorebook` before history trimming.
+- The template's first `dynamic` card takes the lore tail, then volatile Structured Memory. Without one, both go to
+  `volatilePlace`. System entries on its two sides never merge, even on a send with no dynamic text. Implicit memory
+  prefix entries go in front of the card, and a character `depth_prompt` counts without the dynamic text. A `dynamic`
+  card in front of the `lorebook` card turns the lore cache mode off: the snapshot's prefix hash would miss that text.
 - `snapshot` resends the card the last successful send built (`composeLoreSnapshot`): slots keyed by an activation-field
   hash, entries now off rendered again from their content, new entries in the tail. `loreSnapshotReasons` finds
   `initial`, `expired`, `entryChanged` and `overBudget` before the count. `memoryRebuilt` and `prefixChanged` rebuild
@@ -445,6 +449,9 @@ lore.
   are off before a missing user turn is known, so near a full context such a prompt can keep fewer or more messages than
   with the setting off, or fail where off fits. Decision: Lorebook Prompt Cache D2 and D4
   ([archive](../archived-plan/README.md)).
+- A `dynamic` card is obeyed wherever the template has it. In front of the history, its changes cost the cache of all of
+  it. A manual `cache` card that marks an entry behind it covers changing text. Behind an assistant prefill, it ends the
+  prefill on sends with dynamic text. Decision: the block marks the place (owner, 2026-12-16).
 - `snapshot` keeps an entry after its keyword is gone until a rebuild. A late rebuild can add tokens after the trim.
   Changing a kept entry's key, comment or order rebuilds the card. A `presetChain` switch that changes the prompt before
   the card rebuilds it. Decision: Lorebook Prompt Cache D5 and D7 ([archive](../archived-plan/README.md)).

@@ -520,8 +520,8 @@ export const languageEnglish = {
             "- Only the main model's connection applies.\n\n" +
             "A value that is too short can break a cache that is still alive, while one that is too long only misses a free rebuild. When unsure, a longer value is safer.",
         loreCacheMode:
-            "Sends keyword lorebook entries right before the latest message, so the cached part of the prompt stays the same when keywords turn entries on or off. Always-active entries stay in the template's Lorebook item.\n\n" +
-            "Snapshot keeps the whole Lorebook item as it was last built, so only newly active entries go before the latest message. It is rebuilt when the cache is likely gone anyway, and it can keep an entry in the prompt after its keyword is gone, until the next rebuild.\n\n" +
+            "Sends keyword lorebook entries right before the latest message, or to the template's Dynamic Content item if it has one, so the cached part of the prompt stays the same when keywords turn entries on or off. Always-active entries stay in the template's Lorebook item.\n\n" +
+            "Snapshot keeps the whole Lorebook item as it was last built, so only newly active entries are moved. It is rebuilt when the cache is likely gone anyway, and it can keep an entry in the prompt after its keyword is gone, until the next rebuild.\n\n" +
             "Moved entries read as more recent to the model. Claude models cache only with Automatic Cache Point on, so without it this setting saves nothing there.",
         halfStreaming:
             "Requests streaming in the background even when Response Streaming is off, so the progress window can show token count and speed while still revealing the reply only once complete.\n\n" +
@@ -2562,8 +2562,8 @@ export const languageEnglish = {
         loreWarnOff: "Don't warn or stop sends in this chat",
         loreWarnOn: "Warn and stop sends in this chat again",
         loreWarnOffNote: "Lorebook warnings and send pauses are off for this chat.",
-        loreTail: "Sent before the latest message",
-        loreTailHelp: "Lorebook entries moved before the latest message to keep the prompt cache.",
+        loreTail: "Sent separately",
+        loreTailHelp: "Lorebook entries sent apart from the Lorebook item to keep the prompt cache.",
         loreRetained: "Inactive, kept for the cache",
         loreRetainedHelp: "Lorebook entries that are not active now but stay in the prompt to keep its cache.",
         memoryKinds: {
@@ -4620,7 +4620,7 @@ export const languageEnglish = {
             },
             volatileBeforeLastUser: "Place dynamic memory before latest message",
             volatileBeforeLastUserHelp:
-                "Moves memory that changes each turn right before your latest message so earlier prompt content stays stable.",
+                "Moves memory that changes each turn right before your latest message so earlier prompt content stays stable. With a Dynamic Content item in the prompt template, it goes there instead.",
             screeningRefusal: "Refusal phrases to skip",
             screeningFormat: "Format-error phrases to skip",
             screeningPlaceholder: "One phrase per line",
@@ -5324,7 +5324,7 @@ export const languageEnglish = {
         split: "Separate keyword entries",
         snapshot: "Snapshot",
         noEffect:
-            "No effect with this template. It needs exactly one Lorebook item, placed before the Chat item, and no Cache Point item.",
+            "No effect with this template. It needs exactly one Lorebook item, placed before the Chat item and any Dynamic Content item, and no Cache Point item.",
     },
     fetchLogConsent: "Plugin {} wants to read request logs, which may include sensitive information.\n\nAllow this?",
     getFullDatabaseConsent:
@@ -5470,7 +5470,10 @@ export const languageEnglish = {
             authornote: "Author's Note",
             chatML: "ChatML",
             cache: "Cache Point",
+            dynamic: "Dynamic Content",
         },
+        dynamicHelp:
+            "Holds what changes every send: lorebook entries moved by Lorebook prompt cache and Structured Memory's dynamic memory. Without this item they go right before the latest message; to keep that, split the Chat item around this one (range 0 to -1, then -1 to the chat end).",
     },
     loreBulk: {
         select: "Select",

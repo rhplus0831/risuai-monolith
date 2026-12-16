@@ -19,6 +19,7 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
     let startRanges: number[] = [];
     let hasDescription = false;
     let hasLorebook = false;
+    let dynamicItems = 0;
     let reachEnd = false;
 
     for (let i = 0; i < temp.length; i++) {
@@ -45,6 +46,8 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
             hasDescription = true;
         } else if (c.type === "lorebook") {
             hasLorebook = true;
+        } else if (c.type === "dynamic") {
+            dynamicItems++;
         }
     }
 
@@ -71,6 +74,9 @@ export function templateCheck(db: { promptTemplate?: PromptItem[] }) {
     }
     if (!hasLorebook) {
         warnings.push("No lorebook entry found");
+    }
+    if (dynamicItems > 1) {
+        warnings.push("Multiple dynamic content entries found, only the first one is used");
     }
     if (!reachEnd) {
         warnings.push('No chat entry found with range end set to "Until chat end"');

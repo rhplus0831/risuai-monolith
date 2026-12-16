@@ -31,8 +31,9 @@ import {
  * The memory card: a stable part and a volatile part, in that order, each one text the prompt can place
  * on its own. When `volatileBeforeLastUser` is on, items are placed by their output `tier`: `longTerm`
  * then `midTerm` blocks follow the rule header in `stable`, while `dynamic` items (and items with no
- * explicit tier) go to `volatile` before the latest user message. When `volatileBeforeLastUser` is off,
- * required pages and recent flow stay in `stable` and the remaining lanes go to `volatile`.
+ * explicit tier) go to `volatile`, which the prompt places at the template's `dynamic` card, else before
+ * the latest user message. When `volatileBeforeLastUser` is off, required pages and recent flow stay in
+ * `stable` and the remaining lanes go to `volatile`.
  *
  * - Current-point anchor: placed at the end of the volatile part (never in `stable`) when `currentTurn`
  *   and/or `storyDate` is supplied. Each dated event carries its own absolute story date, and flow/event

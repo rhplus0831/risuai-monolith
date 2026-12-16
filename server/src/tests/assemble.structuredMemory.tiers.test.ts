@@ -1747,4 +1747,38 @@ describe("structured memory raw history buffer and final token recheck", () => {
         expect(text.indexOf("Harbor archivist")).toBeLessThan(text.indexOf("Unlocks the floodgate control room"));
         expect(text).not.toContain(fiveMessages[0].data);
     });
+
+    const history = fiveMessages.map(({ data }) => data);
+    it.each([
+        {
+            name: "in front of the history",
+            template: [plainCard("Stable rules"), { type: "dynamic" as const }, CHAT_CARD],
+            rest: history,
+        },
+        {
+            name: "between two chat cards",
+            template: [plainCard("Stable rules"), chatRange(0, -1), { type: "dynamic" as const }, chatRange(-1, "end")],
+            rest: history,
+            before: 4,
+        },
+        {
+            name: "behind a chat card that selects nothing",
+            template: [plainCard("Stable rules"), chatRange(0, 0), { type: "dynamic" as const }],
+            rest: [],
+        },
+    ])("sends volatile memory at a dynamic card $name, behind the implicit prefix tiers", async (row) => {
+        const { texts, formated } = await runRanges(row.template);
+        const before = row.before ?? 0;
+        expect(texts).toEqual([
+            "Stable rules",
+            expect.stringContaining("Harbor archivist"),
+            expect.stringContaining("Unlocks the floodgate control room"),
+            ...row.rest.slice(0, before),
+            expect.stringContaining("Inspecting the sluice gate"),
+            ...row.rest.slice(before),
+        ]);
+        // No automatic marker covers the volatile entry or anything behind it.
+        expect(markedIndexes(formated).filter((index) => index >= 3 + before)).toEqual([]);
+        expect(markedIndexes(formated).slice(0, 2)).toEqual([0, 1]);
+    });
 });

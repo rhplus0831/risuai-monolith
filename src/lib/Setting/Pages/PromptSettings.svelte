@@ -44,6 +44,7 @@
         authornote: { type: "authornote", defaultText: "", role2: "system" },
         chatML: { type: "chatML", text: "" },
         cache: { type: "cache", name: "", depth: 1, role: "all" },
+        dynamic: { type: "dynamic" },
     } satisfies { [Type in PromptItem["type"]]: PromptItem & { type: Type } };
     const itemTypes = Object.keys(itemDefaults) as PromptItem["type"][];
     /** Shown beside the collapsed OOC toggle section's name; stale keys count, as they are still sent. */
