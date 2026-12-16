@@ -449,16 +449,21 @@ describe("the popover", () => {
         expect(opened.querySelector("[data-context-meter-other]")).toBeNull();
     });
 
-    it("shows only positive tail and retained token counts in the lore row", async () => {
+    it("shows the lore tail in the dynamic section and retained tokens in the lore row, each only when positive", async () => {
         const s = language.contextUsage;
         const withCache = (cache: NonNullable<ContextReport["lore"]["cache"]>) =>
             report({ lore: { ...report().lore, active: 2, budget: 100, budgetUsed: 75, cache } });
         install([reply("m1", { context: withCache({ mode: "split", card: 45, retained: 0, tail: 62 }) })]);
         render();
-        const block = (await openPanel()).querySelector("[data-context-meter-lore]")!;
-        const line = (kind: string) =>
-            block.querySelector(`[data-context-meter-lore-${kind}]`)?.textContent?.replace(/\s+/g, " ").trim();
-        expect(line("tail")).toBe(`${s.loreTail} ${s.tokens("62")}`);
+        const opened = await openPanel();
+        const line = (kind: "tail" | "retained") =>
+            opened
+                .querySelector(`[data-context-meter-${kind === "tail" ? "dynamic" : "lore"}]`)
+                ?.querySelector(`[data-context-meter-lore-${kind}]`)
+                ?.textContent?.replace(/\s+/g, " ")
+                .trim();
+        expect(line("tail")).toBe(`${s.sections.lorebook} ${s.tokens("62")}`);
+        expect(opened.querySelectorAll("[data-context-meter-lore-tail]")).toHaveLength(1);
         expect(line("retained")).toBeUndefined();
 
         const showRetained = (tail: number) => {
@@ -467,7 +472,7 @@ describe("the popover", () => {
             flushSync();
         };
         showRetained(30);
-        expect(line("tail")).toBe(`${s.loreTail} ${s.tokens("30")}`);
+        expect(line("tail")).toBe(`${s.sections.lorebook} ${s.tokens("30")}`);
         expect(line("retained")).toBe(`${s.loreRetained} ${s.tokens("18")}`);
         showRetained(0);
         expect(line("tail")).toBeUndefined();

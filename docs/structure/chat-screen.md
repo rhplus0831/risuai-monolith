@@ -57,6 +57,9 @@ message jumps, navigation, greeting controls and screenshot export.
 - Opening the popover on a Structured Memory report reads titles with `readStructuredMemoryContents`
   (`omitWriter: true`). The meter and Preview share
   [MemoryManifest](structured-memory/read.md#page-selection-and-slot-reports).
+- `dynamicSection` sizes the text sent apart because it can change every send: `lore.cache.tail` plus
+  [`memory.dynamic`](structured-memory/read.md#state). Both are already in the section rows. A Structured Memory report
+  without `memory.dynamic` shows no total.
 
 ## Flows
 

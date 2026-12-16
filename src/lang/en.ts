@@ -2491,6 +2491,9 @@ export const languageEnglish = {
         otherHelp:
             "Difference between the section sum and final input tokens (from merging, trimming, or continue text).",
         approximate: "≈ The breakdown is approximate: the prompt was rewritten or an entry could not be traced.",
+        dynamicHelp:
+            "Lorebook and memory text sent apart because it can change on every send, so it is usually not cached.",
+        dynamicIncluded: "Already counted in the sections above",
         groups: {
             fixed: "Fixed",
             fixedRest: "Other fixed",
@@ -2562,7 +2565,6 @@ export const languageEnglish = {
         loreWarnOff: "Don't warn or stop sends in this chat",
         loreWarnOn: "Warn and stop sends in this chat again",
         loreWarnOffNote: "Lorebook warnings and send pauses are off for this chat.",
-        loreTail: "Sent separately",
         loreTailHelp: "Lorebook entries sent apart from the Lorebook item to keep the prompt cache.",
         loreRetained: "Inactive, kept for the cache",
         loreRetainedHelp: "Lorebook entries that are not active now but stay in the prompt to keep its cache.",

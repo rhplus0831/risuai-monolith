@@ -1820,6 +1820,8 @@ export const languageKorean = {
         otherLine: (signed: string) => `집계 차이: ${signed} 토큰`,
         otherHelp: "섹션 합계와 최종 입력 토큰의 차이입니다(메시지 병합·정리·이어쓰기 처리 등으로 발생).",
         approximate: "≈ 근사치 내역입니다: 프롬프트가 후처리로 재작성되었거나 일부 항목을 추적할 수 없었습니다.",
+        dynamicHelp: "전송할 때마다 바뀔 수 있어 따로 보내는 로어북과 메모리 내용입니다. 보통 캐시되지 않습니다.",
+        dynamicIncluded: "위 섹션별 토큰에 이미 포함됨",
         groups: {
             fixed: "고정 영역",
             fixedRest: "그 외 고정 영역",
@@ -1887,7 +1889,6 @@ export const languageKorean = {
         loreWarnOff: "이 채팅에서 경고 및 전송 중단 끄기",
         loreWarnOn: "이 채팅에서 경고 및 전송 중단 다시 켜기",
         loreWarnOffNote: "이 채팅에서는 로어북 제외 경고와 전송 중단이 꺼져 있습니다.",
-        loreTail: "따로 전송",
         loreTailHelp: "프롬프트 캐시를 유지하려고 로어북 자리와 따로 보낸 로어북 항목입니다.",
         loreRetained: "비활성, 캐시 유지용",
         loreRetainedHelp: "지금은 활성화되지 않았지만 프롬프트 캐시를 유지하려고 남겨 둔 로어북 항목입니다.",

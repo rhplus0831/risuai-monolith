@@ -3448,6 +3448,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             memoryRun,
             memoryTagHolders,
             hadMemoryEntries: memoryEntries.size > 0,
+            entrySections,
+            memoryVolatilePlaced: memoryVolatile !== null,
             lore: lorepmt,
             ...(lorePlaced
                 ? {
@@ -3814,6 +3816,10 @@ function buildContextReport(arg: {
     /** Each manifest item's entries that held its tag or fragment tags (`takeItemTags`), by item index. */
     memoryTagHolders: readonly MemoryItemTagHolders[] | null;
     hadMemoryEntries: boolean;
+    /** Each entry's prompt section; `traceEditedEntries` carries it to the entries `editRequest` returned. */
+    entrySections: ReadonlyMap<OpenAIChat, PromptSection>;
+    /** Whether Structured Memory's volatile card part was placed apart from the history on this send. */
+    memoryVolatilePlaced: boolean;
     lore: LoreActivation;
     /** How the lore cache setting placed the card-bound entries; absent when it did not take effect. */
     loreCache?: NonNullable<ContextReport["lore"]["cache"]>;
@@ -3825,6 +3831,10 @@ function buildContextReport(arg: {
     let memoryTokens = 0;
     let tracedMemorySurvives = false;
     let untracedMemory = false;
+    // Structured Memory's volatile part: a traced memory entry in the `volatile` section. The lore
+    // cache's tail shares that section but carries no memory provenance.
+    let memoryDynamicTokens = 0;
+    let memoryDynamicSurvives = false;
     for (const chat of arg.formated) {
         const provenance = arg.provenanceOf(chat);
         if (!provenance) {
@@ -3839,7 +3849,12 @@ function buildContextReport(arg: {
                 untracedMemory = true;
             } else {
                 tracedMemorySurvives = true;
-                memoryTokens += arg.recheckTokens.get(chat) ?? 0;
+                const tokens = arg.recheckTokens.get(chat) ?? 0;
+                memoryTokens += tokens;
+                if (arg.entrySections.get(chat) === "volatile") {
+                    memoryDynamicSurvives = true;
+                    memoryDynamicTokens += tokens;
+                }
             }
         }
     }
@@ -3981,6 +3996,10 @@ function buildContextReport(arg: {
         report.memory = {
             kind: arg.memoryRun.kind,
             tokens: memoryTokens,
+            // A placed volatile part that left no traced entry (a hook rewrote or removed it) has no count.
+            ...(arg.memoryRun.kind === "structuredMemory" && (!arg.memoryVolatilePlaced || memoryDynamicSurvives)
+                ? { dynamic: memoryDynamicTokens }
+                : {}),
             ...(arg.memoryRun.budget !== undefined ? { budget: arg.memoryRun.budget } : {}),
             ...(budgetReduced.length > 0
                 ? {

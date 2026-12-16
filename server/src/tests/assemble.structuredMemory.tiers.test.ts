@@ -14,6 +14,7 @@ import type { MemoryRecords } from "../prompt/memory/structured/step.ts";
 import {
     CHAT_CARD,
     contextAssembly,
+    countPromptTokens,
     type Entry,
     fiveMessages,
     type Options,
@@ -712,6 +713,7 @@ describe("split character fragment verification, context reports, and preview in
             expect(parsedDropVolatile).not.toBeNull();
             expect(cardStage(parsedDropVolatile!)).toEqual({ stage: "card", reason: "partial" });
             expect(parsedDropVolatile!.memory?.coverage).toBe("unknown");
+            expect(parsedDropVolatile!.memory).not.toHaveProperty("dynamic");
             const adaDropVolatile = parsedDropVolatile!.memory!.items!.find(({ id }) => id === "ada")!;
             expect(adaDropVolatile.verified).toBe(false);
             expect(adaDropVolatile.slots?.included).toEqual(["identity", "abilities", "inventory"]);
@@ -759,12 +761,48 @@ describe("split character fragment verification, context reports, and preview in
             expect(droppedAll.memoryBlock).toEqual([]);
             const parsedDropAll = parseContextReport(droppedAll.report);
             expect(parsedDropAll).not.toBeNull();
+            expect(parsedDropAll!.memory).not.toHaveProperty("dynamic");
             expect(cardStage(parsedDropAll!)).toEqual({ stage: "card", reason: "notVerified" });
             const adaDropAll = parsedDropAll!.memory!.items!.find(({ id }) => id === "ada")!;
             expect(adaDropAll.verified).toBe(false);
             expect(adaDropAll.slots?.included).toEqual([]);
         },
     );
+
+    it("counts the volatile card part as sent, also in a copied prompt, and gives no count once a hook rewrote it", async () => {
+        const copy = (entries: OpenAIChat[]): OpenAIChat[] => JSON.parse(JSON.stringify(entries));
+        const rewrite = (entries: OpenAIChat[]) => {
+            const entry = entries.find(({ content }) => content.includes("[m:ada#dynamic]"))!;
+            entry.content = entry.content.replace("Inspecting", "Repairing");
+            return entries;
+        };
+        const send = async (editRequest?: Options["editRequest"]) => {
+            const assembly = structuredAssembly({
+                greeting: "",
+                messages: fiveMessages,
+                records: storedRecords({ pages: [makeSplitCharacter()], stage: ["ada"] }),
+                template: [{ type: "memory" }, CHAT_CARD],
+                editRequest,
+            });
+            const { formated, texts, report } = await assembly.run();
+            // [0] longTerm memory, [1] midTerm memory, [2..5] m1..m4, [6] volatile memory, [7] m5
+            expect(texts[0]).toContain("Harbor archivist");
+            expect(texts[1]).toContain("Brass Key");
+            return { formated, sent: texts[6], memory: report.memory!, tokenizer: assembly.host.tokenizer };
+        };
+
+        for (const editRequest of [undefined, copy]) {
+            const { formated, sent, memory, tokenizer } = await send(editRequest);
+            expect(sent).toContain("Inspecting the sluice gate");
+            expect(memory.dynamic).toBe(await countPromptTokens(tokenizer, [formated[6]]));
+            expect(memory.tokens).toBe(await countPromptTokens(tokenizer, [formated[0], formated[1], formated[6]]));
+        }
+        for (const editRequest of [rewrite, (entries: OpenAIChat[]) => rewrite(copy(entries))]) {
+            const { sent, memory } = await send(editRequest);
+            expect(sent).toContain("Repairing the sluice gate");
+            expect(memory).not.toHaveProperty("dynamic");
+        }
+    });
 
     it("narrows slots.included and reports partial when final token recheck clears the stable memory entry", async () => {
         const ada = makeSplitCharacter("ada", "Ada", "always");

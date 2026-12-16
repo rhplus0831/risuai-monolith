@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { loreBook } from "../../../shared/database.ts";
+import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { activateLore } from "../../../shared/lore/activation.ts";
+import type { OpenAIChat } from "../../../shared/openai.ts";
 import { loreCacheApplies, type PromptItem } from "../../../shared/prompt.ts";
 import { assemblePrompt } from "../prompt/assemble.ts";
 import {
@@ -305,6 +307,24 @@ describe("lorebook prompt cache", () => {
         expect(markers.at(-1)).toBeLessThan(formated.length - 2);
     });
 
+    /** A Structured Memory send whose card holds one open thread, all of it volatile. */
+    const threadMemory: Partial<Options> = {
+        template: [card, { type: "memory" }, CHAT_CARD],
+        hypaV3: true,
+        maxContext: 4000,
+        db: { memoryAlgorithmType: "structuredMemory" },
+        memoryJob: {
+            ...selectOnlyJob,
+            structuredMemory: {
+                ...selectOnlyJob.structuredMemory,
+                records: () => ({
+                    ...selectOnlyJob.structuredMemory.records(),
+                    threads: [{ id: "task", title: "Find the key", who: [], state: "open" }],
+                }),
+            },
+        },
+    };
+
     it.each([
         ["the latest user", [card, { type: "memory" }, CHAT_CARD], ["Hi!", "tail", "memory", "bell"]],
         [
@@ -315,29 +335,40 @@ describe("lorebook prompt cache", () => {
     ] satisfies [string, PromptItem[], string[]][])(
         "puts one tail before volatile Structured Memory and %s",
         async (_name, template, expected) => {
-            const memory = selectOnlyJob.structuredMemory;
-            const { formated } = await assembly([keyword], {
-                template,
-                hypaV3: true,
-                maxContext: 4000,
-                db: { memoryAlgorithmType: "structuredMemory" },
-                memoryJob: {
-                    ...selectOnlyJob,
-                    structuredMemory: {
-                        ...memory,
-                        records: () => ({
-                            ...memory.records(),
-                            threads: [{ id: "task", title: "Find the key", who: [], state: "open" }],
-                        }),
-                    },
-                },
-            }).run();
+            const { formated } = await assembly([keyword], { ...threadMemory, template }).run();
             const content: Record<string, unknown> = { tail, memory: expect.stringContaining("Find the key") };
             expect(formated.slice(-4).map((entry) => entry.content)).toEqual(
                 expected.map((part) => content[part] ?? part),
             );
         },
     );
+
+    it("counts a sent tail and volatile Structured Memory apart, and never the tail as memory", async () => {
+        const copy = (entries: OpenAIChat[]): OpenAIChat[] => JSON.parse(JSON.stringify(entries));
+        for (const editRequest of [undefined, copy]) {
+            const { run, host } = assembly([keyword], { ...threadMemory, editRequest });
+            const { formated, report } = await run();
+            const [tailEntry, memoryEntry] = formated.slice(-3);
+            expect(tailEntry.content).toBe(tail);
+            expect(memoryEntry.content).toContain("Find the key");
+            expect(report.lore.cache?.tail).toBe(await host.tokenizer.tokenizeChat(tailEntry));
+            expect(report.memory?.dynamic).toBe(await host.tokenizer.tokenizeChat(memoryEntry));
+        }
+
+        // The tail is still sent when the preset keeps the whole card in one place, and with another memory.
+        const unsplit = createHypaV3Preset("Unsplit", { structured: { volatileBeforeLastUser: false } }, "unsplit");
+        const whole = await assembly([keyword], {
+            ...threadMemory,
+            db: { ...threadMemory.db, hypaV3Presets: [unsplit], hypaV3PresetId: unsplit.id },
+        }).run();
+        expect(whole.texts.slice(-2)).toEqual([tail, "bell"]);
+        expect(whole.texts.join("\n")).toContain("Find the key");
+        expect(whole.report.memory).toMatchObject({ kind: "structuredMemory", dynamic: 0 });
+        const other = await assembly([keyword], { ...threadMemory, db: {} }).run();
+        expect(other.texts.slice(-2)).toEqual([tail, "bell"]);
+        expect(other.report.memory?.kind).toBe("hypaV3");
+        expect(other.report.memory).not.toHaveProperty("dynamic");
+    });
 
     it("counts the card and one trimmed, ordered, wrapped tail in the lorebook section", async () => {
         const { run, host } = assembly([

@@ -220,6 +220,9 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - Each `laneSplit` mode ignores the other's settings. Switching preserves `laneTargets` and `laneShares` so switching
   back shows the previous values. The reply's `generationInfo.context` holds the report and its `lanes` targets.
   `generationInfo.memory` holds its [receipt](#receipts).
+- The report's `memory.dynamic` is the final token count of the `volatile` part, included in `memory.tokens`. It is 0
+  with `volatileBeforeLastUser` off, and absent in older reports or when an `editRequest` hook rewrote or removed the
+  part. See `buildContextReport` in `server/src/prompt/assemble.ts`.
 
 ## Coupling
 

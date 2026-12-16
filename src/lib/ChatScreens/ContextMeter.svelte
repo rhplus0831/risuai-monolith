@@ -186,6 +186,24 @@
     const loreWarn = $derived(report !== null && report.lore.rejectedCount > 0 && !loreWarnOff);
     // The memory's token budget was reduced to fit the last request's max context, as the server reported it.
     const budgetReduced = $derived(report?.memory?.budgetReduced ?? []);
+    /**
+     * The last request's dynamic section, the text sent apart because it can change on every send: the
+     * lore cache's tail and Structured Memory's volatile part. It reads the report's own memory, not
+     * `reportedNow`, so it still shows once the chat's memory is turned off. A Structured Memory report
+     * without `memory.dynamic` leaves the memory piece (`memory: null`) and the total unknown; other
+     * memory kinds send no such piece. Null when no piece is known to be above 0.
+     */
+    const dynamicSection = $derived.by(() => {
+        if (!report) {
+            return null;
+        }
+        const lore = report.lore.cache?.tail ?? 0;
+        const memory = report.memory?.kind === "structuredMemory" ? (report.memory.dynamic ?? null) : 0;
+        if (lore <= 0 && !(memory !== null && memory > 0)) {
+            return null;
+        }
+        return { lore, memory, total: memory === null ? null : lore + memory };
+    });
 
     type MemoryKind = NonNullable<ContextReport["memory"]>["kind"];
 
@@ -1438,6 +1456,44 @@
                     <span class="text-xs text-textcolor2">{language.contextUsage.approximate}</span>
                 {/if}
 
+                {#if dynamicSection}
+                    <div class="flex flex-col gap-1" data-context-meter-dynamic>
+                        <div class="flex justify-between gap-2 text-textcolor">
+                            <span title={language.contextUsage.dynamicHelp}>{language.promptEditor.types.dynamic}</span>
+                            {#if dynamicSection.total !== null}
+                                <span class="shrink-0 tabular-nums" data-context-meter-dynamic-total
+                                    >{language.contextUsage.tokens(fmt(dynamicSection.total))}</span
+                                >
+                            {/if}
+                        </div>
+                        {#if dynamicSection.lore > 0}
+                            <div
+                                class="flex justify-between gap-2 text-xs text-textcolor2"
+                                data-context-meter-lore-tail
+                            >
+                                <span title={language.contextUsage.loreTailHelp}
+                                    >{language.contextUsage.sections.lorebook}</span
+                                >
+                                <span class="shrink-0 tabular-nums"
+                                    >{language.contextUsage.tokens(fmt(dynamicSection.lore))}</span
+                                >
+                            </div>
+                        {/if}
+                        {#if dynamicSection.memory !== null && dynamicSection.memory > 0}
+                            <div
+                                class="flex justify-between gap-2 text-xs text-textcolor2"
+                                data-context-meter-memory-dynamic
+                            >
+                                <span>{language.contextUsage.memoryKinds.structuredMemory}</span>
+                                <span class="shrink-0 tabular-nums"
+                                    >{language.contextUsage.tokens(fmt(dynamicSection.memory))}</span
+                                >
+                            </div>
+                        {/if}
+                        <span class="text-xs text-textcolor2">{language.contextUsage.dynamicIncluded}</span>
+                    </div>
+                {/if}
+
                 {@const turns = turnCount(report, unit)}
                 {@const other = turnCount(report, unit === "user" ? "message" : "user")}
                 <div class="flex flex-col gap-1 border-t border-darkborderc pt-3" data-context-meter-history>
@@ -1610,34 +1666,18 @@
                             <span title={language.contextUsage.loreBudgetHelp}>{language.contextUsage.loreBudget}</span>
                             <span class="tabular-nums">{fmt(report.lore.budgetUsed)} / {fmt(report.lore.budget)}</span>
                         </div>
-                        {#if report.lore.cache}
-                            {@const loreCache = report.lore.cache}
-                            {#if loreCache.tail > 0}
-                                <div
-                                    class="flex justify-between gap-2 text-xs text-textcolor2"
-                                    data-context-meter-lore-tail
+                        {#if report.lore.cache && report.lore.cache.retained > 0}
+                            <div
+                                class="flex justify-between gap-2 text-xs text-textcolor2"
+                                data-context-meter-lore-retained
+                            >
+                                <span title={language.contextUsage.loreRetainedHelp}
+                                    >{language.contextUsage.loreRetained}</span
                                 >
-                                    <span title={language.contextUsage.loreTailHelp}
-                                        >{language.contextUsage.loreTail}</span
-                                    >
-                                    <span class="shrink-0 tabular-nums"
-                                        >{language.contextUsage.tokens(fmt(loreCache.tail))}</span
-                                    >
-                                </div>
-                            {/if}
-                            {#if loreCache.retained > 0}
-                                <div
-                                    class="flex justify-between gap-2 text-xs text-textcolor2"
-                                    data-context-meter-lore-retained
+                                <span class="shrink-0 tabular-nums"
+                                    >{language.contextUsage.tokens(fmt(report.lore.cache.retained))}</span
                                 >
-                                    <span title={language.contextUsage.loreRetainedHelp}
-                                        >{language.contextUsage.loreRetained}</span
-                                    >
-                                    <span class="shrink-0 tabular-nums"
-                                        >{language.contextUsage.tokens(fmt(loreCache.retained))}</span
-                                    >
-                                </div>
-                            {/if}
+                            </div>
                         {/if}
                         {#if rejected}
                             <div class="h-2 w-full overflow-hidden rounded-sm bg-darkbutton" aria-hidden="true">

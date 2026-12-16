@@ -357,6 +357,19 @@ describe("parseContextReport", () => {
         }
     });
 
+    it("accepts a Structured Memory report with or without its dynamic token count and refuses one that is no count", () => {
+        const stored = (fields: object) => ({
+            ...report(),
+            memory: { kind: "structuredMemory", tokens: 40, coverage: "covered", ...fields },
+        });
+        for (const fields of [{}, { dynamic: 0 }, { dynamic: 25 }]) {
+            expect(parseContextReport(stored(fields)), JSON.stringify(fields)).toEqual(stored(fields));
+        }
+        for (const dynamic of [-1, Number.NaN, Infinity, "25", null]) {
+            expect(parseContextReport(stored({ dynamic })), String(dynamic)).toBeNull();
+        }
+    });
+
     it("refuses a bad rejected lore list: not a list, too long, a bad name or count, a hole", () => {
         expect(parseContextReport(changed((copy) => (copy.lore.rejected = "Far kingdom")))).toBeNull();
         expect(parseContextReport(changed((copy) => (copy.lore.rejected[0].name = 7)))).toBeNull();

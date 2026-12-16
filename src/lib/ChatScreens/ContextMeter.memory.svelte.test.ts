@@ -451,6 +451,63 @@ describe("the popover", () => {
         expect(track.children).toHaveLength(3);
     });
 
+    describe("the dynamic section", () => {
+        type Memory = NonNullable<ContextReport["memory"]>;
+        const s = language.contextUsage;
+        /** A report whose lorebook tail is `tail` tokens; `memory` is the memory it was sent with. */
+        const sent = (tail: number, memory?: Pick<Memory, "kind" | "dynamic">) =>
+            report({
+                lore: { ...report().lore, cache: { mode: "split", card: 45, retained: 0, tail } },
+                memory: memory && { tokens: 300, coverage: "covered", ...memory },
+            });
+        const show = (context: ContextReport) => {
+            patchMessage(ref, "m1", { generationInfo: { context } });
+            flushSync();
+        };
+        const block = () => panel()!.querySelector("[data-context-meter-dynamic]");
+        /** The lorebook piece, the memory piece, and the total, each null while not shown. */
+        const shown = () =>
+            ["lore-tail", "memory-dynamic", "dynamic-total"].map(
+                (part) =>
+                    block()?.querySelector(`[data-context-meter-${part}]`)?.textContent?.replace(/\s+/g, " ").trim() ??
+                    null,
+            );
+        const lore = (tokens: string) => `${s.sections.lorebook} ${s.tokens(tokens)}`;
+        const structured = (tokens: string) => `${s.memoryKinds.structuredMemory} ${s.tokens(tokens)}`;
+
+        it("lists each piece above 0 with the total, and no total while the memory piece is unknown", async () => {
+            install([reply("m1", { context: sent(62, { kind: "structuredMemory", dynamic: 75 }) })]);
+            render();
+            await openPanel();
+            expect(shown()).toEqual([lore("62"), structured("75"), s.tokens("137")]);
+            const follows = (first: Element, second: Element) =>
+                (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+            expect(follows(panel()!.querySelector("[data-context-meter-sections]")!, block()!)).toBe(true);
+            expect(follows(block()!, panel()!.querySelector("[data-context-meter-history]")!)).toBe(true);
+
+            show(sent(0, { kind: "structuredMemory", dynamic: 75 }));
+            expect(shown()).toEqual([null, structured("75"), s.tokens("75")]);
+            // A reply stored before the count existed.
+            show(sent(62, { kind: "structuredMemory" }));
+            expect(shown()).toEqual([lore("62"), null, null]);
+            for (const memory of [{ kind: "structuredMemory", dynamic: 0 }, { kind: "hypaV3" }, undefined] as const) {
+                show(sent(62, memory));
+                expect(shown(), JSON.stringify(memory)).toEqual([lore("62"), null, s.tokens("62")]);
+                show(sent(0, memory));
+                expect(block(), JSON.stringify(memory)).toBeNull();
+            }
+        });
+
+        it("keeps the last request's memory piece after the chat's memory is turned off", async () => {
+            install([reply("m1", { context: sent(62, { kind: "structuredMemory", dynamic: 75 }) })]);
+            render();
+            await openPanel();
+            setMemory({ memoryMode: "structuredMemory", memoryEnabled: false });
+            expect(memoryBlock()!.dataset.contextMeterMemoryNow).toBe("off");
+            expect(shown()).toEqual([lore("62"), structured("75"), s.tokens("137")]);
+        });
+    });
+
     it("shows the HypaV3 budget row only with a budget, else the memory line, with the coverage text", async () => {
         install([reply("m1", { context: trimmed({ memory: { kind: "hypaV3", tokens: 300, coverage: "gap" } }) })]);
         render();

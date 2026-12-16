@@ -223,6 +223,15 @@ export type ContextReport = {
         /** The memory entries as sent (inner format and wrappers included); 0 when none was sent. */
         tokens: number;
         /**
+         * Structured Memory: the tokens of the card part sent apart from the history (at the template's
+         * `dynamic` card, else right before the latest user turn), as the final recheck counted it; a
+         * part of `tokens`. 0 when the send placed no such part (the preset's `volatileBeforeLastUser`
+         * is off, or the part was empty). Absent in reports written before the field, and when the part
+         * was placed but no traced volatile memory entry is in the final prompt (an `editRequest` hook
+         * rewrote or removed it).
+         */
+        dynamic?: number;
+        /**
          * HypaV3's or Structured Memory's budget as the step applied it (`resolveHypaV3Budget`): in ratio
          * mode `floor(maxContext × memoryTokensRatio)`, in token mode the preset's amount reduced to fit.
          */
@@ -331,7 +340,8 @@ export type ContextReport = {
             /**
              * Tokens of the one entry sent apart from the card (at the template's `dynamic` card, else
              * right before the latest user turn) that holds the other card-bound entries, its wrapper
-             * included; 0 when no such entry was sent.
+             * included; 0 when no such entry was sent. Counted at placement, so it does not follow later
+             * `editRequest` hook edits.
              */
             tail: number;
             /** Why the card was built anew on this send; absent when it was not (`"split"` never sets it). */
@@ -485,6 +495,7 @@ export function parseContextReport(value: unknown): ContextReport | null {
             !isRecord(memory) ||
             !oneOf(MEMORY_KINDS, memory.kind) ||
             !isCount(memory.tokens) ||
+            (memory.dynamic !== undefined && !isCount(memory.dynamic)) ||
             !oneOf(COVERAGES, memory.coverage) ||
             (memory.budget !== undefined && !isCount(memory.budget)) ||
             (memory.budgetReduced !== undefined && !isBudgetReduced(memory.budgetReduced)) ||
