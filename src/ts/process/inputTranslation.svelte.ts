@@ -40,17 +40,32 @@ type TranslationRun = {
     reverse?: ReverseDraft;
     flush?: () => void;
     send?: () => unknown;
+    /** The provider request (`deps.translate`) is in flight. */
+    translating?: boolean;
 };
 
-/** Publishes a translation only while its source, destination draft, and chat still belong to the run. */
+/**
+ * Publishes a translation only while its source, destination draft, and chat still belong to the run.
+ * `running` and `sendWaiting` (reactive) describe only the current run: its provider request is in flight
+ * (not during the debounce), and a send waits for its result. Cancelling or superseding the run clears both,
+ * and a superseded run that settles later cannot clear a newer run's state.
+ */
 export function createInputTranslation(deps: InputTranslationDependencies) {
     let active: TranslationRun | undefined;
     const reverseDrafts = deps.reverseDrafts ?? new Map<string | null, ReverseDraft>();
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
+    const shown = $state({ running: false, sendWaiting: false });
+
+    /** Mirrors the current run into the reactive state after any change to `active` or its fields. */
+    function publish() {
+        shown.running = active?.translating === true;
+        shown.sendWaiting = active?.send !== undefined;
+    }
 
     function cancel() {
         const previous = active;
         active = undefined;
+        publish();
         previous?.flush?.();
         previous?.controller.abort();
     }
@@ -90,7 +105,10 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         if (pair && pair.source === draft.translate && pair.destination === before) {
             pair.destination = after;
             pair.fileTags += marker;
-            if (active?.reverse === pair) active.send = undefined;
+            if (active?.reverse === pair) {
+                active.send = undefined;
+                publish();
+            }
         } else {
             // The user may attach the file before typing in the translation box.
             reverseDrafts.set(key, { source: draft.translate, destination: after, fileTags: marker, language: "" });
@@ -111,6 +129,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
         if (!active?.reverse) return send();
         active.send ??= send;
+        publish();
         active.flush?.();
     }
 
@@ -158,6 +177,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
         const work: TranslationRun = { controller: new AbortController(), reverse: pair };
         active = work;
+        publish();
         const unchanged = () =>
             deps.enabled() &&
             deps.getChatKey() === chatKey &&
@@ -178,6 +198,8 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             if (!ownsDraft() || deps.isExperimental() !== experimental) return;
             const failure = { failed: false };
             const language = reverse ? deps.getStoredLanguage?.() : undefined;
+            work.translating = true;
+            publish();
             const translated = await deps.translate(source, reverse, work.controller.signal, failure);
             if (translated && !failure.failed && ownsDraft()) {
                 const result = translated + (pair?.fileTags ?? "");
@@ -191,11 +213,19 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         } catch (error) {
             if (ownsDraft()) deps.onError?.(error);
         } finally {
+            work.translating = false;
             if (active === work) active = undefined;
+            publish();
         }
     }
 
     return {
+        get running() {
+            return shown.running;
+        },
+        get sendWaiting() {
+            return shown.sendWaiting;
+        },
         run,
         cancel,
         invalidate,

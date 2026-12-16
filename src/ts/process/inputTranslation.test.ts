@@ -4,8 +4,12 @@ import { createInputTranslation, handleComposerKeydown, type InputTranslationFie
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
-    const promise = new Promise<T>((done) => (resolve = done));
-    return { promise, resolve };
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((done, fail) => {
+        resolve = done;
+        reject = fail;
+    });
+    return { promise, resolve, reject };
 }
 
 function draft(experimental: boolean) {
@@ -166,6 +170,75 @@ describe("input translation", () => {
             expect(h.state.text[destination]).toBe("Current translation");
             expect(h.setText).toHaveBeenCalledExactlyOnceWith(destination, "Current translation");
         }
+    });
+
+    it("reports the current run's provider request, not its debounce, and a send waiting for it; a superseded run's late answer leaves the newer state", async () => {
+        const h = draft(false);
+        const state = () => [h.runner.running, h.runner.sendWaiting];
+        expect(state()).toEqual([false, false]);
+        const first = h.runner.run(true);
+        expect(state()).toEqual([false, false]);
+        await h.finishDebounce();
+        expect(state()).toEqual([true, false]);
+        const send = vi.fn();
+        h.runner.sendTranslated(send);
+        expect(state()).toEqual([true, true]);
+
+        h.state.text.translation = "더 새로운 초안";
+        const second = h.runner.run(true);
+        expect(state()).toEqual([false, false]);
+        await h.finishDebounce();
+        expect(state()).toEqual([true, false]);
+        h.translations[0].resolve("Superseded");
+        await first;
+        expect(state()).toEqual([true, false]);
+
+        h.runner.sendTranslated(send);
+        expect(state()).toEqual([true, true]);
+        // An attachment added meanwhile withdraws the send; the translation goes on.
+        const fields = {
+            get input() {
+                return h.state.text.main;
+            },
+            set input(text: string) {
+                h.state.text.main = text;
+            },
+            translate: h.state.text.translation,
+        };
+        h.runner.appendFile(h.state.chatKey, fields, "[f]");
+        expect(state()).toEqual([true, false]);
+        h.runner.sendTranslated(send);
+        h.translations[1].resolve("Newest draft");
+        await second;
+        expect(send).toHaveBeenCalledOnce();
+        expect(h.state.text.main).toBe("Newest draft[f]");
+        expect(state()).toEqual([false, false]);
+    });
+
+    /** `settles`: the state clears only once the provider request itself ends. */
+    type Exit = { exit: string; settles?: true; end: (h: Draft) => unknown };
+    it.each<Exit>([
+        { exit: "cancel (a chat switch or the screen's destroy)", end: (h) => h.runner.cancel() },
+        { exit: "invalidate", end: (h) => h.runner.invalidate() },
+        {
+            exit: "consume of the sent translation box",
+            end: (h) => h.runner.consume({ input: "", translate: "번역 초안" }, { input: "x", translate: "번역 초안" }),
+        },
+        { exit: "a provider error", settles: true, end: (h) => h.translations[0].reject(new Error("provider down")) },
+    ])("clears the running and waiting state on $exit without sending", async ({ settles, end }) => {
+        const h = draft(false);
+        const pending = h.runner.run(true);
+        await h.finishDebounce();
+        const send = vi.fn();
+        h.runner.sendTranslated(send);
+        expect([h.runner.running, h.runner.sendWaiting]).toEqual([true, true]);
+        end(h);
+        // Withdrawn at once, while the provider request is still open.
+        if (!settles) expect([h.runner.running, h.runner.sendWaiting]).toEqual([false, false]);
+        h.translations[0].resolve("Late translation");
+        await pending;
+        expect([h.runner.running, h.runner.sendWaiting]).toEqual([false, false]);
+        expect(send).not.toHaveBeenCalled();
     });
 
     it("experimental forward input only clears the translation field and preserves an IME draft", async () => {

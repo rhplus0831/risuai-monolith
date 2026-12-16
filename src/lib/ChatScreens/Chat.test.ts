@@ -17,7 +17,10 @@ import { translationSourceHash } from "../../../shared/translation/hash.ts";
 
 const hoisted = vi.hoisted(() => ({
     alerts: { error: vi.fn(), confirm: vi.fn(), normal: vi.fn(), select: vi.fn() },
-    auth: { fetch: null as null | ((path: string, init: RequestInit) => Promise<Response>) },
+    auth: {
+        fetch: null as
+            null | ((path: string, init: RequestInit, options?: { beforeDispatch?: () => void }) => Promise<Response>),
+    },
     translateHTML: vi.fn(async (html: string) => `[T]${html}`),
     edittrans: vi.fn((text: string) => text),
 }));
@@ -78,7 +81,8 @@ vi.mock("src/ts/translator/translator", () => ({
 }));
 vi.mock("src/ts/storage/serverAuth", () => ({
     ensureAuth: async () => {},
-    authFetch: (path: string, init: RequestInit) => hoisted.auth.fetch!(path, init),
+    authFetch: (path: string, init: RequestInit, options?: { beforeDispatch?: () => void }) =>
+        hoisted.auth.fetch!(path, init, options),
     getNodeServerProxyAuth: async () => "signed-token",
 }));
 vi.mock("src/ts/storage/resourceSync.svelte", async () =>
@@ -303,6 +307,11 @@ function render(
         [...target.querySelectorAll("button")].find((entry) => entry.textContent?.includes(label)) ?? null;
     const textarea = () => target.querySelector<HTMLTextAreaElement>("textarea");
     const spinner = () => body().innerHTML.includes("animation: spin");
+    /** The translation status line under the body, its announced label, and its ticking time. */
+    const status = () => target.querySelector<HTMLElement>("[data-translation-status]");
+    const statusLabel = () => status()?.querySelector('[role="status"]')?.textContent?.trim() ?? null;
+    const statusTime = () => status()?.querySelector("[data-translation-elapsed]")?.textContent?.trim() ?? null;
+    const toggleIcon = () => toggle().querySelector("svg")!.classList;
     const click = (element: HTMLElement | null) => {
         expect(element).not.toBeNull();
         element!.click();
@@ -318,6 +327,10 @@ function render(
         button,
         textarea,
         spinner,
+        status,
+        statusLabel,
+        statusTime,
+        toggleIcon,
         click,
         expectText,
         remount: () => {
@@ -548,9 +561,10 @@ afterEach(() => {
 
 /** Scripts the transport: records each body and answers with `answer`. */
 function answerWith(answer: (body: Record<string, unknown>) => Promise<Response>) {
-    hoisted.auth.fetch = (path, init) => {
+    hoisted.auth.fetch = (path, init, options) => {
         const body = JSON.parse(init.body as string) as Record<string, unknown>;
         fetchCalls.push({ path, body });
+        options?.beforeDispatch?.();
         return answer(body);
     };
 }
@@ -1154,6 +1168,113 @@ describe("the stored path: requests", () => {
     });
 });
 
+describe("the stored path: the status line", () => {
+    it("shows the request under the body and outside it, waiting until the POST leaves, then running with its time; the toggle spins, and the original stays shown with Show Translation Loading off", async () => {
+        vi.useFakeTimers();
+        const { hydrate } = boot("ks1");
+        settings.ui.showTranslationLoading = false;
+        const dispatch = deferred<void>();
+        const answer = deferred<Response>();
+        hoisted.auth.fetch = async (path, init, options) => {
+            fetchCalls.push({ path, body: JSON.parse(init.body as string) as Record<string, unknown> });
+            await dispatch.promise;
+            options?.beforeDispatch?.();
+            return answer.promise;
+        };
+        const ui = render();
+        await ui.expectText("A");
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+
+        ui.click(ui.toggle());
+        await vi.waitFor(() => expect(fetchCalls).toHaveLength(1));
+        flushSync();
+        expect(ui.status()!.dataset.translationStatus).toBe("waiting");
+        expect(ui.statusLabel()).toBe(language.translationStatus.waiting);
+        expect(ui.body().contains(ui.status())).toBe(false);
+        expect(ui.text()).toBe("A");
+        expect(ui.spinner()).toBe(false);
+        expect(ui.toggle().classList.contains("button-icon-translate")).toBe(true);
+        expect(ui.toggle().classList.contains("translating")).toBe(true);
+        expect(ui.toggleIcon().contains("lucide-loader-circle")).toBe(true);
+        expect(ui.toggleIcon().contains("animate-spin")).toBe(true);
+        expect(ui.toggle().title).toBe(language.translationStatus.waiting);
+
+        dispatch.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(ui.status()!.dataset.translationStatus).toBe("running");
+        expect(ui.statusTime()).toBe("· 0:00");
+        await vi.advanceTimersByTimeAsync(12_000);
+        flushSync();
+        // The live region announces the state; the ticking time sits beside it.
+        expect(ui.statusLabel()).toBe(language.translationStatus.running);
+        expect(ui.statusTime()).toBe("· 0:12");
+        expect(ui.toggle().title).toBe(language.translationStatus.running);
+        expect(ui.text()).toBe("A");
+        await vi.advanceTimersByTimeAsync(63_000);
+        flushSync();
+        expect(ui.statusTime()).toBe("· 1:15");
+
+        // Hidden while it runs: the request goes on, and so does the line.
+        ui.click(ui.toggle());
+        expect(ui.status()!.dataset.translationStatus).toBe("running");
+        ui.click(ui.toggle());
+        const T = tr("ㄱ", "A");
+        answer.resolve(json(200, { outcome: "applied", translation: T }));
+        await vi.advanceTimersByTimeAsync(150);
+        flushSync();
+        expect(ui.status()!.dataset.translationStatus).toBe("running");
+        expect(hydrate("a", T)).toBe(true);
+        await vi.advanceTimersByTimeAsync(100);
+        flushSync();
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+        expect(ui.toggle().title).toBe("");
+        await ui.expectText("ㄱ");
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("keeps a failure under the body; Retry repeats the request as forced as it was without asking again and shows the translation, and dismiss removes the line", async () => {
+        boot("ks2", { autoTranslate: true, translation: tr("ㄱ", "A") });
+        settings.ui.showTranslationLoading = false;
+        let answer = async (): Promise<Response> => json(502, { error: "The provider refused" });
+        answerWith(() => answer());
+        const ui = render();
+        await ui.expectText("ㄱ");
+
+        ui.click(ui.button(language.retranslate));
+        await vi.waitFor(() => expect(ui.status()?.dataset.translationStatus).toBe("failed"));
+        expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(
+            `${language.translationFailed}: The provider refused`,
+        );
+        expect(ui.statusLabel()).toBe(language.translationFailed);
+        expect(ui.body().contains(ui.status())).toBe(false);
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+        expect(ui.text()).toBe("ㄱ");
+
+        // Hidden by the user, then Retry: forced again, no question, and the translation shown.
+        ui.click(ui.toggle());
+        await ui.expectText("A");
+        expect(ui.status()?.dataset.translationStatus).toBe("failed");
+        hoisted.alerts.confirm.mockClear();
+        const retried = deferred<Response>();
+        answer = () => retried.promise;
+        ui.click(ui.button(language.translationStatus.retry));
+        await vi.waitFor(() => expect(fetchCalls).toHaveLength(2));
+        expect(fetchCalls[1].body).toMatchObject({ messageId: "a", chatId: "ks2", force: true });
+        expect(hoisted.alerts.confirm).not.toHaveBeenCalled();
+        await ui.expectText("ㄱ");
+        await vi.waitFor(() => expect(ui.status()?.dataset.translationStatus).toBe("running"));
+
+        retried.resolve(json(504, {}));
+        await vi.waitFor(() => expect(ui.status()?.dataset.translationStatus).toBe("failed"));
+        ui.click(ui.target.querySelector<HTMLElement>(`[aria-label="${language.translationStatus.dismiss}"]`));
+        expect(ui.status()).toBeNull();
+        expect(fetchCalls).toHaveLength(2);
+    });
+});
+
 describe("the stored path: the full editor", () => {
     it("records the stored translation's place before rendering the automatic popup field without revealing it", async () => {
         vi.useFakeTimers();
@@ -1404,6 +1525,55 @@ describe("the rendered path is unchanged", () => {
             expect(ui.text()).toBe("[T]A");
         },
     );
+
+    it("on `rendered`, shows nothing for a translation that ends within 300 ms, and a longer one from 300 ms with its time from the start", async () => {
+        vi.useFakeTimers();
+        boot("kr1", { target: "rendered" });
+        const ui = render();
+        await ui.expectText("A");
+        const quick = deferred<string>();
+        hoisted.translateHTML.mockImplementationOnce(() => quick.promise);
+        ui.click(ui.toggle());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(hoisted.translateHTML).toHaveBeenCalledTimes(1);
+        expect(ui.toggle().classList.contains("translating")).toBe(true);
+        await vi.advanceTimersByTimeAsync(250);
+        flushSync();
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+        quick.resolve("[T]<p>A</p>");
+        await vi.advanceTimersByTimeAsync(500);
+        flushSync();
+        await ui.expectText("[T]A");
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+
+        const slow = deferred<string>();
+        hoisted.translateHTML.mockImplementationOnce(() => slow.promise);
+        ui.click(ui.toggle());
+        await ui.expectText("A");
+        ui.click(ui.toggle());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(hoisted.translateHTML).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(299);
+        flushSync();
+        expect(ui.status()).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        flushSync();
+        expect(ui.status()!.dataset.translationStatus).toBe("running");
+        expect(ui.statusLabel()).toBe(language.translationStatus.running);
+        expect(ui.statusTime()).toBe("· 0:00");
+        expect(ui.toggleIcon().contains("lucide-loader-circle")).toBe(true);
+        await vi.advanceTimersByTimeAsync(700);
+        flushSync();
+        expect(ui.statusTime()).toBe("· 0:01");
+        slow.resolve("[T]<p>A</p>");
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
+        await ui.expectText("[T]A");
+    });
 
     it("a row without a message id (the greeting) keeps the rendered path under `message`", async () => {
         boot("k10", { autoTranslate: true, translation: tr("ㄱ", "A") });

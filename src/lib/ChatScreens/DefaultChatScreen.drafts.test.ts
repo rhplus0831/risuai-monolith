@@ -109,6 +109,50 @@ it.each(["waiting", "in flight", "button", "main"] as const)(
     },
 );
 
+it("spins the translation box's icon once its translation has run 300 ms and says when a send waits for it; a newer edit and a chat switch clear both", async () => {
+    const { ui, box, press, replies } = await reverseComposer();
+    const icon = (name: string) => box.parentElement!.querySelector(`label svg.lucide-${name}`);
+    const status = () => box.parentElement!.querySelector("[data-composer-translation-status]")!.textContent!.trim();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(replies).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(299);
+    flushSync();
+    expect(icon("languages")).not.toBeNull();
+    expect(icon("loader-circle")).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    flushSync();
+    expect(icon("loader-circle")).not.toBeNull();
+    expect(status()).toBe("");
+    await press();
+    expect(status()).toBe(language.translationStatus.sendsAfterTranslation);
+    expect(io.createJob).not.toHaveBeenCalled();
+
+    // A newer edit supersedes the run and its send: nothing shows during the new debounce.
+    box.value = "더 새로운 초안";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(icon("loader-circle")).toBeNull();
+    expect(status()).toBe("");
+    replies[0].resolve(Response.json([[["Superseded"]]]));
+    await vi.advanceTimersByTimeAsync(600);
+    flushSync();
+    expect(replies).toHaveLength(2);
+    expect(icon("loader-circle")).not.toBeNull();
+    await press();
+    expect(status()).toBe(language.translationStatus.sendsAfterTranslation);
+
+    selectChat("c", "b");
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const switched = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+    expect(switched.parentElement!.querySelector("label svg.lucide-loader-circle")).toBeNull();
+    expect(switched.parentElement!.querySelector("[data-composer-translation-status]")!.textContent!.trim()).toBe("");
+    replies[1].resolve(Response.json([[["Too late"]]]));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(io.createJob).not.toHaveBeenCalled();
+});
+
 it.each(["send", "already translated", "attachment", "text file", "bot only", "off", "changed language"] as const)(
     "passes the matching input original only for user messages that would auto-translate (%s)",
     async (stage) => {

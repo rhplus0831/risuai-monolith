@@ -780,6 +780,7 @@
       "match": "src/lib/ChatScreens/{{Chats,Chat,ChatBody,TransitionImage}{.svelte,.*test.ts},tests/chatsRows{Harness.ts,Fixtures.svelte.ts}}",
       "guide": "chat-transcript"
     },
+    { "match": "src/lib/ChatScreens/TranslationStatus.svelte", "guide": "translation" },
     {
       "match": "docs/reports/surveys/fork-chat-scroll/{probeChatScroll,probeEditorOpen,probePopupSave}.mjs",
       "guide": "chat-transcript"

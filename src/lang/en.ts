@@ -2970,6 +2970,13 @@ export const languageEnglish = {
     messageEditorChangedElsewhere: "This message changed elsewhere. Saving will overwrite that change.",
     translationEditorChangedElsewhere: "This translation changed elsewhere. Saving will overwrite that change.",
     translationNoContext: "This chat has no preset, model preset, or persona to translate with.",
+    translationStatus: {
+        waiting: "Waiting to translate",
+        running: "Translating",
+        retry: "Retry",
+        dismiss: "Dismiss",
+        sendsAfterTranslation: "Sends after translation",
+    },
     togglePresets: {
         title: "Toggle preset",
         none: "None",

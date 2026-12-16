@@ -196,6 +196,7 @@
     import { llmTranslationCacheKey, readLLMCacheEntry, writeLLMCacheEntry } from "../../ts/translator/translator";
     import {
         beginStoredTranslationEdit,
+        dismissStoredTranslationFailure,
         freshTranslation,
         heldMessage,
         isStoredTranslationPending,
@@ -203,9 +204,14 @@
         saveStoredTranslationEdit,
         setStoredTranslationChoice,
         storedTranslationChoice,
+        storedTranslationStatus,
         type StoredTranslationEdit,
+        type StoredTranslationStatus,
         usesStoredTranslation,
     } from "../../ts/translator/storedTranslation.svelte";
+    import { delayedBusySince } from "../../ts/translator/translationBusy.svelte";
+    import TranslationStatus from "./TranslationStatus.svelte";
+    import { LoaderCircleIcon } from "@lucide/svelte";
     import { chatAutoTranslate, chatTranslationSettings } from "../../ts/translator/chatTranslation.svelte";
     import type { BilingualInterleaveOptions } from "../../ts/translator/bilingualInterleave";
     import {
@@ -512,6 +518,21 @@
     let storedPending = $derived(
         storedPath && displayedChat && messageId ? isStoredTranslationPending(displayedChat, messageId) : false,
     );
+    /**
+     * The row's translation status line and the toggle's spinner. The stored path shows this tab's request at once
+     * (whether or not the row shows the translation) and its last failure. The rendered path shows a running
+     * translation only once `translating` has lasted `TRANSLATION_BUSY_DELAY_MS`, since cache hits and cache-only
+     * probes flip it briefly; its time counts from the flip.
+     */
+    const renderedBusySince = delayedBusySince(() => !storedPath && translating);
+    let translationStatus = $derived.by((): StoredTranslationStatus | null => {
+        if (storedPath) {
+            return displayedChat && messageId ? storedTranslationStatus(displayedChat, messageId) : null;
+        }
+        const since = renderedBusySince.current;
+        return since === null ? null : { kind: "running", startedAt: since };
+    });
+    let translationBusy = $derived(translationStatus !== null && translationStatus.kind !== "failed");
     /** The stored translation is what the row shows. */
     let storedShown = $derived(storedWanted && storedFresh !== null);
     /**
@@ -1198,6 +1219,20 @@
         }
         setStoredTranslationChoice(ref, id, true);
         void requestStoredTranslation(ref, id, { force: true });
+    }
+
+    /** The status line's Retry: the failed request again, as forced as it was, with the translation shown. */
+    function retryStoredTranslation() {
+        const ref = displayedChat;
+        const id = messageId;
+        const failed = translationStatus;
+        if (translationViewControlsDisabled || !storedPath || !ref || !id || failed?.kind !== "failed") return;
+        if (isMessageLocked(ref, id)) {
+            alertError(language.chatGenerating);
+            return;
+        }
+        setStoredTranslationChoice(ref, id, true);
+        void requestStoredTranslation(ref, id, { force: failed.force });
     }
 
     /** The partial editor's open stored-translation edits, by the key its context handed out. */
@@ -2268,6 +2303,15 @@
                 />
             {/key}
         </span>
+        {#if translationStatus && !editTranslationMode}
+            <TranslationStatus
+                status={translationStatus}
+                onRetry={retryStoredTranslation}
+                onDismiss={() => {
+                    if (displayedChat && messageId) dismissStoredTranslationFailure(displayedChat, messageId);
+                }}
+            />
+        {/if}
         {#if idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && !locked && storedBilingual === null && (settings.ui.enableBlockPartialEdit || settings.ui.enableDragPartialEdit)}
             {#key [editorReply, storedShown ? storedFresh?.text : message]}
                 <PartialEditController
@@ -2403,8 +2447,18 @@
             class:translating={storedPath ? storedPending : translating}
             disabled={translationToggleDisabled}
             onclick={toggleTranslation}
+            title={translationBusy
+                ? translationStatus?.kind === "waiting"
+                    ? language.translationStatus.waiting
+                    : language.translationStatus.running
+                : undefined}
         >
-            {@render lucideIcon("languages")}
+            {#if translationBusy}
+                <!-- The component only while busy: an idle row keeps its static icon markup. -->
+                <LoaderCircleIcon class="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            {:else}
+                {@render lucideIcon("languages")}
+            {/if}
             {#if showNames}
                 <span class="ml-1">{language.translate}</span>
             {/if}

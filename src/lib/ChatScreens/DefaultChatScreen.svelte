@@ -12,6 +12,7 @@
         ImagePlusIcon,
         LanguagesIcon,
         Laugh,
+        LoaderCircleIcon,
         MenuIcon,
         MessageCircleQuestionIcon,
         MicOffIcon,
@@ -115,6 +116,7 @@
     import { isExpTranslator, translate } from "../../ts/translator/translator";
     import { chatTranslationSettings } from "../../ts/translator/chatTranslation.svelte";
     import { usesStoredTranslation } from "../../ts/translator/storedTranslation.svelte";
+    import { delayedBusySince } from "../../ts/translator/translationBusy.svelte";
     import {
         alertInput,
         alertClear,
@@ -431,6 +433,11 @@
         getStoredLanguage: () => (usesStoredTranslation() ? settings.memoryTranslateMedia.translator : ""),
     });
     onDestroy(() => inputTranslation.cancel());
+    /**
+     * The translation box's icon spins while a provider translation runs, and a send that waits for it says so;
+     * both only once the translation has lasted `TRANSLATION_BUSY_DELAY_MS`, so a quick one shows nothing.
+     */
+    const composerTranslating = delayedBusySince(() => inputTranslation.running);
     onDestroy(
         onChatRemoved(({ chaId, chatId }) => {
             if (chatId === null ? chatKey?.startsWith(chaId + "\u0000") : chatKey === chatKeyOf({ chaId, chatId }))
@@ -3194,9 +3201,13 @@
                 </div>
             </div>
             {#if settings.memoryTranslateMedia.useAutoTranslateInput && currentCharacter?.chaId !== "§playground"}
-                <div class="chat-screen-content-width flex items-center mt-2 mb-2">
+                <div class="chat-screen-content-width relative flex items-center mt-2 mb-2">
                     <label for="messageInputTranslate" class="text-textcolor ml-4">
-                        <LanguagesIcon />
+                        {#if composerTranslating.current !== null}
+                            <LoaderCircleIcon class="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                        {:else}
+                            <LanguagesIcon />
+                        {/if}
                     </label>
                     <textarea
                         id="messageInputTranslate"
@@ -3218,6 +3229,18 @@
                         }}
                         placeholder={language.enterMessageForTranslateToEnglish}
                         style:height={inputTranslateHeight}></textarea>
+                    <!-- Over the box's bottom edge, so it never moves the textarea. -->
+                    <span
+                        class="pointer-events-none absolute bottom-1 right-4 text-xs text-textcolor2"
+                        role="status"
+                        data-composer-translation-status
+                    >
+                        {#if inputTranslation.sendWaiting && composerTranslating.current !== null}
+                            <span class="rounded-sm bg-bgcolor/90 px-1.5 py-0.5"
+                                >{language.translationStatus.sendsAfterTranslation}</span
+                            >
+                        {/if}
+                    </span>
                 </div>
             {/if}
 

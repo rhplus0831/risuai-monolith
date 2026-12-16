@@ -42,6 +42,7 @@
   ([CBS display](cbs-rendering/display.md#display)). On remount, a finished row that the component contract admits
   reuses its sanitized HTML from `finishedRows`, and only while `Chat.svelte`'s `displayCbsReady` holds
   ([CBS caches](cbs-rendering/display.md#caches)).
+- `TranslationStatus.svelte` follows `bodyRoot`, outside it ([translation](translation.md#stored-display-and-edits)).
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait for `ChatScreen.svelte`
   and `ResizeBox.svelte`, not for rows. See `processSrc` for stale source handling.
 - `src/lib/ChatScreens/messageCopy.ts` starts a rich clipboard write on click (`copyMessage`). The item waits for

@@ -1,5 +1,5 @@
 import isEqual from "lodash/isEqual";
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteMap } from "svelte/reactivity";
 import type { MessageTranslation } from "../../../shared/database.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -48,8 +48,32 @@ const SYNC_POLL_MS = 100;
 
 const messageKey = (ref: ChatRef, messageId: string) => `${ref.chaId}\u0000${ref.chatId}\u0000${messageId}`;
 
-/** Messages with a request running in this tab (reactive: a remounted row still shows the loading state). */
-const pending = new SvelteSet<string>();
+/**
+ * What this tab's request for a message is doing. `waiting`: from its start through the save and the
+ * queue for one of this tab's two slots. `running`: since `startedAt` (this tab's clock), from the
+ * POST's dispatch until the request settles, the wait for the held translation included; a follow
+ * runs from its start, since the server already runs it.
+ */
+export type StoredTranslationRequest = { kind: "waiting" } | { kind: "running"; startedAt: number };
+
+/** What a row shows of its message's translation: a request in this tab, or its last failure. */
+export type StoredTranslationStatus = StoredTranslationRequest | { kind: "failed"; force: boolean };
+
+/** The failure of the message's last request in this tab, and what the message held when it failed. */
+interface StoredTranslationFailure {
+    force: boolean;
+    sourceHash: string;
+    /** The held translation's `translatedAt` at the failure, null when it held none. */
+    translatedAt: number | null;
+}
+
+/**
+ * Messages with a request running in this tab and its phase (reactive: a remounted row still shows
+ * the loading state). A message is pending while it has an entry.
+ */
+const requests = new SvelteMap<string, StoredTranslationRequest>();
+/** The last failed request per message; a new request for the message clears it (reactive). */
+const failures = new SvelteMap<string, StoredTranslationFailure>();
 const inFlight = new Map<string, Promise<boolean>>();
 /**
  * Messages whose newer hand-off arrived while this tab's request was running (a Continue's):
@@ -90,7 +114,42 @@ export function heldMessage(ref: ChatRef, messageId: string) {
 
 /** Whether a translation of the message is being requested in this tab. Tracked. */
 export function isStoredTranslationPending(ref: ChatRef, messageId: string): boolean {
-    return pending.has(messageKey(ref, messageId));
+    return requests.has(messageKey(ref, messageId));
+}
+
+/** The phase of this tab's request for the message; null when none runs. Tracked. */
+export function storedTranslationRequest(ref: ChatRef, messageId: string): StoredTranslationRequest | null {
+    return requests.get(messageKey(ref, messageId)) ?? null;
+}
+
+const heldTranslatedAt = (message: { readonly translation?: unknown }) =>
+    isMessageTranslation(message.translation) ? message.translation.translatedAt : null;
+
+/**
+ * The row's status: this tab's request for the message, else its last failure while it still
+ * applies (the message is not pending, and its text and held translation are the ones the request
+ * failed on, so an edit or a translation from elsewhere hides it); null otherwise. Tracked.
+ */
+export function storedTranslationStatus(ref: ChatRef, messageId: string): StoredTranslationStatus | null {
+    const key = messageKey(ref, messageId);
+    const request = requests.get(key);
+    if (request) return request;
+    const failure = failures.get(key);
+    if (!failure) return null;
+    const message = heldMessage(ref, messageId);
+    if (
+        !message ||
+        translationSourceHash(message.data) !== failure.sourceHash ||
+        heldTranslatedAt(message) !== failure.translatedAt
+    ) {
+        return null;
+    }
+    return { kind: "failed", force: failure.force };
+}
+
+/** Forgets the message's failed request (the row's dismiss). */
+export function dismissStoredTranslationFailure(ref: ChatRef, messageId: string) {
+    failures.delete(messageKey(ref, messageId));
 }
 
 /** The row's explicit choice to show (true) or hide (false) the translation; null when it made none. Tracked. */
@@ -107,7 +166,9 @@ export function setStoredTranslationChoice(ref: ChatRef, messageId: string, show
  * Asks the server runner to translate the message (`force`: even when a fresh translation is
  * stored). One request per message at a time in this tab: a second call returns the running one.
  * Alerts on failure; resolves true when the translation is stored (and held, unless the refresh is
- * still late).
+ * still late). A failure of the translation itself (transport, deadline, an error status, a malformed
+ * answer), not a refusal, also stays for the row (`storedTranslationStatus`) until a new request for
+ * the message or a dismiss.
  *
  * Manual requests and follows share two slots per tab. The 21-minute exchange deadline includes
  * waiting for a slot, authentication and the response body.
@@ -147,7 +208,7 @@ export function requestStoredTranslation(
             // Takes the message's place at once, so it stays pending.
             void requestStoredTranslation(target, messageId, { force: false, follow: again });
         } else {
-            pending.delete(key);
+            requests.delete(key);
         }
     });
     inFlight.set(key, work);
@@ -169,7 +230,16 @@ async function runRequest(
         report(auxRefusal);
         return false;
     }
-    pending.add(messageKey(ref, messageId));
+    const key = messageKey(ref, messageId);
+    const previous = requests.get(key);
+    failures.delete(key);
+    // A follow that takes over from a request for the message keeps its running time.
+    requests.set(
+        key,
+        follow
+            ? { kind: "running", startedAt: previous?.kind === "running" ? previous.startedAt : Date.now() }
+            : { kind: "waiting" },
+    );
     // Captured before any await: the chat's display ids and the text the user asked to translate.
     const ids = chatDisplayIds(ref);
     if (!ids.presetId || !ids.modelPresetId || !ids.personaId) {
@@ -180,6 +250,20 @@ async function runRequest(
     }
     let sourceHash: string | undefined;
     let handEdit: MessageTranslation | undefined;
+    /**
+     * Reports a failure of the translation itself and keeps it for the row: the text it failed on
+     * (the requested one, or a follow's current one) and the translation then held.
+     */
+    const fail = (message: string) => {
+        report(message);
+        const held = heldMessage(ref, messageId);
+        if (!held) return;
+        failures.set(key, {
+            force,
+            sourceHash: sourceHash ?? translationSourceHash(held.data),
+            translatedAt: heldTranslatedAt(held),
+        });
+    };
     if (!follow) {
         const message = heldMessage(ref, messageId);
         if (!message) {
@@ -205,11 +289,11 @@ async function runRequest(
                 return false;
             }
         } catch (error) {
-            alertError(
-                error instanceof GenerationBlockedError
-                    ? language.chatGenerating
-                    : `${language.translationFailed}: ${error instanceof Error ? error.message : error}`,
-            );
+            if (error instanceof GenerationBlockedError) {
+                alertError(language.chatGenerating);
+            } else {
+                fail(`${language.translationFailed}: ${error instanceof Error ? error.message : error}`);
+            }
             return false;
         }
     }
@@ -272,6 +356,7 @@ async function runRequest(
                         }
                         dispatchRefusal = auxRequestRefusal();
                         if (dispatchRefusal) throw new Error(dispatchRefusal);
+                        if (!follow) requests.set(key, { kind: "running", startedAt: Date.now() });
                     },
                 },
             );
@@ -285,7 +370,8 @@ async function runRequest(
         exchange.catch(() => {});
         ({ sent: response, parsed: answer } = await Promise.race([exchange, expired]));
     } catch (error) {
-        report(dispatchRefusal ?? `${language.translationFailed}: ${error instanceof Error ? error.message : error}`);
+        if (dispatchRefusal) report(dispatchRefusal);
+        else fail(`${language.translationFailed}: ${error instanceof Error ? error.message : error}`);
         return false;
     } finally {
         clearTimeout(timer);
@@ -305,8 +391,12 @@ async function runRequest(
         if (response.status === 409 && error === "generating") {
             report(language.chatGenerating);
         } else if (response.status === 409 && error === "staleEditedTranslation") {
-            if (!follow && !force && (await alertConfirm(language.translationReplaceEdited)))
-                return runRequest(ref, messageId, true, null);
+            if (!follow && !force) {
+                // The run is over: the row waits while the question is open, and a yes starts a forced request.
+                requests.set(key, { kind: "waiting" });
+                if (await alertConfirm(language.translationReplaceEdited))
+                    return runRequest(ref, messageId, true, null);
+            }
             if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {
             report(language.chatBinding.mismatch);
@@ -314,12 +404,12 @@ async function runRequest(
             // The chat is pinned to a character version snapshot that is gone.
             report(language.characterVersions.gone);
         } else {
-            report(`${language.translationFailed}: ${error || `HTTP ${response.status}`}`);
+            fail(`${language.translationFailed}: ${error || `HTTP ${response.status}`}`);
         }
         return false;
     }
     if (!isTranslateMessageAnswer(answer)) {
-        report(`${language.translationFailed}: an unexpected answer`);
+        fail(`${language.translationFailed}: an unexpected answer`);
         return false;
     }
     if (answer.outcome === "ignored") {

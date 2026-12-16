@@ -2842,6 +2842,13 @@ export const languageKorean = {
     messageEditorChangedElsewhere: "이 메시지가 다른 곳에서 변경되었습니다. 저장하면 그 변경을 덮어씁니다.",
     translationEditorChangedElsewhere: "이 번역이 다른 곳에서 변경되었습니다. 저장하면 그 변경을 덮어씁니다.",
     translationNoContext: "이 채팅에 번역에 필요한 프리셋, 모델 프리셋 또는 페르소나가 지정되어 있지 않습니다.",
+    translationStatus: {
+        waiting: "번역 대기 중",
+        running: "번역 중",
+        retry: "다시 시도",
+        dismiss: "닫기",
+        sendsAfterTranslation: "번역 후 전송",
+    },
     togglePresets: {
         title: "토글 프리셋",
         none: "없음",

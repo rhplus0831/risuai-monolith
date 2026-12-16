@@ -255,6 +255,7 @@ describe("requestStoredTranslation: before the request", () => {
                     language.devicePlugins.auxRequestRefused(name, 1),
                 );
                 expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+                expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
                 expect(stored.freshTranslation(held()!)).toEqual(translation);
             } finally {
                 await setPluginOffHere(name, false);
@@ -291,7 +292,12 @@ describe("requestStoredTranslation: before the request", () => {
             expect(result).toBe(false);
             expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
             expect(hoisted.alerts.error).toHaveBeenCalledTimes(1);
-            return hoisted.alerts.error.mock.calls[0][0] as string;
+            const alert = hoisted.alerts.error.mock.calls[0][0] as string;
+            // Only the failed save is a failure the row keeps; the rest are refusals.
+            expect(stored.storedTranslationStatus(ref, "a"), alert).toEqual(
+                alert.startsWith(`${language.translationFailed}:`) ? { kind: "failed", force: false } : null,
+            );
+            return alert;
         };
         expect(
             await run(async () => {
@@ -562,7 +568,8 @@ describe("stored translation admission", () => {
 describe("requestStoredTranslation: the answers", () => {
     it("maps 412 to the epoch handler without an alert, 409 to its strings, other failures to translationFailed with the server's text or the status, validates a 200, treats `ignored` as a source change, and clears pending every time", async () => {
         const { stored, mismatches } = await boot();
-        const cases: { answer: () => Promise<Response>; alert: string | null }[] = [
+        // `failed`: a failure of the translation itself, which the row keeps (refusals are not kept).
+        const cases: { answer: () => Promise<Response>; alert: string | null; failed?: true }[] = [
             { answer: async () => json(412, { error: "EpochMismatch", epoch: "e2" }), alert: null },
             { answer: async () => json(409, { error: "generating" }), alert: language.chatGenerating },
             {
@@ -572,23 +579,28 @@ describe("requestStoredTranslation: the answers", () => {
             {
                 answer: async () => json(502, { error: "The provider refused" }),
                 alert: `${language.translationFailed}: The provider refused`,
+                failed: true,
             },
             {
                 answer: async () => new Response("<html>bad gateway</html>", { status: 500 }),
                 alert: `${language.translationFailed}: HTTP 500`,
+                failed: true,
             },
-            { answer: async () => json(404, {}), alert: `${language.translationFailed}: HTTP 404` },
+            { answer: async () => json(404, {}), alert: `${language.translationFailed}: HTTP 404`, failed: true },
             {
                 answer: async () => json(200, { outcome: "done", translation: tr("x", "A") }),
                 alert: `${language.translationFailed}: an unexpected answer`,
+                failed: true,
             },
             {
                 answer: async () => json(200, { outcome: "applied", translation: { text: "x" } }),
                 alert: `${language.translationFailed}: an unexpected answer`,
+                failed: true,
             },
             {
                 answer: async () => new Response("not json", { status: 200 }),
                 alert: `${language.translationFailed}: an unexpected answer`,
+                failed: true,
             },
             {
                 answer: async () => json(200, { outcome: "ignored", translation: null }),
@@ -599,6 +611,11 @@ describe("requestStoredTranslation: the answers", () => {
                     throw new Error("socket closed");
                 },
                 alert: `${language.translationFailed}: socket closed`,
+                failed: true,
+            },
+            {
+                answer: async () => json(409, { error: "characterVersionGone", versionId: "v1" }),
+                alert: language.characterVersions.gone,
             },
         ];
         for (const [index, entry] of cases.entries()) {
@@ -608,6 +625,9 @@ describe("requestStoredTranslation: the answers", () => {
                 false,
             );
             expect(stored.isStoredTranslationPending(ref, "a"), `case ${index}`).toBe(false);
+            expect(stored.storedTranslationStatus(ref, "a"), `case ${index}`).toEqual(
+                entry.failed ? { kind: "failed", force: true } : null,
+            );
             if (entry.alert === null) {
                 expect(hoisted.alerts.error, `case ${index}`).not.toHaveBeenCalled();
             } else {
@@ -704,7 +724,7 @@ describe("following a server hand-off", () => {
 
     it("reports a failure through the follow (never the alert store directly): a refusal, a failed request, a bad answer; a manual request still alerts", async () => {
         const { stored } = await boot();
-        const cases: { answer: () => Promise<Response>; report: string }[] = [
+        const cases: { answer: () => Promise<Response>; report: string; failed?: true }[] = [
             { answer: async () => json(409, { error: "generating" }), report: language.chatGenerating },
             {
                 answer: async () => json(409, { error: "chatBindingMismatch" }),
@@ -713,16 +733,23 @@ describe("following a server hand-off", () => {
             {
                 answer: async () => json(502, { error: "The provider refused" }),
                 report: `${language.translationFailed}: The provider refused`,
+                failed: true,
             },
             {
                 answer: async () => json(200, { outcome: "done", translation: null }),
                 report: `${language.translationFailed}: an unexpected answer`,
+                failed: true,
             },
             {
                 answer: async () => {
                     throw new Error("socket closed");
                 },
                 report: `${language.translationFailed}: socket closed`,
+                failed: true,
+            },
+            {
+                answer: async () => json(409, { error: "staleEditedTranslation" }),
+                report: language.translationEditStale,
             },
         ];
         for (const [index, entry] of cases.entries()) {
@@ -734,6 +761,9 @@ describe("following a server hand-off", () => {
             ).resolves.toBe(false);
             expect(reporter.report.mock.calls, `case ${index}`).toEqual([[entry.report]]);
             expect(stored.isStoredTranslationPending(ref, "a"), `case ${index}`).toBe(false);
+            expect(stored.storedTranslationStatus(ref, "a"), `case ${index}`).toEqual(
+                entry.failed ? { kind: "failed", force: false } : null,
+            );
         }
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
         // The 412 handler is shared and silent either way.
@@ -798,6 +828,148 @@ describe("following a server hand-off", () => {
         expect(stored.freshTranslation(held("a")!)).toEqual(T);
         expect(third.report).not.toHaveBeenCalled();
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
+    });
+});
+
+describe("the request's phase and its failure", () => {
+    const requestedIds = () => fetchCalls.map(({ init }) => JSON.parse(init.body as string).messageId);
+    const ignored = () => json(200, { outcome: "ignored", translation: null });
+    const failed = (force: boolean) => ({ kind: "failed", force });
+
+    it("is waiting through the save and the queue for a slot, running from the POST's dispatch until the held translation arrives; a follow runs from its start", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(10_000);
+        const { stored, hydrate } = await boot();
+        const answers = new Map<string, Deferred<Response>>();
+        answerWith(async ({ init, options }) => {
+            options?.beforeDispatch?.();
+            const entry = deferred<Response>();
+            answers.set(JSON.parse(init.body as string).messageId, entry);
+            return entry.promise;
+        });
+        const save = deferred<{ discarded: string[]; refused: string[] }>();
+        hoisted.flush.run = () => save.promise;
+
+        // Two hand-offs take both of the tab's slots; the server already runs them.
+        stored.followStoredTranslations(ref, ["first", "second"], { report: vi.fn() });
+        expect(stored.storedTranslationRequest(ref, "first")).toEqual({ kind: "running", startedAt: 10_000 });
+        const work = stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "waiting" });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        save.resolve({ discarded: [], refused: [] });
+        await vi.advanceTimersByTimeAsync(1_000);
+        // Saved, and queued behind the hand-offs.
+        expect(requestedIds()).toEqual(["first", "second"]);
+        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "waiting" });
+
+        answers.get("first")!.resolve(ignored());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedIds()).toEqual(["first", "second", "a"]);
+        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 12_000 });
+        expect(stored.storedTranslationRequest(ref, "first")).toBeNull();
+
+        // The answer alone does not end it: it runs until the held message holds the translation.
+        const T = tr("ㄱ", "A", { translatedAt: 3 });
+        answers.get("a")!.resolve(json(200, { outcome: "applied", translation: T }));
+        await vi.advanceTimersByTimeAsync(250);
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "running", startedAt: 12_000 });
+        expect(hydrate("a", T)).toBe(true);
+        await vi.advanceTimersByTimeAsync(100);
+        await expect(work).resolves.toBe(true);
+        expect(stored.storedTranslationRequest(ref, "a")).toBeNull();
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+        answers.get("second")!.resolve(ignored());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stored.storedTranslationRequest(ref, "second")).toBeNull();
+    });
+
+    it("keeps running, from the same start, when a hand-off follows again after the request settles", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(5_000);
+        const { stored } = await boot();
+        const answers: Deferred<Response>[] = [];
+        answerWith(async ({ options }) => {
+            options?.beforeDispatch?.();
+            const entry = deferred<Response>();
+            answers.push(entry);
+            return entry.promise;
+        });
+        const running = stored.requestStoredTranslation(ref, "a", { force: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(answers).toHaveLength(1);
+        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
+        await vi.advanceTimersByTimeAsync(4_000);
+        stored.followStoredTranslations(ref, ["a"], { report: vi.fn() });
+        answers[0].resolve(ignored());
+        await expect(running).resolves.toBe(false);
+        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(answers).toHaveLength(2);
+        expect(stored.storedTranslationRequest(ref, "a")).toEqual({ kind: "running", startedAt: 5_000 });
+        answers[1].resolve(ignored());
+        await vi.waitFor(() => expect(stored.storedTranslationRequest(ref, "a")).toBeNull());
+    });
+
+    it("keeps a failed translation for the row while it applies: hidden while pending and after an edit of the text, shown again for the same text, cleared by a new request or a dismiss", async () => {
+        const held = tr("ㄱ", "A", { translatedAt: 5 });
+        const { stored, chat } = await boot({ translation: held });
+        answerWith(async () => json(503, { error: "Busy" }));
+        await expect(stored.requestStoredTranslation(ref, "a", { force: true })).resolves.toBe(false);
+        expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(`${language.translationFailed}: Busy`);
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual(failed(true));
+        expect(stored.storedTranslationStatus(ref, "b")).toBeNull();
+
+        chat.setMessageText(ref, "a", "A edited");
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+        chat.setMessageText(ref, "a", "A");
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual(failed(true));
+
+        stored.dismissStoredTranslationFailure(ref, "a");
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+
+        // Fails again, then a new request takes its place: pending, and the failure gone after it.
+        await stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual(failed(false));
+        const answer = deferred<Response>();
+        answerWith(() => answer.promise);
+        const next = stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+        answer.resolve(ignored());
+        await expect(next).resolves.toBe(false);
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+    });
+
+    it("hides a failure once another translation of the message arrives", async () => {
+        const { stored, hydrate } = await boot({ translation: tr("ㄱ", "A", { translatedAt: 5 }) });
+        answerWith(async () => {
+            throw new Error("socket closed");
+        });
+        const reporter = { report: vi.fn() };
+        await expect(stored.requestStoredTranslation(ref, "a", { force: false, follow: reporter })).resolves.toBe(
+            false,
+        );
+        expect(reporter.report).toHaveBeenCalledExactlyOnceWith(`${language.translationFailed}: socket closed`);
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual(failed(false));
+        expect(hydrate("a", tr("ㄴ", "A", { translatedAt: 6 }))).toBe(true);
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
+    });
+
+    it("keeps the force a consent added, and nothing for a declined question", async () => {
+        const { stored } = await boot({ translation: tr("Hand edited", "Old source", { edited: true }) });
+        hoisted.alerts.confirm.mockResolvedValue(true);
+        answerWith(async () => json(504, {}));
+        await expect(stored.requestStoredTranslation(ref, "a", { force: false })).resolves.toBe(false);
+        expect(JSON.parse(fetchCalls[0].init.body as string).force).toBe(true);
+        expect(stored.storedTranslationStatus(ref, "a")).toEqual(failed(true));
+
+        // The server finds a stale hand edit and the user declines to replace it: a refusal.
+        hoisted.alerts.confirm.mockResolvedValue(false);
+        answerWith(async () => json(409, { error: "staleEditedTranslation" }));
+        const { stored: fresh } = await boot();
+        await expect(fresh.requestStoredTranslation(ref, "a", { force: false })).resolves.toBe(false);
+        expect(hoisted.alerts.confirm).toHaveBeenLastCalledWith(language.translationReplaceEdited);
+        expect(fresh.storedTranslationStatus(ref, "a")).toBeNull();
     });
 });
 
