@@ -170,3 +170,16 @@ export function translationRunFor(ref: { chaId: string; chatId: string }, messag
     }
     return newest;
 }
+
+/** Every listed server run, deduplicated to the newest run per message (by server start). Tracked. */
+export function runningTranslationRuns(): TranslationRun[] {
+    const byMessage = new Map<string, TranslationRun>();
+    for (const run of runs.values()) {
+        const key = `${run.characterId}\u0000${run.chatId}\u0000${run.messageId}`;
+        const existing = byMessage.get(key);
+        if (!existing || run.serverStartedAt >= existing.serverStartedAt) {
+            byMessage.set(key, run);
+        }
+    }
+    return [...byMessage.values()];
+}

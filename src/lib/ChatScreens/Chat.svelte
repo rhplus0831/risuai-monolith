@@ -210,7 +210,11 @@
         type StoredTranslationStatus,
         usesStoredTranslation,
     } from "../../ts/translator/storedTranslation.svelte";
-    import { delayedBusySince } from "../../ts/translator/translationBusy.svelte";
+    import {
+        createRenderedTranslationId,
+        delayedBusySince,
+        registerRenderedTranslation,
+    } from "../../ts/translator/translationBusy.svelte";
     import TranslationStatus from "./TranslationStatus.svelte";
     import { LoaderCircleIcon } from "@lucide/svelte";
     import { chatAutoTranslate, chatTranslationSettings } from "../../ts/translator/chatTranslation.svelte";
@@ -527,6 +531,18 @@
      * probes flip it briefly; its time counts from the flip.
      */
     const renderedBusySince = delayedBusySince(() => !storedPath && translating);
+    const renderedProgressId = createRenderedTranslationId();
+    $effect(() => {
+        const startedAt = renderedBusySince.current;
+        if (startedAt === null) return;
+        return registerRenderedTranslation({
+            id: renderedProgressId,
+            characterId: displayedChat?.chaId ?? null,
+            chatId: displayedChat?.chatId ?? null,
+            messageId: messageId ?? null,
+            startedAt,
+        });
+    });
     let translationStatus = $derived.by((): StoredTranslationStatus | null => {
         if (storedPath) {
             return displayedChat && messageId ? storedTranslationStatus(displayedChat, messageId) : null;
@@ -535,6 +551,16 @@
         return since === null ? null : { kind: "running", startedAt: since };
     });
     let translationBusy = $derived(translationStatus !== null && translationStatus.kind !== "failed");
+    /**
+     * When the floating progress window is on, in-progress translation states (`waiting`/`running`)
+     * live there and the row keeps only failures (`failed` with Retry/Dismiss) under the body. When
+     * the window is off, the row falls back to showing in-progress states inline too.
+     */
+    let showInlineTranslationStatus = $derived(
+        translationStatus !== null &&
+            !editTranslationMode &&
+            (translationStatus.kind === "failed" || !settings.ui.generationProgressWindow),
+    );
     /** The stored translation is what the row shows. */
     let storedShown = $derived(storedWanted && storedFresh !== null);
     /**
@@ -2305,7 +2331,7 @@
                 />
             {/key}
         </span>
-        {#if translationStatus && !editTranslationMode}
+        {#if showInlineTranslationStatus && translationStatus}
             <TranslationStatus
                 status={translationStatus}
                 onRetry={retryStoredTranslation}

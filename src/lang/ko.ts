@@ -458,7 +458,7 @@ export const languageKorean = {
         loreBudgetStop:
             "로어북 토큰 한도 때문에 활성화된 항목이 제외되면, 모델 호출 전에 전송·이어쓰기·리롤을 멈추고 선택할 수 있게 합니다. 플러그인·자동 모드·명령어 및 `@@ignore_on_max_context` 항목은 멈추지 않으며 채팅별로 끌 수 있습니다.",
         generationProgressWindow:
-            "작은 플로팅 창으로 서버에서 생성 중인 응답의 진행 단계, 경과 시간, 스트리밍 토큰 수와 속도를 보여 줍니다.",
+            "진행 중인 응답 생성과 번역의 단계, 경과 시간, 스트리밍 토큰 수와 속도를 작은 플로팅 창으로 보여 줍니다.",
         progressIndicatorPosition: "생성 진행 창과 메모리 진행 인디케이터가 화면에 표시되는 위치를 선택합니다.",
         chatNavStyle: "채팅 화면의 메시지 이동 바(맨 위·이전·턴·다음·맨 아래)의 위치와 배치 방향을 선택합니다.",
         assumedCacheMinutes:
@@ -1754,7 +1754,7 @@ export const languageKorean = {
         tokens: "≈{tokens}토큰",
         tokensPerSecond: "토큰/초",
         windowLabel: "생성 진행 상황",
-        jobs: "{count}개 생성 중",
+        jobs: "{count}개 진행 중",
     },
     loreBudgetStopDialog: {
         title: "로어북 항목이 제외되었습니다",

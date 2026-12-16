@@ -141,6 +141,8 @@ import {
     reloadChatKey,
 } from "src/ts/stores.svelte";
 import { readLLMCacheEntry, writeLLMCacheEntry } from "src/ts/translator/translator";
+import { activeStoredTranslations } from "src/ts/translator/storedTranslation.svelte";
+import { resetRenderedTranslations, runningRenderedTranslations } from "src/ts/translator/translationBusy.svelte";
 import { noteTranslationFrame, resetTranslationRuns } from "src/ts/translator/translationRuns.svelte";
 import PopupEditor from "../Others/PopupEditor.svelte";
 import PopupList from "../UI/PopupList.svelte";
@@ -1321,6 +1323,32 @@ describe("the stored path: the status line", () => {
         expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
     });
+
+    it("hides inline waiting/running status when generationProgressWindow is on, keeping failures inline and exposing active runs", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(100_000);
+        boot("ks4");
+        settings.ui.showTranslationLoading = false;
+        settings.ui.generationProgressWindow = true;
+        const answer = deferred<Response>();
+        answerWith(() => answer.promise);
+        const ui = render();
+        await ui.expectText("A");
+
+        ui.click(ui.toggle());
+        await vi.waitFor(() => expect(fetchCalls).toHaveLength(1));
+        flushSync();
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-loader-circle")).toBe(true);
+        expect(activeStoredTranslations()).toMatchObject([
+            { characterId: "c", chatId: "ks4", messageId: "a", kind: "running" },
+        ]);
+
+        answer.resolve(json(502, { error: "Provider error" }));
+        await vi.waitFor(() => expect(ui.status()?.dataset.translationStatus).toBe("failed"));
+        expect(ui.statusLabel()).toBe(language.translationFailed);
+        expect(activeStoredTranslations()).toEqual([]);
+    });
 });
 
 describe("the stored path: the full editor", () => {
@@ -1623,6 +1651,40 @@ describe("the rendered path is unchanged", () => {
         expect(ui.status()).toBeNull();
         expect(ui.toggleIcon().contains("lucide-languages")).toBe(true);
         await ui.expectText("[T]A");
+    });
+
+    it("reports delayed rendered-path translations to runningRenderedTranslations and hides inline running status when generationProgressWindow is on", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(50_000);
+        boot("k9b", { target: "rendered" });
+        settings.ui.showTranslationLoading = false;
+        settings.ui.generationProgressWindow = true;
+        const slow = deferred<string>();
+        hoisted.translateHTML.mockImplementationOnce(() => slow.promise);
+        const ui = render();
+        await ui.expectText("A");
+
+        const startedAt = Date.now();
+        ui.click(ui.toggle());
+        await vi.advanceTimersByTimeAsync(299);
+        flushSync();
+        expect(runningRenderedTranslations()).toEqual([]);
+        expect(ui.status()).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(1);
+        flushSync();
+        expect(ui.status()).toBeNull();
+        expect(ui.toggleIcon().contains("lucide-loader-circle")).toBe(true);
+        expect(runningRenderedTranslations()).toMatchObject([
+            { characterId: "c", chatId: "k9b", messageId: "a", startedAt },
+        ]);
+
+        slow.resolve("[T]<p>A</p>");
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(runningRenderedTranslations()).toEqual([]);
+        await ui.expectText("[T]A");
+        resetRenderedTranslations();
     });
 
     it("a row without a message id (the greeting) keeps the rendered path under `message`", async () => {

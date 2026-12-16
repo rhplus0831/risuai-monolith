@@ -183,8 +183,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   `data-command-state` and optional `data-command-code`. Change producer and reader together, including the
   [terminal and reload notices](global-api.md#terminal-and-reload-notices). See
   [headless host](build-test-platforms.md#headless-host).
-- `src/lib/Others/GenerationProgressWindow.svelte`: the [live feed](live-updates.md#feed-connection)'s non-preview jobs.
-  Its header covers settings, ordering and navigation. Both it and `HypaV3Progress.svelte` follow
+- `src/lib/Others/GenerationProgressWindow.svelte`: the [live feed](live-updates.md#feed-connection)'s non-preview jobs
+  and active message translations (`activeStoredTranslations` and `runningRenderedTranslations`, with Cancel on stored
+  translation rows). Its header covers settings, ordering and navigation. Both it and `HypaV3Progress.svelte` follow
   `settings.ui.progressIndicatorPosition` (`bottom-right` by default, or `top-right` / `bottom-left`), and `App` passes
   `memoryProgressShown` so the two stack without overlapping.
 - `src/ts/gui/lazyComponent.svelte.ts` (`lazyComponent`): a component whose import starts on first read and stays

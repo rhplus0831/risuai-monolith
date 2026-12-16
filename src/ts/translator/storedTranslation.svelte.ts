@@ -29,7 +29,12 @@ import { authFetch } from "../storage/serverAuth";
 import { settings } from "../storage/settingsViews.svelte";
 import sendSound from "../../etc/send.mp3";
 import { createTranslationSlots } from "./translationSlots";
-import { onTranslationRunEnd, translationRunFor, type TranslationRunEnd } from "./translationRuns.svelte";
+import {
+    onTranslationRunEnd,
+    runningTranslationRuns,
+    translationRunFor,
+    type TranslationRunEnd,
+} from "./translationRuns.svelte";
 
 /**
  * The tab side of the stored translation: with the LLM translator on
@@ -57,7 +62,25 @@ const messageKey = (ref: ChatRef, messageId: string) => `${ref.chaId}\u0000${ref
  * POST's dispatch until the request settles, the wait for the held translation included; a follow
  * runs from its start, since the server already runs it.
  */
-type StoredTranslationRequest = { kind: "waiting" } | { kind: "running"; startedAt: number };
+type StoredTranslationRequest = {
+    characterId: string;
+    chatId: string;
+    messageId: string;
+    queuedAt: number;
+} & ({ kind: "waiting" } | { kind: "running"; startedAt: number });
+
+/** An active stored translation across chats/devices, from the feed or this tab's pending requests. */
+export interface ActiveStoredTranslation {
+    key: string;
+    characterId: string;
+    chatId: string;
+    messageId: string;
+    kind: "waiting" | "running";
+    /** Tab-clock start time when running, or queue time when waiting (for stable ordering). */
+    startedAt: number;
+    part?: { index: number; total: number };
+    retry?: number;
+}
 
 /**
  * What a row shows of its message's translation: a server run from the feed (with the provider
@@ -165,7 +188,9 @@ export function storedTranslationStatus(ref: ChatRef, messageId: string): Stored
     }
     const key = messageKey(ref, messageId);
     const request = requests.get(key);
-    if (request) return request;
+    if (request) {
+        return request.kind === "running" ? { kind: "running", startedAt: request.startedAt } : { kind: "waiting" };
+    }
     const failure = failures.get(key);
     if (!failure) return null;
     const message = heldMessage(ref, messageId);
@@ -177,6 +202,39 @@ export function storedTranslationStatus(ref: ChatRef, messageId: string): Stored
         return null;
     }
     return { kind: "failed", force: failure.force };
+}
+
+/**
+ * Every active stored translation across chats and devices: server runs from the live feed
+ * (newest run per message) plus this tab's pending requests not yet listed on the feed. Tracked.
+ */
+export function activeStoredTranslations(): ActiveStoredTranslation[] {
+    const byKey = new Map<string, ActiveStoredTranslation>();
+    for (const run of runningTranslationRuns()) {
+        const key = `${run.characterId}\u0000${run.chatId}\u0000${run.messageId}`;
+        byKey.set(key, {
+            key,
+            characterId: run.characterId,
+            chatId: run.chatId,
+            messageId: run.messageId,
+            kind: "running",
+            startedAt: run.startedAt,
+            ...(run.part ? { part: run.part } : {}),
+            ...(run.retry ? { retry: run.retry } : {}),
+        });
+    }
+    for (const [key, request] of requests) {
+        if (byKey.has(key)) continue;
+        byKey.set(key, {
+            key,
+            characterId: request.characterId,
+            chatId: request.chatId,
+            messageId: request.messageId,
+            kind: request.kind,
+            startedAt: request.kind === "running" ? request.startedAt : request.queuedAt,
+        });
+    }
+    return [...byKey.values()];
 }
 
 /** Forgets the message's failed request (the row's dismiss). */
@@ -364,11 +422,19 @@ async function runRequest(
     const previous = requests.get(key);
     failures.delete(key);
     // A follow that takes over from a request for the message keeps its running time.
+    const queuedAt = previous?.queuedAt ?? Date.now();
     requests.set(
         key,
         follow
-            ? { kind: "running", startedAt: previous?.kind === "running" ? previous.startedAt : Date.now() }
-            : { kind: "waiting" },
+            ? {
+                  characterId: ref.chaId,
+                  chatId: ref.chatId,
+                  messageId,
+                  queuedAt,
+                  kind: "running",
+                  startedAt: previous?.kind === "running" ? previous.startedAt : Date.now(),
+              }
+            : { characterId: ref.chaId, chatId: ref.chatId, messageId, queuedAt, kind: "waiting" },
     );
     // Captured before any await: the chat's display ids and the text the user asked to translate.
     const ids = chatDisplayIds(ref);
@@ -492,7 +558,16 @@ async function runRequest(
                         dispatchRefusal = auxRequestRefusal();
                         if (dispatchRefusal) throw new Error(dispatchRefusal);
                         attempt.dispatched = true;
-                        if (!follow) requests.set(key, { kind: "running", startedAt: Date.now() });
+                        if (!follow) {
+                            requests.set(key, {
+                                characterId: ref.chaId,
+                                chatId: ref.chatId,
+                                messageId,
+                                queuedAt,
+                                kind: "running",
+                                startedAt: Date.now(),
+                            });
+                        }
                     },
                 },
             );
@@ -536,7 +611,13 @@ async function runRequest(
                 // The run is over: the row waits while the question is open (a cancel withdraws it), and
                 // a yes starts a forced request.
                 attempt.dispatched = false;
-                requests.set(key, { kind: "waiting" });
+                requests.set(key, {
+                    characterId: ref.chaId,
+                    chatId: ref.chatId,
+                    messageId,
+                    queuedAt,
+                    kind: "waiting",
+                });
                 const replace = await alertConfirm(language.translationReplaceEdited);
                 if (attempt.withdrawn) return false;
                 if (replace) return runRequest(ref, messageId, true, null, attempt);

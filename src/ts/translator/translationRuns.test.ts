@@ -5,6 +5,7 @@ import {
     onTranslationRunEnd,
     replaceTranslationRuns,
     resetTranslationRuns,
+    runningTranslationRuns,
     translationRunFor,
     type TranslationRunEnd,
 } from "./translationRuns.svelte";
@@ -84,6 +85,7 @@ it("shows a message's newest run: an older run's late end leaves the newer one, 
     noteTranslationFrame({ state: "running", ...entry, runId: "old", startedAt: 1_000, at: 1_000 });
     noteTranslationFrame({ state: "running", ...entry, runId: "new", startedAt: 2_000, at: 2_000 });
     expect(translationRunFor(ref, "m")?.runId).toBe("new");
+    expect(runningTranslationRuns().map((run) => run.runId)).toEqual(["new"]);
     noteTranslationFrame(ended("old", "ignored"));
     expect(translationRunFor(ref, "m")?.runId).toBe("new");
 

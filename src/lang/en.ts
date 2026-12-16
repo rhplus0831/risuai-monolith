@@ -508,7 +508,7 @@ export const languageEnglish = {
         loreBudgetStop:
             "Pauses chat-screen sends, continues, and rerolls before calling the model if the lorebook token limit drops activated entries. Plugins, auto mode, commands, and `@@ignore_on_max_context` entries are never paused.",
         generationProgressWindow:
-            "Shows a small floating window listing replies currently generating on the server, including stage, elapsed time, and streaming token count/speed.",
+            "Shows a small floating window for active reply generations and translations, including stage, elapsed time, and streaming token count/speed.",
         progressIndicatorPosition:
             "Choose where the generation progress window and memory progress indicator appear on screen.",
         chatNavStyle:

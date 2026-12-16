@@ -78,12 +78,14 @@ language see [settings-i18n](settings-i18n.md).
   and stored requests in the tab.
 - `src/ts/translator/storedTranslation.svelte.ts`: tab requests, display choices and edit sessions;
   `usesStoredTranslation`, `freshTranslation`, `heldMessage`, `requestStoredTranslation`, `followStoredTranslations`,
-  `isStoredTranslationPending`, `storedTranslationStatus`, `cancelStoredTranslation`, `dismissStoredTranslationFailure`,
-  `storedTranslationChoice`, `setStoredTranslationChoice`, `beginStoredTranslationEdit`, `saveStoredTranslationEdit`.
+  `isStoredTranslationPending`, `storedTranslationStatus`, `activeStoredTranslations`, `cancelStoredTranslation`,
+  `dismissStoredTranslationFailure`, `storedTranslationChoice`, `setStoredTranslationChoice`,
+  `beginStoredTranslationEdit`, `saveStoredTranslationEdit`.
 - `src/ts/translator/translationRuns.svelte.ts`: the server's runs from the feed; `replaceTranslationRuns`,
-  `noteTranslationFrame`, `resetTranslationRuns`, `translationRunFor`, `onTranslationRunEnd`.
+  `noteTranslationFrame`, `resetTranslationRuns`, `translationRunFor`, `runningTranslationRuns`, `onTranslationRunEnd`.
 - `src/ts/translator/translationBusy.svelte.ts`: `delayedBusySince` holds a busy indicator back for
-  `TRANSLATION_BUSY_DELAY_MS` (300 ms).
+  `TRANSLATION_BUSY_DELAY_MS` (300 ms), and `registerRenderedTranslation` / `runningRenderedTranslations` report active
+  rendered-path message translations to the floating progress window.
 - `shared/translation/messageTranslation.ts`: stored-record validation and freshness; `isMessageTranslation`,
   `storedTranslation`, `dropInvalidTranslation`.
 
@@ -94,8 +96,11 @@ language see [settings-i18n](settings-i18n.md).
   `savePartialTranslation`.
 - `src/lib/ChatScreens/ChatBody.svelte`: translation rendering; `markParsing`, `storedPath`, `storedTranslationShown`,
   `shownBody`.
-- `src/lib/ChatScreens/TranslationStatus.svelte`: the status line on both paths, after `bodyRoot` and outside it.
-  `Chat.svelte` passes `translationStatus`, `retryStoredTranslation` and, on the stored path only, a Cancel that calls
+- `src/lib/ChatScreens/TranslationStatus.svelte`: the status line on both paths, after `bodyRoot` and outside it. When
+  `settings.ui.generationProgressWindow` is on, in-progress states (`waiting`/`running`) move to
+  `GenerationProgressWindow.svelte` and the row keeps only `failed` (with Retry and dismiss); when the window is off,
+  the row falls back to showing in-progress states inline too (with Cancel on the stored path). `Chat.svelte` passes
+  `translationStatus`, `retryStoredTranslation` and, on the stored path only, a Cancel that calls
   `cancelStoredTranslation`.
 - `src/lib/ChatScreens/PartialEditController.svelte`: partial-edit dispatch and draft retention; `translatedView`,
   `saveTranslation`, `writeTranslation`.
@@ -271,11 +276,11 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
   translation on can start a request only for an unlocked message with neither a fresh translation nor a pending
   request. Retranslation uses a forced request after confirmation. `displayMessage` passes through
   `risuChatParserForDisplay` before `ChatBody` applies `applyEdittransToStoredTranslation` and parses Markdown.
-- `TranslationStatus.svelte` shows `storedTranslationStatus` whether or not the row wants the translation: waiting,
-  running with its time, or failed with Retry and dismiss. Retry repeats the recorded force without a confirmation and
-  sets the choice to show. The toggle spins while pending. The body's loading markup still needs the row to want the
-  translation and `settings.ui.showTranslationLoading` (settings item `acc.showTranslationLoading`). An editor that
-  hides the body hides the line.
+- `TranslationStatus.svelte` renders `failed` (Retry and dismiss) under the body whenever a failure applies, and renders
+  `waiting`/`running` inline only when `settings.ui.generationProgressWindow` is off (otherwise active runs show in
+  `GenerationProgressWindow.svelte` with Cancel for stored translations). Retry repeats the recorded force without
+  confirmation and turns display on. The toggle spins while pending. Body loading markup still needs the row to want the
+  translation and `settings.ui.showTranslationLoading` (`acc.showTranslationLoading`). An open editor hides the line.
 - Opening the stored editor requires a wanted, fresh translation and no pending request. `beginStoredTranslationEdit`
   captures the session. A lock makes the draft read-only and disables Save; refusal keeps the editor open. An open
   editor retains its controls across settings changes. See [message editor drafts](chat-transcript.md#message-editors)

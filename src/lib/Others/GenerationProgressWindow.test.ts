@@ -5,6 +5,7 @@ import type { GenerationProgressEntry } from "../../../shared/events.ts";
 
 const mocks = vi.hoisted(() => ({
     openPinnedChat: vi.fn<typeof import("src/ts/globalApi.svelte").openPinnedChat>(),
+    authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
 }));
 
 vi.mock("src/ts/globalApi.svelte", async () =>
@@ -16,7 +17,7 @@ vi.mock("src/ts/network/generationJobs", async () =>
     }),
 );
 vi.mock("src/ts/storage/serverAuth", async () =>
-    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
 );
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
@@ -28,6 +29,8 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
+import { registerRenderedTranslation, resetRenderedTranslations } from "src/ts/translator/translationBusy.svelte";
+import { noteTranslationFrame, resetTranslationRuns } from "src/ts/translator/translationRuns.svelte";
 import GenerationProgressWindow from "./GenerationProgressWindow.svelte";
 
 const selected: GenerationProgressEntry = {
@@ -51,8 +54,17 @@ beforeEach(() => {
     vi.setSystemTime(1000);
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(1200);
     resetGenerationProgress();
+    resetTranslationRuns();
+    resetRenderedTranslations();
     replaceConnectedClients([]);
     mocks.openPinnedChat.mockReset();
+    mocks.authFetch.mockReset();
+    mocks.authFetch.mockResolvedValue(
+        new Response(JSON.stringify({ cancelled: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+        }),
+    );
     installFlatDatabaseWithChats({
         generationProgressWindow: true,
         characters: [
@@ -82,6 +94,8 @@ afterEach(async () => {
     await unmount(component);
     target.remove();
     resetGenerationProgress();
+    resetTranslationRuns();
+    resetRenderedTranslations();
     replaceConnectedClients([]);
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -202,4 +216,80 @@ it("defaults to bottom-right, follows progressIndicatorPosition, and stacks away
     flushSync();
     expect(aside()?.className).toContain("top-[4.5rem]");
     expect(aside()?.className).toContain("right-4");
+});
+
+it("lists active stored and rendered translations alongside generations, with Cancel on stored translations", async () => {
+    vi.setSystemTime(100_000);
+    noteTranslationFrame({
+        state: "running",
+        runId: "tr-remote",
+        characterId: "bob",
+        chatId: "remote",
+        messageId: "m-remote",
+        startedAt: 1_000,
+        at: 13_000,
+        part: { index: 2, total: 6 },
+        retry: 1,
+    });
+    const cleanupRendered = registerRenderedTranslation({
+        id: "rendered-1",
+        characterId: "alice",
+        chatId: "selected",
+        messageId: "m-local",
+        startedAt: 95_000,
+    });
+    flushSync();
+
+    expect(aside()).not.toBeNull();
+    expect(rows()).toHaveLength(2);
+    // Selected chat's rendered translation sorts before another chat's stored translation.
+    const [renderedRow, storedRow] = rows();
+    expect(renderedRow.textContent).toContain("Alice");
+    expect(renderedRow.textContent).toContain("Current chat");
+    expect(renderedRow.textContent).toContain(language.translationStatus.running);
+    expect(renderedRow.textContent).toContain("0:05");
+    expect(renderedRow.closest("[data-progress-kind]")?.querySelector("[data-translation-cancel]")).toBeNull();
+
+    expect(storedRow.textContent).toContain("Bob");
+    expect(storedRow.textContent).toContain("Other chat");
+    expect(storedRow.textContent).toContain(language.translationStatus.running);
+    expect(storedRow.textContent).toContain("2/6");
+    expect(storedRow.textContent).toContain("0:12");
+    expect(storedRow.textContent).toContain(language.serverJob.retried.replace("{count}", "1"));
+
+    // Clicking the stored translation row opens its chat; clicking Cancel sends DELETE without opening.
+    storedRow.click();
+    expect(mocks.openPinnedChat).toHaveBeenCalledTimes(1);
+    expect(mocks.openPinnedChat.mock.calls[0][0]).toEqual({ chaId: "bob", chatId: "remote" });
+
+    const cancelButton = target.querySelector<HTMLButtonElement>("[data-translation-cancel]")!;
+    expect(cancelButton).not.toBeNull();
+    cancelButton.click();
+    await vi.waitFor(() => expect(mocks.authFetch).toHaveBeenCalledTimes(1));
+    expect(mocks.authFetch.mock.calls[0][0]).toBe("/api/translate/message/bob/remote/m-remote");
+    expect(mocks.authFetch.mock.calls[0][1]?.method).toBe("DELETE");
+    expect(mocks.openPinnedChat).toHaveBeenCalledTimes(1);
+
+    // Ticking updates elapsed time and collapsed pill shows total count and first item's elapsed time.
+    await vi.advanceTimersByTimeAsync(2_000);
+    flushSync();
+    expect(renderedRow.textContent).toContain("0:07");
+    expect(storedRow.textContent).toContain("0:14");
+    target.querySelector<HTMLButtonElement>(`[aria-label="${language.generationProgress.collapse}"]`)!.click();
+    flushSync();
+    const pill = target.querySelector<HTMLButtonElement>(`[aria-label="${language.generationProgress.expand}"]`)!;
+    expect(pill.textContent).toContain(language.generationProgress.jobs.replace("{count}", "2"));
+    expect(pill.textContent).toContain("0:07");
+
+    cleanupRendered();
+    noteTranslationFrame({
+        state: "ended",
+        runId: "tr-remote",
+        characterId: "bob",
+        chatId: "remote",
+        messageId: "m-remote",
+        outcome: "cancelled",
+    });
+    flushSync();
+    expect(aside()).toBeNull();
 });
