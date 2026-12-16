@@ -243,6 +243,27 @@ describe("lorebook snapshot assembly", () => {
         }
     });
 
+    it("never keeps an @@activate_only_after entry in the card once deleted messages turn it off", async () => {
+        const gated = entry("@@activate_only_after 3\nGated", { alwaysActive: true, insertorder: 200 });
+        const { chat, send } = conversation([mist, gated]);
+        expect((await send("fog")).texts).toEqual(["Mist", "Hi!", "fog"]);
+        const earlier = [
+            { chatId: "a", data: "hello", role: "user" as const },
+            { chatId: "b", data: "Hello", role: "char" as const },
+        ];
+        chat.message.unshift(...earlier);
+        const long = ["Mist", "Hi!", "hello", "Hello", tail("Gated"), "fog"];
+        expect((await send("fog")).texts).toEqual(long);
+        // The tail carried the gated entry, yet the rebuild on expiry still leaves it out of the card.
+        const rebuilt = await send("fog", 1001);
+        expect(rebuilt.cache?.reason).toBe("expired");
+        expect(rebuilt.texts).toEqual(long);
+        chat.message.splice(0, earlier.length);
+        const short = await send("fog");
+        expect(short.cache).not.toHaveProperty("reason");
+        expect(short.texts).toEqual(["Mist", "Hi!", "fog"]);
+    });
+
     it("rechecks retained CBS text after persona, toggle and variable changes", async () => {
         for (const change of ["persona", "toggle", "variable"] as const) {
             const { send, chat, persona } = conversation([

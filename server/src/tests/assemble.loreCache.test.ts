@@ -168,6 +168,7 @@ describe("lorebook prompt cache", () => {
             entry("@@activate\n@@exclude_keys_all bell\nAlso forced", { key: "absent" }),
             entry("@@probability 100\nChance", { alwaysActive: true }),
             entry("@@activate_only_every 2\nPeriodic", { alwaysActive: true }),
+            entry("@@activate_only_after 1\nMinimum", { alwaysActive: true }),
             entry("@@dont_activate_after_match\nOnce", { alwaysActive: true, id: "once" }),
             entry("@@keep_activate_after_match\nKept", { id: "kept" }),
             entry("@@exclude_keys absent\nSome"),
@@ -179,7 +180,7 @@ describe("lorebook prompt cache", () => {
         expect(texts).toEqual([
             "Tower\n\nForced\n\nAlways\n\nAlso forced",
             "Hi!",
-            "<Active Lorebook Entries>\nChance\n\nPeriodic\n\nOnce\n\nKept\n\nSome\n\nAll\n\nLinked\n</Active Lorebook Entries>",
+            "<Active Lorebook Entries>\nChance\n\nPeriodic\n\nMinimum\n\nOnce\n\nKept\n\nSome\n\nAll\n\nLinked\n</Active Lorebook Entries>",
             "bell",
         ]);
     });

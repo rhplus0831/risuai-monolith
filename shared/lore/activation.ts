@@ -97,9 +97,10 @@ export type LoreActive = {
     constant: boolean;
     /**
      * Keeping the entry's text in the prompt while the entry is off would not contradict its author.
-     * False for a `child` entry, for an entry with `@@probability`, `@@activate_only_every` or
-     * `@@dont_activate_after_match`, and for one with `@@exclude_keys` or `@@exclude_keys_all` unless it
-     * is `constant` (a constant entry skips the key search, so its excluded keys are never looked for).
+     * False for a `child` entry, for an entry with `@@probability`, `@@activate_only_after`,
+     * `@@activate_only_every` or `@@dont_activate_after_match`, and for one with `@@exclude_keys` or
+     * `@@exclude_keys_all` unless it is `constant` (a constant entry skips the key search, so its excluded
+     * keys are never looked for).
      */
     cacheable: boolean;
     depth: number;
@@ -488,6 +489,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                     excludeDecorator = true;
                 } else if (
                     name === "probability" ||
+                    name === "activate_only_after" ||
                     name === "activate_only_every" ||
                     name === "dont_activate_after_match"
                 ) {

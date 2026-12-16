@@ -442,6 +442,7 @@ describe("activation and the result", () => {
         const entries = [
             lore("chance", "", "@@probability 100\nChance", { alwaysActive: true }),
             lore("periodic", "", "@@activate_only_every 2\nPeriodic", { alwaysActive: true }),
+            lore("minimum", "", "@@activate_only_after 1\nMinimum", { alwaysActive: true }),
             lore("once", "", "@@dont_activate_after_match\nOnce", { alwaysActive: true, id: "once" }),
             lore("some", "key", "@@exclude_keys absent\nSome"),
             lore("all", "key", "@@exclude_keys_all absent, other\nAll"),
@@ -453,6 +454,7 @@ describe("activation and the result", () => {
         expect(actives.map(({ prompt, constant, cacheable }) => [prompt, constant, cacheable])).toEqual([
             ["Chance", true, false],
             ["Periodic", true, false],
+            ["Minimum", true, false],
             ["Once", true, false],
             ["Some", false, false],
             ["All", false, false],
@@ -460,7 +462,7 @@ describe("activation and the result", () => {
             ["Forced", true, true],
             ["Kept", false, true],
         ]);
-        const held = await run([entries[7]], [user("quiet")], host);
+        const held = await run([entries[8]], [user("quiet")], host);
         expect(held.actives).toMatchObject([{ prompt: "Kept", constant: false, cacheable: true }]);
     });
 

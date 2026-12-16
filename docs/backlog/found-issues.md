@@ -32,7 +32,7 @@ Words the entries use:
 - [Assets](#assets): 1
 - [CBS rendering](#cbs-rendering): 3
 - [Characters and modules](#characters-and-modules): 5
-- [Chat pipeline](#chat-pipeline): 2
+- [Chat pipeline](#chat-pipeline): 1
 - [Chat screen](#chat-screen): 4
 - [Client chat store](#client-chat-store): 1
 - [Client job channel](#client-job-channel): 1
@@ -168,21 +168,6 @@ so the helper consumes that share (`:763–765,887–918`). Read only.
 **Suggested handling:** describe the truthy return rule and point to `characterURLImport` for each caller's decision.
 
 ## Chat pipeline
-
-### A snapshot card can keep an @@activate_only_after entry after it turns off
-
-`LoreActive.cacheable` (`shared/lore/activation.ts:780`) is false for `@@probability`, `@@activate_only_every` and
-`@@dont_activate_after_match` (`:489-494`), but not for `@@activate_only_after`, which turns the entry off while the
-chat is shorter than its argument (`:502-511`). Once a chat is long enough, such an entry can take a slot of the
-`snapshot` lore card (`server/src/prompt/lorePlacement.ts`). Deleting messages below the threshold turns the entry off,
-and the card keeps sending it as a retained slot until the next rebuild. Read from code, not reproduced.
-
-**Why it matters:** keeping the entry contradicts its author's gate, the reason the other three decorators make an entry
-uncacheable.
-
-**Suggested handling:** add `activate_only_after` to the uncacheable decorators in `activation.ts`, with a test that an
-`@@activate_only_after` entry is not `cacheable` and leaves a snapshot card when messages are deleted below its
-threshold.
 
 ### Prompt preset switches under presetChain rebuild the snapshot card
 
