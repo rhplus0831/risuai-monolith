@@ -7,6 +7,7 @@ import { messageSourceHash } from "../../../data/memoryStore.ts";
 import type { MemoryTokenizer } from "../host.ts";
 import { buildMemoryCard, preflightMemoryCard, stripCardItemTags } from "./card.ts";
 import type { Lane, LaneCandidate, MemoryTier } from "./lanes.ts";
+import type { PlacementSnapshot } from "./placementState.ts";
 import { retrieveLanes } from "./retrieve.ts";
 import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
 import { entry, event, harness, input, items, page, section, settings } from "./tests/retrieveHarness.ts";
@@ -987,6 +988,100 @@ describe("structured memory tier placement", () => {
             expect(result.volatile).toBeNull();
             expect(result.chats[0].content).toContain("Charter | overview: Permanent rule");
             expect(result.chats[0].content).toContain("Current point: Turn 2.");
+        });
+
+        it("reuses long-term required pages when preceding scene or mid-term-only always pages appear or vanish, while still rebuilding on long-term reordering", async () => {
+            const messages: Message[] = [
+                { chatId: "m1", role: "user", data: "Hello" },
+                { chatId: "m2", role: "char", data: "Hi there" },
+                { chatId: "m3", role: "user", data: "Next" },
+            ];
+            const ben = page("ben", {
+                type: "character",
+                title: "Ben",
+                contextMode: "always",
+                sections: [section("identity", "Dockmaster")],
+            });
+            const cora = page("cora", {
+                type: "character",
+                title: "Cora",
+                contextMode: "always",
+                sections: [section("identity", "Harbor pilot")],
+            });
+            const emptyScene = page("scene", {
+                type: "scene",
+                title: "Harbor",
+                participants: [],
+                sections: [],
+            });
+            const activeScene = page("scene", {
+                type: "scene",
+                title: "Harbor",
+                participants: ["ben"],
+                sections: [section("location", "North pier")],
+            });
+            const emptyAda = page("ada", {
+                type: "character",
+                title: "Ada",
+                contextMode: "always",
+                sections: [],
+                entries: [],
+            });
+            const midOnlyAda = page("ada", {
+                type: "character",
+                title: "Ada",
+                contextMode: "always",
+                sections: [],
+                entries: [
+                    {
+                        id: "ada-inv",
+                        slot: "inventory",
+                        label: "Key",
+                        text: "Brass key",
+                        pinned: true,
+                        updatedAt: 1,
+                        provenance: [],
+                        sources: [],
+                        locked: false,
+                    },
+                ],
+            });
+
+            const run = async (pages: ReturnType<typeof page>[], previous?: PlacementSnapshot) => {
+                const res = await selectMemory(
+                    {
+                        ...buildSelectionInput(messages, { maxContextTokens: 4000 }),
+                        ...(previous ? { placement: { previous, now: 1_000 } } : { placement: { now: 1_000 } }),
+                    },
+                    { events: [], pages, threads: [], stage: [] },
+                );
+                if (res.type !== "selected") throw new Error("Expected selected");
+                return res;
+            };
+
+            const t0 = await run([emptyScene, emptyAda, ben, cora]);
+            expect(t0.placement?.longTermRebuilt).toBe(true);
+            expect(t0.placement?.rebuildReason).toBe("initial");
+
+            // Preceding scene (`dynamic`) and Ada (`midTerm` only) both enter `required` ahead of Ben and Cora.
+            const t1 = await run([activeScene, midOnlyAda, ben, cora], t0.placement);
+            expect(t1.placement?.longTermRebuilt).toBe(false);
+            expect(t1.placement?.rebuildReason).toBe("none");
+            expect(t1.chats[0].content).toBe(t0.chats[0].content);
+            expect(t1.midTerm?.content).toContain("Brass key");
+            expect(t1.volatile?.content).toContain("North pier");
+
+            // Both preceding non-long-term required items vanish again without invalidating Ben and Cora.
+            const t2 = await run([emptyScene, emptyAda, ben, cora], t1.placement);
+            expect(t2.placement?.longTermRebuilt).toBe(false);
+            expect(t2.placement?.rebuildReason).toBe("none");
+            expect(t2.chats[0].content).toBe(t0.chats[0].content);
+
+            // Swapping the stored order of Ben and Cora (`longTerm` required pages) still invalidates and rebuilds.
+            const t3 = await run([activeScene, midOnlyAda, cora, ben], t2.placement);
+            expect(t3.placement?.longTermRebuilt).toBe(true);
+            expect(t3.placement?.rebuildReason).toBe("longTerm_changed");
+            expect(t3.chats[0].content.indexOf("Cora |")).toBeLessThan(t3.chats[0].content.indexOf("Ben |"));
         });
     });
 });

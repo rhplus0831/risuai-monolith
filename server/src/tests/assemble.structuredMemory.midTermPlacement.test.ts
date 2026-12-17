@@ -482,6 +482,30 @@ describe("mid-term dynamic placement, lorebook snapshot reuse, and verified plac
         expect(t6Deleted.texts.join("\n")).not.toContain("Keep the pier lanterns burning");
         expect(t6Deleted.report.lore.cache).not.toHaveProperty("reason");
         expect(t6Deleted.report.memory?.placement).toEqual({ action: "reused", midTermIncluded: false });
+
+        // Ada precedes Ben in stored order but contributes no long-term text. Her first or
+        // last inventory item changes the number of required pages, while Ben stays unchanged.
+        const inventoryOnlyCast = (inventory?: string) => {
+            const [ada, ben] = makeCast(inventory ? { inventory } : {});
+            return [{ ...ada, sections: [] }, ben];
+        };
+        for (const nextMessage of ["Hear the bell", "Quiet evening"]) {
+            previousMemory = undefined;
+            previousLore = undefined;
+            const baseline = await send(inventoryOnlyCast(), "Hear the bell");
+            expect(baseline.texts[1]).toContain("Dockmaster");
+            expect(baseline.texts[2]).toContain("watchtower bell");
+            const added = await send(inventoryOnlyCast("Brass key"), nextMessage);
+            expect(added.texts.join("\n")).toContain("Brass key");
+            const removed = await send(inventoryOnlyCast(), nextMessage);
+            expect(removed.texts.join("\n")).not.toContain("Brass key");
+            for (const turn of [added, removed]) {
+                expect(turn.texts[1]).toBe(baseline.texts[1]);
+                expect.soft(turn.report.memory?.placement?.action).toBe("reused");
+                expect.soft(turn.report.lore.cache?.reason).toBeUndefined();
+                expect.soft(prefixOf(turn.formated)).toEqual(prefixOf(baseline.formated));
+            }
+        }
     });
 
     it("handles mid-term-only, long-term-only, and empty memory without emitting empty custom innerFormat wrappers or false reuse diagnostics", async () => {

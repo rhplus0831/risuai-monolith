@@ -273,14 +273,46 @@ interface PrefixFlowBoundary {
     orderById: Map<string, number>;
 }
 
+/**
+ * Rendered `placementItemKey` sequence for `longTerm` items and fragments in the `required` lane,
+ * ordered identically to `renderCardParts` so non-`longTerm` `required` items (`scene` or
+ * `midTerm`/`dynamic`-only `always` pages) entering or leaving `required` never shift `longTerm` rank.
+ */
+function requiredLongTermKeys(items: readonly LaneItem[]): string[] {
+    const keys: string[] = [];
+    for (const item of items
+        .filter((entry) => entry.lane === "required")
+        .toSorted((a, b) => a.order - b.order || byCodePoint(a.id, b.id) || byCodePoint(a.line, b.line))) {
+        if (item.fragments && item.fragments.length > 0) {
+            for (const fragment of item.fragments) {
+                if (isPrefixTier(fragment.tier)) {
+                    keys.push(placementItemKey(item.lane, item.id, item.reason, fragment.key));
+                }
+            }
+            continue;
+        }
+        if (isPrefixTier(item.tier)) {
+            keys.push(placementItemKey(item.lane, item.id, item.reason));
+        }
+    }
+    return keys;
+}
+
 function extractPrefixItems(included: readonly LaneItem[]): CommittedPrefixItem[] {
+    const requiredOrderByKey = new Map<string, number>();
+    requiredLongTermKeys(included).forEach((key, index) => {
+        if (!requiredOrderByKey.has(key)) {
+            requiredOrderByKey.set(key, index);
+        }
+    });
     const prefixItems: CommittedPrefixItem[] = [];
     for (const item of included) {
         if (item.fragments && item.fragments.length > 0) {
             for (const fragment of item.fragments) {
                 if (!isPrefixTier(fragment.tier)) continue;
+                const key = placementItemKey(item.lane, item.id, item.reason, fragment.key);
                 prefixItems.push({
-                    key: placementItemKey(item.lane, item.id, item.reason, fragment.key),
+                    key,
                     id: item.id,
                     lane: item.lane,
                     tier: fragment.tier,
@@ -288,21 +320,22 @@ function extractPrefixItems(included: readonly LaneItem[]): CommittedPrefixItem[
                     fragment: fragment.key,
                     rawHash: lineHash(fragment.line),
                     tokens: fragment.tokens,
-                    order: item.order,
+                    order: item.lane === "required" ? (requiredOrderByKey.get(key) ?? item.order) : item.order,
                 });
             }
             continue;
         }
         if (!isPrefixTier(item.tier)) continue;
+        const key = placementItemKey(item.lane, item.id, item.reason);
         prefixItems.push({
-            key: placementItemKey(item.lane, item.id, item.reason),
+            key,
             id: item.id,
             lane: item.lane,
             tier: item.tier,
             reason: item.reason,
             rawHash: lineHash(item.line),
             tokens: item.tokens,
-            order: item.order,
+            order: item.lane === "required" ? (requiredOrderByKey.get(key) ?? item.order) : item.order,
         });
     }
     return prefixItems;
@@ -713,9 +746,6 @@ export async function buildPlacedMemoryCard(
                     if (!found || found.fragment.tier !== "longTerm") {
                         return true;
                     }
-                    if (prevItem.lane === "required" && found.item.order !== prevItem.order) {
-                        return true;
-                    }
                     if (lineHash(found.fragment.line) !== prevItem.rawHash) {
                         return true;
                     }
@@ -738,9 +768,6 @@ export async function buildPlacedMemoryCard(
 
                 const candidate = candidateByKey.get(prevItem.key);
                 if (!candidate || candidate.tier !== "longTerm") {
-                    return true;
-                }
-                if (prevItem.lane === "required" && candidate.order !== prevItem.order) {
                     return true;
                 }
                 let verified: LaneItem | undefined;
@@ -784,6 +811,20 @@ export async function buildPlacedMemoryCard(
             matchedLongTermKeys,
             pinnedLongTermSlotKeys,
         );
+
+        if (!longTermInvalidated) {
+            const prevRequiredKeys = prevLongTermItems
+                .filter((item) => item.lane === "required")
+                .toSorted((a, b) => a.order - b.order || byCodePoint(a.id, b.id))
+                .map((item) => item.key);
+            const currentRequiredKeys = requiredLongTermKeys(reserved);
+            if (
+                prevRequiredKeys.length !== currentRequiredKeys.length ||
+                prevRequiredKeys.some((key, index) => key !== currentRequiredKeys[index])
+            ) {
+                longTermInvalidated = true;
+            }
+        }
 
         for (const reqItem of reserved) {
             if (reqItem.fragments && reqItem.fragments.length > 0) {
