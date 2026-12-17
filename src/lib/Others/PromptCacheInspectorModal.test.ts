@@ -1,15 +1,35 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LLMTokenizer } from "../../../shared/llm.ts";
 import type { ChatPromptSnapshotsResponse, PromptSnapshotRecord } from "../../../shared/promptSnapshots.ts";
+import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
 
 const mockList = vi.hoisted(() => vi.fn<() => Promise<ChatPromptSnapshotsResponse>>());
 const mockRead = vi.hoisted(() => vi.fn<(id: string) => Promise<PromptSnapshotRecord | null>>());
 const mockClear = vi.hoisted(() => vi.fn<() => Promise<void>>());
+const defaultTokenScope: TabTokenScope = {
+    aiModel: "gpt-4o",
+    currentPluginProvider: "",
+    modelTokenizer: LLMTokenizer.tiktokenO200Base,
+    pluginTokenizer: "none",
+    customTokenizer: "",
+    googleClaudeTokenizing: false,
+    useTokenizerCaching: true,
+};
+const mockJobTokenScope = vi.hoisted(() => vi.fn<() => TabTokenScope>());
+const mockCountTokensBatch = vi.hoisted(() =>
+    vi.fn<(texts: readonly string[], scope: TabTokenScope, signal: AbortSignal) => Promise<number[]>>(),
+);
 
 vi.mock("src/ts/network/promptSnapshots", () => ({
     listChatPromptSnapshots: mockList,
     readPromptSnapshot: mockRead,
     clearChatPromptSnapshots: mockClear,
+}));
+
+vi.mock("src/ts/tokenizer", () => ({
+    jobTokenScope: mockJobTokenScope,
+    countTokensBatchInScope: mockCountTokensBatch,
 }));
 
 vi.mock("src/ts/alert", () => ({
@@ -131,6 +151,9 @@ describe("PromptCacheInspectorModal", () => {
             },
         });
         mockRead.mockImplementation(async (id) => (id === "req-1" ? snap1 : id === "req-2" ? snap2 : null));
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+        // Matched prefix ("Persona\nTime: 10:0") gets 200 tokens, invalidated suffix ("0") + turn ("Hello") get 800 tokens -> 20% cacheable.
+        mockCountTokensBatch.mockResolvedValue([200, 100, 700]);
 
         const target = document.createElement("div");
         document.body.appendChild(target);
@@ -158,10 +181,310 @@ describe("PromptCacheInspectorModal", () => {
 
         const diagnosisEl = target.querySelector("[data-cache-diagnosis]");
         expect(diagnosisEl?.getAttribute("data-cache-diagnosis")).toBe("system_changed");
+        expect(diagnosisEl?.getAttribute("data-cache-partial-hit")).toBeNull();
+        expect(diagnosisEl?.textContent).toContain("About 20% of the previous prefix could have been cached");
+        const tokenSummary = diagnosisEl?.querySelector("[data-cache-token-summary]");
+        expect(tokenSummary?.textContent).toContain("Cached 0 tokens");
+        expect(tokenSummary?.textContent).toContain("Matched prefix ~1,000 tokens");
+        expect(tokenSummary?.textContent).toContain("Invalidated ~4,000 tokens");
+        expect(mockCountTokensBatch).toHaveBeenCalledTimes(1);
         const firstBreak = target.querySelector('[data-diff-status="first_break"]');
         expect(firstBreak).not.toBeNull();
         expect(firstBreak?.textContent).toContain("System Instruction");
         expect(firstBreak?.textContent).toContain("10:05");
+    });
+
+    it("surfaces actual cached ratio, partial-hit tone, and tokenized invalidated counts on context trimming", async () => {
+        const turns = [
+            { role: "user", parts: [{ text: "Turn 1: opening" }] },
+            { role: "model", parts: [{ text: "Turn 2: reply" }] },
+            { role: "user", parts: [{ text: "Turn 3: town" }] },
+            { role: "model", parts: [{ text: "Turn 4: guards" }] },
+        ];
+        const snap1: PromptSnapshotRecord = {
+            id: "trim-1",
+            requestId: "trim-1",
+            jobId: "job-1",
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: "m-1",
+            messageIndex: 1,
+            replyPreview: "First",
+            modelId: "gemini-2.5-pro",
+            provider: "GoogleCloud",
+            endpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            createdAt: 10_000,
+            usage: {
+                inputTokens: 10_000,
+                uncachedInputTokens: 10_000,
+                cacheReadTokens: 0,
+                outputTokens: 200,
+                totalTokens: 10_200,
+                source: "provider",
+            },
+            cost: null,
+            hasWireBody: true,
+            wireBodyBytes: 200,
+            truncated: false,
+            wireBody: JSON.stringify({
+                systemInstruction: { parts: [{ text: "Long system prompt" }] },
+                contents: turns,
+            }),
+        };
+        const snap2: PromptSnapshotRecord = {
+            ...snap1,
+            id: "trim-2",
+            requestId: "trim-2",
+            messageId: "m-2",
+            messageIndex: 3,
+            replyPreview: "Trimmed",
+            createdAt: 20_000,
+            usage: {
+                inputTokens: 10_000,
+                uncachedInputTokens: 6_000,
+                cacheReadTokens: 4_000,
+                outputTokens: 200,
+                totalTokens: 10_200,
+                source: "provider",
+            },
+            wireBody: JSON.stringify({
+                systemInstruction: { parts: [{ text: "Long system prompt" }] },
+                contents: [...turns.slice(2), { role: "user", parts: [{ text: "Turn 5: follow up" }] }],
+            }),
+        };
+
+        mockList.mockResolvedValue({
+            chaId: "char-1",
+            chatId: "chat-1",
+            items: [{ ...snap1 }, { ...snap2 }],
+            totals: {
+                turns: 2,
+                turnsWithUsage: 2,
+                turnsWithSnapshot: 2,
+                inputTokens: 20_000,
+                uncachedInputTokens: 16_000,
+                cacheReadTokens: 4_000,
+                cacheWriteTokens: 0,
+                outputTokens: 400,
+                reasoningTokens: 0,
+                totalTokens: 20_400,
+                totalUsd: 0,
+                savedUsd: 0,
+                avgCacheHitRate: 0.2,
+            },
+        });
+        mockRead.mockImplementation(async (id) => (id === "trim-1" ? snap1 : id === "trim-2" ? snap2 : null));
+        // Google Cloud remote counting should join each side into a single chunk (2 texts total instead of 5).
+        mockJobTokenScope.mockReturnValue({
+            ...defaultTokenScope,
+            modelTokenizer: LLMTokenizer.GoogleCloud,
+            googleClaudeTokenizing: true,
+        });
+        mockCountTokensBatch.mockResolvedValue([400, 600]);
+
+        const target = document.createElement("div");
+        document.body.appendChild(target);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target,
+                props: { request: { chatRef: { chaId: "char-1", chatId: "chat-1" }, tab: "diff" } },
+            }),
+        );
+        await flushAsync();
+
+        expect(mockCountTokensBatch).toHaveBeenCalledTimes(1);
+        expect(mockCountTokensBatch.mock.calls[0][0]).toHaveLength(2);
+
+        const diagnosisEl = target.querySelector("[data-cache-diagnosis]");
+        expect(diagnosisEl?.getAttribute("data-cache-diagnosis")).toBe("context_trimmed");
+        expect(diagnosisEl?.getAttribute("data-cache-partial-hit")).toBe("true");
+        expect(diagnosisEl?.textContent).toContain("40% of the input was cached.");
+        const tokenSummary = diagnosisEl?.querySelector("[data-cache-token-summary]");
+        expect(tokenSummary?.textContent).toContain("Cached 4,000 tokens");
+        expect(tokenSummary?.textContent).toContain("Invalidated ~6,000 tokens");
+        expect(tokenSummary?.textContent).not.toContain("Matched prefix");
+    });
+
+    it("skips tokenizer RPC on 100% cache hit and 0% model change, and falls back quietly on tokenizer refusal", async () => {
+        const makeRec = (
+            id: string,
+            opts: { modelId?: string; tools: unknown[]; usage: PromptSnapshotRecord["usage"] },
+        ): PromptSnapshotRecord => ({
+            id,
+            requestId: id,
+            jobId: `job-${id}`,
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: `m-${id}`,
+            messageIndex: id === "a" ? 1 : id === "b" ? 3 : id === "c" ? 5 : 7,
+            replyPreview: id,
+            modelId: opts.modelId ?? "gemini-3.6-flash",
+            provider: "GoogleCloud",
+            endpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent",
+            createdAt: id === "a" ? 10_000 : id === "b" ? 20_000 : id === "c" ? 30_000 : 40_000,
+            usage: opts.usage,
+            cost: null,
+            hasWireBody: true,
+            wireBodyBytes: 150,
+            truncated: false,
+            wireBody: JSON.stringify({
+                tools: { functionDeclarations: opts.tools },
+                systemInstruction: { parts: [{ text: "Narrator" }] },
+                contents:
+                    id === "b"
+                        ? [
+                              { role: "user", parts: [{ text: "Hi" }] },
+                              { role: "model", parts: [{ text: "Hello" }] },
+                          ]
+                        : [{ role: "user", parts: [{ text: "Hi" }] }],
+            }),
+        });
+
+        const recA = makeRec("a", {
+            tools: [{ name: "alpha" }],
+            usage: {
+                inputTokens: 5_000,
+                uncachedInputTokens: 5_000,
+                cacheReadTokens: 0,
+                outputTokens: 100,
+                totalTokens: 5_100,
+                calls: 1,
+                source: "provider",
+            },
+        });
+        const recB = makeRec("b", {
+            tools: [{ name: "alpha" }],
+            usage: {
+                inputTokens: 6_000,
+                uncachedInputTokens: 1_000,
+                cacheReadTokens: 5_000,
+                outputTokens: 100,
+                totalTokens: 6_100,
+                calls: 1,
+                source: "provider",
+            },
+        });
+        const recC = makeRec("c", {
+            modelId: "gemini-2.5-pro",
+            tools: [{ name: "alpha" }],
+            usage: {
+                inputTokens: 5_000,
+                uncachedInputTokens: 5_000,
+                cacheReadTokens: 0,
+                outputTokens: 100,
+                totalTokens: 5_100,
+                calls: 1,
+                source: "provider",
+            },
+        });
+        const recD = makeRec("d", {
+            modelId: "gemini-2.5-pro",
+            tools: [{ name: "beta" }],
+            usage: {
+                inputTokens: 5_000,
+                uncachedInputTokens: 5_000,
+                cacheReadTokens: 0,
+                outputTokens: 100,
+                totalTokens: 5_100,
+                calls: 1,
+                source: "provider",
+            },
+        });
+
+        mockList.mockResolvedValue({
+            chaId: "char-1",
+            chatId: "chat-1",
+            items: [{ ...recA }, { ...recB }, { ...recC }, { ...recD }],
+            totals: {
+                turns: 4,
+                turnsWithUsage: 4,
+                turnsWithSnapshot: 4,
+                inputTokens: 21_000,
+                uncachedInputTokens: 16_000,
+                cacheReadTokens: 5_000,
+                cacheWriteTokens: 0,
+                outputTokens: 400,
+                reasoningTokens: 0,
+                totalTokens: 21_400,
+                totalUsd: 0,
+                savedUsd: 0,
+                avgCacheHitRate: 5_000 / 21_000,
+            },
+        });
+        mockRead.mockImplementation(async (id) =>
+            id === "a" ? recA : id === "b" ? recB : id === "c" ? recC : id === "d" ? recD : null,
+        );
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+
+        // 1. Clean 100% prefix match (a -> b): no tokenizer call needed, shows exact cached + 0 invalidated.
+        const targetHit = document.createElement("div");
+        document.body.appendChild(targetHit);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target: targetHit,
+                props: {
+                    request: {
+                        chatRef: { chaId: "char-1", chatId: "chat-1" },
+                        tab: "diff",
+                        targetRequestId: "b",
+                    },
+                },
+            }),
+        );
+        await flushAsync();
+        const hitDiag = targetHit.querySelector("[data-cache-diagnosis]");
+        expect(hitDiag?.getAttribute("data-cache-diagnosis")).toBe("cache_hit");
+        expect(hitDiag?.textContent).toContain("83% of the input was cached.");
+        expect(hitDiag?.querySelector("[data-cache-token-summary]")?.textContent).toContain("Cached 5,000 tokens");
+        expect(hitDiag?.querySelector("[data-cache-token-summary]")?.textContent).toContain("Invalidated 0 tokens");
+        expect(mockCountTokensBatch).not.toHaveBeenCalled();
+
+        // 2. 0% match (model change b -> c): skips tokenizer RPC and avoids "About 0%" phrasing.
+        const targetModel = document.createElement("div");
+        document.body.appendChild(targetModel);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target: targetModel,
+                props: {
+                    request: {
+                        chatRef: { chaId: "char-1", chatId: "chat-1" },
+                        tab: "diff",
+                        targetRequestId: "c",
+                    },
+                },
+            }),
+        );
+        await flushAsync();
+        const modelDiag = targetModel.querySelector("[data-cache-diagnosis]");
+        expect(modelDiag?.getAttribute("data-cache-diagnosis")).toBe("model_changed");
+        expect(modelDiag?.textContent).toContain("None of the previous prefix could be cached.");
+        expect(modelDiag?.querySelector("[data-cache-token-summary]")?.textContent).toContain("Cached 0 tokens");
+        expect(modelDiag?.querySelector("[data-cache-token-summary]")?.textContent).toContain(
+            "Invalidated ~6,000 tokens",
+        );
+        expect(mockCountTokensBatch).not.toHaveBeenCalled();
+
+        // 3. Tokenizer refusal on mid-segment diff (c -> d) keeps char-proportional fallback quietly.
+        mockCountTokensBatch.mockRejectedValue(new Error("tokenizer refused the text"));
+        const targetTools = document.createElement("div");
+        document.body.appendChild(targetTools);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target: targetTools,
+                props: {
+                    request: {
+                        chatRef: { chaId: "char-1", chatId: "chat-1" },
+                        tab: "diff",
+                        targetRequestId: "d",
+                    },
+                },
+            }),
+        );
+        await flushAsync();
+        const toolDiag = targetTools.querySelector("[data-cache-diagnosis]");
+        expect(toolDiag?.getAttribute("data-cache-diagnosis")).toBe("tools_changed");
+        expect(toolDiag?.querySelector("[data-cache-token-summary]")?.textContent).toContain("Cached 0 tokens");
+        expect(mockCountTokensBatch).toHaveBeenCalledTimes(1);
     });
 
     it("prioritizes targetRequestId across rerolls on the same messageId and never silently falls back to another request when missing", async () => {
@@ -223,6 +546,8 @@ describe("PromptCacheInspectorModal", () => {
         mockRead.mockImplementation(async (id) =>
             id === "req-base" ? baseSnap : id === "req-reroll-a" ? rerollA : id === "req-reroll-b" ? rerollB : null,
         );
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+        mockCountTokensBatch.mockResolvedValue([100, 100]);
 
         // 1. Opening Candidate A by targetRequestId selects req-reroll-a (NOT the newer req-reroll-b on the same messageId m-2!).
         const targetA = document.createElement("div");

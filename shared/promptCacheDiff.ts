@@ -93,6 +93,43 @@ export interface PromptCacheDiffResult {
     diagnosis: CacheBreakDiagnosis;
 }
 
+export interface BaselinePrefixSplit {
+    /** True when the diff compared against a baseline wire payload (`baselineSegments.length > 0`). */
+    hasBaseline: boolean;
+    /** Non-meta baseline text pieces that matched the target prefix before the first divergence. */
+    matchedTexts: string[];
+    /** Non-meta baseline text pieces invalidated from the first divergence onward. */
+    invalidatedTexts: string[];
+}
+
+export interface TokenizedPrefixSplit {
+    matchedTokens: number;
+    invalidatedTokens: number;
+}
+
+export type CacheTokenEstimateSource =
+    "tokenizer_normalized" | "tokenizer" | "char_proportional" | "exact_zero" | "none";
+
+export interface CacheTokenBreakdown {
+    /** Exact provider-reported cached input tokens for target, or null when target usage is absent. */
+    actualCachedTokens: number | null;
+    /** Exact provider-reported hit rate (`cacheReadTokens / inputTokens`) in `[0, 1]`, or null. */
+    actualHitRate: number | null;
+    /** Target's total input tokens when usage is present, else null. */
+    targetInputTokens: number | null;
+    /**
+     * Estimated share of the baseline prefix that stayed identical (`[0, 1]`), or null when no baseline exists.
+     * Prefers tokenized counts when supplied, falling back to character share (`1 - invalidatedShare`).
+     */
+    cacheablePrefixShare: number | null;
+    /** Estimated tokens in the matched baseline prefix (could be reused from baseline), or null if unavailable. */
+    cacheablePrefixTokens: number | null;
+    /** Estimated tokens in the baseline prefix invalidated from the first break onward, or null if unavailable. */
+    invalidatedTokens: number | null;
+    /** How `cacheablePrefixTokens` and `invalidatedTokens` were computed. */
+    estimateSource: CacheTokenEstimateSource;
+}
+
 export interface SnapshotDiffInput {
     wireBody: string | null;
     provider?: string | null;
@@ -737,9 +774,14 @@ export function analyzePromptCacheDiff(
             });
         }
     } else {
-        // Direct segment-by-segment divergence.
-        const diffPos = bBreak && tBreak ? firstCharAndLineDiff(bBreak.text, tBreak.text) : { offset: 0, line: 1 };
-        if (bBreak && tBreak && bBreak.kind !== "meta") {
+        // Direct segment-by-segment divergence. Only compare text offsets when both sides share kind and role;
+        // mismatched roles/kinds already diverge at the wire-format envelope before content starts.
+        const comparableBreak = Boolean(bBreak && tBreak && bBreak.kind === tBreak.kind && bBreak.role === tBreak.role);
+        const diffPos =
+            comparableBreak && bBreak && tBreak
+                ? firstCharAndLineDiff(bBreak.text, tBreak.text)
+                : { offset: 0, line: 1 };
+        if (comparableBreak && bBreak && bBreak.kind !== "meta") {
             matchedPrefixChars += diffPos.offset;
         }
         rows.push({
@@ -833,5 +875,181 @@ export function analyzePromptCacheDiff(
             elapsedMs,
             minCacheTokens,
         },
+    };
+}
+
+/**
+ * Splits a diff result's baseline segments (excluding `meta`) into the matched prefix texts and
+ * the invalidated tail texts so a tokenizer can measure their token shares accurately across
+ * mixed-script prompts (e.g. English system instructions + Korean chat turns).
+ */
+export function extractBaselinePrefixSplit(result: PromptCacheDiffResult): BaselinePrefixSplit {
+    if (result.baselineSegments.length === 0) {
+        return { hasBaseline: false, matchedTexts: [], invalidatedTexts: [] };
+    }
+    const matchedTexts: string[] = [];
+    const invalidatedTexts: string[] = [];
+    for (const row of result.rows) {
+        const base = row.baseline;
+        if (!base || base.kind === "meta" || base.text.length === 0) continue;
+        if (row.status === "cached") {
+            matchedTexts.push(base.text);
+            continue;
+        }
+        if (row.status === "first_break") {
+            const offset = row.firstDiffCharOffset ?? 0;
+            const sameEnvelope = Boolean(row.target && base.kind === row.target.kind && base.role === row.target.role);
+            if (sameEnvelope && offset > 0) {
+                const matchedPart = base.text.slice(0, offset);
+                const invalidatedPart = base.text.slice(offset);
+                if (matchedPart.length > 0) matchedTexts.push(matchedPart);
+                if (invalidatedPart.length > 0) invalidatedTexts.push(invalidatedPart);
+                continue;
+            }
+            invalidatedTexts.push(base.text);
+            continue;
+        }
+        if (row.status === "invalidated" || row.status === "trimmed") {
+            invalidatedTexts.push(base.text);
+        }
+    }
+    return { hasBaseline: true, matchedTexts, invalidatedTexts };
+}
+
+/**
+ * Sub-splits oversized strings on newline boundaries so every piece sent to `/api/tokens/count`
+ * stays comfortably under the 1 MiB batch / 2 MiB request body caps even for 3-byte UTF-8 text.
+ */
+export function chunkTokenTexts(texts: readonly string[], maxChunkChars = 120_000): string[] {
+    const cap = Math.max(1, Math.floor(maxChunkChars));
+    const chunks: string[] = [];
+    for (const text of texts) {
+        if (text.length === 0) continue;
+        if (text.length <= cap) {
+            chunks.push(text);
+            continue;
+        }
+        let cursor = 0;
+        while (cursor < text.length) {
+            let end = Math.min(text.length, cursor + cap);
+            if (end < text.length) {
+                const newline = text.lastIndexOf("\n", end);
+                if (newline > cursor) end = newline + 1;
+            }
+            const piece = text.slice(cursor, end);
+            if (piece.length > 0) chunks.push(piece);
+            cursor = end;
+        }
+    }
+    return chunks;
+}
+
+/**
+ * Combines provider-reported target usage with baseline prefix split estimates (tokenized when
+ * available, otherwise char-proportional) so the inspector can display exact cached tokens alongside
+ * estimated reusable and invalidated prefix tokens.
+ */
+export function computeCacheTokenBreakdown(input: {
+    diagnosis: CacheBreakDiagnosis;
+    hasBaseline: boolean;
+    baselineUsage?: MessageTokenUsage | null;
+    targetUsage?: MessageTokenUsage | null;
+    baselineTruncated?: boolean;
+    tokenizedSplit?: TokenizedPrefixSplit | null;
+}): CacheTokenBreakdown {
+    const { diagnosis, hasBaseline, baselineUsage, targetUsage, baselineTruncated, tokenizedSplit } = input;
+    const actualCachedTokens = targetUsage ? targetUsage.cacheReadTokens : null;
+    const actualHitRate = diagnosis.hitRate;
+    const targetInputTokens = targetUsage ? targetUsage.inputTokens : null;
+
+    if (!hasBaseline || diagnosis.cause === "no_baseline" || diagnosis.cause === "missing_wire_body") {
+        return {
+            actualCachedTokens,
+            actualHitRate,
+            targetInputTokens,
+            cacheablePrefixShare: null,
+            cacheablePrefixTokens: null,
+            invalidatedTokens: null,
+            estimateSource: "none",
+        };
+    }
+
+    // Only normalize against baseline provider usage for single-exchange non-truncated snapshots:
+    // multi-round tool loops sum inputTokens across exchanges while snapshots keep only the first wire body.
+    const singleCallBaselineInput =
+        baselineUsage && !baselineTruncated && (baselineUsage.calls ?? 1) === 1 && baselineUsage.inputTokens > 0
+            ? baselineUsage.inputTokens
+            : null;
+
+    // Full baseline prefix matched (pure append, identical prompt, TTL miss, or below min tokens).
+    if (diagnosis.firstBreakRowIndex === null) {
+        const cacheablePrefixTokens =
+            singleCallBaselineInput ?? (tokenizedSplit ? Math.max(0, Math.round(tokenizedSplit.matchedTokens)) : null);
+        return {
+            actualCachedTokens,
+            actualHitRate,
+            targetInputTokens,
+            cacheablePrefixShare: 1,
+            cacheablePrefixTokens,
+            invalidatedTokens: 0,
+            estimateSource: "exact_zero",
+        };
+    }
+
+    if (tokenizedSplit) {
+        const matched = Math.max(0, Math.round(tokenizedSplit.matchedTokens));
+        const invalidated = Math.max(0, Math.round(tokenizedSplit.invalidatedTokens));
+        const total = matched + invalidated;
+        if (total > 0) {
+            const share = Math.min(1, Math.max(0, matched / total));
+            if (singleCallBaselineInput !== null) {
+                const cacheablePrefixTokens = Math.round(singleCallBaselineInput * share);
+                const invalidatedTokens = Math.max(0, singleCallBaselineInput - cacheablePrefixTokens);
+                return {
+                    actualCachedTokens,
+                    actualHitRate,
+                    targetInputTokens,
+                    cacheablePrefixShare: share,
+                    cacheablePrefixTokens,
+                    invalidatedTokens,
+                    estimateSource: "tokenizer_normalized",
+                };
+            }
+            return {
+                actualCachedTokens,
+                actualHitRate,
+                targetInputTokens,
+                cacheablePrefixShare: share,
+                cacheablePrefixTokens: matched,
+                invalidatedTokens: invalidated,
+                estimateSource: "tokenizer",
+            };
+        }
+    }
+
+    // Synchronous fallback while tokenizer runs (or when tokenizer refuses / is unavailable).
+    const charShare = diagnosis.baselineTotalChars > 0 ? Math.min(1, Math.max(0, 1 - diagnosis.invalidatedShare)) : 0;
+    if (singleCallBaselineInput !== null) {
+        const cacheablePrefixTokens = Math.round(singleCallBaselineInput * charShare);
+        const invalidatedTokens = Math.max(0, singleCallBaselineInput - cacheablePrefixTokens);
+        return {
+            actualCachedTokens,
+            actualHitRate,
+            targetInputTokens,
+            cacheablePrefixShare: charShare,
+            cacheablePrefixTokens,
+            invalidatedTokens,
+            estimateSource: "char_proportional",
+        };
+    }
+
+    return {
+        actualCachedTokens,
+        actualHitRate,
+        targetInputTokens,
+        cacheablePrefixShare: charShare,
+        cacheablePrefixTokens: null,
+        invalidatedTokens: null,
+        estimateSource: "none",
     };
 }

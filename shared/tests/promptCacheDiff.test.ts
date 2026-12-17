@@ -8,7 +8,13 @@ import {
     parseGeminiUsageMetadata,
     parseOpenAIUsage,
 } from "../llm/usage.ts";
-import { analyzePromptCacheDiff, normalizeWirePayload } from "../promptCacheDiff.ts";
+import {
+    analyzePromptCacheDiff,
+    chunkTokenTexts,
+    computeCacheTokenBreakdown,
+    extractBaselinePrefixSplit,
+    normalizeWirePayload,
+} from "../promptCacheDiff.ts";
 
 describe("shared/llm/usage", () => {
     it("parses Gemini usageMetadata including cached and thinking tokens", () => {
@@ -321,5 +327,232 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
         };
         expect(normalizeWirePayload(base).some((s) => s.cacheBreakpoint)).toBe(true);
         expect(analyzePromptCacheDiff(base, moved).diagnosis.cause).toBe("cache_breakpoint_changed");
+    });
+
+    it("splits matched prefix vs invalidated baseline texts accurately across break causes", () => {
+        // 1. Mid-segment edit in system instruction splits at firstDiffCharOffset.
+        const baseEdit = {
+            provider: "GoogleCloud",
+            modelId: "gemini-3.6-flash",
+            wireBody: geminiBody({
+                system: "Line 1: Persona\nLine 2: Time is 10:00",
+                contents: [{ role: "user", parts: [{ text: "안녕하세요" }] }],
+            }),
+        };
+        const nextEdit = {
+            provider: "GoogleCloud",
+            modelId: "gemini-3.6-flash",
+            wireBody: geminiBody({
+                system: "Line 1: Persona\nLine 2: Time is 10:05",
+                contents: [{ role: "user", parts: [{ text: "안녕하세요" }] }],
+            }),
+        };
+        const editSplit = extractBaselinePrefixSplit(analyzePromptCacheDiff(baseEdit, nextEdit));
+        expect(editSplit).toEqual({
+            hasBaseline: true,
+            matchedTexts: ["Line 1: Persona\nLine 2: Time is 10:0"],
+            invalidatedTexts: ["0", "안녕하세요"],
+        });
+
+        // 2. Context trimming preserves the matched system prompt and invalidates trimmed + shifted turns.
+        const turns = [
+            { role: "user", parts: [{ text: "Turn 1: opening" }] },
+            { role: "model", parts: [{ text: "Turn 2: reply" }] },
+            { role: "user", parts: [{ text: "Turn 3: town" }] },
+            { role: "model", parts: [{ text: "Turn 4: guards" }] },
+        ];
+        const trimSplit = extractBaselinePrefixSplit(
+            analyzePromptCacheDiff(
+                {
+                    provider: "GoogleCloud",
+                    modelId: "gemini-2.5-pro",
+                    wireBody: geminiBody({ system: "Narrator", contents: turns }),
+                },
+                {
+                    provider: "GoogleCloud",
+                    modelId: "gemini-2.5-pro",
+                    wireBody: geminiBody({ system: "Narrator", contents: turns.slice(2) }),
+                },
+            ),
+        );
+        expect(trimSplit).toEqual({
+            hasBaseline: true,
+            matchedTexts: ["Narrator"],
+            invalidatedTexts: ["Turn 1: opening", "Turn 2: reply", "Turn 3: town", "Turn 4: guards"],
+        });
+
+        // 3. Mismatched kind/role at the break point does not count shared leading characters as matched prefix.
+        const baseRole = {
+            provider: "OpenAI",
+            modelId: "gpt-4o",
+            wireBody: JSON.stringify({
+                messages: [
+                    { role: "system", content: "Base system" },
+                    { role: "assistant", content: "[Tag] Earlier reply" },
+                ],
+            }),
+        };
+        const nextInjected = {
+            provider: "OpenAI",
+            modelId: "gpt-4o",
+            wireBody: JSON.stringify({
+                messages: [
+                    { role: "system", content: "Base system" },
+                    { role: "user", content: "[Tag] Injected memory" },
+                    { role: "assistant", content: "[Tag] Earlier reply" },
+                ],
+            }),
+        };
+        const injectedDiff = analyzePromptCacheDiff(baseRole, nextInjected);
+        expect(injectedDiff.diagnosis.cause).toBe("dynamic_injection");
+        expect(extractBaselinePrefixSplit(injectedDiff)).toEqual({
+            hasBaseline: true,
+            matchedTexts: ["Base system"],
+            invalidatedTexts: ["[Tag] Earlier reply"],
+        });
+
+        // 4. Model change excludes meta segment and invalidates the entire baseline prompt.
+        const modelDiff = analyzePromptCacheDiff(
+            {
+                provider: "GoogleCloud",
+                modelId: "gemini-2.5-pro",
+                wireBody: geminiBody({ system: "Sys", contents: [{ role: "user", parts: [{ text: "Hi" }] }] }),
+            },
+            {
+                provider: "GoogleCloud",
+                modelId: "gemini-3.6-flash",
+                wireBody: geminiBody({ system: "Sys", contents: [{ role: "user", parts: [{ text: "Hi" }] }] }),
+            },
+        );
+        expect(modelDiff.diagnosis.cause).toBe("model_changed");
+        expect(extractBaselinePrefixSplit(modelDiff)).toEqual({
+            hasBaseline: true,
+            matchedTexts: [],
+            invalidatedTexts: ["Sys", "Hi"],
+        });
+    });
+
+    it("chunks oversized token texts on newline boundaries under the cap", () => {
+        const longText = "line1\nline2\nline3\nline4";
+        expect(chunkTokenTexts([longText], 12)).toEqual(["line1\nline2\n", "line3\nline4"]);
+        expect(chunkTokenTexts(["", "short"], 100)).toEqual(["short"]);
+    });
+
+    it("computes cache token breakdowns using tokenized ratios, single-call normalization, and multi-call guards", () => {
+        const base = {
+            provider: "GoogleCloud",
+            modelId: "gemini-3.6-flash",
+            usage: parseGeminiUsageMetadata({
+                promptTokenCount: 10_000,
+                cachedContentTokenCount: 0,
+                candidatesTokenCount: 100,
+            }),
+            wireBody: geminiBody({
+                system: "A".repeat(100), // Equal char count to Korean turn, but far fewer tokens.
+                contents: [{ role: "user", parts: [{ text: "가".repeat(100) }] }],
+            }),
+        };
+        const next = {
+            provider: "GoogleCloud",
+            modelId: "gemini-3.6-flash",
+            usage: parseGeminiUsageMetadata({
+                promptTokenCount: 12_000,
+                cachedContentTokenCount: 2_000,
+                candidatesTokenCount: 100,
+            }),
+            wireBody: geminiBody({
+                system: "A".repeat(100),
+                contents: [{ role: "user", parts: [{ text: "나".repeat(100) }] }],
+            }),
+        };
+        const diff = analyzePromptCacheDiff(base, next);
+
+        // Before tokenizer resolves, char ratio is 50/50.
+        const charFallback = computeCacheTokenBreakdown({
+            diagnosis: diff.diagnosis,
+            hasBaseline: true,
+            baselineUsage: base.usage,
+            targetUsage: next.usage,
+        });
+        expect(charFallback).toEqual({
+            actualCachedTokens: 2_000,
+            actualHitRate: 2_000 / 12_000,
+            targetInputTokens: 12_000,
+            cacheablePrefixShare: 0.5,
+            cacheablePrefixTokens: 5_000,
+            invalidatedTokens: 5_000,
+            estimateSource: "char_proportional",
+        });
+
+        // With tokenizer counts (20% English system, 80% Korean turn), ratios normalize to single-call baseline inputTokens.
+        const tokenized = computeCacheTokenBreakdown({
+            diagnosis: diff.diagnosis,
+            hasBaseline: true,
+            baselineUsage: base.usage,
+            targetUsage: next.usage,
+            tokenizedSplit: { matchedTokens: 200, invalidatedTokens: 800 },
+        });
+        expect(tokenized).toEqual({
+            actualCachedTokens: 2_000,
+            actualHitRate: 2_000 / 12_000,
+            targetInputTokens: 12_000,
+            cacheablePrefixShare: 0.2,
+            cacheablePrefixTokens: 2_000,
+            invalidatedTokens: 8_000,
+            estimateSource: "tokenizer_normalized",
+        });
+
+        // Multi-round tool loops (`calls > 1`) must use direct tokenizer counts rather than scaling by summed inputTokens.
+        const multiCallBaseline = { ...base.usage!, inputTokens: 30_000, calls: 3 };
+        const multiCall = computeCacheTokenBreakdown({
+            diagnosis: diff.diagnosis,
+            hasBaseline: true,
+            baselineUsage: multiCallBaseline,
+            targetUsage: next.usage,
+            tokenizedSplit: { matchedTokens: 200, invalidatedTokens: 800 },
+        });
+        expect(multiCall).toMatchObject({
+            cacheablePrefixShare: 0.2,
+            cacheablePrefixTokens: 200,
+            invalidatedTokens: 800,
+            estimateSource: "tokenizer",
+        });
+
+        // Full prefix match reports exact 0 invalidated tokens.
+        const cleanDiff = analyzePromptCacheDiff(base, {
+            ...base,
+            usage: parseGeminiUsageMetadata({
+                promptTokenCount: 11_000,
+                cachedContentTokenCount: 9_900,
+                candidatesTokenCount: 50,
+            }),
+            wireBody: geminiBody({
+                system: "A".repeat(100),
+                contents: [
+                    { role: "user", parts: [{ text: "가".repeat(100) }] },
+                    { role: "model", parts: [{ text: "reply" }] },
+                ],
+            }),
+        });
+        expect(
+            computeCacheTokenBreakdown({
+                diagnosis: cleanDiff.diagnosis,
+                hasBaseline: true,
+                baselineUsage: base.usage,
+                targetUsage: parseGeminiUsageMetadata({
+                    promptTokenCount: 11_000,
+                    cachedContentTokenCount: 9_900,
+                    candidatesTokenCount: 50,
+                }),
+            }),
+        ).toEqual({
+            actualCachedTokens: 9_900,
+            actualHitRate: 0.9,
+            targetInputTokens: 11_000,
+            cacheablePrefixShare: 1,
+            cacheablePrefixTokens: 10_000,
+            invalidatedTokens: 0,
+            estimateSource: "exact_zero",
+        });
     });
 });

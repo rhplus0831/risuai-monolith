@@ -25,20 +25,27 @@
         type PromptInspectorRequest,
         type PromptInspectorTab,
     } from "src/ts/promptInspector.svelte";
+    import { countTokensBatchInScope, jobTokenScope } from "src/ts/tokenizer";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
     import { cacheHitRate } from "../../../shared/llm/usage.ts";
     import {
         analyzePromptCacheDiff,
+        chunkTokenTexts,
+        computeCacheTokenBreakdown,
+        extractBaselinePrefixSplit,
         type AlignedSegmentRow,
         type CacheBreakDiagnosis,
+        type CacheTokenBreakdown,
         type PromptCacheDiffResult,
         type SegmentCacheStatus,
+        type TokenizedPrefixSplit,
     } from "../../../shared/promptCacheDiff.ts";
     import type {
         ChatPromptSnapshotsResponse,
         PromptSnapshotRecord,
         PromptSnapshotSummary,
     } from "../../../shared/promptSnapshots.ts";
+    import { selectTokenizer, type TabTokenScope } from "../../../shared/tokenizerChoice.ts";
 
     /**
      * Unified Prompt & Cache Inspector modal:
@@ -84,6 +91,8 @@
 
     type LineDiffChunk = { value: string; added?: boolean; removed?: boolean };
     let diffApi = $state<typeof import("diff") | null>(null);
+    let tokenizedSplit = $state<(TokenizedPrefixSplit & { key: string }) | null>(null);
+    let countingTokens = $state(false);
 
     const items = $derived(chatData?.items ?? []);
     const maxTurnTokens = $derived(Math.max(1, ...items.map((it) => it.usage?.totalTokens ?? 0)));
@@ -116,6 +125,28 @@
                       cost: targetSummary.cost,
                   },
               )
+            : null,
+    );
+
+    const baselinePrefixSplit = $derived(diffResult ? extractBaselinePrefixSplit(diffResult) : null);
+    const diffSplitKey = $derived(
+        diffResult
+            ? `${baselineRecord?.id ?? ""}:${targetRecord?.id ?? ""}:${diffResult.diagnosis.firstBreakRowIndex ?? "none"}:${diffResult.diagnosis.matchedPrefixChars}:${diffResult.diagnosis.baselineTotalChars}`
+            : "",
+    );
+    const activeTokenizedSplit = $derived(
+        tokenizedSplit && tokenizedSplit.key === diffSplitKey ? tokenizedSplit : null,
+    );
+    const tokenBreakdown = $derived<CacheTokenBreakdown | null>(
+        diffResult
+            ? computeCacheTokenBreakdown({
+                  diagnosis: diffResult.diagnosis,
+                  hasBaseline: baselinePrefixSplit?.hasBaseline ?? false,
+                  baselineUsage: baselineSummary?.usage ?? null,
+                  targetUsage: targetSummary?.usage ?? null,
+                  baselineTruncated: baselineRecord?.truncated ?? false,
+                  tokenizedSplit: activeTokenizedSplit,
+              })
             : null,
     );
 
@@ -285,6 +316,94 @@
         return () => controller.abort();
     });
 
+    // Tokenize the baseline's matched prefix vs invalidated tail so mixed-script prompts
+    // (e.g. English system instructions + Korean chat turns) report accurate token shares.
+    $effect(() => {
+        if (tab !== "diff" || loadingRecords || !diffResult || !baselinePrefixSplit?.hasBaseline) {
+            countingTokens = false;
+            return;
+        }
+        const key = diffSplitKey;
+        const { matchedTexts, invalidatedTexts } = baselinePrefixSplit;
+        const hasMatched = matchedTexts.length > 0;
+        const hasInvalidated = invalidatedTexts.length > 0;
+        if (!hasMatched && !hasInvalidated) {
+            tokenizedSplit = { key, matchedTokens: 0, invalidatedTokens: 0 };
+            countingTokens = false;
+            return;
+        }
+
+        // Skip RPC when 100% of the baseline lies on one side and single-call provider usage is already exact.
+        const baseUsage = baselineSummary?.usage;
+        const hasExactSingleCallBaseline = Boolean(
+            baseUsage && !baselineRecord?.truncated && (baseUsage.calls ?? 1) === 1 && baseUsage.inputTokens > 0,
+        );
+        if (hasExactSingleCallBaseline && (!hasMatched || !hasInvalidated)) {
+            countingTokens = false;
+            return;
+        }
+        if (untrack(() => tokenizedSplit?.key) === key) {
+            countingTokens = false;
+            return;
+        }
+
+        let scope: TabTokenScope;
+        try {
+            scope = jobTokenScope();
+        } catch {
+            countingTokens = false;
+            return;
+        }
+
+        // For remote Google Cloud counting, join each side to minimize sequential outbound HTTP calls;
+        // for local tokenizers, count per segment to maximize LRU cache hits across adjacent turns.
+        const choice = selectTokenizer({
+            aiModel: scope.aiModel,
+            customTokenizer: scope.customTokenizer,
+            pluginTokenizer: scope.pluginTokenizer,
+            modelTokenizer: scope.modelTokenizer,
+            googleClaudeTokenizing: scope.googleClaudeTokenizing,
+        });
+        const matchedPieces =
+            choice.kind === "googleCloud"
+                ? chunkTokenTexts(hasMatched ? [matchedTexts.join("\n")] : [])
+                : chunkTokenTexts(matchedTexts);
+        const invalidatedPieces =
+            choice.kind === "googleCloud"
+                ? chunkTokenTexts(hasInvalidated ? [invalidatedTexts.join("\n")] : [])
+                : chunkTokenTexts(invalidatedTexts);
+
+        const allPieces = [...matchedPieces, ...invalidatedPieces];
+        if (allPieces.length === 0) {
+            tokenizedSplit = { key, matchedTokens: 0, invalidatedTokens: 0 };
+            countingTokens = false;
+            return;
+        }
+
+        const controller = new AbortController();
+        countingTokens = true;
+        countTokensBatchInScope(allPieces, scope, controller.signal)
+            .then((counts) => {
+                if (controller.signal.aborted) return;
+                let matchedTokens = 0;
+                for (let i = 0; i < matchedPieces.length; i++) matchedTokens += counts[i] ?? 0;
+                let invalidatedTokens = 0;
+                for (let i = matchedPieces.length; i < counts.length; i++) invalidatedTokens += counts[i] ?? 0;
+                tokenizedSplit = { key, matchedTokens, invalidatedTokens };
+            })
+            .catch(() => {
+                // Keep synchronous fallback quietly if the tokenizer refuses or is unavailable.
+                if (!controller.signal.aborted && untrack(() => tokenizedSplit?.key) === key) {
+                    tokenizedSplit = null;
+                }
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) countingTokens = false;
+            });
+
+        return () => controller.abort();
+    });
+
     function openTurnDiff(item: PromptSnapshotSummary) {
         targetId = item.id;
         baselineId = pickPreviousSnapshotId(items, item.id);
@@ -331,33 +450,64 @@
         }
     }
 
-    function diagnosisMessage(d: CacheBreakDiagnosis): string {
+    function formatCacheablePct(breakdown: CacheTokenBreakdown | null): number | null {
+        if (!breakdown || breakdown.cacheablePrefixShare === null) return null;
+        const pct = Math.round(breakdown.cacheablePrefixShare * 100);
+        if (pct >= 100 && breakdown.invalidatedTokens !== null && breakdown.invalidatedTokens > 0) {
+            return 99;
+        }
+        return pct;
+    }
+
+    function breakOutcomeText(breakdown: CacheTokenBreakdown | null): string {
         const pi = language.promptInspector;
-        const broken = Math.round(d.invalidatedShare * 100);
+        if (!breakdown) return pi.cacheOutcomeNoneCacheable;
+        if (
+            breakdown.actualCachedTokens !== null &&
+            breakdown.actualCachedTokens > 0 &&
+            breakdown.actualHitRate !== null
+        ) {
+            return pi.cacheOutcomeCached.replace("{rate}", String(Math.round(breakdown.actualHitRate * 100)));
+        }
+        const cacheablePct = formatCacheablePct(breakdown);
+        if (cacheablePct !== null && cacheablePct > 0) {
+            if (breakdown.actualCachedTokens === 0) {
+                return pi.cacheOutcomeCouldCacheMissed.replace("{rate}", String(cacheablePct));
+            }
+            return pi.cacheOutcomeCouldCache.replace("{rate}", String(cacheablePct));
+        }
+        return pi.cacheOutcomeNoneCacheable;
+    }
+
+    function diagnosisMessage(d: CacheBreakDiagnosis, breakdown: CacheTokenBreakdown | null): string {
+        const pi = language.promptInspector;
         const seg = d.firstBreakLabel ?? "prompt";
         switch (d.cause) {
             case "cache_hit":
-                return pi.causeCacheHit.replace("{rate}", String(Math.round((d.hitRate ?? 0) * 100)));
+                if (breakdown?.actualHitRate !== null && breakdown?.actualHitRate !== undefined && d.cacheHit) {
+                    return pi.causeCacheHit.replace("{rate}", String(Math.round(breakdown.actualHitRate * 100)));
+                }
+                return pi.causeCacheHitNoUsage;
             case "no_baseline":
                 return pi.causeNoBaseline;
             case "missing_wire_body":
                 return pi.causeMissingWireBody;
             case "model_changed":
-                return pi.causeModelChanged;
+                return `${pi.causeModelChanged} ${breakOutcomeText(breakdown)}`;
             case "tools_changed":
-                return pi.causeToolsChanged;
+                return `${pi.causeToolsChanged} ${breakOutcomeText(breakdown)}`;
             case "system_changed":
-                return pi.causeSystemChanged.replace("{segment}", seg).replace("{broken}", String(broken));
+                return `${pi.causeSystemChanged.replace("{segment}", seg)} ${breakOutcomeText(breakdown)}`;
             case "context_trimmed":
-                return pi.causeContextTrimmed.replace("{count}", String(d.trimmedTurns));
+                return `${pi.causeContextTrimmed.replace("{count}", String(d.trimmedTurns))} ${breakOutcomeText(breakdown)}`;
             case "thought_signature_changed":
-                return pi.causeThoughtSignatureChanged.replace("{segment}", seg);
+                return `${pi.causeThoughtSignatureChanged.replace("{segment}", seg)} ${breakOutcomeText(breakdown)}`;
             case "dynamic_injection":
-                return pi.causeDynamicInjection.replace("{segment}", seg).replace("{broken}", String(broken));
+                return `${pi.causeDynamicInjection.replace("{segment}", seg)} ${breakOutcomeText(breakdown)}`;
             case "history_modified":
-                return pi.causeHistoryModified.replace("{segment}", seg).replace("{broken}", String(broken));
+                return `${pi.causeHistoryModified.replace("{segment}", seg)} ${breakOutcomeText(breakdown)}`;
             case "cache_breakpoint_changed":
-                return pi.causeCacheBreakpointChanged.replace("{segment}", seg);
+                return `${pi.causeCacheBreakpointChanged.replace("{segment}", seg)} ${breakOutcomeText(breakdown)}`;
             case "below_min_tokens":
                 return pi.causeBelowMinTokens
                     .replace("{tokens}", fmtNum(targetSummary?.usage?.inputTokens ?? 0))
@@ -365,6 +515,64 @@
             case "ttl_or_provider_miss":
                 return pi.causeTtlOrProviderMiss.replace("{elapsed}", fmtDuration(d.elapsedMs));
         }
+    }
+
+    type TokenSummaryPart = {
+        kind: "cached" | "cacheable" | "invalidated" | "counting";
+        text: string;
+    };
+
+    function buildTokenSummaryParts(
+        d: CacheBreakDiagnosis,
+        breakdown: CacheTokenBreakdown | null,
+        isCounting: boolean,
+    ): TokenSummaryPart[] {
+        if (!breakdown || d.cause === "no_baseline" || d.cause === "missing_wire_body") return [];
+        if (d.cause === "below_min_tokens" && breakdown.invalidatedTokens === null) return [];
+        const pi = language.promptInspector;
+        const parts: TokenSummaryPart[] = [];
+
+        if (breakdown.actualCachedTokens !== null) {
+            parts.push({
+                kind: "cached",
+                text: pi.tokenSummaryCached.replace("{tokens}", fmtNum(breakdown.actualCachedTokens)),
+            });
+            if (
+                breakdown.actualCachedTokens === 0 &&
+                breakdown.cacheablePrefixTokens !== null &&
+                breakdown.cacheablePrefixTokens > 0
+            ) {
+                parts.push({
+                    kind: "cacheable",
+                    text: pi.tokenSummaryMatchedPrefix.replace("{tokens}", fmtNum(breakdown.cacheablePrefixTokens)),
+                });
+            }
+        } else if (breakdown.cacheablePrefixTokens !== null) {
+            parts.push({
+                kind: "cacheable",
+                text:
+                    breakdown.cacheablePrefixTokens === 0
+                        ? pi.tokenSummaryCacheableZero
+                        : pi.tokenSummaryCacheable.replace("{tokens}", fmtNum(breakdown.cacheablePrefixTokens)),
+            });
+        }
+
+        if (breakdown.invalidatedTokens !== null) {
+            parts.push({
+                kind: "invalidated",
+                text:
+                    breakdown.invalidatedTokens === 0
+                        ? pi.tokenSummaryInvalidatedZero
+                        : pi.tokenSummaryInvalidated.replace("{tokens}", fmtNum(breakdown.invalidatedTokens)),
+            });
+        } else if (isCounting) {
+            parts.push({
+                kind: "counting",
+                text: pi.tokenSummaryCounting,
+            });
+        }
+
+        return parts;
     }
 
     function statusMeta(status: SegmentCacheStatus): { label: string; dot: string; badge: string } {
@@ -890,11 +1098,14 @@
                         <!-- Cache-Break Diagnosis Banner -->
                         {@const diag = diffResult.diagnosis}
                         {@const isOk = diag.cause === "cache_hit"}
+                        {@const isPartialHit = diag.firstBreakRowIndex !== null && diag.cacheHit}
                         {@const isWarn =
+                            isPartialHit ||
                             diag.cause === "ttl_or_provider_miss" ||
                             diag.cause === "below_min_tokens" ||
                             diag.cause === "no_baseline" ||
                             diag.cause === "missing_wire_body"}
+                        {@const summaryParts = buildTokenSummaryParts(diag, tokenBreakdown, countingTokens)}
                         <div
                             class="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-xs sm:text-sm {isOk
                                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
@@ -902,19 +1113,35 @@
                                   ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
                                   : 'border-rose-500/45 bg-rose-500/10 text-rose-200'}"
                             data-cache-diagnosis={diag.cause}
+                            data-cache-partial-hit={isPartialHit ? "true" : undefined}
                         >
-                            <div class="flex items-center gap-2">
+                            <div class="flex min-w-0 items-start gap-2">
                                 {#if isOk}
-                                    <CheckCircle2Icon size={16} class="shrink-0 text-emerald-400" />
+                                    <CheckCircle2Icon size={16} class="mt-0.5 shrink-0 text-emerald-400" />
                                 {:else if diag.cause === "ttl_or_provider_miss"}
-                                    <ClockIcon size={16} class="shrink-0 text-amber-400" />
+                                    <ClockIcon size={16} class="mt-0.5 shrink-0 text-amber-400" />
                                 {:else}
                                     <AlertTriangleIcon
                                         size={16}
-                                        class="shrink-0 {isWarn ? 'text-amber-400' : 'text-rose-400'}"
+                                        class="mt-0.5 shrink-0 {isWarn ? 'text-amber-400' : 'text-rose-400'}"
                                     />
                                 {/if}
-                                <span>{diagnosisMessage(diag)}</span>
+                                <div class="flex min-w-0 flex-col gap-0.5">
+                                    <span>{diagnosisMessage(diag, tokenBreakdown)}</span>
+                                    {#if summaryParts.length > 0}
+                                        <div
+                                            class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums opacity-90"
+                                            data-cache-token-summary
+                                        >
+                                            {#each summaryParts as part, pIdx (part.kind)}
+                                                {#if pIdx > 0}
+                                                    <span aria-hidden="true" class="opacity-50">·</span>
+                                                {/if}
+                                                <span data-token-summary-kind={part.kind}>{part.text}</span>
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                </div>
                             </div>
                             {#if diag.firstBreakRowIndex !== null}
                                 <button
@@ -1066,7 +1293,7 @@
                                             <div
                                                 class="rounded-lg border border-darkborderc bg-bgcolor p-6 text-center text-xs text-textcolor2"
                                             >
-                                                {diagnosisMessage(diag)}
+                                                {diagnosisMessage(diag, tokenBreakdown)}
                                             </div>
                                         {:else}
                                             {#each visibleRows as { row, index } (index)}
