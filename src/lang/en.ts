@@ -341,11 +341,6 @@ export const languageEnglish = {
             "- `{{image::<asset name>}}`: image\n" +
             "- `{{video::<asset name>}}`: video\n" +
             "- `{{audio::<asset name>}}`: audio (recommended inside Background HTML)",
-        superMemory:
-            "SupaMemory summarizes older messages so the model can keep track of longer conversations.\n\n" +
-            "- **Model**: Summarizes the conversation. Avoid Auxiliary models unless they are unfiltered, support 2,000+ tokens, and summarize reliably.\n" +
-            "- **Prompt**: Custom instruction sent for summarization. Leaving it blank uses the default prompt (recommended).\n\n" +
-            "After setup, turn memory on in Chat settings or the open chat sidebar.",
         replaceGlobalNote: "If it's not blank, it replaces current global note to this.",
         backgroundHTML:
             "Markdown/HTML injected into the chat background.\n\n" +
@@ -2740,7 +2735,6 @@ export const languageEnglish = {
     tokenizer: "Tokenizer",
     chatFormating: "Chat Formatting",
     useInstructPrompt: "Use Instruction Prompt",
-    hanuraiMemory: "HanuraiMemory",
     textAreaSize: "Input Area Size",
     textAreaTextSize: "Input Area Text Size",
     sideBarSize: "Sidebar Size",

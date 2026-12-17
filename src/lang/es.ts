@@ -90,8 +90,6 @@ export const languageSpanish = {
             "Si la Condición de Probabilidad está habilitada, si se cumplen todas las demás condiciones del lore, el lore se activará con una probabilidad establecida por 'Probabilidad' cada vez que se envíe un chat.",
         additionalAssets:
             "Activos adicionales para mostrar en tu chat. \n\n - usa `{{raw::<nombre del activo>}}` para usar como ruta.\n - usa `{{image::<nombre del activo>}}` para usar como imagen\n - usa `{{video::<nombre del activo>}}` para usar como video\n - usa `{{audio::<nombre del activo>}}` para usar como audio\n    - se recomienda poner en HTML de Fondo",
-        superMemory:
-            "SuperMemoria hace que tu personaje memorice más dando datos resumidos a la IA.\n\nEl modelo de SuperMemoria es un modelo que resume ese texto. Se recomienda Davinci, y no se recomienda usar modelos auxiliares a menos que sea un modelo no filtrado con más de 2000 tokens y con una gran habilidad de resumen.\n\nEl Prompt de SuperMemoria decide qué prompt se debe enviar para resumir. Si lo dejas en blanco, usará el prompt predeterminado. Se recomienda dejarlo en blanco.\n\nDespués de configurarlo todo, puedes habilitarlo en la configuración de un personaje.",
         replaceGlobalNote: "Si no está en blanco, reemplaza la nota global actual con esta.",
         backgroundHTML:
             "Datos de Markdown/HTML que se inyectarán en el fondo de la pantalla de chat.\n\n También puedes usar activos adicionales. por ejemplo, puedes usar `{{audio::<nombre del activo}}` para música de fondo.\n\n Además, puedes usar estos con activos adicionales:\n - `{{bg::<nombre del activo>}}`: inyecta el fondo como activo",
@@ -890,7 +888,6 @@ export const languageSpanish = {
     tokenizer: "Tokenizador",
     chatFormating: "Formateo de Chat",
     useInstructPrompt: "Usar Prompt de Instrucción",
-    hanuraiMemory: "HanuraiMemoria",
     textAreaSize: "Tamaño del Área de Entrada",
     textAreaTextSize: "Tamaño del Texto del Área de Entrada",
     sideBarSize: "Tamaño de la Barra Lateral",

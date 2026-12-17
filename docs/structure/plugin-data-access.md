@@ -53,7 +53,7 @@
   character's baseline also maps its chats' tokens. Held copies receive tokens directly. Shared detached bodies get a
   private top level for the token before sandbox RPC copies the result. A summaries read gets a character token that
   authorizes no chat write.
-- The server projects each detached body using its saved memory mode or the saved global fallback. The tab checks that
+- The server projects each detached body using only its saved `memoryMode` (no global fallback). The tab checks that
   classification again before returning the copy. See `withDetachedDatabaseChats` for the retry and fallback rules and
   [structured memory](structured-memory/projection.md#a-plugins-read) for projection refreshes.
 - `getDatabase(keys, { chats: "summaries" })` copies held metadata through `buildDatabaseSubset` without flushing,

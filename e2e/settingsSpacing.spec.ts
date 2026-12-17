@@ -416,12 +416,9 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
         await visit({
             name: "Memory",
             menu: 2,
-            ready: "adv.remPunc",
-            open: async () => {
-                await content.locator('select:has(option[value="supaMemory"])').selectOption("supaMemory");
-            },
+            ready: "memory.preferDynamicSlot",
             field: ["adv.lbDepth", "adv.lbToken"],
-            row: ["memory.preferDynamicSlot", "adv.remPunc", "acc.localActivationInGlobalLorebook", "acc.bulkEnabling"],
+            row: ["memory.preferDynamicSlot", "acc.localActivationInGlobalLorebook", "acc.bulkEnabling"],
         });
 
         // Choose the profile in `src/lib/Setting/Pages/ModelProfilesSettings.svelte` to expose the Jinja fields.

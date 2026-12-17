@@ -469,3 +469,48 @@ it("limits concurrent OOC streams across server contexts and admits another chat
         await Promise.all(answers.map((response) => response.body?.cancel()));
     }
 });
+
+it("refuses OOC with 409 chatBindingIncomplete when memory is enabled without memoryMode and admits once configured", async () => {
+    const { client, post } = await setup(log());
+    const { start } = holdAnswerStreams(client);
+    const readChatRevision = async () =>
+        (
+            (await (
+                await client.json("/api/resources/read", { chats: [{ characterId: "owner", id: "chat" }] })
+            ).json()) as { chats: { revision: string }[] }
+        ).chats[0].revision;
+    const patchChatMeta = async (set: Record<string, unknown>) => {
+        const res = await client.json("/api/resources/batch", {
+            chats: [
+                {
+                    characterId: "owner",
+                    chatId: "chat",
+                    baseRevision: await readChatRevision(),
+                    ops: [{ op: "meta", set }],
+                },
+            ],
+        });
+        expect(res.status, await res.text()).toBe(200);
+    };
+
+    await patchChatMeta({ memoryEnabled: true });
+    const refused = await post();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+        error: "chatBindingIncomplete",
+        code: "chatBindingIncomplete",
+        problems: [{ field: "memoryMode", reason: "unset" }],
+    });
+    expect(start).not.toHaveBeenCalled();
+
+    await patchChatMeta({ memoryMode: "hypaV3" });
+    const allowedWithMode = await post();
+    expect(allowedWithMode.status).toBe(200);
+    await allowedWithMode.body?.cancel();
+
+    await patchChatMeta({ memoryEnabled: false, memoryMode: undefined });
+    const allowedWithMemoryOff = await post();
+    expect(allowedWithMemoryOff.status).toBe(200);
+    await allowedWithMemoryOff.body?.cancel();
+    expect(start).toHaveBeenCalledTimes(2);
+});

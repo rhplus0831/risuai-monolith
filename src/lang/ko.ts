@@ -290,11 +290,6 @@ export const languageKorean = {
             "- `{{image::<에셋 이름>}}`: 이미지 표시\n" +
             "- `{{video::<에셋 이름>}}`: 비디오 표시\n" +
             "- `{{audio::<에셋 이름>}}`: 오디오 재생(배경 HTML에 넣는 것을 권장합니다)",
-        superMemory:
-            "SupaMemory는 이전 대화를 요약해 모델이 더 긴 대화 맥락을 유지하도록 돕습니다.\n\n" +
-            "- **모델**: 대화를 요약할 모델입니다. 보조 모델은 2,000토큰 이상을 지원하고 검열이 없으며 요약 품질이 충분한 경우가 아니면 권장하지 않습니다.\n" +
-            "- **프롬프트**: 요약을 요청할 지시문입니다. 비워 두면 기본 프롬프트를 사용합니다(권장).\n\n" +
-            "설정을 마친 뒤 채팅 설정이나 열린 채팅의 사이드바에서 메모리를 켤 수 있습니다.",
         replaceGlobalNote: "내용을 입력하면 현재 글로벌 노트 대신 이 내용을 사용합니다.",
         backgroundHTML:
             "채팅 화면 배경에 삽입할 마크다운/HTML 코드입니다.\n\n" +
@@ -2612,7 +2607,6 @@ export const languageKorean = {
     tokenizer: "토크나이저",
     chatFormating: "채팅 포맷",
     useInstructPrompt: "인스트럭트 프롬프트 사용",
-    hanuraiMemory: "Hanurai",
     textAreaSize: "입력창 크기",
     textAreaTextSize: "입력창 글자 크기",
     sideBarSize: "사이드바 크기",

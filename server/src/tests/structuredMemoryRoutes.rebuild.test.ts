@@ -388,14 +388,6 @@ it("fences generation and memory mutations during a stopped run while allowing p
         },
     });
     const context = bindChat(s);
-    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-    const ui = kinds.get("ui")!;
-    s.store.put(
-        ui,
-        "main",
-        { ...(s.store.get(ui, "main")!.data as object), memoryAlgorithmType: "structuredMemory" },
-        s.store.get(ui, "main")!.revision,
-    );
     s.write({ pages: [page("live")], events: [event("live")] });
     stageRun(s);
     s.store.memory.rebuild.noteStop(characterId, chatId, { epoch: s.epoch, reason: "cancelled" });
@@ -567,26 +559,12 @@ it("keeps adopted summaries and their reset offer through repeated swaps, replac
 });
 
 it.each(["memoryRecord", "memoryRebuild"] as const)(
-    "admits %s by the chat's mode and refuses HypaV3-mode chats under global Structured Memory",
+    "admits %s only for Structured Memory chats and refuses HypaV3 chats",
     async (type) => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         for (const mode of ["structuredMemory", "hypaV3"] as const) {
             const s = await server({ memoryTaskOptions: { now: () => 1 } });
             const context = bindChat(s);
-            const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-            const memory = kinds.get("memoryTranslateMedia")!;
-            const settings = s.store.get(memory, "main")!;
-            s.store.put(memory, "main", { ...(settings.data as object), hypaV3: true }, settings.revision);
-            const ui = kinds.get("ui")!;
-            s.store.put(
-                ui,
-                "main",
-                {
-                    ...(s.store.get(ui, "main")!.data as object),
-                    memoryAlgorithmType: mode === "structuredMemory" ? "hypaV3" : "structuredMemory",
-                },
-                s.store.get(ui, "main")!.revision,
-            );
             s.store.applyChanges({
                 chats: [
                     {
@@ -709,14 +687,14 @@ it("refuses held rebuild starts and resumes through the same job admission as re
     });
     const context = bindChat(s);
     const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-    for (const [name, id, fields] of [
-        ["ui", "main", { memoryAlgorithmType: "structuredMemory" }],
-        ["characters", characterId, { supaMemory: true }],
-    ] as const) {
-        const kind = kinds.get(name)!;
-        const row = s.store.get(kind, id)!;
-        s.store.put(kind, id, { ...(row.data as object), ...fields }, row.revision);
-    }
+    const characterKind = kinds.get("characters")!;
+    const characterRow = s.store.get(characterKind, characterId)!;
+    s.store.put(
+        characterKind,
+        characterId,
+        { ...(characterRow.data as object), supaMemory: true },
+        characterRow.revision,
+    );
     const before = memorySnapshot(s, chatId);
     for (const resume of [false, true]) {
         if (resume) stageRun(s);

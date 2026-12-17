@@ -209,8 +209,15 @@ export function setDefaultSeedMemoryMode(mode: "hypaV3" | "structuredMemory" | u
 const rawPatchSettings = settingsWriter({ single, batch, api }, SECTION_OF);
 export const patchSettings: typeof rawPatchSettings = async (patch) => {
     if (patch.memoryAlgorithmType === "structuredMemory") defaultSeedMemoryMode = "structuredMemory";
-    else if (patch.hypaV3 === true) defaultSeedMemoryMode = "hypaV3";
-    else if (patch.hypaV3 === false && patch.memoryAlgorithmType === undefined) defaultSeedMemoryMode = undefined;
+    else if (patch.memoryAlgorithmType === "hypaV3" || patch.hypaV3 === true) defaultSeedMemoryMode = "hypaV3";
+    else if (
+        patch.memoryAlgorithmType === "" ||
+        patch.memoryAlgorithmType === "none" ||
+        ("memoryAlgorithmType" in patch && patch.memoryAlgorithmType === undefined) ||
+        (patch.hypaV3 === false && patch.memoryAlgorithmType === undefined)
+    ) {
+        defaultSeedMemoryMode = undefined;
+    }
     return rawPatchSettings(patch);
 };
 

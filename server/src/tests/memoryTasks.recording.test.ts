@@ -1647,7 +1647,7 @@ describe("structured memory tasks", () => {
             { reason: "requestTrigger", options: { owner: { triggerscript: [REQUEST_TRIGGER] } } },
             { reason: "localSummarization", options: { hypaSettings: { summarizationModel: "localModel" } } },
             { reason: "notStructuredMemory", deselect: true },
-            { reason: "notHypaV3", hypa: true, options: { memorySection: { hypaV3: true } } },
+            { reason: "notHypaV3", hypa: true },
         ];
         for (const row of rows) {
             const t = structuredHarness(row.options);

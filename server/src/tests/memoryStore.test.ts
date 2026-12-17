@@ -964,8 +964,6 @@ it("charges only the Structured chat's event bytes for individual and collection
 it("guards hypaV3Data using the mode left by the same metadata operation", () => {
     const { store } = fileStore();
     seedMixedModes(store);
-    const ui = kinds.get("ui")!;
-    store.put(ui, "main", { memoryAlgorithmType: "structuredMemory" }, store.get(ui, "main")!.revision);
     const summaries = { summaries: [{ text: "A new HypaV3 journey", chatMemos: ["m"], isImportant: false }] };
     store.applyChanges({
         chats: [
@@ -973,7 +971,6 @@ it("guards hypaV3Data using the mode left by the same metadata operation", () =>
         ],
     });
     expect(store.chatMeta("c", "k")!.data.hypaV3Data).toEqual(summaries);
-    store.put(ui, "main", { memoryAlgorithmType: "hypaV3" }, store.get(ui, "main")!.revision);
     store.applyChanges({
         chats: [
             group(
@@ -1005,12 +1002,8 @@ it("holds a rebuild's generation lock only while that chat resolves to Structure
     seedMixedModes(store);
     for (const chatId of ["k", "hypa"])
         store.memory.rebuild.begin("c", chatId, { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
-    for (const algorithm of ["structuredMemory", "hypaV3"]) {
-        const ui = kinds.get("ui")!;
-        store.put(ui, "main", { memoryAlgorithmType: algorithm }, store.get(ui, "main")!.revision);
-        expect(store.memory.rebuild.rebuilding("c", "k")).toBe(true);
-        expect(store.memory.rebuild.rebuilding("c", "hypa")).toBe(false);
-    }
+    expect(store.memory.rebuild.rebuilding("c", "k")).toBe(true);
+    expect(store.memory.rebuild.rebuilding("c", "hypa")).toBe(false);
     store.applyChanges({
         chats: [group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode: "hypaV3" } }])],
     });
@@ -1018,32 +1011,40 @@ it("holds a rebuild's generation lock only while that chat resolves to Structure
     expect(store.memory.rebuild.status("c", "k")).toMatchObject({ mode: "rebuild", done: 0, total: 1 });
 });
 
-it("projects nothing and reads no event bodies for resource reads under another algorithm", () => {
-    const { store } = fileStore();
-    seed(store);
-    write(store, contents(store).revision, { events: records(["event"]).events });
-    const ui = kinds.get("ui")!;
-    store.put(ui, "main", { memoryAlgorithmType: "hypaV3" }, store.get(ui, "main")!.revision);
-    const accessed: string[] = [];
-    for (const method of ["get", "all", "iterate"] as const) {
-        const original = StatementSync.prototype[method];
-        vi.spyOn(StatementSync.prototype, method).mockImplementation(function (
-            this: StatementSync,
-            ...args: unknown[]
-        ) {
-            if (/\bmemory_/.test(this.sourceSQL)) accessed.push(this.sourceSQL);
-            return Reflect.apply(original, this, args);
-        });
-    }
-    const options = { memoryProjection: true, chats: [{ characterId: "c", id: "k" }], chatCollections: ["c"] };
-    expect(store.readRefs([], options).chats[0].data).not.toHaveProperty("hypaV3Data");
-    expect(store.readKinds([characters], { chats: true, memoryProjection: true }).chats![0].data).not.toHaveProperty(
-        "hypaV3Data",
-    );
-    expect(store.readRefsWithinBudget([], options, 100_000).chats[0].data).not.toHaveProperty("hypaV3Data");
-    // A chat's own mode can still select Structured Memory, so only the per-chat byte charges may ask.
-    expect(accessed.filter((sql) => !/^SELECT COALESCE\(SUM\(octet_length\(e\.data\)\), 0\)/.test(sql))).toEqual([]);
-});
+it.each([undefined, "hypaV3"] as const)(
+    "projects nothing and reads no event bodies for resource reads when memoryMode is %s",
+    (memoryMode) => {
+        const { store } = fileStore();
+        seed(store);
+        write(store, contents(store).revision, { events: records(["event"]).events });
+        if (memoryMode !== undefined) {
+            store.applyChanges({
+                chats: [group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode } }])],
+            });
+        }
+        const accessed: string[] = [];
+        for (const method of ["get", "all", "iterate"] as const) {
+            const original = StatementSync.prototype[method];
+            vi.spyOn(StatementSync.prototype, method).mockImplementation(function (
+                this: StatementSync,
+                ...args: unknown[]
+            ) {
+                if (/\bmemory_/.test(this.sourceSQL)) accessed.push(this.sourceSQL);
+                return Reflect.apply(original, this, args);
+            });
+        }
+        const options = { memoryProjection: true, chats: [{ characterId: "c", id: "k" }], chatCollections: ["c"] };
+        expect(store.readRefs([], options).chats[0].data).not.toHaveProperty("hypaV3Data");
+        expect(
+            store.readKinds([characters], { chats: true, memoryProjection: true }).chats![0].data,
+        ).not.toHaveProperty("hypaV3Data");
+        expect(store.readRefsWithinBudget([], options, 100_000).chats[0].data).not.toHaveProperty("hypaV3Data");
+        // Only the per-chat byte charge may query memory tables when no chat selects Structured Memory.
+        expect(accessed.filter((sql) => !/^SELECT COALESCE\(SUM\(octet_length\(e\.data\)\), 0\)/.test(sql))).toEqual(
+            [],
+        );
+    },
+);
 
 it("charges event bytes to budgeted chat and collection reads", () => {
     const { store } = fileStore();

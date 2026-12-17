@@ -74,8 +74,6 @@ export const languageChinese = {
             "激活“使用概率条件”后，若同时符合激活条目的其他条件，则在每次发送聊天时，该条目将依照设置的概率被使用。",
         additionalAssets:
             "在聊天中显示的额外资源。\n\n - 使用 `{{raw::<资源名称>}}` 作为路径。\n - 使用 `{{image::<资源名称>}}` 作为图片。\n - 使用 `{{video::<资源名称>}}` 作为影片。\n - 使用 `{{audio::<资源名称>}}` 作为音频。\n    - 建议放置在背景 HTML 中。",
-        superMemory:
-            "SuperMemory 通过向 AI 提供摘要数据来增强角色的记忆能力。\n\nSuperMemory 是一个文本摘要功能，推荐使用 davinci 模型。不建议使用辅助模型，除非它是未经过滤、最大上下文长度超过 2000 Tokens，且具有良好摘要能力的模型。\n\nSuperMemory 提示词决定了模型如何撰写摘要。留空将使用默认提示词，建议保持留空。\n\n完成所有设置后，你可以在角色的设置中激活此功能。",
         replaceGlobalNote: "此字段不为空时，将替换当前的全局备注为此内容。",
         backgroundHTML:
             "将 Markdown/HTML 注入到聊天画面的背景中。\n\n你也可以使用额外资源。例如，你可以使用 {{audio::<资源名称}} 作为背景音乐。\n\n此外，你还可以与额外资源搭配使用以下格式：\n - {{bg::<资源名称>}}：将资源设为背景。",
@@ -839,7 +837,6 @@ export const languageChinese = {
     tokenizer: "Tokenizer",
     chatFormating: "聊天格式",
     useInstructPrompt: "激活命令提示词",
-    hanuraiMemory: "HanuraiMemory",
     textAreaSize: "输入栏大小",
     textAreaTextSize: "输入栏文字大小",
     sideBarSize: "侧边栏大小",

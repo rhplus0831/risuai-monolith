@@ -266,9 +266,9 @@ counts bound text that holds headings, fences or `---`.
 
 ## Coupling
 
-- `chatMemoryAlgorithm` in `shared/chatMemory.ts` resolves a chat's explicit mode or the global legacy settings.
-  Switching modes changes the send and projection readers while the stored records remain available through the panel
-  routes. [Selection in assemblePrompt](../memory.md#selection-in-assembleprompt)
+- `chatMemoryAlgorithm` in `shared/chatMemory.ts` resolves only a chat's explicit `memoryMode` (with no global
+  fallback). Switching modes changes the send and projection readers while the stored records remain available through
+  the panel routes. [Selection in assemblePrompt](../memory.md#selection-in-assembleprompt)
 
 - Route answers are shared types since tab code never imports `server/`; each answers with `satisfies`, so a drifting
   store type fails `pnpm check`.

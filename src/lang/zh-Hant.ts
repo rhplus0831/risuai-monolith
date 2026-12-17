@@ -98,11 +98,6 @@ export const languageChineseTraditional = {
             "啟用機率條件後，只要 Lorebook 條目的其他條件皆成立，每次送出對話時就會依「機率」設定值決定是否啟用",
         additionalAssets:
             "在對話中顯示的額外資源。\n\n - 使用 `{{raw::<asset name>}}` 取得資源路徑。\n - 使用 `{{image::<asset name>}}` 顯示圖片。\n - 使用 `{{video::<asset name>}}` 顯示影片。\n - 使用 `{{audio::<asset name>}}` 播放音訊。\n    - 建議放在背景 HTML 中",
-        superMemory:
-            "SupaMemory 會將摘要資料提供給 AI，讓角色能記住更多內容。\n\n" +
-            "SupaMemory 模型負責摘要文字。若使用輔助模型，建議選擇未過濾、可處理超過 2000 Token，且摘要能力良好的模型；否則不建議使用輔助模型。\n\n" +
-            "SupaMemory 提示詞決定摘要時要送出的提示詞。留空會使用預設提示詞，建議維持空白。\n\n" +
-            "全部設定完成後，可在角色設定中啟用",
         replaceGlobalNote: "此欄位不為空時，會以此內容取代目前的全域備註",
         backgroundHTML:
             "會插入對話畫面背景的 Markdown／HTML 內容。\n\n也可搭配額外資源，例如使用 `{{audio::<asset name}}` 播放背景音樂。" +
@@ -932,7 +927,6 @@ export const languageChineseTraditional = {
     tokenizer: "Tokenizer",
     chatFormating: "對話格式",
     useInstructPrompt: "使用 Instruction Prompt",
-    hanuraiMemory: "HanuraiMemory",
     textAreaSize: "輸入區域大小",
     textAreaTextSize: "輸入區域文字大小",
     sideBarSize: "側邊欄大小",
