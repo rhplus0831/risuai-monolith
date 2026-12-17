@@ -55,8 +55,8 @@
 - `auxFetch` sends the operation and optional profile or character ID to `/proxy2`. `server/src/routes/proxy.ts` calls
   `planAuxOp` with the stored records. See [tab save waits](network-jobs.md#auxiliary-credentials) and
   [proxy routes](self-host-server.md#proxy-routes) for response handling.
-- `openai-completions` and `google-count-tokens` retain their JSON contracts for compatibility. Jobs post fixed OpenAI
-  memory completions directly. The tab uses the [server token route](tokenizers.md#flows) for Google counts.
+- `google-count-tokens` retains its JSON contract for compatibility. The tab uses the
+  [server token route](tokenizers.md#flows) for Google counts.
 
 ## State
 

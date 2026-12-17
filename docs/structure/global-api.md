@@ -191,9 +191,6 @@
 - Every `AlertComp` dismissal resolves its shown dialog. After an await, pass the captured `alertData` object to
   `alertStore.answer` as `expected`. Status writers use `alertClear`, with the installed object when cleanup can race
   another writer. See `AlertQueue.set` for the dialog-answer behavior of a legacy `none` write.
-- `showHypaV2Alert` captures the chat before queueing. `AlertComp` shows that chat's live chunks and summaries read-only
-  while `memoryEditorWriteFence` is active, and rechecks it in `setHypaV2ChunkText` before writing. See
-  [memory writes](memory.md#memory-writes).
 - The chat options dialog uses its captured chat ref to disable full copy while the chat generates. Settings-only copy
   remains available. The sidebar rechecks the full-copy guard when it handles the answer.
 - Preserve the non-extractable signing key created by `src/ts/storage/serverAuth.ts` and the IndexedDB location used by

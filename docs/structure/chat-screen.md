@@ -121,8 +121,6 @@ message jumps, navigation, greeting controls and screenshot export.
   eligible reply in that tail (`continueTurn` in `shared/eligibleHistory.ts`). It skips comments including branch links
   and disabled rows, stops at a history reset and stays unavailable after a user turn. With input or files the menu
   checks the physical last row and the job continues the new input.
-- The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
-  if the sidebar's memory write fence allows it.
 - The Draft card sits in the composer block directly above the main row, so a fixed composer keeps both in view. It is
   displayed only with Draft text, a running Draft hook or the focused Draft textarea (`draftCardShown`). Otherwise a
   chat with a Draft hook shows the main box alone.
@@ -203,7 +201,7 @@ message jumps, navigation, greeting controls and screenshot export.
   [job following](network-jobs.md#generation-job-client) drive the composer and its Stop controls. The meter reads the
   [context report](chat-pipeline.md#context-report) and [memory task state](memory.md#state).
 - The screen's popovers and dialogs follow [Dialogs, popovers, and portals](ui-theming.md#dialogs-popovers-and-portals).
-  The context meter's memory switch and the HypaV2 fence are shared with the [sidebar](ui-theming.md#sidebar).
+  The context meter's memory switch is shared with the [sidebar](ui-theming.md#sidebar).
 - Shared UI rules (theme tokens, chat writes through the chat module, locked messages, HTML boundaries) are in
   [UI invariants](ui-theming.md#invariants).
 - The held window and its refreshes, which replace a detached window's rows in place, are in

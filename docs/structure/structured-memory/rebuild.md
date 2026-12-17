@@ -203,9 +203,9 @@ live records and their revision alone.
 The run row holds the lock even between tasks. A send on a stopped run could record a gap or hand off work that the swap
 would lose. Two checks guard different operations.
 
-- **Algorithm-dependent lock.** `rebuilding` reads the stored mode and the Legacy fallback. While the chat selects
-  Structured Memory, `rebuildLocks` in `server/src/jobs/generationJobs.ts` refuses send, continue, reroll and all
-  commands except `memoryRebuild` with 409 `memoryRebuilding`. An existing run requires resume.
+- **Algorithm-dependent lock.** `rebuilding` reads the chat's stored `memoryMode` (`storedMemoryAlgorithm`). While the
+  chat selects Structured Memory, `rebuildLocks` in `server/src/jobs/generationJobs.ts` refuses send, continue, reroll
+  and all commands except `memoryRebuild` with 409 `memoryRebuilding`. An existing run requires resume.
 - **Run presence.** `fenced` in `server/src/app.ts` checks `status` regardless of algorithm. Memory mutations via
   `registerStructuredMemoryRoutes`, including inheritance into this chat, return 409 `fenced` except for
   `rebuild/abandon`. An admitted live writer meets `windowChanged` at `commitWindow`. The staged `rebuildStore` reports

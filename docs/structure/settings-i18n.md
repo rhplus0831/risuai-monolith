@@ -102,10 +102,10 @@ Pages live in `src/lib/Setting/Pages/`.
 - `ModelSettings` and `PromptPresetSettings` mix handwritten controls and registry items. `ModelSettings` shows
   `saveSignatures` when any slot has `geminiThinking`, regardless of streaming. See
   [settings pages](llm-requests.md#settings-pages) and [aux selectors](media-aux.md#settings).
-- `MemorySettings.svelte` combines `memorySettingsData.ts` with the Legacy selector, [embedding model](embeddings.md#ui)
-  and `supaMemoryKey`. Search's `supaMemoryBranch` mirrors the SupaMemory gate. HypaV3 and Structured Memory always
-  share the [preset](#state), budget mode and memory maximum. The HypaV3 ratio estimate counts zero tokens for a missing
-  or null template. It samples CBS during streaming and recounts at stream end.
+- `MemorySettings.svelte` combines `memorySettingsData.ts` (`memoryTopItems` and `memorySettingsSections`) with the
+  shared HypaV3 and Structured Memory [preset](#state), budget mode and memory maximum, both algorithm sections, the
+  [embedding model](embeddings.md#ui) (`hypaModel`) and `supaMemoryKey`. The HypaV3 ratio estimate counts zero tokens
+  for a missing or null template. It samples CBS during streaming and recounts at stream end.
 - Structured Memory's Recording block edits `stageProfiles` by [writer stage](structured-memory/writer.md#a-writer-run).
   The first option stores `""`. Deleted connections retain their id and show a warning. Display edits `eventsPerGroup`,
   `threadReminderTurns` and `chapterAuto`. See [writer settings](structured-memory/writer.md#state).

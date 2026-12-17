@@ -147,7 +147,7 @@ server.
 | Models, profiles, slots, providers, interception, retries, streaming, response checks, standalone requests                 | [llm-requests](docs/structure/llm-requests.md)                  |
 | API Keys, credential slots and bindings, write-only secrets, auxiliary `/proxy2` requests, redaction                       | [llm-credentials](docs/structure/llm-credentials.md)            |
 | Token counts, tokenizer selection, cache, workers and playground                                                           | [tokenizers](docs/structure/tokenizers.md)                      |
-| Chat memory, trim confirmation, SupaMemory, HypaV2/V3, Hanurai, background tasks                                           | [memory](docs/structure/memory.md)                              |
+| Chat memory, explicit per-chat HypaV3 and Structured Memory, trim confirmation, background tasks                           | [memory](docs/structure/memory.md)                              |
 | Embedding processors, vector cache, credentials, local Transformers.js models and playground                               | [embeddings](docs/structure/embeddings.md)                      |
 | Structured Memory, Pages, Facts, Relationships, Threads, Timeline, writer, prompt lanes, receipts, rebuild                 | [structured-memory](docs/structure/structured-memory/README.md) |
 | CBS, Markdown, sanitizing, variables, partial edit, code highlighting, display and server transforms                       | [cbs-rendering](docs/structure/cbs-rendering/README.md)         |

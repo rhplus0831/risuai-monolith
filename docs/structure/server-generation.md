@@ -144,8 +144,8 @@ memory step recovers or completes, a later error keeps its own status.
   applies `oocToggleValues`. Only the stored chat hydrates.
 - OOC skips the start trigger and memory tools. `reduceChatOps` in `server/src/jobs/chatOpsReducer.ts` applies edits to
   the copy. The detached scope blocks character and persona writes, and `risuAccessHost` in `server/src/mcp/internal.ts`
-  refuses resource writes. Media uses ordinary storage. Answers require `ooc: true`. Check `oocExchangeGone`,
-  `oocAnchorGone` and `oocMemoryAhead` for a missing exchange, missing anchor or legacy memory cursor beyond the cut.
+  refuses resource writes. Media uses ordinary storage. Answers require `ooc: true`. Check `oocExchangeGone` and
+  `oocAnchorGone` for a missing exchange or anchor.
 - After final writes, `runPromptSend` hands translations and due memory work to detached services before `done`. A
   failed handoff leaves the outcome intact.
 

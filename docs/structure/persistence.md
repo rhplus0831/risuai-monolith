@@ -305,8 +305,8 @@ The browser keeps both rebuildable caches and original device data. Server snaps
   `src/ts/storage/recordMerge.ts`. Add a `COLLECTION_SELECTION_FIELDS` entry if it carries a selected id. Kinds outside
   these generic settings maps need explicit boot and sync handling.
 - Unchanged sections and collections must project to normalized text
-  (`normalize(project(assemble(normalized))) === normalized`). Keep derived defaults such as `legacyMemoryAlgorithm` in
-  read views so idle reloads write nothing.
+  (`normalize(project(assemble(normalized))) === normalized`). Keep derived defaults (such as `resolveSendKeyMode` or
+  view schema defaults) in read views and helpers so idle reloads write nothing.
 - The tab and server share `normalizeCharacter` in `shared/characters.ts`. The tab uses it at admission
   (`prepareNewCharacter`), whole replacement (`replaceCharacterFields`), and save projection (`canonicalCharacter`). The
   server uses it on writes and in its normalization pass. Changes to fields read by value must also update

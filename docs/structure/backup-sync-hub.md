@@ -146,6 +146,10 @@
   a type-7 character's `__risuSplitChats` marker, then appends unlisted type-3 chats in block order. Legacy lists also
   recover extra blocks. Duplicate character ids get independent copies. A missing listed chat, conflict or ownerless
   block refuses the file.
+- Retired inert memory fields (`silentFields` in `importDatabase.ts`) are dropped silently, while `supaMemoryPrompt`
+  still seeds the default HypaV3 preset when `hypaV3Presets` is absent (`convertHypaV3Presets`). Active legacy flags
+  (`hypav2`, `hanuraiEnable`, `hypaMemory`, or `supaModelType` other than `"none"`) are reported as `removed-feature`
+  (`reportRootFields`).
 - Legacy saves reject MessagePack structured-clone references. The upstream writer encodes repeated values separately.
   Accepted MessagePack-only values in settings, plugin storage, chats, and messages use the store's JSON representation.
   `storedForm` and `storedValue` in `importRecords.ts` drive the `messagepack-value` report. An `undefined` object
@@ -177,12 +181,13 @@
   `server/src/data/databaseProjection.ts` with `loadJobScope`.
 - `upstreamPreset` flattens the chosen model preset into each prompt preset. `upstreamHypaV3Presets` converts memory
   budgets to upstream ratios. The report names presets with custom Structured Memory settings under
-  `structured-memory-presets`. `upstreamChat` expands compact legacy HypaMemory checkpoints via `expandLegacyHypa` in
-  `shared/legacyHypa.ts`.
+  `structured-memory-presets`. `upstreamChat` preserves legacy per-chat `supaMemoryData` (expanding compact `hypa:`
+  checkpoints via `expandLegacyHypa` in `shared/legacyHypa.ts`), `hypaV2Data` and `lastMemory`.
 - `upstreamCharacters` keeps archived group records and filters trashed chats before deriving `chatPage`, reporting the
   count as `trashed-chats`. Native backups keep the trash mark. Checkpoints are counted, not read, under `checkpoints`.
-  Any exported chat with memory enabled sets its owner's `supaMemory`. A synthetic first chat inherits the owner's
-  resolved default.
+  Any exported chat with memory enabled sets its owner's `supaMemory`; a synthetic first chat inherits the owner's
+  resolved default. `buildUpstreamDatabase` sets `hypaV3` true iff any character has `supaMemory` enabled and always
+  writes `supaModelType: "none"`.
 - Existing HypaV3 summaries take priority over the
   [unsealed projection](structured-memory/projection.md#the-hypav3-projection) for eligible Structured Memory chats. The
   compatible export counts excluded pages and threads, and the confirmation points to the native backup.

@@ -25,7 +25,7 @@
 - `shared/llm/interception.ts` owns `RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`, `normalizeRequestInterceptions`
   and [insertion](#request-interception).
 - `shared/llm/responseChecks.ts` owns `responseRejection`, `MIN_RESPONSE_LENGTH_FIELDS`, `normalizeBannedScripts`,
-  `normalizeMinResponseLength` and `measureResponseLength`. HypaV2 also uses `visibleResponseText` for summaries.
+  `normalizeMinResponseLength` and `measureResponseLength`.
 - `src/ts/model/modellist.ts` holds the tab registry (`LLMModels`, `registerModelDynamic`) and provides `getModelInfo`,
   `getModelInfoForMode` and `getModelList`. The server uses `requestModelLookup`.
 - See `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts` and `src/ts/model/ollama.ts` for discovery and account
@@ -374,11 +374,10 @@ selection. The edited view uses the tab selection. Use explicit profile and slot
   Exchanges are stored in completion order. Decision: Request History and Diagnostics trade-offs (`ab11ea9d0`,
   [archive](../archived-plan/README.md)), recorded by Found Issues Clearance (owner, 2026-11-09).
 - Request interception reaches only requests made through the request layer in one of its modes: the HypaV3 modal's
-  `summarize` with a summarization model other than `subModel` (`chatCompletion` in `src/ts/process/webllm.ts`),
-  SupaMemory and HypaV2 with a fixed model (`host.completions`), the local summarizer, token counting, embeddings,
-  images, and TTS are not intercepted. What rewrites the provider body afterwards (additional parameters, a plugin's
-  body interceptor, a plugin provider) can still change or drop the inserted text. Decision: Request Interception plan,
-  owner, 2026-11-17.
+  `summarize` with a summarization model other than `subModel` (`chatCompletion` in `src/ts/process/webllm.ts`), token
+  counting, embeddings, images, and TTS are not intercepted. What rewrites the provider body afterwards (additional
+  parameters, a plugin's body interceptor, a plugin provider) can still change or drop the inserted text. Decision:
+  Request Interception plan, owner, 2026-11-17.
 - An image-only answer measures zero against a minimum. A thought outside the `<Thoughts>` wrapper or an in-stream
   provider error sent as text counts towards it. Later trimming (`removeIncompleteResponse`) can store a shorter or
   empty reply, and a long refusal can pass. Decision: Response Checks plan, owner, 2026-11-20.

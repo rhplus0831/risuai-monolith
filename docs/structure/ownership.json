@@ -604,7 +604,7 @@
       "match": "shared/memory.ts",
       "guide": "memory",
       "shared": true,
-      "part": "HypaV2 and HypaV3 data shapes, summaryKey and the merge helpers"
+      "part": "HypaV2 and HypaV3 data shapes, summaryKey and HypaV3 merge helpers"
     },
     {
       "match": "shared/memory.ts",

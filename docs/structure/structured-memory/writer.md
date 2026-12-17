@@ -324,8 +324,8 @@ captured language and preset instructions. `readChapter` admits title and synops
   `structuredMemoryLanguageOverride`, `structuredMemoryHighlightOverride` and `structuredMemoryInstructionsOverride`.
   Leave invalid stored values in place to preserve the tab's merge base.
 - The task `memorySettingsFingerprint` includes Structured Memory only for that algorithm. Cadence changes invalidate
-  queued input (`skipped`, `staleInput`). An unrelated preset or an equivalent mode change keeps it current. See
-  `structuredMemoryFingerprint` for exclusions, including highlight settings.
+  queued input (`skipped`, `staleInput`). An unrelated preset edit keeps it current. See `structuredMemoryFingerprint`
+  for exclusions, including highlight settings.
 - One closing memory write commits the window event first (`retireRerecorded` relies on this), any
   [settled events](page-updates.md#settling-a-batch), threads, facts, pages, run and held candidates. Opening the
   pending row and copying message receipts are separate writes.

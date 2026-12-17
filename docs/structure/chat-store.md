@@ -260,9 +260,8 @@
 - The HypaV3 modal waits until the tab reaches the task's `terminalRevision`, a newer incarnation, or a confirmed
   deletion before allowing a whole-field edit. Preserve that fence across disconnects and dirty reads. See
   [memory writes](memory.md#memory-writes).
-- For HypaV2 and SupaMemory, `memoryEditorWriteFence` observes `isChatBehind`. The server can
-  [skip a stale field](memory.md#ui) while accepting the rest of its group. `ackChatWork` reports that outcome as a
-  discard to the flush, shows a notice and leaves the chat for readback.
+- For preserved `hypaV2Data`/`supaMemoryData` ops, the server still skips fields predating `chatMemoryWrites`
+  (`memoryRefused`). `ackChatWork` settles recovery, shows a notice and leaves the chat for readback.
 
 ## State
 

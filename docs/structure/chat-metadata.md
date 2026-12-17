@@ -85,12 +85,18 @@
 Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and `bindingReview`. Requests use
 `personaId`, `presetId` and `modelPresetId` (`chatContextIds`). The server's `checkChatBinding` has three modes.
 
-| Mode      | Caller                                 | Binding check                                                                                     |
-| --------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `send`    | Generation admission and previews      | `chatBinding` uses `resolveChatBinding`. Require three matching records and no pending review.    |
-| `chain`   | Memory task after a `presetChain` pick | The model preset and persona must match. Only the prompt preset can differ.                       |
-| `display` | Render or stored translation           | Compare only existing bound ids. Ignore review. `chatDisplayIds` falls back per field to the tab. |
+| Mode      | Caller                                             | Binding check                                                                                                                                 |
+| --------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send`    | Generation admission, previews, OOC, chat requests | `chatBinding` uses `resolveChatBinding`. Require three matching records, no pending review, and explicit `memoryMode` when memory is enabled. |
+| `chain`   | Memory task after a `presetChain` pick             | Same completeness check (including `memoryMode` when memory is enabled); model preset and persona must match, only prompt preset can differ.  |
+| `display` | Render or stored translation                       | Compare only existing bound ids. Ignore review and omit the `memoryMode` check. `chatDisplayIds` falls back per field to the tab.             |
 
+- When `chatMemoryEnabled(chat, owner, settings)` is `true` and `chat.memoryMode` is unset or malformed,
+  `resolveChatBinding` and server `checkChatBinding` (`readChatBindingState`) refuse `send` and `chain` with
+  `ChatBindingProblem` `{ field: "memoryMode", reason: "unset" }` (409 `chatBindingIncomplete`).
+- On an incomplete binding, `DefaultChatScreen.svelte` opens `ChatBindingDialog.svelte`, where `ChatMemoryPanel.svelte`
+  (also in `OpenChatPanel.svelte`) highlights `memoryMode` with an inline hint to choose `HypaV3`, `Structured Memory`,
+  or turn memory off.
 - `loadTaskScope` in `server/src/prompt/memory/memoryTasks.ts` first rechecks the original binding with `send`. After a
   chain pick, it then calls `loadJobScope` in `server/src/jobs/jobScope.ts` with `chain`. All three effective records
   must exist, including the picked prompt preset.

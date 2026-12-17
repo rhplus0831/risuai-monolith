@@ -49,8 +49,8 @@ with an items list. Only verified event items contribute to metrics, and the met
 
 ### A tab's read
 
-`server/src/routes/resources.ts` opts GET and POST whole reads into `memoryProjection`. The stored chat mode and global
-Legacy fallback select the algorithm even when the memory switch is off. Budgeted reads charge Structured Memory chats'
+`server/src/routes/resources.ts` opts GET and POST whole reads into `memoryProjection`. Only the chat's stored
+`memoryMode` selects the algorithm, even when the memory switch is off. Budgeted reads charge Structured Memory chats'
 stored `memory_events` bytes even if real summaries already own the field.
 
 - `chats` and `chatCollections` use `overlayMemoryProjection`. For Structured Memory with event rows and no stored
@@ -104,18 +104,19 @@ drops a held seal locally before any request.
 
 For unloaded chats, `cachedDetachedChatsForRead` keeps the projection apart from the body. It checks revisions on every
 reuse of a Structured Memory body without an owning HypaV3 value. A failed check or a disappearing seal with unknown
-underlying metadata needs a whole read. `withDetachedDatabaseChats` rechecks the mode and the Legacy fallback captured
-at flush. `detachedPluginChat` applies the detached body's mode before returning a sealed value.
+underlying metadata needs a whole read. `withDetachedDatabaseChats` rechecks each chat's stored `memoryMode` captured at
+flush (retrying only chats whose mode changed). `detachedPluginChat` applies the detached body's mode before returning a
+sealed value.
 
 ### The upstream export
 
 `readSnapshotFile` in `server/src/data/resourceStore.ts` walks the memory tables and keeps event rows for
 `projectUpstreamMemory` in `server/src/data/upstream/exportDatabase.ts`. Export resolves the algorithm from the chat's
-stored mode before stripping metadata and uses snapshot settings for the Legacy fallback. Conversion uses intact stored
-messages so source hashes and the last manifest can still be read. Chats with stored summaries bypass projection and its
-failure report. For a Structured Memory chat without stored summaries, a failed memory walk or projection leaves the
-stored field in place and reports `memory-unreadable`. A successful projection is unsealed (`memory-projected`) for
-upstream restore and re-import as plain HypaV3 data.
+stored `memoryMode` before stripping metadata. Conversion uses intact stored messages so source hashes and the last
+manifest can still be read. Chats with stored summaries bypass projection and its failure report. For a Structured
+Memory chat without stored summaries, a failed memory walk or projection leaves the stored field in place and reports
+`memory-unreadable`. A successful projection is unsealed (`memory-projected`) for upstream restore and re-import as
+plain HypaV3 data.
 
 ### The reset
 
