@@ -81,7 +81,7 @@ describe("structured memory page, entry, and fact retrieval", () => {
         expect(result.excluded).not.toContainEqual({ id: "Ada", kind: "page", lane: "pages", reason: "not-relevant" });
     });
 
-    it("keeps currentState, matches identity and top entries by similarity, and reports text-free slot omissions", async () => {
+    it("includes identity directly for on-stage characters, matches off-stage identity and entries by similarity, and reports text-free slot omissions", async () => {
         const h = harness((text) => {
             const score = text.includes(": inventory - Bronze key:")
                 ? 0.5
@@ -100,6 +100,8 @@ describe("structured memory page, entry, and fact retrieval", () => {
                 events: [],
                 settings: pageSettings(),
                 stage: ["Ada"],
+                entries: [entry("query", "Has Ben sent word?", "user")],
+                window: { start: 0, dropped: new Set() },
                 pages: [
                     page("Ada", {
                         type: "character",
@@ -142,23 +144,113 @@ describe("structured memory page, entry, and fact retrieval", () => {
                             },
                         ],
                     }),
+                    page("Ben", {
+                        type: "character",
+                        sections: [section("identity", "A courier"), section("currentState", "Riding north")],
+                    }),
                     page("Rowan"),
                 ],
             }),
         );
         const ada = items(result, "pages").find(({ id }) => id === "Ada")!;
         expect(ada.line).toBe(
-            "[m:Ada] Ada | currentState: Waiting at the gate | goals: - Unlock vault: Unlock the vault | inventory: - Bronze key: A bronze key",
+            "[m:Ada] Ada | identity: A locksmith | currentState: Waiting at the gate | goals: - Unlock vault: Unlock the vault | inventory: - Bronze key: A bronze key",
         );
         expect(ada.slots).toEqual({
-            included: ["currentState", "goals", "inventory"],
+            included: ["identity", "currentState", "goals", "inventory"],
             omitted: {
-                identity: "not-matched",
                 condition: "empty",
                 abilities: "empty",
                 relationships: "filtered",
             },
         });
+        const ben = items(result, "pages").find(({ id }) => id === "Ben")!;
+        expect(ben.line).toBe("[m:Ben] Ben | currentState: Riding north");
+        expect(ben.slots).toEqual({
+            included: ["currentState"],
+            omitted: {
+                identity: "not-matched",
+                condition: "empty",
+                abilities: "empty",
+                relationships: "empty",
+                goals: "empty",
+                inventory: "empty",
+                openContinuity: "empty",
+            },
+        });
+    });
+
+    it("includes an on-stage auto character with only identity even when embeddings are off or orthogonal, while off-stage named/linked characters still require similarity", async () => {
+        for (const mode of ["disabled", "orthogonal"] as const) {
+            const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
+            const result = await retrieveLanes(
+                h.host,
+                input({
+                    events: [],
+                    settings: pageSettings(),
+                    stage: ["Ada"],
+                    entries: [entry("query", "Ask Ben about the harbor.", "user")],
+                    window: { start: 0, dropped: new Set() },
+                    pages: [
+                        page("Ada", {
+                            type: "character",
+                            sections: [section("identity", "Harbor archivist")],
+                            links: ["Cara"],
+                        }),
+                        page("Ben", {
+                            type: "character",
+                            sections: [
+                                section("identity", "Off-stage dockmaster"),
+                                section("currentState", "Inspecting cargo"),
+                            ],
+                        }),
+                        page("Cara", {
+                            type: "character",
+                            sections: [
+                                section("identity", "Linked quartermaster"),
+                                section("currentState", "Counting crates"),
+                            ],
+                        }),
+                    ],
+                }),
+                { embeddings: mode !== "disabled" },
+            );
+            const ada = items(result, "pages").find(({ id }) => id === "Ada")!;
+            expect(ada).toMatchObject({
+                id: "Ada",
+                reason: "onStage",
+                line: "[m:Ada] Ada | identity: Harbor archivist",
+                slots: {
+                    included: ["identity"],
+                    omitted: {
+                        currentState: "empty",
+                        condition: "empty",
+                        abilities: "empty",
+                        relationships: "empty",
+                        goals: "empty",
+                        inventory: "empty",
+                        openContinuity: "empty",
+                    },
+                },
+            });
+            expect(result.excluded).not.toContainEqual({
+                id: "Ada",
+                kind: "page",
+                lane: "pages",
+                reason: "not-relevant",
+            });
+            const expectedOmission = mode === "disabled" ? "cold" : "not-matched";
+            for (const [id, reason, state] of [
+                ["Ben", "named", "Inspecting cargo"],
+                ["Cara", "linked", "Counting crates"],
+            ] as const) {
+                const found = items(result, "pages").find((item) => item.id === id)!;
+                expect(found.reason).toBe(reason);
+                expect(found.line).toBe(`[m:${id}] ${id} | currentState: ${state}`);
+                expect(found.slots?.included).toEqual(["currentState"]);
+                expect(found.slots?.omitted?.identity).toBe(expectedOmission);
+            }
+        }
     });
 
     it("ignores legacy stored character knowledge sections while matching note custom knowledge headings", async () => {
@@ -311,6 +403,8 @@ describe("structured memory page, entry, and fact retrieval", () => {
                 events: [],
                 stage: ["Ada", "Archive"],
                 settings: pageSettings(),
+                entries: [entry("query", "Where is Ben?", "user")],
+                window: { start: 0, dropped: new Set() },
                 pages: [
                     page("scene", { type: "scene", participants: ["Ada", "Archive"], sections: [] }),
                     page("Charter", {
@@ -325,7 +419,7 @@ describe("structured memory page, entry, and fact retrieval", () => {
                     page("Ada", {
                         type: "character",
                         sections: [
-                            section("identity", "Never offered biography"),
+                            section("identity", "On-stage biography"),
                             section("currentState", "Waiting at the gate"),
                             section("relationships", "Trusts Ben"),
                             { ...section("currentState", "Suppressed state"), suppressed: true },
@@ -353,6 +447,13 @@ describe("structured memory page, entry, and fact retrieval", () => {
                             },
                         ],
                     }),
+                    page("Ben", {
+                        type: "character",
+                        sections: [
+                            section("identity", "Off-stage unmatched biography"),
+                            section("currentState", "Away at the docks"),
+                        ],
+                    }),
                     page("Archive", {
                         type: "note",
                         sections: [section("History", "Every old volume"), section("Access", "Open at dawn")],
@@ -366,12 +467,13 @@ describe("structured memory page, entry, and fact retrieval", () => {
         expect(card.stable).toContain("identity: The complete charter | currentState: Still binding");
         expect(card.stable).toContain("[m:scene]");
         expect(card.volatile).toContain(
-            "[m:Ada] Ada | currentState: Waiting at the gate | relationships: Trusts Ben | condition: - HP: 65/100",
+            "[m:Ada] Ada | identity: On-stage biography | currentState: Waiting at the gate | relationships: Trusts Ben | condition: - HP: 65/100",
         );
+        expect(card.volatile).toContain("[m:Ben] Ben | currentState: Away at the docks");
         expect(card.volatile).toContain("Access: Open at dawn | History: Every old volume");
         expect(card.volatile).not.toMatch(/\[m:scene\]|\[m:Charter\]/);
         expect(card.stable + card.volatile).not.toMatch(
-            /Never offered biography|Never offered goal|Suppressed state|Suppressed charter/,
+            /Off-stage unmatched biography|Never offered goal|Suppressed state|Suppressed charter/,
         );
     });
 

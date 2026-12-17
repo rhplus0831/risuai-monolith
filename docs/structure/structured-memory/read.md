@@ -103,11 +103,16 @@ per-event story dates, and the single trailing `Current point` anchor (`prepareR
 template `dynamic` card (`useDynamicSlot`), `buildPlacedMemoryCard` pins and validates only `longTerm` in the cached
 prefix while emitting the latest `midTerm` selection into the dynamic slot on every turn: `midTerm` edits, additions, or
 deletions leave `longTerm` and preceding lore snapshots untouched without compacting the timeline or force-trimming
-`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. The runner
-sets the TTL to the main connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and
-commits the start of the send's last reply request as `committedAt`, as providers count from there. Character pages
-split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and
-remain single-line when `useDynamicSlot` is false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in
+`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. Committed
+`pages#longTerm` character fragments record metadata-only `characterLongTerm` (`{ identity, abilityIds }`, never raw
+text); `resolveRetainedCharacterLongTerm` re-verifies live visible `auto` pages against `rawHash` so off-stage
+characters and inactive abilities stay pinned until compaction, while edits, suppressions, deletions, `never`/`always`
+flips, or zero `pages` target invalidate immediately (`longTerm_changed`). Newly matched `identity` or `abilities` on a
+pinned character stage into `volatile` as `#longTermStaged` until the next rebuild. The runner sets the TTL to the main
+connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the
+send's last reply request as `committedAt`, as providers count from there. Character pages split across
+`CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain
+single-line when `useDynamicSlot` is false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in
 [chat pipeline](../chat-pipeline.md#invariants) for mismatch enforcement and the `card.ts` header for layout.
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
@@ -125,11 +130,11 @@ and health rereads.
 - The required lane offers the scene unless `never`, then all `always` pages with their shown prose and entries. Both
   page lanes filter relationships and ignore legacy non-slot headings on typed pages. A `never` page supplies no target
   title for entry vectors or labels.
-- On an `auto` character, `currentState` and shown `condition` entries qualify directly. `identity` needs
-  `pageSimilarity`. The remaining entries, including `abilities`, compete for the same `entriesPerCharacter` places.
-  `relatedEntries` also applies this cap per `auto` location, faction, item or concept page alongside its standard
-  prose. Pin, cast link, recent label mention or similarity qualify an entry. Rank follows pin, cast link, similarity,
-  recency and id. The [writer's cast](writer.md#pages-and-calls) has its own limits.
+- On an `auto` character, `currentState`, shown `condition` entries, and `onStage` `identity` qualify directly;
+  off-stage `identity` needs `pageSimilarity`. Other entries (`abilities`, etc.) share `entriesPerCharacter` places,
+  which `relatedEntries` also applies per `auto` location, faction, item or concept page. Pin, cast link, recent label
+  mention or similarity qualify an entry (ranked by pin, cast link, similarity, recency and id). The
+  [writer's cast](writer.md#pages-and-calls) has its own limits.
 - `pageKnowledge` adds unsuppressed `MemoryFact` records. A subject can show a common fact even if it also holds it
   offstage. Only on-stage holders show a stance. Holderless common facts fall back to the scene when no subject is in
   the cast, except for a `never` subject. `unawareFacts` can show an on-stage character's ignorance of a secret only

@@ -387,7 +387,7 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
         expect(turn3.volatile!.content).not.toContain("Allied with scout 05");
     });
 
-    it("immediately invalidates prefix with zero stale leaks on identity edits, inventory suppression, never mode, or retrieval drop", async () => {
+    it("invalidates immediately on identity edit or never mode, keeps midTerm fresh on suppression, and retains off-stage longTerm until compaction", async () => {
         const cast = tenCharacters();
         const stage = cast.map(({ id }) => id);
         const baseline = await runSelect(baseMessages, { events: [], pages: cast, threads: [], facts: [], stage });
@@ -409,6 +409,7 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
             { placement: { previous: baseline.placement } },
         );
         expect(afterIdentity.placement?.rebuilt).toBe(true);
+        expect(afterIdentity.placement?.rebuildReason).toBe("longTerm_changed");
         expect(afterIdentity.chats[0].content).toContain("Disguised royal courier");
         expect(afterIdentity.chats[0].content).not.toContain("Veteran scout number 05");
 
@@ -444,12 +445,15 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
             { placement: { previous: baseline.placement } },
         );
         expect(afterHide.placement?.rebuilt).toBe(true);
+        expect(afterHide.placement?.rebuildReason).toBe("longTerm_changed");
         expect(afterHide.chats[0].content).not.toContain("char-07");
         expect(afterHide.chats[0].content).not.toContain("Character 07");
         expect(afterHide.volatile!.content).not.toContain("char-07");
         expect(afterHide.items.some(({ id }) => id === "char-07")).toBe(false);
 
-        // 4. Drop char-08 from retrieval (off stage, unlinked, and similarity below floor via orthogonal vector).
+        // 4. Drop char-08 from retrieval (off stage, unlinked, and similarity below floor via orthogonal vector):
+        //    committed #longTerm stays verbatim in stable across fast reuse, absent from midTerm/volatile,
+        //    and is cleanly evicted when compaction runs.
         const { host } = harness((text) => (text.includes("Character 08") ? [0, 1] : [1, 0]));
         const stageWithout08 = stage.filter((id) => id !== "char-08");
         const castUnlinked08 = cast.map((char) => ({
@@ -458,17 +462,49 @@ describe("ten-character split-tier simulation with committed prefix reuse", () =
                 (rel) => rel.target.kind !== "page" || rel.target.pageId !== "char-08",
             ),
         }));
-        const inputDrop = buildSelectionInput(baseMessages, { placement: { previous: baseline.placement } });
+        const inputDrop = buildSelectionInput(baseMessages, {
+            placement: { previous: baseline.placement, now: 1_000_000 },
+        });
         const afterDrop = await selectMemory(
             { ...inputDrop, host: { ...host, db: { ...host.db, maxResponse: 0 } } },
             { events: [], pages: castUnlinked08, threads: [], facts: [], stage: stageWithout08 },
         );
         expect(afterDrop.type).toBe("selected");
         if (afterDrop.type !== "selected") throw new Error("Expected selected");
-        expect(afterDrop.placement?.rebuilt).toBe(true);
-        expect(afterDrop.chats[0].content).not.toContain("char-08");
+        expect(afterDrop.placement?.rebuilt).toBe(false);
+        expect(afterDrop.chats[0].content).toBe(baseline.chats[0].content);
+        expect(afterDrop.midTerm!.content).not.toContain("char-08");
         expect(afterDrop.volatile!.content).not.toContain("char-08");
-        expect(afterDrop.items.some(({ id }) => id === "char-08")).toBe(false);
+        const retained08 = afterDrop.items.find(({ id }) => id === "char-08");
+        expect(retained08).toMatchObject({
+            id: "char-08",
+            lane: "pages",
+            slots: { included: ["identity", "abilities"] },
+        });
+        expect(afterDrop.excluded.some(({ id }) => id === "char-08")).toBe(false);
+
+        const afterCompaction = await selectMemory(
+            {
+                ...buildSelectionInput(baseMessages, {
+                    placement: { previous: afterDrop.placement, forceRebuild: true, now: 1_010_000 },
+                }),
+                host: { ...host, db: { ...host.db, maxResponse: 0 } },
+            },
+            { events: [], pages: castUnlinked08, threads: [], facts: [], stage: stageWithout08 },
+        );
+        expect(afterCompaction.type).toBe("selected");
+        if (afterCompaction.type !== "selected") throw new Error("Expected selected");
+        expect(afterCompaction.placement?.rebuilt).toBe(true);
+        expect(afterCompaction.placement?.rebuildReason).toBe("forced");
+        expect(afterCompaction.chats[0].content).not.toContain("char-08");
+        expect(afterCompaction.volatile!.content).not.toContain("char-08");
+        expect(afterCompaction.items.some(({ id }) => id === "char-08")).toBe(false);
+        expect(afterCompaction.excluded).toContainEqual({
+            id: "char-08",
+            kind: "page",
+            lane: "pages",
+            reason: "not-relevant",
+        });
     });
 
     it("stages a newly arriving character and newly populated midTerm fragment in volatile until flush threshold", async () => {
@@ -1127,5 +1163,469 @@ describe("required cap accounting for split character pages with real ChatTokenC
             expect(over.code).toBe("memoryRequiredOverCap");
         }
         expect(embedCalls).toBe(0);
+    });
+});
+
+describe("committed character longTerm retention, delta staging, live invalidation, and compaction eviction", () => {
+    async function selectWithVectors(
+        messages: Message[],
+        records: Parameters<typeof selectMemory>[1],
+        vectorOf: (text: string) => number[],
+        options: Parameters<typeof buildSelectionInput>[1] = {},
+    ) {
+        const { host } = harness(vectorOf);
+        const baseInput = buildSelectionInput(messages, options);
+        const result = await selectMemory(
+            { ...baseInput, host: { ...host, db: { ...host.db, maxResponse: 0 } } },
+            records,
+        );
+        if (result.type !== "selected") {
+            throw new Error(`Expected selected memory, got ${result.type}: ${result.error}`);
+        }
+        return result;
+    }
+
+    it("retains committed off-stage characters and inactive abilities verbatim in stable without duplicate exclusions", async () => {
+        const ada = page("ada", {
+            type: "character",
+            title: "Ada",
+            sections: [section("identity", "Harbor locksmith"), section("currentState", "Inspecting the lock")],
+            entries: [
+                entryOf("abilities", "ab-lock", "Lockpicking", "Opens warded locks cleanly", { pinned: false }),
+                entryOf("inventory", "inv-pick", "Picks", "Steel tension wrench", { pinned: true }),
+            ],
+        });
+        const ben = page("ben", {
+            type: "character",
+            title: "Ben",
+            sections: [section("identity", "Pier watchman"), section("currentState", "Holding the lantern")],
+            entries: [],
+        });
+        // Orthogonal vectors so only label mentions and onStage qualify identity/abilities.
+        const orthogonal = (text: string) => (text.includes(": ") ? [0, 1] : [1, 0]);
+
+        // Turn 1: Ada and Ben are on stage; user mentions "Lockpicking", committing Ada's identity + ab-lock and Ben's identity.
+        const turn1Messages: Message[] = [
+            { chatId: "m1", role: "user", data: "Can Ada use Lockpicking on the pier gate?" },
+        ];
+        const turn1 = await selectWithVectors(
+            turn1Messages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            orthogonal,
+            { placement: { now: 1_000_000 } },
+        );
+        expect(turn1.placement?.rebuilt).toBe(true);
+        expect(turn1.chats[0].content).toContain(
+            "[m:ada#longTerm] Ada | identity: Harbor locksmith | abilities: - Lockpicking: Opens warded locks cleanly",
+        );
+        expect(turn1.chats[0].content).toContain("[m:ben#longTerm] Ben | identity: Pier watchman");
+        expect(turn1.placement?.prefixItems.find((item) => item.id === "ada")?.characterLongTerm).toEqual({
+            identity: true,
+            abilityIds: ["ab-lock"],
+        });
+
+        // Turn 2: Ben leaves stage (completely unmentioned); Ada stays on stage but "Lockpicking" is no longer in recent messages.
+        const turn2Messages: Message[] = Array.from({ length: 9 }, (_, i) => ({
+            chatId: `t2-${i}`,
+            role: i % 2 === 0 ? ("user" as const) : ("char" as const),
+            data: "The tide rolls past the quiet seawall.",
+        }));
+        const turn2 = await selectWithVectors(
+            turn2Messages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada"] },
+            orthogonal,
+            { placement: { previous: turn1.placement, now: 1_010_000 } },
+        );
+        expect(turn2.placement?.rebuilt).toBe(false);
+        expect(turn2.chats[0].content).toBe(turn1.chats[0].content);
+        expect(turn2.midTerm?.content).not.toContain("ben");
+        expect(turn2.volatile?.content).not.toContain("ben");
+        // Both Ada (on-stage with inactive ability retained) and Ben (off-stage retained) appear in items with valid non-overlapping slots.
+        const ada2 = turn2.items.find(({ id }) => id === "ada")!;
+        expect(ada2.slots?.included).toEqual(["identity", "currentState", "abilities", "inventory"]);
+        expect(ada2.slots?.omitted?.abilities).toBeUndefined();
+        expect(ada2.slots?.omitted?.identity).toBeUndefined();
+        const ben2 = turn2.items.find(({ id }) => id === "ben")!;
+        expect(ben2.slots).toEqual({ included: ["identity"] });
+        expect(turn2.excluded.some(({ id }) => id === "ben")).toBe(false);
+        expect(turn2.excluded.some(({ id }) => id === "ada")).toBe(false);
+    });
+
+    it("stages newly matched abilities and newly gained identity into volatile with #longTermStaged and merges them on rebuild", async () => {
+        const ada = page("ada", {
+            type: "character",
+            title: "Ada",
+            sections: [section("identity", "Harbor locksmith"), section("currentState", "At the sluice gate")],
+            entries: [
+                entryOf("abilities", "ab-lock", "Lockpicking", "Opens warded locks cleanly", { pinned: false }),
+                entryOf("abilities", "ab-climb", "Rigging", "Climbs wet masts effortlessly", { pinned: false }),
+            ],
+        });
+        const ben = page("ben", {
+            type: "character",
+            title: "Ben",
+            sections: [section("identity", "Dockside navigator"), section("currentState", "Checking charts")],
+            entries: [entryOf("abilities", "ab-chart", "Cartography", "Reads faded coastal charts", { pinned: false })],
+        });
+        const orthogonal = (text: string) => (text.includes(": ") ? [0, 1] : [1, 0]);
+
+        // Turn 1: Ada is onStage with identity only (no ability mentioned); Ben is off-stage named with Cartography only (identity unmatched).
+        const t1Messages: Message[] = [{ chatId: "m1", role: "user", data: "Ask Ben about Cartography before dusk." }];
+        const t1 = await selectWithVectors(
+            t1Messages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada"] },
+            orthogonal,
+            { placement: { now: 1_000_000, policy: { prefixFlushItems: 4 } } },
+        );
+        expect(t1.placement?.rebuilt).toBe(true);
+        expect(t1.chats[0].content).toContain("[m:ada#longTerm] Ada | identity: Harbor locksmith");
+        expect(t1.chats[0].content).not.toContain("Lockpicking");
+        expect(t1.chats[0].content).toContain(
+            "[m:ben#longTerm] Ben | abilities: - Cartography: Reads faded coastal charts",
+        );
+        expect(t1.chats[0].content).not.toContain("Dockside navigator");
+        expect(t1.placement?.prefixItems.find((item) => item.id === "ada")?.characterLongTerm).toEqual({
+            identity: true,
+            abilityIds: [],
+        });
+        expect(t1.placement?.prefixItems.find((item) => item.id === "ben")?.characterLongTerm).toEqual({
+            identity: false,
+            abilityIds: ["ab-chart"],
+        });
+
+        // Turn 2: Ada newly matches Lockpicking AND Ben steps onStage (gaining identity) -> both deltas stage into volatile while stable stays byte-identical!
+        const t2Messages: Message[] = [
+            { chatId: "m2", role: "user", data: "Use Lockpicking now while everyone gathers." },
+        ];
+        const t2 = await selectWithVectors(
+            t2Messages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            orthogonal,
+            { placement: { previous: t1.placement, now: 1_010_000, policy: { prefixFlushItems: 4 } } },
+        );
+        expect(t2.placement?.rebuilt).toBe(false);
+        expect(t2.chats[0].content).toBe(t1.chats[0].content);
+        expect(t2.volatile?.content).toContain(
+            "[m:ada#longTermStaged] Ada | abilities: - Lockpicking: Opens warded locks cleanly",
+        );
+        expect(t2.volatile?.content).not.toContain("[m:ada#longTermStaged] Ada | identity:");
+        expect(t2.volatile?.content).toContain("[m:ben#longTermStaged] Ben | identity: Dockside navigator");
+        expect(t2.volatile?.content).not.toContain("Cartography");
+        expect(t2.stagedLongTermTags).toEqual(["[m:ada#longTermStaged]", "[m:ben#longTermStaged]"]);
+
+        const adaIdx2 = t2.items.findIndex(({ id }) => id === "ada");
+        const benIdx2 = t2.items.findIndex(({ id }) => id === "ben");
+        expect(t2.items[adaIdx2].slots?.included).toEqual(["identity", "currentState", "abilities"]);
+        expect(t2.items[adaIdx2].slots?.omitted?.identity).toBeUndefined();
+        expect(t2.items[adaIdx2].slots?.omitted?.abilities).toBeUndefined();
+        expect(t2.itemFragments![adaIdx2]).toEqual(
+            expect.arrayContaining([
+                { tag: "[m:ada#longTerm]", slots: ["identity"] },
+                { tag: "[m:ada#dynamic]", slots: ["currentState"] },
+                { tag: "[m:ada#longTermStaged]", slots: ["abilities"] },
+            ]),
+        );
+        expect(t2.items[benIdx2].slots?.included).toEqual(["identity", "currentState", "abilities"]);
+        expect(t2.items[benIdx2].slots?.omitted?.identity).toBeUndefined();
+        expect(t2.items[benIdx2].slots?.omitted?.abilities).toBeUndefined();
+        expect(t2.itemFragments![benIdx2]).toEqual(
+            expect.arrayContaining([
+                { tag: "[m:ben#longTerm]", slots: ["abilities"] },
+                { tag: "[m:ben#dynamic]", slots: ["currentState"] },
+                { tag: "[m:ben#longTermStaged]", slots: ["identity"] },
+            ]),
+        );
+
+        // Turn 3: Staged deltas count toward prefixFlushItems=2 -> triggers longTerm_flush and promotes into single #longTerm lines!
+        // Note: Ben's Cartography is no longer mentioned, so rebuild cleanly evicts inactive Cartography while promoting Ben's identity.
+        const t3 = await selectWithVectors(
+            t2Messages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            orthogonal,
+            { placement: { previous: t2.placement, now: 1_020_000, policy: { prefixFlushItems: 2 } } },
+        );
+        expect(t3.placement?.rebuilt).toBe(true);
+        expect(t3.placement?.rebuildReason).toBe("longTerm_flush");
+        expect(t3.chats[0].content).toContain(
+            "[m:ada#longTerm] Ada | identity: Harbor locksmith | abilities: - Lockpicking: Opens warded locks cleanly",
+        );
+        expect(t3.chats[0].content).toContain("[m:ben#longTerm] Ben | identity: Dockside navigator");
+        expect(t3.chats[0].content).not.toContain("Cartography");
+        expect(t3.volatile?.content).not.toContain("#longTermStaged");
+        expect(t3.stagedLongTermTags).toBeUndefined();
+
+        // Turn 4: Ada already has ab-lock committed; now Rigging matches while Lockpicking stops matching ->
+        // stable keeps ab-lock, volatile stages ONLY ab-climb, and slots.included has no duplicate "abilities".
+        const t4Messages: Message[] = [{ chatId: "m4", role: "user", data: "Use Rigging to reach the crow's nest." }];
+        const t4 = await selectWithVectors(
+            t4Messages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            orthogonal,
+            { placement: { previous: t3.placement, now: 1_030_000, policy: { prefixFlushItems: 4 } } },
+        );
+        expect(t4.placement?.rebuilt).toBe(false);
+        expect(t4.chats[0].content).toBe(t3.chats[0].content);
+        expect(t4.volatile?.content).toContain(
+            "[m:ada#longTermStaged] Ada | abilities: - Rigging: Climbs wet masts effortlessly",
+        );
+        expect(t4.volatile?.content).not.toContain("Lockpicking");
+        const ada4 = t4.items.find(({ id }) => id === "ada")!;
+        expect(ada4.slots?.included).toEqual(["identity", "currentState", "abilities"]);
+    });
+
+    it("immediately invalidates retained longTerm with zero stale leaks on edits, suppressions, deletions, mode flips, or pages target zero", async () => {
+        const guild = page("guild", {
+            type: "faction",
+            title: "Harbor Guild",
+            sections: [section("overview", "Guild")],
+        });
+        const ada = page("ada", {
+            type: "character",
+            title: "Ada",
+            sections: [section("identity", "Harbor locksmith")],
+            entries: [
+                entryOf("abilities", "ab-lock", "Lockpicking", "Opens warded locks cleanly", {
+                    pinned: false,
+                    targetPageId: "guild",
+                }),
+            ],
+        });
+        const orthogonal = (text: string) => (text.includes(": ") ? [0, 1] : [1, 0]);
+        const t1Messages: Message[] = [{ chatId: "m1", role: "user", data: "Use Lockpicking now." }];
+        const baseline = await selectWithVectors(
+            t1Messages,
+            { events: [], pages: [ada, guild], threads: [], facts: [], stage: ["ada"] },
+            orthogonal,
+            { placement: { now: 1_000_000 } },
+        );
+        expect(baseline.chats[0].content).toContain(
+            "[m:ada#longTerm] Ada | identity: Harbor locksmith | abilities: - Lockpicking (Harbor Guild): Opens warded locks cleanly",
+        );
+
+        // Off-stage message so Ada is only retained through live verification.
+        const quietMessages: Message[] = [{ chatId: "m2", role: "user", data: "Rain falls on the empty pier." }];
+        const cases: {
+            name: string;
+            pages: MemoryPage[];
+            stage?: string[];
+            structured?: Record<string, unknown>;
+            forbidden: string;
+            expectedLane?: "required" | "pages";
+        }[] = [
+            {
+                name: "identity edit",
+                pages: [{ ...ada, sections: [section("identity", "Retired clockmaker")] }, guild],
+                forbidden: "Harbor locksmith",
+            },
+            {
+                name: "identity suppression",
+                pages: [
+                    { ...ada, sections: [{ ...section("identity", "Harbor locksmith"), suppressed: true }] },
+                    guild,
+                ],
+                forbidden: "Harbor locksmith",
+            },
+            {
+                name: "committed ability edit",
+                pages: [
+                    {
+                        ...ada,
+                        entries: [{ ...ada.entries![0], text: "Picks simple latches" }],
+                    },
+                    guild,
+                ],
+                forbidden: "Opens warded locks cleanly",
+            },
+            {
+                name: "committed ability suppression",
+                pages: [
+                    {
+                        ...ada,
+                        entries: [{ ...ada.entries![0], suppressed: true }],
+                    },
+                    guild,
+                ],
+                forbidden: "Opens warded locks cleanly",
+            },
+            {
+                name: "committed ability deletion",
+                pages: [{ ...ada, entries: [] }, guild],
+                forbidden: "Opens warded locks cleanly",
+            },
+            {
+                name: "committed ability target page set to never",
+                pages: [ada, { ...guild, contextMode: "never" }],
+                forbidden: "Harbor Guild",
+            },
+            {
+                name: "page deleted",
+                pages: [guild],
+                forbidden: "Harbor locksmith",
+            },
+            {
+                name: "page set to never",
+                pages: [{ ...ada, contextMode: "never" }, guild],
+                forbidden: "Harbor locksmith",
+            },
+            {
+                name: "page promoted to always",
+                pages: [{ ...ada, contextMode: "always" }, guild],
+                forbidden: "Character profiles:",
+                expectedLane: "required",
+            },
+            {
+                name: "pages target set to zero",
+                pages: [ada, guild],
+                structured: { laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } },
+                forbidden: "Harbor locksmith",
+            },
+        ];
+
+        for (const testCase of cases) {
+            const next = await selectWithVectors(
+                quietMessages,
+                { events: [], pages: testCase.pages, threads: [], facts: [], stage: testCase.stage ?? [] },
+                orthogonal,
+                {
+                    placement: { previous: baseline.placement, now: 1_010_000 },
+                    ...(testCase.structured ? { structured: testCase.structured } : {}),
+                },
+            );
+            expect(next.placement?.rebuilt, testCase.name).toBe(true);
+            expect(next.placement?.rebuildReason, testCase.name).toBe("longTerm_changed");
+            const combined = [
+                next.chats[0]?.memo === "supaMemory" ? next.chats[0].content : "",
+                next.midTerm?.content ?? "",
+                next.volatile?.content ?? "",
+            ].join("\n");
+            expect(combined, testCase.name).not.toContain(testCase.forbidden);
+            if (testCase.expectedLane === "required") {
+                expect(next.items.find(({ id }) => id === "ada")?.lane, testCase.name).toBe("required");
+            }
+        }
+    });
+
+    it("evicts retained off-stage characters cleanly on ttl_expired, longTerm_flush, budget_pressure, and forceRebuild", async () => {
+        const ada = page("ada", {
+            type: "character",
+            title: "Ada",
+            sections: [
+                section("identity", "Harbor locksmith " + "detailed dossier ".repeat(8)),
+                section("currentState", "On watch"),
+            ],
+            entries: [],
+        });
+        const ben = page("ben", {
+            type: "character",
+            title: "Ben",
+            sections: [section("identity", "Pier watchman"), section("currentState", "Holding lantern")],
+            entries: [],
+        });
+        const cora = page("cora", {
+            type: "character",
+            title: "Cora",
+            sections: [section("identity", "Lighthouse keeper"), section("currentState", "Trimming wick")],
+            entries: [],
+        });
+        const orthogonal = (text: string) => (text.includes(": ") ? [0, 1] : [1, 0]);
+        const quietMessages: Message[] = [{ chatId: "m1", role: "user", data: "Quiet watch at the pier." }];
+
+        const t1 = await selectWithVectors(
+            quietMessages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ada", "ben"] },
+            orthogonal,
+            { placement: { now: 1_000_000, policy: { estimatedCacheTtlMs: 60_000, prefixFlushItems: 2 } } },
+        );
+        expect(t1.chats[0].content).toContain("[m:ada#longTerm]");
+
+        // Confirm Ada is retained when off-stage before compaction.
+        const retained = await selectWithVectors(
+            quietMessages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ben"] },
+            orthogonal,
+            {
+                placement: {
+                    previous: t1.placement,
+                    now: 1_010_000,
+                    policy: { estimatedCacheTtlMs: 60_000, prefixFlushItems: 2 },
+                },
+            },
+        );
+        expect(retained.placement?.rebuilt).toBe(false);
+        expect(retained.chats[0].content).toContain("[m:ada#longTerm]");
+
+        // 1. ttl_expired evicts off-stage Ada.
+        const onTtl = await selectWithVectors(
+            quietMessages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ben"] },
+            orthogonal,
+            {
+                placement: {
+                    previous: retained.placement,
+                    now: 1_010_000 + 60_001,
+                    policy: { estimatedCacheTtlMs: 60_000, prefixFlushItems: 2 },
+                },
+            },
+        );
+        expect(onTtl.placement?.rebuilt).toBe(true);
+        expect(onTtl.placement?.rebuildReason).toBe("ttl_expired");
+        expect(onTtl.chats[0].content).not.toContain("[m:ada#longTerm]");
+        expect(onTtl.items.some(({ id }) => id === "ada")).toBe(false);
+
+        // 2. longTerm_flush (Cora arrives, prefixFlushItems: 1) evicts off-stage Ada.
+        const onFlush = await selectWithVectors(
+            quietMessages,
+            { events: [], pages: [ada, ben, cora], threads: [], facts: [], stage: ["ben", "cora"] },
+            orthogonal,
+            {
+                placement: {
+                    previous: retained.placement,
+                    now: 1_020_000,
+                    policy: { estimatedCacheTtlMs: 60_000, prefixFlushItems: 1 },
+                },
+            },
+        );
+        expect(onFlush.placement?.rebuilt).toBe(true);
+        expect(onFlush.placement?.rebuildReason).toBe("longTerm_flush");
+        expect(onFlush.chats[0].content).not.toContain("[m:ada#longTerm]");
+        expect(onFlush.chats[0].content).toContain("[m:cora#longTerm]");
+
+        // 3. budget_pressure evicts off-stage Ada when remaining budget cannot fit Ben's dynamic core alongside pinned Ada.
+        const onBudget = await selectWithVectors(
+            quietMessages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ben"] },
+            orthogonal,
+            {
+                memoryTokens: stripCardItemTags(retained.chats[0].content).length + 30,
+                structured: { laneTargets: { flow: 0, pages: 400, events: 0, evidence: 0, threads: 0 } },
+                placement: {
+                    previous: retained.placement,
+                    now: 1_020_000,
+                    policy: { estimatedCacheTtlMs: 60_000, prefixFlushItems: 5 },
+                },
+            },
+        );
+        expect(onBudget.placement?.rebuilt).toBe(true);
+        expect(onBudget.placement?.rebuildReason).toBe("budget_pressure");
+        expect(onBudget.chats[0].content).not.toContain("[m:ada#longTerm]");
+        expect(onBudget.chats[0].content).toContain("[m:ben#longTerm]");
+
+        // 4. forceRebuild evicts off-stage Ada.
+        const onForce = await selectWithVectors(
+            quietMessages,
+            { events: [], pages: [ada, ben], threads: [], facts: [], stage: ["ben"] },
+            orthogonal,
+            {
+                placement: {
+                    previous: retained.placement,
+                    now: 1_020_000,
+                    forceRebuild: true,
+                    policy: { estimatedCacheTtlMs: 60_000, prefixFlushItems: 5 },
+                },
+            },
+        );
+        expect(onForce.placement?.rebuilt).toBe(true);
+        expect(onForce.placement?.rebuildReason).toBe("forced");
+        expect(onForce.chats[0].content).not.toContain("[m:ada#longTerm]");
     });
 });

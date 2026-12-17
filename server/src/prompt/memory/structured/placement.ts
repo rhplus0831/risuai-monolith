@@ -1,8 +1,16 @@
-import type { MemoryManifestItem, MemoryManifestLane } from "../../../../../shared/structuredMemory.ts";
+import {
+    CHARACTER_SECTION_SLOTS,
+    type CharacterSectionSlot,
+    type MemoryManifestItem,
+    type MemoryManifestLane,
+    type MemorySlotOmissionReason,
+} from "../../../../../shared/structuredMemory.ts";
 import type { MemoryTokenizer } from "../host.ts";
 import {
     buildMemoryCard,
     cardFrameTokens,
+    cardLineTokens,
+    cardMessageOverhead,
     cardPartsTokens,
     checkRequiredLane,
     collectFrameHeadings,
@@ -24,6 +32,7 @@ import {
     type LaneItem,
     type LaneSpend,
     type MemoryTier,
+    type RetainedCharacterLongTerm,
 } from "./lanes.ts";
 import {
     estimateCacheExpiry,
@@ -61,6 +70,8 @@ export type PlacementOptions = {
     now?: number;
     /** Bypass fast prefix reuse and run the batch rebuild/compaction path in this turn. */
     forceRebuild?: boolean;
+    /** Live-verified retained `pages#longTerm` character fragments and optional volatile deltas. */
+    retainedCharacterLongTerm?: ReadonlyMap<string, RetainedCharacterLongTerm>;
 };
 
 export type PlacementRebuildDetail = {
@@ -109,10 +120,17 @@ function filterSlotsForFragments(
 ): MemoryManifestItem["slots"] {
     if (!slots) return undefined;
     const admittedSlots = new Set(fragments.flatMap((fragment) => fragment.slots));
-    return {
-        ...slots,
-        included: slots.included.filter((slot) => admittedSlots.has(slot)),
-    };
+    const included = CHARACTER_SECTION_SLOTS.filter((slot) => admittedSlots.has(slot));
+    if (!slots.omitted) {
+        return { included };
+    }
+    const omitted: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
+    for (const [slot, reason] of Object.entries(slots.omitted) as [CharacterSectionSlot, MemorySlotOmissionReason][]) {
+        if (!admittedSlots.has(slot)) {
+            omitted[slot] = reason;
+        }
+    }
+    return Object.keys(omitted).length > 0 ? { included, omitted } : { included };
 }
 
 /**
@@ -309,7 +327,7 @@ function extractPrefixItems(included: readonly LaneItem[]): CommittedPrefixItem[
     for (const item of included) {
         if (item.fragments && item.fragments.length > 0) {
             for (const fragment of item.fragments) {
-                if (!isPrefixTier(fragment.tier)) continue;
+                if (!isPrefixTier(fragment.tier) || fragment.key === "longTermStaged") continue;
                 const key = placementItemKey(item.lane, item.id, item.reason, fragment.key);
                 prefixItems.push({
                     key,
@@ -318,6 +336,7 @@ function extractPrefixItems(included: readonly LaneItem[]): CommittedPrefixItem[
                     tier: fragment.tier,
                     reason: item.reason,
                     fragment: fragment.key,
+                    ...(fragment.longTermMeta ? { characterLongTerm: fragment.longTermMeta } : {}),
                     rawHash: lineHash(fragment.line),
                     tokens: fragment.tokens,
                     order: item.lane === "required" ? (requiredOrderByKey.get(key) ?? item.order) : item.order,
@@ -688,7 +707,12 @@ export async function buildPlacedMemoryCard(
     const candidateByKey = new Map<string, LaneItem>();
     const fragmentCandidateByKey = new Map<string, { item: LaneItem; fragment: LaneFragment }>();
     const pagesFragmentBySlot = new Map<string, { item: LaneItem; fragment: LaneFragment }>();
+    const currentPagesItemById = new Map<string, LaneItem>();
+    const pagesLaneOpen = spending.some((lane) => lane.lane === "pages" && lane.target > 0);
     const registerCandidate = (item: LaneItem) => {
+        if (item.lane === "pages") {
+            currentPagesItemById.set(item.id, item);
+        }
         if (item.fragments && item.fragments.length > 0) {
             for (const fragment of item.fragments) {
                 fragmentCandidateByKey.set(placementItemKey(item.lane, item.id, item.reason, fragment.key), {
@@ -729,6 +753,40 @@ export async function buildPlacedMemoryCard(
 
     const prevLongTermItems = previous ? previous.prefixItems.filter((item) => item.tier === "longTerm") : [];
 
+    type CountedRetainedCharacterLongTerm = {
+        id: string;
+        reason: string;
+        fragment: LaneFragment;
+        slots: NonNullable<MemoryManifestItem["slots"]>;
+        stagedDelta?: LaneFragment;
+    };
+    const countedRetained = new Map<string, CountedRetainedCharacterLongTerm>();
+    if (
+        previous &&
+        prevLongTermItems.length > 0 &&
+        placementOptions?.retainedCharacterLongTerm &&
+        placementOptions.retainedCharacterLongTerm.size > 0
+    ) {
+        let overhead: Promise<number> | undefined;
+        const getOverhead = () => (overhead ??= cardMessageOverhead(tokenizer));
+        const count = (content: string) => cardLineTokens(tokenizer, content, getOverhead);
+        await Promise.all(
+            [...placementOptions.retainedCharacterLongTerm.entries()].map(async ([id, entry]) => {
+                const [fragTokens, deltaTokens] = await Promise.all([
+                    count(entry.fragment.line),
+                    entry.stagedDelta ? count(entry.stagedDelta.line) : Promise.resolve(0),
+                ]);
+                countedRetained.set(id, {
+                    id: entry.id,
+                    reason: entry.reason,
+                    fragment: { ...entry.fragment, tokens: fragTokens },
+                    slots: entry.slots,
+                    ...(entry.stagedDelta ? { stagedDelta: { ...entry.stagedDelta, tokens: deltaTokens } } : {}),
+                });
+            }),
+        );
+    }
+
     if (previous && prevLongTermItems.length > 0) {
         const validateLongTermItems = (
             items: readonly CommittedPrefixItem[],
@@ -737,6 +795,42 @@ export async function buildPlacedMemoryCard(
             pinnedSlotKeys: Set<string>,
         ): boolean => {
             for (const prevItem of items) {
+                if (
+                    prevItem.lane === "pages" &&
+                    prevItem.fragment === "longTerm" &&
+                    prevItem.characterLongTerm !== undefined &&
+                    placementOptions?.retainedCharacterLongTerm !== undefined
+                ) {
+                    if (!pagesLaneOpen) {
+                        return true;
+                    }
+                    const retained = countedRetained.get(prevItem.id);
+                    if (
+                        !retained ||
+                        retained.fragment.tier !== "longTerm" ||
+                        lineHash(retained.fragment.line) !== prevItem.rawHash
+                    ) {
+                        return true;
+                    }
+                    const currentItem = currentPagesItemById.get(prevItem.id);
+                    const reason = currentItem?.reason ?? retained.reason;
+                    matchedKeys.add(placementItemKey(prevItem.lane, prevItem.id, reason, retained.fragment.key));
+                    pinnedSlotKeys.add(fragmentSlotKey(prevItem.lane, prevItem.id, retained.fragment.key));
+                    pinnedOut.push({
+                        id: prevItem.id,
+                        kind: "page",
+                        lane: "pages",
+                        reason,
+                        score: currentItem?.score ?? 0,
+                        order: prevItem.order,
+                        line: retained.fragment.line,
+                        tokens: retained.fragment.tokens,
+                        tier: "longTerm",
+                        slots: retained.slots,
+                        fragments: [retained.fragment],
+                    });
+                    continue;
+                }
                 if (prevItem.fragment !== undefined) {
                     const found =
                         fragmentCandidateByKey.get(prevItem.key) ??
@@ -988,6 +1082,14 @@ export async function buildPlacedMemoryCard(
                                         fragmentSlotKey(candidate.lane, candidate.id, fragment.key),
                                     )
                                 ) {
+                                    const stagedDelta =
+                                        candidate.lane === "pages"
+                                            ? countedRetained.get(candidate.id)?.stagedDelta
+                                            : undefined;
+                                    if (stagedDelta) {
+                                        stagedLongTermCount++;
+                                        stagedLongTermTokens += stagedDelta.tokens;
+                                    }
                                     continue;
                                 }
                                 stagedLongTermCount++;
@@ -1080,6 +1182,14 @@ export async function buildPlacedMemoryCard(
                             }
                             return fragment;
                         });
+                    const stagedDelta =
+                        item.lane === "pages" && pinnedSlotKeys.has(fragmentSlotKey(item.lane, item.id, "longTerm"))
+                            ? countedRetained.get(item.id)?.stagedDelta
+                            : undefined;
+                    if (stagedDelta) {
+                        stagedCandidateTags.add(stagedDelta.tag);
+                        remaining.push(stagedDelta);
+                    }
                     if (remaining.length === 0) return [];
                     const tokens = remaining.reduce((sum, fragment) => sum + fragment.tokens, 0);
                     return [{ ...item, tier: "dynamic", tokens, fragments: remaining }];

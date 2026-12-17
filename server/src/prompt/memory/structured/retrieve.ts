@@ -48,6 +48,7 @@ import {
     flattened,
     flowEventLine,
     flowLine,
+    lineHash,
     type PageKnowledge,
     type PageLineEntry,
     type PageLineRelationship,
@@ -56,6 +57,7 @@ import {
 } from "./card.ts";
 import { factVectorText, promptFacts } from "./facts.ts";
 import {
+    type CommittedCharacterLongTerm,
     type ExcludedItem,
     itemKey,
     type Lane,
@@ -64,7 +66,9 @@ import {
     type MemoryTier,
     type RawWindow,
     type ReadEntry,
+    type RetainedCharacterLongTerm,
 } from "./lanes.ts";
+import type { CommittedPrefixItem } from "./placementState.ts";
 import {
     namesKey,
     entryVectorText,
@@ -99,9 +103,10 @@ import {
  *   messages by `pageNamedInTexts` (titles and aliases at script-aware boundaries, CBS comments stripped), linked from either of those by one hop, and near the query by a
  *   section's similarity, which is a channel of its own and leads to no links. An `always` page finds
  *   others like any page but stays out of the lane, being required. Within a channel the newest section
- *   leads, then similarity. A character offers `currentState` and all shown condition entries. Identity
- *   needs the similarity floor; other entries qualify by pin, cast link, recent label mention, or
- *   similarity, with at most `entriesPerCharacter` selected. Relationships retain their cast filtering.
+ *   leads, then similarity. A character offers `currentState`, all shown condition entries, and `identity`
+ *   when on stage (off-stage characters still need the similarity floor for `identity`); other entries
+ *   qualify by pin, cast link, recent label mention, or similarity, with at most `entriesPerCharacter`
+ *   selected. Relationships retain their cast filtering.
  * - Flow is the story's recent order, not retrieval: by place, never by storage order, since a backfill
  *   stores out of order. Eligible events offer full timeline lines, with key lines on the newest
  *   `flowKeyLineEvents` candidates and plain forms when those key lines do not fit. After lending, key
@@ -273,7 +278,7 @@ type RankedEvent = PlacedEvent & { reason: string; score: number };
 type SendEmbeddings = ReturnType<typeof sendEmbeddings>;
 
 /** What both page lanes read of a send's pages. */
-type PageReading = {
+export type PageReading = {
     /** Every page, in stored order. */
     pages: readonly MemoryPage[];
     scene: MemoryPage | undefined;
@@ -926,7 +931,11 @@ export function recordVectorTexts(
     };
 }
 
-function relatedSections(page: MemoryPage, best: ReadonlyMap<string, number> | null): MemorySection[] {
+function relatedSections(
+    page: MemoryPage,
+    best: ReadonlyMap<string, number> | null,
+    match: PageMatch,
+): MemorySection[] {
     const sections = proseSections(page);
     return page.type === "character"
         ? sections.filter(
@@ -934,8 +943,9 @@ function relatedSections(page: MemoryPage, best: ReadonlyMap<string, number> | n
                   section.heading === "currentState" ||
                   section.heading === "relationships" ||
                   (section.heading === "identity" &&
-                      best !== null &&
-                      (best.get(sectionVectorText(page, section)) ?? 0) >= RETRIEVAL_LIMITS.pageSimilarity),
+                      (match === "onStage" ||
+                          (best !== null &&
+                              (best.get(sectionVectorText(page, section)) ?? 0) >= RETRIEVAL_LIMITS.pageSimilarity))),
           )
         : sections;
 }
@@ -1065,12 +1075,25 @@ function characterSlots(
     return { included, ...(Object.keys(omitted).length > 0 ? { omitted } : {}) };
 }
 
+function toPageLineEntry(entry: MemoryPageEntry, titles: ReadonlyMap<string, string>): PageLineEntry {
+    return {
+        slot: entry.slot,
+        label: entry.label,
+        text: entry.text,
+        ...(entry.targetPageId && titles.has(entry.targetPageId)
+            ? { targetTitle: titles.get(entry.targetPageId)! }
+            : {}),
+        ...(entry.disputed ? { disputed: true } : {}),
+    };
+}
+
 /** Partition a character page's already-selected content into non-empty `longTerm`, `midTerm`, and `dynamic` fragments. */
 function characterFragments(
     page: MemoryPage,
     sections: readonly MemorySection[],
     relationships: readonly PageLineRelationship[],
     entries: readonly PageLineEntry[],
+    renderedEntries: readonly MemoryPageEntry[],
     knowledge: readonly PageKnowledge[],
     unaware: readonly string[],
 ): LaneFragmentCandidate[] {
@@ -1085,6 +1108,13 @@ function characterFragments(
         const slots = CHARACTER_LONG_TERM_SLOTS.filter((slot) =>
             slot === "identity" ? longTermSections.length > 0 : longTermEntries.some((entry) => entry.slot === slot),
         );
+        const abilityIds = [
+            ...new Set(renderedEntries.filter(({ slot }) => slot === "abilities").map(({ id }) => id)),
+        ].sort(byCodePoint);
+        const longTermMeta: CommittedCharacterLongTerm = {
+            identity: longTermSections.length > 0,
+            abilityIds,
+        };
         fragments.push({
             key: "longTerm",
             tier: "longTerm",
@@ -1095,6 +1125,7 @@ function characterFragments(
             ),
             slots,
             tag,
+            longTermMeta,
         });
     }
 
@@ -1190,15 +1221,7 @@ function shownLine(
             return body.trim() === "" ? [] : [{ ...section, body }];
         });
     }
-    const entries = renderedEntries.map((entry) => ({
-        slot: entry.slot,
-        label: entry.label,
-        text: entry.text,
-        ...(entry.targetPageId && reading.titles.has(entry.targetPageId)
-            ? { targetTitle: reading.titles.get(entry.targetPageId)! }
-            : {}),
-        ...(entry.disputed ? { disputed: true } : {}),
-    }));
+    const entries = renderedEntries.map((entry) => toPageLineEntry(entry, reading.titles));
     const onStage = reading.stage.has(page.id);
     const knowledge = pageKnowledge(page, reading, onStage, best);
     const unaware = onStage && page.type === "character" ? unawareFacts(page, reading, best) : [];
@@ -1210,7 +1233,7 @@ function shownLine(
     }
     const fragments =
         reading.splitCharacterTiers && page.type === "character"
-            ? characterFragments(page, sections, relationships, entries, knowledge, unaware)
+            ? characterFragments(page, sections, relationships, entries, renderedEntries, knowledge, unaware)
             : [];
     return {
         line: pageLine(page, { present, sections, relationships, entries, knowledge, unaware }),
@@ -1340,7 +1363,7 @@ async function relatedPages(
         const match = found.get(page.id) ?? (similarity >= RETRIEVAL_LIMITS.pageSimilarity ? "similarity" : null);
         const rendered =
             match &&
-            shownLine(reading, page, relatedSections(page, best), [], best, relatedEntries(page, reading, best));
+            shownLine(reading, page, relatedSections(page, best, match), [], best, relatedEntries(page, reading, best));
         if (match && rendered) {
             const updatedAt = Math.max(
                 0,
@@ -1378,6 +1401,122 @@ async function relatedPages(
             ...(fragments ? { fragments } : {}),
         }));
     return { items, excluded };
+}
+
+/**
+ * Live-verifies committed `pages#longTerm` character fragments from `previousPrefixItems` against
+ * live stored pages in `reading.visible` so off-stage characters and inactive abilities remain pinned
+ * verbatim in `stable` until compaction, while any edit, suppression, deletion, `never` hide, or
+ * `always` promotion fails verification and invalidates immediately. When a verified character also
+ * has newly matched `identity` or `abilities` in `currentLanes`, builds a `longTermStaged` delta
+ * fragment for `volatile`.
+ */
+export function resolveRetainedCharacterLongTerm(
+    reading: PageReading,
+    previousPrefixItems: readonly CommittedPrefixItem[],
+    currentLanes: readonly Lane<LaneCandidate>[],
+): Map<string, RetainedCharacterLongTerm> {
+    const retained = new Map<string, RetainedCharacterLongTerm>();
+    if (!reading.splitCharacterTiers || previousPrefixItems.length === 0) {
+        return retained;
+    }
+    const visibleById = new Map(reading.visible.map((page) => [page.id, page]));
+    const currentPagesLane = currentLanes.find(({ lane }) => lane === "pages");
+    const currentPageById = new Map((currentPagesLane?.items ?? []).map((item) => [item.id, item]));
+
+    for (const prevItem of previousPrefixItems) {
+        if (prevItem.lane !== "pages" || prevItem.fragment !== "longTerm" || prevItem.characterLongTerm === undefined) {
+            continue;
+        }
+        const meta = prevItem.characterLongTerm;
+        if (!meta.identity && meta.abilityIds.length === 0) {
+            continue;
+        }
+        const page = visibleById.get(prevItem.id);
+        if (!page || page.type !== "character" || page.contextMode === "always") {
+            continue;
+        }
+
+        const liveIdentitySections = proseSections(page).filter(({ heading }) => heading === "identity");
+        if (meta.identity && liveIdentitySections.length === 0) {
+            continue;
+        }
+        const liveAbilities = shownEntries(page).filter((entry) => entry.slot === "abilities");
+        const liveAbilityIds = new Set(liveAbilities.map(({ id }) => id));
+        if (!meta.abilityIds.every((id) => liveAbilityIds.has(id))) {
+            continue;
+        }
+
+        const committedAbilitySet = new Set(meta.abilityIds);
+        const retainedSections = meta.identity ? liveIdentitySections : [];
+        const retainedEntries = liveAbilities
+            .filter((entry) => committedAbilitySet.has(entry.id))
+            .map((entry) => toPageLineEntry(entry, reading.titles));
+        const tag = itemFragmentTag({ lane: "pages", id: page.id }, "longTerm");
+        const renderedLine = pageLine(
+            page,
+            { present: [], sections: retainedSections, entries: retainedEntries, knowledge: [], unaware: [] },
+            { tag },
+        );
+        if (lineHash(renderedLine) !== prevItem.rawHash) {
+            continue;
+        }
+
+        const retainedSlots = CHARACTER_LONG_TERM_SLOTS.filter((slot) =>
+            slot === "identity" ? retainedSections.length > 0 : retainedEntries.some((entry) => entry.slot === slot),
+        );
+        const fragment: LaneFragmentCandidate = {
+            key: "longTerm",
+            tier: "longTerm",
+            line: renderedLine,
+            slots: retainedSlots,
+            tag,
+            longTermMeta: meta,
+        };
+
+        let stagedDelta: LaneFragmentCandidate | undefined;
+        const currentLongTerm = currentPageById
+            .get(page.id)
+            ?.fragments?.find((cand) => cand.key === "longTerm" && cand.longTermMeta !== undefined);
+        if (currentLongTerm?.longTermMeta) {
+            const currentMeta = currentLongTerm.longTermMeta;
+            const deltaSections = currentMeta.identity && !meta.identity ? liveIdentitySections : [];
+            const deltaAbilityIds = currentMeta.abilityIds.filter((id) => !committedAbilitySet.has(id));
+            const deltaAbilitySet = new Set(deltaAbilityIds);
+            const deltaEntries =
+                deltaAbilitySet.size > 0
+                    ? liveAbilities
+                          .filter((entry) => deltaAbilitySet.has(entry.id))
+                          .map((entry) => toPageLineEntry(entry, reading.titles))
+                    : [];
+            if (deltaSections.length + deltaEntries.length > 0) {
+                const stagedTag = itemFragmentTag({ lane: "pages", id: page.id }, "longTermStaged");
+                const deltaSlots = CHARACTER_LONG_TERM_SLOTS.filter((slot) =>
+                    slot === "identity" ? deltaSections.length > 0 : deltaEntries.some((entry) => entry.slot === slot),
+                );
+                stagedDelta = {
+                    key: "longTermStaged",
+                    tier: "dynamic",
+                    line: pageLine(
+                        page,
+                        { present: [], sections: deltaSections, entries: deltaEntries, knowledge: [], unaware: [] },
+                        { tag: stagedTag },
+                    ),
+                    slots: deltaSlots,
+                    tag: stagedTag,
+                };
+            }
+        }
+
+        retained.set(page.id, {
+            id: page.id,
+            reason: prevItem.reason,
+            fragment,
+            slots: { included: retainedSlots },
+            ...(stagedDelta ? { stagedDelta } : {}),
+        });
+    }
+    return retained;
 }
 
 /**

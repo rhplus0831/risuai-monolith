@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
     allowedEntrySlots,
     type CharacterSectionSlot,
@@ -491,6 +492,11 @@ const LEADING_ITEM_TAG = /^\[m:[^\s\]]+\] ?/gm;
 /** Remove internal line-leading item/fragment tracking tags so token counts match the sent prompt. */
 export function stripCardItemTags(content: string): string {
     return content.includes("[m:") ? content.replace(LEADING_ITEM_TAG, "") : content;
+}
+
+/** SHA-256 hex digest of an exact rendered memory card line. */
+export function lineHash(line: string): string {
+    return createHash("sha256").update(line, "utf8").digest("hex");
 }
 
 /** Count a rendered card system message without internal tracking tags. */

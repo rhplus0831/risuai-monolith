@@ -39,22 +39,41 @@ export type { RawWindow, ReadEntry } from "../../../../../shared/structuredMemor
  */
 export type MemoryTier = "longTerm" | "midTerm" | "dynamic";
 
+/** Metadata-only descriptor of committed character long-term content (never stores raw prompt text). */
+export type CommittedCharacterLongTerm = {
+    identity: boolean;
+    abilityIds: readonly string[];
+};
+
+/** Stable fragment key on split character pages (`longTermStaged` stages newly matched long-term deltas into volatile). */
+export type LaneFragmentKey = MemoryTier | "longTermStaged";
+
 /**
  * One tier fragment of a split item (such as a character page partitioned into `longTerm`,
  * `midTerm`, and `dynamic` lines). `key` identifies the fragment stably even when `tier` is
  * temporarily staged to `dynamic` during prefix reuse.
  */
 export type LaneFragment = {
-    key: MemoryTier;
+    key: LaneFragmentKey;
     tier: MemoryTier;
     line: string;
     tokens: number;
     slots: readonly CharacterSectionSlot[];
     tag: string;
+    longTermMeta?: CommittedCharacterLongTerm;
 };
 
 /** A tier fragment before its rendered line is counted. */
 export type LaneFragmentCandidate = Omit<LaneFragment, "tokens">;
+
+/** Live-verified retained `pages#longTerm` character fragment and optional volatile delta before token counting. */
+export type RetainedCharacterLongTerm = {
+    id: string;
+    reason: string;
+    fragment: LaneFragmentCandidate;
+    slots: NonNullable<MemoryManifestItem["slots"]>;
+    stagedDelta?: LaneFragmentCandidate;
+};
 
 /**
  * One record's line in a lane. `score` decides lending, on one scale across lanes. `order` is the item's

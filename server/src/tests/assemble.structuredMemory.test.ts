@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { CONTEXT_MEMORY_EXCLUDED } from "../../../shared/contextReport.ts";
+import { CONTEXT_MEMORY_EXCLUDED, parseContextReport } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { insertDynamicSlotBeforeLastTurn } from "../../../shared/prompt.ts";
@@ -17,6 +17,7 @@ import { greetingSourceHash, messageSourceHash } from "../data/memoryStore.ts";
 import type { MemoryEvent } from "../../../shared/structuredMemory.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import type { PlacementOptions } from "../prompt/memory/structured/placement.ts";
 import { readMemoryRecords, type MemoryRecords } from "../prompt/memory/structured/step.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import {
@@ -48,6 +49,7 @@ describe("the context report", () => {
                 useDynamicSlot?: boolean;
                 preview?: boolean;
                 gapConfirmTokens?: number;
+                placement?: PlacementOptions;
             },
         ) {
             const records = options.records ?? selectOnlyJob.structuredMemory.records();
@@ -110,6 +112,7 @@ describe("the context report", () => {
                         kind: "structuredMemory",
                         confirmedBefore,
                     }),
+                    ...(options.placement ? { placement: options.placement } : {}),
                 },
             };
             const wantDynamic = options.useDynamicSlot ?? options.template != null;
@@ -1429,6 +1432,176 @@ describe("the context report", () => {
             host.memoryTrim.confirm = confirm;
             await trimmedRun();
             expect(confirm).toHaveBeenCalledTimes(1);
+        });
+
+        it("retains committed off-stage character longTerm in stable and stages newly matched ability deltas with valid context reports", async () => {
+            const cache = createVectorCache({ file: ":memory:", now: () => 0 });
+            onTestFinished(() => cache.close());
+            const orthogonalEmbeddings = createEmbeddings({
+                cache,
+                transformers: {
+                    runEmbedding: async (texts) =>
+                        texts.map((text) => new Float32Array(text.includes(": ") ? [0, 1] : [1, 0])),
+                    runImageCaption: async () => "",
+                    runTextGeneration: async () => "",
+                    dispose: async () => {},
+                },
+            }).forJob({
+                db: { hypaModel: "MiniLM" } as never,
+                supaMemoryKey: "",
+                signal: new AbortController().signal,
+            });
+            const [adaBase, benBase] = memoryRecords(["ada", "ben"], "placeholder").pages;
+            const ada = {
+                ...adaBase,
+                type: "character" as const,
+                title: "Ada",
+                contextMode: "auto" as const,
+                sections: [
+                    { ...adaBase.sections[0], heading: "identity", body: "Harbor locksmith" },
+                    { ...adaBase.sections[0], heading: "currentState", body: "Inspecting the sluice gate" },
+                ],
+                relationships: [],
+                entries: [
+                    {
+                        id: "ab-lock",
+                        slot: "abilities" as const,
+                        label: "Lockpicking",
+                        text: "Opens warded harbor locks cleanly",
+                        locked: false,
+                        updatedAt: 1,
+                        provenance: [],
+                        sources: [],
+                    },
+                ],
+            };
+            const ben = {
+                ...benBase,
+                type: "character" as const,
+                title: "Ben",
+                contextMode: "auto" as const,
+                sections: [
+                    { ...benBase.sections[0], heading: "identity", body: "Pier watchman" },
+                    { ...benBase.sections[0], heading: "currentState", body: "Holding the lantern" },
+                ],
+                relationships: [],
+                entries: [],
+            };
+
+            const template = [{ type: "memory" as const }, CHAT_CARD];
+            const pageSettings = {
+                windowTurns: 4,
+                flowEvents: 0,
+                laneTargets: { flow: 0, pages: 1200, events: 0, evidence: 0, threads: 0 },
+            };
+
+            // Turn 1: Ada and Ben are on stage; both commit identity even with orthogonal embeddings (no ability mentioned yet).
+            const t1 = await structuredAssembly({
+                greeting: "",
+                messages: [{ chatId: "u1", role: "user", data: "Check the harbor gate." }],
+                maxContext: 10000,
+                embeddings: orthogonalEmbeddings,
+                db: { hypaModel: "MiniLM" },
+                template,
+                useDynamicSlot: true,
+                settings: pageSettings,
+                records: { ...stored([]), pages: [ada, ben], stage: ["ada", "ben"] },
+                placement: { now: 1_000_000, policy: { prefixFlushItems: 4, estimatedCacheTtlMs: 60_000 } },
+            }).run();
+            expect(parseContextReport(t1.report)).not.toBeNull();
+            expect(t1.report.memory?.placement).toEqual({ action: "initial", midTermIncluded: false });
+            expect(t1.texts[0]).toContain("Ada | identity: Harbor locksmith");
+            expect(t1.texts[0]).toContain("Ben | identity: Pier watchman");
+            expect(t1.texts.join("\n")).not.toContain("[m:");
+            expect(t1.memoryPlacement?.prefixItems.find(({ id }) => id === "ada")?.characterLongTerm).toEqual({
+                identity: true,
+                abilityIds: [],
+            });
+
+            // Turn 2: Ben leaves stage (off-stage & unmentioned) AND user mentions Lockpicking ->
+            // stable stays byte-identical, Ben's identity stays verified & not excluded, Ada's ability stages in volatile!
+            const t2 = await structuredAssembly({
+                greeting: "",
+                messages: [
+                    { chatId: "u1", role: "user", data: "Check the harbor gate." },
+                    { chatId: "a1", role: "char", data: "The gate is locked tight." },
+                    { chatId: "u2", role: "user", data: "Use Lockpicking to open it." },
+                ],
+                maxContext: 10000,
+                embeddings: orthogonalEmbeddings,
+                db: { hypaModel: "MiniLM" },
+                template,
+                useDynamicSlot: true,
+                settings: pageSettings,
+                records: { ...stored([]), pages: [ada, ben], stage: ["ada"] },
+                placement: {
+                    previous: t1.memoryPlacement,
+                    now: 1_010_000,
+                    policy: { prefixFlushItems: 4, estimatedCacheTtlMs: 60_000 },
+                },
+            }).run();
+            expect(parseContextReport(t2.report)).not.toBeNull();
+            expect(t2.report.memory?.placement).toEqual({ action: "reused", staged: true, midTermIncluded: false });
+            expect(t2.texts[0]).toBe(t1.texts[0]);
+            expect(t2.texts.join("\n")).not.toContain("[m:");
+            expect(t2.texts.at(-2)).toContain("Ada | abilities: - Lockpicking: Opens warded harbor locks cleanly");
+            expect(t2.texts.at(-2)).not.toContain("Pier watchman");
+            expect(t2.texts.at(-2)).not.toContain("Holding the lantern");
+
+            const ada2 = t2.report.memory?.items?.find(({ id }) => id === "ada")!;
+            expect(ada2).toMatchObject({ lane: "pages", verified: true });
+            expect(ada2.slots?.included).toEqual(["identity", "currentState", "abilities"]);
+            expect(ada2.slots?.omitted?.identity).toBeUndefined();
+            expect(ada2.slots?.omitted?.abilities).toBeUndefined();
+            expect(ada2.slots?.omitted?.currentState).toBeUndefined();
+
+            const ben2 = t2.report.memory?.items?.find(({ id }) => id === "ben")!;
+            expect(ben2).toMatchObject({ lane: "pages", verified: true, slots: { included: ["identity"] } });
+            expect(t2.report.memory?.excluded?.some(({ id }) => id === "ben")).toBe(false);
+            expect(t2.memoryPlacement?.prefixItems.find(({ id }) => id === "ben")?.characterLongTerm).toEqual({
+                identity: true,
+                abilityIds: [],
+            });
+
+            // Turn 3: Flush promotes Ada's identity + Lockpicking into a single stable line and evicts off-stage Ben.
+            const t3 = await structuredAssembly({
+                greeting: "",
+                messages: [
+                    { chatId: "u1", role: "user", data: "Check the harbor gate." },
+                    { chatId: "a1", role: "char", data: "The gate is locked tight." },
+                    { chatId: "u2", role: "user", data: "Use Lockpicking to open it." },
+                ],
+                maxContext: 10000,
+                embeddings: orthogonalEmbeddings,
+                db: { hypaModel: "MiniLM" },
+                template,
+                useDynamicSlot: true,
+                settings: pageSettings,
+                records: { ...stored([]), pages: [ada, ben], stage: ["ada"] },
+                placement: {
+                    previous: t2.memoryPlacement,
+                    now: 1_020_000,
+                    policy: { prefixFlushItems: 1, estimatedCacheTtlMs: 60_000 },
+                },
+            }).run();
+            expect(parseContextReport(t3.report)).not.toBeNull();
+            expect(t3.report.memory?.placement).toEqual({
+                action: "rebuilt",
+                reason: "longTerm_flush",
+                midTermIncluded: false,
+            });
+            expect(t3.texts[0]).toContain(
+                "Ada | identity: Harbor locksmith | abilities: - Lockpicking: Opens warded harbor locks cleanly",
+            );
+            expect(t3.texts[0]).not.toContain("Pier watchman");
+            expect(t3.texts.at(-2)).not.toContain("Lockpicking");
+            expect(t3.report.memory?.items?.some(({ id }) => id === "ben")).toBe(false);
+            expect(t3.report.memory?.excluded).toContainEqual({
+                id: "ben",
+                kind: "page",
+                lane: "pages",
+                reason: "not-relevant",
+            });
         });
     });
 });

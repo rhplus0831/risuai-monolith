@@ -1,7 +1,10 @@
-import { createHash } from "node:crypto";
 import type { MemoryManifestLane } from "../../../../../shared/structuredMemory.ts";
-import type { MemoryTier } from "./lanes.ts";
+import { lineHash } from "./card.ts";
+import type { CommittedCharacterLongTerm, MemoryTier } from "./lanes.ts";
 import { RETRIEVAL_LIMITS } from "./retrieve.ts";
+
+export { lineHash };
+export type { CommittedCharacterLongTerm };
 
 /**
  * Process-local minimal placement state for Structured Memory prompt prefix reuse and output-order
@@ -57,6 +60,8 @@ export interface CommittedPrefixItem {
     reason: string;
     /** Present when this prefix entry commits a single tier fragment of a split item. */
     fragment?: MemoryTier;
+    /** Metadata-only descriptor of committed character long-term content; never stores raw prompt text. */
+    characterLongTerm?: CommittedCharacterLongTerm;
     /** SHA-256 hex digest of the exact rendered line; never stores raw prompt text. */
     rawHash: string;
     tokens: number;
@@ -161,11 +166,6 @@ const DEFAULT_MAX_ENTRIES = 256;
 /** Composite key distinguishing lane, record id, flow/selection reason, and optional tier fragment. */
 export function placementItemKey(lane: MemoryManifestLane, id: string, reason: string, fragment?: string): string {
     return fragment ? `${lane}:${id}:${reason}#${fragment}` : `${lane}:${id}:${reason}`;
-}
-
-/** SHA-256 hex digest of an exact rendered memory card line. */
-export function lineHash(line: string): string {
-    return createHash("sha256").update(line, "utf8").digest("hex");
 }
 
 /**

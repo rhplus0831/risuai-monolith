@@ -55,7 +55,7 @@ import {
 } from "./lanes.ts";
 import type { quietThreads } from "./quietThreads.ts";
 import { reconcileEvents } from "./reconcile.ts";
-import { prepareRetrieval, retrieveLanes } from "./retrieve.ts";
+import { prepareRetrieval, resolveRetainedCharacterLongTerm, retrieveLanes } from "./retrieve.ts";
 import { chatAdoptionHold, writerPaused } from "./writer.ts";
 
 /**
@@ -437,10 +437,15 @@ export async function selectMemory(
         currentTurn: retrieved.currentTurn,
         useDynamicSlot,
     };
+    const retainedCharacterLongTerm =
+        useDynamicSlot && policy.enabled && !ttlExpiredCoalesce && previous && targets.pages > 0
+            ? resolveRetainedCharacterLongTerm(prepared.reading, previous.prefixItems, retrieved.lanes)
+            : undefined;
     const placementOptions: PlacementOptions = {
         ...(input.placement ?? {}),
         now,
         ...(ttlExpiredCoalesce ? { forceRebuild: true } : {}),
+        ...(retainedCharacterLongTerm ? { retainedCharacterLongTerm } : {}),
     };
     let card = await buildPlacedMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes }, placementOptions);
     if (card.type === "requiredOverLimit") {
@@ -617,6 +622,7 @@ export async function selectMemory(
     const timeline = new Set(
         card.items.filter(({ lane, reason }) => lane === "flow" && reason === "timeline").map(({ id }) => id),
     );
+    const admittedPages = new Set(card.items.filter(({ kind }) => kind === "page").map(({ id }) => id));
     const bufferedCoveredEntries = trimmed.history.filter((entry) => bufferedEntrySet.has(entry));
     const rebuildDetail = card.placementRebuildDetail;
     let coalescedMaintenance: CoalescedMaintenanceReport | undefined;
@@ -674,7 +680,8 @@ export async function selectMemory(
         items: card.items,
         ...(card.itemFragments ? { itemFragments: card.itemFragments } : {}),
         excluded: [...retrieved.excluded, ...card.excluded].filter(
-            ({ lane, id }) => lane !== "events" || !timeline.has(id),
+            ({ lane, id, kind }) =>
+                (lane !== "events" || !timeline.has(id)) && !(kind === "page" && admittedPages.has(id)),
         ),
         lanes: card.spend,
         eventsStatus: retrieved.eventsStatus,
