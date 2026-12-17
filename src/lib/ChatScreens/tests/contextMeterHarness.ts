@@ -79,7 +79,6 @@ export function install(messages: FixtureMessage[], memory?: ChatMemory | null) 
         ],
     } as any);
     // The fixture installs no defaults: the settings are set as the server's normalization would.
-    settings.memoryTranslateMedia.supaModelType = "none";
     settings.ui.contextMeter = true;
     settings.ui.contextMeterTurnUnit = "user";
     settings.ui.contextMeterFixedWarn = 60;

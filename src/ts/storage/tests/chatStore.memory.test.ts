@@ -578,24 +578,15 @@ describe("projection refresh installation", () => {
 describe("chat memory modes", () => {
     const summary = (text: string) => ({ summaries: [{ text, chatMemos: ["a"], isImportant: false }] });
 
-    it("installs projections only for Structured chats despite the opposing global algorithm", async () => {
+    it("installs projections only for Structured chats", async () => {
         const { chat, ref, server, commit } = await boot();
-        const { settings } = await import("../settingsViews.svelte");
-        Object.assign(settings.memoryTranslateMedia, {
-            hypaV3: true,
-            hypav2: false,
-            hanuraiEnable: false,
-            supaModelType: "none",
-        });
         chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
         commit();
-        settings.ui.memoryAlgorithmType = "hypaV3";
         const projection = sealHypaV3Data(summary("Structured event"), server.chat("c", "k")!.revision);
         expect(chat.installChatProjection(ref, chat.chatProjectionState(ref)!, projection)).toBe(true);
         expect(chat.findChat(ref)!.hypaV3Data).toEqual(projection);
         chat.setChatMeta(ref, { memoryMode: "hypaV3" });
         commit();
-        settings.ui.memoryAlgorithmType = "structuredMemory";
         const newer = sealHypaV3Data(summary("Must stay dormant"), server.chat("c", "k")!.revision);
         expect(chat.installChatProjection(ref, chat.chatProjectionState(ref)!, newer)).toBe(false);
         expect(chat.findChat(ref)!.hypaV3Data).toEqual(projection);
@@ -605,19 +596,11 @@ describe("chat memory modes", () => {
         "%s protects held memory by the mode the write leaves",
         async (writer) => {
             const { chat, ref, server, commit } = await boot();
-            const { settings } = await import("../settingsViews.svelte");
-            Object.assign(settings.memoryTranslateMedia, {
-                hypaV3: true,
-                hypav2: false,
-                hanuraiEnable: false,
-                supaModelType: "none",
-            });
             const { alertToast } = await import("../../alert");
             const projection = sealHypaV3Data(summary("Held Structured event"));
             const incoming = summary("New HypaV3 summary");
             for (const mode of ["structuredMemory", "hypaV3"] as const) {
                 const opposite = mode === "structuredMemory" ? "hypaV3" : "structuredMemory";
-                settings.ui.memoryAlgorithmType = opposite;
                 // Install a server copy with a held projection, then change mode and memory in one write.
                 chat.acceptRemoteChat({
                     ...server.chat("c", "k")!,
@@ -657,18 +640,10 @@ describe("chat memory modes", () => {
 
     it("asks before removing cited messages only in a Structured-mode chat", async () => {
         const { chat, ref, server, commit, take } = await boot();
-        const { settings } = await import("../settingsViews.svelte");
-        Object.assign(settings.memoryTranslateMedia, {
-            hypaV3: true,
-            hypav2: false,
-            hanuraiEnable: false,
-            supaModelType: "none",
-        });
         const { alertConfirm } = await import("../../alert");
         const { language } = await import("src/lang");
         chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
         commit();
-        settings.ui.memoryAlgorithmType = "hypaV3";
         let decide!: (answer: boolean) => void;
         const answer = new Promise<boolean>((resolve) => {
             decide = resolve;
@@ -702,7 +677,6 @@ describe("chat memory modes", () => {
         expect(ids(chat.findChat(ref))).toEqual(["a", "b", "c"]);
         chat.setChatMeta(ref, { memoryMode: "hypaV3" });
         commit();
-        settings.ui.memoryAlgorithmType = "structuredMemory";
         requests.mockClear();
         confirm.mockClear();
         chat.removeMessages(ref, ["a"]);

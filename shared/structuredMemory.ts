@@ -18,7 +18,7 @@ import { isPlainObject } from "./valueKinds.ts";
  * and status, exist on the stored records alone, so a model's output can never set them.
  */
 
-/** The value `memoryAlgorithmType` stores for this algorithm. Persisted: never rename it. */
+/** The value `Chat.memoryMode` stores for this algorithm. Persisted: never rename it. */
 export const STRUCTURED_MEMORY_ALGORITHM = "structuredMemory" as const;
 
 /** The per-chat routes (`server/src/routes/structuredMemory.ts`). */

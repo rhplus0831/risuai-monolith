@@ -1170,7 +1170,6 @@ export const languageVietnamese = {
     customModels: "Mô hình tùy chỉnh",
     igpPrompt: "Lời nhắc IGP",
     useTokenizerCaching: "Lưu trữ đệm Tokenizer",
-    hypaMemoryV2Modal: "Hypa V2 Modal",
     hypaMemoryV3Modal: "Hypa V3 Modal",
     promptInfoInsideChat: "Thêm thông tin lời nhắc vào trò chuyện",
     promptTextInfoInsideChat: "Thêm văn bản lời nhắc vào trò chuyện",

@@ -479,7 +479,6 @@ it("retrieves auto/always non-character prose+entries, traverses typed 1-hop lin
                                 : [0, 1],
                         ),
                 ),
-            runSummarizer: async () => "",
             runImageCaption: async () => "",
             runTextGeneration: async () => "",
             dispose: async () => {},

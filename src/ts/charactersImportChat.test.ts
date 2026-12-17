@@ -881,15 +881,14 @@ it.each([
     { mode: "2", format: "HTML .idat" },
     { mode: "all", format: "all chats" },
 ])(
-    "exports $format without a sealed projection after switching algorithms, with records available",
+    "exports $format without a sealed projection after switching memory modes, with records available",
     async ({ mode }) => {
         const b = await boot();
-        b.settings.ui.memoryAlgorithmType = "structuredMemory";
-        const input = pausedChat("projected");
+        const input = { ...pausedChat("projected"), memoryMode: "structuredMemory" as const };
         b.chat.createChat(b.alpha, input);
         await b.sync.flushResources();
         installReadProjection(b, input);
-        b.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
+        b.chat.setChatMeta({ chaId: b.alpha, chatId: input.id! }, { memoryMode: "hypaV3" });
         serveMemory(b, (chatId, route) => memoryRead(fileRecords(chatId), route));
         if (mode === "all") await b.characters.exportAllChats();
         else {
@@ -911,16 +910,15 @@ it.each([
     },
 );
 
-it.each(["structuredMemory", "hypaMemoryV3"])(
+it.each(["structuredMemory", "hypaV3"] as const)(
     "exports JSON, HTML and all chats under %s with threads offline, dropping sealed projections and keeping real summaries",
-    async (algorithm) => {
+    async (memoryMode) => {
         const b = await boot();
-        const projected = pausedChat("projected");
-        const real = pausedChat("real");
+        const projected = { ...pausedChat("projected"), memoryMode };
+        const real = { ...pausedChat("real"), memoryMode };
         for (const input of [projected, real]) b.chat.createChat(b.alpha, input);
         await b.sync.flushResources();
         installReadProjection(b, projected);
-        b.settings.ui.memoryAlgorithmType = algorithm;
         serveMemory(b, (chatId, route) =>
             route === "threads"
                 ? Response.json({ error: "Offline" }, { status: 503 })
@@ -958,12 +956,11 @@ it.each(["structuredMemory", "hypaMemoryV3"])(
     },
 );
 
-it.each(["structuredMemory", "hypaMemoryV3"])(
+it.each(["structuredMemory", "hypaV3"] as const)(
     "exports JSON and HTML under %s with real summaries kept and only the receipts removed",
-    async (algorithm) => {
+    async (memoryMode) => {
         const b = await boot();
-        b.settings.ui.memoryAlgorithmType = algorithm;
-        const input = pausedChat("exported");
+        const input = { ...pausedChat("exported"), memoryMode };
         b.chat.createChat(b.alpha, input);
         await b.sync.flushResources();
         const records = fileRecords(input.id!);
@@ -1003,8 +1000,7 @@ it.each(["structuredMemory", "hypaMemoryV3"])(
 
 it("exports a chat without message or reroll memory receipts while keeping their other metadata", async () => {
     const b = await boot();
-    b.settings.ui.memoryAlgorithmType = "structuredMemory";
-    const input = pausedRerollChat("rerolls");
+    const input = { ...pausedRerollChat("rerolls"), memoryMode: "structuredMemory" as const };
     b.chat.createChat(b.alpha, input);
     await b.sync.flushResources();
     serveMemory(b, (chatId, route) => memoryRead(fileRecords(chatId), route));
@@ -1040,9 +1036,8 @@ it("exports a chat without message or reroll memory receipts while keeping their
 
 it("exports all chats with an entry for pages, events or threads, stripping receipts even from run-only chats", async () => {
     const b = await boot();
-    b.settings.ui.memoryAlgorithmType = "structuredMemory";
     const kinds = ["pages", "events", "threads", "runs", "empty"] as const;
-    const inputs = kinds.map(pausedChat);
+    const inputs = kinds.map((kind) => ({ ...pausedChat(kind), memoryMode: "structuredMemory" as const }));
     for (const input of inputs) b.chat.createChat(b.alpha, input);
     await b.sync.flushResources();
     const entries = kinds.slice(0, 3).map((kind) => ({
@@ -1085,8 +1080,7 @@ it("exports all chats with an entry for pages, events or threads, stripping rece
 
 it("downloads chats after a partial memory read fails and replaces the success notice while other chats still export", async () => {
     const b = await boot();
-    b.settings.ui.memoryAlgorithmType = "structuredMemory";
-    const input = pausedRerollChat("failed");
+    const input = { ...pausedRerollChat("failed"), memoryMode: "structuredMemory" as const };
     b.chat.createChat(b.alpha, input);
     await b.sync.flushResources();
     serveMemory(b, (chatId, route) =>
@@ -1116,7 +1110,6 @@ it("downloads chats after a partial memory read fails and replaces the success n
 
 it("imports each file entry by its old chat id after saving new chats, regardless of algorithm, and skips legacy files", async () => {
     const b = await boot();
-    b.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
     const requests = serveMemory(b, () => Response.json({ revision: "restored", restored: true }));
     const inputs = ["first", "second"].map((id) => ({
         ...chatV2(id, null, id),
@@ -1164,7 +1157,6 @@ it("imports each file entry by its old chat id after saving new chats, regardles
 
 it("keeps all imported chats and reports refused, unrestored and oversized records once without stopping later restores", async () => {
     const b = await boot();
-    b.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
     const inputs = ["Refused", "Not restored", "Oversized", "Healthy"].map((id) => ({ ...chatV2(id, null, id), id }));
     const responses = [
         () => Response.json({ reason: "fenced" }, { status: 409 }),

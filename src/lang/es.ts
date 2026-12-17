@@ -1181,7 +1181,6 @@ export const languageSpanish = {
     customModels: "Modelos Personalizados",
     igpPrompt: "Prompt IGP",
     useTokenizerCaching: "Caché de Tokenizador",
-    hypaMemoryV2Modal: "Modal Hypa V2",
     hypaMemoryV3Modal: "Modal Hypa V3",
     promptInfoInsideChat: "Agregar Info de Prompt al Chat",
     promptTextInfoInsideChat: "Agregar Texto de Prompt al Chat",

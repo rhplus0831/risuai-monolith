@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { pageSession, type PageSession as Session } from "./tests/pageSession";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
+import { createHypaV3Preset } from "../shared/hypaV3Presets.ts";
 import { isolateContext, openCharacterChat } from "../util/playwright/stack.mjs";
 
 // Concurrent sends in one tab keep Stop, stage indicators and suggestions local to each chat.
@@ -10,7 +11,7 @@ import { isolateContext, openCharacterChat } from "../util/playwright/stack.mjs"
 //   `src/lib/ChatScreens/DefaultChatScreen.svelte` shows Stop only for the selected chat's send.
 // - Stop in B ends B's job only. A's reply continues streaming and completes afterwards.
 // - The circle follows the selected chat's server stage as we switch between A generating a reply
-//   and a separate SupaMemory chat held at the memory stage.
+//   and a separate HypaV3 chat held at the memory stage.
 // - `src/lib/ChatScreens/Suggestion.svelte` waits for each send to finish before requesting
 //   suggestions for that chat. Each chat stores only its own suggestions.
 // The provider is a local mock that tells the chats apart by their seeded messages; no plugin
@@ -166,21 +167,36 @@ async function seed(s: Session) {
     const presets = (await s.api("/api/resources/presets/main")).body;
     const personas = (await s.api("/api/resources/personas/main")).body;
     const providers = (await s.api("/api/resources/providers/main")).body;
-    const memoryTranslateMedia = (await s.api("/api/resources/memoryTranslateMedia/main")).body;
+    const hypaV3Presets = (await s.api("/api/resources/hypaV3Presets/main")).body;
     const restore = {
         ui: ui.data,
         modelPresets: modelPresets.data,
         modelProfiles: modelProfiles.data,
         providers: providers.data,
         presets: presets.data,
-        memoryTranslateMedia: memoryTranslateMedia.data,
+        hypaV3Presets: hypaV3Presets.data,
     };
     const chaId = randomUUID();
     const memoryId = randomUUID();
     const memoryPromptId = randomUUID();
+    const memoryPresetId = randomUUID();
     const characters = [
         blank(chaId, `Pair ${chaId.slice(0, 6)}`),
-        blank(memoryId, `Memory ${memoryId.slice(0, 6)}`, { supaMemory: true }),
+        blank(memoryId, `Memory ${memoryId.slice(0, 6)}`, {
+            supaMemory: true,
+            lowLevelAccess: true,
+            // A request trigger keeps HypaV3 summarization inline inside the send job so the stage-2 circle holds.
+            triggerscript: [
+                {
+                    comment: "inline",
+                    type: "request",
+                    conditions: [],
+                    effect: [
+                        { type: "v2SetVar", indent: 0, var: "inline", operator: "=", value: "1", valueType: "value" },
+                    ],
+                },
+            ],
+        }),
     ];
     // A profile on the mock provider, named by the first model preset's main and sub slots (the
     // suggestions use the sub slot).
@@ -237,17 +253,19 @@ async function seed(s: Session) {
                     ],
                 },
                 {
-                    kind: "memoryTranslateMedia",
+                    kind: "hypaV3Presets",
                     id: "main",
-                    baseRevision: memoryTranslateMedia.revision,
+                    baseRevision: hypaV3Presets.revision,
                     data: {
-                        ...memoryTranslateMedia.data,
-                        hypaV3: false,
-                        hypav2: false,
-                        hanuraiEnable: false,
-                        hypaMemory: false,
-                        supaModelType: "subModel",
-                        supaMemoryPrompt: MEMORY_SUMMARY_MARKER,
+                        ...hypaV3Presets.data,
+                        items: [
+                            ...hypaV3Presets.data.items,
+                            createHypaV3Preset(
+                                "Held memory",
+                                { budgetMode: "ratio", summarizationPrompt: MEMORY_SUMMARY_MARKER },
+                                memoryPresetId,
+                            ),
+                        ],
                     },
                 },
                 {
@@ -270,6 +288,8 @@ async function seed(s: Session) {
                 // Only this chat uses the smaller context; the existing chats keep their prompt bindings.
                 chat(memoryId, "m", {
                     promptPresetId: memoryPromptId,
+                    memoryMode: "hypaV3",
+                    memoryPresetId,
                     message: Array.from({ length: 24 }, (_, i) => ({
                         role: i % 2 === 0 ? "user" : "char",
                         data:
@@ -290,14 +310,7 @@ async function seed(s: Session) {
             const record = (await s.api(`/api/resources/characters/${id}`)).body;
             ops.push({ kind: "characters", id, baseRevision: record.revision, delete: true });
         }
-        for (const kind of [
-            "ui",
-            "modelPresets",
-            "modelProfiles",
-            "providers",
-            "presets",
-            "memoryTranslateMedia",
-        ] as const) {
+        for (const kind of ["ui", "modelPresets", "modelProfiles", "providers", "presets", "hypaV3Presets"] as const) {
             const now = (await s.api(`/api/resources/${kind}/main`)).body;
             ops.push({ kind, id: "main", baseRevision: now.revision, data: restore[kind] });
         }

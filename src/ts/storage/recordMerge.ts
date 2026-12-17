@@ -33,7 +33,7 @@ const SECTION_MERGE_GROUPS = {
         ["customQuotes", "customQuotesData"],
         ["useAutoSuggestions", "autoSuggestClean"],
     ],
-    memoryTranslateMedia: [["supaModelType", "hanuraiEnable", "hanuraiTokens", "hanuraiSplit", "hypav2", "hypaV3"]],
+    memoryTranslateMedia: [],
 } as const satisfies Record<SectionKind, Groups>;
 
 /** Parallel arrays, permission/configuration pairs, and authoring selectors stay together. */

@@ -275,7 +275,7 @@ export type AssemblyHost = {
      * `setChatMeta(chatTarget, set)` of the memory step: `build` gets the chat as stored now (read
      * again right before the write, in the same turn) and returns the fields to set (nothing for
      * null). A value an algorithm computed before an await is placed onto that stored value
-     * (`mergeHypaV3Write`, `mergeHypaV2Write`), never written over it.
+     * (`mergeHypaV3Write`), never written over it.
      */
     writeMemory(build: (chat: Chat) => Record<string, unknown> | null): void;
     /** The memory step ended (a result, an error, an abort): a progress notice left open is closed. */

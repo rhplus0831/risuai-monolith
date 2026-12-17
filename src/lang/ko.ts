@@ -4554,7 +4554,6 @@ export const languageKorean = {
     igpPrompt: "IGP 프롬프트",
     useTokenizerCaching: "토크나이저 캐싱 사용",
     memoryEditRefused: "다른 곳에서 메모리가 바뀌어 편집을 저장하지 못했습니다. 최신 내용을 불러왔습니다.",
-    hypaMemoryV2Modal: "HypaV2 모달",
     hypaMemoryV3Modal: "HypaV3 모달",
     promptInfoInsideChat: "채팅 메타데이터에 프롬프트 정보 기록",
     promptTextInfoInsideChat: "채팅 메타데이터에 프롬프트 원문까지 기록",

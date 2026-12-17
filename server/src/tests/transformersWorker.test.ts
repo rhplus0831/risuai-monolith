@@ -34,7 +34,6 @@ afterEach(() => {
     vi.resetModules();
 });
 
-const summary = "Xenova/distilbart-cnn-6-6";
 const caption = "Xenova/vit-gpt2-image-captioning";
 
 it("reuses a single pipeline for consecutive tasks with fresh inputs and generation options", async () => {
@@ -46,7 +45,6 @@ it("reuses a single pipeline for consecutive tasks with fresh inputs and generat
         return Object.assign(
             async (input: string, options?: { temperature: number }) => {
                 if (kind === "feature-extraction") return { data: Float32Array.of(1, 2) };
-                if (kind === "summarization") return [{ summary_text: input }];
                 return [{ generated_text: input + (options?.temperature ?? "") }];
             },
             {
@@ -58,8 +56,6 @@ it("reuses a single pipeline for consecutive tasks with fresh inputs and generat
     });
 
     const replies = [
-        await request({ kind: "summarize", text: "A" }),
-        await request({ kind: "summarize", text: "B" }),
         await request({ kind: "caption", dataUrl: "data:image/png;base64,Qw==" }),
         await request({ kind: "caption", dataUrl: "data:image/png;base64,RA==" }),
         // Same model, different task. Even the weights differ for generation.
@@ -69,9 +65,8 @@ it("reuses a single pipeline for consecutive tasks with fresh inputs and generat
         await request({ kind: "embed", model: "other", texts: ["H"] }),
         await request({ kind: "embed", model: "other", texts: ["I"] }),
     ];
-    expect(pipeline).toHaveBeenCalledTimes(5);
+    expect(pipeline).toHaveBeenCalledTimes(4);
     expect(pipeline.mock.calls).toEqual([
-        ["summarization", summary, { dtype: "q8" }],
         ["image-to-text", caption, { dtype: "q8" }],
         ["text-generation", caption, {}],
         ["text-generation", "other", {}],
@@ -86,26 +81,24 @@ it("reuses a single pipeline for consecutive tasks with fresh inputs and generat
         ...(text === undefined ? { vectors: [Float32Array.of(1, 2)] } : { text }),
     });
     expect(replies).toEqual([
-        reply(1, summary, false, "A"),
-        reply(2, summary, true, "B"),
-        reply(3, caption, false, "C"),
-        reply(4, caption, true, "D"),
-        reply(5, caption, false, "E1"),
-        reply(6, caption, true, "F2"),
-        reply(7, "other", false, "G"),
-        reply(8, "other", false),
-        reply(9, "other", true),
+        reply(1, caption, false, "C"),
+        reply(2, caption, true, "D"),
+        reply(3, caption, false, "E1"),
+        reply(4, caption, true, "F2"),
+        reply(5, "other", false, "G"),
+        reply(6, "other", false),
+        reply(7, "other", true),
     ]);
 });
 
 it("drops failed loads, failed inference and rejected disposals before retrying", async () => {
     const request = await startWorker();
-    const run = vi.fn(async () => [{ summary_text: "ok" }]);
+    const run = vi.fn(async () => [{ generated_text: "ok" }]);
     const dispose = vi.fn(async () => {});
     pipeline.mockRejectedValueOnce(new Error("load")).mockResolvedValue(Object.assign(run, { dispose }));
-    const task = { kind: "summarize", text: "sample" } as const;
+    const task = { kind: "caption", dataUrl: "data:image/png;base64,c2FtcGxl" } as const;
     const failed = (error: string) => ({ ok: false, error, loadedModels: [], reusedPipeline: false });
-    const loaded = { ok: true, text: "ok", loadedModels: [summary], reusedPipeline: false };
+    const loaded = { ok: true, text: "ok", loadedModels: [caption], reusedPipeline: false };
     expect(await request(task)).toMatchObject(failed("load"));
     expect(await request(task)).toMatchObject(loaded);
     run.mockRejectedValueOnce(new Error("inference"));

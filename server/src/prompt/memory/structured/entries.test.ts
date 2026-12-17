@@ -508,7 +508,6 @@ it("keeps conditions outside the eight-entry cap and follows only visible links 
         transformers: {
             runEmbedding: async (texts) =>
                 texts.map((text) => new Float32Array(/matched-inv|Trinket|identity/.test(text) ? [1, 0] : [0, 1])),
-            runSummarizer: async () => "",
             runImageCaption: async () => "",
             runTextGeneration: async () => "",
             dispose: async () => {},

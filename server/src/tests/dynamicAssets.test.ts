@@ -44,7 +44,6 @@ function fixture(
         cache,
         transformers: {
             runEmbedding: embed,
-            runSummarizer: vi.fn(),
             runImageCaption: vi.fn(),
             runTextGeneration: vi.fn(),
             dispose: vi.fn(),

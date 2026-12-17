@@ -10,10 +10,9 @@ import type { TransformersRequest, TransformersResponse, TransformersTask } from
  * its answer's `error`, and the process exits when the server's channel closes.
  */
 
-type PipelineTask = "feature-extraction" | "summarization" | "image-to-text" | "text-generation";
+type PipelineTask = "feature-extraction" | "image-to-text" | "text-generation";
 type Pipeline = ((...args: unknown[]) => Promise<unknown>) & { dispose(): Promise<unknown> };
 
-const SUMMARIZER_MODEL = "Xenova/distilbart-cnn-6-6";
 const CAPTION_MODEL = "Xenova/vit-gpt2-image-captioning";
 
 const [, , cacheDir, network] = process.argv;
@@ -51,7 +50,7 @@ async function disposePipeline(): Promise<void> {
 }
 
 /**
- * Embeddings, summaries and captions use the browser's 8-bit weights. Generation uses the Node
+ * Embeddings and captions use the browser's 8-bit weights. Generation uses the Node
  * default (`fp32`, `onnx/model.onnx`): the catalogue's generation models publish no
  * `model_quantized.onnx`, which is why they do not load in the browser at all.
  */
@@ -92,13 +91,6 @@ async function handle(task: TransformersTask): Promise<Omit<TransformersResponse
         case "embed":
             return {
                 vectors: await withPipeline("feature-extraction", task.model, (pipe) => embed(pipe, task.texts)),
-            };
-        case "summarize":
-            return {
-                text: await withPipeline("summarization", SUMMARIZER_MODEL, async (pipe) => {
-                    const output = (await pipe(task.text)) as { summary_text: string }[];
-                    return output[0].summary_text;
-                }),
             };
         case "caption":
             return {

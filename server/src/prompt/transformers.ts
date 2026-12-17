@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 /**
  * The server's Transformers.js models (the client's `src/ts/process/transformers.ts`):
- * embeddings, the summarizer, the image captioner, and text generation, run in one child process
+ * embeddings, the image captioner, and text generation, run in one child process
  * (`transformersWorker.ts`) so that model loading and inference do not hold the server's main thread
  * and a model's memory is not the server's.
  *
@@ -35,7 +35,6 @@ import { fileURLToPath } from "node:url";
 /** One task of the worker process (`transformersWorker.ts`). */
 export type TransformersTask =
     | { kind: "embed"; texts: string[]; model: string }
-    | { kind: "summarize"; text: string }
     | { kind: "caption"; dataUrl: string }
     | { kind: "generate"; text: string; model: string; config: Record<string, unknown> };
 
@@ -47,13 +46,11 @@ export type TransformersResponse = (
 
 type ModelCacheStats = { bytes: number; models: { model: string; bytes: number; lastUsed: number }[] };
 
-/** The local models as the server's embeddings, memory, captions, and generation use them. */
+/** The local models as the server's embeddings, captions, and generation use them. */
 export type TransformersService = {
     evictModelCache?(): Promise<{ bytes: number; evicted: string[] }>;
     /** `runEmbedding`: one normalized, mean-pooled vector per text. */
     runEmbedding(texts: string[], model: string, signal?: AbortSignal): Promise<Float32Array[]>;
-    /** `runSummarizer` (`Xenova/distilbart-cnn-6-6`). */
-    runSummarizer(text: string, signal?: AbortSignal): Promise<string>;
     /** The caption of an image data URI from `Xenova/vit-gpt2-image-captioning`. */
     runImageCaption(dataUrl: string, signal?: AbortSignal): Promise<string>;
     /** `runTransformers`: the generated text (the prompt included, as the pipeline returns it). */
@@ -221,8 +218,6 @@ function payloadSize(task: TransformersTask): number {
     switch (task.kind) {
         case "embed":
             return task.texts.reduce((size, text) => size + text.length, task.model.length);
-        case "summarize":
-            return task.text.length;
         case "caption":
             return task.dataUrl.length;
         case "generate":
@@ -269,12 +264,7 @@ export function createTransformers(options: {
     // A load (even a failed one) can add files during a sweep. Only trust a scan of the same revision.
     let cacheRevision = 0;
     let withinBudgetAt: number | undefined;
-    const modelOf = (task: TransformersTask) =>
-        "model" in task
-            ? task.model
-            : task.kind === "summarize"
-              ? "Xenova/distilbart-cnn-6-6"
-              : "Xenova/vit-gpt2-image-captioning";
+    const modelOf = (task: TransformersTask) => ("model" in task ? task.model : "Xenova/vit-gpt2-image-captioning");
     async function entries(directory: string) {
         try {
             return await fs.readdir(directory, { withFileTypes: true });
@@ -636,7 +626,6 @@ export function createTransformers(options: {
         evictModelCache,
         runEmbedding: async (texts, model, signal) =>
             (await run({ kind: "embed", texts, model }, signal)).vectors ?? [],
-        runSummarizer: async (text, signal) => (await run({ kind: "summarize", text }, signal)).text ?? "",
         runImageCaption: async (dataUrl, signal) => (await run({ kind: "caption", dataUrl }, signal)).text ?? "",
         runTextGeneration: async (text, model, config, signal) =>
             (await run({ kind: "generate", text, model, config }, signal)).text ?? "",

@@ -121,11 +121,11 @@ describe("the context report", () => {
                 ...options,
                 template,
                 hypaV3: true,
+                memoryMode: options.memoryMode ?? "structuredMemory",
                 memoryJob: job,
                 db: {
                     preferDynamicSlot: wantDynamic,
                     ...options.db,
-                    memoryAlgorithmType: "structuredMemory",
                     hypaV3Presets: [preset],
                     hypaV3PresetId: preset.id,
                 },
@@ -417,7 +417,6 @@ describe("the context report", () => {
                 cache,
                 transformers: {
                     runEmbedding: async (texts) => texts.map(() => new Float32Array([1, 0])),
-                    runSummarizer: async () => "",
                     runImageCaption: async () => "",
                     runTextGeneration: async () => "",
                     dispose: async () => {},
@@ -553,13 +552,12 @@ describe("the context report", () => {
             },
         );
 
-        it("holds a Structured-mode send for adoption of its stored HypaV3 summaries under global HypaV3", async () => {
+        it("holds a Structured-mode send for adoption of its stored HypaV3 summaries", async () => {
             const assembly = structuredAssembly({
                 messages: [{ chatId: "u", data: "Hello" }],
                 maxContext: 2000,
                 embeddings: modeTestEmbeddings(),
             });
-            assembly.host.db.memoryAlgorithmType = "";
             assembly.chat.memoryMode = "structuredMemory";
             assembly.chat.hypaV3Data = { summaries: [{ text: "Earlier journey", chatMemos: [], isImportant: false }] };
             const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
@@ -730,7 +728,6 @@ describe("the context report", () => {
                 cache,
                 transformers: {
                     runEmbedding: async (texts) => texts.map(() => new Float32Array([1, 0])),
-                    runSummarizer: async () => "",
                     runImageCaption: async () => "",
                     runTextGeneration: async () => "",
                     dispose: async () => {},
@@ -806,7 +803,6 @@ describe("the context report", () => {
                 cache,
                 transformers: {
                     runEmbedding: async (texts) => texts.map(() => new Float32Array([1, 0])),
-                    runSummarizer: async () => "",
                     runImageCaption: async () => "",
                     runTextGeneration: async () => "",
                     dispose: async () => {},
@@ -1398,48 +1394,40 @@ describe("the context report", () => {
             ]);
         });
 
-        it("selects Structured Memory without a task service ahead of every legacy flag and with all of them off", async () => {
+        it("selects Structured Memory without a task service and ignores stored legacy summary fields", async () => {
             const messages = [
                 { chatId: "u1", data: "User one", role: "user" as const },
                 { chatId: "a1", data: "Reply one", role: "char" as const },
                 { chatId: "u2", data: "User two", role: "user" as const },
                 { chatId: "a2", data: "Reply two", role: "char" as const },
             ];
-            for (const legacy of [true, false]) {
-                const { run, chat } = contextAssembly({
-                    messages,
-                    hypaV3: true,
-                    maxContext: 2000,
-                    db: {
-                        preferDynamicSlot: false,
-                        memoryAlgorithmType: "structuredMemory",
-                        hanuraiEnable: legacy,
-                        hypav2: legacy,
-                        hypaV3: legacy,
-                        hypaMemory: legacy,
-                        supaModelType: legacy ? "subModel" : "none",
-                    },
-                });
-                chat.hypaV3Data = {
-                    summaries: [{ text: "Stored memory card", chatMemos: ["u1", "a1"], isImportant: false }],
-                };
-                chat.supaMemoryData = "Stored Supa card";
-                const { texts, report } = await run();
-                expect(report.memory).toMatchObject({ kind: "structuredMemory", confirmedThrough: "a1" });
-                for (const message of messages) expect(texts, String(legacy)).toContain(message.data);
-                expect(texts.join("\n")).not.toContain("Stored memory card");
-                expect(texts.join("\n")).not.toContain("Stored Supa card");
-                expect(texts.join("\n")).not.toContain("<Past Events Summary>");
-            }
-            // With memory off on this character, configured memory offers the trim decision.
-            const { run, host } = contextAssembly({
+            const { run, chat } = contextAssembly({
+                messages,
+                hypaV3: true,
+                memoryMode: "structuredMemory",
+                maxContext: 2000,
+                db: { preferDynamicSlot: false },
+            });
+            chat.hypaV3Data = {
+                summaries: [{ text: "Stored memory card", chatMemos: ["u1", "a1"], isImportant: false }],
+            };
+            chat.supaMemoryData = "Stored Supa card";
+            const { texts, report } = await run();
+            expect(report.memory).toMatchObject({ kind: "structuredMemory", confirmedThrough: "a1" });
+            for (const message of messages) expect(texts).toContain(message.data);
+            expect(texts.join("\n")).not.toContain("Stored memory card");
+            expect(texts.join("\n")).not.toContain("Stored Supa card");
+            expect(texts.join("\n")).not.toContain("<Past Events Summary>");
+            // With memory off on this character, configured memoryMode still offers the trim decision.
+            const { run: trimmedRun, host } = contextAssembly({
                 messages: messages.map((message) => ({ ...message, data: message.data.repeat(8) })),
+                memoryMode: "structuredMemory",
                 maxContext: 180,
-                db: { preferDynamicSlot: false, memoryAlgorithmType: "structuredMemory" },
+                db: { preferDynamicSlot: false },
             });
             const confirm = vi.fn(async () => "trim" as const);
             host.memoryTrim.confirm = confirm;
-            await run();
+            await trimmedRun();
             expect(confirm).toHaveBeenCalledTimes(1);
         });
     });

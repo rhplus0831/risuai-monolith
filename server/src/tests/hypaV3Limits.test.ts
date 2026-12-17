@@ -136,8 +136,6 @@ describe("summarization without progress", () => {
                 `    db: { maxResponse: 1, hypaV3Presets: [preset], hypaV3PresetId: preset.id },`,
                 `    tokenize: async () => 1,`,
                 `    request: async () => ({ type: "success", result: "summary" }),`,
-                `    completions: async () => { throw new Error("unexpected"); },`,
-                `    summarizer: async () => { throw new Error("unexpected"); },`,
                 `    get embeddings() { throw new Error("unexpected"); },`,
                 `    regex: async () => { throw new Error("unexpected"); },`,
                 `    parseChatML: () => null,`,
@@ -196,8 +194,6 @@ describe("summary chunk separator", () => {
             db: {} as MemoryHost["db"],
             tokenize: async () => 1,
             request: unexpected,
-            completions: unexpected,
-            summarizer: unexpected,
             get embeddings(): EmbeddingEnv {
                 embeddingsTouched = true;
                 throw new Error("no embeddings in this test");

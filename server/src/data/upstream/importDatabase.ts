@@ -123,8 +123,9 @@ const promptRootNames: Record<string, string> = Object.fromEntries(
 
 /**
  * Root fields consumed by a conversion step, migrated, or inert upstream metadata: never reported.
- * `proxyKey` becomes a named key, `antiClaudeOverload`/`largeChatPerformanceMode` and the translator
- * and HypaV3 legacy fields feed their migrations, and the cold-storage flag's data is folded
+ * `proxyKey` becomes a named key, `antiClaudeOverload`/`largeChatPerformanceMode`, the translator
+ * and HypaV3 legacy fields (including `supaMemoryPrompt`) feed their migrations, retired inert
+ * memory knobs are dropped silently, and the cold-storage flag's data is folded
  * (`importCharacters.ts`, `importCollections.ts`).
  */
 const silentFields = new Set<string>([
@@ -143,6 +144,16 @@ const silentFields = new Set<string>([
     "proxyCredentialId",
     "coldstorage",
     "skipSavingAssetsOnWebSync",
+    "supaMemoryPrompt",
+    "hypaV3",
+    "memoryAlgorithmType",
+    "removePunctuationHypa",
+    "maxSupaChunkSize",
+    "hanuraiTokens",
+    "hanuraiSplit",
+    "hypaAllocatedTokens",
+    "hypaChunkSize",
+    "showMenuHypaMemoryModal",
 ]);
 
 /** Upstream `Database` fields metatron removed with their feature (outside every `shared/sections.ts` list). */
@@ -512,7 +523,7 @@ function reportRootFields(db: Record<string, unknown>, report: UpstreamImportRep
                 addUpstreamReportEntry(report.excluded, "loadouts", field);
             }
         } else if (removedFields.has(field)) {
-            if (!isUnset(value)) {
+            if (!isUnset(value) && !(field === "supaModelType" && value === "none")) {
                 addUpstreamReportEntry(report.excluded, "removed-feature", field);
             }
         } else if (!knownFields.has(field) && value !== undefined) {

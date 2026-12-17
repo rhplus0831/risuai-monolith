@@ -692,7 +692,6 @@ describe("the auxiliary operations of /proxy2", () => {
             ["openai-dalle", "https://api.openai.com/v1/images/generations", SECRET.openai, "bearer"],
             ["openai-whisper", "https://api.openai.com/v1/audio/transcriptions", SECRET.openai, "bearer"],
             ["openai-embeddings", "https://api.openai.com/v1/embeddings", SECRET.memory, "bearer"],
-            ["openai-completions", "https://api.openai.com/v1/completions", SECRET.memory, "bearer"],
             [
                 "google-imagen",
                 "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0:predict?key=client-key",
@@ -774,6 +773,7 @@ describe("the auxiliary operations of /proxy2", () => {
         expect(await anonymous.json()).toEqual({ error: "No auth header" });
         for (const [name, url, method] of [
             ["unknown-op", "https://api.openai.com/v1/audio/speech", "POST"],
+            ["openai-completions", "https://api.openai.com/v1/completions", "POST"],
             ["openai-tts", "https://evil.example/v1/audio/speech", "POST"],
             ["openai-tts", "http://api.openai.com/v1/audio/speech", "POST"],
             ["openai-tts", "https://api.openai.com/v1/audio/speech/../x", "POST"],

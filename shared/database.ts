@@ -223,7 +223,6 @@ export interface Database {
         data: loreBook[];
     }[];
     loreBookPage: number;
-    supaMemoryPrompt: string;
     username: string;
     userIcon: string;
     userNote: string;
@@ -297,7 +296,6 @@ export interface Database {
     supaMemoryKey: string;
     hypaMemoryKey: string;
     voyageApiKey: string;
-    supaModelType: string;
     textScreenColor?: string;
     textBorder?: boolean;
     textScreenRounded?: boolean;
@@ -332,9 +330,6 @@ export interface Database {
     useChatSticker: boolean;
     useAdditionalAssetsPreview: boolean;
     usePlainFetch: boolean;
-    hypaMemory: boolean;
-    hypav2: boolean;
-    memoryAlgorithmType: string; // To enable new memory module/algorithms
     proxyRequestModel: string;
     ooba: OobaSettings;
     ainconfig: AINsettings;
@@ -419,7 +414,6 @@ export interface Database {
     top_a: number;
     claudeAws: boolean;
     lastPatchNoteCheckVersion?: string;
-    removePunctuationHypa?: boolean;
     memoryLimitThickness?: number;
     modules: RisuModule[];
     enabledModules: string[];
@@ -438,7 +432,6 @@ export interface Database {
     heightMode: string;
     noWaitForTranslate: boolean;
     antiClaudeOverload: boolean;
-    maxSupaChunkSize: number;
     ollamaURL: string;
     ollamaModel: string;
     ollamaModelSource: "local" | "cloud";
@@ -479,9 +472,6 @@ export interface Database {
         ignore: string[];
     };
     useInstructPrompt: boolean;
-    hanuraiTokens: number;
-    hanuraiSplit: boolean;
-    hanuraiEnable: boolean;
     textAreaSize: number;
     sideBarSize: number;
     textAreaTextSize: number;
@@ -492,8 +482,6 @@ export interface Database {
     oocToggles: Record<string, string>;
     globalChatVariables: { [key: string]: string };
     templateDefaultVariables: string;
-    hypaAllocatedTokens: number;
-    hypaChunkSize: number;
     cohereAPIKey: string;
     goCharacterOnImport: boolean;
     dallEQuality: string;
@@ -580,7 +568,6 @@ export interface Database {
     presetRegex: customscript[];
     banCharacterset: string[];
     showPromptComparison: boolean;
-    hypaV3: boolean;
     hypaV3Settings: HypaV3Settings; // legacy
     hypaV3Presets: HypaV3Preset[];
     /** The selected `hypaV3Presets` entry, by id (travels in the `hypaV3Presets` record). */
@@ -634,7 +621,6 @@ export interface Database {
     credentials: Credential[];
     igpPrompt: string;
     useTokenizerCaching: boolean;
-    showMenuHypaMemoryModal: boolean;
     authRefreshes: {
         url: string;
         tokenUrl: string;
@@ -1481,7 +1467,10 @@ export interface Chat {
     memoryTrimAck?: number;
     /** This chat's memory switch; absent or malformed values use the preset or owner's default. */
     memoryEnabled?: boolean;
-    /** The chat's memory algorithm; an absent or malformed mode reads as Legacy (the global selector). */
+    /**
+     * The chat's memory algorithm; an absent or malformed mode means no memory algorithm (refused
+     * when memory is enabled), with no global fallback.
+     */
     memoryMode?: "hypaV3" | "structuredMemory";
     /** The chat's HypaV3 memory preset; an absent, malformed, or deleted id reads as the Settings default. */
     memoryPresetId?: string;

@@ -348,10 +348,6 @@ try {
                     baseRevision: media.revision,
                     data: {
                         ...media.data,
-                        hypaV3: false,
-                        hypav2: false,
-                        hanuraiEnable: false,
-                        hypaMemory: false,
                         hypaModel: "custom",
                     },
                 },

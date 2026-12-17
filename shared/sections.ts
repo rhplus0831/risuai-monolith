@@ -140,7 +140,6 @@ export const SECTION_FIELDS = {
     memoryTranslateMedia: [
         "loreBookDepth",
         "preferDynamicSlot",
-        "supaMemoryPrompt",
         "translator",
         "sdProvider",
         "webUiUrl",
@@ -154,25 +153,15 @@ export const SECTION_FIELDS = {
         "ttsAutoSpeech",
         "emotionPrompt2",
         "voicevoxUrl",
-        "supaModelType",
         "useAutoTranslateInput",
         "imageCompression",
-        "hypaMemory",
-        "hypav2",
         "hypaModel",
         "emotionProcesser",
         "translatorType",
         "translatorInputLanguage",
-        "removePunctuationHypa",
         "noWaitForTranslate",
-        "maxSupaChunkSize",
-        "hanuraiTokens",
-        "hanuraiSplit",
-        "hanuraiEnable",
         "combineTranslation",
         "dynamicAssets",
-        "hypaAllocatedTokens",
-        "hypaChunkSize",
         "dallEQuality",
         "stabilityModel",
         "stabllityStyle",
@@ -186,7 +175,6 @@ export const SECTION_FIELDS = {
         "autoTranslateCachedOnly",
         "llmTranslationTarget",
         "translatorHistoryMaxTokens",
-        "hypaV3",
         "useExperimentalGoogleTranslator",
         "playMessageOnTranslateEnd",
         "newImageHandlingBeta",
@@ -280,7 +268,6 @@ export const SECTION_FIELDS = {
         "returnCSSError",
         "localActivationInGlobalLorebook",
         "showFolderName",
-        "showMenuHypaMemoryModal",
         "promptInfoInsideChat",
         "promptTextInfoInsideChat",
         "showFirstMessagePages",
@@ -310,7 +297,6 @@ export const SECTION_FIELDS = {
         "showDeprecatedTriggerV2",
         "moveInsteadOfCopyOnCMPConvert",
         "pluginDevelopMode",
-        "memoryAlgorithmType",
         "forceProxyAsOpenAI",
         "contextMeter",
         "contextMeterTurnUnit",
@@ -543,9 +529,27 @@ export const FORWARDED_ROOT_KEYS: readonly (keyof Database)[] = [
     ...SELECTION_KEYS,
 ];
 
+/** Dropped root names that have also been removed from `Database`. */
+export type RemovedDatabaseField =
+    | "modelCredentials"
+    | "supaMemoryPrompt"
+    | "supaModelType"
+    | "hypaMemory"
+    | "hypav2"
+    | "removePunctuationHypa"
+    | "maxSupaChunkSize"
+    | "hanuraiTokens"
+    | "hanuraiSplit"
+    | "hanuraiEnable"
+    | "hypaAllocatedTokens"
+    | "hypaChunkSize"
+    | "hypaV3"
+    | "memoryAlgorithmType"
+    | "showMenuHypaMemoryModal";
+
 /**
- * Fields no longer persisted or forwarded, including retired inline keys and the legacy binding
- * name removed from `Database`. Never list the same root twice in the partition.
+ * Fields no longer persisted or forwarded, including retired inline keys and legacy names removed
+ * from `Database`. Never list the same root twice in the partition.
  */
 export const DROPPED_FIELDS = [
     "apiType",
@@ -577,7 +581,21 @@ export const DROPPED_FIELDS = [
     "auxModelUnderModelSettings",
     "htmlTranslation",
     "autoTranslate",
-] as const satisfies readonly (keyof Database | "modelCredentials")[];
+    "supaMemoryPrompt",
+    "supaModelType",
+    "hypaMemory",
+    "hypav2",
+    "removePunctuationHypa",
+    "maxSupaChunkSize",
+    "hanuraiTokens",
+    "hanuraiSplit",
+    "hanuraiEnable",
+    "hypaAllocatedTokens",
+    "hypaChunkSize",
+    "hypaV3",
+    "memoryAlgorithmType",
+    "showMenuHypaMemoryModal",
+] as const satisfies readonly (keyof Database | RemovedDatabaseField)[];
 
 /** The per-item collection fields (`presets`, `modules`, `plugins`, `pluginStorage`, `characters`). */
 export const ITEM_RECORD_FIELDS = [

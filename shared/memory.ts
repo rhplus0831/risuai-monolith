@@ -10,19 +10,17 @@ import type { StructuredMemorySettings } from "./structuredMemory.ts";
  *   (`SerializableHypaV2Data`, `SerializableHypaV3Data`, `SerializableSummary`) hold lists because JSON
  *   serializes a `Set` as `{}`. The server (`server/src/prompt/memory/hypav3.ts`) and the test oracle
  *   (`src/ts/process/memory/tests/hypav3Oracle.ts`) convert with `toHypaV3Data` and
- *   `toSerializableHypaV3Data`. The modal edits the list form. `server/src/prompt/memory/hypav2.ts`
- *   owns `toHypaV2Data`, `toSerializableHypaV2Data` and the old `targetId` conversion
- *   (`convertOldToNewHypaV2Data`).
+ *   `toSerializableHypaV3Data`. The modal edits the list form and converts stored `SerializableHypaV2Data`
+ *   to HypaV3.
  * - Message ids are `Message.chatId` values (`null` for the greeting); rewriting them orphans the
  *   summaries that name them.
  * - The Voyage model tables (`VOYAGE_CONTEXT_MODELS`, `VOYAGE_EMBEDDING_MODELS`, by `hypaModel`
  *   value) with `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing` are read by
  *   both embedding copies (`src/ts/process/memory/`, `server/src/prompt/embeddings.ts`) and the
  *   settings options: a Voyage model is one table entry plus its `HypaModel` value.
- * - The merge helpers (`mergeHypaV3Write`, `mergeHypaV3SelectionWrite`, `mergeHypaV2Write`) place a
- *   job's or a task's changes onto the latest stored value and return null (skip the write) when
- *   they cannot be placed soundly. A summary's identity is `summaryKey` (its message ids); a V2 main
- *   chunk's is its `id` with its message ids.
+ * - The merge helpers (`mergeHypaV3Write`, `mergeHypaV3SelectionWrite`) place a job's or a task's
+ *   changes onto the latest stored value and return null (skip the write) when they cannot be placed
+ *   soundly. A summary's identity is `summaryKey` (its message ids).
  */
 
 /**
@@ -512,100 +510,4 @@ export function mergeHypaV3SelectionWrite(
         delete merged.lastSelectedSummaries;
     }
     return merged;
-}
-
-/** Whether `data` is `SerializableHypaV2Data` (not the old `targetId` shape, not damaged). */
-function isHypaV2DataShape(data: unknown): data is SerializableHypaV2Data {
-    if (typeof data !== "object" || data === null) {
-        return false;
-    }
-    const { mainChunks, chunks } = data as Partial<SerializableHypaV2Data>;
-    return (
-        Array.isArray(mainChunks) &&
-        Array.isArray(chunks) &&
-        mainChunks.every(
-            (chunk) =>
-                typeof chunk === "object" &&
-                chunk !== null &&
-                typeof chunk.id === "number" &&
-                Array.isArray(chunk.chatMemos),
-        ) &&
-        chunks.every((chunk) => typeof chunk === "object" && chunk !== null && typeof chunk.mainChunkID === "number")
-    );
-}
-
-/**
- * The `hypaV2Data` a job writes, by `mergeHypaV3Write`'s rule: `result` when the chat's value is
- * unchanged since the read, otherwise the job's changes placed onto `stored`, or null (skip).
- *
- * - A main chunk's identity is its `id` with its message ids: cleanup resets `lastMainChunkID` to
- *   the last kept chunk, so a new chunk can reuse a removed chunk's id.
- * - The main chunks the algorithm removed leave `stored` with their retrieval `chunks`; the stored
- *   chunks' text edits (the HypaV2 editor) stay; the added main chunks and their `chunks` are
- *   appended, and `lastMainChunkID` is the last main chunk's id (0 without one), as cleanup sets it.
- * - Skipped when either value is not the current shape (the algorithm converted an old-shape
- *   value, which cannot be replayed onto another), on duplicate numeric ids in baseline or stored
- *   (retrieval chunks resolve their parents by id alone), when the stored last main chunk ends at
- *   another message (`lastChatMemo`) than the kept one, or when an added main
- *   chunk's id or messages are already in a retained stored one.
- */
-export function mergeHypaV2Write(
-    baseline: SerializableHypaV2Data | undefined,
-    result: SerializableHypaV2Data,
-    stored: SerializableHypaV2Data | undefined,
-): SerializableHypaV2Data | null {
-    if (JSON.stringify(stored) === JSON.stringify(baseline)) {
-        return result;
-    }
-    if (
-        (baseline !== undefined && !isHypaV2DataShape(baseline)) ||
-        (stored !== undefined && !isHypaV2DataShape(stored))
-    ) {
-        return null;
-    }
-    type MainChunk = SerializableHypaV2Data["mainChunks"][number];
-    const identity = (chunk: MainChunk) => `${chunk.id}\u0000${summaryKey(chunk)}`;
-    const mainTail = (chunks: readonly MainChunk[]) => {
-        const last = chunks.at(-1);
-        return tailOf(last ? [last.lastChatMemo] : [], last !== undefined);
-    };
-    const baseMain = baseline?.mainChunks ?? [];
-    const baseIds = baseMain.map(identity);
-    const storedMain = stored?.mainChunks ?? [];
-    const storedIds = storedMain.map(identity);
-    if (hasDuplicates(baseMain.map((chunk) => chunk.id)) || hasDuplicates(storedMain.map((chunk) => chunk.id))) {
-        return null;
-    }
-    const baseSet = new Set(baseIds);
-    let keptCount = 0;
-    while (keptCount < result.mainChunks.length && baseSet.has(identity(result.mainChunks[keptCount]))) {
-        keptCount++;
-    }
-    const kept = result.mainChunks.slice(0, keptCount);
-    const added = result.mainChunks.slice(keptCount);
-    if (added.some((chunk) => baseSet.has(identity(chunk)))) {
-        return null;
-    }
-    const keptIds = new Set(kept.map(identity));
-    const removed = new Set(baseIds.filter((id) => !keptIds.has(id)));
-    const mainChunks = storedMain.filter((_, index) => !removed.has(storedIds[index]));
-    if (mainTail(mainChunks) !== mainTail(kept)) {
-        return null;
-    }
-    const mainIds = new Set(mainChunks.map((chunk) => chunk.id));
-    const covered = new Set(mainChunks.flatMap((chunk) => canonicalMemos(chunk.chatMemos)));
-    if (
-        added.some(
-            (chunk) => mainIds.has(chunk.id) || canonicalMemos(chunk.chatMemos).some((memo) => covered.has(memo)),
-        )
-    ) {
-        return null;
-    }
-    const addedIds = new Set(added.map((chunk) => chunk.id));
-    const chunks = [
-        ...(stored?.chunks ?? []).filter((chunk) => mainIds.has(chunk.mainChunkID)),
-        ...result.chunks.filter((chunk) => addedIds.has(chunk.mainChunkID)),
-    ];
-    mainChunks.push(...added);
-    return { ...stored, lastMainChunkID: mainChunks.at(-1)?.id ?? 0, mainChunks, chunks };
 }

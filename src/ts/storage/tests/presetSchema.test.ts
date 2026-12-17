@@ -48,6 +48,7 @@ import {
     MODEL_PROFILE_ROOT_FIELDS,
     PERSONA_ROOT_KEYS,
     ITEM_RECORD_FIELDS,
+    type RemovedDatabaseField,
     SECTION_FIELDS,
     SECTION_KIND,
     SELECTION_KEYS,
@@ -678,8 +679,8 @@ type ListedKey =
     | (typeof DROPPED_FIELDS)[number]
     | (typeof ITEM_RECORD_FIELDS)[number];
 type UnlistedDatabaseKey = Exclude<keyof Database, ListedKey>;
-// `modelCredentials` left `Database` but stays listed as dropped by name.
-type NotADatabaseKey = Exclude<ListedKey, keyof Database | "modelCredentials">;
+// Retired fields left `Database` but stay listed in `DROPPED_FIELDS` by name.
+type NotADatabaseKey = Exclude<ListedKey, keyof Database | RemovedDatabaseField>;
 // Both resolve to `never` when the lists partition `keyof Database`; a new `Database` field that
 // no list names, or a listed name that is not a `Database` field, fails `pnpm check` here.
 const everyDatabaseKeyIsListed: [UnlistedDatabaseKey] extends [never] ? true : false = true;

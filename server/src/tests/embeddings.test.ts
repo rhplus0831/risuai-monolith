@@ -106,7 +106,6 @@ const fakeTransformers = (calls: { texts: string[]; model: string }[] = []): Tra
         calls.push({ texts, model });
         return texts.map((t) => Float32Array.from(vector(t)));
     },
-    runSummarizer: async () => "",
     runImageCaption: async () => "",
     runTextGeneration: async () => "",
     dispose: async () => {},

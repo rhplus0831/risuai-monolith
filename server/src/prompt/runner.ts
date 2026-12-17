@@ -126,7 +126,7 @@ import {
     effectiveTemplateHasDynamicSlot,
     getGenerationModelString,
 } from "./assemble.ts";
-import { type EmbeddingEnv, postJson } from "./embeddings.ts";
+import type { EmbeddingEnv } from "./embeddings.ts";
 import { createInlayImageCache } from "./inlayImages.ts";
 import type { LoreSnapshotScope } from "./lorePlacement.ts";
 import type { MemoryHost } from "./memory/host.ts";
@@ -844,23 +844,20 @@ export function jobMemoryBlockingReason(
 
 /**
  * The memory algorithms' services of one run of a job (`memory-on-server`): the job's settings, its own
- * requests and embeddings, its chat's CBS, and its abort. `track` wraps the local summarizer's calls,
- * `recoverLocalModelFailure` discards a refusal the algorithm survived, and `onProgress` hears each
- * `progress` notice.
+ * requests and embeddings, its chat's CBS, and its abort. `recoverLocalModelFailure` discards a refusal
+ * the algorithm survived, and `onProgress` hears each `progress` notice.
  */
 export function createJobMemoryHost(arg: {
     deps: GenerationRunnerDeps;
     setup: RunSetup;
     chatRef: MemoryChatRef;
     embeddingEnv: EmbeddingEnv;
-    track?: <T>(call: () => Promise<T>) => Promise<T>;
     recoverLocalModelFailure?: () => void;
     onProgress?: (open: boolean) => void;
 }): MemoryHost {
     const { deps, setup, chatRef, embeddingEnv } = arg;
     const { scope, nativeCtx } = setup;
     const { services } = setup.bindings;
-    const track = arg.track ?? ((call) => call());
     return {
         db: scope.db,
         tokenize: (text) => services.tokenize(text),
@@ -884,34 +881,6 @@ export function createJobMemoryHost(arg: {
             setup.check();
             return response;
         },
-        completions: async (body) => {
-            setup.check();
-            const response = await postJson(
-                embeddingEnv,
-                "https://api.openai.com/v1/completions",
-                { headers: { Authorization: "Bearer " + embeddingEnv.supaMemoryKey }, body },
-                { strictJson: true },
-            );
-            setup.check();
-            // The browser path's proxy refuses a successful answer that carries the stored key
-            // (`routes/proxy.ts`): a summary must not put it into the chat or the next request.
-            if (response.ok && embeddingEnv.carries(response.data)) {
-                return {
-                    ok: false,
-                    data: { error: "The openai-completions answer carried the stored credential; it is not sent" },
-                };
-            }
-            return response;
-        },
-        summarizer: (text) =>
-            track(async () => {
-                setup.check();
-                try {
-                    return await deps.transformers.runSummarizer(text, nativeCtx.signal);
-                } finally {
-                    setup.check();
-                }
-            }),
         embeddings: embeddingEnv,
         recoverLocalModelFailure: arg.recoverLocalModelFailure,
         sharedScriptCache: deps.sharedScriptCache,
@@ -1612,7 +1581,6 @@ async function runSpeaker(arg: {
             setup,
             chatRef,
             embeddingEnv,
-            track: trackLocalModel,
             recoverLocalModelFailure,
             onProgress: (open) => {
                 memoryProgressOpen = open;

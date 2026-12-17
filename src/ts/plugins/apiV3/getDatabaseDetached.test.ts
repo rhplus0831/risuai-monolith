@@ -175,7 +175,7 @@ async function boot(fake: StoreBackedServer, initial?: Snapshot) {
     await v3.executePluginV3({ name: "detached-reader", script: "", version: "3.0" } as any);
     const api = boundary.api!;
     // Establish consent before tests record or hold resource requests.
-    await api.getDatabase(["memoryAlgorithmType"]);
+    await api.getDatabase(["theme"]);
     const context = await import("./pluginContext");
     const hooks = await import("../pluginHooks");
     hooks.clearPluginHooks();
@@ -463,7 +463,7 @@ it.each(["outside a hook", "inside a hook"])(
             },
         ]);
         const stored = b.fake.chat("c", "held");
-        const keys = ["characters", "memoryAlgorithmType", "username", "selectedPersona", "temperature"];
+        const keys = ["characters", "theme", "username", "selectedPersona", "temperature"];
         b.fake.requests.length = 0;
         let got!: { characters: SummaryCharacter[] };
         const read = async () => {
@@ -1551,7 +1551,7 @@ it("drops cached chats after five minutes without a characters read", async () =
 
     // A characters read starts a new idle interval; a settings-only read does not extend it.
     await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
-    await b.api.getDatabase(["memoryAlgorithmType"]);
+    await b.api.getDatabase(["theme"]);
     expect(resourceReads(b.fake)).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));

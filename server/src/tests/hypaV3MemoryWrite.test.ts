@@ -1,12 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
-    mergeHypaV2Write,
     mergeHypaV3SelectionWrite,
     mergeHypaV3Write,
     remapHypaV3MetricsByIdentity,
     summaryKey,
-    type SerializableHypaV2Data,
     type SerializableHypaV3Data,
     type SerializableSummary,
 } from "../../../shared/memory.ts";
@@ -335,93 +333,5 @@ describe("mergeHypaV3SelectionWrite", () => {
         expect(mergeHypaV3SelectionWrite(data([S.a, S.a]), algorithm, data([S.a]), selection)).toBeNull();
         expect(mergeHypaV3SelectionWrite(data([S.a]), data([S.a, S.b, S.b]), data([S.a]), selection)).toBeNull();
         expect(mergeHypaV3SelectionWrite(data([S.a]), algorithm, data([S.a, S.b, S.b]), selection)).toBeNull();
-    });
-});
-
-describe("mergeHypaV2Write", () => {
-    const main = (id: number, memos: string[], text = `M${id}`) => ({
-        id,
-        text,
-        chatMemos: memos,
-        lastChatMemo: memos.at(-1)!,
-    });
-    const chunk = (mainChunkID: number, text: string) => ({ mainChunkID, text });
-    const v2 = (
-        mainChunks: SerializableHypaV2Data["mainChunks"],
-        chunks: SerializableHypaV2Data["chunks"] = mainChunks.map((entry) => chunk(entry.id, `${entry.text} part`)),
-    ): SerializableHypaV2Data => ({ lastMainChunkID: mainChunks.at(-1)?.id ?? 0, mainChunks, chunks });
-
-    it("writes the result as it is when unchanged, legacy shapes included", () => {
-        const legacy = {
-            chunks: [{ targetId: "m0", text: "old" }],
-            mainChunks: [{ targetId: "m0", text: "old" }],
-        } as any;
-        const result = v2([main(1, ["m0", "m1"])]);
-        expect(mergeHypaV2Write(legacy, result, structuredClone(legacy))).toBe(result);
-        expect(mergeHypaV2Write(undefined, result, undefined)).toBe(result);
-    });
-
-    it("keeps a stored chunk text edit, removes the cleaned main chunk with its chunks, and appends the new ones", () => {
-        const baseline = v2([main(1, ["m0", "m1"]), main(2, ["m2", "m3"])]);
-        const stored = v2([main(1, ["m0", "m1"]), main(2, ["m2", "m3"])], [chunk(1, "M1 part"), chunk(2, "M2 edited")]);
-        // Cleanup removed main 1 and reset the counter to 2; the new chunk took id 3.
-        const result = v2([main(2, ["m2", "m3"]), main(3, ["m4", "m5"])], [chunk(2, "M2 part"), chunk(3, "M3 part")]);
-        const merged = mergeHypaV2Write(baseline, result, stored)!;
-        expect(merged.mainChunks.map((entry) => entry.id)).toEqual([2, 3]);
-        expect(merged.chunks).toEqual([chunk(2, "M2 edited"), chunk(3, "M3 part")]);
-        expect(merged.lastMainChunkID).toBe(3);
-    });
-
-    it("supports a new chunk reusing a removed chunk's id, with the old children gone first", () => {
-        const baseline = v2([main(1, ["m0", "m1"]), main(2, ["m2", "m3"])]);
-        const stored = v2([main(1, ["m0", "m1"]), main(2, ["m2", "m3"])], [chunk(1, "M1 part"), chunk(2, "M2 edited")]);
-        // Cleanup removed main 2 (counter back to 1); the new chunk reused id 2 for other messages.
-        const result = v2(
-            [main(1, ["m0", "m1"]), main(2, ["m4", "m5"], "new")],
-            [chunk(1, "M1 part"), chunk(2, "new part")],
-        );
-        const merged = mergeHypaV2Write(baseline, result, stored)!;
-        expect(merged.mainChunks.map((entry) => [entry.id, entry.text])).toEqual([
-            [1, "M1"],
-            [2, "new"],
-        ]);
-        expect(merged.chunks).toEqual([chunk(1, "M1 part"), chunk(2, "new part")]);
-    });
-
-    it("skips an added id colliding with a retained stored chunk, a moved tail, and overlapping messages", () => {
-        const tail = main(1, ["m0", "m1"]);
-        const added = main(2, ["m2", "m3"]);
-        const baseline = v2([tail]);
-        const result = v2([tail, added]);
-        const manual = main(3, ["m9"]);
-        expect(mergeHypaV2Write(baseline, result, v2([manual, tail]))).toEqual(v2([manual, tail, added]));
-
-        // Keep the same last memo when testing the added id and message guards independently.
-        expect(mergeHypaV2Write(baseline, result, v2([main(2, ["m9"]), tail]))).toBeNull();
-        expect(mergeHypaV2Write(baseline, result, v2([main(3, ["m3"]), tail]))).toBeNull();
-        expect(mergeHypaV2Write(baseline, result, v2([tail, manual]))).toBeNull();
-        expect(mergeHypaV2Write(baseline, result, v2([]))).toBeNull();
-    });
-
-    it("skips a divergent write over a legacy or damaged value and over duplicate numeric ids", () => {
-        const legacy = {
-            chunks: [{ targetId: "m0", text: "old" }],
-            mainChunks: [{ targetId: "m0", text: "old" }],
-        } as any;
-        const result = v2([main(1, ["m0", "m1"])]);
-        expect(mergeHypaV2Write(legacy, result, v2([]))).toBeNull();
-        expect(mergeHypaV2Write(v2([]), result, legacy)).toBeNull();
-        expect(mergeHypaV2Write(v2([]), result, { mainChunks: [{ id: "1" }], chunks: [] } as any)).toBeNull();
-        const twice = v2([main(1, ["m0"]), main(1, ["m1"])]);
-        expect(
-            mergeHypaV2Write(twice, v2([...twice.mainChunks, main(2, ["m2"])]), { ...twice, chunks: [] }),
-        ).toBeNull();
-        expect(
-            mergeHypaV2Write(
-                v2([main(1, ["m0"])]),
-                v2([main(1, ["m0"]), main(2, ["m1"])]),
-                v2([main(1, ["m0"]), main(1, ["m0"])]),
-            ),
-        ).toBeNull();
     });
 });

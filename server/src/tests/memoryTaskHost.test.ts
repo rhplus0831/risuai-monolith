@@ -944,8 +944,6 @@ describe("the fence", () => {
         await expect(tokenizer.tokenizeChat(SAMPLE[0])).rejects.toBe(error);
         await expect(host.tokenize(TEXT)).rejects.toBe(error);
         expect(() => host.parseChatML("plain text, not ChatML")).toThrow(error);
-        await expect(host.completions({ model: "m", prompt: "p", max_tokens: 1, temperature: 0 })).rejects.toBe(error);
-        await expect(host.summarizer("text")).rejects.toBe(error);
         expect(calls).toEqual([]);
         expect(specs).toEqual([]);
         expect(regexCalls).toEqual([]);
@@ -1105,15 +1103,11 @@ describe("the host's database", () => {
         expect(host.db.hypaV3Presets).toBe(taskScope.db.hypaV3Presets);
         expect(host.separatorLimits).toBe(UNHURRIED_HYPAV3_SEPARATOR);
         expect(host.progress({ open: true, miniMsg: "", msg: "", subMsg: "" })).toBeUndefined();
-        await expect(host.completions({ model: "m", prompt: "p", max_tokens: 1, temperature: 0 })).rejects.toThrow(
-            "openai-completions is not available to a memory task",
-        );
-        await expect(host.summarizer("text")).rejects.toThrow("The local summarizer is not available to a memory task");
     });
 });
 
 describe("memory requests of a job withholding plugins", () => {
-    it("refuses in-job inference while allowing its body preview, detached memory, completions and embeddings", async () => {
+    it("refuses in-job inference while allowing its body preview, detached memory, and embeddings", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         try {
             for (const withheld of [true, false]) {
@@ -1190,21 +1184,10 @@ describe("memory requests of a job withholding plugins", () => {
                 expect(await detached.host.request(FORMATED)).toMatchObject({ type: "success", result: "ok" });
                 expect(detached.calls).toHaveLength(withheld ? 1 : 2);
                 expect(messagesOf(detached.calls.at(-1)!)).toEqual(FORMATED);
-                const summary = {
-                    model: "gpt-3.5-turbo-instruct",
-                    prompt: "Summarize this conversation.",
-                    max_tokens: 40,
-                    temperature: 0,
-                };
-                expect(await host.completions(summary)).toMatchObject({
-                    ok: true,
-                    data: { choices: [{ text: "direct summary" }] },
-                });
                 expect(await new HypaProcesser(host.embeddings, "ada").getEmbeds("memory embedding")).toEqual([
                     [0.25, 0.75],
                 ]);
                 expect(direct).toEqual([
-                    { url: "https://api.openai.com/v1/completions", body: summary },
                     {
                         url: "https://api.openai.com/v1/embeddings",
                         body: { input: "memory embedding", model: "text-embedding-ada-002" },

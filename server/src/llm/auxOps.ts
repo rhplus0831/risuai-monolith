@@ -31,8 +31,7 @@ export type AuxCredential = { slot: CredentialSlotName | null; credential: Resol
  * web search (`googlesearchclient.ts`), Whisper, model discovery and account calls.
  * The tab uses `src/ts/network/auxFetch.ts` for these fixed or stored endpoints.
  *
- * `openai-completions` and `google-count-tokens` retain their JSON response contracts for
- * compatibility. Jobs post memory completions directly (`server/src/prompt/runner.ts`).
+ * `google-count-tokens` retains its JSON response contract for compatibility.
  * The tab uses `/api/tokens/count` and the server calls Google (`server/src/prompt/tokens.ts`).
  */
 export type AuxOpName =
@@ -74,8 +73,7 @@ export type AuxOpName =
     | "openai-compat-image"
     | "custom-embeddings"
     | "deeplx-translate"
-    // JSON operations retained for compatibility.
-    | "openai-completions"
+    // JSON operation retained for compatibility.
     | "google-count-tokens";
 
 /** Stored settings and optional character records, kept separate so provider fields cannot collide. */
@@ -178,14 +176,6 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         origin: OPENAI,
         method: "POST",
         path: /^\/v1\/embeddings$/,
-        secret: (s) => s.llmSecrets?.supaMemoryKey,
-        inject: { header: "authorization", prefix: "Bearer " },
-    },
-    "openai-completions": {
-        response: "json",
-        origin: OPENAI,
-        method: "POST",
-        path: /^\/v1\/completions$/,
         secret: (s) => s.llmSecrets?.supaMemoryKey,
         inject: { header: "authorization", prefix: "Bearer " },
     },

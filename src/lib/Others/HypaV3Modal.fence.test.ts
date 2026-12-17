@@ -1550,13 +1550,13 @@ describe("HypaV3Modal's memory task fence", () => {
 });
 
 it("opens a held projection as empty HypaV3 data after switching algorithms", () => {
-    settings.ui.memoryAlgorithmType = "hypaMemoryV3";
     acceptRemoteChat({
         characterId: "c",
         id: "k",
         revision: "epoch:1:2",
         data: {
             ...JSON.parse(JSON.stringify(findChat(withData))),
+            memoryMode: "hypaV3",
             hypaV3Data: sealHypaV3Data({ summaries: summaries() }),
         },
     });

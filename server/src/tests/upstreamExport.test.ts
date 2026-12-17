@@ -347,12 +347,17 @@ describe("buildUpstreamDatabase: settings", () => {
         expect(db.formatversion).toBe(5);
         expect(Array.isArray(db.hotkeys)).toBe(true);
         expect(db).not.toHaveProperty("fallbackModels");
-        // `proxyKey` and `formatversion` are the two dropped roots upstream still reads.
+        // `proxyKey`, `formatversion`, `hypaV3`, and `supaModelType` are dropped roots upstream still reads.
+        const upstreamExportedDropped = new Set(["proxyKey", "formatversion", "hypaV3", "supaModelType"]);
         for (const field of DROPPED_FIELDS) {
-            if (field !== "proxyKey" && field !== "formatversion") {
+            if (!upstreamExportedDropped.has(field)) {
                 expect(db, field).not.toHaveProperty(field);
             }
         }
+        expect(db.supaModelType).toBe("none");
+        expect(db.hypaV3).toBe(
+            (db.characters as { supaMemory?: boolean }[]).some((entry) => Boolean(entry.supaMemory)),
+        );
         for (const field of [
             "chatScreenWidth",
             "googleSearchCredentials",
@@ -377,6 +382,53 @@ describe("buildUpstreamDatabase: settings", () => {
         expect(settings.examples).not.toContain("requestHistoryLimit");
         expect(settings.examples).not.toContain("togglePresets");
         expect(settings.examples).not.toContain("credentials");
+    });
+
+    it("projects upstream hypaV3 and supaModelType flags and preserves legacy per-chat supaMemoryData and hypaV2Data", async () => {
+        const hypaV2Data = {
+            lastMainChunkID: 1,
+            mainChunks: [{ id: 1, text: "Saved V2 chunk", chatMemos: ["m0"], lastChatMemo: "m0" }],
+            chunks: [{ mainChunkID: 1, text: "Saved V2 chunk" }],
+        };
+        const offSnapshot = await snapshotOf((writer) => {
+            seedLibrary(writer);
+            writer.put(RESOURCE_KIND.characters, "c-off", {
+                chaId: "c-off",
+                type: "character",
+                name: "Off",
+                supaMemory: false,
+            });
+            writer.chat("c-off", "k-legacy", {
+                id: "k-legacy",
+                name: "Legacy",
+                message: [{ chatId: "m0", role: "user", data: "hi" }],
+                supaMemoryData: "m0\nSaved supa summary",
+                hypaV2Data,
+                lastMemory: "m0",
+            });
+        });
+        const offExport = exportOf(offSnapshot).db;
+        expect(offExport.hypaV3).toBe(false);
+        expect(offExport.supaModelType).toBe("none");
+        const exportedChat = (offExport.characters as { chaId: string; chats: Record<string, unknown>[] }[]).find(
+            (entry) => entry.chaId === "c-off",
+        )!.chats[0];
+        expect(exportedChat.supaMemoryData).toBe("m0\nSaved supa summary");
+        expect(exportedChat.hypaV2Data).toEqual(hypaV2Data);
+        expect(exportedChat.lastMemory).toBe("m0");
+
+        const onSnapshot = await snapshotOf((writer) => {
+            seedLibrary(writer);
+            writer.put(RESOURCE_KIND.characters, "c-on", {
+                chaId: "c-on",
+                type: "character",
+                name: "On",
+                supaMemory: true,
+            });
+        });
+        const onExport = exportOf(onSnapshot).db;
+        expect(onExport.hypaV3).toBe(true);
+        expect(onExport.supaModelType).toBe("none");
     });
 
     it("omits both folder collections, reports only non-empty folders, and imports them as empty", async () => {

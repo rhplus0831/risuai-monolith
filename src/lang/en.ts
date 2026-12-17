@@ -4696,7 +4696,6 @@ export const languageEnglish = {
     igpPrompt: "IGP Prompt",
     useTokenizerCaching: "Tokenizer Caching",
     memoryEditRefused: "Memory changed elsewhere, so your edit could not be saved. The latest memory has been loaded.",
-    hypaMemoryV2Modal: "Hypa V2 Modal",
     hypaMemoryV3Modal: "Hypa V3 Modal",
     promptInfoInsideChat: "Add Prompt Info to Chat",
     promptTextInfoInsideChat: "Add Prompt Text to Chat",

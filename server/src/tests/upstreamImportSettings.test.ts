@@ -911,6 +911,49 @@ describe("convertUpstreamDatabase: root migrations and the report", () => {
         delete db.weirdField;
         expect(excluded(convertUpstreamDatabase(db), "unknown-setting")).toBeUndefined();
     });
+
+    it("drops inert retired memory settings silently while reporting active legacy algorithm flags as removed-feature", () => {
+        const inert = convertUpstreamDatabase({
+            formatversion: 5,
+            characters: [],
+            supaMemoryPrompt: "Keep for default HypaV3 preset",
+            hypaV3: true,
+            memoryAlgorithmType: "hypaV3",
+            removePunctuationHypa: true,
+            maxSupaChunkSize: 1200,
+            hanuraiTokens: 1000,
+            hanuraiSplit: true,
+            hypaAllocatedTokens: 3000,
+            hypaChunkSize: 3000,
+            showMenuHypaMemoryModal: true,
+            supaModelType: "none",
+            hypav2: false,
+            hanuraiEnable: false,
+            hypaMemory: false,
+        });
+        expect(inert.report.excluded).toEqual([]);
+        const hypa = record<{ items: { settings: Record<string, unknown> }[] }>(inert, COLLECTION_KIND.hypaV3Presets);
+        expect(hypa.items[0].settings.summarizationPrompt).toBe("Keep for default HypaV3 preset");
+        const media = record<Record<string, unknown>>(inert, SECTION_KIND.memoryTranslateMedia);
+        const ui = record<Record<string, unknown>>(inert, SECTION_KIND.ui);
+        expect(media).not.toHaveProperty("hypaV3");
+        expect(media).not.toHaveProperty("supaModelType");
+        expect(ui).not.toHaveProperty("memoryAlgorithmType");
+
+        const active = convertUpstreamDatabase({
+            formatversion: 5,
+            characters: [],
+            hypav2: true,
+            hanuraiEnable: true,
+            hypaMemory: true,
+            supaModelType: "subModel",
+        });
+        expect(excluded(active, "removed-feature")).toEqual({
+            code: "removed-feature",
+            count: 4,
+            examples: ["hypav2", "hanuraiEnable", "hypaMemory", "supaModelType"],
+        });
+    });
 });
 
 describe("convertUpstreamDatabase: recovery", () => {

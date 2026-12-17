@@ -14,11 +14,10 @@ import type { SharedScriptCache } from "../scripts.ts";
  */
 
 /**
- * What the server's memory algorithms (`supaMemory.ts`, `hypav2.ts`, `hypav3.ts`,
- * `hanurai.ts` here) read and call outside their arguments. The client equivalents are module state
- * (`getDatabase`, `requestChatData`, the LocalForage vectors, `parseChatML`,
- * `getUserName`, `hypaV3ProgressStore`, `Math.random`); on the server one host is bound to one run
- * of one job.
+ * What the server's memory algorithms (`hypav3.ts` and `structured/` here) read and call outside
+ * their arguments. The client equivalents are module state (`getDatabase`, `requestChatData`, the
+ * LocalForage vectors, `parseChatML`, `getUserName`, `hypaV3ProgressStore`, `Math.random`); on the
+ * server one host is bound to one run of one job.
  *
  * The ports keep the client's statements, order, and texts. What they leave out is the client's
  * console output (it prints the chat) and the WebLLM engine of HypaV3's local summarization models.
@@ -34,21 +33,6 @@ export type MemoryHost = {
      * A nonempty `profileId` selects a stage connection; otherwise it follows the chat's memory connection.
      */
     request(formated: OpenAIChat[], options?: { profileId?: string }): Promise<requestDataResponse>;
-    /**
-     * Stands in for the client's `auxFetchJson("openai-completions", ...)`: a direct POST to OpenAI's
-     * `/v1/completions` with the stored memory key, as `{ ok, data }`. An answer whose body is not JSON
-     * is a failure (`ok: false` with the text), and a successful answer that carries the stored key in
-     * any form is refused (`ok: false`), as the browser path's proxy refuses it; the job's host
-     * (`server/src/prompt/runner.ts`) does both. A detached task's host refuses the call.
-     */
-    completions(body: {
-        model: string;
-        prompt: string;
-        max_tokens: number;
-        temperature: number;
-    }): Promise<{ ok: boolean; data: any }>;
-    /** `runSummarizer` (the local `distilbart` model). */
-    summarizer(text: string): Promise<string>;
     /** The job's embeddings, for `new HypaProcesser(...)` and `new HypaProcessorV2(...)`. */
     embeddings: EmbeddingEnv;
     /** Discards a tracked local-model refusal when the algorithm recovers from the failure and continues. */

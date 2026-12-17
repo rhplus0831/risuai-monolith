@@ -41,7 +41,6 @@ function previewEmbeddings() {
         fetchImpl,
         transformers: {
             runEmbedding,
-            runSummarizer: async () => "",
             runImageCaption: async () => "",
             runTextGeneration: async () => "",
             dispose: async () => {},
@@ -49,31 +48,6 @@ function previewEmbeddings() {
     }).forJob({ db: { hypaModel: "MiniLM" } as never, supaMemoryKey: "", signal: new AbortController().signal });
     return { embeddings, runEmbedding, fetchImpl };
 }
-
-it("HypaV2 preview trims oldest history without generating summaries, embeddings or memory writes", async () => {
-    const { embeddings, runEmbedding, fetchImpl } = previewEmbeddings();
-    const assembly = contextAssembly({
-        messages: fiveMessages,
-        maxContext: 150,
-        embeddings,
-        storeMemory: true,
-        character: { supaMemory: true },
-        memoryJob: { ...selectOnlyJob, preview: true },
-        db: { memoryAlgorithmType: "hypaMemoryV2", hypav2: true, hypaModel: "MiniLM" },
-    });
-    const request = vi.spyOn(assembly.host.memory, "request");
-    const completions = vi.spyOn(assembly.host.memory, "completions");
-    const summarizer = vi.spyOn(assembly.host.memory, "summarizer");
-    const write = vi.spyOn(assembly.host, "writeMemory");
-    const before = structuredClone(assembly.chat);
-    const result = await assembly.run();
-    expect(result.texts).toEqual(fiveMessages.slice(2).map(({ data }) => data));
-    expect(result.generationInfo.inputTokens).toBe(69);
-    expect(result.report.history).toMatchObject({ kept: 3, droppedTokens: 52 });
-    for (const call of [request, completions, summarizer, runEmbedding, fetchImpl, write])
-        expect(call).not.toHaveBeenCalled();
-    expect(assembly.chat).toEqual(before);
-});
 
 it("HypaV3 preview retrieves similar stored summaries without the enabled similarity-correction LLM call", async () => {
     const { embeddings, runEmbedding } = previewEmbeddings();

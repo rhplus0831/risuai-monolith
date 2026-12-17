@@ -94,8 +94,7 @@ export type MemoryTaskHostDeps = {
  *   drain must allow for it.
  * - `redact` covers the request credentials and the embedding keys. The caller redacts what it
  *   publishes (an execution's error, a warming failure) with it.
- * - `completions` and `summarizer` are unavailable (HypaV3 uses neither); `progress` notices go
- *   nowhere (no tab); `random` is `Math.random`.
+ * - `progress` notices go nowhere (no tab); `random` is `Math.random`.
  */
 export function createMemoryTaskHost(arg: {
     scope: JobScope;
@@ -187,10 +186,6 @@ export function createMemoryTaskHost(arg: {
     };
 
     const jobId = `memory-${randomUUID()}`;
-    const unavailable = (name: string) => async (): Promise<never> => {
-        live();
-        throw new Error(`${name} is not available to a memory task`);
-    };
     const noInlay = async (): Promise<never> => {
         throw new Error("A memory task stores no inlay");
     };
@@ -254,8 +249,6 @@ export function createMemoryTaskHost(arg: {
                 }
                 return response.type === "fail" ? { ...response, result: redact(response.result) } : response;
             }),
-        completions: unavailable("openai-completions"),
-        summarizer: unavailable("The local summarizer"),
         embeddings: embeddingEnv,
         sharedScriptCache: deps.sharedScriptCache,
         regex: (op, opts) => fenced(() => untilAborted(deps.scriptWorkers.regex(op, opts), signal)),

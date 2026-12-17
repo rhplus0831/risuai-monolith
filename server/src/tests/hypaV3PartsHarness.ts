@@ -68,7 +68,6 @@ export function hostOf(scenario: Scenario, world: World, options: HostOptions = 
         cache: worldCache(world),
         transformers: {
             runEmbedding: (texts, model) => world.embed(texts, model),
-            runSummarizer: async () => "",
             runImageCaption: async () => "",
             runTextGeneration: async () => "",
             dispose: async () => {},
@@ -88,8 +87,6 @@ export function hostOf(scenario: Scenario, world: World, options: HostOptions = 
             await options.hold?.(index);
             return answer;
         },
-        completions: (body) => world.completions(body),
-        summarizer: (text) => world.summarizer(text),
         embeddings,
         sharedScriptCache: createSharedScriptCache(),
         regex: async (op) => runRegexOp(op),

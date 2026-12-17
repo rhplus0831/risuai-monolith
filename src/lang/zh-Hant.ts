@@ -1218,7 +1218,6 @@ export const languageChineseTraditional = {
     customModels: "自訂模型",
     igpPrompt: "IGP 提示詞",
     useTokenizerCaching: "使用 Tokenizer 快取",
-    hypaMemoryV2Modal: "Hypa V2 視窗",
     hypaMemoryV3Modal: "Hypa V3 視窗",
     promptInfoInsideChat: "將提示詞資訊儲存至對話",
     promptTextInfoInsideChat: "將提示詞文字儲存至對話",

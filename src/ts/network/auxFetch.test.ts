@@ -193,7 +193,7 @@ describe("auxFetch", () => {
         expect(request.init.headers!["Content-Type"]).toBe("application/octet-stream");
         expect(deps.addFetchLog.mock.calls.at(-1)![0]).toMatchObject({ body: '{"a":1}' });
 
-        await auxFetch("openai-completions", "https://api.openai.com/v1/completions", { body: { prompt: "p" } });
+        await auxFetch("openai-embeddings", "https://api.openai.com/v1/embeddings", { body: { input: "p" } });
         request = sent()!;
         // The method defaults to POST; a JSON body gets its content type when the caller set none.
         expect(request.init.method).toBe("POST");

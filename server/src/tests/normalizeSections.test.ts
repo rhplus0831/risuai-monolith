@@ -880,4 +880,39 @@ describe("memoryTranslateMedia", () => {
         expect(normalizeMemoryTranslateMedia({ NAIImgConfig: v4 }).NAIImgConfig).toEqual(v4);
         expectIdempotent(normalizeMemoryTranslateMedia, { NAIImgConfig: { width: 1 } });
     });
+
+    it("drops the 14 retired global memory fields from memoryTranslateMedia and ui while keeping hypaModel", () => {
+        const retiredMedia = {
+            supaMemoryPrompt: "legacy prompt",
+            supaModelType: "subModel",
+            hypaMemory: true,
+            hypav2: true,
+            removePunctuationHypa: false,
+            maxSupaChunkSize: 800,
+            hanuraiTokens: 500,
+            hanuraiSplit: true,
+            hanuraiEnable: true,
+            hypaAllocatedTokens: 2000,
+            hypaChunkSize: 1500,
+            hypaV3: true,
+        };
+        const media = normalizeMemoryTranslateMedia(deepFreeze({ ...retiredMedia, hypaModel: "openai3small" }));
+        expect(media.hypaModel).toBe("openai3small");
+        for (const key of Object.keys(retiredMedia)) {
+            expect(Object.hasOwn(media, key), key).toBe(false);
+            expect(DROPPED_FIELDS).toContain(key);
+            expect(SECTION_FIELDS.memoryTranslateMedia).not.toContain(key);
+        }
+        expectIdempotent(normalizeMemoryTranslateMedia, { ...retiredMedia, hypaModel: "openai3small" });
+
+        const retiredUi = { memoryAlgorithmType: "structuredMemory", showMenuHypaMemoryModal: true };
+        const ui = normalizeUi(deepFreeze({ ...retiredUi, language: "ko" }));
+        expect(ui.language).toBe("ko");
+        for (const key of Object.keys(retiredUi)) {
+            expect(Object.hasOwn(ui, key), key).toBe(false);
+            expect(DROPPED_FIELDS).toContain(key);
+            expect(SECTION_FIELDS.ui).not.toContain(key);
+        }
+        expectIdempotent(normalizeUi, { ...retiredUi, language: "ko" });
+    });
 });

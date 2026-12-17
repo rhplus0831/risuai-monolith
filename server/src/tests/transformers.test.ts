@@ -303,9 +303,9 @@ describe("the queue", () => {
     it("refuses immediately when queued and active tasks reach the count limit", async () => {
         vi.useFakeTimers();
         const { service, workers } = harness({ maxQueuedTasks: 2 });
-        const active = track(service.runSummarizer("active"));
-        const queued = track(service.runSummarizer("queued"));
-        const refused = track(service.runSummarizer("refused"));
+        const active = track(service.runImageCaption("active"));
+        const queued = track(service.runImageCaption("queued"));
+        const refused = track(service.runImageCaption("refused"));
         await vi.advanceTimersByTimeAsync(0);
 
         expect(active.status).toBe("pending");
@@ -315,7 +315,7 @@ describe("the queue", () => {
         expect(workers[0].sent).toHaveLength(1);
 
         workers[0].answer({ ok: true, text: "first" });
-        const later = track(service.runSummarizer("later"));
+        const later = track(service.runImageCaption("later"));
         await vi.advanceTimersByTimeAsync(0);
         expect(active.value).toBe("first");
         expect(later.status).toBe("pending");
@@ -330,7 +330,6 @@ describe("the queue", () => {
         vi.useFakeTimers();
         const texts = ["가", "bb"];
         const embeddingModel = "embed";
-        const summary = "요약";
         const dataUrl = "data:image/png;base64,AA==";
         const prompt = "go";
         const generationModel = "gen";
@@ -338,28 +337,26 @@ describe("the queue", () => {
         const maxQueuedBytes =
             texts.join("").length +
             embeddingModel.length +
-            summary.length +
             dataUrl.length +
             prompt.length +
             generationModel.length +
             JSON.stringify(config).length;
         const { service, workers, attempts } = harness({ maxQueuedTasks: 8, maxQueuedBytes });
-        const oversized = track(service.runSummarizer("x".repeat(maxQueuedBytes + 1)));
+        const oversized = track(service.runImageCaption("x".repeat(maxQueuedBytes + 1)));
         await vi.advanceTimersByTimeAsync(0);
         expect(oversized.error).toBeInstanceOf(TransformersQueueFullError);
         expect(oversized.error).toMatchObject({ reason: "queueFull", message: "Local model queue is full" });
         expect(attempts()).toBe(0);
 
-        const active = track(service.runSummarizer("busy"));
+        const active = track(service.runImageCaption("busy"));
         const queued = [
             track(service.runEmbedding(texts, embeddingModel)),
-            track(service.runSummarizer(summary)),
             track(service.runImageCaption(dataUrl)),
             track(service.runTextGeneration(prompt, generationModel, config)),
         ];
-        const refused = track(service.runSummarizer("x"));
+        const refused = track(service.runImageCaption("x"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(queued.map((task) => task.status)).toEqual(["pending", "pending", "pending", "pending"]);
+        expect(queued.map((task) => task.status)).toEqual(["pending", "pending", "pending"]);
         expect(refused.error).toBeInstanceOf(TransformersQueueFullError);
         expect(refused.error).toMatchObject({ reason: "queueFull", message: "Local model queue is full" });
 
@@ -369,18 +366,18 @@ describe("the queue", () => {
         }
         await vi.advanceTimersByTimeAsync(0);
         expect(active.status).toBe("resolved");
-        expect(queued.map((task) => task.status)).toEqual(["resolved", "resolved", "resolved", "resolved"]);
-        expect(workers[0].sent).toHaveLength(5);
+        expect(queued.map((task) => task.status)).toEqual(["resolved", "resolved", "resolved"]);
+        expect(workers[0].sent).toHaveLength(4);
     });
 
     it("releases queued task count and payload capacity on abort so another task is admitted", async () => {
         vi.useFakeTimers();
         const { service, workers } = harness({ maxQueuedTasks: 2, maxQueuedBytes: 6 });
-        const active = track(service.runSummarizer("active"));
+        const active = track(service.runImageCaption("active"));
         const controller = new AbortController();
-        const queued = track(service.runSummarizer("queued", controller.signal));
+        const queued = track(service.runImageCaption("queued", controller.signal));
         controller.abort(new Error("cancel queued"));
-        const later = track(service.runSummarizer("later!"));
+        const later = track(service.runImageCaption("later!"));
         await vi.advanceTimersByTimeAsync(0);
 
         expect(queued).toMatchObject({ status: "rejected", value: "cancel queued" });
@@ -389,8 +386,8 @@ describe("the queue", () => {
         expect(workers[0].kills).toBe(0);
         workers[0].answer({ ok: true, text: "first" });
         expect(workers[0].sent.map(({ task }) => task)).toEqual([
-            { kind: "summarize", text: "active" },
-            { kind: "summarize", text: "later!" },
+            { kind: "caption", dataUrl: "active" },
+            { kind: "caption", dataUrl: "later!" },
         ]);
         workers[0].answer({ ok: true, text: "last" });
         await vi.advanceTimersByTimeAsync(0);
@@ -401,14 +398,14 @@ describe("the queue", () => {
     it("releases queued payload capacity at dispatch while the dispatched task is still running", async () => {
         vi.useFakeTimers();
         const { service, workers } = harness({ maxQueuedTasks: 3, maxQueuedBytes: 6 });
-        const active = track(service.runSummarizer("active"));
-        const queued = track(service.runSummarizer("queued"));
-        const refused = track(service.runSummarizer("later!"));
+        const active = track(service.runImageCaption("active"));
+        const queued = track(service.runImageCaption("queued"));
+        const refused = track(service.runImageCaption("later!"));
         await vi.advanceTimersByTimeAsync(0);
         expect(refused.error).toBeInstanceOf(TransformersQueueFullError);
 
         workers[0].answer({ ok: true, text: "first" });
-        const later = track(service.runSummarizer("later!"));
+        const later = track(service.runImageCaption("later!"));
         await vi.advanceTimersByTimeAsync(0);
         expect(active.value).toBe("first");
         expect(queued.status).toBe("pending");
@@ -429,8 +426,8 @@ describe("the queue", () => {
             queueWaitMs: 50,
             taskTimeoutMs: 200,
         });
-        const active = track(service.runSummarizer("active"));
-        const queued = track(service.runSummarizer("queued"));
+        const active = track(service.runImageCaption("active"));
+        const queued = track(service.runImageCaption("queued"));
         await vi.advanceTimersByTimeAsync(49);
         expect(queued.status).toBe("pending");
         await vi.advanceTimersByTimeAsync(1);
@@ -445,9 +442,9 @@ describe("the queue", () => {
         expect(workers[0].kills).toBe(0);
         expect(workers[0].sent).toHaveLength(1);
 
-        const later = track(service.runSummarizer("later!"));
+        const later = track(service.runImageCaption("later!"));
         workers[0].answer({ ok: true, text: "first" });
-        expect(workers[0].sent[1].task).toEqual({ kind: "summarize", text: "later!" });
+        expect(workers[0].sent[1].task).toEqual({ kind: "caption", dataUrl: "later!" });
         workers[0].answer({ ok: true, text: "last" });
         await vi.advanceTimersByTimeAsync(0);
         expect(active.value).toBe("first");
@@ -457,11 +454,11 @@ describe("the queue", () => {
     it("gives a task its full runtime timeout after dispatch even after waiting in the queue", async () => {
         vi.useFakeTimers();
         const { service, workers } = harness({ taskTimeoutMs: 100, queueWaitMs: 200 });
-        const active = track(service.runSummarizer("active"));
-        const queued = track(service.runSummarizer("queued"));
+        const active = track(service.runImageCaption("active"));
+        const queued = track(service.runImageCaption("queued"));
         await vi.advanceTimersByTimeAsync(60);
         workers[0].answer({ ok: true, text: "first" });
-        expect(workers[0].sent[1].task).toEqual({ kind: "summarize", text: "queued" });
+        expect(workers[0].sent[1].task).toEqual({ kind: "caption", dataUrl: "queued" });
 
         await vi.advanceTimersByTimeAsync(99);
         expect(active.value).toBe("first");
@@ -475,7 +472,6 @@ describe("the queue", () => {
     it("runs one task at a time in order on one process, holding it only while busy, and answers each kind", async () => {
         const { service, workers, attempts } = harness();
         const embed = track(service.runEmbedding(["a", "b"], "Xenova/all-MiniLM-L6-v2"));
-        const summary = track(service.runSummarizer("long text"));
         const caption = track(service.runImageCaption("data:image/png;base64,AA=="));
         const generated = track(service.runTextGeneration("prompt", "Xenova/opt-350m", { temperature: 0.5 }));
         await tick();
@@ -493,16 +489,12 @@ describe("the queue", () => {
         ]);
         // The next task went out only after the answer, on the same process.
         expect(worker.sent).toHaveLength(2);
-        expect(worker.sent[1].task).toEqual({ kind: "summarize", text: "long text" });
+        expect(worker.sent[1].task).toEqual({ kind: "caption", dataUrl: "data:image/png;base64,AA==" });
         expect(worker.sent[1].id).not.toBe(worker.sent[0].id);
-        worker.answer({ ok: true, text: "a summary" });
-        await tick();
-        expect(summary.value).toBe("a summary");
-        expect(worker.sent[2].task).toEqual({ kind: "caption", dataUrl: "data:image/png;base64,AA==" });
         worker.answer({ ok: true, text: "a cat" });
         await tick();
         expect(caption.value).toBe("a cat");
-        expect(worker.sent[3].task).toEqual({
+        expect(worker.sent[2].task).toEqual({
             kind: "generate",
             text: "prompt",
             model: "Xenova/opt-350m",
@@ -521,12 +513,12 @@ describe("the queue", () => {
         const { service, workers, attempts } = harness();
         const gone = new AbortController();
         gone.abort(new Error("already"));
-        await expect(service.runSummarizer("x", gone.signal)).rejects.toThrow("already");
+        await expect(service.runImageCaption("x", gone.signal)).rejects.toThrow("already");
         expect(attempts()).toBe(0);
-        const first = track(service.runSummarizer("first"));
+        const first = track(service.runImageCaption("first"));
         const queued = new AbortController();
-        const second = track(service.runSummarizer("second", queued.signal));
-        const third = track(service.runSummarizer("third"));
+        const second = track(service.runImageCaption("second", queued.signal));
+        const third = track(service.runImageCaption("third"));
         await tick();
         queued.abort(new Error("changed my mind"));
         await tick();
@@ -536,7 +528,7 @@ describe("the queue", () => {
         await tick();
         expect(first.value).toBe("1");
         // The third followed the first directly: the second was never sent.
-        expect(worker.sent.map((m) => (m.task as { text: string }).text)).toEqual(["first", "third"]);
+        expect(worker.sent.map((m) => (m.task as { dataUrl: string }).dataUrl)).toEqual(["first", "third"]);
         worker.answer({ ok: true, text: "3" });
         await tick();
         expect(third.value).toBe("3");
@@ -546,7 +538,7 @@ describe("the queue", () => {
     it("a failed task does not affect the next, which runs on the same process", async () => {
         const { service, workers, attempts } = harness();
         const first = track(service.runEmbedding(["a"], "m"));
-        const second = track(service.runSummarizer("ok"));
+        const second = track(service.runImageCaption("ok"));
         await tick();
         workers[0].answer({ ok: false, error: "model file missing" });
         await tick();
@@ -563,8 +555,8 @@ describe("killing the process", () => {
     it("an abort while running kills the process, and the next task starts a new one only once the killed one is gone", async () => {
         const { service, workers, attempts } = harness({ kill: "deferred" });
         const running = new AbortController();
-        const first = track(service.runSummarizer("first", running.signal));
-        const second = track(service.runSummarizer("second"));
+        const first = track(service.runImageCaption("first", running.signal));
+        const second = track(service.runImageCaption("second"));
         await tick();
         running.abort(new Error("stop it"));
         await tick(5);
@@ -581,7 +573,7 @@ describe("killing the process", () => {
         workers[0].finishKill();
         await tick();
         expect(attempts()).toBe(2);
-        expect(workers[1].sent[0].task).toEqual({ kind: "summarize", text: "second" });
+        expect(workers[1].sent[0].task).toEqual({ kind: "caption", dataUrl: "second" });
         workers[1].answer({ ok: true, text: "2" });
         await tick();
         expect(second.value).toBe("2");
@@ -593,7 +585,7 @@ describe("killing the process", () => {
         vi.useFakeTimers();
         const { service, workers, attempts } = harness({ taskTimeoutMs: 20 });
         const slow = track(service.runImageCaption("data:,"));
-        const next = track(service.runSummarizer("next"));
+        const next = track(service.runImageCaption("next"));
         await vi.advanceTimersByTimeAsync(20);
         expect(slow).toMatchObject({ status: "rejected", value: "The local model took too long" });
         expect(workers[0].kills).toBe(1);
@@ -605,8 +597,8 @@ describe("killing the process", () => {
 
     it("a crash fails the running task and the next task forks again; a process that exits while idle is replaced too", async () => {
         const { service, workers, attempts } = harness();
-        const first = track(service.runSummarizer("first"));
-        const second = track(service.runSummarizer("second"));
+        const first = track(service.runImageCaption("first"));
+        const second = track(service.runImageCaption("second"));
         await tick();
         workers[0].exit("The model worker exited (SIGSEGV)");
         await tick();
@@ -617,7 +609,7 @@ describe("killing the process", () => {
         expect(second.value).toBe("2");
         // Idle, the process goes away on its own: the next task starts another.
         workers[1].exit("The model worker exited (0)");
-        const third = track(service.runSummarizer("third"));
+        const third = track(service.runImageCaption("third"));
         await tick();
         expect(attempts()).toBe(3);
         workers[2].answer({ ok: true, text: "3" });
@@ -629,14 +621,14 @@ describe("killing the process", () => {
     it("a process that never started fails its task, also when that task was aborted meanwhile, and the queue goes on", async () => {
         const { service, workers, attempts } = harness({ neverStartOn: [1] });
         const aborting = new AbortController();
-        const first = track(service.runSummarizer("first", aborting.signal));
-        const second = track(service.runSummarizer("second"));
+        const first = track(service.runImageCaption("first", aborting.signal));
+        const second = track(service.runImageCaption("second"));
         aborting.abort(new Error("cancel before the spawn error"));
         await tick(5);
         expect(first).toMatchObject({ status: "rejected", value: "cancel before the spawn error" });
         // The second was not stranded: a new process serves it.
         expect(attempts()).toBe(2);
-        expect(workers[1].sent[0].task).toEqual({ kind: "summarize", text: "second" });
+        expect(workers[1].sent[0].task).toEqual({ kind: "caption", dataUrl: "second" });
         workers[1].answer({ ok: true, text: "2" });
         await tick();
         expect(second.value).toBe("2");
@@ -644,10 +636,10 @@ describe("killing the process", () => {
 
     it("a synchronous spawn failure fails the task it was for, and each queued task is tried in turn", async () => {
         const { service, workers, attempts } = harness({ throwOn: [2, 3] });
-        const a = track(service.runSummarizer("a"));
-        const b = track(service.runSummarizer("b"));
-        const c = track(service.runSummarizer("c"));
-        const d = track(service.runSummarizer("d"));
+        const a = track(service.runImageCaption("a"));
+        const b = track(service.runImageCaption("b"));
+        const c = track(service.runImageCaption("c"));
+        const d = track(service.runImageCaption("d"));
         await tick();
         workers[0].exit("The model worker exited (1)");
         await tick(5);
@@ -663,8 +655,8 @@ describe("killing the process", () => {
 
     it("an error of a live process fails its task and kills it; nothing starts until it is gone", async () => {
         const { service, workers, attempts } = harness({ kill: "deferred" });
-        const first = track(service.runSummarizer("first"));
-        const second = track(service.runSummarizer("second"));
+        const first = track(service.runImageCaption("first"));
+        const second = track(service.runImageCaption("second"));
         await tick();
         workers[0].listeners.fault!("The model worker failed: write EPIPE");
         await tick(5);
@@ -683,8 +675,8 @@ describe("killing the process", () => {
     it("a kill that is refused ends the service: the queue and later tasks fail, no second process starts, dispose settles", async () => {
         const { service, workers, attempts } = harness({ kill: "reject" });
         const running = new AbortController();
-        const first = track(service.runSummarizer("first", running.signal));
-        const second = track(service.runSummarizer("second"));
+        const first = track(service.runImageCaption("first", running.signal));
+        const second = track(service.runImageCaption("second"));
         await tick();
         running.abort(new Error("stop"));
         await tick(5);
@@ -693,7 +685,7 @@ describe("killing the process", () => {
             status: "rejected",
             value: "The local model process could not be stopped; local models are unavailable",
         });
-        await expect(service.runSummarizer("later")).rejects.toThrow("could not be stopped");
+        await expect(service.runImageCaption("later")).rejects.toThrow("could not be stopped");
         expect(attempts()).toBe(1);
         expect(workers[0].kills).toBe(1);
         await expect(service.dispose()).resolves.toBeUndefined();
@@ -703,13 +695,13 @@ describe("killing the process", () => {
         // The clock moves only when the test moves it, so a stall cannot pass the idle time early.
         vi.useFakeTimers();
         const { service, workers, attempts } = harness({ idleMs: 30 });
-        const first = track(service.runSummarizer("first"));
+        const first = track(service.runImageCaption("first"));
         await vi.advanceTimersByTimeAsync(0);
         workers[0].answer({ ok: true, text: "1" });
         await vi.advanceTimersByTimeAsync(0);
         expect(first.value).toBe("1");
         // A task within the idle time keeps the process.
-        const second = track(service.runSummarizer("second"));
+        const second = track(service.runImageCaption("second"));
         await vi.advanceTimersByTimeAsync(15);
         workers[0].answer({ ok: true, text: "2" });
         await vi.advanceTimersByTimeAsync(0);
@@ -718,7 +710,7 @@ describe("killing the process", () => {
         await vi.advanceTimersByTimeAsync(50);
         expect(workers[0].kills).toBe(1);
         expect(workers[0].alive).toBe(false);
-        const third = track(service.runSummarizer("third"));
+        const third = track(service.runImageCaption("third"));
         await vi.advanceTimersByTimeAsync(0);
         expect(attempts()).toBe(2);
         workers[1].answer({ ok: true, text: "3" });
@@ -730,8 +722,8 @@ describe("killing the process", () => {
 describe("dispose", () => {
     it("rejects the queued and the running task, waits for the process to be gone, and refuses later tasks", async () => {
         const { service, workers } = harness({ kill: "deferred" });
-        const first = track(service.runSummarizer("first"));
-        const second = track(service.runSummarizer("second"));
+        const first = track(service.runImageCaption("first"));
+        const second = track(service.runImageCaption("second"));
         await tick();
         const disposing = track(service.dispose());
         await tick(5);
@@ -742,14 +734,14 @@ describe("dispose", () => {
         workers[0].finishKill();
         await tick();
         expect(disposing.status).toBe("resolved");
-        await expect(service.runSummarizer("late")).rejects.toThrow("The server is shutting down");
+        await expect(service.runImageCaption("late")).rejects.toThrow("The server is shutting down");
         await expect(service.dispose()).resolves.toBeUndefined();
     });
 
     it("waits for a kill that was already pending when it was called", async () => {
         const { service, workers, attempts } = harness({ kill: "deferred" });
         const running = new AbortController();
-        const first = track(service.runSummarizer("first", running.signal));
+        const first = track(service.runImageCaption("first", running.signal));
         await tick();
         running.abort(new Error("stop"));
         await tick(5);
@@ -774,7 +766,7 @@ describe("the real worker process", () => {
         vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS ?? ""} --import=data:text/javascript,${preload}`);
         const service = createTransformers({ cacheDir, network: "none" });
         try {
-            await expect(service.runSummarizer("A short summary input.")).rejects.toThrow(
+            await expect(service.runImageCaption("data:image/png;base64,AA==")).rejects.toThrow(
                 "Model worker: outbound request refused",
             );
         } finally {
@@ -846,13 +838,13 @@ describe("the real worker process", () => {
                 },
             });
             services.push(service);
-            expect(await service.runSummarizer("unused")).toBe("");
+            expect(await service.runImageCaption("unused")).toBe("");
             expect(forked).toHaveLength(1);
             expect(forked[0].pid()).toBeGreaterThan(0);
             // Idle past the limit: killed (a process that is never killed fails on the test's timeout).
             await forked[0].exited;
             expect(forked[0].signal()).toBe("SIGKILL");
-            expect(await service.runSummarizer("unused again")).toBe("");
+            expect(await service.runImageCaption("unused again")).toBe("");
             expect(forked).toHaveLength(2);
             expect(forked[1].pid()).not.toBe(forked[0].pid());
             await service.dispose();

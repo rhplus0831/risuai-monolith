@@ -298,7 +298,6 @@ it.each([
     ["omitUserMessages", "omit-user-messages", "omitUserMessagesHelp", false],
     ["chapterAuto", "chapter-auto", "chapterAutoHelp", false],
 ] as const)("writes %s only in the selected preset when its checkbox is toggled", (key, attribute, help, initial) => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     change(selectWith("first"), "second");
     const wrapper = target.querySelector(`[data-structured-memory-${attribute}]`);
@@ -315,7 +314,6 @@ it.each([
 });
 
 it("seeds fine-tuning only on the preset that requested defaults before a preset switch", async () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     let answer!: (response: Response) => void;
     let startRead!: () => void;
     const pending = new Promise<Response>((resolve) => (answer = resolve));
@@ -355,7 +353,6 @@ it("seeds fine-tuning only on the preset that requested defaults before a preset
 });
 
 it("enables key-line guidance in the selected preset when its checkbox is ticked", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     change(selectWith("first"), "second");
     expect(settings.hypaV3Presets.selectedId).toBe("second");
@@ -377,7 +374,6 @@ it("enables key-line guidance in the selected preset when its checkbox is ticked
 });
 
 it("edits highlight modes, kinds and change grade and drops a stored retract kind on the first tick", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     const preset = () => settings.hypaV3Presets.items.find((p) => p.id === "first")!.settings.structured;
     Object.assign(preset(), { highlightMode: "none", highlightKinds: ["retract"], highlightChangeGrade: 4 });
     open();
@@ -422,7 +418,6 @@ it("edits highlight modes, kinds and change grade and drops a stored retract kin
 });
 
 it("edits both screening lists by line while preserving a typed newline", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const screening = () => settings.hypaV3Presets.items[0].settings.structured.screening;
     for (const [label, key] of [
@@ -450,7 +445,6 @@ it("edits both screening lists by line while preserving a typed newline", () => 
 });
 
 it("retains earlier screening phrases when editing unrelated settings", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     const preset = settings.hypaV3Presets.items[0].settings;
     const refusal = Array.from({ length: 65 }, (_, i) => `Phrase ${i}`);
     const format = ["x".repeat(257), "Last"];
@@ -468,7 +462,6 @@ it("retains earlier screening phrases when editing unrelated settings", () => {
 });
 
 it("keeps oversized screening drafts editable and the saved lists intact until corrected", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const screening = () => settings.hypaV3Presets.items[0].settings.structured.screening;
     const refusal = control(text.screeningRefusal) as HTMLTextAreaElement;
@@ -486,7 +479,6 @@ it("keeps oversized screening drafts editable and the saved lists intact until c
 });
 
 it("edits shares in auto and counts in manual, preserving both across switches", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     const split = control(text.laneSplit) as HTMLSelectElement;
@@ -573,7 +565,6 @@ it("edits shares in auto and counts in manual, preserving both across switches",
 });
 
 it("writes the flow token target and key-line event count through their count inputs", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     change(control(text.laneSplit) as HTMLSelectElement, "manual");
@@ -594,7 +585,6 @@ it("writes the flow token target and key-line event count through their count in
 });
 
 it("writes the Timeline group size only in the selected preset", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     change(selectWith("first"), "second");
     expect(settings.hypaV3Presets.selectedId).toBe("second");
@@ -609,7 +599,6 @@ it("writes the Timeline group size only in the selected preset", () => {
 });
 
 it("writes page update batching only in the selected preset and keeps its event count within 1 to 10", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     const first = settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     first.patchBatchEvents = 4;
     first.patchFlushImportant = true;
@@ -649,7 +638,6 @@ it("writes page update batching only in the selected preset and keeps its event 
 });
 
 it("edits older-turn rebuild grouping settings only in the selected preset and hides bounds when off", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     const first = settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     const second = settings.hypaV3Presets.items.find(({ id }) => id === "second")!.settings.structured;
     first.rebuildCompactOlder = true;
@@ -703,7 +691,6 @@ it("edits older-turn rebuild grouping settings only in the selected preset and h
 });
 
 it("writes the thread reminder turns only in the selected preset, 0 included", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     change(selectWith("first"), "second");
     expect(settings.hypaV3Presets.selectedId).toBe("second");
@@ -720,7 +707,6 @@ it("writes the thread reminder turns only in the selected preset, 0 included", (
 });
 
 it("stores each stage connection only on the selected preset and clears it with the first option", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     const connections = [
         ["patch", "page-writer", "Page writer"],
         ["compact", "compactor", "Compactor"],
@@ -757,7 +743,6 @@ it("stores each stage connection only on the selected preset and clears it with 
 });
 
 it("keeps a deleted stage connection selected when another stage changes", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     settings.modelProfiles.push(normalizeModelProfile({ id: "compactor", name: "Compactor", modelId: "gpt4o" }));
     const structured = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     structured().stageProfiles.patch = "retired-writer";
@@ -786,7 +771,6 @@ it("keeps a deleted stage connection selected when another stage changes", () =>
 });
 
 it("shows each lane's target against the maximum a send applies, following the shares, the split and a reduced budget", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const fmt = (value: number) => value.toLocaleString();
     const amount = (lane: string) =>
@@ -819,7 +803,6 @@ it("shows each lane's target against the maximum a send applies, following the s
 });
 
 it("draws the recent timeline from the window, the flow target and both event counts, and marks an empty part off", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const part = (name: string) =>
         [...target.querySelector(`[data-structured-memory-timeline-part="${name}"]`)!.children].map((line) =>
@@ -1024,7 +1007,6 @@ it("drops an unfinished token limit when switching presets with the same saved l
 });
 
 it("edits advanced writer settings with temperature warning and normalization", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const box = target.querySelector("[data-structured-memory-advanced-writer]")!;
     expect(box).not.toBeNull();
@@ -1058,7 +1040,6 @@ it("edits advanced writer settings with temperature warning and normalization", 
 });
 
 it("edits relationship Soft/Hard limits with dynamic auto-cap placeholder and nullable clearing", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     const softInput = () => target.querySelector<HTMLInputElement>("#structured-memory-relationshipStandingSoftChars")!;

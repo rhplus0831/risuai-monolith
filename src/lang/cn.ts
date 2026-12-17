@@ -1119,7 +1119,6 @@ export const languageChinese = {
     customModels: "自定义模型",
     igpPrompt: "IGP 提示词",
     useTokenizerCaching: "Tokenizer 缓存",
-    hypaMemoryV2Modal: "Hypa V2 模态框",
     hypaMemoryV3Modal: "Hypa V3 模态框",
     promptInfoInsideChat: "添加提示信息到聊天",
     promptTextInfoInsideChat: "添加提示文本到聊天",

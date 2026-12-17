@@ -179,12 +179,6 @@ export function contextAssembly(options: Options) {
             (async () => {
                 throw new Error("No summary request runs in these tests");
             }),
-        completions: async () => {
-            throw new Error("No completion runs in these tests");
-        },
-        summarizer: async () => {
-            throw new Error("No summarizer runs in these tests");
-        },
         embeddings: options.embeddings ?? ({ db: {} } as unknown as MemoryHost["embeddings"]),
         regex: async () => {
             throw new Error("No regex runs in these tests");

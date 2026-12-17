@@ -1189,7 +1189,6 @@ export const languageGerman = {
     customModels: "Benutzerdefinierte Modelle",
     igpPrompt: "IGP-Anweisung",
     useTokenizerCaching: "Tokenizer-Caching verwenden",
-    hypaMemoryV2Modal: "Hypa V2 Modal",
     hypaMemoryV3Modal: "Hypa V3 Modal",
     promptInfoInsideChat: "Anweisungsinformationen zum Chat hinzufügen",
     promptTextInfoInsideChat: "Anweisungstext zum Chat hinzufügen",

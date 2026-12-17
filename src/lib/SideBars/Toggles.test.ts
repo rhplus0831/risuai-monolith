@@ -71,11 +71,6 @@ beforeEach(() => {
                 chats: [{ id: "k", name: "K", note: "", localLore: [], message: [] }],
             },
         ],
-        supaModelType: "subModel",
-        hypaMemory: false,
-        hypav2: false,
-        hypaV3: false,
-        hanuraiEnable: false,
         jailbreakToggle: false,
         togglePresets: [],
     } as any);
@@ -756,9 +751,7 @@ describe("toggle preset panel", () => {
     });
 });
 
-it("selecting a character under Structured Memory's alwaysToggleOn writes no memory state", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
-    settings.memoryTranslateMedia.supaModelType = "none";
+it("selecting a character under alwaysToggleOn writes no memory state", () => {
     const preset = createHypaV3Preset("Automatic", { alwaysToggleOn: true });
     settings.hypaV3Presets.items = [preset];
     settings.hypaV3Presets.selectedId = preset.id;

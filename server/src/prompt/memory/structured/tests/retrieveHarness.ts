@@ -100,7 +100,6 @@ export function harness(vector: (text: string) => number[] = () => [1, 0]) {
         cache,
         transformers: {
             runEmbedding: unexpectedWorker,
-            runSummarizer: unexpectedWorker,
             runImageCaption: unexpectedWorker,
             runTextGeneration: unexpectedWorker,
             dispose: async () => {},

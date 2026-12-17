@@ -596,7 +596,6 @@ async function threadRetractionServer() {
         cache,
         transformers: {
             runEmbedding: unexpectedWorker,
-            runSummarizer: unexpectedWorker,
             runImageCaption: unexpectedWorker,
             runTextGeneration: unexpectedWorker,
             dispose: async () => {},

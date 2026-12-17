@@ -615,7 +615,6 @@ describe("common fact retrieval", () => {
             cache,
             transformers: {
                 runEmbedding: unexpected,
-                runSummarizer: unexpected,
                 runImageCaption: unexpected,
                 runTextGeneration: unexpected,
                 dispose: async () => {},

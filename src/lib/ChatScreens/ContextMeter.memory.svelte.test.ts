@@ -268,9 +268,8 @@ describe("the chat's memory as it is now", () => {
         expect(memoryWord()!.dataset.tone).toBe("plain");
     });
 
-    it("reports no memory when the chat leaves memoryMode unset even if legacy settings are populated", () => {
+    it("reports no memory when the chat leaves memoryMode unset", () => {
         install([reply("m1", { inputTokens: 600, maxContext: 1000 })]);
-        settings.memoryTranslateMedia.supaModelType = "subModel";
         render();
         expect(chipText()).toBe("60%");
         expect(chip()!.getAttribute("aria-label")).toBe(s.chipLabel(s.legacySummary(60)));
@@ -377,7 +376,6 @@ describe("the chat's memory as it is now", () => {
 
     it("opens the chat's memory panel for HypaV3 and Structured Memory only", async () => {
         install([reply("m1", { inputTokens: 600, maxContext: 1000 })]);
-        settings.memoryTranslateMedia.supaModelType = "subModel";
         render();
         await openPanel();
         const button = () => memoryBlock()!.querySelector<HTMLButtonElement>("[data-context-meter-memory-panel]");

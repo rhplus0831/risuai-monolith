@@ -189,7 +189,6 @@ describe("meteredDeps", () => {
         onTestFinished(() => cache.close());
         const transformers: TransformersService = {
             runEmbedding,
-            runSummarizer: async () => "",
             runImageCaption: async () => "",
             runTextGeneration: async () => "",
             dispose: async () => {},

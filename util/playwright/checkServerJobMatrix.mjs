@@ -2,7 +2,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 // Browser check for the server generation matrix: the parts the other server checks do not cover,
 // against a mock provider (an OpenAI-compatible SSE stream; a non-streamed request is a memory
 // summary) and a mock image service (OpenAI-compatible images): a send and a reroll, refusal of
-// archived-group sends, a send that summarizes with SupaMemory, a Lua button
+// archived-group sends, a send that summarizes with HypaV3, a Lua button
 // that generates an image (the inlay stored), two tabs of one chat (a send after the other tab's
 // open is not a conflict and keeps the local edit; the second tab shows the running reply's
 // checkpoint and the final reply without a reload, and its own send is refused with
@@ -24,6 +24,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
 import { pausedReply, readInitialUi, streamReply, waitForApp, watchDocument } from "./tests/smoke.mjs";
+import { createHypaV3Preset } from "../../shared/hypaV3Presets.ts";
 import { llmSecretSiblings } from "../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../shared/sections.ts";
 import {
@@ -219,6 +220,7 @@ try {
     const modelProfiles = await single("modelProfiles");
     const providers = await single("providers");
     const media = await single("memoryTranslateMedia");
+    const hypaV3Presets = await single("hypaV3Presets");
     const secrets = await single("secrets");
     const secretSiblings = llmSecretSiblings(secrets.data, SECTION_FIELDS.secrets, "secrets");
     const personas = await single("personas");
@@ -246,6 +248,7 @@ try {
     const memberB = randomUUID();
     const groupId = randomUUID();
     const memId = randomUUID();
+    const memPresetId = randomUUID();
     const imgId = randomUUID();
     const tabsId = randomUUID();
     const restoreId = randomUUID();
@@ -254,7 +257,20 @@ try {
         blank(sendId, "Send Char"),
         blank(memberA, "Member Ann"),
         blank(memberB, "Member Bo"),
-        blank(memId, "Memory Mira", { supaMemory: true }),
+        blank(memId, "Memory Mira", {
+            supaMemory: true,
+            lowLevelAccess: true,
+            triggerscript: [
+                {
+                    comment: "inline",
+                    type: "request",
+                    conditions: [],
+                    effect: [
+                        { type: "v2SetVar", indent: 0, var: "inline", operator: "=", value: "1", valueType: "value" },
+                    ],
+                },
+            ],
+        }),
         blank(imgId, "Image Ivy", {
             lowLevelAccess: true,
             firstMessage: `Greetings. <button risu-btn="img">Draw</button>`,
@@ -308,13 +324,23 @@ try {
                     baseRevision: media.revision,
                     data: {
                         ...media.data,
-                        hypaV3: false,
-                        hypav2: false,
-                        hanuraiEnable: false,
-                        hypaMemory: false,
-                        supaModelType: "subModel",
-                        supaMemoryPrompt: "Summarize this.",
                         sdProvider: "openai-compat",
+                    },
+                },
+                {
+                    kind: "hypaV3Presets",
+                    id: "main",
+                    baseRevision: hypaV3Presets.revision,
+                    data: {
+                        ...hypaV3Presets.data,
+                        items: [
+                            ...hypaV3Presets.data.items,
+                            createHypaV3Preset(
+                                "Matrix memory",
+                                { budgetMode: "ratio", summarizationPrompt: "Summarize this." },
+                                memPresetId,
+                            ),
+                        ],
                     },
                 },
                 {
@@ -358,6 +384,8 @@ try {
                                 name: "K",
                                 fmIndex: -1,
                                 ...binding,
+                                memoryMode: "hypaV3",
+                                memoryPresetId: memPresetId,
                                 message: Array.from({ length: 24 }, (_, i) => ({
                                     role: i % 2 === 0 ? "user" : "char",
                                     data: longText(i),
@@ -430,7 +458,7 @@ try {
         archivedSend,
     );
 
-    // A send that summarizes with SupaMemory.
+    // A send that summarizes with HypaV3.
     await openChar(page, memId, "Message number 23");
     requests.length = 0;
     const before = upstream.length;
@@ -439,8 +467,9 @@ try {
     chat = await waitStored(memId, (c) => c.message.at(-1)?.data === "Memory reply.", 40000);
     check(
         "memory: the summary is stored",
-        typeof chat?.supaMemoryData === "string" && chat.supaMemoryData.includes("Summary result."),
-        { supaMemoryData: chat?.supaMemoryData, last: chat?.message.at(-1)?.data },
+        Array.isArray(chat?.hypaV3Data?.summaries) &&
+            chat.hypaV3Data.summaries.some((s) => typeof s?.text === "string" && s.text.includes("Summary result.")),
+        { hypaV3Data: chat?.hypaV3Data, last: chat?.message.at(-1)?.data },
     );
     check(
         "memory: the summarizer request was not streamed and came first",

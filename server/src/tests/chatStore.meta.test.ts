@@ -3,7 +3,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
-import { mergeHypaV2Write } from "../../../shared/memory.ts";
 import { MAX_OOC_EXCHANGES, oocPrune, type OocExchange } from "../../../shared/ooc.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
@@ -196,44 +195,6 @@ describe("job memory writes", () => {
             .chats[0];
         expect(refused).toMatchObject({ memoryRefused: true, revision: summary.revision });
         expect(chat(store, "k")!.data).toMatchObject({ hypaV2Data: fresh, supaMemoryData: "Job summary" });
-    });
-
-    it("preserves a retained HypaV2 chunk edit when the job writes memory second", () => {
-        const store = openMemoryStore();
-        stores.push(store);
-        const original = hypaMemory("Original chunk");
-        const base = store.applyChanges({
-            chats: [group("k", seed(store).chat, [{ op: "meta", set: { hypaV2Data: original } }])],
-        }).chats[0].revision;
-        const corrected = hypaMemory("Corrected chunk");
-        store.applyChanges({
-            chats: [
-                group("k", base, [{ op: "meta", set: { hypaV2Data: corrected, supaMemoryData: "Manual summary" } }]),
-            ],
-        });
-
-        const merged = mergeHypaV2Write(
-            original,
-            hypaMemory("Original chunk", "New chunk"),
-            chat(store, "k")!.data.hypaV2Data,
-        );
-        expect(merged).not.toBeNull();
-        expect(
-            store.applyChanges(
-                {
-                    chats: [
-                        group("k", base, [
-                            { op: "meta", set: { hypaV2Data: merged!, supaMemoryData: "Computed summary" } },
-                        ]),
-                    ],
-                },
-                { jobToken: "memory-job" },
-            ).chats[0].memoryRefused,
-        ).toBeUndefined();
-        expect(chat(store, "k")!.data).toMatchObject({
-            hypaV2Data: hypaMemory("Corrected chunk", "New chunk"),
-            supaMemoryData: "Computed summary",
-        });
     });
 
     it("opens a pre-stamp database and preserves refusal boundaries across restart, rollback, and restore", async () => {

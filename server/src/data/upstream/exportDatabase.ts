@@ -85,7 +85,7 @@ import { collectUpstreamAssetReferences } from "./assetReferences.ts";
  *   character fields; inlays and device-local plugin storage are left out and counted.
  * - Structured memory: a structured chat's `hypaV3Data` is the projection of its records, unsealed:
  *   upstream restores plain HypaV3 data, and a re-import here takes it as real. A chat is structured
- *   by the rule of a tab's read: its mode and snapshot settings resolve to Structured Memory, it has
+ *   by the rule of a tab's read: its mode resolves to Structured Memory, it has
  *   at least one event, and no stored value with summaries, which wins.
  *
  * Every left-out or reshaped item is reported (`shared/upstreamExportReport.ts`). The rows are parsed
@@ -513,6 +513,8 @@ export function buildUpstreamDatabase(
     db.formatversion = 5;
 
     const characters = db.characters as Root[];
+    db.hypaV3 = characters.some((entry) => Boolean(entry.supaMemory));
+    db.supaModelType = "none";
     report.counts.characters = characters.length;
     report.counts.groups = characters.filter((entry) => entry.type === "group").length;
     report.counts.chats = characters.reduce((sum, entry) => sum + (entry.chats as Chat[]).length, 0);
