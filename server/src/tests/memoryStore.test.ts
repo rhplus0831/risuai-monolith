@@ -777,8 +777,9 @@ it("drops sealed fields from creates, replacements and stale metadata writes whi
 it("drops a real hypaV3Data a replay or stale tab writes while the projection owns the field, and keeps one HypaV3 owns", () => {
     const { store } = fileStore();
     seed(store);
-    const ui = kinds.get("ui")!;
-    store.put(ui, "main", { memoryAlgorithmType: "structuredMemory" }, store.get(ui, "main")!.revision);
+    store.applyChanges({
+        chats: [group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode: "structuredMemory" } }])],
+    });
     write(store, contents(store).revision, { events: records(["event"]).events });
     const real = { summaries: [{ text: "Replayed HypaV3", chatMemos: [], isImportant: false }] };
     const options = { memoryProjection: true, chats: [{ characterId: "c", id: "k" }] };
@@ -792,7 +793,10 @@ it("drops a real hypaV3Data a replay or stale tab writes while the projection ow
     store.applyChanges({
         chats: [
             group(store.chatRevision("c", "k"), [
-                { op: "replace", chat: { ...chat, hypaV3Data: real, note: "Replaced" } },
+                {
+                    op: "replace",
+                    chat: { ...chat, memoryMode: "structuredMemory", hypaV3Data: real, note: "Replaced" },
+                },
             ]),
         ],
     });
@@ -802,18 +806,34 @@ it("drops a real hypaV3Data a replay or stale tab writes while the projection ow
     // A chat with no event rows takes the value: it is what the adoption choice is about.
     seed(store, "d");
     store.applyChanges({
-        chats: [group(store.chatRevision("d", "k"), [{ op: "meta", set: { hypaV3Data: real } }], "d")],
+        chats: [
+            group(
+                store.chatRevision("d", "k"),
+                [{ op: "meta", set: { memoryMode: "structuredMemory", hypaV3Data: real } }],
+                "d",
+            ),
+        ],
     });
     expect(store.readChatSource("d", "k").data!.hypaV3Data).toEqual(real);
     // A create is a new chat, so its summaries stay for adoption, and HypaV3 then owns the field.
-    store.applyChanges({ chats: [group(null, [{ op: "create", chat: { ...chat, hypaV3Data: real } }], "c", "owned")] });
+    store.applyChanges({
+        chats: [
+            group(
+                null,
+                [{ op: "create", chat: { ...chat, memoryMode: "structuredMemory", hypaV3Data: real } }],
+                "c",
+                "owned",
+            ),
+        ],
+    });
     const later = { summaries: [{ text: "Later HypaV3", chatMemos: [], isImportant: false }] };
     store.applyChanges({
         chats: [group(store.chatRevision("c", "owned"), [{ op: "meta", set: { hypaV3Data: later } }], "c", "owned")],
     });
     expect(store.readChatSource("c", "owned").data!.hypaV3Data).toEqual(later);
-    store.put(ui, "main", { memoryAlgorithmType: "hypaV3" }, store.get(ui, "main")!.revision);
-    store.applyChanges({ chats: [group(store.chatRevision("c", "k"), [{ op: "meta", set: { hypaV3Data: real } }])] });
+    store.applyChanges({
+        chats: [group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode: "hypaV3", hypaV3Data: real } }])],
+    });
     expect(store.readChatSource("c", "k").data!.hypaV3Data).toEqual(real);
 });
 
@@ -1029,8 +1049,12 @@ it("charges event bytes to budgeted chat and collection reads", () => {
     const { store } = fileStore();
     seed(store);
     seed(store, "d");
-    const ui = kinds.get("ui")!;
-    store.put(ui, "main", { memoryAlgorithmType: "structuredMemory" }, store.get(ui, "main")!.revision);
+    store.applyChanges({
+        chats: [
+            group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode: "structuredMemory" } }], "c"),
+            group(store.chatRevision("d", "k"), [{ op: "meta", set: { memoryMode: "structuredMemory" } }], "d"),
+        ],
+    });
     const large = records(["large"], "Short summary").events[0];
     large.keyLines = [{ speaker: "Character", text: "x".repeat(16_000) }];
     write(store, contents(store, "d").revision, { events: [large] }, "d");
@@ -1059,11 +1083,10 @@ it("charges event bytes to budgeted chat and collection reads", () => {
 it("checks ordered projection revisions without messages and answers null under another algorithm", () => {
     const { store, db } = fileStore();
     seed(store);
-    const ui = kinds.get("ui")!;
-    store.put(ui, "main", { memoryAlgorithmType: "structuredMemory" }, store.get(ui, "main")!.revision);
     store.applyChanges({
         chats: [
-            group(null, [{ op: "create", chat }], "c", "empty"),
+            group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode: "structuredMemory" } }], "c"),
+            group(null, [{ op: "create", chat: { ...chat, memoryMode: "structuredMemory" } }], "c", "empty"),
             group(
                 null,
                 [
@@ -1071,6 +1094,7 @@ it("checks ordered projection revisions without messages and answers null under 
                         op: "create",
                         chat: {
                             ...chat,
+                            memoryMode: "structuredMemory",
                             hypaV3Data: { summaries: [{ text: "Real", chatMemos: [], isImportant: false }] },
                         },
                     },
@@ -1098,7 +1122,9 @@ it("checks ordered projection revisions without messages and answers null under 
     }
     expect(store.memory.readProjectionRevisions(refs)).toEqual([null, expected, null, null, expected]);
     expect(accessed.filter((sql) => /\bmessages\b/.test(sql))).toEqual([]);
-    store.put(ui, "main", { memoryAlgorithmType: "hypaV3" }, store.get(ui, "main")!.revision);
+    store.applyChanges({
+        chats: [group(store.chatRevision("c", "k"), [{ op: "meta", set: { memoryMode: "hypaV3" } }], "c")],
+    });
     accessed.length = 0;
     expect(store.memory.readProjectionRevisions(refs)).toEqual(refs.map(() => null));
     expect(accessed.filter((sql) => /\bmessages\b/.test(sql))).toEqual([]);

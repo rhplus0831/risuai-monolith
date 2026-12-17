@@ -228,6 +228,7 @@ type StoreOptions = {
     providerUrl?: string;
     /** The owner `c`'s record over its defaults. */
     owner?: Record<string, unknown>;
+    memoryMode?: "hypaV3" | "structuredMemory" | null;
 };
 
 export const m = (id: string, data: string, role: "user" | "char"): Message => ({ chatId: id, role, data });
@@ -330,6 +331,7 @@ export function openStore(options: StoreOptions = {}) {
         },
         null,
     );
+    const chatMemoryModeValue = options.memoryMode === undefined ? "hypaV3" : options.memoryMode;
     const binding = { modelPresetId, promptPresetId: presetId, bindedPersona: personaId };
     store.applyChanges({
         chats: CHATS.map((chatId) => ({
@@ -339,7 +341,14 @@ export function openStore(options: StoreOptions = {}) {
             ops: [
                 {
                     op: "create" as const,
-                    chat: { id: chatId, name: chatId, fmIndex: -1, message: MESSAGES(), ...binding },
+                    chat: {
+                        id: chatId,
+                        name: chatId,
+                        fmIndex: -1,
+                        message: MESSAGES(),
+                        ...binding,
+                        ...(chatMemoryModeValue ? { memoryMode: chatMemoryModeValue } : {}),
+                    },
                 },
             ],
         })),
@@ -633,9 +642,9 @@ export function bindMemoryConnection(t: Harness, modelId = "reverse_proxy", extr
 
 type WriterCall = Parameters<StructuredMemoryWriter>[0];
 const structuredHarness = (options: HarnessOptions = {}) => {
-    const t = harness({
+    return harness({
         ...options,
-        memorySection: { hypaV3: false, ...options.memorySection },
+        memoryMode: options.memoryMode === undefined ? "structuredMemory" : options.memoryMode,
         hypaSettings: {
             ...options.hypaSettings,
             structured: {
@@ -645,8 +654,6 @@ const structuredHarness = (options: HarnessOptions = {}) => {
             },
         },
     });
-    t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "structuredMemory" }));
-    return t;
 };
 const writerInput = (t: Harness, confirmedBefore = "m7"): StructuredMemoryTaskInput => {
     const { history, sources, historyStart, currentTokens, kind, ...base } = t.input("k1");

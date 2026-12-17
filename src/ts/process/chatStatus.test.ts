@@ -172,6 +172,7 @@ beforeEach(async () => {
         name: id,
         note: "",
         localLore: [],
+        memoryMode: "structuredMemory" as const,
         message: [
             { chatId: "m1", role: "char", data: "one" },
             { chatId: "m2", role: "char", data: "two" },
@@ -1009,7 +1010,6 @@ async function enableMemory() {
     const { settings } = await import("../storage/settingsViews.svelte");
     const { characterList } = await import("../storage/characterStore.svelte");
     const { createHypaV3Preset } = await import("../../../shared/hypaV3Presets.ts");
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     settings.hypaV3Presets.items = [
         createHypaV3Preset("Memory", { gapConfirmTokens: 10, structured: { fineTuning: true } }, "memory"),
     ];
@@ -1264,8 +1264,8 @@ it("requests structured memory health for a pinned character chat and skips a pi
 it("reads only pinned and open health on visibility triggers, resumes prefixes and keeps facts on failure", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(100_000);
-    const settings = await enableMemory();
-    settings.ui.memoryAlgorithmType = "none";
+    await enableMemory();
+    for (const ref of [a, b, other]) chat.setChatMeta(ref, {}, ["memoryMode"]);
     chat.setChatMeta(b, { pinned: true });
     view(a);
     const { hypaV3ModalOpen } = await import("../screenVisibility");
@@ -1292,7 +1292,7 @@ it("reads only pinned and open health on visibility triggers, resumes prefixes a
     await settleHealth();
     expect(requests).toEqual([]);
     expect(status.memoryHealthStates().size).toBe(0);
-    settings.ui.memoryAlgorithmType = "structuredMemory";
+    for (const ref of [a, b, other]) chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
     await settleHealth();
     expect(requests).toEqual([
         [
@@ -1376,7 +1376,7 @@ it("reads only pinned and open health on visibility triggers, resumes prefixes a
     hypaV3ModalOpen.set(false);
     await settleHealth();
     expect(status.memoryHealthStates()).toEqual(held);
-    settings.ui.memoryAlgorithmType = "hypaV3";
+    for (const ref of [a, b, other]) chat.setChatMeta(ref, { memoryMode: "hypaV3" });
     const calls = stubs.healthFetch.mock.calls.length;
     vi.setSystemTime(220_000);
     await returnPage();
@@ -1451,7 +1451,8 @@ it("uses the newest report's strict gap threshold only for memory-enabled chats,
     Object.assign(findCharacter("c")!, { supaMemory: false });
     expect(status.memoryHealthStates().size).toBe(0);
     Object.assign(findCharacter("c")!, { supaMemory: true });
-    settings.ui.memoryAlgorithmType = "none";
+    chat.setChatMeta(a, {}, ["memoryMode"]);
+    chat.setChatMeta(b, {}, ["memoryMode"]);
     expect(status.memoryHealthStates().size).toBe(0);
     expect(stubs.healthFetch).not.toHaveBeenCalled();
 });
@@ -1472,58 +1473,48 @@ it("shows memory health for the chat switch independently of the owner's default
     expect(status.memoryHealthStates()).toEqual(new Map([[keyA, "requiredOverCap"]]));
 });
 
-it.each(["hypaV3", "structuredMemory"])(
-    "reads and shows health only for Structured chats under global %s, including panel close",
-    async (globalMode) => {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        vi.setSystemTime(100_000);
-        const settings = await enableMemory();
-        settings.ui.memoryAlgorithmType = globalMode;
-        Object.assign(settings.memoryTranslateMedia, {
-            hypaV3: true,
-            hypav2: false,
-            hanuraiEnable: false,
-            supaModelType: "none",
-        });
-        chat.setChatMeta(a, { memoryMode: "structuredMemory" });
-        chat.setChatMeta(b, { memoryMode: "hypaV3", pinned: true });
-        view(a);
-        const { hypaV3ModalOpen } = await import("../screenVisibility");
-        hypaV3ModalOpen.set(false);
-        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-        stubs.healthFetch.mockImplementation(async () => Response.json({ health: [{ ...healthy, storedStale: 1 }] }));
-        watch();
-        await settleHealth();
-        const requests = () => stubs.healthFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).chats);
-        expect(requests()).toEqual([[{ characterId: "c", chatId: "k" }]]);
-        status.noteJobDone(b, { ...error, code: "memoryRequiredOverCap" });
-        expect(status.memoryHealthStates()).toEqual(new Map([[keyA, "staleEvents"]]));
+it("reads and shows health only for Structured chats, including panel close", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(100_000);
+    await enableMemory();
+    chat.setChatMeta(a, { memoryMode: "structuredMemory" });
+    chat.setChatMeta(b, { memoryMode: "hypaV3", pinned: true });
+    view(a);
+    const { hypaV3ModalOpen } = await import("../screenVisibility");
+    hypaV3ModalOpen.set(false);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    stubs.healthFetch.mockImplementation(async () => Response.json({ health: [{ ...healthy, storedStale: 1 }] }));
+    watch();
+    await settleHealth();
+    const requests = () => stubs.healthFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).chats);
+    expect(requests()).toEqual([[{ characterId: "c", chatId: "k" }]]);
+    status.noteJobDone(b, { ...error, code: "memoryRequiredOverCap" });
+    expect(status.memoryHealthStates()).toEqual(new Map([[keyA, "staleEvents"]]));
 
-        hypaV3ModalOpen.set(true);
-        await settleHealth();
-        hypaV3ModalOpen.set(false);
-        await settleHealth();
-        expect(requests()).toEqual([[{ characterId: "c", chatId: "k" }], [{ characterId: "c", chatId: "k" }]]);
-        chat.setChatMeta(a, { pinned: true });
-        view(b);
-        await settleHealth();
-        hypaV3ModalOpen.set(true);
-        await settleHealth();
-        hypaV3ModalOpen.set(false);
-        await settleHealth();
-        expect(stubs.healthFetch).toHaveBeenCalledTimes(2);
-        visibility.mockReturnValue("hidden");
-        document.dispatchEvent(new Event("visibilitychange"));
-        await settleHealth();
-        vi.setSystemTime(160_000);
-        visibility.mockReturnValue("visible");
-        document.dispatchEvent(new Event("visibilitychange"));
-        await settleHealth();
-        expect(requests()).toHaveLength(3);
-        expect(requests().at(-1)).toEqual([{ characterId: "c", chatId: "k" }]);
-        expect(status.memoryHealthStates()).toEqual(new Map([[keyA, "staleEvents"]]));
-    },
-);
+    hypaV3ModalOpen.set(true);
+    await settleHealth();
+    hypaV3ModalOpen.set(false);
+    await settleHealth();
+    expect(requests()).toEqual([[{ characterId: "c", chatId: "k" }], [{ characterId: "c", chatId: "k" }]]);
+    chat.setChatMeta(a, { pinned: true });
+    view(b);
+    await settleHealth();
+    hypaV3ModalOpen.set(true);
+    await settleHealth();
+    hypaV3ModalOpen.set(false);
+    await settleHealth();
+    expect(stubs.healthFetch).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settleHealth();
+    vi.setSystemTime(160_000);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settleHealth();
+    expect(requests()).toHaveLength(3);
+    expect(requests().at(-1)).toEqual([{ characterId: "c", chatId: "k" }]);
+    expect(status.memoryHealthStates()).toEqual(new Map([[keyA, "staleEvents"]]));
+});
 
 it("judges each open chat's gap against its own preset threshold and falls back without changing deleted ids", async () => {
     const settings = await enableMemory();
@@ -1829,6 +1820,7 @@ describe("standing quiet threads", () => {
                 name: "Loaded chat",
                 note: "",
                 localLore: [],
+                memoryMode: "structuredMemory" as const,
                 message: [
                     {
                         chatId: "reply",
@@ -1840,7 +1832,11 @@ describe("standing quiet threads", () => {
             };
             const record = { characterId: a.chaId, id: a.chatId, revision: "r1", trashedAt: null };
             const orders = [{ characterId: a.chaId, revision: "o1", ids: [a.chatId] }];
-            chat.assembleChats([{ chaId: a.chaId }], [{ ...record, name: saved.name, fmIndex: -1 }], orders);
+            chat.assembleChats(
+                [{ chaId: a.chaId }],
+                [{ ...record, name: saved.name, fmIndex: -1, memoryMode: "structuredMemory" }],
+                orders,
+            );
             const threadReads = serveQuietReads();
             hypaV3ModalOpen.set(false);
             watch();
@@ -1991,6 +1987,7 @@ describe("standing quiet threads", () => {
                     supaMemory: true,
                     chats: refs.map(({ chatId }) => ({
                         id: chatId,
+                        memoryMode: "structuredMemory" as const,
                         message: [
                             {
                                 chatId: "report",
@@ -2014,6 +2011,7 @@ describe("standing quiet threads", () => {
         const listed = [{ id: "promise", turns: 18 }];
         const chats = Array.from({ length: chat.MAX_LOADED_CHATS + 3 }, (_, index) => ({
             id: `loaded-${index}`,
+            memoryMode: "structuredMemory" as const,
             message: [
                 { chatId: "report", role: "char", data: "Reply", generationInfo: { context: quietReport(listed) } },
             ],

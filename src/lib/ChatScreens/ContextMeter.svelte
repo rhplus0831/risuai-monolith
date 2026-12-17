@@ -214,12 +214,6 @@
                 return "structuredMemory";
             case "hypaMemoryV3":
                 return "hypaV3";
-            case "hypaMemoryV2":
-                return "hypaV2";
-            case "hanuraiMemory":
-                return "hanurai";
-            case "supaMemory":
-                return "supa";
             default:
                 return null;
         }
@@ -233,9 +227,8 @@
         if (!entry) {
             return null;
         }
-        const memorySettings = chatMemorySettings();
-        const kind = memoryKindOf(chatMemoryAlgorithm(memorySettings, entry));
-        return kind ? { on: chatMemoryEnabled(entry, findCharacter(chatRef.chaId), memorySettings), kind } : null;
+        const kind = memoryKindOf(chatMemoryAlgorithm(entry));
+        return kind ? { on: chatMemoryEnabled(entry, findCharacter(chatRef.chaId), chatMemorySettings()), kind } : null;
     });
     const memoryNowName = $derived(memoryNow ? language.contextUsage.memoryKinds[memoryNow.kind] : "");
     /**
@@ -373,7 +366,7 @@
      * history before it unchanged, and the same token scope and sizes.
      */
     function estimateBasis(r: ContextReport, trim: Basis["trim"], messageId: string): Basis | null {
-        const memoryConfigured = chatMemoryAlgorithm(chatMemorySettings(), chatEntry(chatRef)) !== "none";
+        const memoryConfigured = chatMemoryAlgorithm(chatEntry(chatRef)) !== "none";
         if (memoryConfigured || readSettingsRoot("presetChain") || chatBinding(chatRef)?.ok === false) {
             return null;
         }

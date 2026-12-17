@@ -1242,105 +1242,39 @@ it("confirms a replacement after jobChanged and clears Stop when that job ends d
     expect(io.alertError).not.toHaveBeenCalled();
 });
 
-it("opens structured memory from the menu ahead of older flags and preserves the other algorithms", async () => {
+it("shows only the open chat's explicit memory panel row in the menu and hides it when memoryMode is unset", async () => {
     const { target, menu, click } = await mountComposer();
-    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { currentChatRef, setChatMeta } = await import("src/ts/storage/chatStore.svelte");
     const { hypaV3ModalOpen } = await import("src/ts/stores.svelte");
     const { get } = await import("svelte/store");
-    settings.ui.showMenuHypaMemoryModal = true;
-    for (const [algorithm, v2, v3, label] of [
-        ["structuredMemory", true, true, language.structuredMemory.panel.title],
-        ["structuredMemory", false, false, language.structuredMemory.panel.title],
-        ["hypaV2", true, true, language.hypaMemoryV2Modal],
-        ["hypaV3", false, true, language.hypaMemoryV3Modal],
+    const ref = currentChatRef()!;
+
+    // Unset mode renders no memory modal row.
+    flushSync();
+    menu();
+    expect(target.textContent).not.toContain(language.structuredMemory.panel.title);
+    expect(target.textContent).not.toContain(language.hypaMemoryV3Modal);
+    menu();
+
+    for (const [mode, label] of [
+        ["structuredMemory", language.structuredMemory.panel.title],
+        ["hypaV3", language.hypaMemoryV3Modal],
     ] as const) {
-        settings.ui.memoryAlgorithmType = algorithm;
-        settings.memoryTranslateMedia.supaModelType = "subModel";
-        settings.memoryTranslateMedia.hypav2 = v2;
-        settings.memoryTranslateMedia.hypaV3 = v3;
+        setChatMeta(ref, { memoryMode: mode });
         hypaV3ModalOpen.set(false);
         flushSync();
         menu();
         expect(target.textContent).toContain(label);
-        if (algorithm === "structuredMemory") {
-            expect(target.textContent).not.toContain(language.hypaMemoryV2Modal);
+        if (mode === "structuredMemory") {
             expect(target.textContent).not.toContain(language.hypaMemoryV3Modal);
-        } else expect(target.textContent).not.toContain(language.structuredMemory.panel.title);
-        click([...target.querySelectorAll("span")].find((node) => node.textContent.trim() === label)!.parentElement);
-        expect(get(hypaV3ModalOpen)).toBe(algorithm !== "hypaV2");
-    }
-    hypaV3ModalOpen.set(false);
-});
-
-it("shows the structured memory and HypaV3 menu rows without the menu toggle, and HypaV2 only with it", async () => {
-    const { target, menu, click } = await mountComposer();
-    const { settings } = await import("src/ts/storage/settingsViews.svelte");
-    const { hypaV3ModalOpen } = await import("src/ts/stores.svelte");
-    const { get } = await import("svelte/store");
-    settings.ui.showMenuHypaMemoryModal = false;
-    settings.memoryTranslateMedia.supaModelType = "subModel";
-    for (const [algorithm, v2, v3, label] of [
-        ["structuredMemory", false, false, language.structuredMemory.panel.title],
-        ["hypaV3", false, true, language.hypaMemoryV3Modal],
-    ] as const) {
-        settings.ui.memoryAlgorithmType = algorithm;
-        settings.memoryTranslateMedia.hypav2 = v2;
-        settings.memoryTranslateMedia.hypaV3 = v3;
-        hypaV3ModalOpen.set(false);
-        flushSync();
-        menu();
+        } else {
+            expect(target.textContent).not.toContain(language.structuredMemory.panel.title);
+        }
         click([...target.querySelectorAll("span")].find((node) => node.textContent.trim() === label)!.parentElement);
         expect(get(hypaV3ModalOpen)).toBe(true);
     }
-    settings.ui.memoryAlgorithmType = "hypaV2";
-    settings.memoryTranslateMedia.hypav2 = true;
-    settings.memoryTranslateMedia.hypaV3 = false;
-    flushSync();
-    menu();
-    expect(target.textContent).not.toContain(language.hypaMemoryV2Modal);
     hypaV3ModalOpen.set(false);
 });
-
-it.each(["a foreign generation", "a pending chat read"] as const)(
-    "opens HypaV2 from the chat menu without initializing memory during %s",
-    async (reason) => {
-        const { menu, menuItem, click } = await mountComposer();
-        const { settings } = await import("src/ts/storage/settingsViews.svelte");
-        const { captureChatBaseline, findChat, finishIdleChatRefresh, markChatStale } =
-            await import("src/ts/storage/chatStore.svelte");
-        const { noteGenerationFrame } = await import("src/ts/process/generationProgress.svelte");
-        const { showHypaV2Alert } = await import("src/ts/alert");
-        const show = vi.mocked(showHypaV2Alert);
-        settings.ui.showMenuHypaMemoryModal = true;
-        settings.ui.memoryAlgorithmType = "hypaV2";
-        settings.memoryTranslateMedia.hypav2 = true;
-        const ref = { chaId: "c", chatId: "a" };
-        const job = { jobId: "foreign-job", characterId: ref.chaId, chatId: ref.chatId };
-        const generating = reason === "a foreign generation";
-        if (generating) {
-            noteGenerationFrame({ ...job, state: "running", kind: "send", clientId: "other-tab", startedAt: 1, at: 1 });
-        } else {
-            expect(markChatStale(ref)).toBe(true);
-        }
-        flushSync();
-        menu();
-        click(menuItem(language.hypaMemoryV2Modal));
-        expect(show).toHaveBeenCalledTimes(1);
-        expect(findChat(ref)?.hypaV2Data).toBeUndefined();
-
-        if (generating) {
-            noteGenerationFrame({ ...job, state: "ended" });
-        } else {
-            const data = captureChatBaseline(ref).chat;
-            expect(finishIdleChatRefresh({ characterId: ref.chaId, id: ref.chatId, revision: "r1", data })).toBe(true);
-        }
-        flushSync();
-        menu();
-        click(menuItem(language.hypaMemoryV2Modal));
-        expect(show).toHaveBeenCalledTimes(2);
-        expect(findChat(ref)?.hypaV2Data).toEqual({ lastMainChunkID: 0, mainChunks: [], chunks: [] });
-    },
-);
 
 it("renders a memory health badge with the context meter off and opens the panel on press", async () => {
     const { target, click } = await mountComposer();
@@ -1348,10 +1282,10 @@ it("renders a memory health badge with the context meter off and opens the panel
     const { findCharacter } = await import("src/ts/storage/characterStore.svelte");
     const { createHypaV3Preset } = await import("../../../shared/hypaV3Presets.ts");
     const { hypaV3ModalOpen } = await import("src/ts/screenVisibility");
-    const { currentChatRef } = await import("src/ts/storage/chatStore.svelte");
+    const { currentChatRef, setChatMeta } = await import("src/ts/storage/chatStore.svelte");
     const { noteJobDone } = await import("src/ts/process/chatStatus.svelte");
     const { get } = await import("svelte/store");
-    settings.ui.memoryAlgorithmType = "structuredMemory";
+    setChatMeta(currentChatRef()!, { memoryMode: "structuredMemory" });
     settings.ui.contextMeter = false;
     settings.hypaV3Presets.items = [createHypaV3Preset("Memory", { structured: { fineTuning: true } }, "memory")];
     settings.hypaV3Presets.selectedId = "memory";
@@ -1373,7 +1307,7 @@ it("renders a memory health badge with the context meter off and opens the panel
     expect(badge).not.toBeNull();
     click(badge);
     expect(get(hypaV3ModalOpen)).toBe(true);
-    settings.ui.memoryAlgorithmType = "none";
+    setChatMeta(currentChatRef()!, {}, ["memoryMode"]);
     flushSync();
     expect(target.querySelector("[data-memory-health-badge]")).toBeNull();
     hypaV3ModalOpen.set(false);
@@ -1384,15 +1318,15 @@ it("requests Pages' overBudget filter when pressing the pageOverBudget health ba
     const { settings } = await import("src/ts/storage/settingsViews.svelte");
     const { findCharacter } = await import("src/ts/storage/characterStore.svelte");
     const { hypaV3ModalOpen } = await import("src/ts/screenVisibility");
-    const { currentChatRef } = await import("src/ts/storage/chatStore.svelte");
+    const { currentChatRef, setChatMeta } = await import("src/ts/storage/chatStore.svelte");
     const { noteMemoryHealth } = await import("src/ts/process/chatStatus.svelte");
     const { takeMemoryPanelTarget } = await import("src/ts/process/structuredMemory.svelte");
     const { get } = await import("svelte/store");
-    settings.ui.memoryAlgorithmType = "structuredMemory";
+    const ref = currentChatRef()!;
+    setChatMeta(ref, { memoryMode: "structuredMemory" });
     settings.ui.contextMeter = false;
     Object.assign(findCharacter("c")!, { supaMemory: true });
     hypaV3ModalOpen.set(false);
-    const ref = currentChatRef()!;
     noteMemoryHealth(ref, {
         paused: false,
         lastRunFailed: false,
@@ -1407,7 +1341,7 @@ it("requests Pages' overBudget filter when pressing the pageOverBudget health ba
     click(badge);
     expect(get(hypaV3ModalOpen)).toBe(true);
     expect(takeMemoryPanelTarget(ref)).toEqual({ tab: "pages", filter: "overBudget" });
-    settings.ui.memoryAlgorithmType = "none";
+    setChatMeta(ref, {}, ["memoryMode"]);
     hypaV3ModalOpen.set(false);
 });
 

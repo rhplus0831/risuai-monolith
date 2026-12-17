@@ -49,7 +49,7 @@ export async function runMemoryFlush(job: RunningJob, deps: GenerationRunnerDeps
         fromChain: false,
         chatAdditionalTokens: 0,
     });
-    const storedAlgorithm = storedMemoryAlgorithm(store, deps.kinds);
+    const storedAlgorithm = storedMemoryAlgorithm(store);
     const current = () =>
         store.epoch() === input.epoch && store.chatSourceGeneration(characterId, chatId) === input.sourceGeneration;
     const check = () => {

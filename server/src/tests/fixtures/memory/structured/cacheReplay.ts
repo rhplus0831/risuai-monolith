@@ -452,6 +452,7 @@ export function createReplayWorld(options: ReplayWorldOptions) {
                             id: CHAT_ID,
                             name: story.language,
                             fmIndex: -1,
+                            memoryMode: "structuredMemory",
                             message: [],
                             modelPresetId,
                             promptPresetId: presetId,

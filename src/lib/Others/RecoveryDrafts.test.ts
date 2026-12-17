@@ -992,7 +992,7 @@ describe("recovery drafts", () => {
     });
 
     it("files refused metadata separately from HypaV3 memory and saves the other edits", async () => {
-        h.settings.ui.memoryAlgorithmType = "structuredMemory";
+        h.chat.setChatMeta({ chaId: "c", chatId: "k" }, { memoryMode: "structuredMemory" });
         await h.sync.flushResources();
         const hypaV3Data = { summaries: [{ text: "Recovered memory", chatMemos: ["a"], isImportant: false }] };
         const entry = await put(
@@ -1031,7 +1031,8 @@ describe("recovery drafts", () => {
         );
         const memoryDraft = rows[payloads.findIndex((ops) => JSON.stringify(ops) === JSON.stringify(memoryOps))];
         expect(recovery.recoveryDraftDetails(memoryDraft).canApply).toBe(true);
-        h.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
+        h.chat.setChatMeta({ chaId: "c", chatId: "k" }, { memoryMode: "hypaV3" });
+        await h.sync.flushResources();
         expect(await recovery.applyRecoveryDraft(memoryDraft)).toEqual({ skipped: [] });
         expect(h.fake.chat("c", "k")!.data.hypaV3Data).toEqual(hypaV3Data);
         expect(await journal.listDrafts()).toHaveLength(1);
@@ -1171,7 +1172,7 @@ describe("recovery drafts", () => {
     });
 
     it("replays recovered deletions without asking and preserves only a recorded retraction mark", async () => {
-        h.settings.ui.memoryAlgorithmType = "structuredMemory";
+        h.chat.setChatMeta({ chaId: "c", chatId: "k" }, { memoryMode: "structuredMemory" });
         await h.sync.flushResources();
         for (const retract of [undefined, true] as const) {
             const id = retract ? "b" : "a";

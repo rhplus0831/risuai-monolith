@@ -26,6 +26,7 @@ const input: Chat = {
     name: "Copied story",
     note: "",
     localLore: [],
+    memoryMode: "structuredMemory",
     message: [{ chatId: "m", role: "char", data: "At the gate" }],
 };
 const saved: Awaited<ReturnType<typeof flushResources>> = { discarded: [], refused: [] };
@@ -62,7 +63,6 @@ beforeEach(async () => {
     m = await load();
     m.client.setResourceEpoch("epoch");
     (await import("../storage/tests/installFlatDatabase")).installFlatDatabaseWithChats({
-        memoryAlgorithmType: "structuredMemory",
         characters: [{ chaId: source.chaId, name: "Character", type: "character", chats: [structuredClone(input)] }],
     });
     m.chat.seedChats(
@@ -76,8 +76,8 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-function create() {
-    return m.inherit.createInheritingChat(source, input, { index: 0, select: true });
+function create(overrides: Partial<Chat> = {}) {
+    return m.inherit.createInheritingChat(source, { ...input, ...overrides }, { index: 0, select: true });
 }
 /** The scripted save loop acknowledges the real queue, just as a server response would. */
 function acknowledgeCreate() {
@@ -100,7 +100,6 @@ function expectRequest(chatId: string) {
 }
 
 it("creates immediately but asks inheritance only after saving, using the created id and no records under another algorithm", async () => {
-    m.views.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
     let finish!: (result: typeof saved) => void;
     flushResources.mockImplementationOnce(
         () =>
@@ -108,7 +107,7 @@ it("creates immediately but asks inheritance only after saving, using the create
                 finish = resolve;
             }),
     );
-    const created = create();
+    const created = create({ memoryMode: "hypaV3" });
     expect(created.id).not.toBe(source.chatId);
     expect(m.chat.findChat({ chaId: source.chaId, chatId: created.id! })?.message).toEqual(input.message);
     await vi.advanceTimersByTimeAsync(1000);
@@ -162,14 +161,13 @@ it.each(["discarded", "refused", "failed"] as const)(
 );
 
 it.each([
-    { algorithm: "structuredMemory", status: 503, notice: true },
-    { algorithm: "hypaMemoryV3", status: 503, notice: false },
-    { algorithm: "structuredMemory", status: 409, notice: true },
-    { algorithm: "structuredMemory", status: 412, notice: false },
+    { memoryMode: "structuredMemory", status: 503, notice: true },
+    { memoryMode: "hypaV3", status: 503, notice: false },
+    { memoryMode: "structuredMemory", status: 409, notice: true },
+    { memoryMode: "structuredMemory", status: 412, notice: false },
 ] as const)(
-    "handles $status under $algorithm with inheritance notice=$notice and no retry",
-    async ({ algorithm, status, notice }) => {
-        m.views.settings.ui.memoryAlgorithmType = algorithm;
+    "handles $status under $memoryMode with inheritance notice=$notice and no retry",
+    async ({ memoryMode, status, notice }) => {
         const epochNotice = vi.fn();
         m.client.setEpochMismatchListener(epochNotice);
         authFetch.mockResolvedValueOnce(
@@ -182,7 +180,7 @@ it.each([
                 { status },
             ),
         );
-        const created = create();
+        const created = create({ memoryMode });
         await vi.advanceTimersByTimeAsync(60_000);
         expectRequest(created.id!);
         expect(alertError.mock.calls).toEqual(
@@ -209,11 +207,10 @@ it("reports failed inheritance after 30 seconds without an answer and keeps the 
 it.each(["acknowledged", "still queued"])(
     "restores a generation-blocked import after its create is %s",
     async (end) => {
-        m.views.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
         flushResources.mockRejectedValueOnce(new m.sync.GenerationBlockedError([]));
         authFetch.mockResolvedValueOnce(Response.json({ revision: "restored", restored: true }));
         const scope = m.sync.beginMutationScope();
-        const created = m.chat.createChat(source.chaId, input, { index: 0 });
+        const created = m.chat.createChat(source.chaId, { ...input, memoryMode: "hypaV3" }, { index: 0 });
         const records = {
             pages: [],
             events: [],

@@ -214,7 +214,7 @@ describe("prompt runner and app memory placement commit timing", () => {
                     triggerscript: [],
                 },
                 messages: messages as unknown as Record<string, unknown>[],
-                chat: options.oocLog ? { oocLog: options.oocLog } : undefined,
+                chat: { memoryMode: "structuredMemory", ...(options.oocLog ? { oocLog: options.oocLog } : {}) },
             }),
         );
         expect(res.status, JSON.stringify(res.body)).toBe(200);

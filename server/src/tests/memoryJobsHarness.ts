@@ -201,7 +201,18 @@ const SECTION_OF = {
     autoContinueChat: "providers",
     requestHistoryContent: "providers",
 } as const;
-export const patchSettings = settingsWriter({ single, batch, api }, SECTION_OF);
+let defaultSeedMemoryMode: "hypaV3" | "structuredMemory" | undefined = "hypaV3";
+export function setDefaultSeedMemoryMode(mode: "hypaV3" | "structuredMemory" | undefined) {
+    defaultSeedMemoryMode = mode;
+}
+
+const rawPatchSettings = settingsWriter({ single, batch, api }, SECTION_OF);
+export const patchSettings: typeof rawPatchSettings = async (patch) => {
+    if (patch.memoryAlgorithmType === "structuredMemory") defaultSeedMemoryMode = "structuredMemory";
+    else if (patch.hypaV3 === true) defaultSeedMemoryMode = "hypaV3";
+    else if (patch.hypaV3 === false && patch.memoryAlgorithmType === undefined) defaultSeedMemoryMode = undefined;
+    return rawPatchSettings(patch);
+};
 
 /** Patches the selected prompt preset (`presets`), model preset (`modelPresets`), or its profile. */
 export async function patchPreset(kind: "presets" | "modelPresets" | "modelProfiles", patch: Record<string, unknown>) {
@@ -313,7 +324,13 @@ export function candidateReply(): Message {
 let seeded = 0;
 /** A character with memory on and a chat `k` of `count` long messages (`m0..`), or the given messages. */
 export async function seedCharacter(
-    options: { count?: number; messages?: Record<string, unknown>[]; extra?: Record<string, unknown> } = {},
+    options: {
+        count?: number;
+        messages?: Record<string, unknown>[];
+        extra?: Record<string, unknown>;
+        chat?: Record<string, unknown>;
+        memoryMode?: "hypaV3" | "structuredMemory" | null;
+    } = {},
 ) {
     const chaId = `mem-${++seeded}`;
     const messages =
@@ -324,6 +341,7 @@ export async function seedCharacter(
             chatId: `m${i}`,
             ...(i % 2 === 1 ? { saying: chaId } : {}),
         }));
+    const mode = options.memoryMode === undefined ? defaultSeedMemoryMode : options.memoryMode;
     const res = await batch(
         boundChatBatch({
             chaId,
@@ -338,6 +356,10 @@ export async function seedCharacter(
                 ...(options.extra ?? {}),
             },
             messages,
+            chat: {
+                ...(mode ? { memoryMode: mode } : {}),
+                ...(options.chat ?? {}),
+            },
         }),
     );
     expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
@@ -796,7 +818,8 @@ export function setupStructuredMemoryJobs() {
     beforeEach(async () => {
         use(stack);
         fake.reset();
-        await patchSettings({ ...defaultMemorySettings, memoryAlgorithmType: "structuredMemory" });
+        await patchSettings({ ...defaultMemorySettings });
+        setDefaultSeedMemoryMode("structuredMemory");
         await patchHypaV3({ structured: { cadence: "everyTurn" } });
     });
     afterAll(async () => {

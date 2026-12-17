@@ -69,7 +69,6 @@ export function createAlertMock(overrides: Partial<AlertModule> = {}): AlertModu
         alertInput: vi.fn(async (_msg: string, _datalist?: [string, string][], _defaultValue?: string) => ""),
         alertModuleSelect: vi.fn(async () => ""),
         alertRequestData: vi.fn<AlertModule["alertRequestData"]>(),
-        showHypaV2Alert: vi.fn(),
         alertRequestLogs: vi.fn<AlertModule["alertRequestLogs"]>(),
         upstreamImportReportStore: writable(null),
         alertUpstreamImportReport: vi.fn(async () => false),

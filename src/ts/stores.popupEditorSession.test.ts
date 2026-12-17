@@ -143,7 +143,7 @@ it("preserves a read-only accept without granting write-back", async () => {
 it("invalidates and preserves a child synchronously before its parent alert tears down", async () => {
     vi.useFakeTimers();
     const queue = createAlertQueue({ type: "none", msg: "" });
-    const parent = queue.open({ type: "hypaV2", msg: "" });
+    const parent = queue.open({ type: "input", msg: "" });
     const element = document.createElement("div");
     element.setAttribute("data-alert-dialog", "");
     const opener = document.createElement("textarea");

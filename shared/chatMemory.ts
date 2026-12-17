@@ -5,11 +5,6 @@ import { STRUCTURED_MEMORY_ALGORITHM } from "./structuredMemory.ts";
 
 /** Flat settings accepted by both the server database and the tab's section adapter. */
 export type ChatMemorySettings = Readonly<{
-    memoryAlgorithmType?: unknown;
-    hanuraiEnable?: boolean;
-    hypav2?: boolean;
-    hypaV3?: boolean;
-    supaModelType?: string;
     hypaV3Presets?: HypaV3Preset[];
     hypaV3PresetId?: string;
 }>;
@@ -25,26 +20,19 @@ export type ChatMemoryInput = Readonly<{
 export type ChatMemoryFields = Pick<Chat, "memoryEnabled" | "memoryMode" | "memoryPresetId" | "memoryProfileId">;
 export type ChatMemorySummary = ChatMemoryFields & Pick<Chat, "memoryTrimAck">;
 
-/** The legacy server order, using the persisted selector vocabulary. */
-export function legacyMemoryAlgorithm(settings: ChatMemorySettings) {
-    if (settings.memoryAlgorithmType === STRUCTURED_MEMORY_ALGORITHM) return STRUCTURED_MEMORY_ALGORITHM;
-    if (settings.hanuraiEnable) return "hanuraiMemory";
-    if (settings.hypav2) return "hypaMemoryV2";
-    if (settings.hypaV3) return "hypaMemoryV3";
-    return settings.supaModelType !== "none" ? "supaMemory" : "none";
-}
+export type ResolvedMemoryAlgorithm = "hypaMemoryV3" | typeof STRUCTURED_MEMORY_ALGORITHM | "none";
 
 export function chatMemoryMode(chat: ChatMemoryInput | null | undefined): Chat["memoryMode"] {
     const mode = chat?.memoryMode;
     return mode === "hypaV3" || mode === STRUCTURED_MEMORY_ALGORITHM ? mode : undefined;
 }
 
-/** A valid stored mode selects the chat's algorithm; absent or malformed modes follow the global settings. */
-export function chatMemoryAlgorithm(settings: ChatMemorySettings, chat: ChatMemoryInput | null | undefined) {
+/** A valid stored mode selects the chat's algorithm; absent or malformed modes resolve to `"none"`. */
+export function chatMemoryAlgorithm(chat: ChatMemoryInput | null | undefined): ResolvedMemoryAlgorithm {
     const mode = chatMemoryMode(chat);
     if (mode === STRUCTURED_MEMORY_ALGORITHM) return STRUCTURED_MEMORY_ALGORITHM;
     if (mode === "hypaV3") return "hypaMemoryV3";
-    return legacyMemoryAlgorithm(settings);
+    return "none";
 }
 
 /** The chat's named preset when it exists; absent, malformed, or deleted ids use the Settings default. */
@@ -71,12 +59,7 @@ export function chatMemoryEnabled(
     settings: ChatMemorySettings,
 ): boolean {
     if (typeof chat?.memoryEnabled === "boolean") return chat.memoryEnabled;
-    const algorithm = chatMemoryAlgorithm(settings, chat);
-    if (
-        (algorithm === "hypaMemoryV3" || algorithm === STRUCTURED_MEMORY_ALGORITHM) &&
-        chatHypaV3Preset(settings.hypaV3Presets, settings.hypaV3PresetId, chat)?.settings?.alwaysToggleOn
-    )
-        return true;
+    if (chatHypaV3Preset(settings.hypaV3Presets, settings.hypaV3PresetId, chat)?.settings?.alwaysToggleOn) return true;
     return owner?.supaMemory === true;
 }
 

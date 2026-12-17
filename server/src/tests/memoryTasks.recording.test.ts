@@ -1652,7 +1652,7 @@ describe("structured memory tasks", () => {
         for (const row of rows) {
             const t = structuredHarness(row.options);
             const input = row.hypa ? t.input("k1") : writerInput(t);
-            if (row.deselect) t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "hypaV3" }));
+            if (row.deselect) t.write("k1", [{ op: "meta", set: { memoryMode: "hypaV3" } }]);
             const ended = t.nextTerminal("k1");
             t.service.handOff(input);
             const terminal = await Promise.race([

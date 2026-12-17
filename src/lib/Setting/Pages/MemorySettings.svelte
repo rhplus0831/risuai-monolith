@@ -1,6 +1,6 @@
 <script lang="ts">
-    import { chatHypaV3Preset, chatMemoryProfileId, legacyMemoryAlgorithm } from "../../../../shared/chatMemory.ts";
-    import { chatMemorySettings, setChatMemoryPreset } from "src/ts/storage/chatMemory.svelte";
+    import { chatHypaV3Preset, chatMemoryProfileId } from "../../../../shared/chatMemory.ts";
+    import { setChatMemoryPreset } from "src/ts/storage/chatMemory.svelte";
     import { chatEntry, currentChatRef, streamingEntry, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     // This page shows what the open chat runs with, so it reads the active family on purpose.
@@ -41,7 +41,6 @@
         readScreeningList,
         defaultRelationshipStandingHardCap,
         resolveLaneTargets,
-        STRUCTURED_MEMORY_ALGORITHM,
         STRUCTURED_MEMORY_CADENCES,
         STRUCTURED_MEMORY_HIGHLIGHT_KINDS,
         STRUCTURED_MEMORY_HIGHLIGHT_MODES,
@@ -56,14 +55,13 @@
     import SettingRenderer from "../SettingRenderer.svelte";
     import SettingsSections from "../SettingsSections.svelte";
     import StructuredMemoryPrompts from "./StructuredMemoryPrompts.svelte";
-    import { memorySettingsSections, memorySupaMemoryItems, memoryTopItems } from "src/ts/setting/memorySettingsData";
+    import { memorySettingsSections, memoryTopItems } from "src/ts/setting/memorySettingsData";
 
     /**
-     * Handwritten memory providers, presets, and embedding model, with registry controls from
+     * Handwritten memory presets and embedding model, with registry controls from
      * `src/ts/setting/memorySettingsData.ts`; owns `supaMemoryKey` and the HypaV3 budget controls.
-     * The global algorithm selects settings for Legacy chats. HypaV3 and Structured Memory are always
-     * available, with one shared preset picker, budget mode, and memory maximum. The open chat's
-     * existing memory preset is edited in place; otherwise the page edits the Settings default.
+     * HypaV3 and Structured Memory share one preset picker, budget mode, and memory maximum. The open
+     * chat's existing memory preset is edited in place; otherwise the page edits the Settings default.
      */
 
     // The open chat's card: the estimate counts what that chat sends (a pinned chat's snapshot).
@@ -71,14 +69,8 @@
     const profiles = $derived(settings.modelProfiles ?? []);
     const connectionStages = ["patch", "compact", "chapter", "review"] as const;
 
-    // Summarization (HypaV2's and SupaMemory's OpenAI 3.5 Instruct, `supaMemory.ts`/`hypav2.ts`) and
-    // the OpenAI embedding models share `supaMemoryKey`, so it has one input, below the embedding
-    // model, while either uses it. The Playground's embedding tool links here and shows it regardless.
-    const summaryUsesOpenAI = $derived(
-        !settings.memoryTranslateMedia.hanuraiEnable &&
-            (settings.memoryTranslateMedia.hypav2 || !settings.memoryTranslateMedia.hypaV3) &&
-            settings.memoryTranslateMedia.supaModelType === "instruct35",
-    );
+    // OpenAI embedding models use `supaMemoryKey`. The Playground's embedding tool links here and shows
+    // it regardless of the active embedding model.
     const hasWebGPU = "gpu" in navigator && !!navigator.gpu;
     const localEmbeddings = [
         ["MiniLM", "MiniLM L6 v2"],
@@ -406,7 +398,6 @@
         screeningDrafts[kind] = { presetId: currentHypaV3.id, stored, value, exceeded };
         if (!exceeded) setStructured(target, (next) => (next.screening[kind] = phrases));
     }
-    const memoryAlgorithm = $derived(legacyMemoryAlgorithm(chatMemorySettings()));
 </script>
 
 {#snippet presetPicker()}
@@ -793,125 +784,6 @@
     <SettingRenderer items={memoryTopItems} />
     <span class="mb-4 text-xs text-textcolor2" data-prefer-dynamic-slot-help>{language.preferDynamicSlotHelp}</span>
 </div>
-
-<span class="text-textcolor mt-4">{language.chatMemory.legacyAlgorithm}</span>
-<span class="mb-2 text-xs text-textcolor2">{language.chatMemory.legacyAlgorithmHelp}</span>
-
-<SelectInput
-    className="mb-4"
-    value={memoryAlgorithm === "hypaMemoryV2"
-        ? "hypaV2"
-        : memoryAlgorithm === "hypaMemoryV3"
-          ? "hypaV3"
-          : memoryAlgorithm}
-    onchange={(v) => {
-        //@ts-expect-error 'value' doesn't exist on EventTarget, but target is HTMLSelectElement here
-        const value = v.target.value;
-        if (value === STRUCTURED_MEMORY_ALGORITHM) {
-            settings.ui.memoryAlgorithmType = STRUCTURED_MEMORY_ALGORITHM;
-            settings.memoryTranslateMedia.supaModelType = "none";
-            settings.memoryTranslateMedia.hypav2 = false;
-            settings.memoryTranslateMedia.hanuraiEnable = false;
-            settings.memoryTranslateMedia.hypaV3 = false;
-        } else if (value === "supaMemory") {
-            settings.memoryTranslateMedia.supaModelType = "distilbart";
-            settings.ui.memoryAlgorithmType = "supaMemory";
-            settings.memoryTranslateMedia.hypav2 = false;
-            settings.memoryTranslateMedia.hanuraiEnable = false;
-            settings.memoryTranslateMedia.hypaV3 = false;
-        } else if (value === "hanuraiMemory") {
-            settings.memoryTranslateMedia.supaModelType = "none";
-            settings.ui.memoryAlgorithmType = "hanuraiMemory";
-            settings.memoryTranslateMedia.hypav2 = false;
-            settings.memoryTranslateMedia.hanuraiEnable = true;
-            settings.memoryTranslateMedia.hypaV3 = false;
-        } else if (value === "hypaV2") {
-            settings.memoryTranslateMedia.supaModelType = "distilbart";
-            settings.ui.memoryAlgorithmType = "hypaMemoryV2";
-            settings.memoryTranslateMedia.hypav2 = true;
-            settings.memoryTranslateMedia.hanuraiEnable = false;
-            settings.memoryTranslateMedia.hypaV3 = false;
-        } else if (value === "hypaV3") {
-            settings.ui.memoryAlgorithmType = "hypaMemoryV3";
-            settings.memoryTranslateMedia.supaModelType = "none";
-            settings.memoryTranslateMedia.hanuraiEnable = false;
-            settings.memoryTranslateMedia.hypav2 = false;
-            settings.memoryTranslateMedia.hypaV3 = true;
-        } else {
-            settings.memoryTranslateMedia.supaModelType = "none";
-            settings.ui.memoryAlgorithmType = "none";
-            settings.memoryTranslateMedia.hypav2 = false;
-            settings.memoryTranslateMedia.hanuraiEnable = false;
-            settings.memoryTranslateMedia.hypaV3 = false;
-        }
-    }}
->
-    <OptionInput value="none">None</OptionInput>
-    <OptionInput value="supaMemory">{language.SuperMemory}</OptionInput>
-    <OptionInput value="hypaV2">{language.HypaMemory} V2</OptionInput>
-    <OptionInput value="hanuraiMemory">{language.hanuraiMemory}</OptionInput>
-    <OptionInput value="hypaV3">{language.HypaMemory} V3</OptionInput>
-    <OptionInput value={STRUCTURED_MEMORY_ALGORITHM}>{language.structuredMemory.name}</OptionInput>
-</SelectInput>
-
-{#if memoryAlgorithm === "hanuraiMemory"}
-    <span class="mb-2 text-textcolor2 text-sm text-wrap wrap-break-word max-w-full">{language.hanuraiDesc}</span>
-    <span>Chunk Size</span>
-    <NumberInput size="sm" marginBottom bind:value={settings.memoryTranslateMedia.hanuraiTokens} min={100} />
-    <div class="flex mb-4">
-        <Check bind:check={settings.memoryTranslateMedia.hanuraiSplit} name="Text Spliting" />
-    </div>
-{:else if memoryAlgorithm === "hypaMemoryV2"}
-    <span class="mb-2 text-textcolor2 text-sm text-wrap wrap-break-word max-w-full">{language.hypaV2Desc}</span>
-    <span class="text-textcolor mt-4">{language.SuperMemory} {language.model}</span>
-    <SelectInput className="mt-2 mb-2" bind:value={settings.memoryTranslateMedia.supaModelType}>
-        <OptionInput value="distilbart">distilbart-cnn-6-6 (Free/Local)</OptionInput>
-        <OptionInput value="instruct35">OpenAI 3.5 Turbo Instruct</OptionInput>
-        <OptionInput value="subModel">{language.submodel}</OptionInput>
-    </SelectInput>
-    {#if settings.memoryTranslateMedia.supaModelType === "instruct35"}
-        <span class="mb-2 text-xs text-textcolor2">{language.supaMemoryKeyBelow}</span>
-    {/if}
-    <span class="text-textcolor">{language.summarizationPrompt} <Help key="summarizationPrompt" /></span>
-    <TextAreaInput
-        size="sm"
-        bind:value={settings.memoryTranslateMedia.supaMemoryPrompt}
-        placeholder="Leave it blank to use default"
-    />
-    <span class="text-textcolor">{language.hypaChunkSize}</span>
-    <NumberInput size="sm" marginBottom bind:value={settings.memoryTranslateMedia.hypaChunkSize} min={100} />
-    <span class="text-textcolor">{language.hypaAllocatedTokens}</span>
-    <NumberInput size="sm" marginBottom bind:value={settings.memoryTranslateMedia.hypaAllocatedTokens} min={100} />
-{:else if memoryAlgorithm === "supaMemory"}
-    <span class="mb-2 text-textcolor2 text-sm text-wrap wrap-break-word max-w-full">{language.supaDesc}</span>
-    <span class="text-textcolor mt-4">{language.SuperMemory} {language.model}</span>
-    <SelectInput className="mt-2 mb-2" bind:value={settings.memoryTranslateMedia.supaModelType}>
-        <OptionInput value="distilbart">distilbart-cnn-6-6 (Free/Local)</OptionInput>
-        <OptionInput value="instruct35">OpenAI 3.5 Turbo Instruct</OptionInput>
-        <OptionInput value="subModel">{language.submodel}</OptionInput>
-    </SelectInput>
-    {#if settings.memoryTranslateMedia.supaModelType === "instruct35"}
-        <span class="mb-2 text-xs text-textcolor2">{language.supaMemoryKeyBelow}</span>
-    {/if}
-    <span class="text-textcolor">{language.maxSupaChunkSize}</span>
-    <NumberInput size="sm" marginBottom bind:value={settings.memoryTranslateMedia.maxSupaChunkSize} min={100} />
-    {#if settings.memoryTranslateMedia.supaModelType !== "none"}
-        <span class="text-textcolor">{language.SuperMemory} Prompt</span>
-        <TextInput
-            size="sm"
-            marginBottom
-            bind:value={settings.memoryTranslateMedia.supaMemoryPrompt}
-            placeholder="Leave it blank to use default"
-        />
-    {/if}
-    <div class="flex mb-4">
-        <Check
-            bind:check={settings.memoryTranslateMedia.hypaMemory}
-            name={language.enable + " " + language.HypaMemory}
-        />
-    </div>
-    <SettingRenderer items={memorySupaMemoryItems} />
-{/if}
 <h3 class="mb-2 mt-6 text-xl font-bold">{language.chatMemory.sharedPreset}</h3>
 <span class="mb-4 text-xs text-textcolor2">{language.chatMemory.sharedPresetHelp}</span>
 {@render presetPicker()}
@@ -1637,7 +1509,7 @@
     <OptionInput value="custom">Custom (OpenAI-compatible)</OptionInput>
 </SelectInput>
 
-{#if summaryUsesOpenAI || embeddingUsesOpenAI || revealMemoryKey}
+{#if embeddingUsesOpenAI || revealMemoryKey}
     <div class="flex flex-col" data-credential="supaMemoryKey">
         <span class="text-textcolor">{language.supaMemoryKeyShared}</span>
         <SecretInput path={{ kind: "flat", field: "supaMemoryKey" }} marginBottom />

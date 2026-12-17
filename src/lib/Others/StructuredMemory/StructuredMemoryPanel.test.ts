@@ -619,7 +619,7 @@ it("restarts Log pagination on a changed revision without keeping older rows", a
     expect(target.querySelectorAll("[data-memory-run]")).toHaveLength(1);
 });
 
-it("App mounts the structured panel only for structuredMemory and keeps the legacy modal for another algorithm", async () => {
+it("App mounts the structured panel only for structuredMemory and mounts HypaV3 modal for hypaV3", async () => {
     loadedStore.set(false);
     const { default: App } = await import("../../../App.svelte");
     trackPanelMount(mount(App, { target }));
@@ -627,7 +627,7 @@ it("App mounts the structured panel only for structuredMemory and keeps the lega
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();
     expect(query("[data-risu-memory-task]")).toBeNull();
-    settings.ui.memoryAlgorithmType = "hypaV3";
+    setChatMeta(ref, { memoryMode: "hypaV3" });
     flushSync();
     await settle();
     expect(query("[data-memory-panel]")).toBeNull();
@@ -1536,24 +1536,16 @@ it("uses the chat switch for the writer notice when it disagrees with the owner"
     expect(query("[data-memory-writer-action]")?.dataset.memoryWriterAction).toBe("record");
 });
 
-it("App mounts the selected chat's panel despite the opposing global algorithm", async () => {
+it("App mounts the selected chat's panel independently per chat", async () => {
     loadedStore.set(false);
     setChatMeta(ref, { memoryMode: "structuredMemory" });
     setChatMeta({ ...ref, chatId: "other" }, { memoryMode: "hypaV3" });
-    settings.ui.memoryAlgorithmType = "hypaV3";
-    Object.assign(settings.memoryTranslateMedia, {
-        hypaV3: true,
-        hypav2: false,
-        hanuraiEnable: false,
-        supaModelType: "none",
-    });
     const { default: App } = await import("../../../App.svelte");
     trackPanelMount(mount(App, { target }));
     flushSync();
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();
     expect(query("[data-risu-memory-task]")).toBeNull();
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     selectChat("c", "other");
     flushSync();
     await settle();

@@ -430,63 +430,35 @@ describe("the context report", () => {
             return embeddings;
         }
 
-        it.each([
-            [
-                "Structured Memory",
+        it("uses each chat's explicit mode and runs no memory when memoryMode is unset", async () => {
+            const assembly = structuredAssembly({
+                messages: [{ chatId: "u", data: "Hello" }],
+                maxContext: 2000,
+                settings: { cadence: "manual" },
+                embeddings: modeTestEmbeddings(),
+            });
+            const chats = [
                 {
-                    memoryAlgorithmType: "structuredMemory",
-                    hanuraiEnable: true,
-                    hypav2: true,
-                    hypaV3: true,
-                    supaModelType: "subModel",
+                    ...structuredClone(assembly.chat),
+                    id: "structured",
+                    memoryEnabled: true,
+                    memoryMode: "structuredMemory" as const,
                 },
-                "structuredMemory",
-            ],
-            ["Hanurai", { hanuraiEnable: true, hypav2: true, hypaV3: true, supaModelType: "subModel" }, "hanurai"],
-            ["HypaV2", { hypav2: true, hypaV3: true, supaModelType: "subModel" }, "hypaV2"],
-            ["HypaV3", { hypaV3: true, supaModelType: "subModel" }, "hypaV3"],
-            ["SupaMemory", { supaModelType: "subModel" }, "supa"],
-            ["none", { supaModelType: "none" }, undefined],
-        ] as const)(
-            "uses each chat's stored mode while its Legacy neighbor follows global %s",
-            async (_name, global, legacyKind) => {
-                const assembly = structuredAssembly({
-                    messages: [{ chatId: "u", data: "Hello" }],
-                    maxContext: 2000,
-                    settings: { cadence: "manual" },
-                    embeddings: modeTestEmbeddings(),
-                });
-                Object.assign(assembly.host.db, {
-                    memoryAlgorithmType: undefined,
-                    hanuraiEnable: false,
-                    hypav2: false,
-                    hypaV3: false,
-                    hanuraiTokens: 0,
-                    ...global,
-                });
-                const chats = [
-                    {
-                        ...structuredClone(assembly.chat),
-                        id: "structured",
-                        memoryEnabled: true,
-                        memoryMode: "structuredMemory" as const,
-                    },
-                    {
-                        ...structuredClone(assembly.chat),
-                        id: "hypa",
-                        memoryEnabled: true,
-                        memoryMode: "hypaV3" as const,
-                    },
-                    { ...structuredClone(assembly.chat), id: "legacy", memoryEnabled: true },
-                ];
-                for (const [index, expected] of ["structuredMemory", "hypaV3", legacyKind].entries()) {
-                    assembly.host.chat = () => chats[index];
-                    assembly.host.chatRef = { chaId: "counter", chatId: chats[index].id };
-                    const { report } = await assembly.run();
-                    expect(report.memory?.kind, chats[index].id).toBe(expected);
-                }
-            },
-        );
+                {
+                    ...structuredClone(assembly.chat),
+                    id: "hypa",
+                    memoryEnabled: true,
+                    memoryMode: "hypaV3" as const,
+                },
+                { ...structuredClone(assembly.chat), id: "unset", memoryEnabled: true, memoryMode: undefined },
+            ];
+            for (const [index, expected] of ["structuredMemory", "hypaV3", undefined].entries()) {
+                assembly.host.chat = () => chats[index];
+                assembly.host.chatRef = { chaId: "counter", chatId: chats[index].id };
+                const { report } = await assembly.run();
+                expect(report.memory?.kind, chats[index].id).toBe(expected);
+            }
+        });
 
         it.each(["hypaV3", "structuredMemory"] as const)(
             "reports each chat's preset budget under %s for the same character",

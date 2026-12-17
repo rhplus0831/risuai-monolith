@@ -55,6 +55,7 @@ function seedChat(options: {
                         id: "k1",
                         name: "Chat",
                         message: [{ role: "user", data: "hi", chatId: "m1" }],
+                        ...(options.structuredMemory === false ? {} : { memoryMode: "structuredMemory" as const }),
                         promptPresetId: presetId,
                         modelPresetId,
                         bindedPersona: personaId,

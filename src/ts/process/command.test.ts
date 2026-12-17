@@ -230,38 +230,34 @@ it("recognizes the hidden multisend token after an earlier command and leaves it
 
 describe("/cut and /del", () => {
     it("removes immediately without a retraction question or mark for cut and del under structured memory", async () => {
-        const previous = settings.ui.memoryAlgorithmType;
-        settings.ui.memoryAlgorithmType = "structuredMemory";
         const auth = await import("../storage/serverAuth");
         const fetch = vi.spyOn(auth, "authFetch").mockResolvedValue(new Response("{}", { status: 503 }));
         vi.mocked(alertConfirm).mockClear();
-        try {
-            for (const command of ["/cut 1", "/cut 1-3", "/cut c", "/del 2"]) {
-                const ref = freshChat();
-                expect(await processMultiCommand(command, ref)).toBe("");
-                const expected =
-                    command === "/cut 1"
-                        ? ["b"]
-                        : command === "/cut 1-3"
-                          ? ["a", "d"]
-                          : command === "/cut c"
-                            ? ["c"]
-                            : ["a", "b"];
-                const { work } = commit();
-                expect(
-                    work.groups.flatMap(({ ops }) => ops).filter(({ op }) => op === "remove"),
-                    command,
-                ).toEqual([{ op: "remove", ids: expected }]);
-                expect(
-                    server.chat("c", ref.chatId)!.data.message.every((message) => !expected.includes(message.chatId!)),
-                    command,
-                ).toBe(true);
-            }
-            expect(fetch).not.toHaveBeenCalled();
-            expect(alertConfirm).not.toHaveBeenCalled();
-        } finally {
-            settings.ui.memoryAlgorithmType = previous;
+        for (const command of ["/cut 1", "/cut 1-3", "/cut c", "/del 2"]) {
+            const ref = freshChat();
+            chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+            commit();
+            expect(await processMultiCommand(command, ref)).toBe("");
+            const expected =
+                command === "/cut 1"
+                    ? ["b"]
+                    : command === "/cut 1-3"
+                      ? ["a", "d"]
+                      : command === "/cut c"
+                        ? ["c"]
+                        : ["a", "b"];
+            const { work } = commit();
+            expect(
+                work.groups.flatMap(({ ops }) => ops).filter(({ op }) => op === "remove"),
+                command,
+            ).toEqual([{ op: "remove", ids: expected }]);
+            expect(
+                server.chat("c", ref.chatId)!.data.message.every((message) => !expected.includes(message.chatId!)),
+                command,
+            ).toBe(true);
         }
+        expect(fetch).not.toHaveBeenCalled();
+        expect(alertConfirm).not.toHaveBeenCalled();
     });
 
     it("/cut with one index removes that message by id (it used to assign the spliced-out message as the whole list)", async () => {

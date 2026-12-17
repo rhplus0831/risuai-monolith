@@ -2,8 +2,8 @@ import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
 
 // The Memory page (`MemorySettings.svelte`, handwritten) renders these items, moved from Advanced and
-// Accessibility: the lorebook limits and options in their own section at the end of the page, and the
-// punctuation removal inside the SupaMemory block (`supaMemory.ts` is its only reader).
+// Accessibility: the dynamic-slot toggle at the top and the lorebook limits and options in their own
+// section at the end of the page.
 export const memorySettingsItems: SettingItem[] = [
     {
         id: "memory.preferDynamicSlot",
@@ -40,20 +40,10 @@ export const memorySettingsItems: SettingItem[] = [
         bindKey: "bulkEnabling",
         keywords: ["bulk", "enable", "multiple"],
     },
-    {
-        id: "adv.remPunc",
-        type: "check",
-        labelKey: "removePunctuationHypa",
-        bindKey: "removePunctuationHypa",
-        helpKey: "removePunctuationHypa",
-    },
 ];
 
-/** Rendered at the very top of `MemorySettings.svelte` (above algorithm selection). */
+/** Rendered at the very top of `MemorySettings.svelte`. */
 export const memoryTopItems: SettingItem[] = itemsById(memorySettingsItems, ["memory.preferDynamicSlot"]);
-
-/** Rendered in place inside the SupaMemory block, outside any section. */
-export const memorySupaMemoryItems: SettingItem[] = itemsById(memorySettingsItems, ["adv.remPunc"]);
 
 /** The page's sections, after its handwritten memory controls. */
 export const memorySettingsSections: SettingSection[] = [

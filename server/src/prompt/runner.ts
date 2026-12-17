@@ -833,7 +833,7 @@ export function jobMemoryBlockingReason(
         return "pluginModel";
     }
     if (
-        chatMemoryAlgorithm(scope.db, scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM &&
+        chatMemoryAlgorithm(scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM &&
         structuredMemoryStagesUsePlugin(scope, stages)
     ) {
         return "pluginModel";

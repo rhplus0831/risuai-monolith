@@ -118,15 +118,34 @@ describe("checkChatBinding", () => {
                 problems: [
                     { field: "modelPresetId", reason: "unset" },
                     { field: "personaId", reason: "gone" },
+                    { field: "memoryMode", reason: "unset" },
                     { field: "review" },
                 ],
             }),
         ).toBe(
-            "This chat cannot be sent: its model preset is not set, its persona is deleted, its imported settings need a confirmation",
+            "This chat cannot be sent: its model preset is not set, its persona is deleted, its memory mode is not set, its imported settings need a confirmation",
         );
         expect(chatBindingRefusalMessage({ error: "chatBindingMismatch" })).toMatch(
             /changed since the request was made/,
         );
+    });
+
+    it("enforces memoryMode when memoryEnabled is true in send and chain modes, but never in display mode", () => {
+        expect(checkChatBinding(bound, lookup, sent(), "send", { memoryEnabled: true })).toEqual({
+            error: "chatBindingIncomplete",
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+        expect(checkChatBinding(bound, lookup, sent({ presetId: "p2" }), "chain", { memoryEnabled: true })).toEqual({
+            error: "chatBindingIncomplete",
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+        expect(checkChatBinding(bound, lookup, sent(), "display", { memoryEnabled: true })).toBeNull();
+        expect(checkChatBinding(bound, lookup, sent(), "send", { memoryEnabled: false })).toBeNull();
+        for (const memoryMode of ["hypaV3", "structuredMemory"] as const) {
+            expect(
+                checkChatBinding({ ...bound, memoryMode }, lookup, sent(), "send", { memoryEnabled: true }),
+            ).toBeNull();
+        }
     });
 });
 
@@ -352,6 +371,92 @@ describe("loadJobScope and the binding", () => {
         ).toMatchObject({ error: "chatBindingMismatch" });
         expect(
             refusalOf(() => loadJobScope(h.store, h.kinds, h.context("loose", { personaId: "nope" }), display)),
-        ).toEqual({ status: 404, message: "The job's persona no longer exists" });
+        ).toEqual({
+            status: 404,
+            message: "The job's persona no longer exists",
+        });
+    });
+
+    it("refuses (409) when memory is enabled by chat, owner, or preset alwaysToggleOn with unset memoryMode, while allowing memoryEnabled=false and display", () => {
+        const h = open();
+        const kind = (name: string) => h.kinds.get(name)!;
+        const setChat = (set: Record<string, unknown>, unset?: string[]) =>
+            h.store.applyChanges({
+                chats: [
+                    {
+                        characterId: "a",
+                        chatId: "bound",
+                        baseRevision: h.store.chatRevision("a", "bound")!,
+                        ops: [{ op: "meta", set, ...(unset ? { unset } : {}) }],
+                    },
+                ],
+            });
+        const setOwner = (supaMemory: boolean) => {
+            const current = h.store.get(kind("characters"), "a")!;
+            h.store.put(kind("characters"), "a", { ...(current.data as object), supaMemory }, current.revision);
+        };
+        const setAlwaysToggleOn = (alwaysToggleOn: boolean) => {
+            const current = h.store.get(kind("hypaV3Presets"), "main")!;
+            const data = current.data as {
+                items: { id: string; settings: Record<string, unknown> }[];
+                selectedId: string;
+            };
+            h.store.put(
+                kind("hypaV3Presets"),
+                "main",
+                {
+                    ...data,
+                    items: data.items.map((item) =>
+                        item.id === data.selectedId
+                            ? { ...item, settings: { ...item.settings, alwaysToggleOn } }
+                            : item,
+                    ),
+                },
+                current.revision,
+            );
+        };
+
+        // 1. Enabled via chat.memoryEnabled: true (owner off, alwaysToggleOn off)
+        setChat({ memoryEnabled: true });
+        expect(readChatBindingState(h.store, h.kinds, { characterId: "a", chatId: "bound" }).memoryEnabled).toBe(true);
+        expect(refusalOf(() => loadJobScope(h.store, h.kinds, h.context("bound")))).toEqual({
+            status: 409,
+            message: "This chat cannot be sent: its memory mode is not set",
+            error: "chatBindingIncomplete",
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+        // Display mode still succeeds when memoryMode is unset.
+        expect(loadJobScope(h.store, h.kinds, h.context("bound"), { binding: "display" }).promptPreset.id).toBe(
+            h.ids.presetId,
+        );
+
+        // 2. Enabled via owner.supaMemory: true (chat.memoryEnabled unset)
+        setChat({}, ["memoryEnabled"]);
+        setOwner(true);
+        expect(refusalOf(() => loadJobScope(h.store, h.kinds, h.context("bound")))).toMatchObject({
+            status: 409,
+            error: "chatBindingIncomplete",
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+
+        // Explicit chat.memoryEnabled: false overrides owner.supaMemory and allows sending without memoryMode.
+        setChat({ memoryEnabled: false });
+        expect(loadJobScope(h.store, h.kinds, h.context("bound")).promptPreset.id).toBe(h.ids.presetId);
+
+        // 3. Enabled via preset alwaysToggleOn: true (owner off, chat.memoryEnabled unset)
+        setOwner(false);
+        setChat({}, ["memoryEnabled"]);
+        setAlwaysToggleOn(true);
+        expect(refusalOf(() => loadJobScope(h.store, h.kinds, h.context("bound")))).toMatchObject({
+            status: 409,
+            error: "chatBindingIncomplete",
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+
+        // Choosing either explicit memoryMode unblocks immediately.
+        for (const memoryMode of ["hypaV3", "structuredMemory"] as const) {
+            setChat({ memoryMode });
+            expect(loadJobScope(h.store, h.kinds, h.context("bound")).promptPreset.id).toBe(h.ids.presetId);
+        }
     });
 });

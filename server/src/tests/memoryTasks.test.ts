@@ -946,10 +946,10 @@ describe("the start checks", () => {
             (t: Harness) => t.updateOwner((o) => ({ ...o, supaMemory: false })),
         ],
         [
-            "HypaV2 selected",
+            "Structured Memory selected",
             "notHypaV3",
             {},
-            (t: Harness) => t.replace("memoryTranslateMedia", (s: any) => ({ ...s, hypav2: true })),
+            (t: Harness) => t.write("k1", [{ op: "meta", set: { memoryMode: "structuredMemory" } }]),
         ],
         ["a Plugin `memory` slot", "pluginModel", { memoryModelId: "pluginmodel:::prov" }, () => {}],
         [

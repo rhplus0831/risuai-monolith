@@ -60,7 +60,6 @@
     import { continueTurn } from "../../../shared/eligibleHistory.ts";
     import { GENERATION_STAGES } from "../../../shared/jobs.ts";
     import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
-    import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
     import { ChatStyleRegistry, setChatStyleRegistry } from "../../ts/parser/chatStyles";
     import { type Message } from "../../ts/storage/database.svelte";
@@ -87,7 +86,6 @@
         selectedChat,
         selectedChatLoad,
     } from "../../ts/storage/chatStore.svelte";
-    import { memoryEditorWriteFence } from "../../ts/storage/chatFieldDraft.svelte";
     import { getCharImage } from "../../ts/characters";
     import { sendChat } from "../../ts/process/index.svelte";
     import {
@@ -126,7 +124,6 @@
         alertError,
         alertNormal,
         alertWait,
-        showHypaV2Alert,
     } from "../../ts/alert";
     import sendSound from "../../etc/send.mp3";
     import CreatorQuote from "./CreatorQuote.svelte";
@@ -227,15 +224,11 @@
         visibleIndex: number | null;
     } | null = null;
     const subModel = $derived(getModelInfoForMode("submodel").id);
-    /**
-     * Which memory view the menu row opens. Structured memory and HypaV3 always get the row; HypaV2's alert
-     * stays behind `showMenuHypaMemoryModal`.
-     */
+    /** Which memory view the menu row opens. */
     const memoryMenuKind = $derived.by(() => {
-        const algorithm = chatMemoryAlgorithm(chatMemorySettings(), selectedChat());
+        const algorithm = chatMemoryAlgorithm(selectedChat());
         if (algorithm === STRUCTURED_MEMORY_ALGORITHM) return "structuredMemory";
         if (algorithm === "hypaMemoryV3") return "hypaV3";
-        if (algorithm === "hypaMemoryV2") return settings.ui.showMenuHypaMemoryModal ? "hypaV2" : null;
         return null;
     });
     /** The open chat's memory health state, shown above the composer and opening the panel like the menu row. */
@@ -3160,18 +3153,7 @@
                                 <div
                                     class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
                                     onclick={() => {
-                                        if (memoryMenuKind === "hypaV2") {
-                                            const ref = currentChatRef();
-                                            if (ref && !findChat(ref)?.hypaV2Data && !memoryEditorWriteFence(ref)) {
-                                                setChatMeta(ref, {
-                                                    hypaV2Data: { lastMainChunkID: 0, mainChunks: [], chunks: [] },
-                                                });
-                                            }
-                                            showHypaV2Alert();
-                                        } else {
-                                            $hypaV3ModalOpen = true;
-                                        }
-
+                                        $hypaV3ModalOpen = true;
                                         openMenu = false;
                                     }}
                                 >
@@ -3179,9 +3161,7 @@
                                     <span class="ml-2">
                                         {memoryMenuKind === "structuredMemory"
                                             ? language.structuredMemory.panel.title
-                                            : memoryMenuKind === "hypaV2"
-                                              ? language.hypaMemoryV2Modal
-                                              : language.hypaMemoryV3Modal}
+                                            : language.hypaMemoryV3Modal}
                                     </span>
                                 </div>
                             {/if}

@@ -70,6 +70,7 @@ async function seedChat(chaId: string, chatId: string, count = 24) {
                             id: chatId,
                             name: chatId,
                             fmIndex: -1,
+                            memoryMode: "hypaV3",
                             modelPresetId,
                             promptPresetId: presetId,
                             bindedPersona: personaId,
@@ -102,20 +103,16 @@ const ownerRecords = (events: any[], chaId: string) =>
     events.filter((event) => event.type === "resource" && event.kind === "characters" && event.id === chaId);
 
 it.each([
-    { v2: false, field: "hypaV3Data", data: {}, missing: "V3 summaries" },
+    { field: "hypaV3Data", data: {}, missing: "V3 summaries" },
     {
-        v2: false,
         field: "hypaV3Data",
         data: { summaries: [{ text: "A past event", isImportant: false }] },
         missing: "V3 chatMemos",
     },
-    { v2: true, field: "hypaV2Data", data: {}, missing: "V2 both chunk lists" },
-    { v2: true, field: "hypaV2Data", data: { chunks: [], lastMainChunkID: 0 }, missing: "V2 mainChunks" },
-    { v2: true, field: "hypaV2Data", data: { mainChunks: [], lastMainChunkID: 0 }, missing: "V2 chunks" },
-])("completes a memory-enabled send over stored metadata missing $missing", async ({ v2, field, data }) => {
-    await patchSettings({ hypav2: v2, hypaV3: !v2, hypaModel: "MiniLM", hypaAllocatedTokens: 0 });
+])("completes a memory-enabled send over stored metadata missing $missing", async ({ field, data }) => {
+    await patchSettings({ hypaV3: true, hypaModel: "MiniLM" });
     const chaId = await seedCharacter({ messages: [{ role: "user", data: "Hello", chatId: "u1" }] });
-    await setChatMeta(chaId, { memoryEnabled: true, [field]: data });
+    await setChatMeta(chaId, { memoryEnabled: true, memoryMode: "hypaV3", [field]: data });
     expect((await readChat(chaId)).data[field]).toStrictEqual(data);
 
     const { terminal } = await job("send", chaId);
@@ -124,7 +121,7 @@ it.each([
     expect(mains()).toHaveLength(1);
     expect(summaries()).toHaveLength(0);
     expect((await readChat(chaId)).data.message.at(-1)).toMatchObject({ role: "char", data: "Main reply." });
-    if (!v2) expect((await readChat(chaId)).data[field]).toStrictEqual(data);
+    expect((await readChat(chaId)).data[field]).toStrictEqual(data);
 });
 
 describe("HypaV3", () => {
@@ -530,163 +527,7 @@ describe("HypaV3", () => {
     );
 });
 
-describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
-    const v2Budget = { hypaAllocatedTokens: 200, hypaChunkSize: 300 };
-
-    it(
-        "HypaV2 stores its chunks; three failed summaries end the job without any memory written",
-        async () => {
-            // Route V2 summaries through the job's memory model.
-            await patchSettings({
-                hypav2: true,
-                supaModelType: "subModel",
-                ...v2Budget,
-            });
-            const chaId = await seedCharacter();
-            const { terminal } = await job("send", chaId, { input: "Hello V2", userMessageId: "u1" });
-            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-            expect(summaries().length).toBeGreaterThan(0);
-            const data = (await readChat(chaId)).data.hypaV2Data;
-            expect(data.mainChunks.length).toBe(summaries().length);
-            expect(data.mainChunks[0]).toMatchObject({
-                id: 1,
-                text: expect.stringContaining("Summary 1"),
-                lastChatMemo: expect.stringMatching(/^m\d+$/),
-            });
-            expect(data.chunks.length).toBeGreaterThanOrEqual(data.mainChunks.length);
-            upstream.length = 0;
-            state.summaries = [{ fail: "down" }];
-            state.summaryIndex = 0;
-            const failing = await seedCharacter();
-            const failed = await job("send", failing, { input: "Hello", userMessageId: "u1" });
-            expect(failed.terminal).toMatchObject({ type: "error", message: expect.stringContaining("[HypaV2]") });
-            // The memory layer answers its failure as text: the error is the assembly's, naming no
-            // request.
-            expect((failed.terminal as any).stage).toBe("assembly");
-            expect("requestId" in failed.terminal!).toBe(false);
-            expect(mains()).toHaveLength(0);
-            expect((await readChat(failing)).data.hypaV2Data).toBeUndefined();
-        },
-        SLOW,
-    );
-
-    it(
-        "SupaMemory stores supaMemoryData and lastMemory before the main request, and keeps them when the main provider fails",
-        async () => {
-            await patchSettings({ supaModelType: "subModel" });
-            const chaId = await seedCharacter();
-            state.summaries = [{ content: "Summary 1: events happened.", reasoning_content: "Private deliberation." }];
-            state.mainStatus = 500;
-            const storedMemory = async () => {
-                const { supaMemoryData, lastMemory } = (await readChat(chaId)).data;
-                return { supaMemoryData, lastMemory };
-            };
-            state.onMain = storedMemory;
-            const { terminal } = await job("send", chaId, { input: "Hello Supa", userMessageId: "u1" });
-            expect(terminal).toMatchObject({ type: "error", status: 500 });
-            // The main request's failure names the request stage and the request.
-            expect(terminal).toMatchObject({
-                stage: "request",
-                requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-            });
-            expect(summaries().length).toBeGreaterThan(0);
-            // The failing main request is retried by the request layer; every attempt is after the write.
-            expect(mains().length).toBeGreaterThanOrEqual(1);
-            const saved = await storedMemory();
-            expect(typeof saved.supaMemoryData).toBe("string");
-            expect(saved.supaMemoryData).toContain("Summary 1: events happened.");
-            expect(saved.supaMemoryData).not.toContain("Private deliberation.");
-            expect(saved.supaMemoryData.split("\n")[0]).toBe(saved.lastMemory);
-            expect(saved.lastMemory).toMatch(/^m\d+$/);
-            for (const attempt of mains()) expect(attempt.chatAtRequest).toEqual(saved);
-            // The provider receives the visible summary without the model's reasoning.
-            expect(
-                mains()[0].body.messages.some((m: any) => String(m.content).includes("Summary 1: events happened.")),
-            ).toBe(true);
-            expect(JSON.stringify(mains()[0].body.messages)).not.toContain("Private deliberation.");
-        },
-        SLOW,
-    );
-
-    it(
-        "Hanurai embeds the chat and writes no memory field; its exhaustion is the job's error, also with inlayErrorResponse",
-        async () => {
-            await patchSettings({ hanuraiEnable: true, hanuraiTokens: 200 });
-            // The vector cache is shared across chats. Give this send its own document texts.
-            const messages = Array.from({ length: 24 }, (_, i) => ({
-                role: i % 2 === 0 ? "user" : "char",
-                data: `Hanurai ${longText(i)}`,
-                chatId: `m${i}`,
-            }));
-            const chaId = await seedCharacter({ messages });
-            const { terminal } = await job("send", chaId, { input: "Hello Hanurai", userMessageId: "u1" });
-            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-            expect(summaries()).toHaveLength(0);
-            expect(embedCalls.length).toBeGreaterThan(0);
-            expect(embedCalls[0].input.every((text) => text.startsWith("search_document: "))).toBe(true);
-            expect(embedCalls.flatMap((call) => call.input)).toContain(`search_document: ${messages[0].data.trim()}`);
-            expect(embedCalls.some((call) => call.input[0].startsWith("search_query: "))).toBe(true);
-            const chat = await readChat(chaId);
-            for (const field of ["hypaV3Data", "hypaV2Data", "supaMemoryData", "lastMemory"]) {
-                expect(chat.data[field], field).toBeUndefined();
-            }
-            expect(chat.data.message.at(-1).data).toBe("Main reply.");
-            // Exhaustion: a token reservation no trim can satisfy.
-            await patchSettings({ hanuraiTokens: 5000, inlayErrorResponse: true });
-            upstream.length = 0;
-            const other = await seedCharacter({ count: 4 });
-            const exhausted = await job("send", other, { input: "Hello", userMessageId: "u1" });
-            expect(exhausted.terminal).toMatchObject({
-                type: "error",
-                message: expect.stringContaining("The minimum required token is greater than the max context size."),
-            });
-            // Not written into the chat as a message (the browser alerts), and no main request.
-            const after = await readChat(other);
-            expect(after.data.message.map((m: any) => m.data)).toEqual([
-                ...Array.from({ length: 4 }, (_, i) => longText(i)),
-                "Hello",
-            ]);
-            expect(mains()).toHaveLength(0);
-        },
-        SLOW,
-    );
-
-    it(
-        "runs Hanurai before V2 before V3 before Supa when several flags are on",
-        async () => {
-            await patchSettings({
-                hanuraiEnable: true,
-                hypav2: true,
-                hypaV3: true,
-                supaModelType: "subModel",
-                hanuraiTokens: 200,
-                ...v2Budget,
-            });
-            const hanurai = await seedCharacter();
-            expect((await job("send", hanurai, { input: "Hi", userMessageId: "u1" })).terminal?.type).toBe("done");
-            expect(summaries()).toHaveLength(0);
-            const chat1 = (await readChat(hanurai)).data;
-            expect([chat1.hypaV2Data, chat1.hypaV3Data, chat1.supaMemoryData]).toEqual([
-                undefined,
-                undefined,
-                undefined,
-            ]);
-            await patchSettings({ hanuraiEnable: false });
-            const v2 = await seedCharacter();
-            expect((await job("send", v2, { input: "Hi", userMessageId: "u1" })).terminal?.type).toBe("done");
-            const chat2 = (await readChat(v2)).data;
-            expect(chat2.hypaV2Data).toBeDefined();
-            expect([chat2.hypaV3Data, chat2.supaMemoryData]).toEqual([undefined, undefined]);
-            await patchSettings({ hypav2: false });
-            const v3 = await seedCharacter();
-            expect((await job("send", v3, { input: "Hi", userMessageId: "u1" })).terminal?.type).toBe("done");
-            const chat3 = (await readChat(v3)).data;
-            expect(chat3.hypaV3Data).toBeDefined();
-            expect([chat3.hypaV2Data, chat3.supaMemoryData]).toEqual([undefined, undefined]);
-        },
-        SLOW,
-    );
-
+describe("Memory trim and explicit chat memoryMode", () => {
     it(
         "a chat without supaMemory on its character runs no algorithm and trims instead, once the trim question is answered 'once'",
         async () => {
@@ -803,6 +644,53 @@ describe("per-chat memory sends", () => {
             expect(embedCalls).toEqual([]);
             expect(memoryCard(mains()[0].body.messages)).toBeUndefined();
             expect((await readChat(chaId, "off")).data).not.toHaveProperty("hypaV3Data");
+        },
+        SLOW,
+    );
+
+    it(
+        "refuses send and preview (409) when memory is enabled with unset memoryMode, and sends without trim prompt when memory is off with unset memoryMode",
+        async () => {
+            const chaId = await seedCharacter({ memoryMode: null, extra: { supaMemory: true } });
+            for (const kind of ["send", "preview"] as const) {
+                const blocked = await job(
+                    kind,
+                    chaId,
+                    kind === "send" ? { input: "Blocked", userMessageId: "blocked-send" } : {},
+                );
+                expect(blocked.status).toBe(409);
+                expect(blocked.body).toEqual({
+                    error: "chatBindingIncomplete",
+                    problems: [{ field: "memoryMode", reason: "unset" }],
+                });
+            }
+            expect(upstream).toEqual([]);
+
+            // Turning memory off on the chat allows sending with unset memoryMode and asks no trim question.
+            await setChatMeta(chaId, { memoryEnabled: false });
+            const offResult = await job(
+                "send",
+                chaId,
+                { input: "Off and unset", userMessageId: "off-unset" },
+                { answer: () => "once" },
+            );
+            expect(offResult.terminal?.type, JSON.stringify(offResult.terminal)).toBe("done");
+            expect(questions(offResult.events)).toEqual([]);
+            expect(summaries()).toEqual([]);
+
+            // Enabling memory explicitly with unset memoryMode blocks again; selecting hypaV3 unblocks.
+            await setChatMeta(chaId, { memoryEnabled: true });
+            const blockedAgain = await job("send", chaId, { input: "Blocked again", userMessageId: "blocked-2" });
+            expect(blockedAgain.status).toBe(409);
+            expect(blockedAgain.body).toEqual({
+                error: "chatBindingIncomplete",
+                problems: [{ field: "memoryMode", reason: "unset" }],
+            });
+
+            await setChatMeta(chaId, { memoryMode: "hypaV3" });
+            const unblocked = await job("send", chaId, { input: "Unblocked", userMessageId: "unblocked" });
+            expect(unblocked.terminal?.type, JSON.stringify(unblocked.terminal)).toBe("done");
+            expect(summaries().length).toBeGreaterThan(0);
         },
         SLOW,
     );
@@ -1171,22 +1059,40 @@ describe("credentials and the other consumers", () => {
     it(
         "an embedding error that echoes the key leaves it out of the job's error, every event, the chat, and the server log",
         async () => {
-            await patchSettings({ hanuraiEnable: true });
+            await patchSettings({ hypaV3: true });
+            await patchHypaV3({ recentMemoryRatio: 0, similarMemoryRatio: 0.8 });
             state.embedMode = "leak";
             logged.length = 0;
-            const chaId = await seedCharacter();
-            const { events, terminal } = await job("send", chaId, {
-                input: "Uncached query for embedding leak check",
-                userMessageId: "u1",
-            });
-            expect(terminal?.type).toBe("error");
-            const forms = [EMBED_KEY, JSON.stringify(EMBED_KEY).slice(1, -1), encodeURIComponent(EMBED_KEY)];
-            const everything = JSON.stringify(events) + JSON.stringify(await readChat(chaId)) + logged.join("\n");
-            for (const form of forms) {
-                expect(everything).not.toContain(form);
+            try {
+                const chaId = await seedCharacter();
+                await setChatMeta(chaId, {
+                    hypaV3Data: {
+                        summaries: Array.from({ length: 6 }, (_, i) => ({
+                            text:
+                                `Earlier chapter ${i}: ` +
+                                "The expedition crossed the river canyon and recorded detailed observations about the ruins. ".repeat(
+                                    4,
+                                ),
+                            chatMemos: [`m${i * 2}`, `m${i * 2 + 1}`],
+                            isImportant: false,
+                        })),
+                    },
+                });
+                const { events, terminal } = await job("send", chaId, {
+                    input: "Uncached query for embedding leak check",
+                    userMessageId: "u1",
+                });
+                expect(terminal?.type).toBe("error");
+                const forms = [EMBED_KEY, JSON.stringify(EMBED_KEY).slice(1, -1), encodeURIComponent(EMBED_KEY)];
+                const everything = JSON.stringify(events) + JSON.stringify(await readChat(chaId)) + logged.join("\n");
+                for (const form of forms) {
+                    expect(everything).not.toContain(form);
+                }
+                expect((terminal as any).message).toContain("[redacted]");
+                expect(mains()).toHaveLength(0);
+            } finally {
+                await patchHypaV3({ recentMemoryRatio: 0.4, similarMemoryRatio: 0.4 });
             }
-            expect((terminal as any).message).toContain("[redacted]");
-            expect(mains()).toHaveLength(0);
         },
         SLOW,
     );

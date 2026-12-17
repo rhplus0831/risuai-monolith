@@ -1764,24 +1764,36 @@ describe("in-place reply candidates", () => {
     });
 
     it("omits the carrier from memory summarization as well as the provider prompt", async () => {
-        const memorySettings = (await single("memoryTranslateMedia")).data;
         const profile = (await single("modelProfiles")).data.find((entry: any) => entry.id === profileId);
-        const summaries: string[] = [];
-        const summarizer = vi.spyOn(transformers, "runSummarizer").mockImplementation(async (input) => {
-            summaries.push(JSON.stringify(input));
-            return "The party explored a forest.";
-        });
-        try {
-            await patchSection("memoryTranslateMedia", {
-                supaModelType: "distilbart",
-                hypaV3: false,
-                hypav2: false,
-                hanuraiEnable: false,
-                hypaMemory: false,
+        const hypaV3Presets = await single("hypaV3Presets");
+        const setHypaV3BudgetMode = async (budgetMode: "ratio" | "tokens") => {
+            const current = await single("hypaV3Presets");
+            const res = await batch({
+                ops: [
+                    {
+                        kind: "hypaV3Presets",
+                        id: "main",
+                        baseRevision: current.revision,
+                        data: {
+                            ...current.data,
+                            items: current.data.items.map((item: any) =>
+                                item.id === current.data.selectedId
+                                    ? { ...item, settings: { ...item.settings, budgetMode } }
+                                    : item,
+                            ),
+                        },
+                    },
+                ],
             });
+            expect(res.status, JSON.stringify(res.body)).toBe(200);
+        };
+        try {
+            await setHypaV3BudgetMode("ratio");
             await patchPreset("modelProfiles", profileId, { maxContext: 600 });
             const chaId = await seed({
-                extra: { supaMemory: true },
+                extra: { supaMemory: true, lowLevelAccess: true },
+                triggerscript: [trig("request", [setVar("memoryInline", "1")])],
+                chat: { memoryMode: "hypaV3" },
                 messages: [
                     ...Array.from({ length: 8 }, (_, i) => ({
                         role: i % 2 === 0 ? "user" : "char",
@@ -1795,14 +1807,23 @@ describe("in-place reply candidates", () => {
             const beforeRequests = bodies.length;
             const result = await job("reroll", chaId, { rerollMessageId: "r" });
             expect(result.terminal, JSON.stringify(result.terminal)).toMatchObject({ type: "done", messageId: "r" });
-            expect(summaries.length).toBeGreaterThan(0);
-            expect(summaries.join(" ")).toContain("History 0");
-            expect(summaries.join(" ")).not.toContain("CARRIER_SECRET");
-            expect(JSON.stringify(bodies.slice(beforeRequests))).not.toContain("CARRIER_SECRET");
+            const sentBodies = bodies.slice(beforeRequests);
+            expect(sentBodies.length).toBeGreaterThanOrEqual(2);
+            expect(JSON.stringify(sentBodies)).toContain("History 0");
+            expect(JSON.stringify(sentBodies)).not.toContain("CARRIER_SECRET");
             expect((await storedCarrier(chaId)).candidates[0].data).toContain("CARRIER_SECRET");
         } finally {
-            summarizer.mockRestore();
-            await patchSection("memoryTranslateMedia", memorySettings);
+            const current = await single("hypaV3Presets");
+            await batch({
+                ops: [
+                    {
+                        kind: "hypaV3Presets",
+                        id: "main",
+                        baseRevision: current.revision,
+                        data: hypaV3Presets.data,
+                    },
+                ],
+            });
             await patchPreset("modelProfiles", profileId, profile);
         }
     });

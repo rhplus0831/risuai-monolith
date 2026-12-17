@@ -31,7 +31,6 @@
 <script lang="ts">
     import { chatMemoryAlgorithm } from "../shared/chatMemory.ts";
     import { promptInspectorState } from "src/ts/promptInspector.svelte";
-    import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
         DynamicGUI,
@@ -438,7 +437,7 @@
         {/if}
         <!-- The selected chat's memory: shown once that chat is loaded. -->
         {#if $hypaV3ModalOpen && selectedChat()}
-            {#if chatMemoryAlgorithm(chatMemorySettings(), selectedChat()) === STRUCTURED_MEMORY_ALGORITHM}
+            {#if chatMemoryAlgorithm(selectedChat()) === STRUCTURED_MEMORY_ALGORITHM}
                 {#if structuredMemoryPanelScreen.component}
                     <structuredMemoryPanelScreen.component />
                 {/if}

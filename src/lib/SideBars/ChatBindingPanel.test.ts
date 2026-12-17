@@ -18,9 +18,11 @@ vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/m
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { normalizeModelPreset, normalizeModelProfile } from "../../../shared/presets.ts";
-import { language } from "src/lang";
-import { chatBindingPatch } from "src/ts/storage/chatBinding.svelte";
-import { acceptRemoteChat, chatEntry } from "src/ts/storage/chatStore.svelte";
+import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import { changeLanguage, language } from "src/lang";
+import { chatBinding, chatBindingPatch, chatBindingRefusalText } from "src/ts/storage/chatBinding.svelte";
+import { findCharacter } from "src/ts/storage/characterStore.svelte";
+import { acceptRemoteChat, chatEntry, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { chatBindingDialog, openModelPresetList, openPersonaList, openPresetList } from "src/ts/stores.svelte";
@@ -220,5 +222,63 @@ describe("ChatBindingDialog", () => {
         acceptRemoteChat({ characterId: refJ.chaId, id: refJ.chatId, revision: null, data: null });
         flushSync();
         expect(dialog.close).toHaveBeenCalledTimes(1);
+    });
+
+    it("gates sending when memory is enabled with unset memoryMode and unblocks once picked in the dialog", async () => {
+        // Memory enabled via chat toggle, owner default, or preset alwaysToggleOn all gate unset memoryMode.
+        setChatMeta(refK, { memoryEnabled: true });
+        flushSync();
+        expect(chatBinding(refK)).toEqual({
+            ok: false,
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+        expect(chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }])).toBe(
+            `${strings.refused}\n${strings.fields.memoryMode}: ${strings.unset}`,
+        );
+        try {
+            await changeLanguage("ko");
+            expect(chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }])).toBe(
+                `${language.chatBinding.refused}\n${language.chatBinding.fields.memoryMode}: ${language.chatBinding.unset}`,
+            );
+        } finally {
+            await changeLanguage("en");
+        }
+
+        // Open ChatBindingDialog and verify ChatMemoryPanel shows the required alert and unblocks on selection.
+        const dialog = renderDialog(refK);
+        const modeSelect = dialog.target.querySelector<HTMLSelectElement>("[data-chat-memory-panel] select")!;
+        expect(modeSelect.value).toBe("");
+        expect(dialog.target.querySelector("[data-chat-memory-mode-required]")).not.toBeNull();
+
+        modeSelect.value = "hypaV3";
+        modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+        expect(dialog.target.querySelector("[data-chat-memory-mode-required]")).toBeNull();
+        expect(chatBinding(refK)).toMatchObject({ ok: true });
+
+        // Reset mode and check owner supaMemory and preset alwaysToggleOn gating.
+        setChatMeta(refK, {}, ["memoryMode", "memoryEnabled"]);
+        Object.assign(findCharacter("c")!, { supaMemory: true });
+        flushSync();
+        expect(chatBinding(refK)).toEqual({
+            ok: false,
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
+
+        // Disabling memory on the chat unblocks without picking a mode.
+        setChatMeta(refK, { memoryEnabled: false });
+        flushSync();
+        expect(chatBinding(refK)).toMatchObject({ ok: true });
+
+        // Preset alwaysToggleOn also gates unset memoryMode when chat toggle is unset.
+        Object.assign(findCharacter("c")!, { supaMemory: false });
+        setChatMeta(refK, {}, ["memoryEnabled"]);
+        settings.hypaV3Presets.items = [createHypaV3Preset("Always", { alwaysToggleOn: true }, "always")];
+        settings.hypaV3Presets.selectedId = "always";
+        flushSync();
+        expect(chatBinding(refK)).toEqual({
+            ok: false,
+            problems: [{ field: "memoryMode", reason: "unset" }],
+        });
     });
 });

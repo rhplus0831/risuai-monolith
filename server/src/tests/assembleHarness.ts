@@ -50,6 +50,7 @@ export type Options = {
     lore?: LoreActive[];
     editRequest?: (formated: OpenAIChat[]) => OpenAIChat[];
     hypaV3?: boolean;
+    memoryMode?: "hypaV3" | "structuredMemory";
     memoryJob?: AssemblyMemoryJob;
     /** The memory host's embeddings; the default fails on any use. */
     embeddings?: MemoryHost["embeddings"];
@@ -102,12 +103,20 @@ export function contextAssembly(options: Options) {
         replaceGlobalNote: "",
         ...options.character,
     } as unknown as AssemblyHost["speaker"];
+    const inferredMode: Chat["memoryMode"] =
+        options.memoryMode ??
+        (options.db?.memoryAlgorithmType === "structuredMemory"
+            ? "structuredMemory"
+            : options.hypaV3 === true || options.db?.hypaV3 === true
+              ? "hypaV3"
+              : undefined);
     const chat: Chat = {
         id: "k",
         fmIndex: -1,
         name: "Counter",
         note: "",
         localLore: [],
+        ...(inferredMode ? { memoryMode: inferredMode } : {}),
         message: options.messages.map(({ chatId, data, role, disabled }) => ({
             chatId,
             data,

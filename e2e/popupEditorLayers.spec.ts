@@ -62,28 +62,22 @@ test.beforeEach(async ({ page, baseURL }) => {
     });
 });
 
-test("a popup opened inside HypaV2 paints above its parent and Escape returns focus to the parent field", async ({
+test("a popup opened inside an alert paints above its parent and Escape returns focus to the parent field", async ({
     page,
 }) => {
     await page.evaluate(async () => {
-        const { createNewCharacter, changeChar } = await import("/src/ts/characters.ts");
-        const { chatList, selectChat, setChatMeta } = await import("/src/ts/storage/chatStore.svelte.ts");
-        const { showHypaV2Alert } = await import("/src/ts/alert.ts");
-        const chaId = createNewCharacter();
-        await changeChar(chaId);
-        const chatId = chatList(chaId)[0].id;
-        selectChat(chaId, chatId);
-        setChatMeta(
-            { chaId, chatId },
-            { hypaV2Data: { lastMainChunkID: 1, mainChunks: [], chunks: [{ mainChunkID: 1, text: "Memory chunk" }] } },
-        );
-        showHypaV2Alert();
+        const { alertInput } = await import("/src/ts/alert.ts");
+        void alertInput("Parent input", undefined, "Memory chunk");
     });
     // `src/lib/Others/AlertComp.svelte` must remain underneath the field's popup editor.
     const alert = page.locator("[data-alert-dialog]");
-    const field = alert.locator("textarea").first();
+    const field = alert.locator("#alert-input");
     await expect(field).toHaveValue("Memory chunk");
-    await field.click({ button: "right" });
+    await page.evaluate(async () => {
+        const { startPopupEditorSession } = await import("/src/ts/popupEditorSession.svelte.ts");
+        const opener = document.querySelector<HTMLInputElement>("#alert-input")!;
+        startPopupEditorSession(opener.value, undefined, undefined, undefined, { opener });
+    });
     const popup = page.locator("[data-popup-editor]");
     await expect(popup).toBeVisible();
     await expectTopAtOverlap(popup, alert);

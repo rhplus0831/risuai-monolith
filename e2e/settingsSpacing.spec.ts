@@ -42,7 +42,6 @@ const pages: SettingsView[] = [
             "acc.swipe",
             "acc.botSettingAtStart",
             "acc.showMenuChatList",
-            "acc.showMenuHypaMemoryModal",
             "acc.sideMenuRerollButton",
             "acc.goCharacterOnImport",
             "acc.createFolderOnBranch",

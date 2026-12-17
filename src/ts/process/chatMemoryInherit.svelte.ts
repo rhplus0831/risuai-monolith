@@ -16,7 +16,6 @@ import {
     type MutationScope,
 } from "../storage/resourceSync.svelte";
 import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
-import { chatMemorySettings } from "../storage/chatMemory.svelte";
 import { inheritStructuredMemory, restoreStructuredMemory } from "./structuredMemory.svelte";
 
 /**
@@ -138,7 +137,7 @@ export function createInheritingChat(
     );
     const { id, name } = created;
     const ref = { chaId: source.chaId, chatId: id };
-    const structured = chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
+    const structured = chatMemoryAlgorithm(chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
     trackTransfer([ref], async () => {
         let inherited = false;
         try {

@@ -166,36 +166,28 @@ it.each([false, true])("HypaV3 snapshots memory across writer lease=%s", async (
     expect(report.memory?.prepared).toBe(blocking ? 2 : 1);
 });
 
-it.each(["hypaV2", "hypaV3", "supa"] as const)(
-    "%s skips an unchanged memory write on repeat assembly",
-    async (algorithm) => {
-        const supa = algorithm === "supa";
-        const { run, host, chat } = contextAssembly({
-            character: { supaMemory: true },
-            db: { supaModelType: "subModel", hypav2: algorithm === "hypaV2", hypaAllocatedTokens: 100 },
-            hypaV3: algorithm === "hypaV3",
-            maxContext: supa ? 200 : 400,
-            greeting: supa ? "old".repeat(100) : "Hi!",
-            messages: supa ? [{ chatId: "past", data: "hidden", disabled: true }] : fiveMessages,
-        });
-        // A disabled final cursor leaves no history to summarize. Only the missing lastMemory needs saving.
-        if (supa) chat.supaMemoryData = "past\n" + "s".repeat(140);
-        const writes: Record<string, unknown>[] = [];
-        host.writeMemory = (build) => {
-            const fields = build(chat);
-            if (!fields) return;
-            writes.push(fields);
-            Object.assign(chat, fields);
-        };
-        const first = await run();
-        expect(first.report.memory?.kind).toBe(algorithm);
-        expect(writes).toHaveLength(1);
-        if (supa) expect(chat.lastMemory).toBe("past");
-        writes.length = 0;
-        expect((await run()).texts).toEqual(first.texts);
-        expect(writes).toHaveLength(0);
-    },
-);
+it("hypaV3 skips an unchanged memory write on repeat assembly", async () => {
+    const { run, host, chat } = contextAssembly({
+        character: { supaMemory: true },
+        hypaV3: true,
+        maxContext: 400,
+        greeting: "Hi!",
+        messages: fiveMessages,
+    });
+    const writes: Record<string, unknown>[] = [];
+    host.writeMemory = (build) => {
+        const fields = build(chat);
+        if (!fields) return;
+        writes.push(fields);
+        Object.assign(chat, fields);
+    };
+    const first = await run();
+    expect(first.report.memory?.kind).toBe("hypaV3");
+    expect(writes).toHaveLength(1);
+    writes.length = 0;
+    expect((await run()).texts).toEqual(first.texts);
+    expect(writes).toHaveLength(0);
+});
 
 it("keeps edited memory in select-only previews when its sources are behind a cutoff", async () => {
     const { host, run, chat } = contextAssembly({
@@ -885,68 +877,6 @@ describe("the context report", () => {
             reserved: 0,
             summarizeIn: 200 - 181 + 1,
         });
-    });
-
-    it("HypaV2 plans with its legacy count; the final recheck frees the response budget, dropping older history but never its last two chats", async () => {
-        // `maxResponse` 300 of 1000 and an allocation of 10: HypaV2's own count (incoming less 300,
-        // plus 10) fits, so it summarizes nothing; the formatted prompt is its card wrapped (137), the
-        // greeting (6), m1–m3 (23 each), and m4.
-        // HypaV2 always searches its chunks with the last chats: one local vector per text.
-        const vectors = new Map<string, CachedVector>();
-        const embeddings = createEmbeddings({
-            cache: {
-                get: (key) => vectors.get(key) ?? null,
-                getMany(keys) {
-                    return keys.map((key) => this.get(key));
-                },
-                hasMany: (keys) => keys.map((key) => vectors.has(key)),
-                set: (key, vector) => vectors.set(key, vector),
-                generation: () => 0,
-                sync: () => {},
-                close: () => {},
-            },
-            transformers: {
-                runEmbedding: async (texts) => texts.map(() => new Float32Array([1, 0, 0, 0])),
-                runSummarizer: async () => "",
-                runImageCaption: async () => "",
-                runTextGeneration: async () => "",
-                dispose: async () => {},
-            },
-            fetchImpl: (async () => {
-                throw new Error("No embedding request leaves these tests");
-            }) as typeof fetch,
-        }).forJob({ db: { hypaModel: "MiniLM" } as never, supaMemoryKey: "", signal: new AbortController().signal });
-        const v2 = (last: number) =>
-            contextAssembly({
-                embeddings,
-                maxContext: 1000,
-                character: { supaMemory: true },
-                db: { maxResponse: 300, hypav2: true, hypaAllocatedTokens: 10, hypaChunkSize: 3000 },
-                messages: [
-                    ...fiveMessages.slice(0, 3),
-                    { chatId: "m4", data: "z".repeat(last), role: "user" as Message["role"] },
-                ],
-            });
-        // m4 500 (503): 715 is over the 700 budget; the greeting and m1 go (686).
-        const fits = await v2(500).run();
-        expect(fits.texts).toEqual([
-            "<Previous Conversation><Past Events Summary></Past Events Summary>\n<Past Events Details></Past Events Details></Previous Conversation>",
-            "b".repeat(20),
-            "c".repeat(20),
-            "z".repeat(500),
-        ]);
-        expect(fits.generationInfo.inputTokens).toBe(686);
-        // m4 700 (703): after the greeting, m1, and m2 the prompt is still 863; m3 and m4 stay, so the
-        // send ends with the too-many-tokens error instead of a prompt without the user's message.
-        const over = v2(700);
-        const result = await assemblePrompt(over.host, {
-            chatAdditonalTokens: 3,
-            continue: false,
-            generationId: "counting",
-            stageTimings: { stage1Duration: 0, stage2Duration: 0 },
-        });
-        expect(result).toMatchObject({ type: "error", error: expect.stringContaining("At token rechecking") });
-        expect(result).toMatchObject({ error: expect.stringContaining("Required Tokens: 1163") });
     });
 
     it("the job token scope identifies the selected model and excludes plugin tokenizers", () => {

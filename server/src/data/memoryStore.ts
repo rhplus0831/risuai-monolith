@@ -1430,10 +1430,8 @@ export function createMemoryTables(
     );
     const setDeclined = db.prepare("UPDATE memory_state SET adoptionDeclined = 1 WHERE chatSeq = ?");
     const setHeld = db.prepare("UPDATE memory_state SET heldCandidates = ? WHERE chatSeq = ?");
-    // The shared chatMemoryAlgorithm rule in SQL: only the two valid modes override Legacy.
-    // CASE keeps absent and null modes in the fallback, like every other malformed value.
-    const projectsMode =
-        "CASE json_extract(m.meta, '$.memoryMode') " + "WHEN 'structuredMemory' THEN 1 WHEN 'hypaV3' THEN 0 ELSE ? END";
+    // The shared chatMemoryAlgorithm rule in SQL: only explicit structuredMemory selects projection.
+    const projectsMode = "json_extract(m.meta, '$.memoryMode') = 'structuredMemory'";
     // A budgeted read's charges for eligible chats' events: stored sizes only.
     const sumChatEventBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(e.data)), 0) AS bytes FROM memory_events e " +
@@ -1946,9 +1944,9 @@ export function createMemoryTables(
          * no message read: a missing chat, one whose stored `hypaV3Data` holds summaries, and one with no
          * event row, or one selecting another algorithm answer null.
          */
-        readProjectionRevisions(refs: readonly MemoryChatRef[], legacyStructured: boolean): (string | null)[] {
+        readProjectionRevisions(refs: readonly MemoryChatRef[]): (string | null)[] {
             return refs.map(({ characterId, chatId }) => {
-                const row = selectProjectionRevision.get(characterId, chatId, Number(legacyStructured)) as
+                const row = selectProjectionRevision.get(characterId, chatId) as
                     { seq: number; revision: number } | undefined;
                 return row ? tokens.token(row.seq, row.revision) : null;
             });
@@ -2008,14 +2006,14 @@ export function createMemoryTables(
             return chat ? (selectOverBudgetPages.all(chat.seq) as { id: string }[]).map(({ id }) => id) : [];
         },
 
-        /** The stored bytes of a Structured chat's events, 0 otherwise, using this read's global selection. */
-        chatEventBytes(characterId: string, chatId: string, legacyStructured: boolean): number {
-            return (sumChatEventBytes.get(characterId, chatId, Number(legacyStructured)) as { bytes: number }).bytes;
+        /** The stored bytes of a Structured chat's events, 0 otherwise. */
+        chatEventBytes(characterId: string, chatId: string): number {
+            return (sumChatEventBytes.get(characterId, chatId) as { bytes: number }).bytes;
         },
 
-        /** The stored event bytes of a character's Structured chats, using this read's global selection. */
-        characterEventBytes(characterId: string, legacyStructured: boolean): number {
-            return (sumCharacterEventBytes.get(characterId, Number(legacyStructured)) as { bytes: number }).bytes;
+        /** The stored event bytes of a character's Structured chats. */
+        characterEventBytes(characterId: string): number {
+            return (sumCharacterEventBytes.get(characterId) as { bytes: number }).bytes;
         },
 
         write,

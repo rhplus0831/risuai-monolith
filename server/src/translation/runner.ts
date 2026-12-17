@@ -630,7 +630,10 @@ export function createTranslationRunner(deps: {
      */
     function translate(
         request: TranslateMessageRequest,
-        batch?: ReturnType<typeof readChatBindingState> & { scope?: JobScope; multiple: boolean },
+        batch?: Pick<ReturnType<typeof readChatBindingState>, "chat" | "lookup" | "records"> & {
+            scope?: JobScope;
+            multiple: boolean;
+        },
     ): Promise<TranslateMessageResult> {
         const refused = admission(request);
         if (refused) {

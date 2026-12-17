@@ -2112,7 +2112,7 @@
 
 {#snippet memoryReceipt()}
     {@const owner = displayedChat ? findCharacter(displayedChat.chaId) : undefined}
-    {#if chatMemoryAlgorithm(chatMemorySettings(), displayedChat ? chatEntry(displayedChat) : undefined) === STRUCTURED_MEMORY_ALGORITHM && role === "char" && idx >= 0 && messageId !== undefined && displayedChat && !disabled && owner && chatMemoryEnabled(chatEntry(displayedChat), owner, chatMemorySettings())}
+    {#if chatMemoryAlgorithm(displayedChat ? chatEntry(displayedChat) : undefined) === STRUCTURED_MEMORY_ALGORITHM && role === "char" && idx >= 0 && messageId !== undefined && displayedChat && !disabled && owner && chatMemoryEnabled(chatEntry(displayedChat), owner, chatMemorySettings())}
         <MemoryReceiptLine chatRef={displayedChat} {messageId} {idx} {locked} />
     {/if}
 {/snippet}

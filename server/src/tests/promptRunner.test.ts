@@ -708,44 +708,6 @@ describe("a send", () => {
         SLOW,
     );
 
-    it("ends with status 429 and the queue-full message when SupaMemory's local summarizer is refused", async () => {
-        const memorySettings = (await single("memoryTranslateMedia")).data;
-        const profile = (await single("modelProfiles")).data.find((item: any) => item.id === profileId);
-        const summarizer = vi
-            .spyOn(transformers, "runSummarizer")
-            .mockRejectedValue(new localModels.TransformersQueueFullError());
-        try {
-            await patchSection("memoryTranslateMedia", {
-                supaModelType: "distilbart",
-                hypaV3: false,
-                hypav2: false,
-                hanuraiEnable: false,
-                hypaMemory: false,
-            });
-            await patchPreset("modelProfiles", profileId, { maxContext: 600 });
-            const chaId = await seedCharacter({
-                name: "Ann",
-                extra: { supaMemory: true },
-                messages: Array.from({ length: 8 }, (_, i) => ({
-                    role: i % 2 === 0 ? "user" : "char",
-                    data: `Message ${i}: ` + "The party explored the forest and discussed the journey. ".repeat(12),
-                    chatId: `m${i}`,
-                })),
-            });
-            const { terminal } = await job("send", chaId, { input: "Continue", userMessageId: "next" });
-            expect(summarizer).toHaveBeenCalled();
-            expect(terminal).toMatchObject({
-                type: "error",
-                status: 429,
-                message: "Local model queue is full",
-            });
-        } finally {
-            summarizer.mockRestore();
-            await patchSection("memoryTranslateMedia", memorySettings);
-            await patchPreset("modelProfiles", profileId, { maxContext: profile.maxContext });
-        }
-    });
-
     it(
         "records the job tokenizer and counts images for the main profile and routed request model",
         async () => {

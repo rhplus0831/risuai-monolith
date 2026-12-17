@@ -45,9 +45,7 @@
         isChatGenerating,
         loadChats,
         pinChats,
-        setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
-    import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
     import { greetingText } from "../../../shared/greetings.ts";
     import { onDestroy, untrack } from "svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -68,7 +66,6 @@
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import { language } from "src/lang";
     import { tokenize } from "src/ts/tokenizer";
-    import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { getChatBranches } from "src/ts/gui/branches";
     import { getDetailedOSLabel, getFallbackOSLabel, getRisuEnvironmentLabel } from "src/ts/platform";
@@ -91,9 +88,6 @@
      */
 
     const currentCharacter = $derived(selectedCharacter());
-    const hypaV2Ref = $derived($alertStore.type === "hypaV2" ? $alertStore.chatRef : undefined);
-    const hypaV2Data = $derived(hypaV2Ref ? findChat(hypaV2Ref)?.hypaV2Data : undefined);
-    const hypaV2Fence = $derived(hypaV2Ref ? memoryEditorWriteFence(hypaV2Ref) : null);
     /** A `requestdata` dialog's own generation info and message, captured when it was opened. */
     const requestInfo = $derived($alertStore.type === "requestdata" ? $alertStore.generationInfo : undefined);
     const requestMessage = $derived(requestInfo?.message);
@@ -385,19 +379,6 @@
             if (run === traceRun) isTranslating = false;
         }
     }
-
-    /** Edits one chunk in the dialog's captured chat, saving the whole memory data through the chat module. */
-    function setHypaV2ChunkText(list: "chunks" | "mainChunks", index: number, text: string) {
-        const ref = hypaV2Ref;
-        const data = ref ? findChat(ref)?.hypaV2Data : undefined;
-        if (!ref || !data?.[list]?.[index] || memoryEditorWriteFence(ref)) {
-            return;
-        }
-        // setChatMeta snapshots the write, so only copy the path to the edited row here.
-        const rows = data[list].slice();
-        rows[index] = { ...rows[index], text };
-        setChatMeta(ref, { hypaV2Data: { ...data, [list]: rows } });
-    }
 </script>
 
 <!-- Positioned wrappers keep delegated alerts in the same coordinated layer. -->
@@ -445,7 +426,7 @@
                         onclick={() => openURL(REALM_PRIVACY_URL)}>{language.realmTerms.privacyPolicy}</button
                     >
                 </div>
-            {:else if $alertStore.type !== "select" && $alertStore.type !== "requestdata" && $alertStore.type !== "addchar" && $alertStore.type !== "hypaV2" && $alertStore.type !== "chatOptions"}
+            {:else if $alertStore.type !== "select" && $alertStore.type !== "requestdata" && $alertStore.type !== "addchar" && $alertStore.type !== "chatOptions"}
                 <span class="text-gray-300 whitespace-pre-wrap">{$alertStore.msg}</span>
                 {#if $alertStore.submsg && $alertStore.type !== "progress"}
                     <span class="text-gray-500 text-sm">{$alertStore.submsg}</span>
@@ -938,63 +919,6 @@
                             </div>
                         </div>
                     {/if}
-                {/if}
-            {:else if $alertStore.type === "hypaV2"}
-                <div class="flex flex-wrap gap-2 mb-4 max-w-full w-124">
-                    <Button
-                        selected={generationInfoMenuIndex === 0}
-                        size="sm"
-                        onclick={() => {
-                            generationInfoMenuIndex = 0;
-                        }}
-                    >
-                        Chunks
-                    </Button>
-                    <Button
-                        selected={generationInfoMenuIndex === 1}
-                        size="sm"
-                        onclick={() => {
-                            generationInfoMenuIndex = 1;
-                        }}
-                    >
-                        Summarized
-                    </Button>
-                    <button
-                        class="ml-auto"
-                        onclick={() => {
-                            alertStore.answer("");
-                        }}>✖</button
-                    >
-                </div>
-                {#if hypaV2Fence}
-                    <p class="text-sm text-textcolor2 mb-2" role="status">{hypaV2Fence}</p>
-                {/if}
-                {#if generationInfoMenuIndex === 0}
-                    <div class="flex flex-col gap-2 w-full">
-                        {#each hypaV2Data?.chunks ?? [] as chunk, i}
-                            <TextAreaInput
-                                readonly={!!hypaV2Fence}
-                                bind:value={() => chunk.text, (text) => setHypaV2ChunkText("chunks", i, text)}
-                            />
-                        {/each}
-
-                        <!-- Adding non-bound chunk is not okay, change the user flow to edit existing ones. -->
-                    </div>
-                {:else}
-                    {#each hypaV2Data?.mainChunks ?? [] as chunk, i}
-                        <!-- Summarized should be mainChunks, afaik. Be aware of that chunks are created with mainChunks, however this editing would not change related chunks. -->
-                        <div class="flex flex-col p-2 rounded-md border-darkborderc border">
-                            {#if i === 0}
-                                <span class="text-green-500">Active</span>
-                            {:else}
-                                <span>Inactive</span>
-                            {/if}
-                            <TextAreaInput
-                                readonly={!!hypaV2Fence}
-                                bind:value={() => chunk.text, (text) => setHypaV2ChunkText("mainChunks", i, text)}
-                            />
-                        </div>
-                    {/each}
                 {/if}
             {:else if $alertStore.type === "addchar"}
                 <div class="w-2xl flex flex-col max-w-full">

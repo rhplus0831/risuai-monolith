@@ -3026,8 +3026,12 @@ export function createGenerationJobs(options: {
         }
         // The job runs on its chat's binding or not at all, whatever its kind (a preview too):
         // `targets` below is then the binding. `loadJobScope` checks it again.
-        const binding = readChatBindingState(store, kinds, { characterId, chatId });
-        const refusal = binding.chat && checkChatBinding(binding.chat, binding.lookup, body.context, "send");
+        const binding = readChatBindingState(store, kinds, { characterId, chatId }, { owner });
+        const refusal =
+            binding.chat &&
+            checkChatBinding(binding.chat, binding.lookup, body.context, "send", {
+                memoryEnabled: binding.memoryEnabled,
+            });
         if (refusal) {
             return { ok: false, status: 409, body: refusal };
         }

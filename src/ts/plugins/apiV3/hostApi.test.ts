@@ -1273,7 +1273,6 @@ it("setChatToIndex refuses a changed memory projection with a notice while apply
     vi.useFakeTimers();
     try {
         installDatabase({
-            memoryAlgorithmType: "structuredMemory",
             characters: [
                 {
                     chaId: "projection-owner",
@@ -1285,6 +1284,7 @@ it("setChatToIndex refuses a changed memory projection with a notice while apply
                             name: "Story",
                             note: "",
                             localLore: [],
+                            memoryMode: "structuredMemory",
                             message: [{ chatId: "source", role: "user", data: "Original" }],
                         },
                     ],

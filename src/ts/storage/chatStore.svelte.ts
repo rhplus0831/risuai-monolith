@@ -17,7 +17,6 @@ import {
     type ChatMemoryInput,
 } from "../../../shared/chatMemory.ts";
 import { MessagePositions } from "./messagePositions";
-import { chatMemorySettings } from "./chatMemory.svelte";
 import { untrack } from "svelte";
 import { createSubscriber, SvelteMap, SvelteSet } from "svelte/reactivity";
 import { v4 as uuidv4 } from "uuid";
@@ -4901,7 +4900,7 @@ export function removeMessages(ref: ChatRef, ids: readonly string[]) {
     if (present.length === 0) {
         return;
     }
-    if (chatMemoryAlgorithm(chatMemorySettings(), chat) === STRUCTURED_MEMORY_ALGORITHM) {
+    if (chatMemoryAlgorithm(chat) === STRUCTURED_MEMORY_ALGORITHM) {
         void removeAfterAsking(ref, present);
     } else {
         applyRemoval(ref, chat, present);
@@ -5141,7 +5140,7 @@ function keepsHeldHypaV3Data(
     const heldValue = held?.hypaV3Data;
     const projectionsField = () =>
         (isSealedHypaV3Data(heldValue) || !hypaV3DataHoldsSummaries(heldValue)) &&
-        chatMemoryAlgorithm(chatMemorySettings(), { memoryMode: modeAfter }) === STRUCTURED_MEMORY_ALGORITHM;
+        chatMemoryAlgorithm({ memoryMode: modeAfter }) === STRUCTURED_MEMORY_ALGORITHM;
     if (incoming === undefined) {
         return (
             isSealedHypaV3Data(heldValue) ||
@@ -5257,7 +5256,7 @@ export function installChatProjection(
         const heldToken = parseRevisionToken(state.memoryRevision);
         if (
             state.hypaV3Owned ||
-            chatMemoryAlgorithm(chatMemorySettings(), chat) !== STRUCTURED_MEMORY_ALGORITHM ||
+            chatMemoryAlgorithm(chat) !== STRUCTURED_MEMORY_ALGORITHM ||
             !sealedHypaV3DataIntact(answer) ||
             !token ||
             !revision ||

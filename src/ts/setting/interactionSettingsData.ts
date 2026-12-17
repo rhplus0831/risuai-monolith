@@ -181,13 +181,6 @@ export const interactionSettingsItems: SettingItem[] = [
         keywords: ["menu", "chat", "list", "show"],
     },
     {
-        id: "acc.showMenuHypaMemoryModal",
-        type: "check",
-        labelKey: "showMenuHypaMemoryModal",
-        bindKey: "showMenuHypaMemoryModal",
-        keywords: ["menu", "hypa", "memory", "modal", "하이파", "하이파 V2"],
-    },
-    {
         id: "acc.sideMenuRerollButton",
         type: "check",
         labelKey: "sideMenuRerollButton",
@@ -343,7 +336,6 @@ export const interactionSettingsSections: SettingSection[] = [
         items: itemsById(interactionSettingsItems, [
             "acc.botSettingAtStart",
             "acc.showMenuChatList",
-            "acc.showMenuHypaMemoryModal",
             "acc.sideMenuRerollButton",
             "acc.goCharacterOnImport",
             "acc.createFolderOnBranch",

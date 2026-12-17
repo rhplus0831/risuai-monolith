@@ -238,9 +238,11 @@ function remember(fake: StoreBackedServer, characterId: string, id: string, summ
 }
 
 async function structuredFixture(chats: Chat[]) {
+    for (const chat of chats) {
+        chat.memoryMode ??= "structuredMemory";
+    }
     const fake = await fixture({ c: chats });
     fake.structuredMemoryReads = true;
-    fake.set("ui", "main", { ...fake.record("ui", "main")!.data, memoryAlgorithmType: "structuredMemory" });
     return fake;
 }
 
@@ -333,8 +335,8 @@ it("reuses unchanged speaker histories across output callbacks and isolates each
         expect(await reply()).toBe(1);
         expect(seen.at(-1)?.[1]).toBe("Changed");
 
-        // Leave the server's memory selector untouched until the job finishes.
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        // Leave pending chat work untouched until the job finishes.
+        chat.setChatMeta(other, { memoryMode: "structuredMemory" });
         await reply();
         expect(fullyLoaded).toEqual([false, false, false, true]);
         expect(fake.batchCount()).toBe(0);
@@ -759,10 +761,9 @@ it("hints once per plugin instance only for full unscoped reads above 200 chats 
 it("matches a hook's loaded snapshot with local edits, structured memory and a chat gone on the server", async () => {
     const fake = await fixture({
         c: [chatData("held", 200), chatData("other", 900)],
-        memory: [chatData("remembered", 400)],
+        memory: [{ ...chatData("remembered", 400), memoryMode: "structuredMemory" }],
         gone: [chatData("survivor", 300), chatData("deleted", 1000)],
     });
-    fake.set("ui", "main", { ...fake.record("ui", "main")!.data, memoryAlgorithmType: "structuredMemory" });
     remember(fake, "memory", "remembered");
     const old = await boot(fake);
     fake.deleteChatForever("gone", "deleted");
@@ -1089,59 +1090,65 @@ it.each([
     { method: "getChats", from: "hypaV3", to: "structuredMemory" },
     { method: "getDatabase", from: "structuredMemory", to: "hypaV3" },
     { method: "getChats", from: "structuredMemory", to: "hypaV3" },
-])("$method assembles a fresh detached read after switching from $from to $to", async ({ method, from, to }) => {
-    const stored = chatData("other");
-    const fake = await fixture({ c: [stored] });
-    fake.set("ui", "main", { ...fake.record("ui", "main")!.data, memoryAlgorithmType: from });
-    remember(fake, "c", "other");
-    const b = await boot(fake);
-    const entered = deferred();
-    const release = deferred();
-    const readAlgorithms: string[] = [];
-    let firstChat: Chat | undefined;
-    boundary.fetch = async (path, init) => {
-        const response = await fake.fetch(path, init);
-        if (path === readPath) {
-            readAlgorithms.push(fake.record("ui", "main")!.data.memoryAlgorithmType);
-            if (readAlgorithms.length === 1) {
-                firstChat = (await response.clone().json()).chats[0].data;
-                entered.resolve();
-                await release.promise;
+] as const)(
+    "$method assembles a fresh detached read after switching from $from to $to",
+    async ({ method, from, to }) => {
+        const stored: Chat = { ...chatData("other"), memoryMode: from };
+        const fake = await fixture({ c: [stored] });
+        remember(fake, "c", "other");
+        const b = await boot(fake);
+        const entered = deferred();
+        const release = deferred();
+        const readModes: (string | undefined)[] = [];
+        let firstChat: Chat | undefined;
+        boundary.fetch = async (path, init) => {
+            const response = await fake.fetch(path, init);
+            if (path === readPath) {
+                readModes.push(fake.chat("c", "other")!.data.memoryMode);
+                if (readModes.length === 1) {
+                    firstChat = (await response.clone().json()).chats[0].data;
+                    entered.resolve();
+                    await release.promise;
+                }
             }
+            return response;
+        };
+        const pending = method === "getDatabase" ? b.api.getDatabase(["characters"]) : b.api.getChats("c");
+        try {
+            await entered.promise;
+            expect(isSealedHypaV3Data(firstChat?.hypaV3Data)).toBe(from === "structuredMemory");
+            b.chat.setChatMeta(other, { memoryMode: to });
+            await tick();
+            // Keep the debounce clock stopped: the detached read must flush the new chat mode itself.
+            expect(fake.chat("c", "other")!.data.memoryMode).toBe(from);
+        } finally {
+            release.resolve();
         }
-        return response;
-    };
-    const pending = method === "getDatabase" ? b.api.getDatabase(["characters"]) : b.api.getChats("c");
-    try {
-        await entered.promise;
-        expect(isSealedHypaV3Data(firstChat?.hypaV3Data)).toBe(from === "structuredMemory");
-        b.settings.ui.memoryAlgorithmType = to;
-        await tick();
-        // Keep the debounce clock stopped: the detached read must flush the new setting itself.
-        expect(fake.record("ui", "main")!.data.memoryAlgorithmType).toBe(from);
-    } finally {
-        release.resolve();
-    }
-    const got = await pending;
-    const chats: Chat[] = method === "getDatabase" ? returnedCharacter(got, "c").chats : got.chats;
-    expect(chats).toHaveLength(1);
-    expect(chats[0]).toMatchObject(stored);
-    if (to === "structuredMemory") {
-        expect(chats[0].hypaV3Data?.summaries).toEqual([
-            { text: "A remembered promise", chatMemos: ["message"], isImportant: false },
-        ]);
-        expect(isSealedHypaV3Data(chats[0].hypaV3Data)).toBe(true);
-    } else {
-        expect(chats[0].hypaV3Data).toBeUndefined();
-    }
-    expect(readAlgorithms).toEqual([from, to]);
-    expect(fake.record("ui", "main")!.data.memoryAlgorithmType).toBe(to);
-    expect(b.chat.findChat(other)).toBeUndefined();
-});
+        const got = await pending;
+        const chats: Chat[] = method === "getDatabase" ? returnedCharacter(got, "c").chats : got.chats;
+        expect(chats).toHaveLength(1);
+        expect(chats[0]).toMatchObject({ ...stored, memoryMode: to });
+        if (to === "structuredMemory") {
+            expect(chats[0].hypaV3Data?.summaries).toEqual([
+                { text: "A remembered promise", chatMemos: ["message"], isImportant: false },
+            ]);
+            expect(isSealedHypaV3Data(chats[0].hypaV3Data)).toBe(true);
+        } else {
+            expect(chats[0].hypaV3Data).toBeUndefined();
+        }
+        expect(readModes).toEqual([from, to]);
+        expect(fake.chat("c", "other")!.data.memoryMode).toBe(to);
+        expect(b.chat.findChat(other)).toBeUndefined();
+    },
+);
 
 it("drops sealed projections from both loaded and detached chats after leaving structured memory", async () => {
-    const fake = await fixture();
-    fake.set("ui", "main", { ...fake.record("ui", "main")!.data, memoryAlgorithmType: "structuredMemory" });
+    const fake = await fixture({
+        c: [
+            { ...chatData("held"), memoryMode: "structuredMemory" },
+            { ...chatData("other"), memoryMode: "structuredMemory" },
+        ],
+    });
     remember(fake, "c", "held");
     remember(fake, "c", "other");
     const b = await boot(fake);
@@ -1157,7 +1164,8 @@ it("drops sealed projections from both loaded and detached chats after leaving s
                 isSealedHypaV3Data(read.chats.find((entry: { id: string }) => entry.id === "other").data.hypaV3Data),
             ).toBe(true);
             projectedResponse = true;
-            b.settings.ui.memoryAlgorithmType = "hypaV3";
+            b.chat.setChatMeta(held, { memoryMode: "hypaV3" });
+            b.chat.setChatMeta(other, { memoryMode: "hypaV3" });
         }
         return response;
     };
@@ -1581,10 +1589,12 @@ it("evicts the oldest insertion above 64 MiB of JSON UTF-8 even if it was recent
 
 it("under structured memory reuses only stored unsealed summaries and re-reads changing projections", async () => {
     boundary.liveFeedCurrent.mockReturnValue(true);
-    const owned = chatData("owned");
-    owned.hypaV3Data = { summaries: [{ text: "Stored HypaV3 summary", chatMemos: ["message"], isImportant: false }] };
-    const fake = await fixture({ c: [owned, chatData("projected")] });
-    fake.set("ui", "main", { ...fake.record("ui", "main")!.data, memoryAlgorithmType: "structuredMemory" });
+    const owned: Chat = {
+        ...chatData("owned"),
+        memoryMode: "structuredMemory",
+        hypaV3Data: { summaries: [{ text: "Stored HypaV3 summary", chatMemos: ["message"], isImportant: false }] },
+    };
+    const fake = await fixture({ c: [owned, { ...chatData("projected"), memoryMode: "structuredMemory" }] });
     remember(fake, "c", "projected");
     const b = await boot(fake);
     const first = structuredClone(await b.api.getDatabase(["characters"]));
@@ -1607,22 +1617,27 @@ it("under structured memory reuses only stored unsealed summaries and re-reads c
     expect(b.chat.chatsLoaded("c")).toBe(false);
 });
 
-it("re-reads cached summaries when the memory algorithm changes in either direction", async () => {
+it("re-reads cached summaries when the chat memory mode changes in either direction", async () => {
     boundary.liveFeedCurrent.mockReturnValue(true);
-    const owned = chatData("other");
-    owned.hypaV3Data = { summaries: [{ text: "Stored summary", chatMemos: ["message"], isImportant: false }] };
+    const owned: Chat = {
+        ...chatData("other"),
+        memoryMode: "hypaV3",
+        hypaV3Data: { summaries: [{ text: "Stored summary", chatMemos: ["message"], isImportant: false }] },
+    };
     const fake = await fixture({ c: [owned] });
-    fake.set("ui", "main", { ...fake.record("ui", "main")!.data, memoryAlgorithmType: "hypaV3" });
     const b = await boot(fake);
     const first = structuredClone(await b.api.getDatabase(["characters"]));
 
-    for (const algorithm of ["structuredMemory", "hypaV3"]) {
-        b.settings.ui.memoryAlgorithmType = algorithm;
+    for (const mode of ["structuredMemory", "hypaV3"] as const) {
+        b.chat.setChatMeta(other, { memoryMode: mode });
+        await b.sync.flushResources();
         fake.requests.length = 0;
-        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
+        const expected = structuredClone(first);
+        expected.characters[0].chats[0].memoryMode = mode;
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(expected));
         expect(requestedChats(fake)).toEqual([{ characterId: "c", id: "other" }]);
         fake.requests.length = 0;
-        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(first));
+        expect(withoutReadTokens(await b.api.getDatabase(["characters"]))).toEqual(withoutReadTokens(expected));
         expect(resourceReads(fake)).toEqual([]);
     }
 });

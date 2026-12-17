@@ -1,74 +1,63 @@
 import { describe, expect, it } from "vitest";
-import {
-    chatHypaV3Preset,
-    chatMemoryAlgorithm,
-    chatMemoryEnabled,
-    legacyMemoryAlgorithm,
-    type ChatMemorySettings,
-} from "../chatMemory.ts";
+import { chatHypaV3Preset, chatMemoryAlgorithm, chatMemoryEnabled, chatMemoryMode } from "../chatMemory.ts";
 import { createHypaV3Preset } from "../hypaV3Presets.ts";
 
 const presets = [
     createHypaV3Preset("Manual", { alwaysToggleOn: false }, "manual"),
     createHypaV3Preset("Automatic", { alwaysToggleOn: true }, "automatic"),
 ];
-const automatic = { hypaV3Presets: presets, hypaV3PresetId: "automatic", supaModelType: "none" };
+const automatic = { hypaV3Presets: presets, hypaV3PresetId: "automatic" };
+const manual = { hypaV3Presets: presets, hypaV3PresetId: "manual" };
 
 describe("chat memory resolution", () => {
-    it("falls back to the global algorithm for a malformed stored mode", () => {
-        expect(chatMemoryAlgorithm({ hypaV3: true, supaModelType: "none" }, { memoryMode: ["structuredMemory"] })).toBe(
-            "hypaMemoryV3",
-        );
-    });
+    it("resolves only explicit HypaV3 and Structured Memory modes without a global fallback", () => {
+        expect(chatMemoryMode({ memoryMode: "hypaV3" })).toBe("hypaV3");
+        expect(chatMemoryMode({ memoryMode: "structuredMemory" })).toBe("structuredMemory");
+        expect(chatMemoryAlgorithm({ memoryMode: "hypaV3" })).toBe("hypaMemoryV3");
+        expect(chatMemoryAlgorithm({ memoryMode: "structuredMemory" })).toBe("structuredMemory");
 
-    it("uses the legacy priority even when lower-priority algorithms are enabled", () => {
-        const settings: ChatMemorySettings = {
-            memoryAlgorithmType: "structuredMemory",
-            hanuraiEnable: true,
-            hypav2: true,
-            hypaV3: true,
-            supaModelType: "subModel",
-        };
-        expect(legacyMemoryAlgorithm(settings)).toBe("structuredMemory");
-        expect(legacyMemoryAlgorithm({ ...settings, memoryAlgorithmType: undefined })).toBe("hanuraiMemory");
-        expect(legacyMemoryAlgorithm({ ...settings, memoryAlgorithmType: undefined, hanuraiEnable: false })).toBe(
+        for (const bad of [
+            undefined,
+            null,
+            "",
+            "legacy",
+            "supaMemory",
             "hypaMemoryV2",
-        );
-        expect(legacyMemoryAlgorithm({ hypaV3: true, supaModelType: "subModel" })).toBe("hypaMemoryV3");
-        expect(legacyMemoryAlgorithm({ supaModelType: "subModel" })).toBe("supaMemory");
-        expect(legacyMemoryAlgorithm({ supaModelType: "none" })).toBe("none");
+            "hanuraiMemory",
+            ["structuredMemory"],
+        ]) {
+            expect(chatMemoryMode({ memoryMode: bad })).toBeUndefined();
+            expect(chatMemoryAlgorithm({ memoryMode: bad })).toBe("none");
+        }
+        expect(chatMemoryAlgorithm(undefined)).toBe("none");
+        expect(chatMemoryAlgorithm(null)).toBe("none");
     });
 
-    it("defaults to the selected preset only for HypaV3 and Structured Memory, otherwise to the owner's boolean", () => {
-        for (const algorithm of [{ hypaV3: true }, { memoryAlgorithmType: "structuredMemory" }]) {
-            expect(chatMemoryEnabled({}, { supaMemory: false }, { ...automatic, ...algorithm })).toBe(true);
-            expect(
-                chatMemoryEnabled({}, { supaMemory: false }, { ...automatic, ...algorithm, hypaV3PresetId: "manual" }),
-            ).toBe(false);
-        }
-        for (const settings of [
-            { ...automatic, hanuraiEnable: true, hypaV3: true },
-            { ...automatic, hypav2: true, hypaV3: true },
-            { ...automatic, supaModelType: "subModel" },
-            automatic,
-        ]) {
-            expect(chatMemoryEnabled({}, { supaMemory: false }, settings)).toBe(false);
-            expect(chatMemoryEnabled(undefined, { supaMemory: true }, settings)).toBe(true);
-            expect(chatMemoryEnabled(null, undefined, settings)).toBe(false);
-            expect(chatMemoryEnabled({}, { supaMemory: "true" }, settings)).toBe(false);
-        }
+    it("defaults to the selected preset's alwaysToggleOn even when memoryMode is unset, then falls back to the owner", () => {
+        expect(chatMemoryEnabled({}, { supaMemory: false }, automatic)).toBe(true);
+        expect(chatMemoryEnabled({}, { supaMemory: false }, manual)).toBe(false);
+        expect(chatMemoryEnabled(undefined, { supaMemory: true }, manual)).toBe(true);
+        expect(chatMemoryEnabled(null, undefined, manual)).toBe(false);
+        expect(chatMemoryEnabled({}, { supaMemory: "true" }, manual)).toBe(false);
     });
 
     it("lets an explicit switch win over the owner and alwaysToggleOn", () => {
-        for (const algorithm of [{ hypaV3: true }, { memoryAlgorithmType: "structuredMemory" }]) {
-            expect(
-                chatMemoryEnabled({ memoryEnabled: false }, { supaMemory: true }, { ...automatic, ...algorithm }),
-            ).toBe(false);
-        }
-        expect(chatMemoryEnabled({ memoryEnabled: true }, { supaMemory: false }, { supaModelType: "none" })).toBe(true);
+        expect(chatMemoryEnabled({ memoryEnabled: false }, { supaMemory: true }, automatic)).toBe(false);
+        expect(chatMemoryEnabled({ memoryEnabled: false, memoryMode: "hypaV3" }, { supaMemory: true }, automatic)).toBe(
+            false,
+        );
+        expect(
+            chatMemoryEnabled(
+                { memoryEnabled: false, memoryMode: "structuredMemory" },
+                { supaMemory: true },
+                automatic,
+            ),
+        ).toBe(false);
+        expect(chatMemoryEnabled({ memoryEnabled: true }, { supaMemory: false }, manual)).toBe(true);
+        expect(chatMemoryEnabled({ memoryEnabled: true }, { supaMemory: false }, {})).toBe(true);
     });
 
-    it("reads a malformed switch as absent, so the chat's mode and preset decide the default", () => {
+    it("reads a malformed switch as absent, so the preset and owner decide the default", () => {
         for (const memoryEnabled of ["false", 0, null, {}]) {
             const chat = {
                 memoryEnabled,
@@ -76,18 +65,12 @@ describe("chat memory resolution", () => {
                 memoryPresetId: "automatic",
                 memoryProfileId: "connection",
             };
-            expect(chatMemoryEnabled(chat, { supaMemory: true }, { supaModelType: "none" })).toBe(true);
-            expect(chatMemoryEnabled(chat, { supaMemory: false }, { ...automatic, hypaV3PresetId: "manual" })).toBe(
-                true,
+            expect(chatMemoryEnabled(chat, { supaMemory: true }, {})).toBe(true);
+            expect(chatMemoryEnabled(chat, { supaMemory: false }, manual)).toBe(true);
+            expect(chatMemoryEnabled({ ...chat, memoryPresetId: "manual" }, { supaMemory: false }, automatic)).toBe(
+                false,
             );
-            expect(
-                chatMemoryEnabled(
-                    { ...chat, memoryPresetId: "manual" },
-                    { supaMemory: false },
-                    { ...automatic, hypaV3: true },
-                ),
-            ).toBe(false);
-            expect(chatMemoryEnabled(chat, { supaMemory: false }, { ...automatic, hypaV3: true })).toBe(true);
+            expect(chatMemoryEnabled(chat, { supaMemory: false }, automatic)).toBe(true);
         }
     });
 });

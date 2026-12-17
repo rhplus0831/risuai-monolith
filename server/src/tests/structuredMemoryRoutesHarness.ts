@@ -14,7 +14,7 @@ export const characterId = "character/문";
 export const chatId = "chat/one";
 export const base = `/api/memory/structured/${encodeURIComponent(characterId)}/${encodeURIComponent(chatId)}`;
 export const missingChatBase = `/api/memory/structured/${encodeURIComponent(characterId)}/missing`;
-export const chat: Chat = { name: "Story", note: "", localLore: [], message: [] };
+export const chat: Chat = { name: "Story", note: "", localLore: [], message: [], memoryMode: "structuredMemory" };
 export const bytes = (record: unknown) => Buffer.byteLength(JSON.stringify(record), "utf8");
 export const page = (id: string, body = "문 😀"): MemoryPage => ({
     id,

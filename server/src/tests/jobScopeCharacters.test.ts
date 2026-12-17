@@ -11,7 +11,7 @@ import { createResourceStore } from "../data/resourceStore.ts";
 import { readChatBindingState } from "../jobs/chatBinding.ts";
 import { createDisplayScopeLoader } from "../prompt/displayScope.ts";
 import { jobMemoryBlockingReason } from "../prompt/runner.ts";
-import { loadJobScope, refreshChat, resolveScopeMemoryModel } from "../jobs/jobScope.ts";
+import { loadJobScope, refreshChat, resolveScopeMemoryModel, scopeChat } from "../jobs/jobScope.ts";
 
 // `loadJobScope` (`server/src/jobs/jobScope.ts`) reads the chat's characters, not every one: the
 // owner, the speaker the job names and every message's speaker. Only display adds target sources.
@@ -288,14 +288,14 @@ describe("the chat's memory connection", () => {
         "requires the tab only for work using the Plugin %s connection",
         (stage) => {
             const { scope } = memoryScope("named");
-            scope.db.memoryAlgorithmType = "structuredMemory";
+            scopeChat(scope)!.memoryMode = "structuredMemory";
             selectedHypaV3Preset(scope.db)!.settings.structured.stageProfiles[stage] = "plugin";
             expect(jobMemoryBlockingReason(scope)).toBe(
                 stage === "patch" || stage === "compact" ? "pluginModel" : null,
             );
             expect(jobMemoryBlockingReason(scope, ["chapter"])).toBe(stage === "chapter" ? "pluginModel" : null);
             expect(jobMemoryBlockingReason(scope, ["review"])).toBe(stage === "review" ? "pluginModel" : null);
-            scope.db.memoryAlgorithmType = "hypaV3";
+            scopeChat(scope)!.memoryMode = "hypaV3";
             expect(jobMemoryBlockingReason(scope)).toBeNull();
             expect(jobMemoryBlockingReason(scope, [stage])).toBeNull();
         },

@@ -14,7 +14,7 @@ import type { PromptItem } from "../../../shared/prompt.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { normalizePresetCollection } from "../data/normalize/presets.ts";
 import { assemblePrompt, type AssemblyHost } from "../prompt/assemble.ts";
-import * as hypaV2 from "../prompt/memory/hypav2.ts";
+import * as hypaV3 from "../prompt/memory/hypav3.ts";
 import {
     normalizePreset,
     PERSONA_ROOT_ALIASES,
@@ -421,10 +421,10 @@ it("assembles the valid Bias pairs from a preset saved with malformed rows", asy
 
 describe("assemblePrompt final token recheck", () => {
     it("allows a memory step to retry a rejected token count within the same assembly", async () => {
-        const { host, run, counts } = contextAssembly({
+        const { run, counts } = contextAssembly({
             messages: [{ chatId: "latest", data: "Keep this question" }],
             character: { supaMemory: true },
-            db: { hypav2: true },
+            hypaV3: true,
         });
         const failure = new Error("temporary tokenizer failure");
         let failed = false;
@@ -436,14 +436,15 @@ describe("assemblePrompt final token recheck", () => {
             return entry.content.length + 3;
         });
         // The memory boundary retries its candidate after a transient tokenizer failure.
+        const originalPrepare = hypaV3.prepareHypaV3;
         const memory = vi
-            .spyOn(hypaV2, "hypaMemoryV2")
-            .mockImplementation(async (_host, chats, currentTokens, _max, _room, _character, tokenizer) => {
+            .spyOn(hypaV3, "prepareHypaV3")
+            .mockImplementation(async (host, chats, currentTokens, max, room, tokenizer, options) => {
                 const candidate: OpenAIChat = { role: "system", content: "Memory candidate" };
                 await expect(tokenizer.tokenizeChat(candidate)).rejects.toBe(failure);
                 expect(await tokenizer.tokenizeChat({ ...candidate })).toBe(19);
                 expect(await tokenizer.tokenizeChat({ ...candidate })).toBe(19);
-                return { chats, currentTokens };
+                return originalPrepare(host, chats, currentTokens, max, room, tokenizer, options);
             });
         try {
             expect((await run()).texts).toContain("Keep this question");
@@ -840,38 +841,6 @@ describe("the context report", () => {
         expect((await run()).report.lore).toEqual({ ...lore, active: 0 });
     });
 
-    it.each([true, false])(
-        "resumes after an oversized SupaMemory greeting with trimStartNewChat=%s",
-        async (trimStartNewChat) => {
-            const greeting = "Welcome to the city. ".repeat(15);
-            const request = vi.fn(async () => ({ type: "success" as const, result: "The arrival." }));
-            const { run, chat } = contextAssembly({
-                character: { supaMemory: true },
-                db: { supaModelType: "subModel", supaMemoryPrompt: "", maxSupaChunkSize: 50 },
-                promptSettings: { trimStartNewChat },
-                greeting,
-                messages: [{ chatId: "next", data: "I enter." }],
-                maxContext: 200,
-                storeMemory: true,
-                request,
-            });
-
-            await run();
-            expect(chat).toMatchObject({ supaMemoryData: "next\nThe arrival.", lastMemory: "next" });
-            const { texts } = await run();
-            expect(texts.join("\n")).toContain("The arrival.");
-            expect(texts).toContain("I enter.");
-            expect(request).toHaveBeenCalledTimes(1);
-            expect(request).toHaveBeenCalledWith(
-                expect.arrayContaining([
-                    expect.objectContaining({
-                        content: expect.stringContaining(greeting),
-                    }),
-                ]),
-            );
-        },
-    );
-
     describe("the no-memory trim question", () => {
         it("asks nothing when the dropped history prefix is entirely blank after editprocess", async () => {
             const { run, host } = contextAssembly({
@@ -881,7 +850,7 @@ describe("the context report", () => {
                     { chatId: "kept", data: "keep" },
                 ],
                 maxContext: 67,
-                db: { supaModelType: "subModel" },
+                memoryMode: "hypaV3",
             });
             host.scripts.process = async (_char, data, mode) => ({
                 data: mode === "editprocess" && data === "ERASE" ? "" : data,
@@ -907,7 +876,7 @@ describe("the context report", () => {
                     { chatId: "kept", data: "keep" },
                 ],
                 maxContext: 67,
-                db: { supaModelType: "subModel" },
+                memoryMode: "hypaV3",
             });
             host.scripts.process = async (_char, data, mode) => ({
                 data: mode === "editprocess" && data === "ERASE" ? "" : data,

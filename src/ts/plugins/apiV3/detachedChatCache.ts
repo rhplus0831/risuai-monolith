@@ -1,5 +1,4 @@
 import { chatMemoryAlgorithm } from "../../../../shared/chatMemory.ts";
-import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
 import type { Chat } from "../../../../shared/database.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -152,7 +151,7 @@ function bodyCurrent(ref: ChatRef, hit: DetachedChatCacheHit): boolean {
         forgetDetachedChat(ref, entry);
         return false;
     }
-    const structured = chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
+    const structured = chatMemoryAlgorithm(chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
     return (
         hit.invalidation === invalidation &&
         epoch === getResourceEpoch() &&
@@ -263,7 +262,7 @@ export async function cachedDetachedChatsForRead(
                             (heldToken?.epoch === token.epoch &&
                                 heldToken.seq === token.seq &&
                                 token.revision <= heldToken.revision) ||
-                            chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) !== STRUCTURED_MEMORY_ALGORITHM ||
+                            chatMemoryAlgorithm(chatEntry(ref)) !== STRUCTURED_MEMORY_ALGORITHM ||
                             !replaceProjection(ref, hit, value)
                         )
                             continue;

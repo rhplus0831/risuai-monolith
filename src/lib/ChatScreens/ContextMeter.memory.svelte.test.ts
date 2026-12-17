@@ -268,17 +268,15 @@ describe("the chat's memory as it is now", () => {
         expect(memoryWord()!.dataset.tone).toBe("plain");
     });
 
-    it("names the legacy algorithm of the settings and the owner's switch for a chat that chose neither", () => {
+    it("reports no memory when the chat leaves memoryMode unset even if legacy settings are populated", () => {
         install([reply("m1", { inputTokens: 600, maxContext: 1000 })]);
         settings.memoryTranslateMedia.supaModelType = "subModel";
         render();
-        expect(chipText()).toBe(`${s.memoryOff} · 60%`);
-        expect(chip()!.getAttribute("aria-label")).toBe(
-            s.chipLabel(`${s.legacySummary(60)}; ${s.memoryNowOffSummary(s.memoryKinds.supa)}`),
-        );
+        expect(chipText()).toBe("60%");
+        expect(chip()!.getAttribute("aria-label")).toBe(s.chipLabel(s.legacySummary(60)));
         setChatMeta(ref, { memoryEnabled: true });
         flushSync();
-        expect(chipText()).toBe(`${s.memoryOn} · 60%`);
+        expect(chipText()).toBe("60%");
     });
 
     it("shows the line before the first reply once memory is set up, with a popover of the memory alone", async () => {

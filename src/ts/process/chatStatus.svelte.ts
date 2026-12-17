@@ -244,7 +244,7 @@ const requiredOverCapChats = new SvelteSet<string>();
 let healthReadAt = 0;
 
 function structuredMemorySelected(ref: ChatRef): boolean {
-    return chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
+    return chatMemoryAlgorithm(chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
 }
 
 // Selection changes only the first key. Collect pins independently of the open chat.
@@ -394,7 +394,7 @@ function quietReport(ref: ChatRef) {
     const chat = chatEntry(ref);
     const config = chatMemorySettings();
     if (
-        chatMemoryAlgorithm(config, chat) !== STRUCTURED_MEMORY_ALGORITHM ||
+        chatMemoryAlgorithm(chat) !== STRUCTURED_MEMORY_ALGORITHM ||
         !chatMemoryEnabled(chat, findCharacter(ref.chaId), config)
     )
         return null;

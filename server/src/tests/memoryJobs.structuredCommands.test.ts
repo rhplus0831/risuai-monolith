@@ -236,7 +236,7 @@ describe("structured memory job hand-offs", () => {
                     throw new Error("Flush ended before the provider call");
                 }),
             ]);
-            await patchSettings({ memoryAlgorithmType: "none" });
+            await setChatMeta(chaId, { memoryMode: "hypaV3" });
             release();
             const result = await finished;
             expect(result.terminal).toMatchObject({ type: "error" });
@@ -1014,9 +1014,9 @@ describe("structured memory job hand-offs", () => {
             ] as const) {
                 fake.reset();
                 await pluginSlot(reason === "plugin");
-                await patchSettings({ memoryAlgorithmType: reason === "algorithm" ? "none" : "structuredMemory" });
                 const chaId = await seedCharacter({
                     messages,
+                    memoryMode: reason === "algorithm" ? "hypaV3" : "structuredMemory",
                     extra: reason === "trigger" ? { lowLevelAccess: true, triggerscript: [requestTrigger] } : {},
                 });
                 if (reason === "adoption")

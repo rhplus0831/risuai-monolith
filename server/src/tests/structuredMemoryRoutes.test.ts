@@ -1390,10 +1390,15 @@ it("projects only when the selected algorithm, events, and stored summary owners
         });
         if (events) writeMemory(s.store, characterId, id, { events: history.events });
     }
-    for (const algorithm of ["hypaV3", "structuredMemory"]) {
-        const ui = kinds.get("ui")!;
-        const row = s.store.get(ui, "main")!;
-        s.store.put(ui, "main", { ...(row.data as object), memoryAlgorithmType: algorithm }, row.revision);
+    for (const algorithm of ["hypaV3", "structuredMemory"] as const) {
+        s.store.applyChanges({
+            chats: [chatId, "empty", "owned", "no-events"].map((id) => ({
+                characterId,
+                chatId: id,
+                baseRevision: s.store.chatRevision(characterId, id),
+                ops: [{ op: "meta", set: { memoryMode: algorithm } }],
+            })),
+        });
         const body = await answer(
             await s.request("/api/resources/read", {
                 method: "POST",

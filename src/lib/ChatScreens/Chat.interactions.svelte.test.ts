@@ -431,7 +431,7 @@ describe("chat message interactions", () => {
 
     it("hides the model button for a receipt-only generation info and keeps it for a model", async () => {
         updateCharacter(ref.chaId, { supaMemory: true });
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        setChatMeta(ref, { memoryMode: "structuredMemory" });
         settings.ui.requestInfoInsideChat = true;
         patchMessage(ref, "message", { generationInfo: { memory } });
         const { element: transcript, instance } = renderChats();
@@ -451,12 +451,11 @@ describe("chat message interactions", () => {
 
     it.each(["mobilechat", "cardboard"])("shows a receipt-only footer in the %s theme", async (theme) => {
         updateCharacter(ref.chaId, { supaMemory: true });
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        setChatMeta(ref, { memoryMode: "structuredMemory", autoTranslate: true });
         settings.ui.requestInfoInsideChat = true;
         settings.memoryTranslateMedia.translatorType = "llm";
         settings.memoryTranslateMedia.translator = "ko";
         settings.memoryTranslateMedia.llmTranslationTarget = "message";
-        setChatMeta(ref, { autoTranslate: true });
         patchMessage(ref, "message", { generationInfo: { memory, model: "gpt4o" } });
         setMessageTranslation(ref, "message", {
             text: "Stored translation",
@@ -491,17 +490,19 @@ describe("chat message interactions", () => {
 
     it("shows memory receipts only when Structured Memory is selected for the live assistant row", async () => {
         updateCharacter(ref.chaId, { supaMemory: true });
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        setChatMeta(ref, { memoryMode: "structuredMemory" });
         const { element, instance } = renderChat();
         await settle(10);
         await instance.whenRendered();
         expect(element.querySelectorAll("[data-memory-receipt]")).toHaveLength(1);
 
-        for (const algorithm of ["none", "supaMemory", "hypaV2", "hanuraiMemory", "hypaV3"]) {
-            settings.ui.memoryAlgorithmType = algorithm;
-            flushSync();
-            expect(element.querySelector("[data-memory-receipt]"), algorithm).toBeNull();
-        }
+        setChatMeta(ref, { memoryMode: "hypaV3" });
+        flushSync();
+        expect(element.querySelector("[data-memory-receipt]"), "hypaV3").toBeNull();
+
+        setChatMeta(ref, {}, ["memoryMode"]);
+        flushSync();
+        expect(element.querySelector("[data-memory-receipt]"), "unset").toBeNull();
     });
 
     it("switches from a folded chat with no stale fold index and opens the next chat's full window", async () => {

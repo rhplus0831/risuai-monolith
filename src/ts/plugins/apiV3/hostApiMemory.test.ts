@@ -52,11 +52,16 @@ const memory = (seq: number, revision: number) =>
         },
         token(seq, revision),
     );
-const chat = (id: string, hypaV3Data?: Chat["hypaV3Data"]): Chat => ({
+const chat = (
+    id: string,
+    hypaV3Data?: Chat["hypaV3Data"],
+    memoryMode: Chat["memoryMode"] = "structuredMemory",
+): Chat => ({
     id,
     name: id,
     note: "",
     localLore: [],
+    ...(memoryMode ? { memoryMode } : {}),
     message: [{ chatId: "m", role: "char", data: "Stored message" }],
     ...(hypaV3Data ? { hypaV3Data } : {}),
 });
@@ -80,7 +85,7 @@ function install(count = 2) {
         trashedAt: null,
         data: chat(`k${i}`, memory(i + 1, 1)),
     }));
-    initializeRecords({ characters, ui: { memoryAlgorithmType: "structuredMemory" } });
+    initializeRecords({ characters });
     reconcileSelection();
     const orders = [{ characterId: "c", revision: token(1, 1), ids: rows.map(({ id }) => id) }];
     chats.seedChats(rows, orders);
@@ -354,7 +359,7 @@ it("drops a held projection under another algorithm inside the window without a 
     expect((await host.getChatFromIndex(0, 0)).hypaV3Data).toEqual(memory(1, 1));
     expect(authFetch.mock.calls.map(([path]) => path)).toEqual([revisionPath]);
     authFetch.mockClear();
-    settings.ui.memoryAlgorithmType = "hypaV3";
+    chats.setChatMeta(ref, { memoryMode: "hypaV3" });
     expect(await host.getChatFromIndex(0, 0)).not.toHaveProperty("hypaV3Data");
     expect(chats.findChat(ref)).not.toHaveProperty("hypaV3Data");
     expect(authFetch).not.toHaveBeenCalled();
@@ -433,12 +438,14 @@ it("skips locally ineligible chats and all writes, then refreshes a session-crea
     await host.setDatabaseLite({ characters: [original] });
     await host.getDatabase(["theme"]);
     expect(authFetch).not.toHaveBeenCalled();
-    settings.ui.memoryAlgorithmType = "hypaV3";
+    chats.setChatMeta(ref, { memoryMode: "hypaV3" });
+    chats.setChatMeta({ chaId: "c", chatId: "k1" }, { memoryMode: "hypaV3" });
     expect((await host.getChar()).chats.every((value: Chat) => value.hypaV3Data === undefined)).toBe(true);
     expect(authFetch).not.toHaveBeenCalled();
     const real = { summaries: [{ text: "Owned by HypaV3", chatMemos: [], isImportant: true }] };
     chats.setChatMeta(ref, { hypaV3Data: real });
-    settings.ui.memoryAlgorithmType = "structuredMemory";
+    chats.setChatMeta(ref, { memoryMode: "structuredMemory" });
+    chats.setChatMeta({ chaId: "c", chatId: "k1" }, { memoryMode: "structuredMemory" });
     chats.createChat("c", chat("new"));
     authFetch.mockImplementation(async (_path: string, init: RequestInit) =>
         Response.json({ revisions: refsOf(init).map(() => null) }),
@@ -644,27 +651,17 @@ it("preserves declined real summaries and refreshes an adopted chat's projection
     expect(chats.findChat(ref)?.hypaV3Data).toEqual(real);
 });
 
-it.each(["hypaV3", "structuredMemory"])(
-    "answers mixed-mode refs independently in one plugin read under global %s",
-    async (algorithm) => {
-        const rows = install();
-        for (const [index, mode] of (["structuredMemory", "hypaV3"] as const).entries()) {
-            rows[index].data.memoryMode = mode;
-            chats.acceptRemoteChat(rows[index]);
-        }
-        settings.ui.memoryAlgorithmType = algorithm;
-        Object.assign(settings.memoryTranslateMedia, {
-            hypaV3: true,
-            hypav2: false,
-            hanuraiEnable: false,
-            supaModelType: "none",
-        });
-        respond(2);
-        const host = await api();
-        const result = await host.getChar();
-        expect(result.chats[0].hypaV3Data).toEqual(memory(1, 2));
-        expect(result.chats[1]).not.toHaveProperty("hypaV3Data");
-        expect(refsOf(revisionRequests()[0][1])).toEqual([{ characterId: "c", chatId: "k0" }]);
-        expect(projectionRequests().map(([path]) => path)).toEqual([projectionPath("k0")]);
-    },
-);
+it("answers mixed-mode refs independently in one plugin read", async () => {
+    const rows = install();
+    for (const [index, mode] of (["structuredMemory", "hypaV3"] as const).entries()) {
+        rows[index].data.memoryMode = mode;
+        chats.acceptRemoteChat(rows[index]);
+    }
+    respond(2);
+    const host = await api();
+    const result = await host.getChar();
+    expect(result.chats[0].hypaV3Data).toEqual(memory(1, 2));
+    expect(result.chats[1]).not.toHaveProperty("hypaV3Data");
+    expect(refsOf(revisionRequests()[0][1])).toEqual([{ characterId: "c", chatId: "k0" }]);
+    expect(projectionRequests().map(([path]) => path)).toEqual([projectionPath("k0")]);
+});

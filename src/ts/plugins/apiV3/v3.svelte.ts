@@ -2,13 +2,7 @@ import { Sha256 } from "@aws-crypto/sha256-js";
 import isEqual from "lodash/isEqual";
 import { debugLog } from "../../diagnostics/debugLog";
 import { textHash } from "../../../../shared/textHash.ts";
-import {
-    chatMemoryAlgorithm,
-    chatMemoryMode,
-    legacyMemoryAlgorithm,
-    type ChatMemorySettings,
-} from "../../../../shared/chatMemory.ts";
-import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
+import { chatMemoryAlgorithm, chatMemoryMode } from "../../../../shared/chatMemory.ts";
 import { selectedCharacter, characterList } from "../../storage/characterStore.svelte";
 import { isArchivedGroup } from "../../storage/archivedGroup";
 import { settings } from "../../storage/settingsViews.svelte";
@@ -110,12 +104,7 @@ import {
 } from "src/ts/storage/pluginStorageStore.svelte";
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { liveFeedCurrent } from "src/ts/network/eventFeed";
-import {
-    assertSaveAdmission,
-    flushResources,
-    onPluginStorageDiscarded,
-    sectionHasPendingChanges,
-} from "src/ts/storage/resourceSync.svelte";
+import { assertSaveAdmission, flushResources, onPluginStorageDiscarded } from "src/ts/storage/resourceSync.svelte";
 import { selection, selectPersona } from "src/ts/storage/selection.svelte";
 import { batchRecordWrites, pluginStorageRevision } from "src/ts/storage/records.svelte";
 import {
@@ -1647,7 +1636,7 @@ async function refreshChatProjections(refs: readonly ChatRef[]): Promise<void> {
         const chats = refs.flatMap((ref) => {
             const state = chatProjectionState(ref);
             if (!state) return [];
-            if (chatMemoryAlgorithm(chatMemorySettings(), state.chat) !== STRUCTURED_MEMORY_ALGORITHM) {
+            if (chatMemoryAlgorithm(state.chat) !== STRUCTURED_MEMORY_ALGORITHM) {
                 installChatProjection(ref, state, null);
                 return [];
             }
@@ -1804,10 +1793,7 @@ function needsChatSnapshot(value: unknown): boolean {
 
 /** Detached server copies omit sealed projections outside structured memory, without changing the cache. */
 function detachedPluginChat(chat: Chat): Chat {
-    if (
-        chatMemoryAlgorithm(chatMemorySettings(), chat) !== STRUCTURED_MEMORY_ALGORITHM &&
-        isSealedHypaV3Data(chat.hypaV3Data)
-    ) {
+    if (chatMemoryAlgorithm(chat) !== STRUCTURED_MEMORY_ALGORITHM && isSealedHypaV3Data(chat.hypaV3Data)) {
         const copy = { ...chat };
         delete copy.hypaV3Data;
         return copy;
@@ -1897,13 +1883,9 @@ const detachedReadsInFlight = new Map<string, Promise<SharedDetachedRead>>();
  * held-work checks, including the captured algorithm returned with every answer; rejection clears
  * only the pending entries belonging to this batch.
  */
-async function readSharedDetachedChats(
-    refs: readonly ChatRef[],
-    memorySettings: ChatMemorySettings,
-): Promise<Map<ChatRef, SharedDetachedRead>> {
+async function readSharedDetachedChats(refs: readonly ChatRef[]): Promise<Map<ChatRef, SharedDetachedRead>> {
     const generation = detachedChatCacheGeneration();
     const epoch = getResourceEpoch();
-    const legacyAlgorithm = legacyMemoryAlgorithm(memorySettings);
     const claimed: {
         ref: ChatRef;
         key: string;
@@ -1915,7 +1897,7 @@ async function readSharedDetachedChats(
     }[] = [];
     const pending = refs.map((ref) => {
         const owner = chatOwnerToken(ref.chaId);
-        const capturedStructured = chatMemoryAlgorithm(memorySettings, chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
+        const capturedStructured = chatMemoryAlgorithm(chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
         const key = JSON.stringify([
             epoch,
             owner,
@@ -1923,7 +1905,6 @@ async function readSharedDetachedChats(
             ref.chatId,
             heldChatRevision(ref),
             capturedStructured,
-            legacyAlgorithm,
             generation,
         ]);
         let promise = detachedReadsInFlight.get(key);
@@ -1958,7 +1939,7 @@ async function readSharedDetachedChats(
                     const structured =
                         typeof read === "string"
                             ? capturedStructured
-                            : chatMemoryAlgorithm(memorySettings, read.data) === STRUCTURED_MEMORY_ALGORITHM;
+                            : chatMemoryAlgorithm(read.data) === STRUCTURED_MEMORY_ALGORITHM;
                     if (
                         typeof read !== "string" &&
                         !needsSnapshot &&
@@ -2087,15 +2068,9 @@ async function withDetachedDatabaseChats<T>(
             if (held) return held.value;
         }
         const fallback = new Set<string>();
-        let flushedSettings = chatMemorySettings();
-        let flushedLegacyAlgorithm = legacyMemoryAlgorithm(flushedSettings);
         const flush = async () => {
-            // Legacy bodies follow the persisted fallback, even when a stale list entry has an explicit mode.
-            flushedSettings = chatMemorySettings();
-            flushedLegacyAlgorithm = legacyMemoryAlgorithm(flushedSettings);
-            // The job owns the flush around all listeners. Check only the section supplying the
-            // server's legacy Structured Memory selector here. `needsLoaded` checks chat work.
-            if (purpose === "chatOutput") return liveFeedCurrent() && !sectionHasPendingChanges("ui");
+            // The job owns the flush around all listeners; `needsLoaded` checks chat work.
+            if (purpose === "chatOutput") return liveFeedCurrent();
             let flushed: Awaited<ReturnType<typeof flushResources>>;
             try {
                 flushed = await waitForResourceFlush(flushResources());
@@ -2137,16 +2112,19 @@ async function withDetachedDatabaseChats<T>(
                 const ref = { chaId, chatId: id };
                 if (isChatBehind(ref)) return true;
                 if (findChat(ref)) return false;
-                if (chatHasUnackedWork(ref) || chatHydrationHold(ref) !== "none") return true;
                 const detached = reads.get(chaId)?.get(id);
-                // A mode change gets its per-ref retry at assembly. Its older response revision
-                // must not force all of this character's otherwise valid detached members to load.
+                // A mode change gets its per-ref flush and retry at assembly (except in chatOutput,
+                // which does not flush). Its pending meta write or older response revision must not
+                // force all of this character's otherwise valid detached members to load.
                 if (
+                    purpose !== "chatOutput" &&
+                    chatHydrationHold(ref) !== "held" &&
                     detached &&
                     detached.capturedStructured !==
-                        (chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM)
+                        (chatMemoryAlgorithm(chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM)
                 )
                     return false;
+                if (chatHasUnackedWork(ref) || chatHydrationHold(ref) !== "none") return true;
                 const read = detached?.read;
                 if (read === "gone" || read === "absent" || read?.trashedAt != null) return true;
                 const held = heldChatRevision(ref);
@@ -2189,9 +2167,9 @@ async function withDetachedDatabaseChats<T>(
                 });
                 cacheHits.set(`${ref.chaId}\u0000${ref.chatId}`, { ref, hit });
             }
-            if (missing.length > 0 && flushedLegacyAlgorithm === legacyMemoryAlgorithm(chatMemorySettings())) {
+            if (missing.length > 0) {
                 try {
-                    const read = await readSharedDetachedChats(missing, flushedSettings);
+                    const read = await readSharedDetachedChats(missing);
                     for (const [ref, chat] of read) {
                         let held = reads.get(ref.chaId);
                         if (!held) reads.set(ref.chaId, (held = new Map()));
@@ -2219,8 +2197,6 @@ async function withDetachedDatabaseChats<T>(
                     let retry = discardInvalidHits();
                     const changedAlgorithms: ChatRef[] = [];
                     const loadRefs: ChatRef[] = [];
-                    let globalChanged = false;
-                    const memorySettings = chatMemorySettings();
                     for (const chaId of ids) {
                         const selected = members(chaId);
                         const before = prepared?.get(chaId);
@@ -2246,11 +2222,8 @@ async function withDetachedDatabaseChats<T>(
                             }
                             const read = reads.get(chaId)?.get(id);
                             const entry = chatEntry(ref);
-                            const structured =
-                                chatMemoryAlgorithm(memorySettings, entry) === STRUCTURED_MEMORY_ALGORITHM;
-                            if (legacyMemoryAlgorithm(memorySettings) !== flushedLegacyAlgorithm) {
-                                globalChanged = true;
-                            } else if (read && read.capturedStructured !== structured) {
+                            const structured = chatMemoryAlgorithm(entry) === STRUCTURED_MEMORY_ALGORITHM;
+                            if (read && read.capturedStructured !== structured) {
                                 changedAlgorithms.push(ref);
                             } else if (read === undefined || typeof read.read === "string") {
                                 retry = true;
@@ -2261,8 +2234,7 @@ async function withDetachedDatabaseChats<T>(
                             } else if (
                                 read.structured !== structured ||
                                 read.structured !==
-                                    (chatMemoryAlgorithm(memorySettings, read.read.data) ===
-                                        STRUCTURED_MEMORY_ALGORITHM)
+                                    (chatMemoryAlgorithm(read.read.data) === STRUCTURED_MEMORY_ALGORITHM)
                             ) {
                                 changedAlgorithms.push(ref);
                             } else {
@@ -2270,8 +2242,8 @@ async function withDetachedDatabaseChats<T>(
                             }
                         }
                     }
-                    if (globalChanged || changedAlgorithms.length > 0 || loadRefs.length > 0)
-                        return { globalChanged, changedAlgorithms, loadRefs } as const;
+                    if (changedAlgorithms.length > 0 || loadRefs.length > 0)
+                        return { changedAlgorithms, loadRefs } as const;
                     if (retry) return undefined;
                     for (const copies of detached.values()) {
                         for (const [id, chat] of copies) {
@@ -2291,9 +2263,7 @@ async function withDetachedDatabaseChats<T>(
             );
             checkOwners();
             if (assembled && "changedAlgorithms" in assembled) {
-                const changed = assembled.globalChanged
-                    ? [...reads].flatMap(([chaId, chats]) => [...chats.keys()].map((chatId) => ({ chaId, chatId })))
-                    : [...assembled.changedAlgorithms, ...assembled.loadRefs];
+                const changed = [...assembled.changedAlgorithms, ...assembled.loadRefs];
                 for (const ref of changed) {
                     const key = `${ref.chaId}\u0000${ref.chatId}`;
                     forgetDetachedChat(ref, cacheHits.get(key)?.hit.entry);
@@ -2310,7 +2280,7 @@ async function withDetachedDatabaseChats<T>(
                     await ensureChatLoaded(ref);
                     checkOwners();
                 }
-                if (assembled.globalChanged || assembled.changedAlgorithms.length > 0) {
+                if (assembled.changedAlgorithms.length > 0) {
                     if (refreshedAlgorithm) return await loaded();
                     refreshedAlgorithm = true;
                     if (!(await flush())) return await loaded();

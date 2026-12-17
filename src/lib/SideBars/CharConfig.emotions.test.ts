@@ -832,28 +832,31 @@ it("opens structured memory ahead of older flags and retains the legacy memory b
     flushSync();
     CharConfigSubMenu.set(2);
     flushSync();
+    const { setChatMeta, currentChatRef } = await import("src/ts/storage/chatStore.svelte");
     try {
-        for (const [algorithm, v2, v3, label] of [
-            ["structuredMemory", true, true, language.structuredMemory.panel.title],
-            ["structuredMemory", false, false, language.structuredMemory.panel.title],
-            ["hypaV2", true, true, language.hypaMemoryV2Modal],
-            ["hypaV3", false, true, language.hypaMemoryV3Modal],
+        const ref = currentChatRef()!;
+        // Unset mode shows no legacy SupaMemory textarea or HypaV2/V3/Structured button.
+        expect(button(language.structuredMemory.panel.title)).toBeUndefined();
+        expect(button(language.hypaMemoryV3Modal)).toBeUndefined();
+        expect(target.textContent).not.toContain(language.SuperMemory);
+
+        for (const [mode, label] of [
+            ["structuredMemory", language.structuredMemory.panel.title],
+            ["hypaV3", language.hypaMemoryV3Modal],
         ] as const) {
-            settings.ui.memoryAlgorithmType = algorithm;
-            settings.memoryTranslateMedia.supaModelType = "subModel";
-            settings.memoryTranslateMedia.hypav2 = v2;
-            settings.memoryTranslateMedia.hypaV3 = v3;
+            setChatMeta(ref, { memoryMode: mode });
             hypaV3ModalOpen.set(false);
             flushSync();
             const opener = button(label);
-            expect(opener, algorithm).toBeDefined();
-            if (algorithm === "structuredMemory") {
-                expect(button(language.hypaMemoryV2Modal)).toBeUndefined();
+            expect(opener, mode).toBeDefined();
+            if (mode === "structuredMemory") {
                 expect(button(language.hypaMemoryV3Modal)).toBeUndefined();
-            } else expect(button(language.structuredMemory.panel.title)).toBeUndefined();
+            } else {
+                expect(button(language.structuredMemory.panel.title)).toBeUndefined();
+            }
             opener!.click();
             flushSync();
-            expect(get(hypaV3ModalOpen)).toBe(algorithm !== "hypaV2");
+            expect(get(hypaV3ModalOpen)).toBe(true);
         }
     } finally {
         hypaV3ModalOpen.set(false);

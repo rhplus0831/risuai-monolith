@@ -427,7 +427,7 @@ export function createMemoryTasks(deps: {
         versions: kinds.get(RESOURCE_KIND.characterVersions),
     };
 
-    const storedAlgorithm = storedMemoryAlgorithm(store, kinds);
+    const storedAlgorithm = storedMemoryAlgorithm(store);
 
     let registryEpoch = store.epoch();
     let entries = new Map<string, ChatEntry>();
@@ -779,7 +779,11 @@ export function createMemoryTasks(deps: {
         if (!binding.chat) {
             return { skip: "chatGone" };
         }
-        if (checkChatBinding(binding.chat, binding.lookup, input.binding, "send")) {
+        if (
+            checkChatBinding(binding.chat, binding.lookup, input.binding, "send", {
+                memoryEnabled: binding.memoryEnabled,
+            })
+        ) {
             return { skip: "bindingInvalid" };
         }
         const context: GenerationContext = {
@@ -848,7 +852,7 @@ export function createMemoryTasks(deps: {
         const { scope } = loaded;
         const db = scope.db;
         const owner = db.characters.find((entry) => entry?.chaId === input.chatRef.chaId)!;
-        const algorithm = chatMemoryAlgorithm(db, scopeChat(scope));
+        const algorithm = chatMemoryAlgorithm(scopeChat(scope));
         if (input.kind === "structuredMemory") {
             if (algorithm !== STRUCTURED_MEMORY_ALGORITHM) {
                 return { skip: "notStructuredMemory" };
@@ -1754,7 +1758,7 @@ export function createMemoryTasks(deps: {
         if ("skip" in loaded) return;
         const { scope } = loaded;
         if (
-            chatMemoryAlgorithm(scope.db, scopeChat(scope)) !== STRUCTURED_MEMORY_ALGORITHM ||
+            chatMemoryAlgorithm(scopeChat(scope)) !== STRUCTURED_MEMORY_ALGORITHM ||
             memorySettingsFingerprint(scope) !== input.settingsFingerprint
         )
             return;

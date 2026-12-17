@@ -6,9 +6,12 @@ import {
     type ChatBindingLookup,
     type ChatBindingProblem,
 } from "../../../shared/chatBinding.ts";
+import { chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import type { Chat } from "../../../shared/database.ts";
+import type { HypaV3Preset } from "../../../shared/memory.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
+import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 
 /**
  * The server's check of a chat's binding: a chat job or chat request names the chat's own model
@@ -52,10 +55,11 @@ export function bindingLookup(presets: unknown, modelPresets: unknown, personas:
 
 /** Whether `sent` may run for a chat with `chat`'s binding in `mode`: null, or the refusal (409 body). */
 export function checkChatBinding(
-    chat: ChatBindingFields,
+    chat: ChatBindingFields & Pick<Chat, "memoryMode">,
     lookup: ChatBindingLookup,
     sent: SentBindingIds,
     mode: ChatBindingMode,
+    options?: { memoryEnabled?: boolean },
 ): ChatBindingRefusal | null {
     if (mode === "display") {
         const bound = readChatBindingIds(chat);
@@ -67,7 +71,7 @@ export function checkChatBinding(
         const differs = pairs.some(([id, value, exists]) => id !== null && exists(id) && value !== id);
         return differs ? { error: "chatBindingMismatch" } : null;
     }
-    const resolved = resolveChatBinding(chat, lookup);
+    const resolved = resolveChatBinding(chat, lookup, options);
     if (!resolved.ok) {
         return { error: "chatBindingIncomplete", problems: resolved.problems };
     }
@@ -104,24 +108,57 @@ export function readChatBindingLookup(
 }
 
 /**
- * The chat's summary and binding lookup in consecutive synchronous reads; `chat` is null when absent.
- * The summary may read the newest message for its time. Metadata-only callers use `chatMeta` with
- * `readChatBindingLookup` instead.
+ * The chat's summary, binding lookup, and resolved memory-enabled state in consecutive synchronous
+ * reads; `chat` is null when absent. The summary may read the newest message for its time.
+ * Metadata-only callers use `chatMeta` with `readChatBindingLookup` instead.
  */
 export function readChatBindingState(
     store: ResourceStore,
     kinds: ResourceKindRegistry,
     ref: { characterId: string; chatId: string },
+    options?: { owner?: Readonly<{ supaMemory?: unknown }> | null },
 ): {
     chat: ReturnType<ResourceStore["chatSummary"]>;
     lookup: ChatBindingLookup;
+    memoryEnabled: boolean;
     records: ReturnType<ResourceStore["readRefs"]>["items"];
 } {
-    const lookup = readChatBindingLookup(store, kinds);
+    const kind = (name: string) => {
+        const found = kinds.get(name);
+        if (!found) {
+            throw new Error(`Unknown resource kind ${name}`);
+        }
+        return found;
+    };
+    const readOwner = !(options && "owner" in options) && isValidResourceId(ref.characterId);
+    const read = store.readRefs([
+        { kind: kind(RESOURCE_KIND.presets), id: SINGLETON_RESOURCE_ID },
+        { kind: kind(RESOURCE_KIND.modelPresets), id: SINGLETON_RESOURCE_ID },
+        { kind: kind(RESOURCE_KIND.personas), id: SINGLETON_RESOURCE_ID },
+        { kind: kind(RESOURCE_KIND.hypaV3Presets), id: SINGLETON_RESOURCE_ID },
+        ...(readOwner ? [{ kind: kind(RESOURCE_KIND.characters), id: ref.characterId }] : []),
+    ]);
+    const [presets, modelPresets, personas, hypaV3PresetsRecord, ownerRecord] = read.items.map((item) => item.data);
+    const chat = store.chatSummary(ref.characterId, ref.chatId);
+    const presetData =
+        hypaV3PresetsRecord && typeof hypaV3PresetsRecord === "object"
+            ? (hypaV3PresetsRecord as { items?: HypaV3Preset[]; selectedId?: string })
+            : undefined;
+    const owner =
+        options && "owner" in options
+            ? options.owner
+            : (ownerRecord as Readonly<{ supaMemory?: unknown }> | null | undefined);
+    const memoryEnabled = chat
+        ? chatMemoryEnabled(chat, owner, {
+              hypaV3Presets: Array.isArray(presetData?.items) ? presetData.items : undefined,
+              hypaV3PresetId: typeof presetData?.selectedId === "string" ? presetData.selectedId : undefined,
+          })
+        : false;
     return {
-        chat: store.chatSummary(ref.characterId, ref.chatId),
-        lookup,
-        records: lookup.records,
+        chat,
+        lookup: bindingLookup(presets, modelPresets, personas),
+        memoryEnabled,
+        records: read.items,
     };
 }
 
@@ -139,7 +176,9 @@ export function chatBindingRefusalMessage(refusal: ChatBindingRefusal): string {
     const parts = refusal.problems.map((problem) =>
         problem.field === "review"
             ? "its imported settings need a confirmation"
-            : `its ${FIELD_NAMES[problem.field]} is ${problem.reason === "unset" ? "not set" : "deleted"}`,
+            : problem.field === "memoryMode"
+              ? "its memory mode is not set"
+              : `its ${FIELD_NAMES[problem.field]} is ${problem.reason === "unset" ? "not set" : "deleted"}`,
     );
     return `This chat cannot be sent: ${parts.join(", ")}`;
 }

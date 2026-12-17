@@ -139,7 +139,6 @@ export const languageGerman = {
             "Anzahl älterer Chatnachrichten, die jedes Mal zusätzlich gerendert werden, wenn Sie nach oben scrollen. Höhere Werte reduzieren wiederholtes Laden, können aber jeden Ladevorgang schwerer machen.",
         emotionPrompt:
             "Diese Option wird verwendet, um die Anweisung festzulegen, die zur Erkennung von Emotionen verwendet wird. Wenn sie leer ist, wird die Standardanweisung verwendet.",
-        removePunctuationHypa: "Wenn aktiviert, werden Satzzeichen entfernt, bevor HypaMemory ausgeführt wird.",
         additionalParams:
             'Zusätzliche Parameter, die dem Anfrage-Body hinzugefügt werden. Wenn Sie einige Parameter ausschließen möchten, können Sie `{{none}}` als Wert eingeben. Wenn Sie einen Header anstelle eines Body hinzufügen möchten, können Sie `header::` vor den Schlüssel setzen, z. B. `header::Authorization`. Wenn Sie den Wert als JSON wünschen, können Sie `json::` vor den Wert setzen, z. B. `json::{"key":"value"}`. Andernfalls wird der Typ des Wertes automatisch bestimmt.',
         antiClaudeOverload:
@@ -856,7 +855,6 @@ export const languageGerman = {
     openRouterSortByProvider: "Anbieter",
     openRouterSortAsc: "Aufsteigend",
     openRouterSortDesc: "Absteigend",
-    removePunctuationHypa: "Entfernung von Satzzeichen im Speicher",
     memoryLimitThickness: "Speicherlimit-Dicke",
     inputCardPassword: "Kartenpasswort eingeben",
     ccv2Desc: "Charakterkarte V2 ist ein Format, das häufig in Chatbot-Programmen verwendet wird.",
@@ -888,7 +886,6 @@ export const languageGerman = {
     heightMode: "Höhenmodus",
     noWaitForTranslate: "Nicht auf Übersetzung warten",
     antiClaudeOverload: "Anti-Claude-Überlastung",
-    maxSupaChunkSize: "Maximale SupaMemory-Chunk-Größe",
     addCharacter: "Charakter hinzufügen",
     importFromRealm: "Aus RisuRealm auswählen",
     importFromRealmDesc: "Wählen Sie über 1000 Charaktere in RisuRealm",
@@ -921,12 +918,6 @@ export const languageGerman = {
     useRegexLorebook: "Regex verwenden",
     customPromptTemplateToggle: "Benutzerdefinierte Schalter",
     defaultVariables: "Standardvariablen",
-    hypaAllocatedTokens: "Zugewiesene Tokens",
-    hypaChunkSize: "Chunk-Größe",
-    hypaV2Desc:
-        "HypaMemory V2 ist ein Langzeitgedächtnissystem, das sowohl zusammengefasste Daten als auch Vektorsuche verwendet.",
-    supaDesc: "SupaMemory ist ein Langzeitgedächtnissystem, das zusammengefasste Daten für die KI verwendet.",
-    hanuraiDesc: "HanuraiMemory ist ein Gedächtnissystem, das Vektorsuche verwendet.",
     lowLevelAccess: "Low-Level-Zugriff",
     normal: "Normal",
     error: "Fehler",
@@ -1200,7 +1191,6 @@ export const languageGerman = {
     useTokenizerCaching: "Tokenizer-Caching verwenden",
     hypaMemoryV2Modal: "Hypa V2 Modal",
     hypaMemoryV3Modal: "Hypa V3 Modal",
-    showMenuHypaMemoryModal: "Menü HypaV2 Modal anzeigen",
     promptInfoInsideChat: "Anweisungsinformationen zum Chat hinzufügen",
     promptTextInfoInsideChat: "Anweisungstext zum Chat hinzufügen",
     promptInfoEmptyMessage: "Für diese Nachricht sind keine Anweisungsinformationen verfügbar.",

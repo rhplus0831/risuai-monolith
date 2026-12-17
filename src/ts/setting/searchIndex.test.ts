@@ -258,33 +258,9 @@ describe("searchSettings", () => {
         expect(hit("Top K", "params.topK", ctx(["top_k"]))).toMatchObject({ available: true });
     });
 
-    it("lists adv.remPunc as available only in the SupaMemory branch of the Memory page", () => {
-        const media = settings.memoryTranslateMedia;
-        const remPunc = () => hit("Memory Punctuation Removal", "adv.remPunc")?.available;
-        media.supaModelType = "subModel";
-        media.hypaV3 = true;
-        expect(remPunc()).toBe(false);
-        media.hypaV3 = false;
-        media.hanuraiEnable = true;
-        expect(remPunc()).toBe(false);
-        media.hanuraiEnable = false;
-        expect(remPunc()).toBe(true);
-        media.supaModelType = "none";
-        expect(remPunc()).toBe(false);
-    });
-
-    it("lists adv.remPunc as unavailable when Structured Memory takes precedence over SupaMemory", () => {
-        settings.ui.memoryAlgorithmType = STRUCTURED_MEMORY_ALGORITHM;
-        Object.assign(settings.memoryTranslateMedia, {
-            hanuraiEnable: false,
-            hypav2: false,
-            hypaV3: false,
-            supaModelType: "subModel",
-        });
-        expect(hit("Memory Punctuation Removal", "adv.remPunc")).toMatchObject({
-            available: false,
-            reason: "hidden",
-        });
+    it("omits removed legacy SupaMemory and HypaV2 menu items from the catalog", () => {
+        expect(hit("Memory Punctuation Removal", "adv.remPunc")).toBeUndefined();
+        expect(hit("Show Menu HypaV2 Modal", "acc.showMenuHypaMemoryModal")).toBeUndefined();
     });
 
     it("lists a Connections item as unavailable when the main slot's profile was deleted", () => {

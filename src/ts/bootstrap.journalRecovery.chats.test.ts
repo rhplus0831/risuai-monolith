@@ -138,7 +138,7 @@ describe("Apply preserves refused recovery memory", () => {
 
     async function setupDraft(ops: ChatOp[], chatId = "chat") {
         seedChats();
-        server.set("ui", "main", { ...server.record("ui", "main")!.data, memoryAlgorithmType: "structuredMemory" });
+        remoteChat([{ op: "meta", set: { memoryMode: "structuredMemory" } }]);
         const current = await boot();
         await flush();
         const id = await current.journal.putDraft({
@@ -196,7 +196,8 @@ describe("Apply preserves refused recovery memory", () => {
         expect(draftsAtFlush).toHaveLength(2);
         expect(draftsAtFlush).toEqual(expect.arrayContaining([draft, filed]));
 
-        current.settings.ui.memoryAlgorithmType = "hypaMemoryV3";
+        current.chat.setChatMeta(ref(), { memoryMode: "hypaV3" });
+        await flush();
         expect(await applyRecoveryDraft(filed)).toEqual({ skipped: [] });
         expect(current.chat.findChat(ref())!.hypaV3Data).toEqual(hypaV3Data);
         expect(server.chat("c", "chat")!.data).toMatchObject({ note: "Recovered note", hypaV3Data });
@@ -223,7 +224,14 @@ describe("Apply preserves refused recovery memory", () => {
                     : [
                           {
                               op: "create",
-                              chat: { id: "gone", name: "Recovered chat", note: "", localLore: [], message: [] },
+                              chat: {
+                                  id: "gone",
+                                  name: "Recovered chat",
+                                  note: "",
+                                  localLore: [],
+                                  memoryMode: "structuredMemory",
+                                  message: [],
+                              },
                           },
                           mixedOp,
                       ];

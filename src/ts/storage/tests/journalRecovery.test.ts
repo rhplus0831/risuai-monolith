@@ -223,9 +223,9 @@ describe("replayed HypaV3 memory", () => {
     it("lists each real unsealed hypaV3Data a replay may lose under Structured Memory", () => {
         const real = { summaries: [{ text: "Kept", chatMemos: [], isImportant: false }] };
         const later = { summaries: [{ text: "Later", chatMemos: [], isImportant: false }] };
-        const chat = { name: "chat", message: [] } as unknown as Chat;
+        const chat = { name: "chat", message: [], memoryMode: "structuredMemory" as const } as unknown as Chat;
         // A chat not held: whether its field is the projection's is unknown, so every real value is at risk.
-        const structured = { settings: { memoryAlgorithmType: "structuredMemory" } };
+        const structured = { entry: { memoryMode: "structuredMemory" as const } };
         const at = (ops: ChatOp[]) => replayedHypaV3Data(ops, structured);
         expect(at([{ op: "meta", set: { hypaV3Data: real } }])).toEqual([real]);
         expect(
@@ -245,12 +245,13 @@ describe("replayed HypaV3 memory", () => {
         expect(at([{ op: "meta", set: { hypaV3Data: { summaries: [] } } }])).toEqual([]);
         expect(at([{ op: "create", chat: { ...chat, hypaV3Data: real } }])).toEqual([]);
         expect(at([{ op: "meta", set: { name: "Renamed" } }])).toEqual([]);
-        // Under HypaV3 nothing is at risk.
+        // Under HypaV3 or an unset mode nothing is at risk.
         expect(
             replayedHypaV3Data([{ op: "meta", set: { hypaV3Data: real } }], {
-                settings: { memoryAlgorithmType: "hypaMemoryV3", hypaV3: true },
+                entry: { memoryMode: "hypaV3" },
             }),
         ).toEqual([]);
+        expect(replayedHypaV3Data([{ op: "meta", set: { hypaV3Data: real } }], {})).toEqual([]);
     });
 });
 

@@ -1032,111 +1032,87 @@ describe("what the server adds to the algorithms", () => {
     });
 
     it.each([
-        { algorithm: "v3", field: "hypaV3Data", data: {}, missing: "summaries" },
+        { field: "hypaV3Data", data: {}, missing: "summaries" },
         {
-            algorithm: "v3",
             field: "hypaV3Data",
             data: { summaries: [{ text: "A past event", isImportant: false }] },
             missing: "chatMemos",
         },
-        { algorithm: "v2", field: "hypaV2Data", data: {}, missing: "both chunk lists" },
-        { algorithm: "v2", field: "hypaV2Data", data: { chunks: [], lastMainChunkID: 0 }, missing: "mainChunks" },
-        { algorithm: "v2", field: "hypaV2Data", data: { mainChunks: [], lastMainChunkID: 0 }, missing: "chunks" },
-        {
-            algorithm: "v2",
-            field: "hypaV2Data",
-            data: { mainChunks: [{ id: 1, text: "Legacy summary", chatMemos: {}, lastChatMemo: "u1" }], chunks: [] },
-            missing: "memo list after legacy Set serialization",
-        },
-    ] as const)(
-        "reads stored $algorithm metadata missing $missing without rewriting it",
-        async ({ algorithm, field, data }) => {
-            const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-            const store = createResourceStore({ file: ":memory:", kinds });
-            try {
-                const first = (kind: string) => (store.get(kinds.get(kind)!, "main")!.data as { id: string }[])[0].id;
-                const binding = {
-                    presetId: first("presets"),
-                    modelPresetId: first("modelPresets"),
-                    personaId: first("personas"),
-                };
-                const memoryKind = kinds.get("memoryTranslateMedia")!;
-                const memory = store.get(memoryKind, "main")!;
-                store.put(
-                    memoryKind,
-                    "main",
-                    { ...(memory.data as object), hypav2: algorithm === "v2" },
-                    memory.revision,
-                );
-                store.put(
-                    kinds.get("characters")!,
-                    "c",
-                    { chaId: "c", name: "Mira", type: "character", firstMessage: "Hello" },
-                    null,
-                );
-                store.applyChanges({
-                    chats: [
-                        {
-                            characterId: "c",
-                            chatId: "k",
-                            baseRevision: null,
-                            ops: [
-                                {
-                                    op: "create",
-                                    chat: {
-                                        id: "k",
-                                        memoryEnabled: true,
-                                        ...(algorithm === "v3" ? { memoryMode: "hypaV3" as const } : {}),
-                                        promptPresetId: binding.presetId,
-                                        modelPresetId: binding.modelPresetId,
-                                        bindedPersona: binding.personaId,
-                                        message: [{ chatId: "u1", role: "user", data: "Hello" }],
-                                        [field]: data,
-                                    },
+    ] as const)("reads stored v3 metadata missing $missing without rewriting it", async ({ field, data }) => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds });
+        try {
+            const first = (kind: string) => (store.get(kinds.get(kind)!, "main")!.data as { id: string }[])[0].id;
+            const binding = {
+                presetId: first("presets"),
+                modelPresetId: first("modelPresets"),
+                personaId: first("personas"),
+            };
+            store.put(
+                kinds.get("characters")!,
+                "c",
+                { chaId: "c", name: "Mira", type: "character", firstMessage: "Hello" },
+                null,
+            );
+            store.applyChanges({
+                chats: [
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: null,
+                        ops: [
+                            {
+                                op: "create",
+                                chat: {
+                                    id: "k",
+                                    memoryEnabled: true,
+                                    memoryMode: "hypaV3",
+                                    promptPresetId: binding.presetId,
+                                    modelPresetId: binding.modelPresetId,
+                                    bindedPersona: binding.personaId,
+                                    message: [{ chatId: "u1", role: "user", data: "Hello" }],
+                                    [field]: data,
                                 },
-                            ],
-                        },
-                    ],
-                });
-                const stored = store.readChatSource("c", "k");
-                const scope = loadJobScope(store, kinds, {
-                    characterId: "c",
-                    chatId: "k",
-                    ...binding,
-                    input: "",
-                    chatRevision: store.chatRevision("c", "k")!,
-                });
-                const room = scopeChat(scope)!;
-                const character = scope.db.characters[0];
-                expect(room[field]).toStrictEqual(data);
-                expect(chatMemoryEnabled(room, character, scope.db)).toBe(true);
-                expect(chatMemoryAlgorithm(scope.db, room)).toBe(algorithm === "v3" ? "hypaMemoryV3" : "hypaMemoryV2");
-                const scenario: Scenario = {
-                    name: "missing stored lists",
-                    algorithm,
-                    room: {},
-                    char: { type: "character", name: "Mira" },
-                    chats: [{ role: "user", content: "Hello", memo: "u1" }],
-                    maxContextTokens: 4096,
-                    settings: { hypaModel: "MiniLM" },
-                };
-                const world = createWorld(scenario);
-                const host = hostOf(scenario, world);
-                const chats = structuredClone(scenario.chats);
-                const result =
-                    algorithm === "v3"
-                        ? await runHypaV3Fixture(host, chats, 100, 4096, room, { tokenizeChat })
-                        : await hypaMemoryV2(host, chats, 100, 4096, room, character, { tokenizeChat });
-                expect(result.error).toBeUndefined();
-                expect(result.chats).toContainEqual({ role: "user", content: "Hello", memo: "u1" });
-                expect(room[field]).toStrictEqual(data);
-                expect(store.readChatSource("c", "k")).toStrictEqual(stored);
-                expect(world.snapshot(result).requests).toEqual([]);
-            } finally {
-                store.close();
-            }
-        },
-    );
+                            },
+                        ],
+                    },
+                ],
+            });
+            const stored = store.readChatSource("c", "k");
+            const scope = loadJobScope(store, kinds, {
+                characterId: "c",
+                chatId: "k",
+                ...binding,
+                input: "",
+                chatRevision: store.chatRevision("c", "k")!,
+            });
+            const room = scopeChat(scope)!;
+            const character = scope.db.characters[0];
+            expect(room[field]).toStrictEqual(data);
+            expect(chatMemoryEnabled(room, character, scope.db)).toBe(true);
+            expect(chatMemoryAlgorithm(room)).toBe("hypaMemoryV3");
+            const scenario: Scenario = {
+                name: "missing stored lists",
+                algorithm: "v3",
+                room: {},
+                char: { type: "character", name: "Mira" },
+                chats: [{ role: "user", content: "Hello", memo: "u1" }],
+                maxContextTokens: 4096,
+                settings: { hypaModel: "MiniLM" },
+            };
+            const world = createWorld(scenario);
+            const host = hostOf(scenario, world);
+            const chats = structuredClone(scenario.chats);
+            const result = await runHypaV3Fixture(host, chats, 100, 4096, room, { tokenizeChat });
+            expect(result.error).toBeUndefined();
+            expect(result.chats).toContainEqual({ role: "user", content: "Hello", memo: "u1" });
+            expect(room[field]).toStrictEqual(data);
+            expect(store.readChatSource("c", "k")).toStrictEqual(stored);
+            expect(world.snapshot(result).requests).toEqual([]);
+        } finally {
+            store.close();
+        }
+    });
 
     describe("contextual summary vectors", () => {
         const shared = "Shared paragraph.";

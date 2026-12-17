@@ -429,13 +429,8 @@ export function buildUpstreamDatabase(
     forwardPersonaRoots(db, persona, personas);
 
     db.translatorPresets = upstreamTranslatorPresets(db, report);
-    // Preserve the stored preset id and settings before converting them for upstream.
+    // Preserve the stored preset id and presets before converting them for upstream.
     const memorySettings = {
-        memoryAlgorithmType: db.memoryAlgorithmType,
-        hanuraiEnable: db.hanuraiEnable,
-        hypav2: db.hypav2,
-        hypaV3: db.hypaV3,
-        supaModelType: db.supaModelType,
         hypaV3Presets: structuredClone(db.hypaV3Presets),
         hypaV3PresetId: db.hypaV3PresetId,
     } as ChatMemorySettings;
@@ -1167,7 +1162,7 @@ function upstreamCharacters(
             const row = stored.get(id)!;
             const metadata = JSON.parse(row.meta) as Root;
             memoryEnabled ||= chatMemoryEnabled(metadata, owner, memorySettings);
-            const projected = chatMemoryAlgorithm(memorySettings, metadata) === STRUCTURED_MEMORY_ALGORITHM;
+            const projected = chatMemoryAlgorithm(metadata) === STRUCTURED_MEMORY_ALGORITHM;
             const messages = (messagesBySeq.get(row.seq) ?? []).sort((a, b) => a.position - b.position);
             const chat = upstreamChat(
                 metadata,

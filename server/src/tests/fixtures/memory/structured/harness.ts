@@ -305,6 +305,7 @@ export function createFixture(options: FixtureOptions) {
                             id: CHAT_ID,
                             name: story.language,
                             fmIndex: -1,
+                            memoryMode: algorithm,
                             message: storyMessages(story),
                             modelPresetId,
                             promptPresetId: presetId,

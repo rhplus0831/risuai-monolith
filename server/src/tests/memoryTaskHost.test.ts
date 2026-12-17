@@ -459,7 +459,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
             h.kinds,
             h.context(ownerId, ownerId === "g" ? "gk" : "k", { speakerChaId: "s" }),
         );
-        scope.db.memoryAlgorithmType = algorithm;
+        scopeChat(scope)!.memoryMode = algorithm as any;
         const original = scope.db.hypaV3Presets[0];
         scope.db.hypaV3Presets = [
             { ...original, id: "unselected" },

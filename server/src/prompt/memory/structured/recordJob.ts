@@ -111,7 +111,7 @@ export function admitRecord(job: RunningJob, deps: GenerationRunnerDeps, message
         admitProviderModels(scope, job.hooks.providers);
         job.emit({ type: "accepted", jobId: job.id, revision: scope.chatRevision, text: "" });
         const { db } = scope;
-        if (chatMemoryAlgorithm(db, scopeChat(scope)) !== STRUCTURED_MEMORY_ALGORITHM) {
+        if (chatMemoryAlgorithm(scopeChat(scope)) !== STRUCTURED_MEMORY_ALGORITHM) {
             throw new GenerationRunnerError(400, "Structured memory is not this chat's memory");
         }
         if (

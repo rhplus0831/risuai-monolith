@@ -7,7 +7,7 @@ import type { AlertDialog } from "./alertQueue";
 import type { DeepReadonly } from "../../shared/readonly.ts";
 import type { GenerationTerminalEvent } from "../../shared/jobs.ts";
 import type { UpstreamImportReport } from "../../shared/upstreamBackup.ts";
-import { currentChatRef, type ChatRef } from "./storage/chatStore.svelte";
+import type { ChatRef } from "./storage/chatStore.svelte";
 import { recordBrowserLog } from "./diagnostics/browserLog";
 
 /**
@@ -42,7 +42,6 @@ export interface alertData {
         | "cardexport"
         | "requestdata"
         | "addchar"
-        | "hypaV2"
         | "selectModule"
         | "chatOptions"
         | "branches"
@@ -83,7 +82,7 @@ export interface alertData {
     generationInfo?: AlertGenerationInfo;
     /** `branches`: the character captured when the dialog was requested. */
     chaId?: string;
-    /** `hypaV2`, `chatOptions`: the chat captured when the dialog was requested. */
+    /** `chatOptions`: the chat captured when the dialog was requested. */
     chatRef?: ChatRef;
     /** `none` between two dialogs: the next one is queued and shows after the gap (`alertQueue.ts`). */
     dialogPending?: boolean;
@@ -489,19 +488,6 @@ export function alertRequestData(info: AlertGenerationInfo) {
         type: "requestdata",
         msg: info.genInfo.generationId ?? "none",
         generationInfo: info,
-    });
-}
-
-/**
- * Captures `currentChatRef()` before queuing. `src/lib/Others/AlertComp.svelte` reads `findChat(ref)`
- * and writes `setChatMeta(ref, ...)`; while the chat is unloaded or lacks HypaV2 data, it renders no
- * editor and writes nothing.
- */
-export function showHypaV2Alert() {
-    void openDialog({
-        type: "hypaV2",
-        msg: "",
-        chatRef: currentChatRef() ?? undefined,
     });
 }
 

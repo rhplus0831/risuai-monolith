@@ -28,8 +28,8 @@ describe("deleting cited messages", () => {
         commit();
         selection.selectCharacter("c");
         chat.selectChat("c", "k");
-        const { settings } = await import("../settingsViews.svelte");
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+        commit();
 
         const reading = deferred<void>();
         const coverage = deferred<Response>();
@@ -81,9 +81,9 @@ describe("deleting cited messages", () => {
 
     async function pendingRemoval() {
         const fixture = await boot();
-        const { server, chat, ref } = fixture;
-        const { settings } = await import("../settingsViews.svelte");
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        const { server, chat, ref, commit } = fixture;
+        chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+        commit();
         const { alertConfirm } = await import("../../alert");
         const fetch = server.fetch.bind(server);
         vi.spyOn(server, "fetch").mockImplementation((path, init) =>
@@ -157,9 +157,9 @@ describe("deleting cited messages", () => {
 
     it("asks before deleting cited messages, preserves a declined delete, and deletes unmarked when coverage fails", async () => {
         for (const answer of ["confirmed", "declined", "failed read"] as const) {
-            const { server, chat, ref, take } = await boot();
-            const { settings } = await import("../settingsViews.svelte");
-            settings.ui.memoryAlgorithmType = "structuredMemory";
+            const { server, chat, ref, take, commit } = await boot();
+            chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+            commit();
             const { alertConfirm } = await import("../../alert");
             const confirm = vi.mocked(alertConfirm).mockReset();
             const question = deferred<void>();
@@ -225,18 +225,20 @@ describe("deleting cited messages", () => {
         }
     });
 
-    it("keeps removals and locked-message errors synchronous for other memory algorithms", async () => {
-        for (const algorithm of [undefined, "supaMemory"] as const) {
-            const { server, chat, ref, take } = await boot();
-            const { settings } = await import("../settingsViews.svelte");
-            settings.ui.memoryAlgorithmType = algorithm;
+    it("keeps removals and locked-message errors synchronous for other memory modes", async () => {
+        for (const memoryMode of [undefined, "hypaV3"] as const) {
+            const { server, chat, ref, take, commit } = await boot();
+            if (memoryMode) {
+                chat.setChatMeta(ref, { memoryMode });
+                commit();
+            }
             const { alertConfirm } = await import("../../alert");
             vi.mocked(alertConfirm).mockClear();
             const fetch = vi.spyOn(server, "fetch");
             chat.applyServerGeneration(ref, { jobId: "J", messageId: "a", generationId: "g", text: "partial", seq: 0 });
-            expect(() => chat.removeMessages(ref, ["a"]), String(algorithm)).toThrow(/being generated/);
-            expect(chat.removeMessages(ref, ["b"]), String(algorithm)).toBeUndefined();
-            expect(ids(chat.findChat(ref)), String(algorithm)).toEqual(["a", "c"]);
+            expect(() => chat.removeMessages(ref, ["a"]), String(memoryMode)).toThrow(/being generated/);
+            expect(chat.removeMessages(ref, ["b"]), String(memoryMode)).toBeUndefined();
+            expect(ids(chat.findChat(ref)), String(memoryMode)).toEqual(["a", "c"]);
             expect(take().groups[0].ops).toEqual([{ op: "remove", ids: ["b"] }]);
             expect(fetch).not.toHaveBeenCalled();
             expect(alertConfirm).not.toHaveBeenCalled();
@@ -252,7 +254,8 @@ describe("Structured Memory projections in the chat mirror", () => {
         const { settings } = await import("../settingsViews.svelte");
         const { alertToast } = await import("../../alert");
         const toast = vi.mocked(alertToast).mockClear();
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        b.chat.setChatMeta(b.ref, { memoryMode: "structuredMemory" });
+        b.commit();
         const projection = sealHypaV3Data(plainMemory());
         const install = (value = projection) =>
             b.chat.acceptRemoteChat({
@@ -392,15 +395,17 @@ describe("Structured Memory projections in the chat mirror", () => {
     });
 
     it("allows real HypaV3 writes after an algorithm change and on chats that already own summaries", async () => {
-        const { chat, ref, settings, toast, commit, server } = await projectedBoot();
-        settings.ui.memoryAlgorithmType = "hypaMemoryV3";
+        const { chat, ref, toast, commit, server } = await projectedBoot();
+        chat.setChatMeta(ref, { memoryMode: "hypaV3" });
+        commit();
         const real = plainMemory("Real replacement");
         const baseline = chat.captureChatBaseline(ref)!;
         chat.applyChatResult(baseline, { ...clone(baseline.chat), hypaV3Data: real });
         expect(chat.findChat(ref)!.hypaV3Data).toEqual(real);
         commit();
         expect(server.chat("c", "k")!.data.hypaV3Data).toEqual(real);
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+        commit();
         chat.setChatMeta(ref, { hypaV3Data: plainMemory("Owned HypaV3 edit") });
         commit();
         expect(server.chat("c", "k")!.data.hypaV3Data).toEqual(plainMemory("Owned HypaV3 edit"));
@@ -453,9 +458,9 @@ describe("Structured Memory projections in the chat mirror", () => {
 
 describe("projection refresh installation", () => {
     it("refuses stale captures, older tokens and another incarnation while preserving real memory", async () => {
-        const { chat, ref, server } = await boot();
-        const { settings } = await import("../settingsViews.svelte");
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        const { chat, ref, server, commit } = await boot();
+        chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+        commit();
         const remote = server.chat("c", "k")!;
         const [epoch, seq] = remote.revision.split(":");
         const projection = (revision: number, chatSeq = seq, chatEpoch = epoch) =>
@@ -516,9 +521,9 @@ describe("projection refresh installation", () => {
     });
 
     it("installs without moving chat versions, dirtying a queued create journal or leaking projections into outgoing work", async () => {
-        const { chat, ref, server, take, apply, ack } = await boot();
-        const { settings } = await import("../settingsViews.svelte");
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        const { chat, ref, server, take, apply, ack, commit } = await boot();
+        chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
+        commit();
         const projection = sealHypaV3Data(
             { summaries: [{ text: "Fresh event", chatMemos: ["a"], isImportant: false }] },
             server.chat("c", "k")!.revision,

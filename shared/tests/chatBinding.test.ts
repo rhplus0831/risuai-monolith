@@ -226,4 +226,45 @@ describe("resolveChatBinding", () => {
         });
         expect(chat).toEqual({ ...bound, personaId: "u9", selectedPersona: 3, bindingReview: false });
     });
+
+    it("requires an explicit memoryMode when memoryEnabled is true, and allows unset memoryMode when memory is off", () => {
+        expect(resolveChatBinding(bound, everything, { memoryEnabled: false })).toEqual({
+            ok: true,
+            ids: { modelPresetId: "m1", promptPresetId: "p1", personaId: "u1" },
+        });
+        for (const invalid of [undefined, "", "legacy", "supaMemory", "hypaV2", 42] as unknown[]) {
+            expect(
+                resolveChatBinding(
+                    { ...bound, memoryMode: invalid as Parameters<typeof resolveChatBinding>[0]["memoryMode"] },
+                    everything,
+                    {
+                        memoryEnabled: true,
+                    },
+                ),
+                JSON.stringify(invalid),
+            ).toEqual({
+                ok: false,
+                problems: [{ field: "memoryMode", reason: "unset" }],
+            });
+        }
+        // Ordered after personaId and before review.
+        expect(
+            resolveChatBinding({ modelPresetId: "m1", promptPresetId: "p1", bindingReview: true }, everything, {
+                memoryEnabled: true,
+            }),
+        ).toEqual({
+            ok: false,
+            problems: [
+                { field: "personaId", reason: "unset" },
+                { field: "memoryMode", reason: "unset" },
+                { field: "review" },
+            ],
+        });
+        for (const mode of ["hypaV3", "structuredMemory"] as const) {
+            expect(resolveChatBinding({ ...bound, memoryMode: mode }, everything, { memoryEnabled: true })).toEqual({
+                ok: true,
+                ids: { modelPresetId: "m1", promptPresetId: "p1", personaId: "u1" },
+            });
+        }
+    });
 });

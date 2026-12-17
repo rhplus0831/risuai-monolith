@@ -1,14 +1,13 @@
 import { changeLanguage, language } from "src/lang";
 import { v4 as uuidv4 } from "uuid";
-import { chatMemoryAlgorithm, type ChatMemoryInput, type ChatMemorySettings } from "../../../shared/chatMemory.ts";
-import { chatMemorySettings } from "./chatMemory.svelte";
+import { chatMemoryAlgorithm, type ChatMemoryInput } from "../../../shared/chatMemory.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS } from "../../../shared/chats.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isMessageTranslation, dropInvalidTranslation } from "../../../shared/translation/messageTranslation.ts";
-import { isValidResourceId, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
+import { isValidResourceId, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, COLLECTION_SELECTION_FIELDS, SECTION_KIND } from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
@@ -1029,20 +1028,18 @@ function finalHypaV3Data(ops: ChatOp[]): unknown {
  * Every distinct real summary value a replay may lose to the server's projection guard, in write
  * order. This is a scratch walk: ops, snapshots and retry identity are never changed. Each write
  * uses its resulting mode and the summary ownership before it; accepted writes and removals update
- * that ownership for later ops. Legacy conservatively considers both held and replayed UI settings.
- * Only a loaded Structured chat with neither a seal nor real summaries proves no projection exists.
- * Real summaries prove ownership, not absence of dormant records after those summaries are removed.
+ * that ownership for later ops. Only a loaded Structured chat with neither a seal nor real
+ * summaries proves no projection exists. Real summaries prove ownership, not absence of dormant
+ * records after those summaries are removed.
  */
 export function replayedHypaV3Data(
     ops: readonly ChatOp[],
     context: {
         held?: DeepReadonly<Chat>;
         entry?: ChatMemoryInput;
-        settings: ChatMemorySettings;
-        recoveredSettings?: ChatMemorySettings;
-    } = { settings: chatMemorySettings() },
+    } = {},
 ): unknown[] {
-    const { held, entry, settings, recoveredSettings = settings } = context;
+    const { held, entry } = context;
     const realSummaries = (value: unknown) => !isSealedHypaV3Data(value) && hypaV3DataHoldsSummaries(value);
     let mode: unknown = (held ?? entry)?.memoryMode;
     let ownsSummaries = realSummaries(held?.hypaV3Data);
@@ -1050,7 +1047,7 @@ export function replayedHypaV3Data(
         held !== undefined &&
         !ownsSummaries &&
         !isSealedHypaV3Data(held.hypaV3Data) &&
-        chatMemoryAlgorithm(settings, held) === STRUCTURED_MEMORY_ALGORITHM;
+        chatMemoryAlgorithm(held) === STRUCTURED_MEMORY_ALGORITHM;
     const values: unknown[] = [];
     for (const op of ops) {
         if (op.op === "create") {
@@ -1069,9 +1066,7 @@ export function replayedHypaV3Data(
         const hasSet =
             (op.op === "replace" ? Object.hasOwn(op.chat, "hypaV3Data") : Object.hasOwn(op.set ?? {}, "hypaV3Data")) &&
             !isSealedHypaV3Data(incoming);
-        const structured =
-            chatMemoryAlgorithm(settings, { memoryMode: mode }) === STRUCTURED_MEMORY_ALGORITHM ||
-            chatMemoryAlgorithm(recoveredSettings, { memoryMode: mode }) === STRUCTURED_MEMORY_ALGORITHM;
+        const structured = chatMemoryAlgorithm({ memoryMode: mode }) === STRUCTURED_MEMORY_ALGORITHM;
         const refused = hasSet && structured && !ownsSummaries && !noProjection;
         if (refused && realSummaries(incoming) && !values.some((value) => equal(value, incoming)))
             values.push(incoming);
@@ -1513,16 +1508,6 @@ export async function recoverJournal(
             if (item) installations.push(item);
             else moves.push({ epoch: entry.epoch, scope: entry.scope, target: entry.target, version: entry.version });
         }
-        // Legacy replay writes may see either UI selection: record installation can fail while
-        // other rows continue, so neither the held nor the recovered fallback can be ruled out.
-        const recoveredUi = installations.find(
-            ({ kind, id, decision }) =>
-                kind === RESOURCE_KIND.ui && id === SINGLETON_RESOURCE_ID && decision.action === "replay",
-        )?.value;
-        const heldMemorySettings = chatMemorySettings();
-        const recoveredMemorySettings = isPlainObject(recoveredUi)
-            ? { ...heldMemorySettings, memoryAlgorithmType: recoveredUi.memoryAlgorithmType }
-            : heldMemorySettings;
         // Only these rows need membership. Snapshot their full order, including trash, before any chat loads.
         const membership = new Map<string, string[]>();
         if (chatOwners.size) {
@@ -1598,8 +1583,6 @@ export async function recoverJournal(
                 const values = replayedHypaV3Data(decision.ops, {
                     held: findChat(ref),
                     entry: chatEntry(ref),
-                    settings: heldMemorySettings,
-                    recoveredSettings: recoveredMemorySettings,
                 });
                 let kept = true;
                 for (const value of values) {

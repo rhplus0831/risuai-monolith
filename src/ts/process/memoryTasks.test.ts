@@ -985,12 +985,10 @@ describe("memory fences on digest-matched reconnects", () => {
 describe("structured memory status frames", () => {
     it("keeps the health badge clear when waiting page updates are the only health count", async () => {
         const { fake, chat } = await boot();
-        const { settings } = await import("../storage/settingsViews.svelte");
         const { characterList } = await import("../storage/characterStore.svelte");
         const status = await import("./chatStatus.svelte");
-        settings.ui.memoryAlgorithmType = "structuredMemory";
         characterList().find(({ chaId }) => chaId === "c")!.supaMemory = true;
-        chat.setChatMeta(refK, { pinned: true });
+        chat.setChatMeta(refK, { pinned: true, memoryMode: "structuredMemory" });
         const health = {
             paused: false,
             lastRunFailed: false,

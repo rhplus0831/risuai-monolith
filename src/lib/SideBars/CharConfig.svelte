@@ -2,9 +2,7 @@
     import { CHARACTER_TTS_CREDENTIAL_TYPES } from "../../../shared/llm/credentialSlots.ts";
     import { auxSecretSet } from "src/ts/storage/auxSecrets";
     import { auxFetchJson } from "src/ts/network/auxFetch";
-    import { expandLegacyHypa } from "../../../shared/legacyHypa.ts";
-    import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
-    import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
+    import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
     import {
         chatCharacterVersionId,
         chatList,
@@ -12,7 +10,6 @@
         selectedChat,
         setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
-    import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
     import { selectedCharacter, characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
     import {
         activateCharacterVersion,
@@ -64,7 +61,7 @@
         changeCharImage,
     } from "../../ts/characters";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
-    import { alertConfirm, alertError, alertInput, alertNormal, alertSelect, showHypaV2Alert } from "../../ts/alert";
+    import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from "../../ts/alert";
     import {
         ASSET_LIST_PAGE,
         assetExtension,
@@ -131,15 +128,6 @@
         return character?.type === "character" ? character : undefined;
     });
     const currentChat = $derived(selectedChat());
-
-    function currentMemoryFence() {
-        const ref = currentChatRef();
-        return ref ? memoryEditorWriteFence(ref) : null;
-    }
-
-    function setSupaMemoryData(supaMemoryData: string) {
-        if (!currentMemoryFence()) setCurrentChatMeta({ supaMemoryData });
-    }
 
     function setVoicevoxScale(key: keyof typeof VOICEVOX_CONFIG_DEFAULTS, value: number) {
         if (currentCharacter && Number.isFinite(value)) currentCharacter.voicevoxConfig[key] = value;
@@ -1971,7 +1959,7 @@
             <Check bind:check={currentCharacter.escapeOutput} name={language.escapeOutput} />
         </div>
 
-        {#if chatMemoryAlgorithm(chatMemorySettings(), currentChat) === STRUCTURED_MEMORY_ALGORITHM}
+        {#if chatMemoryAlgorithm(currentChat) === STRUCTURED_MEMORY_ALGORITHM}
             <Button
                 onclick={() => {
                     $hypaV3ModalOpen = true;
@@ -1980,23 +1968,7 @@
             >
                 {language.structuredMemory.panel.title}
             </Button>
-        {:else if chatMemoryAlgorithm(chatMemorySettings(), currentChat) === "hypaMemoryV2"}
-            <Button
-                onclick={() => {
-                    const chat = selectedChat();
-                    if (!chat) {
-                        return;
-                    }
-                    if (!chat.hypaV2Data && !currentMemoryFence()) {
-                        setCurrentChatMeta({ hypaV2Data: { lastMainChunkID: 0, mainChunks: [], chunks: [] } });
-                    }
-                    showHypaV2Alert();
-                }}
-                className="mt-4"
-            >
-                {language.hypaMemoryV2Modal}
-            </Button>
-        {:else if chatMemoryAlgorithm(chatMemorySettings(), currentChat) === "hypaMemoryV3"}
+        {:else if chatMemoryAlgorithm(currentChat) === "hypaMemoryV3"}
             <Button
                 onclick={() => {
                     $hypaV3ModalOpen = true;
@@ -2005,17 +1977,6 @@
             >
                 {language.hypaMemoryV3Modal}
             </Button>
-        {:else if currentChat && ((currentChat.supaMemoryData && currentChat.supaMemoryData.length > 4) || chatMemoryEnabled(currentChat, currentCharacter, chatMemorySettings()))}
-            {@const fence = currentMemoryFence()}
-            <span class="text-textcolor mt-4">{language.SuperMemory}</span>
-            {#if fence}<p class="text-sm text-textcolor2" role="status">{fence}</p>{/if}
-            <TextAreaInput
-                popupEditorContext={chatContext}
-                margin="both"
-                autocomplete="off"
-                readonly={!!fence}
-                bind:value={() => expandLegacyHypa(currentChat.supaMemoryData), setSupaMemoryData}
-            ></TextAreaInput>
         {/if}
 
         <Button onclick={applyModule} className="mt-4">

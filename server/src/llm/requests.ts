@@ -1269,7 +1269,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             chatId: ref.chatId,
         });
         if (!state.chat) return { error: "chatNotFound" };
-        return checkChatBinding(state.chat, state.lookup, body.context, "send") ?? state;
+        return (
+            checkChatBinding(state.chat, state.lookup, body.context, "send", {
+                memoryEnabled: state.memoryEnabled,
+            }) ?? state
+        );
     }
 
     function start(

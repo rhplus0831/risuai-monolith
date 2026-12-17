@@ -12,11 +12,6 @@ import { settings } from "./settingsViews.svelte";
 /** The small flat settings input shared with server memory readers. */
 export function chatMemorySettings(): ChatMemorySettings {
     return {
-        memoryAlgorithmType: settings.ui.memoryAlgorithmType,
-        hanuraiEnable: settings.memoryTranslateMedia.hanuraiEnable,
-        hypav2: settings.memoryTranslateMedia.hypav2,
-        hypaV3: settings.memoryTranslateMedia.hypaV3,
-        supaModelType: settings.memoryTranslateMedia.supaModelType,
         hypaV3Presets: settings.hypaV3Presets.items,
         hypaV3PresetId: settings.hypaV3Presets.selectedId,
     };
@@ -27,7 +22,7 @@ export function setChatMemoryEnabled(ref: ChatRef, on: boolean) {
     setChatMeta(ref, { memoryEnabled: on }, on ? ["memoryTrimAck"] : []);
 }
 
-/** Store an explicit algorithm choice; Legacy is the absence of a stored mode, including on list entries. */
+/** Store an explicit algorithm choice, or unset `memoryMode` when `undefined`, including on list entries. */
 export function setChatMemoryMode(ref: ChatRef, mode: ChatMemoryFields["memoryMode"]) {
     if (mode === undefined) setChatMeta(ref, {}, ["memoryMode"]);
     else setChatMeta(ref, { memoryMode: mode });

@@ -458,13 +458,18 @@ it("fences generation and memory mutations during a stopped run while allowing p
     expect(memorySnapshot(s, "other").records.pages).toEqual([page("live")]);
     expect(s.store.memory.rebuild.status(characterId, "other")).toBeNull();
     expect(memorySnapshot(s, chatId)).toEqual(before);
-    s.store.put(
-        ui,
-        "main",
-        { ...(s.store.get(ui, "main")!.data as object), memoryAlgorithmType: "hypaV3" },
-        s.store.get(ui, "main")!.revision,
-    );
-    await answer(await s.json("/api/generations", { kind: "send", context, clientId: "tab" }));
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId,
+                chatId,
+                baseRevision: s.store.chatRevision(characterId, chatId),
+                ops: [{ op: "meta", set: { memoryMode: "hypaV3" } }],
+            },
+        ],
+    });
+    const switchedContext = { ...context, chatRevision: s.store.chatRevision(characterId, chatId)! };
+    await answer(await s.json("/api/generations", { kind: "send", context: switchedContext, clientId: "tab" }));
     await s.context.generationJobs.drain();
     expect(admitted).toEqual(["preview", "send"]);
     expect(

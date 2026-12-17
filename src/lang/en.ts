@@ -391,7 +391,6 @@ export const languageEnglish = {
             "Number of older chat messages to render each time you scroll to the top. Higher values reduce repeated loading but can make each load heavier.",
         emotionPrompt:
             "This option is used to set the prompt that is used to detect emotion. If it is blank, it will use the default prompt.",
-        removePunctuationHypa: "If enabled, it will remove punctuation before executing HypaMemory.",
         additionalParams:
             "Adds extra parameters or headers to the request body. Value types are detected automatically unless prefixed:\n\n" +
             "- Exclude a default parameter: set value to `{{none}}`\n" +
@@ -1616,8 +1615,7 @@ export const languageEnglish = {
     secretSet: "Set",
     secretNotSet: "Not set",
     credentialEditIn: (place: string) => `Edit in ${place}`,
-    supaMemoryKeyShared: "OpenAI API key (shared by summarization and embeddings)",
-    supaMemoryKeyBelow: "Uses the OpenAI API key below the embedding model.",
+    supaMemoryKeyShared: "OpenAI API key (embeddings)",
     secretSaving: "saving",
     secretSave: "Save",
     secretReplace: "Replace",
@@ -1695,19 +1693,15 @@ export const languageEnglish = {
         connection: "Memory connection",
         defaultConnection: "Default (model preset's memory slot)",
         deletedConnection: (id: string) => `Deleted connection (${id})`,
-        connectionHelp:
-            "Does not apply to fixed summarization models in SupaMemory/HypaV2, local summarization models, or embeddings.",
+        connectionHelp: "Does not apply to local summarization models or embeddings.",
         preset: "Memory preset",
         defaultPreset: (name: string) => `Default (${name})`,
         deletedPreset: (id: string) => `Deleted preset (${id})`,
         editingChatPreset: "Editing this chat's memory preset.",
         enabled: "Use memory for this chat",
         mode: "Memory mode",
-        legacy: (algorithm: string) => `Legacy (${algorithm})`,
+        modeRequiredHint: "Choose HypaV3 or Structured Memory to send with memory enabled.",
         hypaV3: "HypaV3",
-        legacyAlgorithm: "Algorithm for Legacy chats",
-        legacyAlgorithmHelp:
-            "Used by chats set to Legacy. Each chat can pick HypaV3 or Structured Memory in its memory settings.",
         sharedPreset: "HypaV3 and Structured Memory preset",
         sharedPresetHelp:
             "Shared by HypaV3 and Structured Memory. Each chat can use the default preset or pick its own.",
@@ -1781,7 +1775,6 @@ export const languageEnglish = {
     openRouterSortByProvider: "Provider",
     openRouterSortAsc: "Asc",
     openRouterSortDesc: "Desc",
-    removePunctuationHypa: "Memory Punctuation Removal",
     memoryLimitThickness: "Context Limit Line Thickness",
     inputCardPassword: "Input Card Password",
     ccv2Desc: "Character Card V2 is a format widely used in chatbot programs.",
@@ -2687,6 +2680,7 @@ export const languageEnglish = {
             modelPresetId: "Model preset",
             promptPresetId: "Prompt preset",
             personaId: "Persona",
+            memoryMode: "Memory mode",
         },
         unset: "not set",
         gone: "deleted",
@@ -2735,7 +2729,6 @@ export const languageEnglish = {
         fixes: "Delete these overrides or move them to the chat lorebook in the chat lorebook tab (Off overrides can only be deleted).",
     },
 
-    maxSupaChunkSize: "Max SupaMemory Chunk Size",
     addCharacter: "Add Character",
     importFromRealm: "Choose from RisuRealm",
     importFromRealmDesc: "Choose over 1000 characters in RisuRealm",
@@ -2769,11 +2762,6 @@ export const languageEnglish = {
     useRegexLorebook: "Use Regex",
     customPromptTemplateToggle: "Custom Toggles",
     defaultVariables: "Default Variables",
-    hypaAllocatedTokens: "Allocated Tokens",
-    hypaChunkSize: "Chunk Size",
-    hypaV2Desc: "HypaMemory V2 is a long-term memory system that use both summarized data and vector search.",
-    supaDesc: "SupaMemory is a long-term memory system that uses summarized data to AI.",
-    hanuraiDesc: "HanuraiMemory is a memory system that uses vector search.",
     lowLevelAccess: "Low Level Access",
     normal: "Normal",
     error: "Error",
@@ -4710,7 +4698,6 @@ export const languageEnglish = {
     memoryEditRefused: "Memory changed elsewhere, so your edit could not be saved. The latest memory has been loaded.",
     hypaMemoryV2Modal: "Hypa V2 Modal",
     hypaMemoryV3Modal: "Hypa V3 Modal",
-    showMenuHypaMemoryModal: "Show Menu HypaV2 Modal",
     promptInfoInsideChat: "Add Prompt Info to Chat",
     promptTextInfoInsideChat: "Add Prompt Text to Chat",
     promptInfoEmptyMessage: "No prompt information is available for this message.",

@@ -1,4 +1,9 @@
-import { chatHypaV3Preset, chatMemoryAlgorithm, chatMemoryProfileId } from "../../../shared/chatMemory.ts";
+import {
+    chatHypaV3Preset,
+    chatMemoryAlgorithm,
+    chatMemoryEnabled,
+    chatMemoryProfileId,
+} from "../../../shared/chatMemory.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
@@ -355,11 +360,19 @@ export function loadJobScope(
     if (!chatRecord.data || chatRecord.revision === null) {
         throw new GenerationRunnerError(404, "The job's chat no longer exists");
     }
+    const storedOwner = read.kinds[RESOURCE_KIND.characters]?.find((record) => record.id === context.characterId)
+        ?.data as Readonly<{ supaMemory?: unknown }> | undefined;
     const refusal = checkChatBinding(
         chatRecord.data as Chat,
         bindingLookup(presets, db.modelPresets, db.personas),
         context,
         options.binding ?? "send",
+        {
+            memoryEnabled: chatMemoryEnabled(chatRecord.data as Chat, storedOwner, {
+                hypaV3Presets: db.hypaV3Presets as HypaV3Preset[] | undefined,
+                hypaV3PresetId: db.hypaV3PresetId as string | undefined,
+            }),
+        },
     );
     if (refusal) {
         throw new ChatBindingError(refusal);
@@ -597,7 +610,7 @@ export function memorySettingsFingerprint(scope: JobScope, purpose: "task" | "an
         memoryModel: memoryModelProjection(scope),
         hypaModel: db.hypaModel ?? null,
         hypaCustom: { url: db.hypaCustomSettings?.url ?? "", model: db.hypaCustomSettings?.model ?? "" },
-        ...(purpose === "analysis" || chatMemoryAlgorithm(db, scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM
+        ...(purpose === "analysis" || chatMemoryAlgorithm(scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM
             ? { structuredMemory: structuredMemoryFingerprint(scope, preset, purpose) }
             : {}),
     };

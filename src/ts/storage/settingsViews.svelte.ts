@@ -1,4 +1,3 @@
-import { legacyMemoryAlgorithm } from "../../../shared/chatMemory.ts";
 import { untrack } from "svelte";
 import isEqual from "lodash/isEqual";
 import type {
@@ -32,7 +31,6 @@ import {
     type PromptPresetField,
 } from "../../../shared/presets.ts";
 import { PERSONA_DEFAULTS } from "../../../shared/personas.ts";
-import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
 import {
     COLLECTION_FIELDS,
     COLLECTION_KIND,
@@ -649,25 +647,7 @@ function sectionView(section: SectionKind): object {
         defineView(
             view,
             field,
-            () => {
-                const value = trackedRecord<Record<string, unknown>>(section)?.[field];
-                if (section !== "ui" || field !== "memoryAlgorithmType" || value === STRUCTURED_MEMORY_ALGORITHM) {
-                    return value;
-                }
-                // Legacy saves can disagree with the selector. Mirror the server's flag priority
-                // on read only; the records stay unchanged until the user selects an algorithm.
-                const memory = trackedRecord<SettingsViews["memoryTranslateMedia"]>("memoryTranslateMedia");
-                if (!memory) return value;
-                const derived = legacyMemoryAlgorithm({
-                    memoryAlgorithmType: value,
-                    hanuraiEnable: memory.hanuraiEnable,
-                    hypav2: memory.hypav2,
-                    hypaV3: memory.hypaV3,
-                    supaModelType: memory.supaModelType,
-                });
-                // An absent selector with nothing enabled stays absent (fresh boots and fixtures), not "none".
-                return value === undefined && derived === "none" ? value : derived;
-            },
+            () => trackedRecord<Record<string, unknown>>(section)?.[field],
             (value) => writeRecordField(section, field, value),
         );
     }

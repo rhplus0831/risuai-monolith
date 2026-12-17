@@ -130,7 +130,6 @@ export const languageVietnamese = {
             "Số tin nhắn cũ được hiển thị thêm mỗi khi bạn cuộn lên đầu. Giá trị cao hơn giảm số lần tải lặp lại nhưng mỗi lần tải có thể nặng hơn.",
         emotionPrompt:
             "Tùy chọn này được sử dụng để đặt lời nhắc được sử dụng để phát hiện cảm xúc. Nếu để trống, nó sẽ sử dụng lời nhắc mặc định.",
-        removePunctuationHypa: "Nếu được bật, nó sẽ xóa dấu câu trước khi thực thi HypaMemory.",
         additionalParams:
             'Các tham số bổ sung sẽ được thêm vào phần thân yêu cầu. Nếu bạn muốn loại trừ một số tham số, bạn có thể đặt `{{none}}` vào giá trị. Nếu bạn muốn thêm tiêu đề thay vì phần thân, bạn có thể đặt `header::` ở trước khóa như `header::Authorization`. Nếu bạn muốn giá trị ở dạng json, bạn có thể đặt `json::` ở trước giá trị như `json::{"key":"value"}`. Nếu không, loại giá trị sẽ được xác định tự động.',
         antiClaudeOverload:
@@ -842,7 +841,6 @@ export const languageVietnamese = {
     openRouterSortByProvider: "Nhà cung cấp",
     openRouterSortAsc: "Tăng dần",
     openRouterSortDesc: "Giảm dần",
-    removePunctuationHypa: "Xóa dấu câu bộ nhớ",
     memoryLimitThickness: "Độ dày giới hạn bộ nhớ",
     inputCardPassword: "Nhập mật khẩu thẻ",
     ccv2Desc: "Character Card V2 là định dạng được sử dụng rộng rãi trong các chương trình chatbot.",
@@ -874,7 +872,6 @@ export const languageVietnamese = {
     heightMode: "Chế độ chiều cao",
     noWaitForTranslate: "Không chờ dịch",
     antiClaudeOverload: "Chống quá tải Claude",
-    maxSupaChunkSize: "Kích thước SupaMemory Chunk tối đa",
     addCharacter: "Thêm nhân vật",
     importFromRealm: "Chọn từ RisuRealm",
     importFromRealmDesc: "Chọn hơn 1000 nhân vật trong RisuRealm",
@@ -907,11 +904,6 @@ export const languageVietnamese = {
     useRegexLorebook: "Sử dụng Regex",
     customPromptTemplateToggle: "Chuyển đổi tùy chỉnh",
     defaultVariables: "Biến mặc định",
-    hypaAllocatedTokens: "Token được phân bổ",
-    hypaChunkSize: "Kích thước Chunk",
-    hypaV2Desc: "HypaMemory V2 là hệ thống bộ nhớ dài hạn sử dụng cả dữ liệu tóm tắt và tìm kiếm vector.",
-    supaDesc: "SupaMemory là hệ thống bộ nhớ dài hạn sử dụng dữ liệu tóm tắt cho AI.",
-    hanuraiDesc: "HanuraiMemory là hệ thống bộ nhớ sử dụng tìm kiếm vector.",
     lowLevelAccess: "Truy cập cấp thấp",
     normal: "Bình thường",
     error: "Lỗi",
@@ -1180,7 +1172,6 @@ export const languageVietnamese = {
     useTokenizerCaching: "Lưu trữ đệm Tokenizer",
     hypaMemoryV2Modal: "Hypa V2 Modal",
     hypaMemoryV3Modal: "Hypa V3 Modal",
-    showMenuHypaMemoryModal: "Hiển thị Menu HypaV2 Modal",
     promptInfoInsideChat: "Thêm thông tin lời nhắc vào trò chuyện",
     promptTextInfoInsideChat: "Thêm văn bản lời nhắc vào trò chuyện",
     promptInfoEmptyMessage: "Không có thông tin lời nhắc cho tin nhắn này.",

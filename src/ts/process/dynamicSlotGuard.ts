@@ -52,7 +52,7 @@ export function findDynamicSlotMismatch(ref: ChatRef): ChatDynamicSlotMismatch |
     }
     const memory = chatMemorySettings();
     const structuredActive =
-        chatMemoryAlgorithm(memory, chat) === STRUCTURED_MEMORY_ALGORITHM && chatMemoryEnabled(chat, char, memory);
+        chatMemoryAlgorithm(chat) === STRUCTURED_MEMORY_ALGORITHM && chatMemoryEnabled(chat, char, memory);
     const loreCacheConfigured =
         preset.promptSettings?.loreCacheMode === "split" || preset.promptSettings?.loreCacheMode === "snapshot";
     const mismatch = checkDynamicSlotPreference({

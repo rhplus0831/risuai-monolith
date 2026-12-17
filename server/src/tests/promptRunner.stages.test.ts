@@ -1394,15 +1394,9 @@ describe("OOC previews", () => {
     });
 
     it.each([false, true])(
-        "keeps SupaMemory writes on the copy and its requests tool-free when assembly fails: %s",
+        "keeps HypaV3 writes on the copy and excludes post-anchor summaries when assembly fails: %s",
         async (fail) => {
-            await patchSection("memoryTranslateMedia", {
-                supaModelType: "subModel",
-                hypaV3: false,
-                hypav2: false,
-                hanuraiEnable: false,
-                hypaMemory: false,
-            });
+            const hypaV3Presets = await single("hypaV3Presets");
             await patchPreset("modelProfiles", profileId, { maxContext: 600 });
             const modules = await single("modules");
             const moduleData = modules.data ?? [];
@@ -1410,6 +1404,19 @@ describe("OOC previews", () => {
                 (
                     await batch({
                         ops: [
+                            {
+                                kind: "hypaV3Presets",
+                                id: "main",
+                                baseRevision: hypaV3Presets.revision,
+                                data: {
+                                    ...hypaV3Presets.data,
+                                    items: hypaV3Presets.data.items.map((item: any) =>
+                                        item.id === hypaV3Presets.data.selectedId
+                                            ? { ...item, settings: { ...item.settings, budgetMode: "ratio" } }
+                                            : item,
+                                    ),
+                                },
+                            },
                             {
                                 kind: "modules",
                                 id: "main",
@@ -1434,7 +1441,25 @@ describe("OOC previews", () => {
                         })),
                         ...messages,
                     ],
-                    chat: { oocLog: log(), modules: ["ooc-dice"] },
+                    chat: {
+                        memoryMode: "hypaV3",
+                        hypaV3Data: {
+                            summaries: [
+                                {
+                                    text: "The party explored a forest.",
+                                    chatMemos: ["old-0", "old-1"],
+                                    isImportant: true,
+                                },
+                                {
+                                    text: "POST_ANCHOR_SUMMARY_SECRET",
+                                    chatMemos: ["after"],
+                                    isImportant: true,
+                                },
+                            ],
+                        },
+                        oocLog: log(),
+                        modules: ["ooc-dice"],
+                    },
                     triggerscript: fail
                         ? [
                               trig("manual", [
@@ -1448,13 +1473,9 @@ describe("OOC previews", () => {
                 });
                 const before = JSON.stringify(await readChat(chaId));
                 const requestsBefore = bodies.length;
-                providerState.plainAnswer = () => "The party explored a forest.";
                 const result = await job("preview", chaId, { oocExchangeId: "target" });
                 expect(JSON.stringify(await readChat(chaId))).toBe(before);
                 const requests = bodies.slice(requestsBefore);
-                expect(requests.length).toBeGreaterThan(0);
-                expect(JSON.stringify(requests)).toContain("History 0");
-                expect(JSON.stringify(requests)).not.toContain("STORY AFTER ANCHOR");
                 for (const request of requests) expect(request.tools ?? []).toEqual([]);
                 if (fail) {
                     expect(result.terminal).toMatchObject({
@@ -1462,14 +1483,26 @@ describe("OOC previews", () => {
                         message: expect.stringContaining("At token rechecking"),
                     });
                 } else {
-                    expect(JSON.stringify(contents(previewResult(result)))).toContain("The party explored a forest.");
+                    const serialized = JSON.stringify(contents(previewResult(result)));
+                    expect(serialized).toContain("The party explored a forest.");
+                    expect(serialized).not.toContain("POST_ANCHOR_SUMMARY_SECRET");
+                    expect(serialized).not.toContain("STORY AFTER ANCHOR");
                 }
             } finally {
                 const current = await single("modules");
+                const currentHypaV3 = await single("hypaV3Presets");
                 expect(
                     (
                         await batch({
-                            ops: [{ kind: "modules", id: "main", baseRevision: current.revision, data: moduleData }],
+                            ops: [
+                                { kind: "modules", id: "main", baseRevision: current.revision, data: moduleData },
+                                {
+                                    kind: "hypaV3Presets",
+                                    id: "main",
+                                    baseRevision: currentHypaV3.revision,
+                                    data: hypaV3Presets.data,
+                                },
+                            ],
                         })
                     ).status,
                 ).toBe(200);
@@ -1482,39 +1515,18 @@ describe("OOC previews", () => {
             label: "a missing exchange",
             code: "oocExchangeGone",
             chat: { oocLog: {} },
-            memoryAhead: false,
         },
         {
             label: "a missing anchor",
             code: "oocAnchorGone",
             chat: { oocLog: log("gone") },
-            memoryAhead: false,
         },
-        {
-            label: "memory beyond the anchor",
-            code: "oocMemoryAhead",
-            chat: { oocLog: log(), supaMemoryData: "after\nSummary beyond the anchor" },
-            memoryAhead: true,
-        },
-    ])("refuses an OOC preview with $label without changing the chat", async ({ code, chat, memoryAhead }) => {
-        if (memoryAhead) {
-            await patchPreset("modelProfiles", profileId, { maxContext: 600 });
-            await patchSection("memoryTranslateMedia", {
-                supaModelType: "subModel",
-                hypaV3: false,
-                hypav2: false,
-                hanuraiEnable: false,
-                hypaMemory: false,
-            });
-        }
+    ])("refuses an OOC preview with $label without changing the chat", async ({ code, chat }) => {
         const chaId = await seedCharacter({
             name: "Ann",
-            extra: { firstMessage: "", supaMemory: memoryAhead },
+            extra: { firstMessage: "", supaMemory: false },
             chat,
-            messages: [
-                { ...messages[0], data: memoryAhead ? "Old history ".repeat(800) : messages[0].data },
-                messages[1],
-            ],
+            messages: [messages[0], messages[1]],
         });
         const before = JSON.stringify(await readChat(chaId));
         const result = await job("preview", chaId, { oocExchangeId: "target" });

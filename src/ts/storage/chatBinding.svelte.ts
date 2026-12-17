@@ -10,6 +10,9 @@ import {
     type ChatBindingProblem,
     type ChatBindingResult,
 } from "../../../shared/chatBinding.ts";
+import { chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { findCharacter } from "./characterStore.svelte";
+import { chatMemorySettings } from "./chatMemory.svelte";
 import { chatEntry, countChatEntries, selectedChatId, setChatMeta, type ChatRef } from "./chatStore.svelte";
 import { trackedRecord, type RecordKind } from "./records.svelte";
 import { settings, tabSelectionIds } from "./settingsViews.svelte";
@@ -38,7 +41,9 @@ const lookup: ChatBindingLookup = {
 /** Whether the chat can be sent, and with which ids (strict; see `resolveChatBinding`). */
 export function chatBinding(ref: ChatRef): ChatBindingResult | undefined {
     const entry = chatEntry(ref);
-    return entry ? resolveChatBinding(entry, lookup) : undefined;
+    if (!entry) return undefined;
+    const memoryEnabled = chatMemoryEnabled(entry, findCharacter(ref.chaId), chatMemorySettings());
+    return resolveChatBinding(entry, lookup, { memoryEnabled });
 }
 
 /** The ids a job, request, or transform context names (`presetId` is the prompt preset). */
@@ -76,7 +81,9 @@ export function chatBindingRefusalText(problems: readonly ChatBindingProblem[]):
     const lines = problems.map((problem) =>
         problem.field === "review"
             ? strings.review
-            : `${strings.fields[problem.field]}: ${problem.reason === "unset" ? strings.unset : strings.gone}`,
+            : problem.field === "memoryMode"
+              ? `${strings.fields.memoryMode}: ${strings.unset}`
+              : `${strings.fields[problem.field]}: ${problem.reason === "unset" ? strings.unset : strings.gone}`,
     );
     return [strings.refused, ...lines].join("\n");
 }

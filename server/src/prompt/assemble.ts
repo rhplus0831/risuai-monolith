@@ -1,4 +1,4 @@
-import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemorySettings } from "../../../shared/chatMemory.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
@@ -43,7 +43,7 @@ import type {
     StructuredMemoryTaskInput,
     SummaryWriterLease,
 } from "../../../shared/jobs.ts";
-import { mergeHypaV2Write, mergeHypaV3SelectionWrite, type SerializableHypaV3Data } from "../../../shared/memory.ts";
+import { mergeHypaV3SelectionWrite, type SerializableHypaV3Data } from "../../../shared/memory.ts";
 import type { MultiModal, OpenAIChat } from "../../../shared/openai.ts";
 import {
     checkDynamicSlotPreference,
@@ -87,9 +87,7 @@ import {
     type LoreSnapshotNext,
     type LoreSnapshotOptions,
 } from "./lorePlacement.ts";
-import { hanuraiMemory } from "./memory/hanurai.ts";
 import type { MemoryHost, MemoryTokenizer } from "./memory/host.ts";
-import { hypaMemoryV2 } from "./memory/hypav2.ts";
 import {
     appliedHypaV3Summaries,
     blankEntry,
@@ -138,7 +136,6 @@ import {
     writerCadence,
     writerCeiling,
 } from "./memory/structured/window.ts";
-import { supaMemory } from "./memory/supaMemory.ts";
 import type { ScriptProcessor } from "./scripts.ts";
 import { stripThoughtsBlock } from "./thoughts.ts";
 import { parseChatML, type TriggerResult } from "./triggers.ts";
@@ -1317,17 +1314,7 @@ export function effectiveTemplateHasDynamicSlot(
  * a utility-bot template). Shared by pre-mutation job admission (`runner.ts`) and `assemblePrompt`.
  */
 export function checkServerDynamicSlotMismatch(arg: {
-    db: Pick<
-        Database,
-        | "preferDynamicSlot"
-        | "promptTemplate"
-        | "promptSettings"
-        | "memoryAlgorithmType"
-        | "hanuraiEnable"
-        | "hypav2"
-        | "hypaV3"
-        | "supaModelType"
-    >;
+    db: Pick<Database, "preferDynamicSlot" | "promptTemplate" | "promptSettings"> & ChatMemorySettings;
     char: { utilityBot?: boolean; type?: "character" | "group"; supaMemory?: boolean } | null | undefined;
     owner?: { supaMemory?: boolean; type?: "character" | "group" } | null | undefined;
     chat: Chat | null | undefined;
@@ -1344,7 +1331,7 @@ export function checkServerDynamicSlotMismatch(arg: {
         arg.db.promptSettings?.loreCacheMode === "split" || arg.db.promptSettings?.loreCacheMode === "snapshot";
     let usesDynamicContent = arg.usesDynamicContent;
     if (usesDynamicContent === undefined) {
-        const memoryAlgorithm = arg.chat ? chatMemoryAlgorithm(arg.db, arg.chat) : arg.db.memoryAlgorithmType;
+        const memoryAlgorithm = arg.chat ? chatMemoryAlgorithm(arg.chat) : "none";
         const memoryOwner = arg.owner ?? arg.char;
         const structuredActive =
             memoryAlgorithm === STRUCTURED_MEMORY_ALGORITHM &&
@@ -2313,7 +2300,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         addSection("lorebook", tokens);
     }
 
-    const memoryAlgorithm = chatMemoryAlgorithm(db, currentChat);
+    const memoryAlgorithm = chatMemoryAlgorithm(currentChat);
     const structuredMemory = memoryAlgorithm === STRUCTURED_MEMORY_ALGORITHM;
     const memoryConfigured = memoryAlgorithm !== "none";
     let useMemory = memoryConfigured && (chatMemoryEnabled(currentChat, nowChatroom, db) || host.memoryTrim.enabled());
@@ -2411,7 +2398,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const stage2Start = Date.now();
         host.stage("memory");
         const memoryTokenizer = { tokenizeChat };
-        const memory = host.memory;
         try {
             if (structuredMemory) {
                 const step = await structuredMemoryStep(host, {
@@ -2479,73 +2465,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     budgetReduced: selected.budget.reduced,
                     manifest: step.manifest,
                 };
-            } else if (memoryAlgorithm === "hanuraiMemory") {
-                const hn = await hanuraiMemory(memory, chats, {
-                    currentTokens,
-                    maxContextTokens,
-                    tokenizer: memoryTokenizer,
-                    tooMuchToken: TOO_MUCH_TOKEN,
-                });
-                host.fence();
-
-                if ("alert" in hn) {
-                    return { type: "alert", error: hn.alert };
-                }
-
-                chats = hn.chats;
-                currentTokens = hn.tokens;
-                memoryRun = { kind: "hanurai", coverage: "unknown" };
-            } else if (memoryAlgorithm === "hypaMemoryV2") {
-                if (host.memoryJob.preview) {
-                    // A preview keeps local history and never creates summaries or embeddings.
-                    const latestUser = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
-                    while (currentTokens > maxContextTokens && chats.length > 2 && chats[0] !== latestUser) {
-                        currentTokens -= await tokenizeChat(chats[0]);
-                        chats.shift();
-                    }
-                } else {
-                    // V2 reads durable ids and builds its own chunks. Snapshot only its merge baseline.
-                    const baseline = structuredClone(currentChat.hypaV2Data);
-                    const sp = await hypaMemoryV2(
-                        memory,
-                        chats,
-                        currentTokens,
-                        maxContextTokens,
-                        { ...currentChat, message: durableMessages, hypaV2Data: baseline },
-                        nowChatroom,
-                        memoryTokenizer,
-                    );
-                    host.fence();
-                    if (sp.error) {
-                        return { type: "error", error: sp.error };
-                    }
-                    chats = sp.chats;
-                    currentTokens = sp.currentTokens;
-                    if (sp.memory) {
-                        const data = sp.memory;
-                        host.writeMemory((stored) => {
-                            const merged = mergeHypaV2Write(baseline, data, stored.hypaV2Data);
-                            if (!merged) {
-                                console.warn(
-                                    "[HypaV2] The memory data changed during the summary; this summary is not saved",
-                                );
-                            }
-                            return merged && !isDeepStrictEqual(merged, stored.hypaV2Data)
-                                ? { hypaV2Data: merged }
-                                : null;
-                        });
-                    }
-
-                    currentChat = host.chat();
-                }
-                // HypaV2 plans with its legacy count, so the final recheck frees the response budget;
-                // the last two chats it always keeps stay: the recheck errors before dropping them.
-                for (const entry of chats.slice(-2)) {
-                    if (entry.memo !== "supaMemory") {
-                        protectedEntries.add(entry);
-                    }
-                }
-                memoryRun = { kind: "hypaV2", coverage: "unknown" };
             } else if (memoryAlgorithm === "hypaMemoryV3") {
                 const job = host.memoryJob;
                 const sources =
@@ -2597,40 +2516,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     meter: step.meter,
                 };
 
-                currentChat = host.chat();
-            } else {
-                const sp = await supaMemory(
-                    memory,
-                    chats,
-                    currentTokens,
-                    maxContextTokens,
-                    { ...currentChat, message: durableMessages },
-                    nowChatroom,
-                    memoryTokenizer,
-                    {
-                        asHyper: db.hypaMemory,
-                    },
-                );
-                host.fence();
-                if (sp.error) {
-                    if (input.ooc && sp.cursorMissing) {
-                        return { type: "alert", error: sp.error, code: "oocMemoryAhead" };
-                    }
-                    return { type: "error", error: sp.error };
-                }
-                chats = sp.chats;
-                currentTokens = sp.currentTokens;
-                memoryRun = { kind: "supa", coverage: "unknown" };
-                if (sp.memory || sp.lastId) {
-                    // The client's fallbacks (`currentChat`'s fields), read from the chat as stored now.
-                    host.writeMemory((stored) => {
-                        const supaMemoryData = sp.memory ?? stored.supaMemoryData;
-                        const lastMemory = sp.lastId ?? stored.lastMemory;
-                        return supaMemoryData === stored.supaMemoryData && lastMemory === stored.lastMemory
-                            ? null
-                            : { supaMemoryData, lastMemory };
-                    });
-                }
                 currentChat = host.chat();
             }
         } finally {

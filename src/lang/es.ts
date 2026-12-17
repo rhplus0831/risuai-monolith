@@ -134,7 +134,6 @@ export const languageSpanish = {
             "Cantidad de mensajes antiguos que se renderizan cada vez que te desplazas hasta arriba. Los valores más altos reducen las cargas repetidas, pero pueden hacer más pesada cada carga.",
         emotionPrompt:
             "Esta opción se utiliza para establecer el prompt que se usa para detectar la emoción. Si está en blanco, usará el prompt predeterminado.",
-        removePunctuationHypa: "Si está habilitado, eliminará la puntuación antes de ejecutar HypaMemory.",
         additionalParams:
             'Parámetros adicionales que se agregarán al cuerpo de la solicitud. Si deseas excluir algunos parámetros, puedes poner `{{none}}` en el valor. Si deseas agregar un encabezado en lugar de un cuerpo, puedes poner `header::` delante de la clave, como `header::Authorization`. Si deseas el valor como JSON, puedes poner `json::` delante del valor, como `json::{"key":"value"}`. De lo contrario, el tipo del valor se determinará automáticamente.',
         antiClaudeOverload:
@@ -850,7 +849,6 @@ export const languageSpanish = {
     openRouterSortByProvider: "Proveedor",
     openRouterSortAsc: "Ascendente",
     openRouterSortDesc: "Descendente",
-    removePunctuationHypa: "Eliminación de Puntuación de Memoria",
     memoryLimitThickness: "Grosor del Límite de Memoria",
     inputCardPassword: "Ingresa la Contraseña de la Tarjeta",
     ccv2Desc: "Character Card V2 es un formato ampliamente utilizado en programas de chatbot.",
@@ -881,7 +879,6 @@ export const languageSpanish = {
     heightMode: "Modo de Altura",
     noWaitForTranslate: "Sin Espera para Traducir",
     antiClaudeOverload: "Anti-Sobrecarga de Claude",
-    maxSupaChunkSize: "Tamaño Máximo del Chunk de SupaMemoria",
     addCharacter: "Agregar Personaje",
     importFromRealm: "Elegir desde RisuRealm",
     importFromRealmDesc: "Elige entre más de 1000 personajes en RisuRealm",
@@ -914,12 +911,6 @@ export const languageSpanish = {
     useRegexLorebook: "Usar Regex",
     customPromptTemplateToggle: "Alternar Plantillas Personalizadas",
     defaultVariables: "Variables Predeterminadas",
-    hypaAllocatedTokens: "Tokens Asignados",
-    hypaChunkSize: "Tamaño del Chunk",
-    hypaV2Desc:
-        "HypaMemory V2 es un sistema de memoria a largo plazo que utiliza tanto datos resumidos como búsqueda de vectores.",
-    supaDesc: "SupaMemory es un sistema de memoria a largo plazo que utiliza datos resumidos para la IA.",
-    hanuraiDesc: "HanuraiMemory es un sistema de memoria que utiliza búsqueda de vectores.",
     lowLevelAccess: "Acceso de Bajo Nivel",
     normal: "Normal",
     error: "Error",
@@ -1192,7 +1183,6 @@ export const languageSpanish = {
     useTokenizerCaching: "Caché de Tokenizador",
     hypaMemoryV2Modal: "Modal Hypa V2",
     hypaMemoryV3Modal: "Modal Hypa V3",
-    showMenuHypaMemoryModal: "Mostrar Menú Modal HypaV2",
     promptInfoInsideChat: "Agregar Info de Prompt al Chat",
     promptTextInfoInsideChat: "Agregar Texto de Prompt al Chat",
     promptInfoEmptyMessage: "No hay información de prompt disponible para este mensaje.",

@@ -1,3 +1,4 @@
+import { chatMemoryMode } from "./chatMemory.ts";
 import type { Chat } from "./database.ts";
 
 /**
@@ -37,8 +38,11 @@ export type ChatBindingIds = {
     review: boolean;
 };
 
-/** Why a binding cannot be sent: an unset id, a missing record, or pending import review. */
-export type ChatBindingProblem = { field: ChatBindingField; reason: "unset" | "gone" } | { field: "review" };
+/** Why a binding cannot be sent: an unset id, a missing record, an unset memory mode, or pending import review. */
+export type ChatBindingProblem =
+    | { field: ChatBindingField; reason: "unset" | "gone" }
+    | { field: "memoryMode"; reason: "unset" }
+    | { field: "review" };
 
 /** A send-ready set of existing bound ids, or every problem preventing its use. */
 export type ChatBindingResult =
@@ -68,11 +72,16 @@ export function readChatBindingIds(chat: ChatBindingFields): ChatBindingIds {
 }
 
 /**
- * Whether a chat can be sent: every field bound to a record that exists and no confirmation pending.
- * Every problem is reported, in field order (model preset, prompt preset, persona, then review). There
- * is no fallback: a caller that gets `ok: false` refuses.
+ * Whether a chat can be sent: every field bound to a record that exists, an explicit memory mode when
+ * memory is enabled, and no confirmation pending. Every problem is reported, in field order (model
+ * preset, prompt preset, persona, memory mode, then review). There is no fallback: a caller that gets
+ * `ok: false` refuses.
  */
-export function resolveChatBinding(chat: ChatBindingFields, exists: ChatBindingLookup): ChatBindingResult {
+export function resolveChatBinding(
+    chat: ChatBindingFields & Pick<Chat, "memoryMode">,
+    exists: ChatBindingLookup,
+    options?: { memoryEnabled?: boolean },
+): ChatBindingResult {
     const ids = readChatBindingIds(chat);
     const problems: ChatBindingProblem[] = [];
     const check = (field: ChatBindingField, id: string | null, found: (id: string) => boolean) => {
@@ -85,6 +94,9 @@ export function resolveChatBinding(chat: ChatBindingFields, exists: ChatBindingL
     check("modelPresetId", ids.modelPresetId, (id) => exists.modelPreset(id));
     check("promptPresetId", ids.promptPresetId, (id) => exists.promptPreset(id));
     check("personaId", ids.personaId, (id) => exists.persona(id));
+    if (options?.memoryEnabled === true && chatMemoryMode(chat) === undefined) {
+        problems.push({ field: "memoryMode", reason: "unset" });
+    }
     if (ids.review) {
         problems.push({ field: "review" });
     }

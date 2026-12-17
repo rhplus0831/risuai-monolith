@@ -400,8 +400,7 @@ describe("structured memory tasks", () => {
             expect(ended.status).toMatchObject({ state: "skipped", reason: "pluginModel" });
             await t.service.drain();
             expect(contents(t).runs).toEqual([]);
-            t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "hypaV3" }));
-            t.replace("memoryTranslateMedia", (data) => ({ ...data, hypaV3: true }));
+            t.write("k1", [{ op: "meta", set: { memoryMode: "hypaV3" } }]);
             const hypaEnd = t.nextTerminal("k1");
             handOff(t, "k1", { entries: 2 });
             const summary = await nextPatch(t, 0, hypaEnd);

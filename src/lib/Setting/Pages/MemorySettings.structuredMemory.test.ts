@@ -134,25 +134,16 @@ it("keeps the GPU options selectable on tabs with WebGPU", () => {
     expect(settings.memoryTranslateMedia.hypaModel).toBe("nomicGPU");
 });
 
-it("selects Structured Memory ahead of legacy flags, clears those flags on choice and preserves every chat's HypaV3 data", () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
+it("hides legacy algorithm selectors and preserves every chat's HypaV3 data", () => {
     open();
-    const algorithm = selectWith("structuredMemory");
-    expect(algorithm.value).toBe("structuredMemory");
-    // Re-select with old flags still present, as can happen in an imported configuration.
-    change(algorithm, "structuredMemory");
-    expect(settings.ui.memoryAlgorithmType).toBe("structuredMemory");
-    expect(settings.memoryTranslateMedia).toMatchObject({
-        supaModelType: "none",
-        hanuraiEnable: false,
-        hypav2: false,
-        hypaV3: false,
-    });
+    const optionValues = [...target.querySelectorAll("option")].map((option) => option.value);
+    expect(optionValues).not.toContain("supaMemory");
+    expect(optionValues).not.toContain("hypaV2");
+    expect(optionValues).not.toContain("hanuraiMemory");
     for (const chatId of ["k", "other"]) expect(findChat({ chaId: "c", chatId })!.hypaV3Data).toEqual(savedMemory);
 });
 
 it("edits only consumed settings in the Structured Memory section and shares the preset's memory budget with HypaV3", async () => {
-    settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     const preset = () => settings.hypaV3Presets.items.find((p) => p.id === settings.hypaV3Presets.selectedId)!.settings;
     const kindBox = (label: string) =>
@@ -162,7 +153,6 @@ it("edits only consumed settings in the Structured Memory section and shares the
     const checkbox = () => kindBox(language.preferDynamicSlot);
     const assertControls = (conditional: string | null) => {
         const allowed = [
-            selectWith("structuredMemory"),
             selectWith("first"),
             control(text.language),
             control(text.cadence),
@@ -298,9 +288,7 @@ it("edits only consumed settings in the Structured Memory section and shares the
     assertControls(null);
     mode(hypa.budgetModeTokens);
     expect(preset().memoryBudgetTokens).toBe(3456);
-    change(selectWith("structuredMemory"), "hypaV3");
     expect((control(hypa.memoryBudgetTokensLabel) as HTMLInputElement).value).toBe("3456");
-    change(selectWith("structuredMemory"), "structuredMemory");
     change(selectWith("first"), "second");
     expect(settings.hypaV3Presets.selectedId).toBe("second");
     expect((control(hypa.memoryBudgetTokensLabel) as HTMLInputElement).value).toBe("4321");
@@ -861,23 +849,17 @@ it("draws the recent timeline from the window, the flow target and both event co
     expect(target.querySelector('[data-structured-memory-lane-status="flow"]')).toBeNull();
 });
 
-it.each(["supaMemory", "structuredMemory"])(
-    "edits HypaV3 preset and Structured Memory controls under global %s",
-    (algorithm) => {
-        open();
-        change(selectWith("structuredMemory"), algorithm);
-        const preset = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings;
-        expect(selectWith("first").value).toBe("first");
-        change(control(hypa.memoryBudgetTokensLabel) as HTMLInputElement, "2345");
-        expect(preset().memoryBudgetTokens).toBe(2345);
-        change(control(hypa.maxChatsPerSummaryLabel) as HTMLInputElement, "8");
-        expect(preset().maxChatsPerSummary).toBe(8);
-        change(control(text.windowTurns) as HTMLInputElement, "7");
-        expect(preset().structured.windowTurns).toBe(7);
-        expect(selectWith("structuredMemory").value).toBe(algorithm);
-        expect(settings.ui.memoryAlgorithmType).toBe(algorithm);
-    },
-);
+it("edits HypaV3 preset and Structured Memory controls directly without a global algorithm selector", () => {
+    open();
+    const preset = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings;
+    expect(selectWith("first").value).toBe("first");
+    change(control(hypa.memoryBudgetTokensLabel) as HTMLInputElement, "2345");
+    expect(preset().memoryBudgetTokens).toBe(2345);
+    change(control(hypa.maxChatsPerSummaryLabel) as HTMLInputElement, "8");
+    expect(preset().maxChatsPerSummary).toBe(8);
+    change(control(text.windowTurns) as HTMLInputElement, "7");
+    expect(preset().structured.windowTurns).toBe(7);
+});
 
 it("shows and edits the open chat's stored preset while preserving the Settings preset", () => {
     const ref = { chaId: "c", chatId: "k" };

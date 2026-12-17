@@ -150,7 +150,6 @@ export const languageChineseTraditional = {
         chatLoadAdditionalPages:
             "每次捲動到頂端時額外載入並顯示的舊訊息數量。數值越高可減少重複載入次數，但每次載入的負擔也會增加",
         emotionPrompt: "設定用於偵測情緒的提示詞。留空時使用預設提示詞",
-        removePunctuationHypa: "啟用後，在執行 HypaMemory 前移除標點符號",
         additionalParams:
             '加入 Request Body 的額外參數。若要排除某個參數，可將值設為 `{{none}}`。若要加入 Header 而非 Request Body，可在鍵名前加上 `header::`，例如 `header::Authorization`。若要將值作為 JSON，可在值前加上 `json::`，例如 `json::{"key":"value"}`；否則會自動判斷值的型別',
         antiClaudeOverload:
@@ -893,7 +892,6 @@ export const languageChineseTraditional = {
     openRouterSortByProvider: "供應商",
     openRouterSortAsc: "升冪",
     openRouterSortDesc: "降冪",
-    removePunctuationHypa: "記憶處理時移除標點",
     memoryLimitThickness: "記憶上限線條粗細",
     inputCardPassword: "輸入角色卡密碼",
     ccv2Desc: "Character Card V2 是聊天機器人程式廣泛使用的格式",
@@ -923,7 +921,6 @@ export const languageChineseTraditional = {
     heightMode: "高度模式",
     noWaitForTranslate: "不等待翻譯完成",
     antiClaudeOverload: "防止 Claude 過載",
-    maxSupaChunkSize: "SupaMemory 最大分段大小",
     addCharacter: "加入角色",
     importFromRealm: "從 RisuRealm 選擇",
     importFromRealmDesc: "可從 RisuRealm 的 1,000 多個角色中選擇",
@@ -955,11 +952,6 @@ export const languageChineseTraditional = {
     useRegexLorebook: "使用 Regex",
     customPromptTemplateToggle: "自訂開關",
     defaultVariables: "預設變數",
-    hypaAllocatedTokens: "已分配 Token",
-    hypaChunkSize: "分段大小",
-    hypaV2Desc: "HypaMemory V2 是同時使用摘要資料與向量搜尋的長期記憶系統",
-    supaDesc: "SupaMemory 是透過摘要資料提供 AI 長期記憶的系統",
-    hanuraiDesc: "HanuraiMemory 是使用向量搜尋的記憶系統",
     lowLevelAccess: "低階存取",
     normal: "一般",
     error: "錯誤",
@@ -1228,7 +1220,6 @@ export const languageChineseTraditional = {
     useTokenizerCaching: "使用 Tokenizer 快取",
     hypaMemoryV2Modal: "Hypa V2 視窗",
     hypaMemoryV3Modal: "Hypa V3 視窗",
-    showMenuHypaMemoryModal: "在選單顯示 HypaV2 視窗",
     promptInfoInsideChat: "將提示詞資訊儲存至對話",
     promptTextInfoInsideChat: "將提示詞文字儲存至對話",
     promptInfoEmptyMessage: "此訊息沒有可用的提示詞資訊",

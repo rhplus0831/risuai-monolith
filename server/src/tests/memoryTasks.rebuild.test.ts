@@ -470,49 +470,37 @@ describe("structured memory tasks", () => {
     it.each([false, true])(
         "stops before another Structured window when the stored algorithm changes (rebuild=%s)",
         async (rebuild) => {
-            for (const change of ["mode", "global"] as const) {
-                let calls = 0;
-                let saved: ReturnType<typeof readRecordSet>;
-                const t = structuredHarness({
-                    structuredWriter: async (call) => {
-                        calls++;
-                        const memory = rebuild ? t.store.memory.rebuild.staged : t.store.memory;
-                        const result = call.commit(
-                            memory.readContents("c", "k1")!.revision,
-                            recordedWindow("first", call),
-                        );
-                        expect(result.outcome).toBe("committed");
-                        if (change === "mode") t.write("k1", [{ op: "meta", set: { memoryMode: "hypaV3" } }]);
-                        else {
-                            t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "hypaV3" }));
-                            t.replace("memoryTranslateMedia", (data) => ({ ...data, hypaV3: true }));
-                        }
-                        saved = readRecordSet(memory, "c", "k1");
-                        return { outcome: "recorded" };
-                    },
-                });
-                if (change === "mode") t.write("k1", [{ op: "meta", set: { memoryMode: "structuredMemory" } }]);
-                const terminal = t.nextTerminal("k1");
-                if (rebuild)
-                    t.service.rebuild(
-                        beginStagedRun(t, "rebuild", [
-                            ["m1", "m2"],
-                            ["m3", "m4"],
-                        ]),
-                    );
-                else t.service.handOff(writerInput(t, "m5"));
-                expect((await terminal).status).toMatchObject({
-                    state: "skipped",
-                    reason: "notStructuredMemory",
-                    done: 1,
-                });
-                await t.service.drain();
-                expect(calls).toBe(1);
-                expect(readRecordSet(rebuild ? t.store.memory.rebuild.staged : t.store.memory, "c", "k1")).toEqual(
-                    saved!,
+            let calls = 0;
+            let saved: ReturnType<typeof readRecordSet>;
+            const t = structuredHarness({
+                structuredWriter: async (call) => {
+                    calls++;
+                    const memory = rebuild ? t.store.memory.rebuild.staged : t.store.memory;
+                    const result = call.commit(memory.readContents("c", "k1")!.revision, recordedWindow("first", call));
+                    expect(result.outcome).toBe("committed");
+                    t.write("k1", [{ op: "meta", set: { memoryMode: "hypaV3" } }]);
+                    saved = readRecordSet(memory, "c", "k1");
+                    return { outcome: "recorded" };
+                },
+            });
+            const terminal = t.nextTerminal("k1");
+            if (rebuild)
+                t.service.rebuild(
+                    beginStagedRun(t, "rebuild", [
+                        ["m1", "m2"],
+                        ["m3", "m4"],
+                    ]),
                 );
-                if (rebuild) expect(contents(t).events).toEqual([]);
-            }
+            else t.service.handOff(writerInput(t, "m5"));
+            expect((await terminal).status).toMatchObject({
+                state: "skipped",
+                reason: "notStructuredMemory",
+                done: 1,
+            });
+            await t.service.drain();
+            expect(calls).toBe(1);
+            expect(readRecordSet(rebuild ? t.store.memory.rebuild.staged : t.store.memory, "c", "k1")).toEqual(saved!);
+            if (rebuild) expect(contents(t).events).toEqual([]);
         },
     );
 
@@ -1096,7 +1084,7 @@ describe("structured memory tasks", () => {
         t.service.handOff(writerInput(t));
         expect((await automatic).status).toMatchObject({ state: "skipped" });
         expect(t.provider.requests).toHaveLength(1);
-        t.replace("ui", (data) => ({ ...data, memoryAlgorithmType: "hypaV3" }));
+        t.write("k1", [{ op: "meta", set: { memoryMode: "hypaV3" } }]);
         const switched = t.nextTerminal("k1");
         t.service.rebuild({ ...input, ...writerInput(t), rebuild: true });
         expect((await switched).status).toMatchObject({ state: "skipped", reason: "notStructuredMemory" });

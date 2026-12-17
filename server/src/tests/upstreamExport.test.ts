@@ -1060,11 +1060,13 @@ describe("Structured Memory export", () => {
         expect(JSON.stringify(snapshot)).toBe(before);
     });
 
-    async function memorySnapshot(algorithm = "structuredMemory", editCopy?: (db: DatabaseSync) => void) {
+    async function memorySnapshot(
+        algorithm: "structuredMemory" | "hypaV3" = "structuredMemory",
+        editCopy?: (db: DatabaseSync) => void,
+    ) {
         const history = projectionHistory();
         return snapshotOf(
             (w) => {
-                w.put(SECTION_KIND.ui, "main", { memoryAlgorithmType: algorithm });
                 w.put("characters", "memory", { chaId: "memory", type: "character", name: "Memory" });
                 for (const [id, hypaV3Data] of [
                     ["projected", undefined],
@@ -1075,6 +1077,7 @@ describe("Structured Memory export", () => {
                     w.chat("memory", id, {
                         name: id,
                         note: "Stored note",
+                        memoryMode: algorithm,
                         message: history.messages,
                         ...(hypaV3Data ? { hypaV3Data } : {}),
                     });
@@ -1128,7 +1131,7 @@ describe("Structured Memory export", () => {
     });
 
     it("exports the reconciled chronological projection unsealed using the snapshot algorithm and stored summary ownership", async () => {
-        for (const algorithm of ["structuredMemory", "hypaV3"]) {
+        for (const algorithm of ["structuredMemory", "hypaV3"] as const) {
             const snapshot = await memorySnapshot(algorithm);
             const { db, report } = exportOf(snapshot);
             const chats = chatsOf(db, "Memory");

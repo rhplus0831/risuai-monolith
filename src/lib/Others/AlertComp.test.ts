@@ -3,23 +3,11 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-    alertInput,
-    alertRequestData,
-    alertSelect,
-    alertWait,
-    dismissReloadNotice,
-    reloadNotice,
-    showHypaV2Alert,
-    type alertData,
-} from "src/ts/alert";
-import { saveOverUnseenMemory } from "src/ts/storage/tests/memoryEditorServer";
+import { alertInput, alertRequestData, alertSelect, alertWait, type alertData } from "src/ts/alert";
 import { NEXT_DIALOG_GAP_MS, type AlertDialog } from "src/ts/alertQueue";
 import { streamToFile } from "src/ts/drive/streamToFile";
 import { LocalWriter } from "src/ts/globalApi.svelte";
 import { initHotkey } from "src/ts/hotkey";
-import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
-import { beginLocalSend } from "src/ts/process/localSends";
 import { alertStore, settingsOpen } from "src/ts/stores.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { findCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
@@ -27,19 +15,11 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import {
     applyServerGeneration,
-    assembleChats,
-    captureChatBaseline,
-    chatNoticeSeq,
     endServerJob,
     findChat,
-    finishIdleChatRefresh,
-    hasUnsavedChatWork,
-    noteRemoteChat,
     noteRemoteStreaming,
-    seedChats,
     selectChat,
     setChatMeta,
-    setChatWorkListener,
 } from "src/ts/storage/chatStore.svelte";
 import SideChatList from "src/lib/SideBars/SideChatList.svelte";
 import AlertComp from "./AlertComp.svelte";
@@ -106,8 +86,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-    resetGenerationProgress();
-    setChatWorkListener(null);
     for (const dialog of dialogs.splice(0)) dialog.cancel();
     alertStore.answer("");
     await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
@@ -160,13 +138,6 @@ it("keeps a literal display prefix and pipes in option labels", async () => {
 
 describe("dialogs keep their requested character and chat", () => {
     const ref = (chaId: string) => ({ chaId, chatId: `chat-${chaId}` });
-    const memory = (owner: string) => ({
-        lastMainChunkID: 1,
-        chunks: [{ mainChunkID: 1, text: `${owner} chunk` }],
-        mainChunks: [
-            { id: 1, text: `${owner} summary`, chatMemos: [`message-${owner}`], lastChatMemo: `message-${owner}` },
-        ],
-    });
     function installChats(extraChat = false) {
         installFlatDatabaseWithChats({
             characters: ["a", "b", "c"].map((id) => ({
@@ -181,7 +152,6 @@ describe("dialogs keep their requested character and chat", () => {
                     name: `Chat ${owner}`,
                     fmIndex: 0,
                     message: [{ chatId: `message-${owner}`, role: "user", data: `Branch ${owner}` }],
-                    hypaV2Data: memory(owner),
                 })),
             })),
         });
@@ -197,29 +167,7 @@ describe("dialogs keep their requested character and chat", () => {
         await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
         await showAlert();
     }
-    function edit(text: string) {
-        const input = target.querySelector<HTMLTextAreaElement>("textarea")!;
-        expect(input).not.toBeNull();
-        input.value = text;
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        flushSync();
-    }
-    function memoryTab(label: "Chunks" | "Summarized") {
-        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click();
-        flushSync();
-        return target.querySelector<HTMLTextAreaElement>("textarea")!;
-    }
     const initialRevision = "11111111-2222-4333-8444-555555555555:1:1";
-    const jobRevision = "11111111-2222-4333-8444-555555555555:1:2";
-    async function openMemoryFor(chaId: string) {
-        const chat = ref(chaId);
-        installChats();
-        seedChats([{ characterId: chaId, id: chat.chatId, revision: initialRevision }], []);
-        select(chaId);
-        showHypaV2Alert();
-        await showAlert();
-        return chat;
-    }
 
     it.each(["this tab's job", "the change feed"])(
         "disables Create a Copy when %s locks a message after Chat Options opens",
@@ -327,48 +275,12 @@ describe("dialogs keep their requested character and chat", () => {
         expect(load).toHaveBeenCalledExactlyOnceWith("a");
     });
 
-    it("shows and saves HypaV2 chunks and summaries to the requested chat across queued and open selection changes", async () => {
-        installChats(true);
-        const blocker = open({ type: "normal", msg: "Before memory" });
-        showHypaV2Alert();
-        select("b");
-        await showQueued(blocker);
-        expect(target.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("a chunk");
-        edit("a chunk edited");
-
-        selectCharacter("a");
-        selectChat("a", "chat-a-other");
-        flushSync();
-        expect(target.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("a chunk edited");
-        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Summarized")!.click();
-        flushSync();
-        expect(target.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("a summary");
-        edit("a summary edited");
-
-        expect(findChat(ref("a"))?.hypaV2Data).toEqual({
-            ...memory("a"),
-            chunks: [{ mainChunkID: 1, text: "a chunk edited" }],
-            mainChunks: [{ ...memory("a").mainChunks[0], text: "a summary edited" }],
-        });
-        expect(findChat(ref("b"))?.hypaV2Data).toEqual(memory("b"));
-        expect(findChat(ref("c"))?.hypaV2Data).toEqual(memory("c"));
-        expect(findChat({ chaId: "a", chatId: "chat-a-other" })?.hypaV2Data).toEqual(memory("a-other"));
-
-        setChatMeta(ref("a"), {}, ["hypaV2Data"]);
-        const work = vi.fn();
-        setChatWorkListener(work);
-        expect(() => flushSync()).not.toThrow();
-        expect(target.querySelector("textarea")).toBeNull();
-        expect(work).not.toHaveBeenCalled();
-    });
-
-    it("keeps a HypaV2 parent below its popup and preserves the child before parent teardown", async () => {
-        installChats();
-        showHypaV2Alert();
+    it("keeps a parent alert below its popup and preserves the child before parent teardown", async () => {
+        open({ type: "input", msg: "Parent input", defaultValue: "Initial" });
         await showAlert();
         const layer = target.querySelector<HTMLElement>("[data-alert-dialog]")!;
         expect(getComputedStyle(layer).zIndex).toBe("1100");
-        const field = target.querySelector("textarea")!;
+        const field = target.querySelector<HTMLInputElement>("#alert-input")!;
         const handle = startPopupEditorSession(field.value, undefined, undefined, undefined, { opener: field });
         popUpEditorStore.value = "Unsaved child text";
         flushSync();
@@ -379,176 +291,7 @@ describe("dialogs keep their requested character and chat", () => {
         expect(layer.isConnected).toBe(true);
         expect(editorDrafts.records).toMatchObject([{ value: "Unsaved child text", state: "preserved" }]);
         expect(await handle.closed).toMatchObject({ reason: "invalidate", value: "Unsaved child text" });
-        expect(findChat(ref("a"))?.hypaV2Data).toEqual(memory("a"));
     });
-
-    it("keeps both HypaV2 lists read-only during generation and edits the chunks delivered by the idle read", async () => {
-        const chat = await openMemoryFor("b");
-        const original = memory(chat.chaId);
-        const job = { jobId: "preview", characterId: chat.chaId, chatId: chat.chatId };
-        const workQueued = () => hasUnsavedChatWork((id) => id === chat.chaId);
-        const expectReadOnly = (notice: string) => {
-            for (const tab of ["Chunks", "Summarized"] as const) {
-                const input = memoryTab(tab);
-                expect(input.readOnly, tab).toBe(true);
-                expect(input.disabled, tab).toBe(false);
-                expect(dialogPanel().querySelector('[role="status"]')?.textContent).toBe(notice);
-                edit("refused edit");
-                expect(workQueued()).toBe(false);
-                expect(findChat(chat)?.hypaV2Data).toEqual(original);
-            }
-        };
-
-        const release = beginLocalSend(chat)!;
-        try {
-            flushSync();
-            expectReadOnly(language.chatGenerating);
-        } finally {
-            release();
-        }
-        expect(memoryTab("Chunks").readOnly).toBe(false);
-
-        noteGenerationFrame({ ...job, state: "running", kind: "preview", clientId: "other-tab", startedAt: 1, at: 1 });
-        flushSync();
-        expectReadOnly(language.chatGenerating);
-        expect(noteRemoteChat(chat, jobRevision)).toBe("noticed");
-        noteGenerationFrame({ ...job, state: "ended" });
-        flushSync();
-        expectReadOnly(language.memoryTasks.awaitingSync);
-
-        const data = captureChatBaseline(chat).chat;
-        data.hypaV2Data = {
-            lastMainChunkID: 2,
-            chunks: [...original.chunks, { mainChunkID: 2, text: "generated chunk" }],
-            mainChunks: [
-                { id: 2, text: "generated summary", chatMemos: ["new-message"], lastChatMemo: "new-message" },
-                ...original.mainChunks,
-            ],
-        };
-        expect(
-            finishIdleChatRefresh(
-                { characterId: chat.chaId, id: chat.chatId, revision: jobRevision, data },
-                chatNoticeSeq(chat),
-                initialRevision,
-            ),
-        ).toBe(true);
-        flushSync();
-        expect(workQueued()).toBe(false);
-
-        const chunks = memoryTab("Chunks");
-        expect(chunks.readOnly).toBe(false);
-        expect([...target.querySelectorAll("textarea")].map((field) => field.value)).toEqual([
-            "b chunk",
-            "generated chunk",
-        ]);
-        edit("corrected chunk");
-        const summaries = memoryTab("Summarized");
-        expect(summaries.readOnly).toBe(false);
-        expect(summaries.value).toBe("generated summary");
-        edit("generated summary corrected");
-        expect(findChat(chat)?.hypaV2Data).toEqual({
-            lastMainChunkID: 2,
-            chunks: [
-                { mainChunkID: 1, text: "corrected chunk" },
-                { mainChunkID: 2, text: "generated chunk" },
-            ],
-            mainChunks: [
-                { ...data.hypaV2Data.mainChunks[0], text: "generated summary corrected" },
-                original.mainChunks[0],
-            ],
-        });
-        expect(workQueued()).toBe(true);
-    });
-
-    it("pauses the open HypaV2 dialog when a revision notice arrives after disconnect", async () => {
-        const chat = await openMemoryFor("c");
-        const job = { jobId: "summary-job", characterId: chat.chaId, chatId: chat.chatId };
-        noteGenerationFrame({ ...job, state: "running", kind: "send", clientId: "other-tab", startedAt: 1, at: 1 });
-        flushSync();
-        const input = target.querySelector<HTMLTextAreaElement>("textarea")!;
-        expect(input.readOnly).toBe(true);
-        resetGenerationProgress();
-        flushSync();
-        expect(input.readOnly).toBe(false);
-
-        expect(noteRemoteChat(chat, jobRevision)).toBe("noticed");
-        flushSync();
-        expect(input.readOnly).toBe(true);
-        expect(dialogPanel().querySelector('[role="status"]')?.textContent).toBe(language.memoryTasks.awaitingSync);
-        edit("refused after reconnect");
-        const workQueued = () => hasUnsavedChatWork((id) => id === chat.chaId);
-        expect(workQueued()).toBe(false);
-        expect(findChat(chat)?.hypaV2Data).toEqual(memory("c"));
-
-        const data = captureChatBaseline(chat).chat;
-        data.hypaV2Data!.chunks[0].text = "generated while disconnected";
-        expect(
-            finishIdleChatRefresh(
-                { characterId: chat.chaId, id: chat.chatId, revision: jobRevision, data },
-                chatNoticeSeq(chat),
-                initialRevision,
-            ),
-        ).toBe(true);
-        flushSync();
-        expect(input.readOnly).toBe(false);
-        expect(input.value).toBe("generated while disconnected");
-        expect(dialogPanel().querySelector('[role="status"]')).toBeNull();
-        expect(workQueued()).toBe(false);
-    });
-
-    it("shows the job's chunks in the open HypaV2 editor after an unseen memory write", async () => {
-        const chat = await openMemoryFor("a");
-        const hypaV2Data = memory("a");
-        hypaV2Data.chunks[0].text = "New job chunk";
-        try {
-            const { stored, reread } = await saveOverUnseenMemory(chat, { hypaV2Data }, () => {
-                expect(target.querySelector("textarea")!.readOnly).toBe(false);
-                edit("Correction from the old copy");
-            });
-            expect(stored.hypaV2Data).toEqual(hypaV2Data);
-            expect(reread).toBe(true);
-            flushSync();
-            expect(target.querySelector("textarea")!.value).toBe("New job chunk");
-            expect(get(reloadNotice)).toBe(language.memoryEditRefused);
-        } finally {
-            dismissReloadNotice();
-        }
-    });
-
-    it.each(["unloaded", "without memory"])(
-        "shows no HypaV2 editor and writes nothing when the requested chat is %s",
-        async (state) => {
-            installChats();
-            const blocker = open({ type: "normal", msg: "Before unavailable memory" });
-            showHypaV2Alert();
-            select("b");
-            if (state === "without memory") {
-                setChatMeta(ref("a"), {}, ["hypaV2Data"]);
-            } else {
-                const otherChat = JSON.parse(JSON.stringify(findChat(ref("b"))!));
-                assembleChats(
-                    [{ chaId: "a" }, { chaId: "b" }],
-                    [
-                        { characterId: "a", id: "chat-a", revision: "r1", name: "Chat a", fmIndex: 0 },
-                        { characterId: "b", id: "chat-b", revision: "r1", trashedAt: null, data: otherChat },
-                    ],
-                    [
-                        { characterId: "a", revision: "o1", ids: ["chat-a"] },
-                        { characterId: "b", revision: "o1", ids: ["chat-b"] },
-                    ],
-                );
-                expect(findChat(ref("a"))).toBeUndefined();
-            }
-            const work = vi.fn();
-            setChatWorkListener(work);
-            await showQueued(blocker);
-
-            expect(target.querySelector("textarea")).toBeNull();
-            expect(work).not.toHaveBeenCalled();
-            expect(findChat(ref("b"))?.hypaV2Data).toEqual(memory("b"));
-            expect(findChat(ref("a"))?.hypaV2Data).toBeUndefined();
-        },
-    );
 });
 
 it("offers only tokens, metadata and the saved prompt in the generation info dialog", async () => {

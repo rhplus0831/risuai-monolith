@@ -1,5 +1,4 @@
 import type { SettingContext, SettingItem, SettingSection } from "./types";
-import { legacyMemoryAlgorithm } from "../../../shared/chatMemory.ts";
 import { language } from "src/lang";
 import { languageEnglish } from "src/lang/en";
 import { matchText, prepareQuery, MATCH_SCORE, type PreparedQuery } from "../util/koreanSearch";
@@ -48,12 +47,7 @@ import {
     interactionSettingsSections,
 } from "./interactionSettingsData";
 import { languageSettingsItems } from "./languageSettingsData.svelte";
-import {
-    memorySettingsItems,
-    memorySettingsSections,
-    memorySupaMemoryItems,
-    memoryTopItems,
-} from "./memorySettingsData";
+import { memorySettingsItems, memorySettingsSections, memoryTopItems } from "./memorySettingsData";
 import { modelAdditionalParamsItems, modelSettingsItems, modelSettingsSections } from "./modelSettingsData";
 import {
     promptCacheGlobalItems,
@@ -101,11 +95,7 @@ export interface SettingTarget {
 /** An item's one canonical destination. */
 export interface SettingLocation extends SettingTarget {
     itemId: string;
-    /**
-     * Parent gates absent from the registry: only `adv.remPunc`, matching the Structured Memory/
-     * Hanurai/HypaV2/HypaV3/SupaMemory chain in `src/lib/Setting/Pages/MemorySettings.svelte`, including
-     * its leading Structured Memory gate. Voice's emotion method gates nothing.
-     */
+    /** Parent gates absent from the registry, when a handwritten page conditionally renders an item. */
     available?: (ctx: SettingContext) => boolean;
 }
 
@@ -162,14 +152,6 @@ function placeSections(sections: readonly SettingSection[], target: SettingTarge
     }
 }
 
-// Only Legacy's SupaMemory selection renders these registry items. HypaV3 and Structured Memory
-// have always-visible handwritten sections in `MemorySettings.svelte`.
-const supaMemoryBranch = (ctx: SettingContext): boolean =>
-    legacyMemoryAlgorithm({
-        ...ctx.settings.memoryTranslateMedia,
-        memoryAlgorithmType: ctx.settings.ui.memoryAlgorithmType,
-    }) === "supaMemory";
-
 placeItems(accessibilitySettingsHeader, { menu: 11 });
 placeSections(accessibilitySettingsSections, { menu: 11 });
 placeItems(interactionSettingsHeader, { menu: INTERACTION_SETTINGS_MENU });
@@ -195,7 +177,6 @@ placeItems(allBasicParameterItems, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PAR
 placeSections(promptCacheSections, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_PARAMETERS_TAB });
 placeSections(promptSettingsSections, { menu: PROMPT_SETTINGS_MENU, tab: PROMPT_OTHERS_TAB });
 placeItems(memoryTopItems, { menu: MEMORY_SETTINGS_MENU });
-placeItems(memorySupaMemoryItems, { menu: MEMORY_SETTINGS_MENU, available: supaMemoryBranch });
 placeSections(memorySettingsSections, { menu: MEMORY_SETTINGS_MENU });
 // Rendered under the emotion method's select, which gates nothing.
 placeItems(voiceSettingsItems, { menu: VOICE_SETTINGS_MENU });

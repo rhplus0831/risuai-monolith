@@ -1181,10 +1181,6 @@ export function createResourceStore(options: {
             "octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ? AND json_type(data, '$.card') = 'object'",
     );
     const selectRecordBytes = db.prepare("SELECT octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?");
-    // One setting, without parsing its whole section in JavaScript.
-    const selectMemoryAlgorithm = db.prepare(
-        "SELECT json_extract(data, '$.memoryAlgorithmType') AS algorithm FROM resources WHERE kind = ? AND id = ?",
-    );
     const insert = db.prepare(
         "INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES (?, ?, 1, ?, ?) " +
             "ON CONFLICT (kind, id) DO NOTHING",
@@ -1822,8 +1818,7 @@ export function createResourceStore(options: {
     );
     const checkpointTables = createCheckpointTables(db, { token, parse: parseToken }, memoryTables.rows);
     const chatTables = createChatTables(db, { token, parse: parseToken }, guard, {
-        projectsChat: (chatSeq, modeAfter) =>
-            projectsMode(modeAfter, legacyStructuredMemorySelected()) && memoryTables.hasEvents(chatSeq),
+        projectsChat: (chatSeq, modeAfter) => projectsMode(modeAfter) && memoryTables.hasEvents(chatSeq),
         beforeChatLoss: options.beforeChatLoss,
     });
     db.exec("BEGIN IMMEDIATE");
@@ -2078,27 +2073,15 @@ export function createResourceStore(options: {
         return { pinned, bytes };
     }
 
-    /** The global fallback for projection, captured once per read operation. */
-    function legacyStructuredMemorySelected(): boolean {
-        const row = selectMemoryAlgorithm.get(RESOURCE_KIND.ui, SINGLETON_RESOURCE_ID) as
-            { algorithm: unknown } | undefined;
-        return row?.algorithm === STRUCTURED_MEMORY_ALGORITHM;
-    }
-
-    /** Whether a chat's mode selects Structured Memory under this read's captured global fallback. */
-    function projectsMode(memoryMode: unknown, legacyStructured: boolean): boolean {
-        return (
-            chatMemoryAlgorithm(
-                { memoryAlgorithmType: legacyStructured ? STRUCTURED_MEMORY_ALGORITHM : undefined },
-                { memoryMode },
-            ) === STRUCTURED_MEMORY_ALGORITHM
-        );
+    /** Whether a chat's stored mode selects Structured Memory. */
+    function projectsMode(memoryMode: unknown): boolean {
+        return chatMemoryAlgorithm({ memoryMode }) === STRUCTURED_MEMORY_ALGORITHM;
     }
 
     /** One stored mode, without loading messages or parsing the whole metadata in JavaScript. */
-    function storedChatProjects(characterId: string, chatId: string, legacyStructured: boolean): boolean {
+    function storedChatProjects(characterId: string, chatId: string): boolean {
         const row = selectChatMemoryMode.get(characterId, chatId) as { memoryMode: unknown } | undefined;
-        return row !== undefined && projectsMode(row.memoryMode, legacyStructured);
+        return row !== undefined && projectsMode(row.memoryMode);
     }
 
     /** Whether a read asks to overlay projections and has whole chats to answer. */
@@ -2132,9 +2115,9 @@ export function createResourceStore(options: {
      * and leaves it as stored when that is null. A projection that throws leaves the chat as stored too: a
      * malformed record must not fail a chat read.
      */
-    function overlayMemoryProjection(chat: ChatRead, legacyStructured: boolean) {
+    function overlayMemoryProjection(chat: ChatRead) {
         const seq = chat.revision === null ? undefined : parseToken(chat.revision)?.seq;
-        if (seq === undefined || !chat.data || !projectsMode(chat.data.memoryMode, legacyStructured)) {
+        if (seq === undefined || !chat.data || !projectsMode(chat.data.memoryMode)) {
             return;
         }
         try {
@@ -2155,7 +2138,6 @@ export function createResourceStore(options: {
         refs: readonly { kind: ResourceKind; id: string }[],
         options: ReadRefsOptions,
         overlaying = overlaysMemoryProjection(options),
-        legacyStructured = overlaying && legacyStructuredMemorySelected(),
     ): ResourceReadRefsResult & Required<Pick<ResourceReadRefsResult, "chats" | "chatCollections">> {
         const items = refs.map(({ kind, id }) => {
             assertKind(kind);
@@ -2166,7 +2148,7 @@ export function createResourceStore(options: {
         const chats = (options.chats ?? []).map(({ characterId, id }) => {
             const chat = readChatOrMissing(characterId, id);
             if (overlaying) {
-                overlayMemoryProjection(chat, legacyStructured);
+                overlayMemoryProjection(chat);
             }
             return chat;
         });
@@ -2189,7 +2171,7 @@ export function createResourceStore(options: {
             const collection = chatTables.readCollection(characterId);
             if (overlaying) {
                 for (const chat of collection?.chats ?? []) {
-                    overlayMemoryProjection(chat, legacyStructured);
+                    overlayMemoryProjection(chat);
                 }
             }
             return { characterId, order: collection?.order ?? null, chats: collection?.chats ?? [] };
@@ -3268,11 +3250,10 @@ export function createResourceStore(options: {
                 if (stored === null) {
                     return null;
                 }
-                const legacyStructured = legacyStructuredMemorySelected();
-                if (!storedChatProjects(characterId, chatId, legacyStructured)) {
+                if (!storedChatProjects(characterId, chatId)) {
                     return { revision: null, data: null };
                 }
-                if (memoryTables.chatEventBytes(characterId, chatId, legacyStructured) > maxEventBytes) {
+                if (memoryTables.chatEventBytes(characterId, chatId) > maxEventBytes) {
                     return "tooLarge";
                 }
                 const seq = parseToken(stored)!.seq;
@@ -3281,12 +3262,12 @@ export function createResourceStore(options: {
             },
             /**
              * Per ref, in order, the memory revision of a chat a whole read projects
-             * (`memoryTables.readProjectionRevisions`). The global fallback is read once for the call;
-             * each ref resolves its stored mode, and another algorithm answers null.
+             * (`memoryTables.readProjectionRevisions`). Each ref resolves its stored mode, and
+             * another algorithm answers null.
              */
             readProjectionRevisions(refs: readonly MemoryChatRef[]): (string | null)[] {
                 assertOpen();
-                return memoryTables.readProjectionRevisions(refs, legacyStructuredMemorySelected());
+                return memoryTables.readProjectionRevisions(refs);
             },
             /**
              * The health entries of each chat's live records (`memoryTables.readHealth`), in request order,
@@ -3411,14 +3392,14 @@ export function createResourceStore(options: {
                     });
                 },
                 /**
-                 * A run locks generation only while this chat's stored mode and global fallback select
-                 * Structured Memory. Switching its algorithm away releases its lock without deleting the run.
+                 * A run locks generation only while this chat's stored mode selects Structured Memory.
+                 * Switching its algorithm away releases its lock without deleting the run.
                  */
                 rebuilding(characterId: string, chatId: string): boolean {
                     assertOpen();
                     return (
                         memoryTables.rebuild.status(characterId, chatId) !== null &&
-                        storedChatProjects(characterId, chatId, legacyStructuredMemorySelected())
+                        storedChatProjects(characterId, chatId)
                     );
                 },
                 /** Commits the run's `changes` whole and ends it, in one transaction; answers the live token. */
@@ -3548,9 +3529,8 @@ export function createResourceStore(options: {
             if (options.chats) {
                 const whole = chatTables.readAll();
                 if (options.memoryProjection) {
-                    const legacyStructured = legacyStructuredMemorySelected();
                     for (const chat of whole.chats) {
-                        overlayMemoryProjection(chat, legacyStructured);
+                        overlayMemoryProjection(chat);
                     }
                 }
                 return { epoch, cursor: cursor(), kinds: result, ...whole };
@@ -3623,7 +3603,6 @@ export function createResourceStore(options: {
                 chatSummaries = [],
             } = options;
             const overlaying = overlaysMemoryProjection(options);
-            const legacyStructured = overlaying && legacyStructuredMemorySelected();
             let charged = 0;
             const windowPlans = new Map<object, ReturnType<typeof chatTables.planWindow>>();
             const groups: ReadGroup[] = [];
@@ -3652,7 +3631,7 @@ export function createResourceStore(options: {
                     null,
                     () =>
                         chatTables.chatBytes(characterId, id) +
-                        (overlaying ? memoryTables.chatEventBytes(characterId, id, legacyStructured) : 0),
+                        (overlaying ? memoryTables.chatEventBytes(characterId, id) : 0),
                 ),
             );
             const namedSummaryGroups = chatSummaries.map(({ characterId, id }) =>
@@ -3671,7 +3650,7 @@ export function createResourceStore(options: {
                     characterId,
                     () =>
                         chatTables.collectionBytes(characterId) +
-                        (overlaying ? memoryTables.characterEventBytes(characterId, legacyStructured) : 0),
+                        (overlaying ? memoryTables.characterEventBytes(characterId) : 0),
                 ),
             );
             const summaryGroups = chatSummaryCollections.map((characterId) =>
@@ -3708,7 +3687,6 @@ export function createResourceStore(options: {
                     chatSummaryCollections: servedSummaries,
                 },
                 overlaying,
-                legacyStructured,
             );
             if (options.chatWindows !== undefined)
                 read.chatWindows = servedWindows.map((request) => windowPlans.get(request)!.read());

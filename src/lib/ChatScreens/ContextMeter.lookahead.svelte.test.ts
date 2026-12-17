@@ -32,6 +32,7 @@ import {
     loadChatWindow,
     patchMessage,
     seedChats,
+    setChatMeta,
     takeChatWork,
     type ChatRef,
 } from "src/ts/storage/chatStore.svelte";
@@ -331,10 +332,10 @@ describe("the displacement estimate", () => {
         );
     });
 
-    it("stands down the displacement estimate when Structured Memory is selected even with every legacy flag off", async () => {
+    it("stands down the displacement estimate when Structured Memory is selected on the chat", async () => {
         autoCount = byLength;
         installEstimate(QUEUE);
-        settings.ui.memoryAlgorithmType = "structuredMemory";
+        setChatMeta(bound, { memoryMode: "structuredMemory" });
         const props = render({ draft: "d".repeat(10) });
         await vi.advanceTimersByTimeAsync(400);
         await settle();
@@ -345,8 +346,8 @@ describe("the displacement estimate", () => {
         props.draft = "changed draft";
         await vi.advanceTimersByTimeAsync(400);
         expect(texts()).toEqual([]);
-        // The same report is otherwise eligible; changing the algorithm releases the estimate.
-        settings.ui.memoryAlgorithmType = "none";
+        // The same report is otherwise eligible; clearing the chat's memory mode releases the estimate.
+        setChatMeta(bound, {}, ["memoryMode"]);
         await settle();
         expect(texts()).toEqual([REPLY, "changed draft"]);
         expect(suffix()).not.toBeNull();
@@ -717,12 +718,11 @@ describe("the displacement estimate", () => {
         props.generating = false;
         await shownAgain();
 
-        settings.memoryTranslateMedia.hypaV3 = true;
+        setChatMeta(bound, { memoryMode: "hypaV3" });
         await hidden();
-        settings.memoryTranslateMedia.hypaV3 = false;
-        settings.memoryTranslateMedia.supaModelType = "subModel";
+        setChatMeta(bound, { memoryMode: "structuredMemory" });
         await hidden();
-        settings.memoryTranslateMedia.supaModelType = "none";
+        setChatMeta(bound, {}, ["memoryMode"]);
         await shownAgain();
 
         settings.providers.presetChain = "Prompt One, Other";
