@@ -497,17 +497,8 @@ export async function runRateCase(testCase: RateCase): Promise<RateResult> {
         };
         const ui = (await (await api("/api/resources/ui/main")).json()) as {
             epoch: string;
-            revision: string;
-            data: Record<string, unknown>;
         };
         epoch = ui.epoch;
-        await api("/api/resources/ui/main", {
-            method: "PUT",
-            body: JSON.stringify({
-                baseRevision: ui.revision,
-                data: { ...ui.data, memoryAlgorithmType: "structuredMemory" },
-            }),
-        });
         const owner = await api("/api/resources/characters/c", {
             method: "PUT",
             body: JSON.stringify({
@@ -533,6 +524,7 @@ export async function runRateCase(testCase: RateCase): Promise<RateResult> {
                                 chat: {
                                     id: chatId,
                                     name: chatId,
+                                    memoryMode: "structuredMemory",
                                     message: [{ chatId: "m1", role: "user", data: "Hello" }],
                                 },
                             },

@@ -125,7 +125,7 @@ export const languageEnglish = {
         group: "OOC sessions are not available for group chats.",
         busy: "Wait for this chat to finish generating before asking in the OOC session.",
         inFlight: "An OOC session question is already in progress. Stop it or wait for it to finish.",
-        binding: "Choose this chat's prompt preset, model preset, and persona before asking in the OOC session.",
+        binding: "Complete this chat's required settings before asking in the OOC session.",
         loreOrphans: "Resolve this chat's orphaned lore overrides before asking in the OOC session.",
         characterVersionGone:
             "The character version this chat uses was deleted. Switch the chat to another version before asking in the OOC session.",
@@ -2670,7 +2670,7 @@ export const languageEnglish = {
         },
     },
     chatBinding: {
-        refused: "This chat cannot be sent until its model preset, prompt preset, and persona are set.",
+        refused: "This chat cannot be sent until its required settings are complete.",
         fields: {
             modelPresetId: "Model preset",
             promptPresetId: "Prompt preset",
@@ -2901,7 +2901,7 @@ export const languageEnglish = {
         notes: [
             "Text is sent verbatim; CBS such as {{user}} is not evaluated.",
             "Memory and emotion replies are parsed (JSON or a single word), so rules on those requests can break them.",
-            "Fixed summarization models are not treated as Memory requests and do not receive inserted prompts.",
+            "Local summarization models are not treated as Memory requests and do not receive inserted prompts.",
             "Only chat replies reserve context budget for inserted text; other requests may exceed the context limit.",
             "Additional parameters and request-rewriting plugins run after prompt insertion.",
         ],

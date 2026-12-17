@@ -232,14 +232,16 @@ describe("ChatBindingDialog", () => {
             ok: false,
             problems: [{ field: "memoryMode", reason: "unset" }],
         });
-        expect(chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }])).toBe(
-            `${strings.refused}\n${strings.fields.memoryMode}: ${strings.unset}`,
-        );
+        const enRefusal = chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }]);
+        expect(enRefusal).toBe(`${strings.refused}\n${strings.fields.memoryMode}: ${strings.unset}`);
+        expect(enRefusal).not.toMatch(/model preset|prompt preset|persona/i);
         try {
             await changeLanguage("ko");
-            expect(chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }])).toBe(
+            const koRefusal = chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }]);
+            expect(koRefusal).toBe(
                 `${language.chatBinding.refused}\n${language.chatBinding.fields.memoryMode}: ${language.chatBinding.unset}`,
             );
+            expect(koRefusal).not.toMatch(/모델 프리셋|프롬프트 프리셋|페르소나/);
         } finally {
             await changeLanguage("en");
         }

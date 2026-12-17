@@ -337,7 +337,12 @@ try {
                             ...hypaV3Presets.data.items,
                             createHypaV3Preset(
                                 "Matrix memory",
-                                { budgetMode: "ratio", summarizationPrompt: "Summarize this." },
+                                {
+                                    budgetMode: "ratio",
+                                    recentMemoryRatio: 1,
+                                    similarMemoryRatio: 0,
+                                    summarizationPrompt: "Summarize this.",
+                                },
                                 memPresetId,
                             ),
                         ],

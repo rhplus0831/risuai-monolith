@@ -14,7 +14,12 @@ import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { compareRevision } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { alertReloadNotice } from "../alert";
-import { chatBinding, chatContextIds } from "../storage/chatBinding.svelte";
+import {
+    chatBinding,
+    chatBindingProblems,
+    chatBindingRefusalText,
+    chatContextIds,
+} from "../storage/chatBinding.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import {
     chatOwnerToken,
@@ -268,6 +273,12 @@ function problem(
     return problemWithMessage(state, kind, status, exchangeId, language.ooc[kind]);
 }
 
+function bindingProblem(state: OocSessionState, ref: ChatRef, exchangeId?: string): OocActionResult {
+    const problems = chatBindingProblems(chatBinding(ref));
+    const message = problems.length ? chatBindingRefusalText(problems) : language.ooc.binding;
+    return problemWithMessage(state, "binding", "refused", exchangeId, message);
+}
+
 function problemWithMessage(
     state: OocSessionState,
     kind: OocErrorKind,
@@ -363,7 +374,11 @@ async function runQuestion(
         if (flight.controller.signal.aborted) return problem(state, "stopped", "failed", flight.exchangeId);
         if (!sameChat(ref, owner) || !findChat(ref)) return problem(state, "chatGone", "refused", retryId);
         const refusal = guard(ref, flight);
-        if (refusal) return problem(state, refusal, "refused", retryId);
+        if (refusal) {
+            return refusal === "binding"
+                ? bindingProblem(state, ref, retryId)
+                : problem(state, refusal, "refused", retryId);
+        }
         const chat = findChat(ref)!;
 
         if ("exchangeId" in input) {
@@ -462,7 +477,7 @@ async function answerQuestion(
     let response: Promise<requestDataResponse> | undefined;
     try {
         const binding = chatBinding(ref);
-        if (!binding?.ok) return problem(state, "binding", "refused", id);
+        if (!binding?.ok) return bindingProblem(state, ref, id);
         const scope = chatContextIds(binding.ids);
         const epoch = getResourceEpoch();
         if (epoch) {

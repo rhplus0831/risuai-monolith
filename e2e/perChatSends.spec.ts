@@ -150,7 +150,7 @@ test.afterEach(async () => {
     undoSeed = null;
 });
 
-/** Seeds chats A/B, a separate SupaMemory character and prompt preset, and the mock provider. */
+/** Seeds chats A/B, a separate HypaV3 memory character and prompt preset, and the mock provider. */
 async function seed(s: Session) {
     await s.open();
     // Settle boot's writes and leave the app so its save loop cannot race the API seed revisions.
@@ -262,7 +262,12 @@ async function seed(s: Session) {
                             ...hypaV3Presets.data.items,
                             createHypaV3Preset(
                                 "Held memory",
-                                { budgetMode: "ratio", summarizationPrompt: MEMORY_SUMMARY_MARKER },
+                                {
+                                    budgetMode: "ratio",
+                                    recentMemoryRatio: 1,
+                                    similarMemoryRatio: 0,
+                                    summarizationPrompt: MEMORY_SUMMARY_MARKER,
+                                },
                                 memoryPresetId,
                             ),
                         ],

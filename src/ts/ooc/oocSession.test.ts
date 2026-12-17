@@ -70,6 +70,7 @@ function deferred<T>() {
 async function load() {
     return {
         ooc: await import("./oocSession.svelte"),
+        binding: await import("../storage/chatBinding.svelte"),
         chat: await import("../storage/chatStore.svelte"),
         selection: await import("../storage/selection.svelte"),
         sends: await import("../process/localSends"),
@@ -326,6 +327,29 @@ describe("OOC questions", () => {
             }
         },
     );
+
+    it("surfaces the memoryMode problem when OOC is blocked only by an unset memory mode", async () => {
+        seed({
+            oocSegment: { id: "current", anchorMessageId: "newest" },
+            oocLog: { retry: exchange("retry") },
+            memoryEnabled: true,
+        });
+        const expected = m.binding.chatBindingRefusalText([{ field: "memoryMode", reason: "unset" }]);
+        expect(expected).toContain("Memory mode: not set");
+        expect(expected).not.toMatch(/model preset|prompt preset|persona/i);
+        expect(await m.ooc.askOoc(ref, "Blocked question")).toMatchObject({
+            status: "refused",
+            error: { kind: "binding", message: expected },
+        });
+        expect(await m.ooc.retryOoc(ref, "retry")).toMatchObject({
+            status: "refused",
+            error: { kind: "binding", message: expected },
+        });
+        expect(io.job).not.toHaveBeenCalled();
+        expect(io.request).not.toHaveBeenCalled();
+        m.chat.setChatMeta(ref, { memoryMode: "hypaV3" });
+        expect(await m.ooc.askOoc(ref, "Unblocked question")).toMatchObject({ status: "done" });
+    });
 
     it("reserves each chat during an answer while allowing an independent chat to ask", async () => {
         const answer = deferred<requestDataResponse>();
