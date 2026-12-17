@@ -2185,3 +2185,176 @@ it.each([false, true])(
         expect(io.runInputHook).not.toHaveBeenCalled();
     },
 );
+
+function stubTextareaLayout(charsPerLine?: () => number) {
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!.get!;
+    const scrollHeight = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (
+        this: Element,
+    ) {
+        if (!(this instanceof HTMLTextAreaElement)) return originalScrollHeight.call(this);
+        if (this.closest(".hidden")) return 0;
+        const limit = charsPerLine?.();
+        const lines = this.value
+            .split("\n")
+            .reduce((total, line) => total + (limit ? Math.max(1, Math.ceil(line.length / limit)) : 1), 0);
+        return 16 + Math.max(1, lines) * 28;
+    });
+    onTestFinished(() => scrollHeight.mockRestore());
+    return { scrollHeight };
+}
+
+it("resizes the main and translation composers after journal restore, home navigation, and chat switches", async () => {
+    stubTextareaLayout();
+    const ui = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { selectCharacter, selection } = await import("src/ts/storage/selection.svelte");
+    settings.memoryTranslateMedia.useAutoTranslateInput = true;
+    flushSync();
+
+    const multiMain = "line 1\nline 2\nline 3";
+    const multiTranslate = "번역 1\n번역 2\n번역 3";
+    const translateBox = () => ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+    const sendButton = () => ui.target.querySelector<HTMLButtonElement>(".button-icon-send")!;
+
+    ui.type(multiMain);
+    translateBox().value = multiTranslate;
+    translateBox().dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(ui.input().style.height).toBe("100px");
+    expect(translateBox().style.height).toBe("100px");
+
+    // Returning from Settings/Grid unmounts the screen and restores drafts asynchronously from the journal.
+    await ui.remount();
+    await until(() => ui.input().value === multiMain && translateBox().value === multiTranslate);
+    await tick();
+    flushSync();
+    expect(ui.input().style.height).toBe("100px");
+    expect(sendButton().style.height).toBe("100px");
+    expect(translateBox().style.height).toBe("100px");
+
+    // Returning from Home remounts the textarea while `switchTo` restores the in-memory draft.
+    selectCharacter(null);
+    flushSync();
+    expect(ui.target.querySelector("textarea.text-input-area")).toBeNull();
+    selectCharacter("c");
+    selection.chatOpen = true;
+    flushSync();
+    await tick();
+    flushSync();
+    expect(ui.input().value).toBe(multiMain);
+    expect(ui.input().style.height).toBe("100px");
+    expect(translateBox().value).toBe(multiTranslate);
+    expect(translateBox().style.height).toBe("100px");
+
+    // Closing the chat to `ClosedChatScreen` and reopening keeps the same `chatKey` while remounting the textarea.
+    selection.chatOpen = false;
+    flushSync();
+    expect(ui.target.querySelector("textarea.text-input-area")).toBeNull();
+    selection.chatOpen = true;
+    flushSync();
+    await tick();
+    flushSync();
+    expect(ui.input().value).toBe(multiMain);
+    expect(ui.input().style.height).toBe("100px");
+    expect(translateBox().value).toBe(multiTranslate);
+    expect(translateBox().style.height).toBe("100px");
+
+    // Switching between already-loaded chats keeps the textarea mounted; heights must follow each chat's draft.
+    selectChat("c", "b");
+    flushSync();
+    await until(() => ui.input().value === "B from a previous page");
+    await tick();
+    flushSync();
+    expect(ui.input().style.height).toBe("44px");
+    expect(translateBox().style.height).toBe("44px");
+
+    selectChat("c", "a");
+    flushSync();
+    await tick();
+    flushSync();
+    expect(ui.input().value).toBe(multiMain);
+    expect(ui.input().style.height).toBe("100px");
+    expect(translateBox().value).toBe(multiTranslate);
+    expect(translateBox().style.height).toBe("100px");
+});
+
+it("resizes the main composer when a failed send is restored without new input", async () => {
+    stubTextareaLayout();
+    const ui = await mountComposer();
+    const multiMain = "first line\nsecond line\nthird line";
+    let refuse!: (error: Error) => void;
+    io.createJob.mockImplementationOnce(
+        () =>
+            new Promise((_, reject) => {
+                refuse = reject;
+            }),
+    );
+
+    ui.type(multiMain);
+    expect(ui.input().style.height).toBe("100px");
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    await until(() => io.createJob.mock.calls.length === 1);
+    await tick();
+    flushSync();
+    expect(ui.input().value).toBe("");
+    expect(ui.input().style.height).toBe("44px");
+
+    refuse(new Error("network down"));
+    await until(() => ui.input().value === multiMain);
+    await tick();
+    flushSync();
+    expect(ui.input().style.height).toBe("100px");
+});
+
+it("re-measures wrapped composer text when the textarea width changes", async () => {
+    let width = 600;
+    let charsPerLine = 30;
+    const { scrollHeight } = stubTextareaLayout(() => charsPerLine);
+    const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth")!.get!;
+    const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (
+        this: HTMLElement,
+    ) {
+        if (this instanceof HTMLTextAreaElement) return width;
+        return originalClientWidth.call(this);
+    });
+    onTestFinished(() => clientWidth.mockRestore());
+
+    const observers: { target: Element; callback: ResizeObserverCallback }[] = [];
+    vi.stubGlobal(
+        "ResizeObserver",
+        class {
+            callback: ResizeObserverCallback;
+            constructor(callback: ResizeObserverCallback) {
+                this.callback = callback;
+            }
+            observe(target: Element) {
+                observers.push({ target, callback: this.callback });
+            }
+            disconnect() {}
+        },
+    );
+    onTestFinished(() => {
+        vi.unstubAllGlobals();
+    });
+
+    const ui = await mountComposer();
+    ui.type("a".repeat(25));
+    await tick();
+    flushSync();
+    expect(ui.input().style.height).toBe("44px");
+
+    width = 300;
+    charsPerLine = 10;
+    for (const entry of observers) {
+        if (entry.target === ui.input()) entry.callback([], {} as ResizeObserver);
+    }
+    flushSync();
+    expect(ui.input().style.height).toBe("100px");
+
+    // A height-only ResizeObserver notification (unchanged width) must not re-measure or loop.
+    scrollHeight.mockClear();
+    for (const entry of observers) {
+        if (entry.target === ui.input()) entry.callback([], {} as ResizeObserver);
+    }
+    expect(scrollHeight).not.toHaveBeenCalled();
+});

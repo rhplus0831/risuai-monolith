@@ -1080,7 +1080,6 @@
             if (result?.type === "text")
                 inputTranslation.appendFile(key, draft, `{{file::${result.name}::${result.data}}}`);
         }
-        updateInputSizeAll();
     }
 
     /** A whole draft snapshot may replace only an entirely empty composer; ordinary sends need only the main box. */
@@ -1536,7 +1535,6 @@
         inputTranslation.consume(draft, snapshot);
         rerollHistory.clear(ref);
         // The send is admitted without another await after the input is consumed.
-        void sleep(10).then(updateInputSizeAll);
         return sendConsumed(continueResponse, ref, serverInput);
     }
 
@@ -1629,7 +1627,6 @@
         }
         inputTranslation.consume(draft, snapshot);
         rerollHistory.clear(ref);
-        void sleep(10).then(updateInputSizeAll);
         return sendConsumed(false, ref, serverInput);
     }
 
@@ -2288,41 +2285,78 @@
     let inputDraftEle: HTMLTextAreaElement = $state();
     let draftCardEle: HTMLElement = $state();
 
-    function updateInputSizeAll() {
-        updateInputSize();
-        updateInputTranslateSize();
-        if (inputDraftEle) {
-            inputDraftEle.style.height = "0";
-            inputDraftHeight = inputDraftEle.scrollHeight + "px";
-            inputDraftEle.style.height = inputDraftHeight;
+    function resizeTextarea(el: HTMLTextAreaElement): string {
+        const scrollTop = el.scrollTop;
+        el.style.height = "0";
+        const height = el.scrollHeight + "px";
+        el.style.height = height;
+        el.scrollTop = scrollTop;
+        return height;
+    }
+
+    function updateInputDraftSize() {
+        if (inputDraftEle && draftCardShown) {
+            inputDraftHeight = resizeTextarea(inputDraftEle);
         }
     }
 
     function updateInputTranslateSize() {
         if (inputTranslateEle) {
-            inputTranslateEle.style.height = "0";
-            inputTranslateHeight = inputTranslateEle.scrollHeight + "px";
-            inputTranslateEle.style.height = inputTranslateHeight;
-        }
-    }
-    function updateInputSize() {
-        if (inputEle) {
-            inputEle.style.height = "0";
-            inputHeight = inputEle.scrollHeight + "px";
-            inputEle.style.height = inputHeight;
+            inputTranslateHeight = resizeTextarea(inputTranslateEle);
         }
     }
 
-    $effect.pre(() => {
-        updateInputSizeAll();
+    function updateInputSize() {
+        if (inputEle) {
+            inputHeight = resizeTextarea(inputEle);
+        }
+    }
+
+    function scheduleTextareaResize(el: HTMLTextAreaElement | null | undefined, resize: () => void) {
+        if (!el) return;
+        let active = true;
+        void tick().then(() => {
+            if (active) resize();
+        });
+        return () => {
+            active = false;
+        };
+    }
+
+    function observeTextareaWidth(el: HTMLTextAreaElement | null | undefined, resize: () => void) {
+        if (!el || typeof ResizeObserver === "undefined") return;
+        let lastWidth = el.clientWidth;
+        const observer = new ResizeObserver(() => {
+            const width = el.clientWidth;
+            if (width === lastWidth) return;
+            lastWidth = width;
+            if (width > 0) resize();
+        });
+        observer.observe(el);
+        return () => observer.disconnect();
+    }
+
+    // Measure after Svelte flushes `bind:value` into the DOM, so restored or switched drafts resize
+    // without waiting for user input.
+    $effect(() => {
+        composer.input;
+        return scheduleTextareaResize(inputEle, updateInputSize);
+    });
+    $effect(() => {
+        composer.translate;
+        return scheduleTextareaResize(inputTranslateEle, updateInputTranslateSize);
     });
     $effect(() => {
         composer.draft;
         showDraft;
         // A hidden card measures no height.
-        draftCardShown;
-        void tick().then(updateInputSizeAll);
+        if (!draftCardShown) return;
+        return scheduleTextareaResize(inputDraftEle, updateInputDraftSize);
     });
+    // Re-measure when layout changes (sidebar toggle, window or chat-width resize) alter line wrapping.
+    $effect(() => observeTextareaWidth(inputEle, updateInputSize));
+    $effect(() => observeTextareaWidth(inputTranslateEle, updateInputTranslateSize));
+    $effect(() => observeTextareaWidth(inputDraftEle, updateInputDraftSize));
     $effect(() => {
         // An unmounted textarea may never report its blur.
         if (!inputDraftEle) draftFocused = false;
@@ -2846,7 +2880,7 @@
                                             },
                                             reroll,
                                         })}
-                                    oninput={updateInputSizeAll}
+                                    oninput={updateInputDraftSize}
                                     placeholder={draftRunning
                                         ? language.inputHooks.runningDraft
                                         : language.inputHooks.draftPlaceholder}
@@ -2927,7 +2961,7 @@
                             }
                         }}
                         oninput={() => {
-                            updateInputSizeAll();
+                            updateInputSize();
                             inputTranslation.run(false);
                         }}
                         style:height={inputHeight}></textarea>
@@ -3286,7 +3320,7 @@
                                 reroll,
                             })}
                         oninput={() => {
-                            updateInputSizeAll();
+                            updateInputTranslateSize();
                             inputTranslation.run(true);
                         }}
                         placeholder={language.enterMessageForTranslateToEnglish}
@@ -3343,7 +3377,6 @@
                                 class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared"
                                 onclick={() => {
                                     composer.removeFileAt(i);
-                                    updateInputSizeAll();
                                 }}
                             >
                                 <XIcon size={18} />
@@ -3369,7 +3402,6 @@
                                 composer,
                                 `<span class='notranslate' translate='no'>{{${fileType}::${additionalAsset[0]}}}</span> *${additionalAsset[0]} added*`,
                             );
-                            updateInputSizeAll();
                         }}
                     />
                 </div>
