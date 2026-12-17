@@ -1,5 +1,6 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { LLMTokenizer } from "../../../shared/llm.ts";
 import type { ChatPromptSnapshotsResponse, PromptSnapshotRecord } from "../../../shared/promptSnapshots.ts";
 import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
@@ -608,5 +609,139 @@ describe("PromptCacheInspectorModal", () => {
         );
         await flushAsync();
         expect(targetAmbiguous.querySelector("[data-inspector-target-missing]")).not.toBeNull();
+    });
+
+    it("shows dynamic-slot cache preservation badges in overview rows and side-by-side in the diff tab", async () => {
+        const makeRec = (
+            id: string,
+            messageIndex: number,
+            cachePlacement: PromptSnapshotRecord["cachePlacement"],
+        ): PromptSnapshotRecord => ({
+            id,
+            requestId: id,
+            jobId: `job-${id}`,
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: `m-${id}`,
+            messageIndex,
+            replyPreview: `Reply ${id}`,
+            modelId: "gemini-3.6-flash",
+            provider: "GoogleCloud",
+            endpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent",
+            createdAt: messageIndex * 10_000,
+            usage: {
+                inputTokens: 5_000,
+                uncachedInputTokens: 2_000,
+                cacheReadTokens: 3_000,
+                outputTokens: 120,
+                totalTokens: 5_120,
+                calls: 1,
+                source: "provider",
+            },
+            cost: null,
+            cachePlacement,
+            hasWireBody: true,
+            wireBodyBytes: 120,
+            truncated: false,
+            wireBody: JSON.stringify({
+                systemInstruction: { parts: [{ text: "Static system" }] },
+                contents: [{ role: "user", parts: [{ text: `Turn ${id}` }] }],
+            }),
+        });
+
+        const legacyRec = makeRec("legacy", 1, null);
+        const unsplitRec = makeRec("unsplit", 3, {
+            preservation: "none",
+            memory: { placement: { action: "unsplit" }, dynamicTokens: 0 },
+        });
+        const dynamicRec = makeRec("dynamic", 5, {
+            preservation: "dynamic",
+            memory: {
+                placement: { action: "reused", staged: true, midTermIncluded: true },
+                dynamicTokens: 420,
+            },
+            lore: { mode: "split", card: 300, retained: 0, tail: 180 },
+        });
+
+        mockList.mockResolvedValue({
+            chaId: "char-1",
+            chatId: "chat-1",
+            items: [{ ...legacyRec }, { ...unsplitRec }, { ...dynamicRec }],
+            totals: {
+                turns: 3,
+                turnsWithUsage: 3,
+                turnsWithSnapshot: 3,
+                inputTokens: 15_000,
+                uncachedInputTokens: 6_000,
+                cacheReadTokens: 9_000,
+                cacheWriteTokens: 0,
+                outputTokens: 360,
+                reasoningTokens: 0,
+                totalTokens: 15_360,
+                totalUsd: 0,
+                savedUsd: 0,
+                avgCacheHitRate: 0.6,
+            },
+        });
+        mockRead.mockImplementation(async (id) =>
+            id === "legacy" ? legacyRec : id === "unsplit" ? unsplitRec : id === "dynamic" ? dynamicRec : null,
+        );
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+        mockCountTokensBatch.mockResolvedValue([200, 100]);
+
+        const target = document.createElement("div");
+        document.body.appendChild(target);
+        mounted.push(
+            mount(PromptCacheInspectorModal, {
+                target,
+                props: { request: { chatRef: { chaId: "char-1", chatId: "chat-1" }, tab: "overview" } },
+            }),
+        );
+        await flushAsync();
+
+        // Overview table renders badges for known preservation states and omits them on legacy rows.
+        const overviewBadges = [...target.querySelectorAll<HTMLElement>("[data-overview-preservation]")];
+        expect(overviewBadges.map((el) => el.dataset.overviewPreservation)).toEqual(["dynamic", "none"]);
+        expect(overviewBadges[0].textContent?.trim()).toBe("Dynamic");
+        expect(overviewBadges[0].getAttribute("title")).toContain("Reused");
+        expect(overviewBadges[0].getAttribute("title")).toContain("Keyword entries separated");
+        expect(overviewBadges[1].textContent?.trim()).toBe("Not attempted");
+        expect(overviewBadges[1].getAttribute("title")).toContain("Combined card");
+
+        // Switch to Diff tab: compares baseline (`unsplit`) -> target (`dynamic`).
+        target.querySelector<HTMLButtonElement>('[data-inspector-tab="diff"]')!.click();
+        await flushAsync();
+
+        const baselineStrip = target.querySelector<HTMLElement>('[data-inspector-preservation="baseline"]');
+        const targetStrip = target.querySelector<HTMLElement>('[data-inspector-preservation="target"]');
+        expect(baselineStrip?.dataset.preservationState).toBe("none");
+        expect(baselineStrip?.textContent).toContain("Not attempted");
+        expect(baselineStrip?.textContent).toContain("Combined card");
+        expect(baselineStrip?.textContent).toContain("Cache mode off");
+
+        expect(targetStrip?.dataset.preservationState).toBe("dynamic");
+        expect(targetStrip?.textContent).toContain("Dynamic slot used");
+        expect(targetStrip?.textContent).toContain("Reused");
+        expect(targetStrip?.textContent).toContain("420 tokens");
+        expect(targetStrip?.textContent).toContain("Keyword entries separated");
+        expect(targetStrip?.textContent).toContain("180 tokens");
+
+        // Compare legacy (`null`) -> unsplit: legacy side explicitly shows Unavailable.
+        const targetSelect = target.querySelector<HTMLSelectElement>("[data-inspector-target-select]")!;
+        changeSelect(targetSelect, "unsplit");
+        await flushAsync();
+
+        const legacyBaselineStrip = target.querySelector<HTMLElement>('[data-inspector-preservation="baseline"]');
+        expect(legacyBaselineStrip?.dataset.preservationState).toBe("unavailable");
+        expect(legacyBaselineStrip?.textContent).toContain("Unavailable");
+
+        // Selecting a turn with no baseline omits the baseline preservation strip while keeping target visible.
+        changeSelect(targetSelect, "legacy");
+        await flushAsync();
+
+        expect(target.querySelector('[data-inspector-preservation="baseline"]')).toBeNull();
+        const legacyTargetStrip = target.querySelector<HTMLElement>('[data-inspector-preservation="target"]');
+        expect(legacyTargetStrip?.dataset.preservationState).toBe("unavailable");
+        expect(legacyTargetStrip?.textContent).toContain("Unavailable");
     });
 });

@@ -1,7 +1,8 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import type { Chat, Message } from "../../../shared/database.ts";
+import type { Chat, Message, MessageCandidate } from "../../../shared/database.ts";
 import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
 import {
+    extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
     PROMPT_SNAPSHOTS_PATH,
     type ChatPromptSnapshotsResponse,
@@ -39,9 +40,18 @@ function buildChatSnapshotsResponse(
 ): ChatPromptSnapshotsResponse {
     const messages = Array.isArray(chat?.message) ? chat.message : [];
     const messageById = new Map<string, { message: Message; index: number }>();
+    const candidateByRequestId = new Map<string, MessageCandidate>();
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
         if (msg?.chatId) messageById.set(msg.chatId, { message: msg, index: i });
+        if (msg?.role === "char" && Array.isArray(msg.candidates)) {
+            for (const cand of msg.candidates) {
+                const candReqId = cand?.generationInfo?.requestId;
+                if (candReqId && !candidateByRequestId.has(candReqId)) {
+                    candidateByRequestId.set(candReqId, cand);
+                }
+            }
+        }
     }
 
     const byRequestId = new Map<string, PromptSnapshotSummary>();
@@ -81,6 +91,13 @@ function buildChatSnapshotsResponse(
             const usage = gen?.usage ?? matchedSnap.usage;
             const modelId = matchedSnap.modelId ?? gen?.model ?? null;
             const cost = gen?.cost ?? matchedSnap.cost ?? calculateGenerationCost(modelId, usage) ?? null;
+            const exactRequestMatch = Boolean(gen?.requestId && matchedSnap.requestId === gen.requestId);
+            const uniqueLegacyMatch = !gen?.requestId && (!msgId || (byMessageId.get(msgId)?.length ?? 0) === 1);
+            const matchedContext =
+                exactRequestMatch || uniqueLegacyMatch
+                    ? gen?.context
+                    : candidateByRequestId.get(matchedSnap.requestId)?.generationInfo?.context;
+            const cachePlacement = extractPromptSnapshotCachePlacement(matchedContext);
             const entry: PromptSnapshotSummary = {
                 ...matchedSnap,
                 messageId: msgId ?? matchedSnap.messageId,
@@ -89,6 +106,7 @@ function buildChatSnapshotsResponse(
                 modelId,
                 usage,
                 cost,
+                cachePlacement,
             };
             items.push(entry);
             liveItems.push(entry);
@@ -96,6 +114,7 @@ function buildChatSnapshotsResponse(
             const usage = gen.usage ?? null;
             const modelId = gen.model ?? null;
             const cost = gen.cost ?? calculateGenerationCost(modelId, usage) ?? null;
+            const cachePlacement = extractPromptSnapshotCachePlacement(gen.context);
             const entry: PromptSnapshotSummary = {
                 id: gen.requestId ?? `msg:${msgId ?? i}`,
                 requestId: gen.requestId ?? `msg:${msgId ?? i}`,
@@ -111,6 +130,7 @@ function buildChatSnapshotsResponse(
                 createdAt: typeof msg.time === "number" && Number.isFinite(msg.time) ? msg.time : 0,
                 usage,
                 cost,
+                cachePlacement,
                 hasWireBody: false,
                 wireBodyBytes: 0,
                 truncated: false,
@@ -125,11 +145,14 @@ function buildChatSnapshotsResponse(
     for (const snap of snapshots) {
         if (includedRequestIds.has(snap.requestId)) continue;
         const live = snap.messageId ? messageById.get(snap.messageId) : undefined;
+        const matchedCandidate = candidateByRequestId.get(snap.requestId);
+        const cachePlacement = extractPromptSnapshotCachePlacement(matchedCandidate?.generationInfo?.context);
         items.push({
             ...snap,
             messageIndex: live?.index ?? null,
             replyPreview: live ? previewOf(live.message.data) : null,
             cost: snap.cost ?? calculateGenerationCost(snap.modelId, snap.usage) ?? null,
+            cachePlacement,
         });
     }
 

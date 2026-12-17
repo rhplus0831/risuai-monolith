@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ContextReport } from "../../../shared/contextReport.ts";
 import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
 import { parseGeminiUsageMetadata } from "../../../shared/llm/usage.ts";
 import {
+    extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
     PROMPT_SNAPSHOTS_PATH,
     type ChatPromptSnapshotsResponse,
@@ -261,6 +263,201 @@ describe("server/src/data/promptSnapshots", () => {
         const delRes = await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`, { method: "DELETE" });
         expect(delRes.status).toBe(204);
         expect(snapshots.get("req-turn-2")).toBeNull();
+
+        snapshots.close();
+    });
+
+    it("projects dynamic-slot cache preservation from live messages and reroll candidates without misattribution", async () => {
+        const baseReport = (overrides: Partial<ContextReport> = {}): ContextReport => ({
+            v: 1,
+            maxContext: 32_000,
+            maxResponse: 1_000,
+            input: 4_000,
+            sections: [{ kind: "history", tokens: 4_000 }],
+            adjustment: 0,
+            attributionExact: true,
+            history: { total: 4, kept: 4, totalUser: 2, keptUser: 2, droppedTokens: 0 },
+            lore: { budgetUsed: 200, budget: 2_000, rejectedCount: 0, rejectedTokens: 0, active: 2 },
+            tokenScope: "scope",
+            historyDigest: "digest",
+            ...overrides,
+        });
+
+        // Direct unit checks for extractPromptSnapshotCachePlacement edge cases.
+        expect(extractPromptSnapshotCachePlacement(undefined)).toBeNull();
+        expect(extractPromptSnapshotCachePlacement({ v: 99 })).toBeNull();
+        expect(
+            extractPromptSnapshotCachePlacement(
+                baseReport({
+                    memory: { kind: "structuredMemory", tokens: 500, coverage: "covered" },
+                }),
+            ),
+        ).toBeNull();
+        expect(
+            extractPromptSnapshotCachePlacement(
+                baseReport({
+                    memory: { kind: "structuredMemory", tokens: 500, dynamic: 180, coverage: "covered" },
+                }),
+            ),
+        ).toEqual({
+            preservation: "dynamic",
+            memory: { dynamicTokens: 180 },
+        });
+        expect(
+            extractPromptSnapshotCachePlacement(
+                baseReport({
+                    lore: {
+                        budgetUsed: 400,
+                        budget: 2_000,
+                        rejectedCount: 0,
+                        rejectedTokens: 0,
+                        active: 3,
+                        cache: { mode: "split", card: 200, retained: 0, tail: 150 },
+                    },
+                }),
+            ),
+        ).toEqual({
+            preservation: "dynamic",
+            lore: { mode: "split", card: 200, retained: 0, tail: 150 },
+        });
+        expect(extractPromptSnapshotCachePlacement(baseReport())).toEqual({ preservation: "none" });
+
+        // Route integration: pruned turn, live turn with reroll candidate, and orphan snapshot.
+        const snapshots = createPromptSnapshots({
+            filePath: tempFile("prompt-snapshots-placement.sqlite"),
+        });
+
+        const unsplitContext = baseReport({
+            memory: {
+                kind: "structuredMemory",
+                tokens: 800,
+                dynamic: 0,
+                coverage: "covered",
+                placement: { action: "unsplit" },
+            },
+        });
+        const dynamicContext = baseReport({
+            memory: {
+                kind: "structuredMemory",
+                tokens: 900,
+                dynamic: 320,
+                coverage: "covered",
+                placement: { action: "reused", staged: true, midTermIncluded: true },
+            },
+            lore: {
+                budgetUsed: 500,
+                budget: 2_000,
+                rejectedCount: 0,
+                rejectedTokens: 0,
+                active: 3,
+                cache: { mode: "snapshot", card: 300, retained: 80, tail: 120 },
+            },
+        });
+        const rerollCandidateContext = baseReport({
+            memory: {
+                kind: "structuredMemory",
+                tokens: 850,
+                dynamic: 240,
+                coverage: "covered",
+                placement: { action: "rebuilt", reason: "ttl_expired", midTermIncluded: true },
+            },
+        });
+
+        for (const [requestId, messageId, createdAt] of [
+            ["req-cand-old", "m-2", 20_000],
+            ["req-cand-new", "m-2", 25_000],
+            ["req-orphan", "m-deleted", 30_000],
+        ] as const) {
+            snapshots.begin({
+                requestId,
+                jobId: `job-${requestId}`,
+                chaId: "char-1",
+                chatId: "chat-1",
+                messageId,
+                createdAt,
+            });
+            snapshots.setWireBody(
+                requestId,
+                JSON.stringify({ contents: [{ role: "user", parts: [{ text: requestId }] }] }),
+            );
+        }
+
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [
+                { role: "user", chatId: "u-1", data: "Hi" },
+                {
+                    // Pruned wire snapshot, still gets cachePlacement from live message context.
+                    role: "char",
+                    chatId: "m-1",
+                    data: "Unsplit reply",
+                    time: 10_000,
+                    generationInfo: { model: "gemini-3.6-flash", requestId: "req-pruned", context: unsplitContext },
+                },
+                { role: "user", chatId: "u-2", data: "Next" },
+                {
+                    role: "char",
+                    chatId: "m-2",
+                    data: "Selected dynamic reply",
+                    time: 25_000,
+                    generationInfo: { model: "gemini-3.6-flash", requestId: "req-cand-new", context: dynamicContext },
+                    candidates: [
+                        {
+                            id: "cand-old",
+                            data: "Old reroll",
+                            generationInfo: {
+                                model: "gemini-3.6-flash",
+                                requestId: "req-cand-old",
+                                context: rerollCandidateContext,
+                            },
+                        },
+                        {
+                            id: "cand-new",
+                            data: "Selected dynamic reply",
+                            generationInfo: {
+                                model: "gemini-3.6-flash",
+                                requestId: "req-cand-new",
+                                context: dynamicContext,
+                            },
+                        },
+                    ],
+                    selected: 1,
+                },
+            ],
+        };
+
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+
+        const res = await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as ChatPromptSnapshotsResponse;
+        const byReq = new Map(body.items.map((item) => [item.requestId, item]));
+
+        expect(byReq.get("req-pruned")?.cachePlacement).toEqual({
+            preservation: "none",
+            memory: { placement: { action: "unsplit" }, dynamicTokens: 0 },
+        });
+        expect(byReq.get("req-cand-new")?.cachePlacement).toEqual({
+            preservation: "dynamic",
+            memory: { placement: { action: "reused", staged: true, midTermIncluded: true }, dynamicTokens: 320 },
+            lore: { mode: "snapshot", card: 300, retained: 80, tail: 120 },
+        });
+        expect(byReq.get("req-cand-old")?.cachePlacement).toEqual({
+            preservation: "dynamic",
+            memory: {
+                placement: { action: "rebuilt", reason: "ttl_expired", midTermIncluded: true },
+                dynamicTokens: 240,
+            },
+        });
+        expect(byReq.get("req-orphan")?.cachePlacement).toBeNull();
 
         snapshots.close();
     });

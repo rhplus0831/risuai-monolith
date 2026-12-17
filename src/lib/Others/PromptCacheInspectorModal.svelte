@@ -42,6 +42,7 @@
     } from "../../../shared/promptCacheDiff.ts";
     import type {
         ChatPromptSnapshotsResponse,
+        PromptSnapshotCachePlacement,
         PromptSnapshotRecord,
         PromptSnapshotSummary,
     } from "../../../shared/promptSnapshots.ts";
@@ -636,6 +637,109 @@
         return "text-rose-400";
     }
 
+    function preservationBadgeMeta(cp: PromptSnapshotCachePlacement | null | undefined): {
+        state: "dynamic" | "none" | "unavailable";
+        label: string;
+        shortLabel: string;
+        badge: string;
+    } {
+        const pi = language.promptInspector;
+        if (!cp) {
+            return {
+                state: "unavailable",
+                label: pi.diagUnavailable,
+                shortLabel: pi.diagUnavailable,
+                badge: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
+            };
+        }
+        if (cp.preservation === "dynamic") {
+            return {
+                state: "dynamic",
+                label: pi.preservationDynamic,
+                shortLabel: pi.preservationShortDynamic,
+                badge: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+            };
+        }
+        return {
+            state: "none",
+            label: pi.preservationNone,
+            shortLabel: pi.preservationShortNone,
+            badge: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+        };
+    }
+
+    function formatCachePlacementDetails(cp: PromptSnapshotCachePlacement | null | undefined): string[] {
+        if (!cp) return [];
+        const pi = language.promptInspector;
+        const parts: string[] = [];
+
+        if (cp.memory) {
+            const placement = cp.memory.placement;
+            if (placement) {
+                let longTermText: string;
+                switch (placement.action) {
+                    case "initial":
+                        longTermText = pi.longTermInitial;
+                        break;
+                    case "reused":
+                        longTermText = placement.staged ? pi.longTermReusedStaged : pi.longTermReused;
+                        break;
+                    case "rebuilt":
+                        longTermText = placement.reason
+                            ? pi.longTermRebuiltReasons[placement.reason]
+                            : pi.diagUnavailable;
+                        break;
+                    case "none":
+                        longTermText = pi.longTermNone;
+                        break;
+                    case "unsplit":
+                        longTermText = pi.longTermUnsplit;
+                        break;
+                    case "unknown":
+                        longTermText = pi.diagUnavailable;
+                        break;
+                }
+                parts.push(
+                    longTermText.startsWith(pi.diagLongTerm) ? longTermText : `${pi.diagLongTerm}: ${longTermText}`,
+                );
+            }
+            if (placement?.action !== "unsplit") {
+                if (cp.memory.dynamicTokens !== undefined && cp.memory.dynamicTokens > 0) {
+                    parts.push(pi.dynamicMemoryTokens(fmtNum(cp.memory.dynamicTokens)));
+                } else if (cp.memory.dynamicTokens === undefined && placement?.midTermIncluded !== undefined) {
+                    parts.push(pi.dynamicMemoryUnknown);
+                }
+            }
+        }
+
+        if (cp.lore) {
+            const loreText =
+                cp.lore.mode === "split"
+                    ? pi.loreCacheSplit
+                    : !cp.lore.reason
+                      ? pi.loreSnapshotReused
+                      : pi.loreSnapshotReasons[cp.lore.reason];
+            parts.push(`${pi.diagLorebook}: ${loreText}`);
+            if (cp.lore.tail > 0) {
+                parts.push(pi.dynamicLoreTokens(fmtNum(cp.lore.tail)));
+            }
+        } else if (cp.memory) {
+            parts.push(`${pi.diagLorebook}: ${pi.loreCacheOff}`);
+        }
+
+        if (parts.length === 0 && cp.preservation === "none") {
+            parts.push(pi.preservationNoDynamicDetail);
+        }
+
+        return parts;
+    }
+
+    function preservationTooltip(cp: PromptSnapshotCachePlacement | null | undefined): string {
+        const meta = preservationBadgeMeta(cp);
+        const details = formatCachePlacementDetails(cp);
+        return details.length > 0 ? `${meta.label} · ${details.join(" · ")}` : meta.label;
+    }
+
     function onKeyDown(e: KeyboardEvent) {
         if (e.key === "Escape") {
             e.preventDefault();
@@ -868,10 +972,22 @@
                                     {@const rate = cacheHitRate(item.usage)}
                                     <tr class="hover:bg-darkbutton/40">
                                         <td class="px-3 py-2">
-                                            <div class="font-medium tabular-nums">
-                                                #{item.messageIndex !== null
-                                                    ? item.messageIndex + 1
-                                                    : items.length - revIdx}
+                                            <div class="flex flex-wrap items-center gap-1.5 font-medium tabular-nums">
+                                                <span>
+                                                    #{item.messageIndex !== null
+                                                        ? item.messageIndex + 1
+                                                        : items.length - revIdx}
+                                                </span>
+                                                {#if item.cachePlacement}
+                                                    {@const badge = preservationBadgeMeta(item.cachePlacement)}
+                                                    <span
+                                                        class="rounded-sm border px-1.5 py-px text-[10px] font-medium leading-tight {badge.badge}"
+                                                        title={preservationTooltip(item.cachePlacement)}
+                                                        data-overview-preservation={badge.state}
+                                                    >
+                                                        {badge.shortLabel}
+                                                    </span>
+                                                {/if}
                                             </div>
                                             {#if item.replyPreview}
                                                 <div class="max-w-[240px] truncate text-[11px] text-textcolor2">
@@ -938,7 +1054,7 @@
                     <div
                         class="grid grid-cols-1 gap-2 rounded-lg border border-darkborderc bg-bgcolor p-3 md:grid-cols-[1fr_auto_1fr]"
                     >
-                        <div class="flex flex-col gap-1">
+                        <div class="flex min-w-0 flex-col gap-1">
                             <div class="flex items-center justify-between text-xs text-textcolor2">
                                 <span>{language.promptInspector.baselineLabel}</span>
                                 <div class="flex gap-1.5">
@@ -972,13 +1088,31 @@
                                     </option>
                                 {/each}
                             </select>
+                            {#if baselineSummary}
+                                {@const baseMeta = preservationBadgeMeta(baselineSummary.cachePlacement)}
+                                {@const baseDetails = formatCachePlacementDetails(baselineSummary.cachePlacement)}
+                                <div
+                                    class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-textcolor2"
+                                    data-inspector-preservation="baseline"
+                                    data-preservation-state={baseMeta.state}
+                                >
+                                    <span
+                                        class="shrink-0 rounded-sm border px-1.5 py-px text-[10px] font-medium leading-tight {baseMeta.badge}"
+                                    >
+                                        {baseMeta.label}
+                                    </span>
+                                    {#if baseDetails.length > 0}
+                                        <span class="min-w-0 leading-snug">{baseDetails.join(" · ")}</span>
+                                    {/if}
+                                </div>
+                            {/if}
                         </div>
 
-                        <div class="hidden items-end justify-center pb-2 text-textcolor2 md:flex">
+                        <div class="hidden items-start justify-center pt-[26px] text-textcolor2 md:flex">
                             <ArrowRightIcon size={16} />
                         </div>
 
-                        <div class="flex flex-col gap-1">
+                        <div class="flex min-w-0 flex-col gap-1">
                             <span class="text-xs text-textcolor2">{language.promptInspector.targetLabel}</span>
                             <select
                                 class="w-full rounded-md border border-darkborderc bg-darkbg px-2 py-1.5 text-xs text-textcolor"
@@ -1000,6 +1134,24 @@
                                     </option>
                                 {/each}
                             </select>
+                            {#if targetSummary}
+                                {@const targetMeta = preservationBadgeMeta(targetSummary.cachePlacement)}
+                                {@const targetDetails = formatCachePlacementDetails(targetSummary.cachePlacement)}
+                                <div
+                                    class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-textcolor2"
+                                    data-inspector-preservation="target"
+                                    data-preservation-state={targetMeta.state}
+                                >
+                                    <span
+                                        class="shrink-0 rounded-sm border px-1.5 py-px text-[10px] font-medium leading-tight {targetMeta.badge}"
+                                    >
+                                        {targetMeta.label}
+                                    </span>
+                                    {#if targetDetails.length > 0}
+                                        <span class="min-w-0 leading-snug">{targetDetails.join(" · ")}</span>
+                                    {/if}
+                                </div>
+                            {/if}
                         </div>
                     </div>
 
