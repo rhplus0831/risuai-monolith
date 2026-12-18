@@ -11,7 +11,9 @@ import type {
 } from "../../../shared/database.ts";
 import {
     definitionNeedsProfile,
+    resolveFallbackProfile,
     resolveSlotProfile,
+    type FallbackProfileResolution,
     type SlotProfileResolution,
 } from "../../../shared/llm/modelSlots.ts";
 import type { ModelModeExtended } from "../../../shared/llm/request.ts";
@@ -229,6 +231,26 @@ export function resolveModelSlot(
         throw new PresetTargetGoneError("model preset");
     }
     return resolveSlotProfile(preset, modelProfileList(), mode, staticModel, profileId);
+}
+
+/**
+ * Shared fallback routing over the selected or captured model preset; never redirects a captured id.
+ * Callers supply `isEligible` to reject browser-only models (Plugin/WebLLM).
+ */
+export function resolveModelFallback(
+    mode: ModelModeExtended,
+    options: {
+        staticModel?: string;
+        primaryProfileId?: string;
+        isEligible: (profile: ModelProfile) => boolean;
+    },
+    scope?: PresetScope,
+): FallbackProfileResolution {
+    const preset = scope ? findModelPreset(scope.modelPresetId) : resolveModelPreset();
+    if (!preset) {
+        return { kind: "none" };
+    }
+    return resolveFallbackProfile(preset, modelProfileList(), mode, options);
 }
 
 /** The selected chat's bound model preset when it exists, else the tab's (`resolveTabModelPreset`). */

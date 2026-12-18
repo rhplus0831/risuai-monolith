@@ -37,7 +37,11 @@
   `profileId` first, then `staticModel`, then the preset's `mainSlot`, `subSlot` or `auxSlots`. Disabled or unset
   auxiliary slots use sub. `definitionNeedsProfile` rules out bare IDs for some models. A
   [credential slot](llm-credentials.md#credentials) identifies a key type.
-- The tab calls `resolveModelSlot` in `src/ts/storage/settingsViews.svelte.ts`. See [persistence](persistence.md) and
+- `resolveFallbackSlot` and `resolveFallbackProfile` resolve optional `subFallbackSlot` and `auxFallbackSlots`
+  (`{ profileId }` or `{ none: true }`) for non-`model` modes, including direct `profileId` overrides, skipping `Plugin`
+  and `WebLLM` profiles (`isBrowserOnlyFallbackModel`).
+- The tab calls `resolveModelSlot` and `resolveModelFallback` in `src/ts/storage/settingsViews.svelte.ts` (wrapped by
+  `resolveTabFallbackProfile` in `src/ts/model/modellist.ts`). See [persistence](persistence.md) and
   [compatibility writes](#compatibility-model-root-writes).
 
 ### Tab request layer
@@ -91,8 +95,8 @@
   copies and deletes profiles. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits by ID and shares Response
   Streaming and Half Streaming controls with `src/lib/Setting/Pages/ModelSettings.svelte`.
 - `src/lib/UI/ModelList.svelte`, `src/lib/UI/ModelGrid.svelte`, `src/lib/UI/OpenrouterProviderList.svelte` and
-  `src/lib/UI/NanoGPTProviderPicker.svelte` bind `value`. `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte` writes
-  the slots ([coupling](#coupling)).
+  `src/lib/UI/NanoGPTProviderPicker.svelte` bind `value`. `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte` and
+  `FallbackSlotSelect.svelte` write primary and fallback slots ([coupling](#coupling)).
 - `src/lib/UI/NanoGPTDashboard.svelte` checks the edited account. Active or grace subscriptions enable opt-in. The
   editor fetches only the selected endpoint's list and allows opt-out even after an inactive or failed read.
 - `ModelGrid.loadError` shows save timeouts from `getOpenRouterModels`. See that function and `getOpenRouterProviders`
@@ -198,8 +202,10 @@
 
 ## State
 
-- Model presets hold `mainSlot`, `subSlot`, `auxSlots` and `seperateModelsForAxModels`. Slots hold `{ profileId }` or,
-  for auxiliary modes only, `{ modelId }`. Flat `aiModel`, `subModel` and `seperateModels` are derived IDs.
+- Model presets hold `mainSlot`, `subSlot`, `subFallbackSlot?`, `auxSlots`, `auxFallbackSlots` and
+  `seperateModelsForAxModels`. Primary slots hold `{ profileId }` or, for auxiliary modes only, `{ modelId }`; fallback
+  slots hold `{ profileId }` or (`auxFallbackSlots` only) `{ none: true }`. Flat `aiModel`, `subModel` and
+  `seperateModels` are derived IDs.
 - `modelProfiles` holds `modelId`, `credentialId?`, provider and capacity options, NanoGPT and Ollama model fields,
   `customTokenizer`, `localNetworkMode`, `localNetworkTimeoutSec` and `assumedCacheMinutes?`. Root options come from the
   main profile.
@@ -218,9 +224,10 @@
   [plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply) and
   [job callbacks](server-generation.md#generation-channels). The tab resolves plugin descriptors from
   `customV3ProviderMetaStore` in `src/ts/plugins/apiV3/providerMeta.ts`.
-- `ProfileSlotSelect.svelte` calls `setMainModelSlot`, `setSubModelSlot` or `setAuxModelSlot`.
-  `ModelProfileEditor.svelte` uses `profileForSlot`. Connections copies via `copyModelProfile`, renames via
-  `updateModelProfile` and reorders via `moveModelProfile` in `collectionStore.svelte.ts`.
+- `ProfileSlotSelect.svelte` calls `setMainModelSlot`, `setSubModelSlot` or `setAuxModelSlot`, and
+  `FallbackSlotSelect.svelte` calls `setSubFallbackSlot` or `setAuxFallbackSlot`. `ModelProfileEditor.svelte` uses
+  `profileForSlot`. Connections copies via `copyModelProfile`, renames via `updateModelProfile` and reorders via
+  `moveModelProfile` in `collectionStore.svelte.ts`.
 - Before deletion, Connections lists affected model and translator presets, [input hooks](chat-pipeline.md#input-hooks),
   memory chat count and HypaV3 presets with matching Structured Memory stages. Check `presetsUsingModelProfile`,
   `translatorPresetsUsingModelProfile` and `deleteModelProfile` for preset lookup and last-profile protection.
@@ -258,9 +265,11 @@
 - Bound tool and overload retries and propagate aborts. For job requests, `server/src/lua/bindings.ts` supplies
   `reportRetry` on `OuterRequestDeps` and `RequestContext`. Report just before each resend for the
   [job counter](server-generation.md#generation-channels).
-- Both outer loops stop on `noRetry`. OpenAI Chat and Responses classify permanent failures by HTTP status and
-  structured codes (`providerFailureOptions`). Jobs and direct OOC answers can spend `requestRetrys` on transient
-  connection throws before any tool attempt.
+- Both outer loops stop primary retries on `noRetry`, then switch once to an eligible `fallbackProfileId` (resetting
+  `requestRetrys` on a clean prompt copy) unless the failure carries `noFallback`, the request is a preview, tools
+  already ran, or it aborted. OpenAI Chat and Responses classify permanent failures by HTTP status and structured codes
+  (`providerFailureOptions`). Jobs and direct OOC answers can spend `requestRetrys` on transient connection throws
+  before any tool attempt.
 - `requestClaudeHTTP` and buffered `requestHTTPResponsesAPI` retry tool follow-ups inside the adapter with
   `toolRetryDelay`, `reportRetry` and `abortSignal`. Exhaustion, permanent failure or abort returns `noRetry`.
   [Response checks](#response-checks) run separately after a successful follow-up.

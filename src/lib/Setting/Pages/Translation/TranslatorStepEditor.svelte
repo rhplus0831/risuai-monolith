@@ -9,7 +9,7 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import { alertConfirm } from "src/ts/alert";
-    import { getModelInfo } from "src/ts/model/modellist";
+    import { getModelInfo, resolveTabFallbackProfile } from "src/ts/model/modellist";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { defaultTranslatorPrompt } from "src/ts/translator/presets";
     import { TRANSLATOR_OUTPUT_KEY_PATTERN } from "../../../../../shared/translatorPresets.ts";
@@ -144,6 +144,12 @@
             ? model.profileId
             : null;
     });
+    const fallbackProfile = $derived.by(() => {
+        const model = step?.model;
+        if (model?.mode !== "profile") return null;
+        const resolved = resolveTabFallbackProfile("translate", undefined, { primaryProfileId: model.profileId });
+        return resolved.kind === "profile" ? resolved.profile : null;
+    });
 
     function setModel(value: string | number) {
         const live = liveStep();
@@ -253,6 +259,11 @@
         </SelectInput>
         {#if missingProfileId !== null}
             <p class="text-draculared text-xs mt-1">{language.translatorSteps.missingProfile}</p>
+        {/if}
+        {#if fallbackProfile !== null}
+            <p class="text-xs text-textcolor2 opacity-80 mt-1" data-translator-step-fallback-notice>
+                {language.modelProfiles.overrideFallbackNotice(fallbackProfile.name)}
+            </p>
         {/if}
 
         <span class="text-textcolor mt-4">{language.translationResponseSize}</span>

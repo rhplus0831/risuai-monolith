@@ -75,8 +75,8 @@ aux-model selector, and playground tools.
 
 ### Settings
 
-- `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte` edits the model preset's `seperateModelsForAxModels` toggle and
-  `auxSlots` through `ProfileSlotSelect`. Edits target `editedModelPreset`.
+- `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte` edits the model preset's `seperateModelsForAxModels` toggle,
+  `auxSlots` (`ProfileSlotSelect`) and `auxFallbackSlots` (`FallbackSlotSelect`). Edits target `editedModelPreset`.
 
 ## Flows
 
@@ -139,9 +139,9 @@ aux-model selector, and playground tools.
   follow `shared/sections.ts` and [credential links](settings-i18n.md#renderers-and-credential-links).
   `CredentialStatusLink.svelte` names the voice and image pages that link to the owning key input.
 - `CharEmotion` is tab-local state keyed by character. See `deliverGeneratedImage` for the generated emotion entry.
-- The model preset stores `auxSlots` and `seperateModelsForAxModels`. `seperateModels.<mode>` is a derived legacy root
-  from `modelPresetRootValue` and `modelIdOfSlot` in `shared/sections.ts`. A disabled or unset auxiliary route can use
-  the sub slot at request time while its legacy root still reflects its own stored slot.
+- The model preset stores `auxSlots`, `auxFallbackSlots` and `seperateModelsForAxModels`. `seperateModels.<mode>` is a
+  derived legacy root from `modelPresetRootValue` and `modelIdOfSlot` in `shared/sections.ts`. A disabled or unset
+  auxiliary route can use the sub slot at request time while its legacy root still reflects its own stored slot.
 
 ## Coupling
 

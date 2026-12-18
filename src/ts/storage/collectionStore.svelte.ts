@@ -16,6 +16,7 @@ import isEqual from "lodash/isEqual";
 import { v4 } from "uuid";
 import {
     CREDENTIAL_TYPES,
+    type AuxFallbackSlot,
     type Credential,
     type CredentialType,
     type Database,
@@ -670,11 +671,18 @@ export function moveModelProfile(id: string, toIndex: number): boolean {
     return true;
 }
 
-/** Presets naming a profile, including disabled auxiliary slots; a bare model id is not a reference. */
+/** Presets naming a profile, including disabled auxiliary and fallback slots; a bare model id is not a reference. */
 export function presetsUsingModelProfile(id: string): readonly DeepReadonly<ModelPreset>[] {
-    const uses = (slot: ModelSlot | undefined) => slot && "profileId" in slot && slot.profileId === id;
+    const uses = (slot: ModelSlot | AuxFallbackSlot | undefined) =>
+        slot && "profileId" in slot && slot.profileId === id;
     return (settings.modelPresets ?? []).filter((preset) =>
-        [preset.mainSlot, preset.subSlot, ...Object.values(preset.auxSlots ?? {})].some(uses),
+        [
+            preset.mainSlot,
+            preset.subSlot,
+            preset.subFallbackSlot,
+            ...Object.values(preset.auxSlots ?? {}),
+            ...Object.values(preset.auxFallbackSlots ?? {}),
+        ].some(uses),
     );
 }
 
@@ -748,6 +756,65 @@ export function setAuxModelSlot(
         }
     } else if (preset.auxSlots?.[mode] !== undefined) {
         delete preset.auxSlots[mode];
+    }
+    return true;
+}
+
+/** Sets the preset's general auxiliary fallback profile id, or null to clear. */
+export function setSubFallbackSlot(presetId: string, profileId: string | null): boolean {
+    if (profileId !== null && !isRecordId(profileId)) {
+        throw new MutationValidationError("subFallbackSlot", "expected a non-empty profile id or null");
+    }
+    const preset = (settings.modelPresets ?? []).find((entry) => entry.id === presetId);
+    if (!preset) {
+        return false;
+    }
+    if (profileId === null) {
+        if (preset.subFallbackSlot !== undefined) {
+            delete preset.subFallbackSlot;
+        }
+    } else if (preset.subFallbackSlot?.profileId !== profileId) {
+        preset.subFallbackSlot = { profileId };
+    }
+    return true;
+}
+
+/**
+ * Sets an auxiliary mode's fallback choice: a profile id, `{ none: true }` to opt out of inheriting
+ * `subFallbackSlot`, or `null` to inherit `subFallbackSlot`.
+ */
+export function setAuxFallbackSlot(
+    presetId: string,
+    mode: AuxModelMode,
+    slot: string | { none: true } | null,
+): boolean {
+    if (!["memory", "translate", "emotion", "otherAx"].includes(mode)) {
+        throw new MutationValidationError("mode", "not an auxiliary model mode");
+    }
+    let value: AuxFallbackSlot | undefined;
+    if (typeof slot === "string") {
+        if (!isRecordId(slot)) {
+            throw new MutationValidationError("slot", "expected a profile id, { none: true }, or null");
+        }
+        value = { profileId: slot };
+    } else if (slot !== null) {
+        requireObject("slot", slot);
+        if (Object.keys(slot).length !== 1 || slot.none !== true) {
+            throw new MutationValidationError("slot", "expected a profile id, { none: true }, or null");
+        }
+        value = { none: true };
+    }
+    const preset = (settings.modelPresets ?? []).find((entry) => entry.id === presetId);
+    if (!preset) {
+        return false;
+    }
+    if (value) {
+        preset.auxFallbackSlots ??= {};
+        if (!isEqual(preset.auxFallbackSlots[mode], value)) {
+            preset.auxFallbackSlots[mode] = value;
+        }
+    } else if (preset.auxFallbackSlots?.[mode] !== undefined) {
+        delete preset.auxFallbackSlots[mode];
     }
     return true;
 }

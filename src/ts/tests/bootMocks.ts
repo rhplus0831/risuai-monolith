@@ -283,6 +283,10 @@ const factories: BootFactories = {
             registerModelDynamic: vi.fn<BootModules["modellist"]["registerModelDynamic"]>(),
             getModelInfo: vi.fn<BootModules["modellist"]["getModelInfo"]>(),
             getModelInfoForMode: vi.fn<BootModules["modellist"]["getModelInfoForMode"]>(),
+            isFallbackEligibleProfile: vi.fn<BootModules["modellist"]["isFallbackEligibleProfile"]>(() => true),
+            resolveTabFallbackProfile: vi.fn<BootModules["modellist"]["resolveTabFallbackProfile"]>(() => ({
+                kind: "none",
+            })),
             getModelList: vi.fn<BootModules["modellist"]["getModelList"]>() as BootModules["modellist"]["getModelList"],
             LLMFlags: LLMFlags,
             LLMProvider: LLMProvider,

@@ -8,7 +8,14 @@ import {
     normalizeModelProfile,
     normalizeModelProfiles,
 } from "../../presets.ts";
-import { definitionNeedsProfile, resolveSlotProfile } from "../modelSlots.ts";
+import {
+    definitionNeedsProfile,
+    isBrowserOnlyFallbackModel,
+    resolveFallbackProfile,
+    resolveFallbackSlot,
+    resolveSlotProfile,
+} from "../modelSlots.ts";
+import { LLMFormat } from "../../llm.ts";
 
 // Slot resolution with the slots, `staticModel`, and the definitions that need a profile: the one
 // routing decision the tab and the server share.
@@ -200,8 +207,29 @@ describe("model slot normalization", () => {
             apiType: "x",
         });
         expect(Object.keys(record).sort()).toEqual(
-            ["auxSlots", "id", "mainSlot", "name", "seperateModelsForAxModels", "subSlot"].sort(),
+            ["auxFallbackSlots", "auxSlots", "id", "mainSlot", "name", "seperateModelsForAxModels", "subSlot"].sort(),
         );
+    });
+
+    it("normalizes subFallbackSlot and auxFallbackSlots, keeping only valid profile ids and explicit none opt-outs", () => {
+        const record = normalizeModelPreset({
+            subFallbackSlot: { profileId: "fb-sub" },
+            auxFallbackSlots: {
+                memory: { profileId: "fb-mem" },
+                translate: { none: true },
+                emotion: { modelId: "gpt-5.5" },
+                otherAx: { none: false },
+                submodel: { profileId: "ignored" },
+            },
+        });
+        expect(record.subFallbackSlot).toEqual({ profileId: "fb-sub" });
+        expect(record.auxFallbackSlots).toEqual({
+            memory: { profileId: "fb-mem" },
+            translate: { none: true },
+        });
+        expect(normalizeModelPreset({ subFallbackSlot: { modelId: "gpt-5.5" } })).not.toHaveProperty("subFallbackSlot");
+        expect(normalizeModelPreset({ subFallbackSlot: { profileId: "" } })).not.toHaveProperty("subFallbackSlot");
+        expect(normalizeModelPreset({ auxFallbackSlots: null }).auxFallbackSlots).toEqual({});
     });
 
     it("materializes one default profile for an empty collection, and keeps a string key binding only", () => {
@@ -214,5 +242,95 @@ describe("model slot normalization", () => {
         // Profiles hold no secret of their own.
         expect(normalizeModelProfile({ key: "sk", proxyKey: "sk" })).not.toHaveProperty("proxyKey");
         expect(normalizeModelProfile({ key: "sk" })).not.toHaveProperty("key");
+    });
+});
+
+describe("fallback slot resolution", () => {
+    const profile = (id: string, modelId = "gpt-5.5") => normalizeModelProfile({ id, name: id, modelId });
+    const profiles = [
+        profile("main", "claude-opus-4-6"),
+        profile("sub", "gemini-2.5-flash"),
+        profile("fb-sub", "gpt-5.5"),
+        profile("fb-mem", "claude-sonnet-4-5"),
+        profile("plugin", "pluginmodel:::p"),
+        profile("webllm", "webllm"),
+    ];
+    const isEligible = (entry: (typeof profiles)[number]) =>
+        !isBrowserOnlyFallbackModel(
+            entry.modelId,
+            entry.modelId === "webllm" ? LLMFormat.WebLLM : LLMFormat.OpenAICompatible,
+        );
+
+    it("never resolves a fallback for model mode, and applies subFallbackSlot when seperateModelsForAxModels is off", () => {
+        const preset = normalizeModelPreset({
+            mainSlot: { profileId: "main" },
+            subSlot: { profileId: "sub" },
+            subFallbackSlot: { profileId: "fb-sub" },
+            auxFallbackSlots: {
+                memory: { profileId: "fb-mem" },
+                translate: { none: true },
+            },
+            seperateModelsForAxModels: false,
+        });
+        expect(resolveFallbackSlot(preset, "model")).toEqual({ kind: "none" });
+        expect(resolveFallbackSlot(preset, "submodel")).toEqual({ kind: "profile", profileId: "fb-sub" });
+        expect(resolveFallbackSlot(preset, "memory")).toEqual({ kind: "profile", profileId: "fb-sub" });
+        expect(resolveFallbackSlot(preset, "translate")).toEqual({ kind: "profile", profileId: "fb-sub" });
+    });
+
+    it("honors individual aux fallbacks, explicit none opt-out, and sub inheritance when seperateModelsForAxModels is on", () => {
+        const preset = normalizeModelPreset({
+            mainSlot: { profileId: "main" },
+            subSlot: { profileId: "sub" },
+            subFallbackSlot: { profileId: "fb-sub" },
+            auxFallbackSlots: {
+                memory: { profileId: "fb-mem" },
+                translate: { none: true },
+            },
+            seperateModelsForAxModels: true,
+        });
+        expect(resolveFallbackSlot(preset, "memory")).toEqual({ kind: "profile", profileId: "fb-mem" });
+        expect(resolveFallbackSlot(preset, "translate")).toEqual({ kind: "none" });
+        expect(resolveFallbackSlot(preset, "emotion")).toEqual({ kind: "profile", profileId: "fb-sub" });
+        expect(resolveFallbackSlot(preset, "otherAx")).toEqual({ kind: "profile", profileId: "fb-sub" });
+    });
+
+    it("resolves fallback for explicit profileId overrides, deduplicates same profile, and rejects deleted or browser-only profiles", () => {
+        const preset = normalizeModelPreset({
+            subSlot: { profileId: "sub" },
+            subFallbackSlot: { profileId: "fb-sub" },
+            auxFallbackSlots: {
+                memory: { profileId: "fb-mem" },
+                emotion: { profileId: "missing-id" },
+                otherAx: { profileId: "plugin" },
+                translate: { profileId: "webllm" },
+            },
+            seperateModelsForAxModels: true,
+        });
+        // Direct profileId override inherits memory fallback unless it matches the fallback itself.
+        expect(
+            resolveFallbackProfile(preset, profiles, "memory", { primaryProfileId: "sub", isEligible }),
+        ).toMatchObject({ kind: "profile", modelId: "claude-sonnet-4-5" });
+        expect(resolveFallbackProfile(preset, profiles, "memory", { primaryProfileId: "fb-mem", isEligible })).toEqual({
+            kind: "none",
+        });
+        // staticModel skips fallback.
+        expect(resolveFallbackProfile(preset, profiles, "memory", { staticModel: "gpt-5.5", isEligible })).toEqual({
+            kind: "none",
+        });
+        // Missing and browser-only fallbacks are reported as unavailable.
+        expect(resolveFallbackProfile(preset, profiles, "emotion", { isEligible })).toEqual({
+            kind: "unavailable",
+            reason: "missingProfile",
+            profileId: "missing-id",
+        });
+        expect(resolveFallbackProfile(preset, profiles, "otherAx", { isEligible })).toMatchObject({
+            kind: "unavailable",
+            reason: "unsupportedModel",
+        });
+        expect(resolveFallbackProfile(preset, profiles, "translate", { isEligible })).toMatchObject({
+            kind: "unavailable",
+            reason: "unsupportedModel",
+        });
     });
 });

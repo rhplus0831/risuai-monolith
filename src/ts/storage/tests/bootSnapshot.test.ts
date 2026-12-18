@@ -266,7 +266,14 @@ describe("the boot snapshot of a fresh store against the fresh-boot fixture", ()
             expect(mainProfile).toBeTruthy();
             for (const field of PRESET_FIELDS) {
                 if (field === "name" || field === "image") continue;
-                if (field === "mainSlot" || field === "subSlot" || field === "auxSlots") continue;
+                if (
+                    field === "mainSlot" ||
+                    field === "subSlot" ||
+                    field === "subFallbackSlot" ||
+                    field === "auxSlots" ||
+                    field === "auxFallbackSlots"
+                )
+                    continue;
                 const rootKey = field === "modelId" ? "aiModel" : (rootOf[field] ?? field);
                 const owner = presetFieldOwner(field);
                 const record = owner === "model" ? selectedModel : owner === "profile" ? mainProfile : selected;

@@ -17,6 +17,7 @@
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
 
     import { selectedHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+    import { resolveTabFallbackProfile } from "src/ts/model/modellist";
     import { settings } from "src/ts/storage/settingsViews.svelte";
 
     // Chat list metadata supports the same controls for loaded and unloaded chats.
@@ -40,6 +41,20 @@
     const profiles = $derived(settings.modelProfiles ?? []);
     const profileId = $derived(chatMemoryProfileId(entry));
     const profileDeleted = $derived(profileId !== undefined && !profiles.some((profile) => profile.id === profileId));
+    const memoryFallback = $derived.by(() => {
+        if (profileId === undefined) return null;
+        const boundPresetId =
+            typeof entry?.modelPresetId === "string" &&
+            settings.modelPresets.some((preset) => preset.id === entry.modelPresetId)
+                ? entry.modelPresetId
+                : undefined;
+        const resolved = resolveTabFallbackProfile(
+            "memory",
+            boundPresetId ? { presetId: "", modelPresetId: boundPresetId } : undefined,
+            { primaryProfileId: profileId },
+        );
+        return resolved.kind === "profile" ? resolved.profile : null;
+    });
 
     function setEnabled(on: boolean) {
         if (chatEntry(chatRef)) setChatMemoryEnabled(chatRef, on);
@@ -123,5 +138,10 @@
             </SelectInput>
         </label>
         <p class="mt-1 text-xs text-textcolor/60">{language.chatMemory.connectionHelp}</p>
+        {#if memoryFallback !== null}
+            <p class="mt-1 text-xs text-textcolor/60" data-chat-memory-fallback-notice>
+                {language.modelProfiles.overrideFallbackNotice(memoryFallback.name)}
+            </p>
+        {/if}
     </div>
 {/if}

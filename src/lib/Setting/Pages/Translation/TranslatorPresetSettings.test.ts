@@ -892,4 +892,29 @@ describe("Exclude Chain-of-Thought", () => {
         expect(Object.keys(plain(presetById("a")))).toEqual(["id", "name", "steps", "sendTextAsIs", "excludeThoughts"]);
         expect(alerts.error).not.toHaveBeenCalled();
     });
+
+    it("shows a muted fallback notice on a step that directly picks a connection when translate fallback is active", async () => {
+        const { normalizeModelProfile } = await import("../../../../../shared/presets.ts");
+        const { activeModelPreset } = await import("src/ts/storage/settingsViews.svelte");
+        const { setSubFallbackSlot } = await import("src/ts/storage/collectionStore.svelte");
+        settings.modelProfiles = [
+            ...settings.modelProfiles,
+            normalizeModelProfile({ id: "step-p", name: "Step Model", modelId: "gpt-4o-mini" }),
+            normalizeModelProfile({ id: "fb-p", name: "Backup Translator", modelId: "gpt-5.5" }),
+        ];
+        setSubFallbackSlot(activeModelPreset.id, "fb-p");
+        const page = render();
+        const stepId = presetById("a").steps[0].id;
+        const stepBox = () => page.target.querySelector<HTMLElement>(`[data-translator-step="${stepId}"]`)!;
+        expect(stepBox().querySelector("[data-translator-step-fallback-notice]")).toBeNull();
+        const modelSelect = stepBox().querySelector("select")!;
+        changeSelect(modelSelect, "profile:step-p");
+        flushSync();
+        expect(stepBox().querySelector("[data-translator-step-fallback-notice]")?.textContent?.trim()).toBe(
+            language.modelProfiles.overrideFallbackNotice("Backup Translator"),
+        );
+        changeSelect(modelSelect, "profile:fb-p");
+        flushSync();
+        expect(stepBox().querySelector("[data-translator-step-fallback-notice]")).toBeNull();
+    });
 });

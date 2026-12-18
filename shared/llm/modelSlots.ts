@@ -1,4 +1,5 @@
-import type { ModelPreset, ModelProfile, ModelSlot } from "../database.ts";
+import type { AuxFallbackSlot, AuxModelMode, ModelPreset, ModelProfile, ModelSlot } from "../database.ts";
+import { LLMFormat } from "../llm.ts";
 import type { ModelModeExtended } from "./request.ts";
 
 /**
@@ -92,4 +93,94 @@ export function resolveSlotProfile(
     return profile
         ? { kind: "profile", profile, modelId: profile.modelId }
         : { kind: "refused", reason: "missingProfile" };
+}
+
+/**
+ * Browser-only formats (`Plugin`, `WebLLM`) and raw `pluginmodel:::` ids are excluded from fallback
+ * selection and skipped at runtime so detached server work and background memory stay self-contained.
+ */
+export function isBrowserOnlyFallbackModel(modelId: string, format: LLMFormat): boolean {
+    return modelId.startsWith("pluginmodel:::") || format === LLMFormat.Plugin || format === LLMFormat.WebLLM;
+}
+
+/** The model preset's configured fallback target for `mode`, before profile lookup and eligibility checks. */
+export type FallbackSlotSelection = { kind: "none" } | { kind: "profile"; profileId: string };
+
+/**
+ * Resolves the fallback slot configured on `modelPreset` for `mode`:
+ * - `model` (main chat) never falls back.
+ * - `submodel` uses `subFallbackSlot` when set.
+ * - Auxiliary modes use `auxFallbackSlots[mode]` when `seperateModelsForAxModels` is on: `{ none: true }`
+ *   explicitly disables fallback, `{ profileId }` selects that profile, and an absent entry inherits
+ *   `subFallbackSlot`. When `seperateModelsForAxModels` is off, every auxiliary mode inherits `subFallbackSlot`.
+ */
+export function resolveFallbackSlot(
+    modelPreset: Pick<ModelPreset, "subFallbackSlot" | "auxFallbackSlots" | "seperateModelsForAxModels">,
+    mode: ModelModeExtended,
+): FallbackSlotSelection {
+    if (mode === "model") {
+        return { kind: "none" };
+    }
+    if (mode !== "submodel" && modelPreset.seperateModelsForAxModels) {
+        const aux: AuxFallbackSlot | undefined = modelPreset.auxFallbackSlots?.[mode as AuxModelMode];
+        if (aux && "none" in aux && aux.none) {
+            return { kind: "none" };
+        }
+        if (aux && "profileId" in aux) {
+            return { kind: "profile", profileId: aux.profileId };
+        }
+    }
+    return modelPreset.subFallbackSlot
+        ? { kind: "profile", profileId: modelPreset.subFallbackSlot.profileId }
+        : { kind: "none" };
+}
+
+/** A resolved eligible fallback profile, an unavailable one (deleted or browser-only), or none. */
+export type FallbackProfileResolution =
+    | { kind: "none" }
+    | { kind: "profile"; profile: ModelProfile; modelId: string }
+    | { kind: "unavailable"; reason: "missingProfile"; profileId: string }
+    | { kind: "unavailable"; reason: "unsupportedModel"; profile: ModelProfile };
+
+/**
+ * Resolves the fallback profile for a request on `mode`, including requests with an explicit `profileId`
+ * override (chat memory connection, structured memory stage, translator step, input hook). Skips fallback
+ * when `staticModel` is supplied, when the fallback names the same profile as the primary request, when
+ * the fallback profile was deleted, or when `isEligible` rejects it (Plugin/WebLLM).
+ */
+export function resolveFallbackProfile(
+    modelPreset: ModelPreset,
+    profiles: readonly ModelProfile[],
+    mode: ModelModeExtended,
+    options: {
+        staticModel?: string;
+        primaryProfileId?: string;
+        isEligible: (profile: ModelProfile) => boolean;
+    },
+): FallbackProfileResolution {
+    if (options.staticModel !== undefined) {
+        return { kind: "none" };
+    }
+    const selected = resolveFallbackSlot(modelPreset, mode);
+    if (selected.kind === "none") {
+        return { kind: "none" };
+    }
+    let primaryProfileId = options.primaryProfileId;
+    if (primaryProfileId === undefined) {
+        const primary = resolveSlotProfile(modelPreset, profiles, mode);
+        if (primary.kind === "profile") {
+            primaryProfileId = primary.profile.id;
+        }
+    }
+    if (primaryProfileId !== undefined && selected.profileId === primaryProfileId) {
+        return { kind: "none" };
+    }
+    const profile = profiles.find((entry) => entry.id === selected.profileId);
+    if (!profile) {
+        return { kind: "unavailable", reason: "missingProfile", profileId: selected.profileId };
+    }
+    if (!options.isEligible(profile)) {
+        return { kind: "unavailable", reason: "unsupportedModel", profile };
+    }
+    return { kind: "profile", profile, modelId: profile.modelId };
 }

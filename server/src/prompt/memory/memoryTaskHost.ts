@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createCbsEvaluator } from "../../../../shared/cbs/evaluator.ts";
 import { CbsLimitError } from "../../../../shared/cbs/limits.ts";
 import type { MemoryTaskBase } from "../../../../shared/jobs.ts";
-import type { RequestArgs } from "../../../../shared/llm/request.ts";
+import { preserveNoFallback, type RequestArgs } from "../../../../shared/llm/request.ts";
 import { ChatTokenCounter } from "../../../../shared/prompt/chatTokens.ts";
 import { createJobCbsHost, serverCbsLimits, type ServerCbsTimeLimits } from "../../jobs/cbsHost.ts";
 import type { JobChannel } from "../../jobs/channel.ts";
@@ -11,7 +11,7 @@ import type { JobScope } from "../../jobs/jobScope.ts";
 import { untilAborted } from "../../jobs/runSetup.ts";
 import { requestChatDataOuter } from "../../llm/outer.ts";
 import { collectSecrets, createRedactor } from "../../llm/redact.ts";
-import type { requestDataResponse } from "../../llm/request.ts";
+import { type requestDataResponse, resolveServerFallbackProfileId } from "../../llm/request.ts";
 import type { JobRequestSpec, LlmRequests } from "../../llm/requests.ts";
 import type { ScriptWorkerPool } from "../../scripts/workerPool.ts";
 import type { EmbeddingsService } from "../embeddings.ts";
@@ -224,6 +224,9 @@ export function createMemoryTaskHost(arg: {
         request: (formated, options) =>
             fenced(async (): Promise<requestDataResponse> => {
                 const profileId = options?.profileId || scope.memoryProfileId;
+                const fallbackProfileId = options?.disableFallback
+                    ? undefined
+                    : resolveServerFallbackProfileId(requestDb, "memory", profileId ? { profileId } : {});
                 const response = await requestChatDataOuter(
                     {
                         formated,
@@ -237,6 +240,7 @@ export function createMemoryTaskHost(arg: {
                     {
                         db: requestDb,
                         signal,
+                        fallbackProfileId,
                         attempt: async (attemptArg) => {
                             // The outer loop yields a turn before each attempt; check the task after it.
                             live();
@@ -247,7 +251,9 @@ export function createMemoryTaskHost(arg: {
                 if (response.type === "streaming") {
                     await response.result.cancel().catch(() => {});
                 }
-                return response.type === "fail" ? { ...response, result: redact(response.result) } : response;
+                return response.type === "fail"
+                    ? preserveNoFallback(response, { ...response, result: redact(response.result) })
+                    : response;
             }),
         embeddings: embeddingEnv,
         sharedScriptCache: deps.sharedScriptCache,

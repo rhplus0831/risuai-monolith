@@ -29,10 +29,15 @@ export type MemoryHost = {
     tokenize(text: string): Promise<number>;
     /**
      * `requestChatData({ formated, bias: {}, useStreaming: false, noMultiGen: true }, "memory")` of
-     * the job (its `request` trigger, its fallback models, the job's chat as the request's chat).
+     * the job (its `request` trigger, the model preset's memory fallback, the job's chat as the request's chat).
      * A nonempty `profileId` selects a stage connection; otherwise it follows the chat's memory connection.
+     * `disableFallback` disables outer-loop fallback so Structured Memory stages can orchestrate request and
+     * JSON-parse fallback together with stage-specific cache markers and token accounting.
      */
-    request(formated: OpenAIChat[], options?: { profileId?: string }): Promise<requestDataResponse>;
+    request(
+        formated: OpenAIChat[],
+        options?: { profileId?: string; disableFallback?: boolean },
+    ): Promise<requestDataResponse>;
     /** The job's embeddings, for `new HypaProcesser(...)` and `new HypaProcessorV2(...)`. */
     embeddings: EmbeddingEnv;
     /** Discards a tracked local-model refusal when the algorithm recovers from the failure and continues. */

@@ -4,17 +4,22 @@ import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
 import type { MessageGenerationCost, MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { applyRequestInterceptions } from "../../../shared/llm/interception.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
-import { resolveSlotProfile } from "../../../shared/llm/modelSlots.ts";
+import {
+    isBrowserOnlyFallbackModel,
+    resolveFallbackProfile,
+    resolveSlotProfile,
+} from "../../../shared/llm/modelSlots.ts";
 import { applyReverseProxyOverride } from "../../../shared/llm/reverseProxy.ts";
 import { forwardProfileRoots, maxContextOverrideOf } from "../../../shared/sections.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
-import type {
-    BufferedResponse,
-    ModelModeExtended,
-    RequestArgs,
-    RequestSpecial,
-    StreamResponseChunk,
-    ToolDescriptor,
+import {
+    withNoFallback,
+    type BufferedResponse,
+    type ModelModeExtended,
+    type RequestArgs,
+    type RequestSpecial,
+    type StreamResponseChunk,
+    type ToolDescriptor,
 } from "../../../shared/llm/request.ts";
 import { localModelRefusal } from "../prompt/transformers.ts";
 import { applyChatTemplate } from "./chatTemplate.ts";
@@ -141,11 +146,11 @@ const OobaParams = [
     "grammar_string",
 ];
 
-const invalidOutputTokenCap = {
+const invalidOutputTokenCap = withNoFallback({
     type: "fail",
     result: "maxTokens must be a positive safe integer",
     noRetry: true,
-} as const;
+} as const);
 
 export function isOutputTokenCap(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -501,6 +506,40 @@ export function resolveJobRequestModel(
     return resolveRequestModel({ db, getModelInfo: requestModelLookup(db, () => []) }, model, select);
 }
 
+/** Whether a model profile resolves to a server-capable (non-Plugin, non-WebLLM) model for fallback use. */
+export function isServerFallbackEligibleProfile(
+    db: Pick<RequestDb, "customModels" | "pluginModels">,
+    profile: ModelProfile,
+): boolean {
+    const info = structuredClone(
+        resolveModelInfo(profile.modelId, {
+            customModels: db.customModels,
+            pluginModels: db.pluginModels,
+            enableCustomFlags: profile.enableCustomFlags,
+            customFlags: profile.customFlags,
+        }),
+    );
+    applyReverseProxyOverride(profile.modelId, info, profile);
+    return !isBrowserOnlyFallbackModel(profile.modelId, info.format);
+}
+
+/**
+ * The server-capable fallback profile id for a request on `model`, or `undefined` when none applies
+ * (`model` mode, `staticModel`, explicit `{ none: true }`, same profile as primary, deleted, or Plugin/WebLLM).
+ */
+export function resolveServerFallbackProfileId(
+    db: Pick<RequestDb, "modelPreset" | "modelProfiles" | "customModels" | "pluginModels">,
+    model: ModelModeExtended,
+    select: { staticModel?: string; profileId?: string } = {},
+): string | undefined {
+    const resolved = resolveFallbackProfile(db.modelPreset, db.modelProfiles, model, {
+        staticModel: select.staticModel,
+        primaryProfileId: select.profileId,
+        isEligible: (profile) => isServerFallbackEligibleProfile(db, profile),
+    });
+    return resolved.kind === "profile" ? resolved.profile.id : undefined;
+}
+
 /**
  * Whether a request with this resolved format and model id goes to the Claude Messages adapter
  * (`server/src/llm/anthropic.ts` `requestClaude`): the Anthropic, AnthropicLegacy, AWSBedrockClaude, and
@@ -579,7 +618,7 @@ export async function requestChatDataMain(
 ): Promise<requestDataResponse> {
     const resolved = resolveRequestModel(ctx, model, arg);
     if (resolved.kind === "refused") {
-        return { type: "fail", result: resolved.result, noRetry: true };
+        return withNoFallback({ type: "fail", result: resolved.result, noRetry: true });
     }
     const { db, profile, aiModel } = resolved;
     const tools = ctx.tools;
@@ -612,11 +651,11 @@ export async function requestChatDataMain(
         (targ.modelInfo.format === LLMFormat.Plugin && !ctx.pluginProvider) ||
         (targ.modelInfo.format === LLMFormat.WebLLM && !ctx.localGeneration)
     ) {
-        return {
+        return withNoFallback({
             type: "fail",
             result: `${targ.modelInfo.name} runs in the browser, not on the server.`,
             noRetry: true,
-        };
+        });
     }
 
     // Role merging appends media and thoughts. Isolate the mutable fields for this attempt while
@@ -645,11 +684,11 @@ export async function requestChatDataMain(
     if (targ.aiModel.startsWith("xcustom:::")) {
         const found = db.customModels.find((m) => m.id === targ.aiModel);
         if (!found) {
-            return {
+            return withNoFallback({
                 type: "fail",
                 result: language.errors.unknownModel,
                 noRetry: true,
-            };
+            });
         }
         const trimmedUrl = typeof found.url === "string" ? found.url.trim() : "";
         const formatNeedsUrl =
@@ -657,11 +696,11 @@ export async function requestChatDataMain(
             targ.modelInfo.format !== LLMFormat.WebLLM &&
             targ.modelInfo.format !== LLMFormat.Plugin;
         if (formatNeedsUrl && !trimmedUrl) {
-            return {
+            return withNoFallback({
                 type: "fail",
                 result: language.errors.customModelUrlMissing,
                 noRetry: true,
-            };
+            });
         }
         targ.customURL = trimmedUrl || undefined;
     }
@@ -678,7 +717,7 @@ export async function requestChatDataMain(
     const credential = resolveCredential(db, targ.aiModel, targ.modelInfo, profile);
     switch (credential.kind) {
         case "refused":
-            return { type: "fail", result: credential.message, noRetry: true };
+            return withNoFallback({ type: "fail", result: credential.message, noRetry: true });
         case "key":
             targ.key = credential.key;
             break;
@@ -1281,11 +1320,11 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
     if (arg.customURL) {
         const parsed = parseUrl(arg.customURL);
         if (!parsed) {
-            return {
+            return withNoFallback({
                 type: "fail",
                 result: language.errors.customModelUrlInvalid(arg.customURL),
                 noRetry: true,
-            };
+            });
         }
         url = parsed;
         if (url.pathname.length < 2) {
@@ -1349,7 +1388,7 @@ async function requestEcho(arg: RequestDataArgumentExtended): Promise<requestDat
     if (delay > 0) {
         await sleep(delay * 1000, arg.abortSignal);
     }
-    if (arg.abortSignal?.aborted) return { type: "fail", result: "Aborted", noRetry: true };
+    if (arg.abortSignal?.aborted) return withNoFallback({ type: "fail", result: "Aborted", noRetry: true });
 
     return {
         type: "success",
@@ -1368,11 +1407,11 @@ async function requestKobold(arg: RequestDataArgumentExtended): Promise<requestD
     if (arg.customURL) {
         const parsed = parseUrl(arg.customURL);
         if (!parsed) {
-            return {
+            return withNoFallback({
                 type: "fail",
                 result: language.errors.customModelUrlInvalid(arg.customURL),
                 noRetry: true,
-            };
+            });
         }
         url = parsed;
     } else {
@@ -1877,11 +1916,11 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
 
     const hordeUrls = resolveHordeUrls(arg.customURL || undefined);
     if (!hordeUrls) {
-        return {
+        return withNoFallback({
             type: "fail",
             result: language.errors.customModelUrlInvalid(arg.customURL!),
             noRetry: true,
-        };
+        });
     }
 
     const submitResponse = await fetch(hordeUrls.submitUrl, {

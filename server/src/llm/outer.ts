@@ -84,6 +84,11 @@ export type OuterRequestDeps = {
     signal: AbortSignal;
     /** One attempt (`requestChatDataMain`) with the mode's own model. */
     attempt: (arg: RequestArgs) => Promise<requestDataResponse>;
+    /**
+     * Optional fallback profile id tried once after the primary fails (exhausted retries or a provider
+     * `noRetry` error), unless the failure carries `noFallback`, the request is a preview, or aborted.
+     */
+    fallbackProfileId?: string;
     /** Reports immediately before a re-sent attempt; the retry budget is not a request count. */
     reportRetry?: () => void;
     /**
@@ -137,6 +142,16 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
  * trigger are through, so only an attempt that goes out is reported. With `deps.resent` (the caller sends again a
  * request whose streamed answer it rejected) the first attempt is reported in the same place.
  */
+function cloneMessages(messages: readonly OpenAIChat[]): OpenAIChat[] {
+    return messages.map((message) => {
+        const copy = { ...message };
+        if (message.attr) copy.attr = message.attr.slice();
+        if (message.thoughts) copy.thoughts = message.thoughts.slice();
+        if (message.multimodals) copy.multimodals = message.multimodals.map((media) => ({ ...media }));
+        return copy;
+    });
+}
+
 export async function requestChatDataOuter(
     input: RequestArgs & { escape?: boolean },
     model: ModelModeExtended,
@@ -146,6 +161,8 @@ export async function requestChatDataOuter(
     const { escape, ...arg } = input;
     let da: requestDataResponse;
     let trys = 0;
+    let onFallback = false;
+    let activeProfileId = arg.profileId;
     // A re-sent call's first attempt is already a retry of the caller's request.
     let attempted = deps.resent === true;
 
@@ -156,13 +173,31 @@ export async function requestChatDataOuter(
 
     // Detach mutable prompt fields for the hooks without serializing the text and base64 strings.
     // requestChatDataMain clones the resulting prompt for each provider attempt.
-    arg.formated = arg.formated.map((message) => {
+    const baseFormated = arg.formated.map((message) => {
         const copy = { ...message, content: risuUnescape(message.content) };
         if (message.attr) copy.attr = message.attr.slice();
         if (message.thoughts) copy.thoughts = message.thoughts.slice();
         if (message.multimodals) copy.multimodals = message.multimodals.map((media) => ({ ...media }));
         return copy;
     });
+    arg.formated = cloneMessages(baseFormated);
+
+    const switchToFallback = (failed: requestDataResponse): boolean => {
+        if (
+            onFallback ||
+            !deps.fallbackProfileId ||
+            arg.previewBody ||
+            deps.signal.aborted ||
+            (failed.type === "fail" && failed.noFallback)
+        ) {
+            return false;
+        }
+        onFallback = true;
+        trys = 0;
+        activeProfileId = deps.fallbackProfileId;
+        arg.formated = cloneMessages(baseFormated);
+        return true;
+    };
 
     while (true) {
         await yieldTurn();
@@ -193,7 +228,10 @@ export async function requestChatDataOuter(
             deps.reportRetry?.();
         }
         attempted = true;
-        da = await deps.attempt({ ...arg });
+        da = await deps.attempt({
+            ...arg,
+            ...(activeProfileId !== undefined ? { profileId: activeProfileId } : {}),
+        });
 
         if (deps.signal.aborted) {
             return { type: "fail", result: "Aborted" };
@@ -222,7 +260,14 @@ export async function requestChatDataOuter(
             }
         }
 
-        if (da.type !== "fail" || da.noRetry) {
+        if (da.type !== "fail") {
+            return da;
+        }
+
+        if (da.noRetry) {
+            if (switchToFallback(da)) {
+                continue;
+            }
             return da;
         }
 
@@ -235,6 +280,9 @@ export async function requestChatDataOuter(
 
         trys += 1;
         if (trys > db.requestRetrys) {
+            if (switchToFallback(da)) {
+                continue;
+            }
             return da;
         }
     }

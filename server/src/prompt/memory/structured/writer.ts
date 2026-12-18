@@ -53,6 +53,7 @@ import { JobWriteConflictError } from "../../../jobs/generationJobs.ts";
 import {
     type JobScope,
     memorySettingsFingerprint,
+    resolveScopeMemoryFallbackModel,
     resolveScopeMemoryModel,
     scopeChat,
 } from "../../../jobs/jobScope.ts";
@@ -1137,11 +1138,14 @@ async function warmRecords(host: MemoryHost, event: MemoryEventWrite | undefined
     }
 }
 
+type StageCallOutcome = { text: string } | { reason: string; error: string; noFallback?: boolean };
+
 /** Compacts changed sections, leaving request accounting and failure handling with the caller. */
 async function compactChanges(
     arg: WriterContext,
     written: ReturnType<typeof compactionTargets>,
-    call: (prompt: FilledPrompt) => Promise<{ text: string } | { reason: string; error: string }>,
+    call: (prompt: FilledPrompt, useFallback: boolean) => Promise<StageCallOutcome>,
+    hasFallback: boolean,
 ): Promise<{ compactions: Compaction[]; warnings: Warning[] }> {
     const { host } = arg;
     const language = writerLanguage(arg);
@@ -1152,17 +1156,34 @@ async function compactChanges(
     const compactSingle = async (target: CompactionTarget) => {
         const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
         const prompt = assembleCompactPrompt(host, writerSettings(host).instructions, slots);
-        const compactAnswer = await call(prompt);
-        if ("reason" in compactAnswer) {
+        const first = await call(prompt, false);
+        if ("text" in first) {
+            const read = readCompaction(target, first.text);
+            if (read.ok) {
+                compactions.push(read.compaction);
+                return;
+            }
+            if (read.warning.kind === "compactionNotSmaller") {
+                compactionWarnings.push(read.warning);
+                return;
+            }
+        } else if (first.noFallback) {
             compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
             return;
         }
-        const read = readCompaction(target, compactAnswer.text);
-        if (read.ok) {
-            compactions.push(read.compaction);
-        } else {
-            compactionWarnings.push(read.warning);
+        if (hasFallback) {
+            const second = await call(prompt, true);
+            if ("text" in second) {
+                const read = readCompaction(target, second.text);
+                if (read.ok) {
+                    compactions.push(read.compaction);
+                    return;
+                }
+                compactionWarnings.push(read.warning);
+                return;
+            }
         }
+        compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
     };
     for (const chunk of compactionChunks(targets)) {
         if (chunk.length === 1) {
@@ -1175,26 +1196,53 @@ async function compactChanges(
             targets: chunk,
         });
         const prompt = assembleBatchCompactPrompt(host, writerSettings(host).instructions, slots);
-        const compactAnswer = await call(prompt);
-        if ("reason" in compactAnswer) {
+        const first = await call(prompt, false);
+        let parseFailed = false;
+        if ("text" in first) {
+            const read = readBatchCompaction(chunk, first.text);
+            if (read.ok) {
+                for (const outcome of read.outcomes) {
+                    if (outcome.ok) compactions.push(outcome.compaction);
+                    else compactionWarnings.push(outcome.warning);
+                }
+                continue;
+            }
+            parseFailed = true;
+        } else if (first.noFallback) {
             for (const target of chunk) {
                 compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
             }
             continue;
         }
-        const read = readBatchCompaction(chunk, compactAnswer.text);
-        if (!read.ok) {
+        if (hasFallback) {
+            const second = await call(prompt, true);
+            if ("text" in second) {
+                const read = readBatchCompaction(chunk, second.text);
+                if (read.ok) {
+                    for (const outcome of read.outcomes) {
+                        if (outcome.ok) compactions.push(outcome.compaction);
+                        else compactionWarnings.push(outcome.warning);
+                    }
+                    continue;
+                }
+                for (const target of chunk) {
+                    await compactSingle(target);
+                }
+                continue;
+            }
+            for (const target of chunk) {
+                compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
+            }
+            continue;
+        }
+        if (parseFailed) {
             for (const target of chunk) {
                 await compactSingle(target);
             }
             continue;
         }
-        for (const outcome of read.outcomes) {
-            if (outcome.ok) {
-                compactions.push(outcome.compaction);
-            } else {
-                compactionWarnings.push(outcome.warning);
-            }
+        for (const target of chunk) {
+            compactionWarnings.push(sectionWarning("compactionFailed", target.page, target.heading));
         }
     }
     return { compactions, warnings: compactionWarnings };
@@ -1312,7 +1360,9 @@ export function createStructuredWriter(
         }
         let run: MemoryRun = { ...opened.run, analysis: opened.analysis };
         const { stageProfiles } = writerSettings(host);
-        const keepStageModels = !!(stageProfiles.patch || stageProfiles.compact);
+        let keepStageModels = !!(stageProfiles.patch || stageProfiles.compact);
+        const stageFallback = (stage: WriterStage) =>
+            resolveScopeMemoryFallbackModel(arg.scope, stage === "analysis" ? undefined : stageProfiles[stage]);
         /** Ends the run `failed`; `answer` is the model's answer when reading it is what failed. */
         const fail = (
             reason: string,
@@ -1348,9 +1398,23 @@ export function createStructuredWriter(
         const call = async (
             prompt: WriterPrompt,
             stage: WriterStage,
-        ): Promise<{ text: string } | { reason: string; error: string }> => {
-            const resolved =
-                stage === "analysis" ? analysisModel : resolveScopeMemoryModel(arg.scope, stageProfiles[stage]);
+            useFallback = false,
+        ): Promise<StageCallOutcome> => {
+            const fallback = useFallback ? stageFallback(stage) : null;
+            if (useFallback && !fallback) {
+                return { reason: "requestFailed", error: "No fallback model is configured", noFallback: true };
+            }
+            if (useFallback) keepStageModels = true;
+            const resolved = fallback
+                ? fallback.model
+                : stage === "analysis"
+                  ? analysisModel
+                  : resolveScopeMemoryModel(arg.scope, stageProfiles[stage]);
+            const requestProfileId = fallback
+                ? fallback.profileId
+                : stage === "analysis"
+                  ? undefined
+                  : stageProfiles[stage];
             let model = resolved.kind === "resolved" ? resolved.aiModel : undefined;
             const modelName = memoryModelName(resolved);
             const { inputTokens, inputBreakdown } =
@@ -1362,14 +1426,18 @@ export function createStructuredWriter(
             let status: MemoryStageUsage["status"] = "failed";
             try {
                 const formated = await writerRequestMessages(host, prompt, stage, resolved);
-                const response =
-                    stage === "analysis"
-                        ? await host.request(formated)
-                        : await host.request(formated, { profileId: stageProfiles[stage] });
+                const response = await host.request(formated, {
+                    ...(requestProfileId ? { profileId: requestProfileId } : {}),
+                    disableFallback: true,
+                });
                 model = response.model ?? model;
                 if (response.model != null) run = { ...run, model: response.model, modelName };
                 if (response.type === "fail") {
-                    return { reason: "requestFailed", error: response.result };
+                    return {
+                        reason: "requestFailed",
+                        error: response.result,
+                        ...(response.noFallback ? { noFallback: true } : {}),
+                    };
                 }
                 if (response.type !== "success") {
                     return { reason: "unexpectedResponse", error: `Unexpected response type: ${response.type}` };
@@ -1384,8 +1452,8 @@ export function createStructuredWriter(
                 if (keepStageModels && model !== undefined) {
                     run = { ...run, stageModels: { ...run.stageModels, [stage]: model } };
                 }
-                const prior =
-                    stage === "compact" ? run.usage?.stages.find(({ stage }) => stage === "compact") : undefined;
+                const existing = run.usage?.stages.find((entry) => entry.stage === stage);
+                const prior = existing && existing.calls > 0 ? existing : undefined;
                 run = recordStage(run, {
                     stage,
                     calls: (prior?.calls ?? 0) + 1,
@@ -1395,41 +1463,66 @@ export function createStructuredWriter(
                     inputBreakdown: mergeInputBreakdowns(prior?.inputBreakdown, inputBreakdown),
                     model,
                     modelName,
-                    status: prior?.status === "ok" ? "ok" : status,
+                    status: stage === "compact" && prior?.status === "ok" ? "ok" : status,
                 });
             }
         };
-        /** A call the run needs: its text, or how the run ended. `failure` replaces a failed call's own code. */
-        const ask = async (
-            prompt: WriterPrompt,
-            stage: "analysis" | "patch" = "analysis",
-            failure?: string,
-        ): Promise<{ text: string } | { ended: StructuredMemoryWriterResult }> => {
-            const answer = await call(prompt, stage).catch(hostFailed);
-            return "reason" in answer ? { ended: fail(failure ?? answer.reason, answer.error) } : answer;
-        };
 
-        const answered =
-            opened.analysis === undefined
-                ? await ask(opened)
-                : { ok: true as const, analysis: opened.analysis, warnings: [] };
-        if ("ended" in answered) {
-            return answered.ended;
-        }
-        const contents = store.memory.readContents(chaId, chatId);
-        if (!contents) {
-            return { outcome: "skipped", reason: "chatGone" };
-        }
-        const pages = readPages(store, arg, contents);
-        const parsed =
-            "analysis" in answered
-                ? answered
-                : parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null, {
-                      pageCandidatesLimit: writerSettings(host).pageCandidates,
-                      quoteTags: opened.quoteTags.values,
-                  });
-        if (!parsed.ok) {
-            return fail(parsed.reason, parsed.error, "text" in answered ? answered.text : undefined, "analysis");
+        let contents: MemoryContents | null;
+        let pages: MemoryPage[];
+        let parsed:
+            | { ok: true; analysis: MemoryAnalysisResult; warnings: Warning[] }
+            | { ok: false; reason: "invalidJson" | "invalidField"; error: string };
+        if (opened.analysis !== undefined) {
+            contents = store.memory.readContents(chaId, chatId);
+            if (!contents) {
+                return { outcome: "skipped", reason: "chatGone" };
+            }
+            pages = readPages(store, arg, contents);
+            parsed = { ok: true, analysis: opened.analysis, warnings: [] };
+        } else {
+            const parseWithFreshPages = (text: string) => {
+                const fresh = store.memory.readContents(chaId, chatId);
+                if (!fresh) return null;
+                const freshPages = readPages(store, arg, fresh);
+                return {
+                    contents: fresh,
+                    pages: freshPages,
+                    parsed: parseAnalysis(text, freshPages.find(({ type }) => type === "scene") ?? null, {
+                        pageCandidatesLimit: writerSettings(host).pageCandidates,
+                        quoteTags: opened.quoteTags.values,
+                    }),
+                };
+            };
+            const first = await call(opened, "analysis", false).catch(hostFailed);
+            let firstParsed: ReturnType<typeof parseWithFreshPages> | undefined;
+            if ("text" in first) {
+                firstParsed = parseWithFreshPages(first.text);
+                if (!firstParsed) return { outcome: "skipped", reason: "chatGone" };
+            }
+            if (firstParsed?.parsed.ok) {
+                contents = firstParsed.contents;
+                pages = firstParsed.pages;
+                parsed = firstParsed.parsed;
+            } else if (!("reason" in first && first.noFallback) && stageFallback("analysis")) {
+                const second = await call(opened, "analysis", true).catch(hostFailed);
+                if ("reason" in second) {
+                    return fail(second.reason, second.error, undefined, "analysis");
+                }
+                const secondParsed = parseWithFreshPages(second.text);
+                if (!secondParsed) return { outcome: "skipped", reason: "chatGone" };
+                if (!secondParsed.parsed.ok) {
+                    return fail(secondParsed.parsed.reason, secondParsed.parsed.error, second.text, "analysis");
+                }
+                contents = secondParsed.contents;
+                pages = secondParsed.pages;
+                parsed = secondParsed.parsed;
+            } else if ("reason" in first) {
+                return fail(first.reason, first.error, undefined, "analysis");
+            } else {
+                const failedParse = firstParsed!.parsed as Extract<typeof parsed, { ok: false }>;
+                return fail(failedParse.reason, failedParse.error, first.text, "analysis");
+            }
         }
         const { warnings } = parsed;
         run = { ...run, analysis: parsed.analysis };
@@ -1521,16 +1614,28 @@ export function createStructuredWriter(
                     `The patch prompt of ${bytes} bytes is too large to store, so it was not sent`,
                 );
             }
-            const patchAnswer = await ask(prompt, "patch", "patchFailed");
-            if ("ended" in patchAnswer) {
-                return patchAnswer.ended;
+            const firstPatch = await call(prompt, "patch", false).catch(hostFailed);
+            const firstPatched = "text" in firstPatch ? parsePatches(firstPatch.text) : undefined;
+            if (firstPatched?.ok) {
+                run = { ...run, patches: firstPatched.patches };
+                patchWarnings = firstPatched.warnings;
+            } else if (!("reason" in firstPatch && firstPatch.noFallback) && stageFallback("patch")) {
+                const secondPatch = await call(prompt, "patch", true).catch(hostFailed);
+                if ("reason" in secondPatch) {
+                    return fail("patchFailed", secondPatch.error, undefined, "patch");
+                }
+                const secondPatched = parsePatches(secondPatch.text);
+                if (!secondPatched.ok) {
+                    return fail("patchFailed", secondPatched.error, secondPatch.text, "patch");
+                }
+                run = { ...run, patches: secondPatched.patches };
+                patchWarnings = secondPatched.warnings;
+            } else if ("reason" in firstPatch) {
+                return fail("patchFailed", firstPatch.error, undefined, "patch");
+            } else {
+                const failedPatch = firstPatched as Extract<ReturnType<typeof parsePatches>, { ok: false }>;
+                return fail("patchFailed", failedPatch.error, firstPatch.text, "patch");
             }
-            const patched = parsePatches(patchAnswer.text);
-            if (!patched.ok) {
-                return fail("patchFailed", patched.error, patchAnswer.text, "patch");
-            }
-            run = { ...run, patches: patched.patches };
-            patchWarnings = patched.warnings;
         }
 
         // Even an empty patch answer followed an await. Only an unpatched window can close on
@@ -1599,7 +1704,8 @@ export function createStructuredWriter(
                     written.changes,
                     isRebuildRewrite ? { minChars: REBUILD_INLINE_COMPACT_CHARS } : undefined,
                 ),
-                (prompt) => call(prompt, "compact").catch(hostFailed),
+                (prompt, useFallback) => call(prompt, "compact", useFallback).catch(hostFailed),
+                stageFallback("compact") !== null,
             );
             compactions.push(...compacted.compactions);
             compactionWarnings.push(...compacted.warnings);
@@ -1792,13 +1898,20 @@ export async function flushPendingPatches(
         run.receipt.refused = shown.refused;
         arg.recordFailure({ ...run, labels: collectRunLabels(run, contents) });
     };
+    const patchFallback = resolveScopeMemoryFallbackModel(arg.scope, stageProfiles.patch);
+    const compactFallback = resolveScopeMemoryFallbackModel(arg.scope, stageProfiles.compact);
     const call = async (
         prompt: FilledPrompt,
         stage: "patch" | "compact",
-    ): Promise<{ text: string } | { reason: string; error: string }> => {
+        useFallback = false,
+    ): Promise<StageCallOutcome> => {
         const usage = stage === "patch" ? patchUsage : compactUsage;
-        const profileId = stageProfiles[stage];
-        const resolved = resolveScopeMemoryModel(arg.scope, profileId);
+        const fallback = stage === "patch" ? patchFallback : compactFallback;
+        if (useFallback && !fallback) {
+            return { reason: "requestFailed", error: "No fallback model is configured", noFallback: true };
+        }
+        const profileId = useFallback ? fallback!.profileId : stageProfiles[stage];
+        const resolved = useFallback ? fallback!.model : resolveScopeMemoryModel(arg.scope, profileId);
         // requestMemoryStage counts the original prompt, then this request-only host marks its copy.
         const response = await requestMemoryStage(
             {
@@ -1814,8 +1927,15 @@ export async function flushPendingPatches(
             resolved,
             profileId,
             now,
+            { disableFallback: true },
         );
-        if (response.type === "fail") return { reason: "requestFailed", error: response.result };
+        if (response.type === "fail") {
+            return {
+                reason: "requestFailed",
+                error: response.result,
+                ...(response.noFallback ? { noFallback: true } : {}),
+            };
+        }
         if (response.type !== "success") {
             return { reason: "unexpectedResponse", error: `Unexpected response type: ${response.type}` };
         }
@@ -1827,34 +1947,56 @@ export async function flushPendingPatches(
     let patches: MemoryPatch[] = [];
     let patchWarnings: Warning[] = [];
     if (shown.rows.length > 0) {
-        let answer: Awaited<ReturnType<typeof call>>;
+        let prompt: ReturnType<typeof buildPatchPrompt>;
+        let firstAnswer: StageCallOutcome;
         try {
             const promptEvents = shownPendingEvents(events, shown.seen);
-            const prompt = buildPatchPrompt(arg, {
+            prompt = buildPatchPrompt(arg, {
                 rows: shown.rows,
                 event: promptEvents.at(-1)!,
                 earlier: promptEvents.slice(0, -1),
                 threads: contents.threads,
             });
-            answer =
+            firstAnswer =
                 "error" in prompt
-                    ? { reason: "customPromptInvalid", error: prompt.error }
-                    : await call(prompt, "patch");
+                    ? { reason: "customPromptInvalid", error: prompt.error, noFallback: true }
+                    : await call(prompt, "patch", false);
         } catch (error) {
             recordFailure("hostFailure", error, patchUsage);
             throw error;
         }
-        if ("error" in answer) {
-            recordFailure(answer.reason, answer.error, patchUsage);
-            return { outcome: "failed", error: answer.error };
+        const firstParsed = "text" in firstAnswer ? parsePatches(firstAnswer.text) : undefined;
+        if (firstParsed?.ok) {
+            patches = firstParsed.patches;
+            patchWarnings = firstParsed.warnings;
+        } else if (!("error" in prompt) && !("reason" in firstAnswer && firstAnswer.noFallback) && patchFallback) {
+            patchUsage.status = "failed";
+            let secondAnswer: StageCallOutcome;
+            try {
+                secondAnswer = await call(prompt, "patch", true);
+            } catch (error) {
+                recordFailure("hostFailure", error, patchUsage);
+                throw error;
+            }
+            if ("error" in secondAnswer) {
+                recordFailure(secondAnswer.reason, secondAnswer.error, patchUsage);
+                return { outcome: "failed", error: secondAnswer.error };
+            }
+            const secondParsed = parsePatches(secondAnswer.text);
+            if (!secondParsed.ok) {
+                recordFailure("patchFailed", secondParsed.error, patchUsage);
+                return { outcome: "failed", error: secondParsed.error };
+            }
+            patches = secondParsed.patches;
+            patchWarnings = secondParsed.warnings;
+        } else if ("error" in firstAnswer) {
+            recordFailure(firstAnswer.reason, firstAnswer.error, patchUsage);
+            return { outcome: "failed", error: firstAnswer.error };
+        } else {
+            const failedParse = firstParsed as Extract<ReturnType<typeof parsePatches>, { ok: false }>;
+            recordFailure("patchFailed", failedParse.error, patchUsage);
+            return { outcome: "failed", error: failedParse.error };
         }
-        const parsed = parsePatches(answer.text);
-        if (!parsed.ok) {
-            recordFailure("patchFailed", parsed.error, patchUsage);
-            return { outcome: "failed", error: parsed.error };
-        }
-        patches = parsed.patches;
-        patchWarnings = parsed.warnings;
     }
     const byPage = patchEvidence(
         events.map((event) => ({
@@ -1942,7 +2084,12 @@ export async function flushPendingPatches(
                 ...staged.warnings.filter(({ pageId, heading }) => !warned.has(JSON.stringify([pageId, heading]))),
             );
         }
-        const compacted = await compactChanges(arg, selection, (prompt) => call(prompt, "compact")).catch((error) => {
+        const compacted = await compactChanges(
+            arg,
+            selection,
+            (prompt, useFallback) => call(prompt, "compact", useFallback),
+            compactFallback !== null,
+        ).catch((error) => {
             recordFailure("hostFailure", error, compactUsage);
             throw error;
         });
@@ -2020,37 +2167,50 @@ export async function compactStagedPages(
     const compactUsage = stageUsage("compact");
     const profileId = writerSettings(host).stageProfiles.compact;
     const resolved = resolveScopeMemoryModel(arg.scope, profileId);
+    const fallback = resolveScopeMemoryFallbackModel(arg.scope, profileId);
     let requestError: string | undefined;
-    const compacted = await compactChanges(arg, selection, async (prompt) => {
-        if (requestError !== undefined) return { reason: "requestFailed", error: requestError };
-        const response = await requestMemoryStage(
-            {
-                ...arg,
-                host: {
-                    ...host,
-                    request: async (_messages, options) =>
-                        host.request(await writerRequestMessages(host, prompt, "compact", resolved), options),
+    const compacted = await compactChanges(
+        arg,
+        selection,
+        async (prompt, useFallback) => {
+            if (requestError !== undefined) return { reason: "requestFailed", error: requestError, noFallback: true };
+            const activeProfileId = useFallback ? fallback!.profileId : profileId;
+            const activeModel = useFallback ? fallback!.model : resolved;
+            const response = await requestMemoryStage(
+                {
+                    ...arg,
+                    host: {
+                        ...host,
+                        request: async (_messages, options) =>
+                            host.request(await writerRequestMessages(host, prompt, "compact", activeModel), options),
+                    },
                 },
-            },
-            prompt,
-            compactUsage,
-            resolved,
-            profileId,
-            now,
-        );
-        if (response.type === "success" && typeof response.result === "string" && response.result.trim()) {
-            return { text: response.result };
-        }
-        requestError = auxiliaryRunError(
-            host,
-            response.type === "fail"
-                ? response.result
-                : response.type === "success"
-                  ? "The model's answer is empty"
-                  : `Unexpected response type: ${response.type}`,
-        );
-        return { reason: "requestFailed", error: requestError };
-    });
+                prompt,
+                compactUsage,
+                activeModel,
+                activeProfileId,
+                now,
+                { disableFallback: true },
+            );
+            if (response.type === "success" && typeof response.result === "string" && response.result.trim()) {
+                return { text: response.result };
+            }
+            const noFallback = response.type === "fail" && response.noFallback === true;
+            const errorText = auxiliaryRunError(
+                host,
+                response.type === "fail"
+                    ? response.result
+                    : response.type === "success"
+                      ? "The model's answer is empty"
+                      : `Unexpected response type: ${response.type}`,
+            );
+            if (useFallback || !fallback || noFallback) {
+                requestError = errorText;
+            }
+            return { reason: "requestFailed", error: errorText, ...(noFallback ? { noFallback: true } : {}) };
+        },
+        fallback !== null,
+    );
     if (requestError !== undefined) return { outcome: "failed", error: requestError };
     let sectionTexts: string[] = [];
     const answer = commitFresh(store, arg, contents.revision, (fresh) => {

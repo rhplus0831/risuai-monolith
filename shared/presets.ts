@@ -1,4 +1,12 @@
-import type { AINsettings, botPreset, ModelPreset, ModelProfile, ModelSlot, OobaSettings } from "./database.ts";
+import type {
+    AINsettings,
+    AuxFallbackSlot,
+    botPreset,
+    ModelPreset,
+    ModelProfile,
+    ModelSlot,
+    OobaSettings,
+} from "./database.ts";
 import { isRecordId, newId } from "./ids.ts";
 import { LLMFormat } from "./llm.ts";
 import {
@@ -202,7 +210,9 @@ export const PRESET_DEFAULTS: Readonly<PresetDefaults> = {
     seperateModelsForAxModels: false,
     mainSlot: { profileId: DEFAULT_MODEL_PROFILE_ID },
     subSlot: { profileId: DEFAULT_MODEL_PROFILE_ID },
+    subFallbackSlot: undefined,
     auxSlots: {},
+    auxFallbackSlots: {},
     modelTools: [],
     nanogptRequestModel: "",
     nanogptRequestModelName: "",
@@ -235,7 +245,9 @@ export const PRESET_FIELDS = Object.keys(PRESET_DEFAULTS) as readonly PresetFiel
 export const MODEL_PRESET_FIELDS = [
     "mainSlot",
     "subSlot",
+    "subFallbackSlot",
     "auxSlots",
+    "auxFallbackSlots",
     "seperateModelsForAxModels",
 ] as const satisfies readonly PresetField[];
 
@@ -334,6 +346,7 @@ const kindsWithoutDefault: Partial<Record<PresetField, ValueKind>> = {
     thinkingTokens: "number",
     dynamicOutput: "object",
     assumedCacheMinutes: "number",
+    subFallbackSlot: "object",
 };
 
 /** The JSON kind each preset field's value must have: the declared one, else its default's. */
@@ -518,6 +531,40 @@ function normalizeModelSlot(value: unknown): ModelSlot | undefined {
     return undefined;
 }
 
+/** A single profile-id slot, used by fallback slots that never accept bare model ids. */
+function normalizeProfileOnlySlot(value: unknown): { profileId: string } | undefined {
+    const slot = normalizeModelSlot(value);
+    return slot && "profileId" in slot ? slot : undefined;
+}
+
+/** An auxiliary fallback choice: a named profile or explicit `{ none: true }` opt-out. */
+function normalizeAuxFallbackSlot(value: unknown): AuxFallbackSlot | undefined {
+    if (!isPlainObject(value) || Object.keys(value).length !== 1) {
+        return undefined;
+    }
+    if (Object.hasOwn(value, "profileId") && isRecordId(value.profileId)) {
+        return { profileId: value.profileId };
+    }
+    if (Object.hasOwn(value, "none") && value.none === true) {
+        return { none: true };
+    }
+    return undefined;
+}
+
+/** Only the four auxiliary modes are stored; an invalid or missing entry inherits sub's fallback. */
+function normalizeAuxFallbackSlots(value: unknown): ModelPreset["auxFallbackSlots"] {
+    const slots: ModelPreset["auxFallbackSlots"] = {};
+    if (isPlainObject(value)) {
+        for (const mode of ["memory", "translate", "emotion", "otherAx"] as const) {
+            const slot = Object.hasOwn(value, mode) ? normalizeAuxFallbackSlot(value[mode]) : undefined;
+            if (slot) {
+                slots[mode] = slot;
+            }
+        }
+    }
+    return slots;
+}
+
 /** Only the four auxiliary modes are stored; an invalid or missing entry uses the sub slot. */
 function normalizeAuxSlots(value: unknown): ModelPreset["auxSlots"] {
     const slots: ModelPreset["auxSlots"] = {};
@@ -548,12 +595,23 @@ function normalizeFields(source: Record<string, unknown>, fields: readonly Prese
     const record: Record<string, unknown> = { id };
     for (const field of fields) {
         if (field === "mainSlot" || field === "subSlot") {
-            const slot = normalizeModelSlot(source[field]);
-            record[field] = slot && "profileId" in slot ? slot : plainClone(PRESET_DEFAULTS[field]);
+            const slot = normalizeProfileOnlySlot(source[field]);
+            record[field] = slot ?? plainClone(PRESET_DEFAULTS[field]);
+            continue;
+        }
+        if (field === "subFallbackSlot") {
+            const slot = normalizeProfileOnlySlot(source[field]);
+            if (slot) {
+                record[field] = slot;
+            }
             continue;
         }
         if (field === "auxSlots") {
             record[field] = normalizeAuxSlots(source[field]);
+            continue;
+        }
+        if (field === "auxFallbackSlots") {
+            record[field] = normalizeAuxFallbackSlots(source[field]);
             continue;
         }
         const value = field === "openrouterProvider" ? migrateOpenrouterProvider(source[field]) : source[field];

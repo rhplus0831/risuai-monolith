@@ -132,9 +132,12 @@ pause, failures, custom prompts, dry runs and historical writes, and [backfill](
 Analysis uses `loadJobScope`'s captured memory connection. Patch, compaction, chapter and
 [thread review](threads.md#review) pass preset `stageProfiles` to `MemoryHost.request`. Both hosts prefer the stage
 profile, then the chat's memory profile, then the model preset's memory slot. HypaV3 supplies no stage ID. A
-[named-profile refusal](../llm-requests.md#flows) prevents retry and fallback. Patch fails the run (`patchFailed`),
-compaction warns (`compactionFailed`), chapters count failure and review returns the error. The
-[test run](read.md#the-test-run) shares routing but captures changes without writing or pruning.
+[named-profile refusal](../llm-requests.md#flows) prevents retry and fallback (`noFallback`). On an eligible request
+failure, empty answer, or JSON/schema parse failure (excluding `compactionNotSmaller`), each stage immediately tries the
+preset's eligible memory fallback once (`resolveScopeMemoryFallbackModel`, `requestMemoryStageWithFallback`), rebuilding
+`writerRequestMessages` and accumulating usage. Patch fails the run (`patchFailed`), compaction warns
+(`compactionFailed`), chapters count failure and review returns the error. The [test run](read.md#the-test-run) shares
+routing but captures changes without writing or pruning.
 
 Detached callers use `writerHostDeps`. `recordInJob` and `recordGapInJob` apply `writerRequestDb` for temperature and
 JSON schema policy. `startChecks` checks the base, patch and compaction connections for detached recording and rebuild.
@@ -357,8 +360,9 @@ captured language and preset instructions. `readChapter` admits title and synops
 - The server settings and storage checks are in `normalizeCollections.test.ts`, `memoryTaskHost.test.ts` (real job
   scope), `upstreamExport.test.ts`, `memoryStore.test.ts`, and `restoreStage.test.ts`.
 - The tests beside `window.ts` use a fake tokenizer. `prompts.test.ts` parses with the real CBS evaluator;
-  `chapters.test.ts` uses a scripted host and a real store. Analysis, quotes, pages, and `facts.test.ts` have focused
-  tests beside their implementations. See [page updates tests](page-updates.md#tests) for patches and compaction.
+  `chapters.test.ts` uses a scripted host and a real store. Analysis, quotes, pages, `facts.test.ts`, and
+  `fallback.test.ts` have focused tests beside their implementations. See [page updates tests](page-updates.md#tests)
+  for patches and compaction.
 - `server/src/tests/memoryTasks*.test.ts` covers the writer lifecycle. It uses an injected `structuredWriter` to control
   window outcomes and the real writer with a scripted provider to check stored results. `memoryJobs*.test.ts` uses
   `createFakeMemoryTasks` for the hand-off and a real stack for command jobs. `assemble*.test.ts` covers send selection

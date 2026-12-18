@@ -73,6 +73,8 @@ The OOC session's forced toggles (2026-11-14) added the prompt preset default `o
 (a forwarded prompt field, like the context size override; the `.risup` fixtures predate it, so an import adds it).
 Request content capture off for new installs (2026-12-02) changed the `providers` default `requestHistoryContent` to
 `false` by hand.
+Auxiliary model fallbacks (2026-12-18) added the model preset default `auxFallbackSlots: {}` by hand (`subFallbackSlot`
+stays absent when unset).
 
 The original capture driver was removed after its flat `Database` API became obsolete. Fresh captures
 would replace random ids and change `.risup` bytes even when the decoded presets are equal; preserve the

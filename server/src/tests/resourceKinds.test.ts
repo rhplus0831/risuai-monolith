@@ -421,6 +421,7 @@ const CASES: KindCase[] = [
                 mainSlot: { profileId: "default" },
                 subSlot: { profileId: "default" },
                 auxSlots: { memory: { profileId: "p1" } },
+                auxFallbackSlots: {},
                 seperateModelsForAxModels: false,
             },
         ],

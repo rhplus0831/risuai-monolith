@@ -17,7 +17,7 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import { orderMemoryEvents } from "../../../data/memoryStore.ts";
 import { ResourceValidationError, type ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
-import { resolveScopeMemoryModel, type JobScope } from "../../../jobs/jobScope.ts";
+import { resolveScopeMemoryFallbackModel, resolveScopeMemoryModel, type JobScope } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
@@ -27,7 +27,7 @@ import { storedText } from "./pages.ts";
 import { assembleChapterPrompt, chapterSlots } from "./prompts.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
-import { auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
+import { auxiliaryRun, auxiliaryRunError, requestMemoryStageWithFallback, stageUsage } from "./usage.ts";
 import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 /**
@@ -144,16 +144,34 @@ async function attemptChapter(
         const { instructions, stageProfiles } = writerSettings(host);
         const profileId = stageProfiles.chapter;
         const model = resolveScopeMemoryModel(scope, profileId);
+        const fallback = resolveScopeMemoryFallbackModel(scope, profileId);
         const slots = chapterSlots({ language: writerLanguage({ scope, host, input: { chatRef } }), events });
         const prompt = assembleChapterPrompt(host, instructions, slots);
-        guard();
-        const response = await requestMemoryStage(arg, prompt, usage, model, profileId, now);
-        guard();
-        const answer = chapterAnswer(response);
-        if ("reason" in answer) {
+        const answered = await requestMemoryStageWithFallback({
+            counter: arg,
+            prompt,
+            usage,
+            primary: { model, profileId },
+            fallback,
+            now,
+            guard,
+            parse: (response) => {
+                const answer = chapterAnswer(response);
+                if ("reason" in answer) {
+                    return {
+                        ok: false,
+                        retryWithFallback: !(response.type === "fail" && response.noFallback),
+                        error: answer.reason,
+                    };
+                }
+                return { ok: true, value: answer };
+            },
+        });
+        if (!answered.ok) {
             usage.status = "failed";
-            return fail(answer.reason);
+            return fail(answered.error);
         }
+        const answer = answered.value;
         subject.title = answer.title;
         try {
             return save(answer) || fail("The chapter's events changed during the request");

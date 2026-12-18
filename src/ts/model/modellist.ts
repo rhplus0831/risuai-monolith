@@ -1,6 +1,7 @@
 import { debugLog } from "../diagnostics/debugLog";
 import {
     activeMainProfile,
+    resolveModelFallback,
     resolveModelSlot,
     settings,
     activePreset,
@@ -18,6 +19,8 @@ import {
     type LLMModel,
 } from "./types";
 import { BASE_LLM_MODELS, dynamicModelOf, resolveModelInfo } from "../../../shared/llm/models.ts";
+import { isBrowserOnlyFallbackModel, type FallbackProfileResolution } from "../../../shared/llm/modelSlots.ts";
+import { applyReverseProxyOverride } from "../../../shared/llm/reverseProxy.ts";
 import { credentialSlotOf } from "../../../shared/llm/credentialSlots.ts";
 import type { ModelProfile } from "../../../shared/database.ts";
 import type { ModelModeExtended } from "../../../shared/llm/request.ts";
@@ -237,6 +240,44 @@ export function getModelInfo(id?: string | null, scope?: PresetScope, profile?: 
 export function getModelInfoForMode(mode: ModelModeExtended, scope?: PresetScope, profileId?: string): LLMModel {
     const resolved = resolveModelSlot(mode, scope, undefined, profileId);
     return getModelInfo(resolved.modelId ?? "", scope, resolved.kind === "profile" ? resolved.profile : null);
+}
+
+/** Whether a model profile resolves to a server-capable (non-Plugin, non-WebLLM) model for fallback use. */
+export function isFallbackEligibleProfile(profile: ModelProfile): boolean {
+    const raw = getModelInfo(profile.modelId, undefined, profile);
+    const info: LLMModel = {
+        ...raw,
+        flags: [...raw.flags],
+        parameters: [...raw.parameters],
+    };
+    applyReverseProxyOverride(profile.modelId, info, {
+        customProxyRequestModel: presetFieldValue(
+            profile as unknown as Record<string, unknown>,
+            "customProxyRequestModel",
+        ) as string,
+        customAPIFormat: presetFieldValue(
+            profile as unknown as Record<string, unknown>,
+            "customAPIFormat",
+        ) as LLMFormat,
+    });
+    return !isBrowserOnlyFallbackModel(profile.modelId, info.format);
+}
+
+/** Resolves the model preset's eligible fallback profile for `mode` in the given or active scope. */
+export function resolveTabFallbackProfile(
+    mode: ModelModeExtended,
+    scope?: PresetScope,
+    options?: { staticModel?: string; primaryProfileId?: string },
+): FallbackProfileResolution {
+    return resolveModelFallback(
+        mode,
+        {
+            staticModel: options?.staticModel,
+            primaryProfileId: options?.primaryProfileId,
+            isEligible: isFallbackEligibleProfile,
+        },
+        scope,
+    );
 }
 
 interface GetModelListGroup {

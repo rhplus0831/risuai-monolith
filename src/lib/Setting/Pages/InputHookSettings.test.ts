@@ -15,7 +15,8 @@ import { alertConfirm } from "src/ts/alert";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import { recordData } from "src/ts/storage/records.svelte";
 import * as serverAuth from "src/ts/storage/serverAuth";
-import { settings } from "src/ts/storage/settingsViews.svelte";
+import { setSubFallbackSlot } from "src/ts/storage/collectionStore.svelte";
+import { activeModelPreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { inputHookMessages, MAX_INPUT_HOOKS, type InputHook } from "../../../../shared/inputHooks.ts";
 import { normalizeModelProfile } from "../../../../shared/presets.ts";
@@ -280,5 +281,24 @@ describe("InputHookSettings", () => {
         flushSync();
         expect(storedHooks()).toBe(before);
         expect(settings.inputHooks).toEqual(snapshot);
+    });
+
+    it("shows a muted fallback notice when a hook directly selects a connection and an otherAx fallback is configured", () => {
+        settings.modelProfiles = [
+            ...settings.modelProfiles,
+            normalizeModelProfile({ id: "backup", name: "Fast Backup", modelId: "gpt-5.5" }),
+        ];
+        setSubFallbackSlot(activeModelPreset.id, "backup");
+        render();
+        const section = expand("Explain aside");
+        expect(section.querySelector("[data-input-hook-fallback-notice]")?.textContent?.trim()).toBe(
+            language.modelProfiles.overrideFallbackNotice("Fast Backup"),
+        );
+
+        // Selecting the same profile or switching back to inherit hides the notice.
+        edit(field<HTMLSelectElement>(section, language.inputHooks.model), "profile:backup");
+        expect(section.querySelector("[data-input-hook-fallback-notice]")).toBeNull();
+        edit(field<HTMLSelectElement>(section, language.inputHooks.model), "inherit");
+        expect(section.querySelector("[data-input-hook-fallback-notice]")).toBeNull();
     });
 });

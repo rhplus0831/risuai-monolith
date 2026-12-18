@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { normalizeModelProfiles } from "../../../shared/presets.ts";
+import { normalizeModelPreset, normalizeModelProfiles } from "../../../shared/presets.ts";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
@@ -318,3 +318,42 @@ it.each(["loaded", "unloaded"])(
         else expect(chats.findChat(ref)).toHaveProperty("memoryProfileId", "personal");
     },
 );
+
+it("shows a muted fallback notice when a chat memory connection override can fall back to the model preset", async () => {
+    const { settings, activeModelPreset } = await import("src/ts/storage/settingsViews.svelte");
+    const { setSubFallbackSlot } = await import("src/ts/storage/collectionStore.svelte");
+    const { language } = await import("src/lang");
+    settings.modelPresets = [normalizeModelPreset({ id: "mp-default", name: "Default" })];
+    settings.modelProfiles = normalizeModelProfiles([
+        { id: "default", name: "Main connection", modelId: "gpt-4o" },
+        { id: "personal", name: "Chat connection", modelId: "gpt-4o-mini" },
+        { id: "backup", name: "Fast Backup", modelId: "gpt-5.5" },
+    ]);
+    const target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(ChatMemoryPanel, { target, props: { chatRef: ref } });
+    flushSync();
+
+    // No notice before a direct override or fallback is configured.
+    expect(target.querySelector("[data-chat-memory-fallback-notice]")).toBeNull();
+    setSubFallbackSlot(activeModelPreset.id, "backup");
+    flushSync();
+    // Still hidden while the chat inherits the model preset's memory slot.
+    expect(target.querySelector("[data-chat-memory-fallback-notice]")).toBeNull();
+
+    const select = [...target.querySelectorAll("select")].find((control) =>
+        [...control.options].some((option) => option.textContent === "Chat connection"),
+    )!;
+    select.value = "profile:personal";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(target.querySelector("[data-chat-memory-fallback-notice]")?.textContent?.trim()).toBe(
+        language.modelProfiles.overrideFallbackNotice("Fast Backup"),
+    );
+
+    // Selecting the same profile as the fallback hides the notice (no self-fallback).
+    select.value = "profile:backup";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(target.querySelector("[data-chat-memory-fallback-notice]")).toBeNull();
+});

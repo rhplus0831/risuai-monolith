@@ -62,6 +62,12 @@ export type BufferedResponse =
           type: "success" | "fail";
           result: string;
           noRetry?: boolean;
+          /**
+           * Non-enumerable marker set via `withNoFallback` on structural/lifecycle refusals (missing primary
+           * profile/binding, abort, server shutdown, tool-after-dispatch) so callers skip fallback without
+           * altering the serialized response shape.
+           */
+          noFallback?: boolean;
           special?: RequestSpecial;
           failByServerError?: boolean;
           model?: string;
@@ -72,6 +78,19 @@ export type BufferedResponse =
           special?: RequestSpecial;
           model?: string;
       };
+
+/** Marks a refusal response as non-fallback using a non-enumerable property so wire and equality shapes stay unchanged. */
+export function withNoFallback<T extends object>(response: T): T {
+    Object.defineProperty(response, "noFallback", { value: true, enumerable: false, configurable: true });
+    return response;
+}
+
+/** Copies the non-enumerable `noFallback` flag from `source` onto `target` across object spreads. */
+export function preserveNoFallback<T extends object>(source: object, target: T): T {
+    return "noFallback" in source && (source as { noFallback?: boolean }).noFallback === true
+        ? withNoFallback(target)
+        : target;
+}
 
 /** Serializable request fields accepted by the server, including fields used only by server jobs. */
 export type RequestArgs = {
@@ -208,7 +227,7 @@ export type LlmRequestEvent =
     | {
           [N in LlmCallbackName]: { type: "callback"; id: string; name: N; payload: LlmCallbackPayloads[N] };
       }[LlmCallbackName]
-    | { type: "result"; response: BufferedResponse }
+    | { type: "result"; response: BufferedResponse; noFallback?: true }
     | { type: "streaming"; special?: RequestSpecial; model?: string }
     | { type: "chunk"; set?: Record<string, string>; append?: Record<string, string>; remove?: string[] }
     /** OobaLegacy enqueues its cumulative text as a string, not a chunk map; it travels as it is. */

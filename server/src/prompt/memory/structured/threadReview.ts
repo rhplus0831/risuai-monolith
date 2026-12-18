@@ -10,7 +10,7 @@ import {
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
-import { resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
+import { resolveScopeMemoryFallbackModel, resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
@@ -19,7 +19,13 @@ import { placedEvents, readEvents } from "./chapters.ts";
 import { assembleThreadReviewPrompt, threadReviewSlots } from "./prompts.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
-import { appendAuxiliaryRun, auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
+import {
+    appendAuxiliaryRun,
+    auxiliaryRun,
+    auxiliaryRunError,
+    requestMemoryStageWithFallback,
+    stageUsage,
+} from "./usage.ts";
 import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 const REVIEW_REFUSALS: Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string> = {
@@ -48,10 +54,10 @@ function threadRows(memory: ResourceStore["memory"], { chaId, chatId }: MemoryCh
 }
 
 /** Only the first mention of a sent thread can supply its verdict. */
-function readReviews(text: string, remaining: Set<string>): StructuredMemoryThreadReviewResult {
+function tryReadReviews(text: string, remaining: Set<string>): StructuredMemoryThreadReviewResult | null {
     const json = answerJson(text);
     if (!json.ok || !isPlainObject(json.value) || !Array.isArray(json.value.reviews)) {
-        throw new GenerationRunnerError(500, "The thread review answer needs a reviews list", { stage: "request" });
+        return null;
     }
     const reviews: StructuredMemoryThreadReviewResult["reviews"] = [];
     for (const row of json.value.reviews) {
@@ -128,30 +134,54 @@ export async function runMemoryThreadReview(job: RunningJob, deps: GenerationRun
                 const { instructions, stageProfiles } = writerSettings(host);
                 const profileId = stageProfiles.review;
                 const model = resolveScopeMemoryModel(scope, profileId);
+                const fallback = resolveScopeMemoryFallbackModel(scope, profileId);
                 const slots = threadReviewSlots({
                     language: writerLanguage({ scope, host, input: { chatRef } }),
                     threads: threadRows(store.memory, chatRef, threads),
                     events: placedEvents(readEvents(store, chatRef), scopeChat(scope)?.message ?? []),
                 });
                 const prompt = assembleThreadReviewPrompt(host, instructions, slots);
-                guard();
-                const response = await requestMemoryStage(
-                    { host, tokenizer, tokenPolicy: base.tokenPolicy },
-                    prompt,
-                    usage,
-                    model,
-                    profileId,
-                    now,
-                );
-                guard();
                 const requestFailure = (reason: string) =>
                     new GenerationRunnerError(500, host.redact(reason), { stage: "request" });
-                if (response.type === "fail") throw requestFailure(response.result);
-                if (response.type !== "success") throw requestFailure(`Unexpected response type: ${response.type}`);
-                if (typeof response.result !== "string" || !response.result.trim()) {
-                    throw requestFailure("The thread review answer is empty");
-                }
-                result = readReviews(response.result, new Set(threads.map(({ id }) => id)));
+                const answered = await requestMemoryStageWithFallback({
+                    counter: { host, tokenizer, tokenPolicy: base.tokenPolicy },
+                    prompt,
+                    usage,
+                    primary: { model, profileId },
+                    fallback,
+                    now,
+                    guard,
+                    parse: (response) => {
+                        if (response.type === "fail") {
+                            return { ok: false, retryWithFallback: !response.noFallback, error: response.result };
+                        }
+                        if (response.type !== "success") {
+                            return {
+                                ok: false,
+                                retryWithFallback: true,
+                                error: `Unexpected response type: ${response.type}`,
+                            };
+                        }
+                        if (typeof response.result !== "string" || !response.result.trim()) {
+                            return {
+                                ok: false,
+                                retryWithFallback: true,
+                                error: "The thread review answer is empty",
+                            };
+                        }
+                        const parsed = tryReadReviews(response.result, new Set(threads.map(({ id }) => id)));
+                        if (!parsed) {
+                            return {
+                                ok: false,
+                                retryWithFallback: true,
+                                error: "The thread review answer needs a reviews list",
+                            };
+                        }
+                        return { ok: true, value: parsed };
+                    },
+                });
+                if (!answered.ok) throw requestFailure(answered.error);
+                result = answered.value;
                 for (const { verdict } of result.reviews) verdicts[verdict]++;
             } catch (reason) {
                 usage.status = "failed";

@@ -1221,13 +1221,18 @@ export type AuxModelMode = "memory" | "translate" | "emotion" | "otherAx";
 /** A slot states whether it names a profile or a bare definition; ids are never guessed apart. */
 export type ModelSlot = { profileId: string } | { modelId: string };
 
-/** Which profiles a preset uses; auxiliary slots may be bare. */
+/** An auxiliary fallback choice: a named profile, or explicit opt-out from inheriting sub's fallback. */
+export type AuxFallbackSlot = { profileId: string } | { none: true };
+
+/** Which profiles a preset uses; auxiliary slots may be bare, fallback slots name server-capable profiles. */
 export type ModelPreset = {
     id: string;
     name: string;
     mainSlot: { profileId: string };
     subSlot: { profileId: string };
+    subFallbackSlot?: { profileId: string };
     auxSlots: Partial<Record<AuxModelMode, ModelSlot>>;
+    auxFallbackSlots: Partial<Record<AuxModelMode, AuxFallbackSlot>>;
     seperateModelsForAxModels: boolean;
 };
 

@@ -3,6 +3,7 @@ import { resolveEffectiveCharacter, type ResolvedEffectiveCharacter } from "../.
 import {
     settings,
     activeMainProfile,
+    resolveModelFallback,
     resolveModelSlot,
     activePreset,
     missingScopeTarget,
@@ -12,6 +13,8 @@ import {
 } from "../../storage/settingsViews.svelte";
 import { plainClone, presetFieldValue } from "../../../../shared/presets.ts";
 import { applyRequestInterceptions } from "../../../../shared/llm/interception.ts";
+import { isBrowserOnlyFallbackModel } from "../../../../shared/llm/modelSlots.ts";
+import { withNoFallback } from "../../../../shared/llm/request.ts";
 import { responseRejection } from "../../../../shared/llm/responseChecks.ts";
 import { applyReverseProxyOverride } from "../../../../shared/llm/reverseProxy.ts";
 import { credentialFor } from "../../model/credentials";
@@ -135,6 +138,7 @@ export type requestDataResponse =
           type: "success" | "fail";
           result: string;
           noRetry?: boolean;
+          noFallback?: boolean;
           special?: {
               emotion?: string;
           };
@@ -187,7 +191,7 @@ export async function requestChatData(
     // marked as needed for auxiliary requests refuses every request here, whatever its caller.
     const auxRefusal = auxRequestRefusal();
     if (auxRefusal) {
-        return { type: "fail", noRetry: true, result: auxRefusal };
+        return withNoFallback({ type: "fail", noRetry: true, result: auxRefusal });
     }
     const refusal = chatRequestRefusal(arg);
     if (refusal) {
@@ -229,7 +233,7 @@ const sameIds = (a: ChatContextIds, b: ChatContextIds) =>
 function chatRequestRefusal(arg: requestDataArgument): requestDataResponse | undefined {
     const context = arg.pluginContext;
     if (arg.chatRef && context && !sameChat(arg.chatRef, context.chatRef)) {
-        return { type: "fail", noRetry: true, result: language.chatBinding.mismatch };
+        return withNoFallback({ type: "fail", noRetry: true, result: language.chatBinding.mismatch });
     }
     const target = arg.chatRef ?? context?.chatRef;
     if (!target) {
@@ -237,7 +241,7 @@ function chatRequestRefusal(arg: requestDataArgument): requestDataResponse | und
     }
     const mismatch = (ids: ChatContextIds): requestDataResponse | undefined =>
         context && !sameIds(context, ids)
-            ? { type: "fail", noRetry: true, result: language.chatBinding.mismatch }
+            ? withNoFallback({ type: "fail", noRetry: true, result: language.chatBinding.mismatch })
             : undefined;
     const call = channelCallTargets(context?.channelCall);
     if (call && sameChat(call.chatRef, target)) {
@@ -249,15 +253,20 @@ function chatRequestRefusal(arg: requestDataArgument): requestDataResponse | und
         return requestChatGone();
     }
     if (!binding.ok) {
-        return { type: "fail", noRetry: true, result: chatBindingRefusalText(chatBindingProblems(binding)) };
+        return withNoFallback({
+            type: "fail",
+            noRetry: true,
+            result: chatBindingRefusalText(chatBindingProblems(binding)),
+        });
     }
     return mismatch(chatContextIds(binding.ids));
 }
 
-const requestChatGone = (): requestDataResponse => ({
-    type: "fail",
-    result: "The chat this request is for no longer exists",
-});
+const requestChatGone = (): requestDataResponse =>
+    withNoFallback({
+        type: "fail",
+        result: "The chat this request is for no longer exists",
+    });
 
 /** The presets a request captured: its plugin context's, else (without a chat) its `requestIds`. */
 function capturedPresetScope(arg: requestDataArgument): PresetScope | undefined {
@@ -277,7 +286,9 @@ function displayTarget(arg: requestDataArgument) {
 /** A refusal of a request whose captured `scope` lost a preset, or `undefined` while both exist (or without a scope). */
 function requestPresetGone(scope: PresetScope | undefined): requestDataResponse | undefined {
     const missing = scope ? missingScopeTarget(scope) : undefined;
-    return missing ? { type: "fail", result: `The ${missing} this request runs with no longer exists` } : undefined;
+    return missing
+        ? withNoFallback({ type: "fail", result: `The ${missing} this request runs with no longer exists` })
+        : undefined;
 }
 
 /**
@@ -413,11 +424,55 @@ async function requestPinnedChatData(
     }
     let da: requestDataResponse;
     let trys = 0;
+    let onFallback = false;
+    let activeProfileId = arg.profileId;
 
-    arg.formated = safeStructuredClone(arg.formated).map((m) => {
+    const baseFormated = safeStructuredClone(arg.formated).map((m) => {
         m.content = risuUnescape(m.content);
         return m;
     });
+    arg.formated = safeStructuredClone(baseFormated);
+
+    const switchToFallback = (failed: requestDataResponse): boolean => {
+        if (onFallback || abortSignal?.aborted || (failed.type === "fail" && failed.noFallback)) {
+            return false;
+        }
+        const resolvedFallback = resolveModelFallback(
+            model,
+            {
+                staticModel: arg.staticModel,
+                primaryProfileId: arg.profileId,
+                isEligible: (profile) => {
+                    const raw = getModelInfo(profile.modelId, capturedScope, profile);
+                    const info: LLMModel = {
+                        ...raw,
+                        flags: [...(raw.flags ?? [])],
+                        parameters: [...(raw.parameters ?? [])],
+                    };
+                    applyReverseProxyOverride(profile.modelId, info, {
+                        customProxyRequestModel: presetFieldValue(
+                            profile as unknown as Record<string, unknown>,
+                            "customProxyRequestModel",
+                        ) as string,
+                        customAPIFormat: presetFieldValue(
+                            profile as unknown as Record<string, unknown>,
+                            "customAPIFormat",
+                        ) as LLMFormat,
+                    });
+                    return !isBrowserOnlyFallbackModel(profile.modelId, info.format);
+                },
+            },
+            capturedScope,
+        );
+        if (resolvedFallback.kind !== "profile") {
+            return false;
+        }
+        onFallback = true;
+        trys = 0;
+        activeProfileId = resolvedFallback.profile.id;
+        arg.formated = safeStructuredClone(baseFormated);
+        return true;
+    };
 
     while (true) {
         if (abortSignal?.aborted) {
@@ -453,6 +508,7 @@ async function requestPinnedChatData(
         da = await requestChatDataMain(
             {
                 ...arg,
+                ...(activeProfileId !== undefined ? { profileId: activeProfileId } : {}),
                 tools: tools,
                 ...(toolChatRef !== undefined && tools.length > 0 ? { toolChatRef } : {}),
                 ...(arg.tools === undefined && tools.length === 0 ? { allowConfiguredTools: true } : {}),
@@ -492,7 +548,14 @@ async function requestPinnedChatData(
             }
         }
 
-        if (da.type !== "fail" || da.noRetry) {
+        if (da.type !== "fail") {
+            return da;
+        }
+
+        if (da.noRetry) {
+            if (switchToFallback(da)) {
+                continue;
+            }
             return da;
         }
 
@@ -505,6 +568,9 @@ async function requestPinnedChatData(
 
         trys += 1;
         if (trys > settings.providers.requestRetrys) {
+            if (switchToFallback(da)) {
+                continue;
+            }
             return da;
         }
     }
@@ -651,7 +717,7 @@ export async function requestChatDataMain(
     }
     const resolved = resolveModelSlot(model, scope, arg.staticModel, arg.profileId);
     if (resolved.kind === "refused") {
-        return {
+        return withNoFallback({
             type: "fail",
             noRetry: true,
             result:
@@ -666,7 +732,7 @@ export async function requestChatDataMain(
                                   : language.modelProfiles.auxModes[model],
                         )
                       : language.modelProfiles.requiredRequest(resolved.modelId!),
-        };
+        });
     }
     targ.aiModel = resolved.modelId;
     targ.modelProfile = resolved.kind === "profile" ? plainClone(resolved.profile) : undefined;
@@ -680,24 +746,24 @@ export async function requestChatDataMain(
 
     if (targ.aiModel.startsWith("pluginmodel:::") && targ.modelInfo.format !== LLMFormat.Plugin) {
         if (arg.blockPlugins) {
-            return {
+            return withNoFallback({
                 type: "fail",
                 result: "Plugin calls are blocked by the caller.",
-            };
+            });
         }
-        return {
+        return withNoFallback({
             type: "fail",
             result: language.pluginProviderNotFound,
             model: targ.aiModel,
             noRetry: true,
-        };
+        });
     }
 
     if (arg.blockPlugins && targ.modelInfo.format === LLMFormat.Plugin) {
-        return {
+        return withNoFallback({
             type: "fail",
             result: "Plugin calls are blocked by the caller.",
-        };
+        });
     }
 
     // Every format but the two that run in this tab goes to the server
@@ -708,7 +774,11 @@ export async function requestChatDataMain(
 
     const credential = credentialFor(targ.modelProfile, targ.aiModel);
     if (credential.state === "refused") {
-        return { type: "fail", noRetry: true, result: language.sharedApiKeys.refused[credential.reason] };
+        return withNoFallback({
+            type: "fail",
+            noRetry: true,
+            result: language.sharedApiKeys.refused[credential.reason],
+        });
     }
 
     targ.formated = applyRequestInterceptions(

@@ -22,7 +22,7 @@
     import { onMount, untrack } from "svelte";
     import { scrollToCredential, takeCredentialRequest } from "src/ts/setting/credentialLinks";
     import { tokenizePreset } from "src/ts/process/prompt";
-    import { getModelInfoForMode, LLMFormat } from "src/ts/model/modellist";
+    import { getModelInfoForMode, LLMFormat, resolveTabFallbackProfile } from "src/ts/model/modellist";
     import { getCharToken, tokenScopeKey } from "src/ts/tokenizer";
     import { PlusIcon, PencilIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon } from "@lucide/svelte";
     import { alertError, alertInput, alertConfirm, alertNormal } from "src/ts/alert";
@@ -1060,6 +1060,10 @@
                 {@const id = `structured-memory-stage-${stage}`}
                 {@const profileId = structured.stageProfiles[stage]}
                 {@const isDeleted = profileId !== "" && !profiles.some((profile) => profile.id === profileId)}
+                {@const stageFallback =
+                    profileId !== ""
+                        ? resolveTabFallbackProfile("memory", undefined, { primaryProfileId: profileId })
+                        : null}
                 <div class="flex min-w-0 flex-col gap-1">
                     <label for={id} class="text-textcolor">{text.stageProfiles.stages[stage]}</label>
                     <SelectInput
@@ -1085,6 +1089,14 @@
                     {#if isDeleted}
                         <p class="text-xs text-draculared" data-structured-memory-stage-deleted={stage}>
                             {text.stageProfiles.deletedWarning}
+                        </p>
+                    {/if}
+                    {#if stageFallback?.kind === "profile"}
+                        <p
+                            class="text-xs text-textcolor2 opacity-80"
+                            data-structured-memory-stage-fallback-notice={stage}
+                        >
+                            {language.modelProfiles.overrideFallbackNotice(stageFallback.profile.name)}
                         </p>
                     {/if}
                 </div>

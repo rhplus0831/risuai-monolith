@@ -13,6 +13,7 @@ import {
 import { activeModelPreset, activePersona, activePreset, missingScopeTarget } from "../../storage/settingsViews.svelte";
 import {
     REQUEST_ARG_KEYS,
+    withNoFallback,
     type BufferedResponse,
     type LlmCallbackAnswer,
     type LlmRequestBody,
@@ -82,9 +83,9 @@ function fail(result: string): ClientResponse {
     return { type: "fail", result };
 }
 
-/** A request that must not be replayed, such as a refused chat binding. */
+/** A request that must not be replayed or fallen back, such as a refused chat binding. */
 function refuse(result: string): ClientResponse {
-    return { type: "fail", result, noRetry: true };
+    return withNoFallback({ type: "fail", result, noRetry: true });
 }
 
 function selectedChatRef(): { chaId: string; chatId: string } | null {
@@ -223,16 +224,18 @@ export async function requestServer(
             if (!(await ensureChatWindowLoaded(ref)) || !targetsHeld()) {
                 // A captured chat that is gone (deleted or replaced meanwhile): nothing is requested for it.
                 detach();
-                return fail("The chat this request is for no longer exists");
+                return withNoFallback(fail("The chat this request is for no longer exists"));
             }
         }
     } catch (error) {
         detach();
-        return fail(controller.signal.aborted ? "Aborted" : `${error instanceof Error ? error.message : error}`);
+        return controller.signal.aborted
+            ? withNoFallback(fail("Aborted"))
+            : fail(`${error instanceof Error ? error.message : error}`);
     }
     if (controller.signal.aborted) {
         detach();
-        return fail("Aborted");
+        return withNoFallback(fail("Aborted"));
     }
     let response: Response;
     try {
@@ -245,12 +248,12 @@ export async function requestServer(
         });
     } catch (error) {
         detach();
-        return fail(controller.signal.aborted ? "Aborted" : `${error}`);
+        return controller.signal.aborted ? withNoFallback(fail("Aborted")) : fail(`${error}`);
     }
     if (controller.signal.aborted) {
         detach();
         await response.body?.cancel().catch(() => {});
-        return fail("Aborted");
+        return withNoFallback(fail("Aborted"));
     }
     if (!response.ok || !response.body) {
         detach();
@@ -476,7 +479,9 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
         if (!settled) {
             settled = true;
             // A buffered failure after dispatch must not make the tab repeat the tool's side effects.
-            resolveResponse(toolAttempted && response.type === "fail" ? { ...response, noRetry: true } : response);
+            resolveResponse(
+                toolAttempted && response.type === "fail" ? withNoFallback({ ...response, noRetry: true }) : response,
+            );
         }
     };
     const stop = (reason?: unknown) => {
@@ -619,7 +624,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 void runCallback(event);
                 return;
             case "result":
-                respond(event.response);
+                respond(event.noFallback ? withNoFallback(event.response) : event.response);
                 return;
             case "streaming": {
                 const result = new ReadableStream<StreamResponseChunk>({

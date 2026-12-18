@@ -14,12 +14,13 @@ import type {
     SkippedHook,
 } from "../../../shared/jobs.ts";
 import { parseLuaImageOptions, type LuaImageOptions } from "../../../shared/naiImageOptions.ts";
-import type {
-    InlaySignature,
-    ModelModeExtended,
-    RequestArgs,
-    RequestSource,
-    StreamResponseChunk,
+import {
+    withNoFallback,
+    type InlaySignature,
+    type ModelModeExtended,
+    type RequestArgs,
+    type RequestSource,
+    type StreamResponseChunk,
 } from "../../../shared/llm/request.ts";
 import { activateLore } from "../../../shared/lore/activation.ts";
 import { mergeOwnerLore } from "../../../shared/lore/overrides.ts";
@@ -60,7 +61,7 @@ import {
 } from "../jobs/jobScope.ts";
 import { messages as llmMessages } from "../llm/messages.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
-import type { requestDataResponse } from "../llm/request.ts";
+import { type requestDataResponse, resolveServerFallbackProfileId } from "../llm/request.ts";
 import type { JobRequestSpec, LlmRequests } from "../llm/requests.ts";
 import { mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { markDisplayFallback, recordDisplayKey, type DisplayReadTracker } from "../prompt/transformCache.ts";
@@ -251,7 +252,7 @@ export type LuaBindingServices = {
         mode: ModelModeExtended,
         ctx: HostContext,
         source: RequestSource,
-        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true },
+        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true; disableFallback?: boolean },
     ): Promise<requestDataResponse>;
     /**
      * The `generateImage` callback for `characterId`: the stored inlay's id, or null when the tab could
@@ -1175,7 +1176,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         mode: ModelModeExtended,
         ctx: HostContext,
         source: RequestSource,
-        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true },
+        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true; disableFallback?: boolean },
     ): Promise<requestDataResponse> => {
         if (job.hooks.pluginsWithheld && !arg.previewBody) {
             // The creating tab withheld a plugin, so this request would run without that plugin's
@@ -1189,7 +1190,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 job.channel.notice({ kind: "alertError", payload: { message } });
                 withheldNoticeSent.add(job);
             }
-            return { type: "fail", noRetry: true, result: message };
+            return withNoFallback({ type: "fail", noRetry: true, result: message });
         }
         const signal = AbortSignal.any([job.signal, ctx.signal]);
         const replacer = async <N extends "replacerbeforeRequest" | "replacerafterRequest">(
@@ -1220,11 +1221,11 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 // The job's end or a latched failure goes on as it is; a tool list that failed fails
                 // the request, as the client's `getTools()` rejects.
                 fence(ctx);
-                return {
+                return withNoFallback({
                     type: "fail",
                     result: `MCP: ${error instanceof Error ? error.message : String(error)}`,
                     noRetry: true,
-                };
+                });
             }
         }
         const tools: JobRequestSpec["tools"] = {
@@ -1238,10 +1239,12 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 return jobTools.call(toolSet, name, args, ctx);
             },
         };
+        const fallbackProfileId = meta?.disableFallback ? undefined : resolveServerFallbackProfileId(db, mode, arg);
         return requestChatDataOuter(arg, mode, {
             db,
             signal,
             reportRetry,
+            fallbackProfileId,
             ...(meta?.resent ? { resent: true as const } : {}),
             ...(requestTrigger ? { requestTrigger } : {}),
             isFatal: (error) => error instanceof LuaJobFatalError || fatalError !== null || signal.aborted,

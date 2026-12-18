@@ -2,7 +2,13 @@
     import { editedScope, editedModelPreset, settings } from "src/ts/storage/settingsViews.svelte";
     import { language } from "src/lang";
     import { openModelPresetList } from "src/ts/stores.svelte";
-    import { getModelInfoForMode, LLMFlags, LLMProvider } from "src/ts/model/modellist";
+    import {
+        getModelInfo,
+        getModelInfoForMode,
+        LLMFlags,
+        LLMProvider,
+        resolveTabFallbackProfile,
+    } from "src/ts/model/modellist";
     import Check from "src/lib/UI/GUI/CheckInput.svelte";
     import Help from "src/lib/Others/Help.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -12,6 +18,7 @@
     import Accordion from "src/lib/UI/Accordion.svelte";
     import { PlusIcon, TrashIcon, ListIcon } from "@lucide/svelte";
     import ProfileSlotSelect from "./Model/ProfileSlotSelect.svelte";
+    import FallbackSlotSelect from "./Model/FallbackSlotSelect.svelte";
     import AuxModelSelectors from "./Model/AuxModelSelectors.svelte";
     import ModelMenuTabs from "./Model/ModelMenuTabs.svelte";
     import SettingRenderer from "../SettingRenderer.svelte";
@@ -24,17 +31,25 @@
     setCustomComponents<"Model">({ CustomModelsSettings });
 
     /**
-     * Model preset page: main/sub pickers (`src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`),
-     * aux slots (`src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`), Vertex region, global request
-     * toggles including streaming and Gemini signature saving, and Additional Params. At mount, an available
-     * `currentJump()` from `src/ts/setting/settingJump.svelte.ts` naming `model.additionalParams` starts that accordion open.
+     * Model preset page: main/sub/fallback pickers (`src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`,
+     * `src/lib/Setting/Pages/Model/FallbackSlotSelect.svelte`), aux slots (`src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`),
+     * Vertex region, global request toggles including streaming and Gemini signature saving, and Additional Params.
+     * At mount, an available `currentJump()` from `src/ts/setting/settingJump.svelte.ts` naming `model.additionalParams`
+     * starts that accordion open.
      */
 
-    const models = $derived(
-        (["model", "submodel", "memory", "translate", "emotion", "otherAx"] as const).map((mode) =>
-            getModelInfoForMode(mode, editedScope()),
-        ),
-    );
+    const allModes = ["model", "submodel", "memory", "translate", "emotion", "otherAx"] as const;
+    const models = $derived.by(() => {
+        const scope = editedScope();
+        const resolved = allModes.map((mode) => getModelInfoForMode(mode, scope));
+        for (const mode of allModes) {
+            const fallback = resolveTabFallbackProfile(mode, scope);
+            if (fallback.kind === "profile") {
+                resolved.push(getModelInfo(fallback.modelId, scope, fallback.profile));
+            }
+        }
+        return resolved;
+    });
     // A search jump to an item inside Additional Params opens it (read at mount).
     const jump = currentJump();
     const openAdditionalParams = jump?.available === true && jump.opener === "model.additionalParams";
@@ -51,6 +66,7 @@
 {#if editedModelPreset.id}
     <ProfileSlotSelect presetId={editedModelPreset.id} mode="model" label={language.model} />
     <ProfileSlotSelect presetId={editedModelPreset.id} mode="submodel" label={language.submodel} />
+    <FallbackSlotSelect presetId={editedModelPreset.id} mode="submodel" label={language.modelProfiles.subFallback} />
 {/if}
 <AuxModelSelectors />
 

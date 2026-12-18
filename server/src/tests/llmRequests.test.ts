@@ -231,16 +231,24 @@ describe("a buffered request", () => {
         await registry.dispose();
     });
 
-    it("answers a missing preset or persona as a fail result that is not retried, never a redirect to another record", async () => {
+    it("answers a missing preset or persona as a fail result that is neither retried nor fallen back, never a redirect to another record", async () => {
         const { registry, calls } = harness(makeRecords(), () => chat("x"));
         const gone = await run(registry, { ...body(), context: { ...body().context, presetId: "missing" } });
         expect(terminal(gone.events)).toEqual([
             {
                 type: "result",
+                noFallback: true,
                 response: { type: "fail", result: "The request's preset no longer exists", noRetry: true },
             },
         ]);
         const persona = await run(registry, { ...body(), context: { ...body().context, personaId: "missing" } });
+        expect(terminal(persona.events)).toMatchObject([
+            {
+                type: "result",
+                noFallback: true,
+                response: { type: "fail", noRetry: true },
+            },
+        ]);
         expect((terminal(persona.events)[0] as { response: { result: string } }).response.result).toContain("persona");
         expect(calls).toHaveLength(0);
         await registry.dispose();
@@ -281,6 +289,7 @@ describe("a buffered request", () => {
         expect(terminal(events)).toEqual([
             {
                 type: "result",
+                noFallback: true,
                 response: {
                     type: "fail",
                     result: "Plugin Legacy runs in the browser, not on the server.",
@@ -1829,6 +1838,7 @@ describe("fail-closed custom and plugin model dispatch", () => {
             expect(terminal(events)).toEqual([
                 {
                     type: "result",
+                    noFallback: true,
                     response: {
                         type: "fail",
                         result: "pluginmodel:::missing runs in the browser, not on the server.",
@@ -1852,6 +1862,7 @@ describe("fail-closed custom and plugin model dispatch", () => {
                 expect(terminal(events)).toEqual([
                     {
                         type: "result",
+                        noFallback: true,
                         response: {
                             type: "fail",
                             result: messages.errors.unknownModel,
@@ -1887,6 +1898,7 @@ describe("fail-closed custom and plugin model dispatch", () => {
                 expect(terminal(events)).toEqual([
                     {
                         type: "result",
+                        noFallback: true,
                         response: {
                             type: "fail",
                             result: "Custom model has no URL configured.",

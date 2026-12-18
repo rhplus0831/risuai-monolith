@@ -9,7 +9,7 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import { alertConfirm } from "src/ts/alert";
-    import { getModelInfo } from "src/ts/model/modellist";
+    import { getModelInfo, resolveTabFallbackProfile } from "src/ts/model/modellist";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { newId } from "../../../../shared/ids.ts";
     import { MAX_INPUT_HOOKS, type InputHook } from "../../../../shared/inputHooks.ts";
@@ -42,6 +42,13 @@
     function modelValue(id: string): string {
         const model = liveHook(id)?.model;
         return model?.mode === "profile" ? `profile:${model.profileId}` : "inherit";
+    }
+
+    function fallbackProfileOf(id: string) {
+        const model = liveHook(id)?.model;
+        if (model?.mode !== "profile") return null;
+        const resolved = resolveTabFallbackProfile("otherAx", undefined, { primaryProfileId: model.profileId });
+        return resolved.kind === "profile" ? resolved.profile : null;
     }
 
     function setTranslation(id: string, checked: boolean) {
@@ -146,6 +153,7 @@
         </button>
         {#if expanded}
             {@const missingId = missingProfileId(hookId)}
+            {@const hookFallback = fallbackProfileOf(hookId)}
             <div id={`input-hook-fields-${hookId}`} class="flex flex-col gap-2 border-t border-darkborderc p-3 min-w-0">
                 <label for={`input-hook-name-${hookId}`} class="text-sm">{language.inputHooks.name}</label>
                 <TextInput
@@ -201,6 +209,11 @@
                 </SelectInput>
                 {#if missingId !== null}
                     <p class="text-draculared text-xs">{language.inputHooks.missingProfile}</p>
+                {/if}
+                {#if hookFallback !== null}
+                    <p class="text-xs text-textcolor2 opacity-80 mt-1" data-input-hook-fallback-notice>
+                        {language.modelProfiles.overrideFallbackNotice(hookFallback.name)}
+                    </p>
                 {/if}
                 <label for={`input-hook-prompt-${hookId}`} class="text-sm mt-2">{language.inputHooks.prompt}</label>
                 <TextAreaInput

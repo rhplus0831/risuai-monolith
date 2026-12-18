@@ -1480,6 +1480,17 @@ export const languageEnglish = {
         noProfile: (model: string) => `No connection (${model})`,
         createFromBare: "Create a connection for this model",
         useSubProfile: "Use the submodel's connection",
+        subFallback: "Auxiliary Model fallback",
+        auxFallbackLabel: (mode: string) => `${mode} fallback`,
+        noFallback: "None",
+        useSubFallback: "Use the submodel's fallback",
+        missingFallbackHint:
+            "This fallback connection was deleted. Requests will skip fallback until you choose another connection.",
+        unsupportedFallbackProfile: (name: string) => `Unsupported for fallback (${name})`,
+        unsupportedFallbackHint:
+            "Plugin and WebLLM connections cannot be used as fallbacks. Choose another connection.",
+        overrideFallbackNotice: (name: string) =>
+            `If this connection fails, requests may fall back to "${name}" from the model preset.`,
         auxModes: {
             memory: "Memory",
             translate: "Translations",

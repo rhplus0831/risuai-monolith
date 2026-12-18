@@ -640,6 +640,7 @@
       "mainSlot": { "profileId": "default" },
       "subSlot": { "profileId": "default" },
       "auxSlots": {},
+      "auxFallbackSlots": {},
       "seperateModelsForAxModels": false
     }
   ],

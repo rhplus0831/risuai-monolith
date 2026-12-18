@@ -436,6 +436,7 @@ describe("POST /api/llm/request", () => {
         expect(missing.status).toBe(200);
         expect((await events(missing)).at(-1)).toEqual({
             type: "result",
+            noFallback: true,
             response: {
                 type: "fail",
                 result: "Cannot send the request: the connection it names no longer exists.",

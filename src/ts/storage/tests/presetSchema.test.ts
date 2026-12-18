@@ -128,6 +128,7 @@ describe("PRESET_DEFAULTS", () => {
             "promptPreprocess",
             "promptTemplate",
             "proxyRequestModel",
+            "subFallbackSlot",
         ]);
     });
 });
@@ -453,8 +454,10 @@ describe("normalizeModelPreset", () => {
         for (const field of ["image", ...PROMPT_PRESET_FIELDS, ...MODEL_PROFILE_FIELDS]) {
             expect(Object.hasOwn(preset, field), field).toBe(false);
         }
-        // Every model preset field has a default: the main and sub slots name the default profile.
-        expect(MODEL_PRESET_FIELDS.filter((field) => PRESET_DEFAULTS[field] === undefined)).toEqual([]);
+        // Only `subFallbackSlot` is omitted when unset; main and sub slots name the default profile.
+        expect(MODEL_PRESET_FIELDS.filter((field) => PRESET_DEFAULTS[field] === undefined)).toEqual([
+            "subFallbackSlot",
+        ]);
         expect(preset.mainSlot).toEqual({ profileId: DEFAULT_MODEL_PROFILE_ID });
         expect(preset.subSlot).toEqual({ profileId: DEFAULT_MODEL_PROFILE_ID });
     });
@@ -784,7 +787,14 @@ describe("field-to-resource partition", () => {
         // profile the definition, the key binding, the connection, routing, compatibility, and
         // capacity fields, plus the provider fields.
         expect([...MODEL_PRESET_FIELDS].sort()).toEqual(
-            ["mainSlot", "subSlot", "auxSlots", "seperateModelsForAxModels"].sort(),
+            [
+                "mainSlot",
+                "subSlot",
+                "subFallbackSlot",
+                "auxSlots",
+                "auxFallbackSlots",
+                "seperateModelsForAxModels",
+            ].sort(),
         );
         expect([...MODEL_PROFILE_FIELDS].sort()).toEqual(
             [
@@ -851,10 +861,10 @@ describe("field-to-resource partition", () => {
         for (const field of ["maxContext", "systemContentReplacement", "customFlags"] as const) {
             expect(presetFieldOwner(field), field).toBe("profile");
         }
-        expect(MODEL_PRESET_FIELDS).toHaveLength(4);
+        expect(MODEL_PRESET_FIELDS).toHaveLength(6);
         expect(MODEL_PROFILE_FIELDS).toHaveLength(37);
         expect(PROMPT_PRESET_FIELDS).toHaveLength(
-            PRESET_FIELDS.length - 4 - 37 - PRESET_RECORD_FIELDS.length - PROMPT_PRESET_LOCAL_FIELDS.length,
+            PRESET_FIELDS.length - 6 - 37 - PRESET_RECORD_FIELDS.length - PROMPT_PRESET_LOCAL_FIELDS.length,
         );
     });
 
@@ -875,7 +885,15 @@ describe("field-to-resource partition", () => {
         ]);
         expect(FORWARDED_MODEL_PRESET_KEYS).toHaveLength(39);
         // The slots and the profile metadata are never forwarded under their stored names.
-        for (const field of ["mainSlot", "subSlot", "auxSlots", "modelId", "credentialId"]) {
+        for (const field of [
+            "mainSlot",
+            "subSlot",
+            "subFallbackSlot",
+            "auxSlots",
+            "auxFallbackSlots",
+            "modelId",
+            "credentialId",
+        ]) {
             expect(FORWARDED_ROOT_KEYS as readonly string[], field).not.toContain(field);
         }
         // The aliases appear under their root names, never their preset names (all three are prompt fields).

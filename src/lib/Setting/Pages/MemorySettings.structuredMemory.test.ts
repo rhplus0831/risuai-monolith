@@ -9,7 +9,8 @@ import { alertConfirm } from "src/ts/alert";
 import { chatEntry, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { authFetch } from "src/ts/storage/serverAuth";
-import { settings } from "src/ts/storage/settingsViews.svelte";
+import { setSubFallbackSlot } from "src/ts/storage/collectionStore.svelte";
+import { activeModelPreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import MemorySettings from "./MemorySettings.svelte";
 
@@ -1072,4 +1073,28 @@ it("edits relationship Soft/Hard limits with dynamic auto-cap placeholder and nu
     commitNumber(hardInput(), "5000");
     expect(read().relationshipStandingHardChars).toBe(4000);
     expect(hardInput().value).toBe("4000");
+});
+
+it("shows a muted fallback notice below stage connections that differ from the active memory fallback", () => {
+    open();
+    settings.modelProfiles = [
+        ...settings.modelProfiles,
+        normalizeModelProfile({ id: "stage-p", name: "Cheap Patch", modelId: "gpt-4o-mini" }),
+        normalizeModelProfile({ id: "fb-mem", name: "Strong Fallback", modelId: "gpt-5.5" }),
+    ];
+    setSubFallbackSlot(activeModelPreset.id, "fb-mem");
+    flushSync();
+
+    const patchSelect = target.querySelector<HTMLSelectElement>("#structured-memory-stage-patch")!;
+    expect(target.querySelector('[data-structured-memory-stage-fallback-notice="patch"]')).toBeNull();
+
+    changeSelect(patchSelect, "profile:stage-p");
+    flushSync();
+    expect(target.querySelector('[data-structured-memory-stage-fallback-notice="patch"]')?.textContent?.trim()).toBe(
+        language.modelProfiles.overrideFallbackNotice("Strong Fallback"),
+    );
+
+    changeSelect(patchSelect, "profile:fb-mem");
+    flushSync();
+    expect(target.querySelector('[data-structured-memory-stage-fallback-notice="patch"]')).toBeNull();
 });

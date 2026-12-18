@@ -1477,6 +1477,15 @@ export const languageKorean = {
         noProfile: (model: string) => `연결 없이 사용 (${model})`,
         createFromBare: "이 모델로 연결 만들기",
         useSubProfile: "보조 모델의 연결 사용",
+        subFallback: "보조 모델 폴백",
+        auxFallbackLabel: (mode: string) => `${mode} 폴백`,
+        noFallback: "없음",
+        useSubFallback: "보조 모델의 폴백 사용",
+        missingFallbackHint: "이 폴백 연결이 삭제되었습니다. 다른 연결을 선택할 때까지 폴백 없이 처리됩니다.",
+        unsupportedFallbackProfile: (name: string) => `폴백에 사용할 수 없음 (${name})`,
+        unsupportedFallbackHint: "플러그인과 WebLLM 연결은 폴백으로 사용할 수 없습니다. 다른 연결을 선택해 주세요.",
+        overrideFallbackNotice: (name: string) =>
+            `이 연결이 실패하면 모델 프리셋의 폴백 연결("${name}")로 전환될 수 있습니다.`,
         auxModes: { memory: "메모리", translate: "번역", emotion: "감정", otherAx: "기타 보조 요청" },
         deleteConfirm: (
             name: string,

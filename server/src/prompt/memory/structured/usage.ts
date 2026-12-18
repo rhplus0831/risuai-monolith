@@ -16,7 +16,7 @@ import {
 } from "../../../../../shared/structuredMemory.ts";
 import { selectTokenizer } from "../../../../../shared/tokenizerChoice.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
-import type { ResolvedRequestModel } from "../../../llm/request.ts";
+import type { requestDataResponse, ResolvedRequestModel } from "../../../llm/request.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { NONE, type FilledPrompt, type SlotOccurrence } from "./prompts.ts";
 
@@ -151,6 +151,7 @@ export async function requestMemoryStage(
     model: ResolvedRequestModel,
     profileId: string | undefined,
     now: () => number,
+    options?: { disableFallback?: boolean },
 ) {
     usage.model = model.kind === "resolved" ? model.aiModel : undefined;
     usage.modelName = memoryModelName(model);
@@ -161,7 +162,10 @@ export async function requestMemoryStage(
     usage.calls++;
     usage.status ??= "failed";
     try {
-        const response = await counter.host.request(prompt.formated, { profileId });
+        const response = await counter.host.request(prompt.formated, {
+            profileId,
+            ...(options?.disableFallback ? { disableFallback: true } : {}),
+        });
         usage.model = response.model ?? usage.model;
         if (response.type === "success" && typeof response.result === "string" && response.result.trim()) {
             usage.outputTokens += await counter.host.tokenize(response.result);
@@ -171,6 +175,50 @@ export async function requestMemoryStage(
     } finally {
         usage.durationMs += now() - startedAt;
     }
+}
+
+export type StageParseOutcome<T> = { ok: true; value: T } | { ok: false; retryWithFallback: boolean; error: string };
+
+/**
+ * Runs a Structured Memory auxiliary stage with one optional fallback attempt on eligible request
+ * failure, empty answer, or JSON/schema parse failure. Disables outer-loop fallback on both calls so
+ * the stage helper owns fallback ordering, usage accumulation, and final status.
+ */
+export async function requestMemoryStageWithFallback<T>(options: {
+    counter: StageCounter;
+    prompt: FilledPrompt;
+    usage: MemoryStageUsage;
+    primary: { model: ResolvedRequestModel; profileId?: string };
+    fallback: { model: ResolvedRequestModel; profileId: string } | null;
+    now: () => number;
+    guard?: () => void;
+    parse: (response: requestDataResponse) => StageParseOutcome<T>;
+}): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+    const { counter, prompt, usage, primary, fallback, now, guard, parse } = options;
+    guard?.();
+    const first = await requestMemoryStage(counter, prompt, usage, primary.model, primary.profileId, now, {
+        disableFallback: true,
+    });
+    guard?.();
+    const parsedFirst = parse(first);
+    if (parsedFirst.ok) {
+        return { ok: true, value: parsedFirst.value };
+    }
+    usage.status = "failed";
+    if (!parsedFirst.retryWithFallback || !fallback) {
+        return { ok: false, error: parsedFirst.error };
+    }
+    guard?.();
+    const second = await requestMemoryStage(counter, prompt, usage, fallback.model, fallback.profileId, now, {
+        disableFallback: true,
+    });
+    guard?.();
+    const parsedSecond = parse(second);
+    if (parsedSecond.ok) {
+        return { ok: true, value: parsedSecond.value };
+    }
+    usage.status = "failed";
+    return { ok: false, error: parsedSecond.error };
 }
 
 export function auxiliaryRun({

@@ -1246,6 +1246,7 @@ describe("modelPresets", () => {
             mainSlot: { profileId: "default" },
             subSlot: { profileId: "default" },
             auxSlots: {},
+            auxFallbackSlots: {},
             seperateModelsForAxModels: false,
         };
         for (const input of [undefined, []]) {

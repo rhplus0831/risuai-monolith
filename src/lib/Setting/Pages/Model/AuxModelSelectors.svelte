@@ -4,6 +4,7 @@
     import Accordion from "src/lib/UI/Accordion.svelte";
     import { language } from "src/lang";
     import ProfileSlotSelect from "./ProfileSlotSelect.svelte";
+    import FallbackSlotSelect from "./FallbackSlotSelect.svelte";
     import type { AuxModelMode } from "../../../../../shared/database.ts";
 
     /**
@@ -26,6 +27,11 @@
     <Accordion name={language.axModelsDef} styled>
         {#each modes as mode}
             <ProfileSlotSelect presetId={editedModelPreset.id} {mode} label={language.modelProfiles.auxModes[mode]} />
+            <FallbackSlotSelect
+                presetId={editedModelPreset.id}
+                {mode}
+                label={language.modelProfiles.auxFallbackLabel(language.modelProfiles.auxModes[mode])}
+            />
         {/each}
     </Accordion>
 {/if}

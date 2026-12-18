@@ -41,7 +41,7 @@ import {
 } from "../data/databaseProjection.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import { isValidResourceId, type ResourceStore, type StoredResource } from "../data/resourceStore.ts";
-import { resolveJobRequestModel } from "../llm/request.ts";
+import { resolveJobRequestModel, resolveServerFallbackProfileId } from "../llm/request.ts";
 import {
     buildRequestDb,
     type LoadedRequestDb,
@@ -559,6 +559,23 @@ function fingerprintedHypaV3Preset(preset: HypaV3Preset | undefined): unknown {
 export function resolveScopeMemoryModel(scope: JobScope, profileId?: string) {
     const id = profileId || scope.memoryProfileId;
     return resolveJobRequestModel(scope.request.db, "memory", id ? { profileId: id } : {});
+}
+
+/**
+ * The server-capable fallback profile and resolved model for a memory stage in `scope`, or `null`
+ * when no eligible fallback applies (none configured, same as primary, deleted, or Plugin/WebLLM).
+ */
+export function resolveScopeMemoryFallbackModel(scope: JobScope | undefined, profileId?: string) {
+    if (!scope?.request?.db) return null;
+    const primaryId = profileId || scope.memoryProfileId;
+    const fallbackId = resolveServerFallbackProfileId(
+        scope.request.db,
+        "memory",
+        primaryId ? { profileId: primaryId } : {},
+    );
+    if (!fallbackId) return null;
+    const model = resolveJobRequestModel(scope.request.db, "memory", { profileId: fallbackId });
+    return model.kind === "resolved" ? { profileId: fallbackId, model } : null;
 }
 
 /** Whether any requested stage needs a tab, using the scope's captured memory preset. */

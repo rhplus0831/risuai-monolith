@@ -39,7 +39,7 @@ import {
 } from "../jobs/jobScope.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
 import { collectSecrets, createRedactor } from "../llm/redact.ts";
-import type { requestDataResponse } from "../llm/request.ts";
+import { type requestDataResponse, resolveServerFallbackProfileId } from "../llm/request.ts";
 import type { JobRequestSpec, LlmRequests } from "../llm/requests.ts";
 import { mainModelTakesImages, RequestTargetGoneError, tokenScopeFor } from "../llm/settings.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
@@ -511,6 +511,11 @@ export function createTranslationRunner(deps: {
                             db,
                             signal,
                             reportRetry: sink.retry,
+                            fallbackProfileId: resolveServerFallbackProfileId(
+                                db,
+                                "translate",
+                                model.mode === "profile" ? { profileId: model.profileId } : {},
+                            ),
                             attempt: async (arg) => {
                                 // The outer loop yields a turn before each attempt; check the run
                                 // after that turn.

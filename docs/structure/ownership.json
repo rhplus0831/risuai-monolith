@@ -492,7 +492,7 @@
       "guide": "structured-memory/threads"
     },
     {
-      "match": "server/src/prompt/memory/structured/{analysis,chapters,quoteTags,recordJob,usage,window,writer}{,.test}.ts",
+      "match": "server/src/prompt/memory/structured/{{analysis,chapters,quoteTags,recordJob,usage,window,writer}{,.test},fallback.test}.ts",
       "guide": "structured-memory/writer"
     },
     { "match": "server/src/prompt/memory/structured/rebuild{,.test}.ts", "guide": "structured-memory/rebuild" },
@@ -644,7 +644,7 @@
     { "match": "src/lib/Playground/PlaygroundTokenizer.svelte", "guide": "tokenizers" },
     { "match": "src/lib/UI/{Model*,NanoGPT*,OpenrouterProviderList}.svelte", "guide": "llm-requests" },
     {
-      "match": "src/lib/Setting/Pages/{Advanced/CustomModelsSettings,Model/ModelProfileEditor,Model/ProfileSlotSelect,ModelProfilesSettings}.svelte",
+      "match": "src/lib/Setting/Pages/{Advanced/CustomModelsSettings,Model/FallbackSlotSelect,Model/ModelProfileEditor,Model/ProfileSlotSelect,ModelProfilesSettings}.svelte",
       "guide": "llm-requests"
     },
     {

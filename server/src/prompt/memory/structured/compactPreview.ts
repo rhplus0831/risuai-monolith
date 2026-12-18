@@ -4,7 +4,7 @@ import {
     type StructuredMemoryCompactPreviewResult,
 } from "../../../../../shared/structuredMemory.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
-import { resolveScopeMemoryModel } from "../../../jobs/jobScope.ts";
+import { resolveScopeMemoryFallbackModel, resolveScopeMemoryModel } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
@@ -13,7 +13,13 @@ import { bodyHash } from "./pages.ts";
 import { assembleCompactPrompt, compactSlots } from "./prompts.ts";
 import { admitRecord } from "./recordJob.ts";
 import { detachedHostDeps } from "./testRun.ts";
-import { appendAuxiliaryRun, auxiliaryRun, auxiliaryRunError, requestMemoryStage, stageUsage } from "./usage.ts";
+import {
+    appendAuxiliaryRun,
+    auxiliaryRun,
+    auxiliaryRunError,
+    requestMemoryStageWithFallback,
+    stageUsage,
+} from "./usage.ts";
 import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 const COMPACT_REFUSALS: Record<NonNullable<ReturnType<typeof jobMemoryBlockingReason>>, string> = {
@@ -109,35 +115,57 @@ export async function runMemoryCompactPreview(job: RunningJob, deps: GenerationR
             const { instructions, stageProfiles } = writerSettings(host);
             const profileId = stageProfiles.compact;
             const model = resolveScopeMemoryModel(scope, profileId);
+            const fallback = resolveScopeMemoryFallbackModel(scope, profileId);
             const slots = compactSlots({
                 language: writerLanguage({ scope, host, input: { chatRef } }),
                 ownerInstructions: structuredMemoryInstructionsOverride(owner),
                 target,
             });
             const prompt = assembleCompactPrompt(host, instructions, slots);
-            guard();
-            const response = await requestMemoryStage(
-                { host, tokenizer, tokenPolicy: base.tokenPolicy },
-                prompt,
-                usage,
-                model,
-                profileId,
-                now,
-            );
-            guard();
             const requestFailure = (reason: string) =>
                 new GenerationRunnerError(500, host.redact(reason), { stage: "request" });
-            if (response.type === "fail") throw requestFailure(response.result);
-            if (response.type !== "success") throw requestFailure(`Unexpected response type: ${response.type}`);
-            const parsed = readCompaction(target, typeof response.result === "string" ? response.result : "");
-            if (parsed.ok) {
-                const { body } = parsed.compaction;
+            const answered = await requestMemoryStageWithFallback<
+                { kind: "compacted"; body: string } | { kind: "notSmaller" }
+            >({
+                counter: { host, tokenizer, tokenPolicy: base.tokenPolicy },
+                prompt,
+                usage,
+                primary: { model, profileId },
+                fallback,
+                now,
+                guard,
+                parse: (response) => {
+                    if (response.type === "fail") {
+                        return { ok: false, retryWithFallback: !response.noFallback, error: response.result };
+                    }
+                    if (response.type !== "success") {
+                        return {
+                            ok: false,
+                            retryWithFallback: true,
+                            error: `Unexpected response type: ${response.type}`,
+                        };
+                    }
+                    const parsed = readCompaction(target, typeof response.result === "string" ? response.result : "");
+                    if (parsed.ok) {
+                        return { ok: true, value: { kind: "compacted", body: parsed.compaction.body } };
+                    }
+                    if (parsed.warning.kind === "compactionNotSmaller") {
+                        return { ok: true, value: { kind: "notSmaller" } };
+                    }
+                    return {
+                        ok: false,
+                        retryWithFallback: true,
+                        error: "The compaction preview answer is empty or unreadable",
+                    };
+                },
+            });
+            if (!answered.ok) throw requestFailure(answered.error);
+            if (answered.value.kind === "compacted") {
+                const { body } = answered.value;
                 subject.bodyChars = body.length;
                 result = { ...resultBase, body, bodyChars: body.length };
-            } else if (parsed.warning.kind === "compactionNotSmaller") {
-                result = { ...resultBase, outcome: "notSmaller" };
             } else {
-                throw requestFailure("The compaction preview answer is empty or unreadable");
+                result = { ...resultBase, outcome: "notSmaller" };
             }
         } catch (reason) {
             usage.status = "failed";

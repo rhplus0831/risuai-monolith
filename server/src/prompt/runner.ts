@@ -864,6 +864,10 @@ export function createJobMemoryHost(arg: {
         request: async (memoryPrompt, options) => {
             setup.check();
             const profileId = options?.profileId || scope.memoryProfileId;
+            const meta: { toolSet?: null; disableFallback?: boolean } = {
+                ...(scope.detached ? { toolSet: null } : {}),
+                ...(options?.disableFallback ? { disableFallback: true } : {}),
+            };
             const response = await services.request(
                 {
                     formated: memoryPrompt,
@@ -876,7 +880,7 @@ export function createJobMemoryHost(arg: {
                 "memory",
                 nativeCtx,
                 "memory",
-                ...(scope.detached ? ([{ toolSet: null }] as const) : []),
+                ...(Object.keys(meta).length > 0 ? ([meta] as const) : []),
             );
             setup.check();
             return response;

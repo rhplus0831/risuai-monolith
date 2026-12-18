@@ -42,6 +42,7 @@ describe("requestChatDataOuter", () => {
             beforeRequest?: OuterRequestDeps["beforeRequest"];
             reportRetry?: OuterRequestDeps["reportRetry"];
             resent?: OuterRequestDeps["resent"];
+            fallbackProfileId?: OuterRequestDeps["fallbackProfileId"];
         } = {},
     ) {
         let attempts = 0;
@@ -64,6 +65,7 @@ describe("requestChatDataOuter", () => {
             beforeRequest: options.beforeRequest,
             reportRetry: options.reportRetry,
             resent: options.resent,
+            fallbackProfileId: options.fallbackProfileId,
             attempt: async (arg) => {
                 const index = attempts++;
                 if (index >= answers.length) {
@@ -473,6 +475,79 @@ describe("requestChatDataOuter", () => {
         expect(attempts).toBe(2);
         // The immediate scheduled during the first attempt ran before the second one started.
         expect(immediateRanAfter).toBe(1);
+    });
+
+    it("falls back once with a fresh retry budget and clean prompt after primary exhausts retries or hits a provider noRetry error", async () => {
+        const seenProfiles: (string | undefined)[] = [];
+        const seenPrompts: string[] = [];
+        const transientFail: requestDataResponse = { type: "fail", result: "503 busy" };
+        const fallbackOk: requestDataResponse = { type: "success", result: "한국어 폴백", model: "fb-model" };
+
+        const exhausted = await run([transientFail, transientFail, transientFail, fallbackOk], {
+            mode: "memory",
+            requestRetrys: 1,
+            fallbackProfileId: "fb-mem",
+            input: { formated: [{ role: "user", content: "hello" }], profileId: "primary-mem" },
+            beforeRequest: async (messages) => [{ ...messages[0], content: `${messages[0].content}+hook` }],
+            onAttempt: (_index, arg) => {
+                seenProfiles.push(arg.profileId);
+                seenPrompts.push(arg.formated[0].content);
+            },
+        });
+        expect(exhausted).toEqual({ result: fallbackOk, attempts: 4 });
+        expect(seenProfiles).toEqual(["primary-mem", "primary-mem", "fb-mem", "fb-mem"]);
+        // Fallback starts from the unmutated base prompt instead of carrying the primary's double-hooked prompt.
+        expect(seenPrompts).toEqual(["hello+hook", "hello+hook+hook", "hello+hook", "hello+hook+hook"]);
+
+        // Provider noRetry (e.g. quota exceeded / 401) switches to fallback immediately without primary retries.
+        const noRetryProfiles: (string | undefined)[] = [];
+        const noRetryFallback = await run([{ type: "fail", result: "quota exceeded", noRetry: true }, fallbackOk], {
+            mode: "memory",
+            requestRetrys: 2,
+            fallbackProfileId: "fb-mem",
+            onAttempt: (_index, arg) => noRetryProfiles.push(arg.profileId),
+        });
+        expect(noRetryFallback).toEqual({ result: fallbackOk, attempts: 2 });
+        expect(noRetryProfiles).toEqual([undefined, "fb-mem"]);
+
+        // Structural/internal noFallback refusal, previewBody, and fallback's own exhaustion never loop again.
+        expect(
+            await run([{ type: "fail", result: "missing profile", noRetry: true, noFallback: true }], {
+                mode: "memory",
+                requestRetrys: 2,
+                fallbackProfileId: "fb-mem",
+            }),
+        ).toEqual({
+            result: { type: "fail", result: "missing profile", noRetry: true, noFallback: true },
+            attempts: 1,
+        });
+        expect(
+            await run([{ type: "fail", result: "preview failed", noRetry: true }], {
+                mode: "memory",
+                requestRetrys: 2,
+                fallbackProfileId: "fb-mem",
+                input: { previewBody: true },
+            }),
+        ).toEqual({
+            result: { type: "fail", result: "preview failed", noRetry: true },
+            attempts: 1,
+        });
+        expect(
+            await run(
+                [
+                    { type: "fail", result: "primary down", noRetry: true },
+                    { type: "fail", result: "fallback down", noRetry: true },
+                ],
+                {
+                    mode: "memory",
+                    requestRetrys: 2,
+                    fallbackProfileId: "fb-mem",
+                },
+            ),
+        ).toEqual({
+            result: { type: "fail", result: "fallback down", noRetry: true },
+            attempts: 2,
+        });
     });
 
     it("an abort raised by a timer between attempts ends the loop before the next attempt", async () => {

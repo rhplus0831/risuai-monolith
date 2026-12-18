@@ -9,6 +9,8 @@ import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
 import { type CallbackTargets, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
 import {
     LLM_CALLBACK_TIMEOUT_MS,
+    preserveNoFallback,
+    withNoFallback,
     type LlmCallbackAnswer,
     type LlmCallbackName,
     type LlmCallbackPayloads,
@@ -36,7 +38,12 @@ import { createOpenRouterModelCache } from "./openrouter.ts";
 import { requestChatDataOuter } from "./outer.ts";
 import { collectSecrets, createRedactor, redactHeaderText, type Redactor } from "./redact.ts";
 import { providerCodeOf } from "./providerCode.ts";
-import { requestChatDataMain, type requestDataResponse, requestModelLookup } from "./request.ts";
+import {
+    requestChatDataMain,
+    type requestDataResponse,
+    requestModelLookup,
+    resolveServerFallbackProfileId,
+} from "./request.ts";
 import { type LoadedRequestDb, loadRequestDb, loadAuxiliarySecrets, RequestTargetGoneError } from "./settings.ts";
 import { createTransport, type ExchangeDetail, type FetchLogEntry, type TransportOptions } from "./transport.ts";
 import { hasNoRetry, ProviderResponseError } from "./shared.ts";
@@ -388,7 +395,7 @@ function redactResponse(response: requestDataResponse, redactor: Redactor): requ
     if (response.type === "streaming") {
         return response;
     }
-    return { ...response, result: redactor.text(response.result) };
+    return preserveNoFallback(response, { ...response, result: redactor.text(response.result) });
 }
 
 /**
@@ -812,10 +819,10 @@ export function createLlmRequests(options: LlmRequestsOptions) {
      */
     async function runInJob(spec: JobRequestSpec): Promise<requestDataResponse> {
         if (!accepting) {
-            return { type: "fail", result: "The server is shutting down", noRetry: true };
+            return withNoFallback({ type: "fail", result: "The server is shutting down", noRetry: true });
         }
         if (paused) {
-            return { type: "fail", result: "The server is under maintenance", noRetry: true };
+            return withNoFallback({ type: "fail", result: "The server is under maintenance", noRetry: true });
         }
         if (spec.signal.aborted) {
             throw spec.signal.reason ?? new Error("The job ended");
@@ -1123,7 +1130,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 throw spec.signal.reason ?? new Error("The job ended");
             }
             const retryable = retryableProviderError(reason, controller.signal, attemptedTool);
-            return { type: "fail", result: redactor.text(errorText(reason)), ...(retryable ? {} : { noRetry: true }) };
+            const result: requestDataResponse = {
+                type: "fail",
+                result: redactor.text(errorText(reason)),
+                ...(retryable ? {} : { noRetry: true }),
+            };
+            return attemptedTool || controller.signal.aborted ? withNoFallback(result) : result;
         };
         /** `failed`, then the cleanup; the provider code is read once the captures are flushed. */
         const failedAndFinalized = (error: unknown): requestDataResponse => {
@@ -1134,7 +1146,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             } finally {
                 finalize();
             }
-            return { ...result, request: { id, providerCode: tracker.providerCode() } };
+            return preserveNoFallback(result, { ...result, request: { id, providerCode: tracker.providerCode() } });
         };
         let response: requestDataResponse;
         try {
@@ -1164,10 +1176,14 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             finalize();
             const out =
                 response.type === "fail" || spec.arg.previewBody ? redactResponse(response, redactor) : response;
-            return {
+            const returned: requestDataResponse = {
                 ...out,
                 request: jobRequestInfo(response.type === "fail" ? tracker.providerCode() : null),
             };
+            if (attemptedTool && out.type === "fail") {
+                return withNoFallback(returned);
+            }
+            return preserveNoFallback(out, returned);
         }
         const reader = response.result.getReader();
         let output!: ReadableStreamDefaultController<StreamResponseChunk>;
@@ -1559,7 +1575,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             } catch (error) {
                 if (error instanceof RequestTargetGoneError) {
                     tracker.settle("error", error.message);
-                    emit({ type: "result", response: { type: "fail", result: error.message, noRetry: true } });
+                    emit({
+                        type: "result",
+                        noFallback: true,
+                        response: { type: "fail", result: error.message, noRetry: true },
+                    });
                     return;
                 }
                 throw error;
@@ -1699,17 +1719,24 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             };
 
             const arg = { ...body.arg, tools: body.tools };
+            const fallbackProfileId = outerLoop ? resolveServerFallbackProfileId(loaded.db, body.mode, arg) : undefined;
             const response = outerLoop
                 ? await requestChatDataOuter(arg, body.mode, {
                       db: loaded.db,
                       signal: controller.signal,
+                      fallbackProfileId,
                       attempt: async (attempt) => {
                           try {
-                              return await requestChatDataMain(attempt, body.mode, ctx);
+                              const answer = await requestChatDataMain(attempt, body.mode, ctx);
+                              return requestedToolCalls > 0 && answer.type === "fail" ? withNoFallback(answer) : answer;
                           } catch (error) {
                               if (!retryableProviderError(error, controller.signal, requestedToolCalls > 0))
                                   throw error;
-                              return { type: "fail", result: redactor.text(errorText(error)) };
+                              const failed: requestDataResponse = {
+                                  type: "fail",
+                                  result: redactor.text(errorText(error)),
+                              };
+                              return requestedToolCalls > 0 ? withNoFallback(failed) : failed;
                           }
                       },
                   })
@@ -1735,7 +1762,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                     tracker.settle("error", redactor.text(response.result));
                 }
                 // A success counts once delivered: an answer the client never got is not one.
-                if ((exposesRequest ? emitRedacted : emit)({ type: "result", response })) {
+                const event: LlmRequestEvent = {
+                    type: "result",
+                    response,
+                    ...(response.type === "fail" && response.noFallback ? { noFallback: true as const } : {}),
+                };
+                if ((exposesRequest ? emitRedacted : emit)(event)) {
                     tracker.settle("success");
                 }
                 return;
