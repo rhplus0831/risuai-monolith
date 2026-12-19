@@ -332,9 +332,11 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   `dynamicSlotPreferenceMismatch` (skipping utility-bot override templates).
 - `snapshot` resends the last successful card (`composeLoreSnapshot`): slots keyed by an activation-field hash, off
   entries re-rendered, new entries in the tail. `loreSnapshotReasons` checks `initial`, `expired`, `entryChanged` and
-  `overBudget`. `prefixChanged` uses merge-aware trimmed prefix hashing without memory tracking tags and recounts the
-  signed difference (non-positive merge-aware deltas feed history trimming; final recheck enforces post-merge growth).
-  Only sends commit, sharing the clock and assumed cache lifetime with Structured Memory.
+  `overBudget`. `prefixChanged` uses merge-aware trimmed prefix hashing without memory tracking tags. Only sends commit,
+  sharing the clock and assumed cache lifetime with Structured Memory.
+- On models that merge system messages, Structured Memory counts merged entries within the snapshot card and counts the
+  tail separately, both at initial selection and after a lore rebuild. The context report keeps raw card and tail
+  counts. History trimming uses any decrease in the snapshot budget. The final recheck enforces post-merge growth.
 - Coordination uses actual order: pre-history cards before `lorebook`/`memory` format ahead of selection so a real
   prefix change reclaims retained lore and `longTerm` space before budget rejection. When `lorebook` precedes
   `longTerm`, `loreCardHash` or an intervening change before an explicit pre-history `memory` card coalesces valid

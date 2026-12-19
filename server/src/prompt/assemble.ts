@@ -2502,7 +2502,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
         const mergedDelta =
             (await mergedLoreTokens(next.card, next.tail)) - (await mergedLoreTokens(beforeCard, beforeTail));
-        return Math.min(0, rawDelta, mergedDelta);
+        return templateCoordinationEligible ? Math.min(0, mergedDelta) : Math.min(0, rawDelta, mergedDelta);
     };
 
     if (triggerResult?.additonalSysPrompt.promptend) {
@@ -2778,6 +2778,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             }
         }
     };
+
+    if (templateCoordinationEligible && lorePlaced && mergesSystemEntries) {
+        // Use the same merged snapshot budget for initial selection and any later lore rebuild.
+        // The context report still uses the raw per-message counts.
+        currentTokens +=
+            (await mergedLoreTokens(lorePlaced.card, lorePlaced.tail)) - lorePlaced.cardTokens - lorePlaced.tailTokens;
+    }
 
     // Format pre-history static cards ahead of `lorebook`/`memory` once so a real prefix change can
     // reclaim retained lore and long-term memory space before initial selection checks the budget.

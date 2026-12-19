@@ -1575,6 +1575,75 @@ describe("released lore budget during memory reselection", () => {
         expect(changed.report.memory?.gapTokens).toBe(0);
     });
 
+    describe.each([
+        ["memory first", [memoryCard, loreCard]],
+        ["lore first", [loreCard, memoryCard]],
+    ] as const)("merged snapshot lore with %s", (_order, cards) => {
+        it.each([
+            { startEntries: 0, protectedOnly: false },
+            { startEntries: 4, protectedOnly: false },
+            { startEntries: 0, protectedOnly: true },
+            { startEntries: 3, protectedOnly: true },
+        ])(
+            "preserves history across a rebuild and reuse ($startEntries extra entries, protectedOnly=$protectedOnly)",
+            async ({ startEntries, protectedOnly }) => {
+                const oldText = "OLD" + "y".repeat(60);
+                const protectedText = protectedOnly
+                    ? "protected-" + "z".repeat(520)
+                    : "protected-turn-" + "p".repeat(430);
+                const h = makeHarness({
+                    template: [prefixNote, ...cards, beforeLast, dynamic, last],
+                    lore: [
+                        loreEntry("Mist", { alwaysActive: true }),
+                        ...Array.from({ length: startEntries }, (_, i) =>
+                            loreEntry("K", { id: `keep-${i}`, alwaysActive: true, insertorder: 110 + i }),
+                        ),
+                        ...Array.from({ length: 25 }, (_, i) =>
+                            loreEntry(`G${i}`, { id: `grow-${i}`, key: "grow", insertorder: 100 - i }),
+                        ),
+                        loreEntry("Fresh", { key: "fresh", id: "fresh" }),
+                    ],
+                    pages: [ada],
+                    maxContext: 1000,
+                    windowTurns: 1,
+                    firstMessageDisabled: true,
+                    messages: [
+                        ...(protectedOnly
+                            ? []
+                            : [
+                                  { chatId: "u1", role: "user" as const, data: oldText },
+                                  { chatId: "a1", role: "char" as const, data: "ok" },
+                              ]),
+                        { chatId: "u2", role: "user", data: protectedText },
+                        { chatId: "a2", role: "char", data: protectedOnly ? "reply" : "protected-reply" },
+                        { chatId: "u3", role: "user", data: "fog" },
+                    ],
+                });
+                await h.send("fog");
+                await h.send("grow");
+
+                h.chat.scriptstate!.$season = "Cold";
+                const rebuilt = await h.send("grow fresh");
+                expect(rebuilt.loreCache?.reason).toBe("prefixChanged");
+                const reused = await h.send("grow fresh");
+                expect(reused.loreCache?.reason).toBeUndefined();
+                expect(reused.texts).toEqual(rebuilt.texts);
+
+                for (const result of [rebuilt, reused]) {
+                    expect(result.report.input).toBe((protectedOnly ? 929 : 925) + 3 * startEntries);
+                    expect(result.report.input + result.report.maxResponse).toBeLessThanOrEqual(
+                        result.report.maxContext,
+                    );
+                    expect(result.texts).toContain(protectedText);
+                    expect(result.report.memory).toMatchObject({ coverage: "covered", gapTokens: 0 });
+                    if (!protectedOnly) {
+                        expect(result.texts).toContain(oldText);
+                    }
+                }
+            },
+        );
+    });
+
     it("keeps history when system merging absorbs the lore overhead", async () => {
         const oldText = "OLD" + "y".repeat(60);
         const growEntries = Array.from({ length: 25 }, (_, i) =>
