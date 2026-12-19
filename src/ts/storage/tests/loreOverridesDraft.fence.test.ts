@@ -14,7 +14,14 @@ import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { createChatFieldDraft } from "../chatFieldDraft.svelte";
-import { findChat, selectChat, setChatMeta, setChatWorkListener, type ChatRef } from "../chatStore.svelte";
+import {
+    acceptRemoteChat,
+    findChat,
+    selectChat,
+    setChatMeta,
+    setChatWorkListener,
+    type ChatRef,
+} from "../chatStore.svelte";
 import { useLoreOverridesDraft } from "../loreOverridesDraft.svelte";
 import { useLocalLoreDraft } from "../localLoreDraft.svelte";
 import { selectCharacter } from "../selection.svelte";
@@ -192,6 +199,61 @@ it("stops syncing overrides at unmount and tracks external changes again after r
         expect(writes).toHaveBeenCalledOnce();
     } finally {
         await unmount(reopened);
+    }
+});
+
+it("short-circuits remote chat replacements without reserializing when loreOverrides stays absent", async () => {
+    install();
+    const read = vi.fn((chat: NonNullable<ReturnType<typeof findChat>>) => chat.loreOverrides);
+    const field = createChatFieldDraft<ChatLoreOverride>(read, (targetRef, loreOverrides) =>
+        setChatMeta(targetRef, { loreOverrides }),
+    );
+    const target = document.createElement("div");
+    let open = true;
+    const mounted = mount(() => ({ draft: field.useDraft() }), { target });
+    flushSync();
+    const replaceRemote = (note: string, revision: string) => {
+        acceptRemoteChat(
+            {
+                characterId: ref.chaId,
+                id: ref.chatId,
+                revision,
+                data: { id: ref.chatId, name: ref.chatId, note, message: [], localLore: [local] },
+            },
+            0,
+            { capture: false },
+        );
+        flushSync();
+    };
+    try {
+        expect(stored()).not.toHaveProperty("loreOverrides");
+        expect(mounted.draft.value).toEqual([]);
+        read.mockClear();
+
+        const withMounted = vi.spyOn(JSON, "stringify");
+        let withMountedCalls = 0;
+        try {
+            replaceRemote("Remote note 1", "epoch:1:2");
+            withMountedCalls = withMounted.mock.calls.length;
+        } finally {
+            withMounted.mockRestore();
+        }
+        expect(read).toHaveBeenCalledOnce();
+
+        open = false;
+        await unmount(mounted);
+        flushSync();
+        const withoutMounted = vi.spyOn(JSON, "stringify");
+        let unmountedCalls = 0;
+        try {
+            replaceRemote("Remote note 2", "epoch:1:3");
+            unmountedCalls = withoutMounted.mock.calls.length;
+        } finally {
+            withoutMounted.mockRestore();
+        }
+        expect(withMountedCalls).toBe(unmountedCalls);
+    } finally {
+        if (open) await unmount(mounted);
     }
 });
 

@@ -41,12 +41,13 @@ export function memoryEditorWriteFence(ref: ChatRef): string | null {
  * job's write replaces the copy when it reaches the chat.
  */
 export function createChatFieldDraft<T>(
-    read: (chat: NonNullable<ReturnType<typeof findChat>>) => DeepReadonly<T[]>,
+    read: (chat: NonNullable<ReturnType<typeof findChat>>) => DeepReadonly<T[]> | undefined,
     write: (ref: ChatRef, value: T[]) => void,
 ) {
+    const UNSET = Symbol();
     const draft = $state({ value: [] as T[], key: "" });
     let synced = "[]";
-    let lastSource: DeepReadonly<T[]> | undefined;
+    let lastSource: DeepReadonly<T[]> | undefined | typeof UNSET = UNSET;
     let mounts = 0;
     let pinned = false;
     let stop: (() => void) | undefined;
@@ -56,7 +57,7 @@ export function createChatFieldDraft<T>(
         if (mounts !== 0 || pinned) return;
         stop?.();
         stop = undefined;
-        lastSource = undefined;
+        lastSource = UNSET;
         synced = "[]";
         draft.key = "";
         draft.value = [];

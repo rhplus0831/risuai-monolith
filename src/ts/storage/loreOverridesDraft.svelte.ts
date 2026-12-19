@@ -7,7 +7,7 @@ import { createChatFieldDraft } from "./chatFieldDraft.svelte";
  * the optional field; an override orphan move updates both fields through one `setChatMeta`.
  */
 const field = createChatFieldDraft<ChatLoreOverride>(
-    (chat) => chat.loreOverrides ?? [],
+    (chat) => chat.loreOverrides,
     (ref, loreOverrides) => setChatMeta(ref, { loreOverrides }),
 );
 export const useLoreOverridesDraft = field.useDraft;
