@@ -29,8 +29,9 @@ holds and token routes.
 - `server/src/jobs/effectiveCharacter.ts` resolves the [effective character](#effective-character)
   (`resolveEffectiveCharacter`, `overlayPinnedVersion`).
 - `server/src/prompt/runner.ts` runs `runPromptJob`, `runPromptSend` and `createJobMemoryHost`.
-  `server/src/prompt/outputMeter.ts` counts streamed tokens (`createOutputMeter`). `server/src/prompt/assemble.ts`
-  builds the prompt (`assemblePrompt`, `AssemblyHost`).
+  `server/src/prompt/outputMeter.ts` meters streamed tokens on a 1 s cadence with a 5 s recent rate
+  (`createOutputMeter`, `OUTPUT_COUNT_INTERVAL_MS`, `OUTPUT_RATE_WINDOW_MS`). `server/src/prompt/assemble.ts` builds the
+  prompt (`assemblePrompt`, `AssemblyHost`).
 - `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` supply `createCommandExecutor`,
   `createScriptProcessor`, `createSharedScriptCache`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode` and
   `stripThoughtsBlock`.

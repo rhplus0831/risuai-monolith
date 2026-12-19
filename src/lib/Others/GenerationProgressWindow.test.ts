@@ -126,7 +126,7 @@ it("shows selected-chat progress first, names and output when known, and a ticki
         chatId: "remote",
         clientId: "laptop",
         startedAt: 0,
-        output: { tokens: 42, since: 4000, at: 10000 },
+        output: { tokens: 42, since: 4000, at: 10000, rate: 5.5 },
     };
     const unknown = {
         ...selected,
@@ -152,7 +152,8 @@ it("shows selected-chat progress first, names and output when known, and a ticki
     expect(remoteRow.textContent).toContain("Other chat");
     expect(remoteRow.textContent).toContain("Work laptop");
     expect(remoteRow.textContent).toContain("≈42 tokens");
-    expect(remoteRow.textContent).toMatch(/\b7(?:\.0+)? tokens\/s/);
+    expect(remoteRow.textContent).toContain("5.5 tokens/s");
+    expect(remoteRow.textContent).toContain("(avg 7.0)");
     expect(unknownRow.textContent).toContain(language.generationProgress.character);
     expect(unknownRow.textContent).toContain(language.generationProgress.chat);
     expect(unknownRow.textContent).toContain(language.generationProgress.anotherDevice);

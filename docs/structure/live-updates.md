@@ -26,7 +26,7 @@ Identifiers the flows below name are not repeated here.
   `stagedMetaFields`, `feedLocks`, `canRefreshChat`, `finishIdleChatRefresh`.
 - `src/ts/process/generationProgress.svelte.ts`: the server's running generation jobs as the feed reports them;
   `replaceGenerations`, `noteGenerationFrame`, `resetGenerationProgress`, `runningGenerations`, `foreignGeneration`,
-  `generationBadgeChatKeys`, `generationTokensPerSecond`, `OUTPUT_SAMPLE_WINDOW_MS`.
+  `generationBadgeChatKeys`, `generationTokensPerSecond`, `generationAverageTokensPerSecond`, `OUTPUT_SAMPLE_WINDOW_MS`.
 
 ## Flows
 
@@ -156,9 +156,10 @@ Identifiers the flows below name are not repeated here.
 - `feedLocks` holds the latest adopted message locks from the feed, whole reads or window reads after filtering retired
   generations. The job follow owns streamed text. See [locks and streaming](chat-store.md#locks-and-streaming).
 - `runningGenerations` describes current jobs even before they have a message lock. The
-  [progress window](ui-theming.md#other-ui) uses each job's server-timestamped output samples for speed and the
-  connection's clock offset for elapsed time. `generationBadgeChatKeys` keeps non-preview jobs' chat keys apart from
-  output samples, so [badge](chat-pipeline.md#state) membership does not change with token telemetry.
+  [progress window](ui-theming.md#other-ui) shows each job's server-measured 5 s recent `rate` (falling back to sample
+  deltas) alongside overall average speed since `since`, and uses the connection's clock offset for elapsed time.
+  `generationBadgeChatKeys` keeps non-preview jobs' chat keys apart from output samples, so
+  [badge](chat-pipeline.md#state) membership does not change with token telemetry.
 - Translator and HypaV3 preset collections share their `selectedId` across tabs. Prompt preset, model preset and persona
   selections are local to each tab. See [chat binding](chat-metadata.md#chat-binding).
 

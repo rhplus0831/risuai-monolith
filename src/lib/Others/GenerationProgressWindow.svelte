@@ -6,6 +6,7 @@
     import { connectedClients } from "src/ts/network/handoff";
     import { generationClientId } from "src/ts/network/generationJobs";
     import {
+        generationAverageTokensPerSecond,
         generationElapsedMs,
         generationSamples,
         generationServerNow,
@@ -222,6 +223,7 @@
                             {@const entry = item.entry}
                             {@const ref = { chaId: entry.characterId, chatId: entry.chatId }}
                             {@const speed = generationTokensPerSecond(generationSamples(entry.jobId))}
+                            {@const averageSpeed = generationAverageTokensPerSecond(entry.output)}
                             <button
                                 type="button"
                                 data-progress-kind="generation"
@@ -267,6 +269,14 @@
                                         >
                                         {#if speed !== null}
                                             <span>{speed.toFixed(1)} {language.generationProgress.tokensPerSecond}</span
+                                            >
+                                        {/if}
+                                        {#if averageSpeed !== null}
+                                            <span
+                                                >{language.generationProgress.averageTokensPerSecond.replace(
+                                                    "{speed}",
+                                                    () => averageSpeed.toFixed(1),
+                                                )}</span
                                             >
                                         {/if}
                                     </span>

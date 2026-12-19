@@ -507,9 +507,9 @@ describe("a send", () => {
                     since,
                     at: since,
                 });
-                await vi.advanceTimersByTimeAsync(500);
                 controller.enqueue({ primary: "hello world. hello world", alternative: "Another sample grows too." });
                 await chunks[1].promise;
+                await vi.advanceTimersByTimeAsync(1000);
                 await count.mock.results[1].value;
                 await vi.advanceTimersByTimeAsync(0);
                 expect(count.mock.calls.map(([text]) => text)).toEqual(["hello world", ". hello world"]);
@@ -520,13 +520,14 @@ describe("a send", () => {
                 expect(server.context.generationJobs.generationSnapshot()[0].output).toEqual({
                     tokens: 5,
                     since,
-                    at: since + 500,
+                    at: since + 1000,
+                    rate: 5,
                 });
                 // Finishing the reply must not wait for local telemetry still in flight.
                 count.mockImplementationOnce(() => lastCount.promise);
-                await vi.advanceTimersByTimeAsync(500);
                 controller.enqueue({ primary: "hello world. hello world. unfinished" });
                 await chunks[2].promise;
+                await vi.advanceTimersByTimeAsync(1000);
                 controller.close();
                 const result = await pending;
                 expect(result.terminal?.type).toBe("done");

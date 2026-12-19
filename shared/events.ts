@@ -64,9 +64,11 @@ export type GenerationProgressEntry = {
     retry?: number;
     /**
      * Approximate local token count of the reply being generated now. `since` is when its first
-     * counted text was noted and `at` when this count was taken, in server-clock milliseconds.
+     * counted text was noted and `at` when this measurement was sampled, in server-clock
+     * milliseconds. `rate` is the server's recent 5-second sliding-window speed in tokens/s once a
+     * periodic sample has elapsed.
      */
-    output?: { tokens: number; since: number; at: number };
+    output?: { tokens: number; since: number; at: number; rate?: number };
 };
 
 /**

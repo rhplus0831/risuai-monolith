@@ -1759,6 +1759,7 @@ export const languageKorean = {
         anotherDevice: "다른 기기",
         tokens: "≈{tokens}토큰",
         tokensPerSecond: "토큰/초",
+        averageTokensPerSecond: "(평균 {speed})",
         windowLabel: "생성 진행 상황",
         jobs: "{count}개 진행 중",
     },

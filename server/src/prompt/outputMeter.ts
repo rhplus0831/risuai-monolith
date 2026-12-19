@@ -1,13 +1,21 @@
 import type { GenerationProgressEntry } from "../../../shared/events.ts";
 import { logEvent } from "../diagnostics/log.ts";
 
-/** Minimum time between the starts of local output counts. */
-export const OUTPUT_COUNT_INTERVAL_MS = 500;
+/** Fixed interval between periodic local output measurements. */
+export const OUTPUT_COUNT_INTERVAL_MS = 1000;
+
+/** Sliding window used for the server-reported recent output rate. */
+export const OUTPUT_RATE_WINDOW_MS = 5000;
+
+type RateSample = { tokens: number; at: number };
 
 /**
- * Counts cumulative raw reply snapshots without blocking their delivery. Extensions count only their
- * suffix; rewrites replace the total. Pending text is counted when the interval and any active count
- * allow it, even if the provider stalls. Stopping discards pending work and late results.
+ * Counts cumulative raw reply snapshots without blocking their delivery. The first non-empty text
+ * starts an immediate count (without a rate) and a fixed 1-second measurement cadence. Each tick
+ * counts only new suffixes (or replaces the total on a rewrite), skips tokenization while text is
+ * unchanged, and reports both the cumulative count and the recent 5-second sliding-window rate so
+ * stalled streams decay toward zero and every tab sees the same rate. Stopping discards pending
+ * work and late results.
  */
 export function createOutputMeter(options: {
     count: (text: string) => Promise<number>;
@@ -25,7 +33,8 @@ export function createOutputMeter(options: {
     let counted = "";
     let tokens = 0;
     let since: number | undefined;
-    let lastStarted = -Infinity;
+    let nextTickAt: number | undefined;
+    let history: RateSample[] = [];
     let inFlight = false;
     let stopped = false;
     let logged = false;
@@ -59,39 +68,82 @@ export function createOutputMeter(options: {
         logOnce(error);
     }
 
-    async function countText(text: string, suffix: string, base: number) {
+    function recordRate(nextTokens: number, sampleAt: number): number | undefined {
+        history.push({ tokens: nextTokens, at: sampleAt });
+        const cutoff = sampleAt - OUTPUT_RATE_WINDOW_MS;
+        let startIndex = 0;
+        while (startIndex + 1 < history.length && history[startIndex + 1].at <= cutoff) {
+            startIndex += 1;
+        }
+        if (startIndex > 0) {
+            history.splice(0, startIndex);
+        }
+        const anchor = history[0];
+        const duration = sampleAt - anchor.at;
+        return duration > 0 ? Math.max(0, nextTokens - anchor.tokens) / (duration / 1000) : undefined;
+    }
+
+    function advanceNextTick(sampleAt: number) {
+        if (nextTickAt === undefined) {
+            nextTickAt = sampleAt + OUTPUT_COUNT_INTERVAL_MS;
+            return;
+        }
+        if (sampleAt >= nextTickAt) {
+            const missed = Math.floor((sampleAt - nextTickAt) / OUTPUT_COUNT_INTERVAL_MS) + 1;
+            nextTickAt += missed * OUTPUT_COUNT_INTERVAL_MS;
+        }
+    }
+
+    function scheduleNext() {
+        if (stopped || inFlight || nextTickAt === undefined) return;
+        const delay = nextTickAt - now();
+        if (delay <= 0) {
+            runTick();
+            return;
+        }
+        if (timer === null) {
+            timer = schedule(() => {
+                timer = null;
+                runTick();
+            }, delay);
+            (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+        }
+    }
+
+    async function measure(text: string, sampleAt: number, includeRate: boolean) {
         try {
-            const count = await options.count(suffix);
-            if (stopped) return;
-            tokens = base + count;
-            counted = text;
-            await options.report({ tokens, since: since!, at: now() });
+            if (text !== counted) {
+                const extendsCounted = text.startsWith(counted);
+                const suffix = extendsCounted ? text.slice(counted.length) : text;
+                const base = extendsCounted ? tokens : 0;
+                const count = await options.count(suffix);
+                if (stopped) return;
+                tokens = base + count;
+                counted = text;
+            }
+            const rate = includeRate ? recordRate(tokens, sampleAt) : undefined;
+            await options.report({
+                tokens,
+                since: since!,
+                at: sampleAt,
+                ...(rate !== undefined ? { rate } : {}),
+            });
         } catch (error) {
             fail(error);
         } finally {
             inFlight = false;
-            pump();
+            scheduleNext();
         }
     }
 
-    function pump() {
+    function runTick() {
         try {
-            if (stopped || inFlight || newest === counted) return;
-            const at = now();
-            const delay = OUTPUT_COUNT_INTERVAL_MS - (at - lastStarted);
-            if (delay > 0) {
-                timer ??= schedule(() => {
-                    timer = null;
-                    pump();
-                }, delay);
-                return;
-            }
+            if (stopped || inFlight || since === undefined) return;
             clearTimer();
-            const text = newest;
-            const extendsCounted = text.startsWith(counted);
-            lastStarted = at;
+            const sampleAt = now();
+            advanceNextTick(sampleAt);
             inFlight = true;
-            void countText(text, extendsCounted ? text.slice(counted.length) : text, extendsCounted ? tokens : 0);
+            void measure(newest, sampleAt, true);
         } catch (error) {
             fail(error);
         }
@@ -102,8 +154,15 @@ export function createOutputMeter(options: {
             try {
                 if (stopped) return;
                 newest = raw;
-                if (raw.length > 0) since ??= now();
-                pump();
+                if (since === undefined) {
+                    if (raw.length === 0) return;
+                    const start = now();
+                    since = start;
+                    history = [{ tokens: 0, at: start }];
+                    nextTickAt = start + OUTPUT_COUNT_INTERVAL_MS;
+                    inFlight = true;
+                    void measure(raw, start, false);
+                }
             } catch (error) {
                 fail(error);
             }

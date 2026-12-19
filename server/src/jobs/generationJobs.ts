@@ -265,7 +265,7 @@ type JobEventInput =
     | Distribute<Extract<GenerationEvent, { type: "accepted" | "stage" }>>
     | TerminalInput
     | { type: "retry" }
-    | { type: "output"; tokens: number; since: number; at: number }
+    | { type: "output"; tokens: number; since: number; at: number; rate?: number }
     | { type: "outputReset" }
     | Omit<GenerationChunkEvent, "epoch" | "base" | "keep">;
 type TerminalInput = Distribute<GenerationTerminalEvent>;
@@ -2765,7 +2765,12 @@ export function createGenerationJobs(options: {
                 if (input.type === "output") {
                     try {
                         if (job.ended || job.epoch !== store.epoch()) return;
-                        job.output = { tokens: input.tokens, since: input.since, at: input.at };
+                        job.output = {
+                            tokens: input.tokens,
+                            since: input.since,
+                            at: input.at,
+                            ...(input.rate !== undefined ? { rate: input.rate } : {}),
+                        };
                         publishOutputProgress(job);
                     } catch (error) {
                         logEvent("generation.progressPublish", { job: job.id }, error, diagnostics);

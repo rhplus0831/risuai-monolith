@@ -321,7 +321,7 @@ describe("Half Streaming", () => {
                     primary,
                     alternative: index === snapshots.length - 1 ? "Last alternative." : "Earlier alternative.",
                 });
-                await vi.advanceTimersByTimeAsync(500);
+                await vi.advanceTimersByTimeAsync(1000);
             }
             expect(
                 server.context.generationJobs.generationSnapshot().find((entry) => entry.jobId === h.jobId)?.output

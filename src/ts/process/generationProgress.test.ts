@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GenerationProgressEntry } from "../../../shared/events.ts";
 import {
+    generationAverageTokensPerSecond,
     generationElapsedMs,
     generationSamples,
     generationServerNow,
@@ -65,6 +66,9 @@ it("drops malformed running frames and hello entries field by field without admi
         { output: { tokens: -1, since: 8000, at: 10000 } },
         { output: { tokens: 1, since: "8000", at: 10000 } },
         { output: { tokens: 1, since: 8000, at: NaN } },
+        { output: { tokens: 1, since: 8000, at: 10000, rate: -1 } },
+        { output: { tokens: 1, since: 8000, at: 10000, rate: "5" } },
+        { output: { tokens: 1, since: 8000, at: 10000, rate: Infinity } },
     ];
     for (const fields of invalidFields) {
         noteGenerationFrame({ ...entry, state: "running", ...fields });
@@ -98,12 +102,40 @@ it("uses the latest server clock offset for elapsed time and clears it on reset"
     expect(generationServerNow()).toBe(5000);
 });
 
-it("computes speed from the last five seconds of output samples and restarts history for a new reply", () => {
+it("prefers server-measured recent rate, computes overall average, falls back to sample deltas, and clears on reset", () => {
     const speed = () => generationTokensPerSecond(generationSamples(entry.jobId));
-    const output = (tokens: number, at: number, since = 9000) =>
-        noteGenerationFrame({ ...entry, state: "running", at: 30000, output: { tokens, at, since } });
+    const avg = () => generationAverageTokensPerSecond(runningGenerations()[0]?.output);
+    const output = (tokens: number, at: number, since = 9000, rate?: number) =>
+        noteGenerationFrame({
+            ...entry,
+            state: "running",
+            at: 30000,
+            output: { tokens, at, since, ...(rate !== undefined ? { rate } : {}) },
+        });
     noteGenerationFrame({ ...entry, state: "running" });
     expect(speed()).toBeNull();
+    expect(avg()).toBeNull();
+
+    // First sample at `at === since` has neither recent nor average speed yet.
+    output(5, 9000, 9000);
+    expect(speed()).toBeNull();
+    expect(avg()).toBeNull();
+
+    // Server-measured rate is used directly even on a single sample (e.g. mid-stream hello) and when stalled at 0.
+    output(60, 15000, 9000, 12);
+    expect(speed()).toBe(12);
+    expect(avg()).toBe(10);
+    output(60, 20000, 9000, 0);
+    expect(speed()).toBe(0);
+    expect(avg()).toBeCloseTo(60 / 11);
+
+    // Clearing output removes cached samples too.
+    noteGenerationFrame({ ...entry, state: "running", at: 30001 });
+    expect(generationSamples(entry.jobId)).toEqual([]);
+    expect(speed()).toBeNull();
+    expect(avg()).toBeNull();
+
+    // Legacy frames without `rate` fall back to the 5-second sample delta window.
     output(10, 10000);
     expect(speed()).toBe(10);
     output(30, 16000);

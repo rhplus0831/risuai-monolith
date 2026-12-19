@@ -69,7 +69,17 @@ function parseEntry(value: unknown): GenerationProgressEntry | null {
     if (fields.output !== undefined) {
         const output = record(fields.output);
         if (!output || !count(output.tokens) || !count(output.since) || !count(output.at)) return null;
-        entry.output = { tokens: output.tokens, since: output.since, at: output.at };
+        let rate: number | undefined;
+        if (output.rate !== undefined) {
+            if (!count(output.rate)) return null;
+            rate = output.rate;
+        }
+        entry.output = {
+            tokens: output.tokens,
+            since: output.since,
+            at: output.at,
+            ...(rate !== undefined ? { rate } : {}),
+        };
     }
     return entry;
 }
@@ -81,7 +91,10 @@ function upsert(entry: GenerationProgressEntry, receivedAt: number) {
     if (entry.kind === "preview" || entry.kind === "previewPrompt") badgeJobs.delete(entry.jobId);
     else if (badgeJobs.get(entry.jobId) !== badgeKey) badgeJobs.set(entry.jobId, badgeKey);
     const output = entry.output;
-    if (!output) return;
+    if (!output) {
+        samples.delete(entry.jobId);
+        return;
+    }
     let history = samples.get(entry.jobId) ?? [];
     const last = history.at(-1);
     // Each reply has its own count and start time, including replies within a multi-reply job.
@@ -160,13 +173,21 @@ export function generationElapsedMs(entry: GenerationProgressEntry, serverNow: n
     return Math.max(0, serverNow - entry.startedAt);
 }
 
-/** Tokens/s from deltas, or tokens since `since` for one sample; null with none or a non-positive duration. */
+/** Recent 5-second output speed in tokens/s: prefers the server-measured `rate`, falling back to sample deltas. */
 export function generationTokensPerSecond(history: readonly GenerationOutputSample[]): number | null {
     const last = history.at(-1);
     if (!last) return null;
+    if (last.rate !== undefined) return last.rate;
     const first = history[0];
     const duration = last.at - (history.length > 1 ? first.at : last.since);
     return duration > 0 ? (last.tokens - (history.length > 1 ? first.tokens : 0)) / (duration / 1000) : null;
+}
+
+/** Overall average output speed since `since` in tokens/s; null with no output or a non-positive duration. */
+export function generationAverageTokensPerSecond(output: GenerationOutputSample | undefined): number | null {
+    if (!output) return null;
+    const duration = output.at - output.since;
+    return duration > 0 ? output.tokens / (duration / 1000) : null;
 }
 
 /** The newest job for this chat created by another tab or device. */

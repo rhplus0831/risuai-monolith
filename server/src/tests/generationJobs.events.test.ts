@@ -324,7 +324,7 @@ describe("generation progress on the live-update feed", () => {
         await vi.advanceTimersByTimeAsync(100);
         job.emit({ type: "output", tokens: 2, since: 200, at: 200 });
         await vi.advanceTimersByTimeAsync(300);
-        const newest = { tokens: 7, since: 200, at: 500 };
+        const newest = { tokens: 7, since: 200, at: 500, rate: 14 };
         job.emit({ type: "output", ...newest });
         expect(s.jobs.generationSnapshot()).toEqual([
             { jobId, ...ref, kind: "send", clientId: "tab", startedAt: 100, at: 500, output: newest },
@@ -352,7 +352,7 @@ describe("generation progress on the live-update feed", () => {
         if (!admitted.ok) throw new Error(JSON.stringify(admitted));
         const otherJob = await other.started;
         otherJob.emit({ type: "output", tokens: 1, since: 2100, at: 2100 });
-        const immediate = { tokens: 11, since: 200, at: 2100 };
+        const immediate = { tokens: 11, since: 200, at: 2100, rate: 0 };
         job.emit({ type: "output", ...immediate });
         expect(published.at(-1)).toEqual({ ...running, at: 2100, output: immediate });
         expect(published.filter((event) => event.jobId === admitted.jobId)).toHaveLength(1);

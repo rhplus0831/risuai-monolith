@@ -2425,6 +2425,7 @@ export const languageEnglish = {
         anotherDevice: "Another device",
         tokens: "≈{tokens} tokens",
         tokensPerSecond: "tokens/s",
+        averageTokensPerSecond: "(avg {speed})",
         windowLabel: "Generation progress",
         jobs: "{count} running",
     },
