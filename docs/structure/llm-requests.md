@@ -272,8 +272,10 @@
   structured codes (`providerFailureOptions`). Jobs and direct OOC answers can spend `requestRetrys` on transient
   connection throws before any tool attempt.
 - `requestClaudeHTTP`, Gemini (`requestGoogleCloudVertex`), and buffered `requestHTTPResponsesAPI` retry tool follow-ups
-  inside the adapter with `toolRetryDelay`, `reportRetry` and `abortSignal`. Exhaustion, permanent failure or abort
-  returns `noRetry`. [Response checks](#response-checks) run separately after a successful follow-up.
+  inside the adapter with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on permanent failure (`noRetry`),
+  abort or exhaustion. `requestClaudeHTTP` and `requestHTTPResponsesAPI` return `noRetry` on follow-up failure, while
+  Gemini alerts and returns the tool output collected so far. [Response checks](#response-checks) run separately after a
+  successful follow-up.
 - Each `createLlmRequests` `start` shares `MAX_STANDALONE_TOOL_CALLS` and `MAX_STANDALONE_GENERATION_POSTS` across
   continuations and retries within that request. Exhaustion terminates it, with `noRetry` before stream delivery.
   `cleanup` calls are free. A job has its own tool budget.

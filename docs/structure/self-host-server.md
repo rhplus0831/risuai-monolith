@@ -285,9 +285,11 @@ message search, and the route module for its cap.
 ### Proxying
 
 - The tab's `globalFetch` can use `/proxy2` for a local-network URL. Non-plugin `/proxy` and `/proxy2` `POST` bodies
-  with a verified outer `Content-Length` over 1 MiB stream upstream via `duplex: "half"`; smaller or chunked bodies
-  assemble via `collectBytes`. See [network clients](network-jobs.md#network-clients) for tab routing and
-  [Proxy routes](#proxy-routes) for server admission.
+  with a verified outer `Content-Length` over 1 MiB stream upstream via `duplex: "half"`, while smaller or chunked
+  bodies buffer with `arrayBuffer()` for `307`/`308` redirect replay; `risu-aux-op` request bodies and inspected
+  response bodies assemble chunks into a single allocation via `collectBytes`. See
+  [network clients](network-jobs.md#network-clients) for tab routing and [Proxy routes](#proxy-routes) for server
+  admission.
 - Plugin `risuFetch` requests arrive with outer header `risu-plugin-fetch: 1`, which is stripped before upstream
   dispatch. While `pluginPermissions.allowPrivateNetwork` is false, `fetchWithPluginProxyGuard` validates scheme,
   hostname, and resolved IPs via `isRestrictedNetworkHost` before reading POST bodies, pins each hop's connection to the

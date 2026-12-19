@@ -1,12 +1,17 @@
 // @vitest-environment node
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import dns from "node:dns";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { inspect } from "node:util";
 import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as localNetwork from "../../../shared/localNetwork.ts";
 import { planAuxOp } from "../llm/auxOps.ts";
+import { runNode } from "./plainNode.ts";
 import {
     allowListenerOrigin,
     allowTestLoopbackOrigin,
@@ -537,6 +542,135 @@ describe("/proxy2", () => {
         }
         expect(firstEvent).toBe("data: 0\n\n");
         expect(text).toBe("data: 0\n\ndata: 1\n\ndata: 2\n\n");
+    });
+
+    it("preserves TLS SNI and certificate hostname verification across pinned HTTPS hops", async (context) => {
+        const repoRoot = path.resolve(import.meta.dirname, "../../..");
+        const certDir = mkdtempSync(path.join(os.tmpdir(), "risu-proxy-tls-"));
+        onTestFinished(() => {
+            rmSync(certDir, { recursive: true, force: true });
+        });
+        execFileSync(
+            "openssl",
+            [
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                path.join(certDir, "key.pem"),
+                "-out",
+                path.join(certDir, "cert.pem"),
+                "-days",
+                "1",
+                "-subj",
+                "/CN=first.example",
+                "-addext",
+                "subjectAltName=DNS:first.example,DNS:second.example",
+            ],
+            { stdio: "ignore" },
+        );
+        const script = path.join(certDir, "tlsGuard.mjs");
+        writeFileSync(
+            script,
+            `import https from "node:https";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+const localNetworkUrl = ${JSON.stringify(`file://${path.join(repoRoot, "shared/localNetwork.ts")}`)};
+registerHooks({
+    load(url, ctx, nextLoad) {
+        if (url === localNetworkUrl) {
+            const loaded = nextLoad(url, ctx);
+            const source = typeof loaded.source === "string" ? loaded.source : Buffer.from(loaded.source).toString("utf8");
+            return {
+                ...loaded,
+                source: source.replace(
+                    "export function isRestrictedNetworkHost(hostname: string): boolean {",
+                    'export function isRestrictedNetworkHost(hostname: string): boolean { if (hostname === "127.0.0.1") return false;',
+                ),
+            };
+        }
+        return nextLoad(url, ctx);
+    },
+});
+const { fetchWithPluginProxyGuard } = await import(${JSON.stringify(path.join(repoRoot, "server/src/http/pluginProxyGuard.ts"))});
+const dir = ${JSON.stringify(certDir)};
+const sniSeen = [];
+const hostsSeen = [];
+const authSeen = [];
+let port = 0;
+const server = https.createServer(
+    {
+        key: readFileSync(dir + "/key.pem"),
+        cert: readFileSync(dir + "/cert.pem"),
+        SNICallback(servername, cb) {
+            sniSeen.push(servername);
+            cb(null, null);
+        },
+    },
+    (req, res) => {
+        hostsSeen.push(req.headers.host);
+        authSeen.push(req.headers["x-api-key"] ?? null);
+        if (req.url === "/hop") {
+            res.writeHead(302, { location: "https://second.example:" + port + "/ok" });
+            res.end();
+            return;
+        }
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("tls-pinned-ok");
+    },
+);
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+port = server.address().port;
+let lookupCalls = 0;
+const lookup = async () => {
+    lookupCalls++;
+    return lookupCalls <= 2 ? ["127.0.0.1"] : ["169.254.169.254"];
+};
+const ok = await fetchWithPluginProxyGuard(
+    "https://first.example:" + port + "/hop",
+    { method: "GET", headers: { "x-api-key": "secret-key" } },
+    { lookup },
+);
+const okText = await ok.text();
+let mismatchCode = null;
+try {
+    await fetchWithPluginProxyGuard(
+        "https://untrusted.example:" + port + "/ok",
+        { method: "GET", headers: {} },
+        { lookup: async () => ["127.0.0.1"] },
+    );
+} catch (error) {
+    mismatchCode = error?.cause?.code ?? error?.code ?? error?.message;
+}
+server.closeAllConnections();
+server.close();
+console.log(JSON.stringify({ status: ok.status, okText, sniSeen, hostsSeen, authSeen, lookupCalls, mismatchCode }));
+`,
+        );
+        const result = await runNode([script], repoRoot, context, {
+            extraEnv: { NODE_EXTRA_CA_CERTS: path.join(certDir, "cert.pem") },
+        });
+        expect(result.code, result.stderr).toBe(0);
+        const parsed = JSON.parse(result.stdout.trim()) as {
+            status: number;
+            okText: string;
+            sniSeen: string[];
+            hostsSeen: string[];
+            authSeen: (string | null)[];
+            lookupCalls: number;
+            mismatchCode: string | null;
+        };
+        expect(parsed).toEqual({
+            status: 200,
+            okText: "tls-pinned-ok",
+            sniSeen: ["first.example", "second.example", "untrusted.example"],
+            hostsSeen: [expect.stringMatching(/^first\.example:\d+$/), expect.stringMatching(/^second\.example:\d+$/)],
+            authSeen: ["secret-key", null],
+            lookupCalls: 2,
+            mismatchCode: "ERR_TLS_CERT_ALTNAME_INVALID",
+        });
     });
 
     it("keeps non-plugin /proxy2 unrestricted, strips risu-plugin-fetch upstream, and honors pluginPermissions.allowPrivateNetwork", async () => {
