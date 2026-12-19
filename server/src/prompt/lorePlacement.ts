@@ -97,6 +97,8 @@ export type LoreSnapshot = {
     tail: string[];
     /** `lorePrefixHash` of the prompt entries that send had before the card. */
     prefix: string;
+    /** `loreCardHash` of the card entries that send actually transmitted, including non-system roles. */
+    cardHash?: string;
     /** When that send's reply request started (ms): a provider counts its cache's lifetime from there. */
     committedAt: number;
 };
@@ -124,6 +126,21 @@ export function loreTextHash(text: string): string {
 /** The hash of the prompt entries in front of the card: each one's role and text, in order. */
 export function lorePrefixHash(entries: readonly Pick<OpenAIChat, "role" | "content">[]): string {
     return lineHash(JSON.stringify(entries.map(({ role, content }) => [role, content])));
+}
+
+/**
+ * The hash of the lorebook card entries actually transmitted to the model, in order. Matches
+ * `pushPrompts`: blank entries without media are skipped and remaining text is trimmed.
+ */
+export function loreCardHash(entries: readonly Pick<OpenAIChat, "role" | "content" | "multimodals">[]): string {
+    const sent = entries
+        .map((entry) => ({
+            role: entry.role,
+            content: entry.content.trim(),
+            hasMedia: Boolean(entry.multimodals?.length),
+        }))
+        .filter((entry) => entry.content !== "" || entry.hasMedia);
+    return lineHash(JSON.stringify(sent.map(({ role, content }) => [role, content])));
 }
 
 /** The stored fields that decide when and where an entry activates, in the order they are hashed. */

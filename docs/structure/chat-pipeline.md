@@ -330,11 +330,13 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   preset sets `promptSettings.ignoreDynamicSlotPreference`. On mismatch, `DefaultChatScreen.svelte`
   (`src/ts/process/dynamicSlotGuard.ts`) prompts before sending, and `assemblePrompt` returns an alert with code
   `dynamicSlotPreferenceMismatch` (skipping utility-bot override templates).
-- `snapshot` resends the card the last successful send built (`composeLoreSnapshot`): slots keyed by an activation-field
-  hash, entries now off rendered again from their content, new entries in the tail. `loreSnapshotReasons` finds
-  `initial`, `expired`, `entryChanged` and `overBudget` before the count. `memoryRebuilt` and `prefixChanged` rebuild
-  later and correct the count by the signed difference. Every job reads the store; only a successful send commits, timed
-  at its reply request.
+- `snapshot` resends the last successful card (`composeLoreSnapshot`): slots keyed by an activation-field hash, off
+  entries re-rendered, new entries in the tail. `loreSnapshotReasons` checks `initial`, `expired`, `entryChanged` and
+  `overBudget`. `prefixChanged` hashes memory without tracking tags and recounts the signed difference. Only sends
+  commit, sharing the clock and assumed cache lifetime with Structured Memory.
+- Coordination uses actual order: when `lorebook` precedes `longTerm`, `loreCardHash` triggers pending coalescing only
+  if sent bytes change, and a memory rebuild alone keeps `lorebook`. When `longTerm` precedes `lorebook`, only a sent
+  prefix change or expiry rebuilds `lorebook`.
 - `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck, bounded
   before the first `dynamic` card even when dynamic text is empty. It marks the last non-blank leading static entry,
   leading Structured Memory `longTerm` prefix before history and `dynamic`, post-memory pre-history/pre-dynamic static

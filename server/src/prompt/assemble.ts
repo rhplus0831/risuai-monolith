@@ -77,12 +77,14 @@ import {
     loreCachePlacement,
     loreCacheReason,
     loreCardEntries,
+    loreCardHash,
     loreEntryIdentities,
     lorePrefixHash,
     loreSnapshotReasons,
     loreTextHash,
     splitLore,
     type LoreCardEntry,
+    type LoreSlot,
     type LoreSnapshot,
     type LoreSnapshotNext,
     type LoreSnapshotOptions,
@@ -113,18 +115,20 @@ import {
     selectHypaV3,
 } from "./memory/hypav3.ts";
 import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
-import { itemTag, type MemoryItemFragment } from "./memory/structured/card.ts";
+import { itemTag, stripCardItemTags, type MemoryItemFragment } from "./memory/structured/card.ts";
 import type { PlacementOptions } from "./memory/structured/placement.ts";
 import type { PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { quietThreads } from "./memory/structured/quietThreads.ts";
 import { RAW_BUFFER_GREETING_ANCHOR } from "./memory/structured/rawBuffer.ts";
 import { automaticRerecords } from "./memory/structured/reconcile.ts";
 import {
+    type MemoryCoalesceReason,
     type MemoryRecords,
     type MemorySelected,
+    type MemorySelection,
     type MemorySendManifest,
     readEntries,
-    selectMemory,
+    selectMemoryWithCoalesce,
     sendManifest,
     writerState,
 } from "./memory/structured/step.ts";
@@ -724,6 +728,8 @@ function writerNotice(
     };
 }
 
+type StructuredMemoryManifestMeta = Parameters<typeof sendManifest>[1];
+
 type StructuredMemoryStepResult =
     | { type: "error"; error: string }
     | { type: "alert"; error: string; code: GenerationErrorCode }
@@ -731,6 +737,8 @@ type StructuredMemoryStepResult =
           type: "selected";
           selected: MemorySelected;
           manifest: MemorySendManifest;
+          manifestMeta: StructuredMemoryManifestMeta;
+          coalesce?: (reason: MemoryCoalesceReason) => Promise<MemorySelection>;
           memoryTask?: { input: StructuredMemoryTaskInput; due: boolean };
           memoryVectorWarm?: MemoryTaskBase;
           receipt?: MemoryReceipt;
@@ -779,6 +787,7 @@ async function structuredMemoryStep(
         maxContextTokens: number;
         tokenizer: MemoryTokenizer;
         useDynamicSlot: boolean;
+        coalescePendingLongTerm?: MemoryCoalesceReason;
     },
 ): Promise<StructuredMemoryStepResult> {
     const job = host.memoryJob;
@@ -787,8 +796,14 @@ async function structuredMemoryStep(
     const { chats, historyStart, messages, sourceGeneration, continueMessageId, maxContextTokens, tokenizer } = arg;
     const { settings } = getCurrentHypaV3Preset(memory);
     const entries = readEntries(chats.slice(historyStart), arg.ms, arg.greeting);
+    const placement = writer.placement
+        ? {
+              ...writer.placement,
+              ...(arg.coalescePendingLongTerm ? { coalescePendingLongTerm: arg.coalescePendingLongTerm } : {}),
+          }
+        : undefined;
     const select = (stored: MemoryRecords) =>
-        selectMemory(
+        selectMemoryWithCoalesce(
             {
                 host: memory,
                 settings,
@@ -802,7 +817,7 @@ async function structuredMemoryStep(
                 continueMessageId,
                 tooMuchToken: TOO_MUCH_TOKEN,
                 useDynamicSlot: arg.useDynamicSlot,
-                ...(writer.placement ? { placement: writer.placement } : {}),
+                ...(placement ? { placement } : {}),
             },
             stored,
         );
@@ -817,7 +832,8 @@ async function structuredMemoryStep(
     const greeting = writerGreeting(host.owner, { ...host.chat(), message: messages });
 
     let records = writer.records();
-    let selected = await select(records);
+    let session = await select(records);
+    let selected = session.selection;
     if (selected.type !== "selected") {
         return selected;
     }
@@ -848,7 +864,8 @@ async function structuredMemoryStep(
             memory.fence();
             if (recordedWindows !== null) {
                 records = writer.records();
-                selected = await select(records);
+                session = await select(records);
+                selected = session.selection;
                 if (selected.type !== "selected") {
                     return selected;
                 }
@@ -877,22 +894,25 @@ async function structuredMemoryStep(
         memoryTask = { input, due: (windows?.length ?? 0) > 0 };
     }
     const through = confirmedThrough(messages, ceiling, cadence.screening);
+    const manifestMeta: StructuredMemoryManifestMeta = {
+        confirmedThrough: through,
+        writer: writerState(notice, records.runs, through, recorded.messages, records.events),
+        quiet: quietThreads(
+            records.events,
+            records.threads,
+            entries,
+            recorded.messages,
+            normalizeStructuredMemorySettings(settings.structured).threadReminderTurns,
+        ),
+        ...(gap !== undefined ? { gap } : {}),
+        ...(handsOff ? { writerStage: notice?.reason ?? (memoryTask?.due ? "due" : "notDue") } : {}),
+    };
     return {
         type: "selected",
         selected,
-        manifest: sendManifest(selected, {
-            confirmedThrough: through,
-            writer: writerState(notice, records.runs, through, recorded.messages, records.events),
-            quiet: quietThreads(
-                records.events,
-                records.threads,
-                entries,
-                recorded.messages,
-                normalizeStructuredMemorySettings(settings.structured).threadReminderTurns,
-            ),
-            ...(gap !== undefined ? { gap } : {}),
-            ...(handsOff ? { writerStage: notice?.reason ?? (memoryTask?.due ? "due" : "notDue") } : {}),
-        }),
+        manifest: sendManifest(selected, manifestMeta),
+        manifestMeta,
+        ...(session.coalesce ? { coalesce: session.coalesce } : {}),
         ...(memoryTask ? { memoryTask } : {}),
         ...(deferredRecords && vectorInput ? { memoryVectorWarm: vectorInput } : {}),
         ...(handsOff && notice ? { receipt: notice } : {}),
@@ -2334,6 +2354,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     let memoryPlacement: PlacementSnapshot | undefined;
+    let structuredSelection: MemorySelected | undefined;
+    let memoryCoalesce: ((reason: MemoryCoalesceReason) => Promise<MemorySelection>) | undefined;
+    let memoryManifestMeta: StructuredMemoryManifestMeta | undefined;
+    let memoryPrecedingPrefixHash: string | undefined;
+    let memoryPrefixChanged = false;
+    let checkedMemoryPrefix = false;
     /** What the Structured Memory step has to say on the reply (`generationInfo.memory`). */
     let memoryReceipt: MemoryReceipt | undefined;
     /** The card's mid-term part placed at the start of the template's first `dynamic` slot. */
@@ -2342,6 +2368,47 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryVolatile: OpenAIChat | null = null;
     /** The memory branch that ran, for the report. */
     let memoryRun: MemoryRun | null = null;
+    // Transmission order between the single `lorebook` card and the first `memory` card (when any).
+    let loreTemplateIndex = -1;
+    let firstMemoryTemplateIndex = -1;
+    if (promptTemplate) {
+        for (let i = 0; i < promptTemplate.length; i++) {
+            const item = promptTemplate[i];
+            if (item.type === "lorebook" && loreTemplateIndex === -1) loreTemplateIndex = i;
+            if (item.type === "memory" && firstMemoryTemplateIndex === -1) firstMemoryTemplateIndex = i;
+        }
+    }
+    const templateMemoryBeforeLore =
+        lorePlaced?.snapshot !== undefined &&
+        useMemory &&
+        structuredMemory &&
+        templateHasDynamicSlot &&
+        firstMemoryTemplateIndex !== -1 &&
+        firstMemoryTemplateIndex < loreTemplateIndex;
+    const memoryPrevious = host.memoryJob.structuredMemory.placement?.previous;
+    const coordinatedPlacement =
+        lorePlaced?.snapshot !== undefined &&
+        useMemory &&
+        structuredMemory &&
+        templateHasDynamicSlot &&
+        !host.memoryJob.preview &&
+        !input.ooc &&
+        memoryPrevious !== undefined;
+    const memoryBeforeLore = coordinatedPlacement && templateMemoryBeforeLore;
+    const loreBeforeMemory = coordinatedPlacement && !templateMemoryBeforeLore;
+    const sameLoreSlots = (prevSlots: readonly LoreSlot[], nextSlots: readonly LoreSlot[]) =>
+        prevSlots.length === nextSlots.length && prevSlots.every((slot, i) => slot.text === nextSlots[i].text);
+    const loreCardChanged = (placed: LorePlaced | null): boolean => {
+        const snapshot = placed?.snapshot;
+        const previous = snapshot?.previous;
+        if (!snapshot || !previous) {
+            return false;
+        }
+        if (previous.cardHash !== undefined) {
+            return loreCardHash(placed.card) !== previous.cardHash;
+        }
+        return snapshot.reasons.size > 0 && !sameLoreSlots(previous.slots, snapshot.next.slots);
+    };
     /** The no-memory trim ledger after the trim loop: its headroom and the entries it would drop next. */
     let trimLedger: { headroom: number; next: OpenAIChat[] } | null = null;
     /**
@@ -2412,6 +2479,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     maxContextTokens,
                     tokenizer: memoryTokenizer,
                     useDynamicSlot: templateHasDynamicSlot,
+                    ...(loreBeforeMemory && loreCardChanged(lorePlaced)
+                        ? { coalescePendingLongTerm: "lore_changed" as const }
+                        : {}),
                 });
                 host.fence();
                 if (step.type === "error") {
@@ -2447,16 +2517,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 memoryTask = step.memoryTask;
                 memoryVectorWarm = step.memoryVectorWarm;
                 memoryPlacement = selected.placement;
-                // A long-term prefix that was built on this send changes the prompt after the card, so the
-                // card can be rebuilt at no extra cost. A preview's step runs without the previous memory
-                // snapshot and always reports a build, which says nothing about the next send.
-                if (
-                    lorePlaced &&
-                    !host.memoryJob.preview &&
-                    (selected.placement?.longTermRebuilt ?? selected.placement?.rebuilt)
-                ) {
-                    await addLoreReason(lorePlaced, "memoryRebuilt");
-                }
+                structuredSelection = selected;
+                memoryCoalesce = step.coalesce;
+                memoryManifestMeta = step.manifestMeta;
+                // When `longTerm` precedes `lorebook`, its actual transmitted effect is checked by the
+                // lorebook prefix hash once the `memory` card has been formatted (`case "lorebook"`).
                 memoryReceipt = step.receipt;
                 memoryRun = {
                     kind: "structuredMemory",
@@ -2788,6 +2853,97 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
     };
 
+    const applyMemoryCoalesce = async (reason: MemoryCoalesceReason): Promise<AssembledPrompt | null> => {
+        if (!memoryCoalesce || !structuredSelection || !memoryManifestMeta) {
+            return null;
+        }
+        const run = memoryCoalesce;
+        memoryCoalesce = undefined;
+        const next = await run(reason);
+        host.fence();
+        if (next.type === "error") {
+            return { type: "error", error: next.error };
+        }
+        if (next.type === "alert") {
+            return { type: "alert", error: next.error, code: next.code };
+        }
+        const prev = structuredSelection;
+        const oldCard = prev.chats[0]?.memo === "supaMemory" ? prev.chats[0] : undefined;
+        const newCard = next.chats[0]?.memo === "supaMemory" ? next.chats[0] : undefined;
+        const oldHistory = new Set(prev.chats.slice(oldCard ? 1 : 0));
+        const newHistory = new Set(next.chats.slice(newCard ? 1 : 0));
+        const removedHistory = new Set<OpenAIChat>();
+        for (const entry of oldHistory) {
+            if (!newHistory.has(entry)) {
+                removedHistory.add(entry);
+                const source = sourceOf.get(entry);
+                if (source) {
+                    assembledSources.delete(source);
+                }
+            }
+        }
+        if (oldCard) {
+            memoryEntries.delete(oldCard);
+            prefixMemoryEntries.delete(oldCard);
+            longTermMemoryEntries.delete(oldCard);
+        }
+        if (supaMemoryCardUsed) {
+            memories.length = 0;
+            if (newCard) {
+                memories.push(newCard);
+            }
+            if (removedHistory.size > 0) {
+                unformated.chats = unformated.chats.filter((entry) => !removedHistory.has(entry));
+                chats = chats.filter((entry) => !removedHistory.has(entry));
+            }
+        } else {
+            if (oldCard) {
+                implicitPrefix.delete(oldCard);
+            }
+            unformated.chats = unformated.chats.filter((entry) => entry !== oldCard && !removedHistory.has(entry));
+            chats = chats.filter((entry) => entry !== oldCard && !removedHistory.has(entry));
+            if (newCard) {
+                newCard.content = `<Previous Conversation>${newCard.content}</Previous Conversation>`;
+                unformated.chats.unshift(newCard);
+                implicitPrefix.add(newCard);
+            }
+        }
+        if (newCard) {
+            memoryEntries.add(newCard);
+            if (next.prefixMemory && next.prefixMemoryCount > 0) {
+                prefixMemoryEntries.add(newCard);
+            }
+            if (next.longTermPrefixMemory) {
+                longTermMemoryEntries.add(newCard);
+            }
+        }
+        protectedEntries.clear();
+        for (const entry of next.protectedEntries) {
+            protectedEntries.add(entry);
+        }
+        bufferedCoveredEntries.clear();
+        bufferedCoveredSources.clear();
+        for (const entry of next.bufferedCoveredEntries) {
+            bufferedCoveredEntries.add(entry);
+            const source = sourceOf.get(entry);
+            if (source) {
+                bufferedCoveredSources.add(source);
+            }
+        }
+        memoryMidTerm = next.midTerm;
+        memoryVolatile = next.volatile;
+        memoryPlacement = next.placement;
+        structuredSelection = next;
+        memoryRun = {
+            kind: "structuredMemory",
+            coverage: next.coverage,
+            budget: next.budget.maximum,
+            budgetReduced: next.budget.reduced,
+            manifest: sendManifest(next, memoryManifestMeta),
+        };
+        return null;
+    };
+
     if (promptTemplate) {
         const template = promptTemplate;
         const historySlices = new Map<string, OpenAIChat[]>();
@@ -2817,12 +2973,28 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 case "lorebook": {
                     if (lorePlaced?.snapshot) {
-                        // The entries in front of the card. When they differ from the last send's, the cache
-                        // from there on is lost whatever the card holds.
-                        const prefix = lorePrefixHash(formated);
+                        // The entries in front of the card. Strip internal memory tracking tags so an
+                        // identical transmitted `longTerm` entry keeps the same prefix hash.
+                        const prefix = lorePrefixHash(
+                            formated.map((entry) =>
+                                entrySections.get(entry) === "memory"
+                                    ? { role: entry.role, content: stripCardItemTags(entry.content) }
+                                    : entry,
+                            ),
+                        );
                         lorePlaced.snapshot.prefix = prefix;
-                        if (lorePlaced.snapshot.previous && lorePlaced.snapshot.previous.prefix !== prefix) {
+                        if (
+                            lorePlaced.snapshot.previous &&
+                            (lorePlaced.snapshot.previous.prefix !== prefix ||
+                                (memoryBeforeLore && memoryPrefixChanged))
+                        ) {
                             await addLoreReason(lorePlaced, "prefixChanged");
+                            if (loreBeforeMemory) {
+                                const coalesced = await applyMemoryCoalesce("preceding_prefix_changed");
+                                if (coalesced) {
+                                    return coalesced;
+                                }
+                            }
                         }
                     }
                     pushPrompts(unformated.lorebook);
@@ -2914,6 +3086,22 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     break;
                 }
                 case "memory": {
+                    if (!checkedMemoryPrefix && templateMemoryBeforeLore && !host.memoryJob.preview && !input.ooc) {
+                        checkedMemoryPrefix = true;
+                        const memPrefix = lorePrefixHash(formated);
+                        memoryPrecedingPrefixHash = memPrefix;
+                        if (
+                            memoryBeforeLore &&
+                            memoryPrevious?.precedingPrefixHash !== undefined &&
+                            memoryPrevious.precedingPrefixHash !== memPrefix
+                        ) {
+                            memoryPrefixChanged = true;
+                            const coalesced = await applyMemoryCoalesce("preceding_prefix_changed");
+                            if (coalesced) {
+                                return coalesced;
+                            }
+                        }
+                    }
                     const pmt = clone(memories);
                     for (let i = 0; i < pmt.length; i++) {
                         memoryEntries.add(pmt[i]);
@@ -3331,6 +3519,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             maxSeenPrefixFlowId: prevMaxId,
             seenPrefixFlowCount: prevSeenCount,
             seenPrefixFlowIds: prevSeenIds,
+            precedingPrefixHash: _prevPrecedingPrefixHash,
             ...restPlacement
         } = memoryPlacement;
         memoryPlacement = {
@@ -3348,6 +3537,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             ...(nextPrefixItems.length > 0 && prevSeenIds !== undefined ? { seenPrefixFlowIds: prevSeenIds } : {}),
             ...(anchor !== undefined ? { rawBufferAnchorId: anchor } : {}),
             rawBufferTokens: survivingBufferedTokens,
+            ...(memoryPrecedingPrefixHash !== undefined ? { precedingPrefixHash: memoryPrecedingPrefixHash } : {}),
         };
     }
     inputTokens -= discount;
@@ -3427,7 +3617,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     // The snapshot is complete once the format pass reached the card and hashed what precedes it.
     const nextLoreSnapshot: LoreSnapshotNext | null =
         lorePlaced?.snapshot && lorePlaced.snapshot.prefix !== null
-            ? { ...lorePlaced.snapshot.next, prefix: lorePlaced.snapshot.prefix }
+            ? {
+                  ...lorePlaced.snapshot.next,
+                  prefix: lorePlaced.snapshot.prefix,
+                  cardHash: loreCardHash(lorePlaced.card),
+              }
             : null;
 
     // estimate tokens

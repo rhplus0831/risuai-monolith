@@ -139,6 +139,7 @@ describe("runner lore snapshots", () => {
         expect(saved).toStrictEqual({
             committedAt: start + 90_000,
             prefix: expect.any(String),
+            cardHash: expect.any(String),
             slots: [{ entry: expect.any(String), text: expect.any(String), tokens: expect.any(Number) }],
             tail: [expect.any(String)],
         });
@@ -300,5 +301,50 @@ describe("runner lore snapshots", () => {
         expect(third.cache).not.toHaveProperty("reason");
         expect(third.messages[0]).toStrictEqual(second.messages[0]);
         expect(third.messages.at(-2)?.content).toBe("<Active Lorebook Entries>\nCount 3\n</Active Lorebook Entries>");
+    });
+
+    it("rebuilds both snapshots together when the shared cache lifetime expires in either template order", async () => {
+        for (const template of [
+            [
+                { type: "lorebook" as const },
+                { type: "memory" as const },
+                { type: "chat" as const, rangeStart: 0, rangeEnd: -1 },
+                { type: "dynamic" as const },
+                { type: "chat" as const, rangeStart: -1, rangeEnd: "end" as const },
+            ],
+            [
+                { type: "memory" as const },
+                { type: "lorebook" as const },
+                { type: "chat" as const, rangeStart: 0, rangeEnd: -1 },
+                { type: "dynamic" as const },
+                { type: "chat" as const, rangeStart: -1, rangeEnd: "end" as const },
+            ],
+        ]) {
+            snapshots.clear();
+            await patchPreset("presets", presetId, { promptTemplate: template });
+            const id = await seed([lore("Chime", "bell"), lore("Cloud", "rain")], {
+                memoryEnabled: true,
+                memoryMode: "structuredMemory",
+            });
+            const page = memoryRecords(["map"], "Harbor map").pages[0];
+            page.contextMode = "always";
+            page.sections[0].heading = "overview";
+            page.sections[0].body = "The quay faces east.";
+            writeMemory(runnerStore, id, "k", { pages: [page] });
+
+            const first = await send(id);
+            expect(first.cache.reason).toBe("initial");
+            const firstReply = current(id).message.at(-1)!;
+            expect(firstReply.generationInfo?.context?.memory?.placement?.action).toBe("initial");
+
+            vi.setSystemTime(Date.now() + 120_001);
+            const expired = await send(id, "rain");
+            const expiredReply = current(id).message.at(-1)!;
+            expect(expired.cache.reason).toBe("expired");
+            expect(expiredReply.generationInfo?.context?.memory?.placement).toMatchObject({
+                action: "rebuilt",
+                reason: "ttl_expired",
+            });
+        }
     });
 });

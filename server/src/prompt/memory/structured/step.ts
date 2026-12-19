@@ -35,7 +35,7 @@ import {
     type MemoryItemFragment,
     type RequiredOverLimit,
 } from "./card.ts";
-import { buildPlacedMemoryCard, type PlacementOptions } from "./placement.ts";
+import { buildPlacedMemoryCard, type MemoryCoalesceReason, type PlacementOptions } from "./placement.ts";
 import {
     estimateCacheExpiry,
     resolvePlacementPolicy,
@@ -353,10 +353,26 @@ function cardEntries(
  * Only `gapTokens` drives the gap question, so that second case asks nothing.
  * `budget.reduced` reports only memory: headroom and extra belong to the summarizer, not this read.
  */
+export type { MemoryCoalesceReason };
+
+export type MemorySelectionSession = {
+    selection: MemorySelection;
+    /** Re-run placement and trim against the already-retrieved lanes when an earlier cache boundary changed. */
+    coalesce?: (reason: MemoryCoalesceReason) => Promise<MemorySelection>;
+};
+
 export async function selectMemory(
     input: MemorySelectionInput,
     records: Pick<MemoryRecords, "events" | "threads" | "pages" | "facts" | "stage">,
 ): Promise<MemorySelection> {
+    return (await selectMemoryWithCoalesce(input, records)).selection;
+}
+
+/** Same read as `selectMemory`, also returning a lightweight coalescing rerun after fast prefix reuse. */
+export async function selectMemoryWithCoalesce(
+    input: MemorySelectionInput,
+    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "facts" | "stage">,
+): Promise<MemorySelectionSession> {
     const { host, settings, tokenizer, chats, historyStart, entries, maxContextTokens, continueMessageId } = input;
     const structured = normalizeStructuredMemorySettings(settings.structured);
     const useDynamicSlot = input.useDynamicSlot ?? true;
@@ -395,7 +411,7 @@ export async function selectMemory(
         useDynamicSlot,
     });
     host.fence();
-    if (preflight.type === "requiredOverLimit") return requiredAlert(preflight);
+    if (preflight.type === "requiredOverLimit") return { selection: requiredAlert(preflight) };
 
     const history = chats.slice(historyStart);
     const previous = input.placement?.previous;
@@ -406,7 +422,7 @@ export async function selectMemory(
         policy.enabled && policy.coalesceMaintenance && useDynamicSlot && cacheExpiryEstimate?.expired === true;
 
     const useRawBuffer = useDynamicSlot && policy.enabled && policy.rawBufferMaxTokens > 0;
-    let rawBuffer = useRawBuffer
+    const initialRawBuffer = useRawBuffer
         ? await selectRawBuffer({
               entries,
               history,
@@ -423,12 +439,11 @@ export async function selectMemory(
               trimmed: false,
               tokenByIndex: new Map<number, number>(),
           };
-    const initialEffectiveDropped = rawBuffer.dropped;
-    let effectiveDropped = initialEffectiveDropped;
+    const initialEffectiveDropped = initialRawBuffer.dropped;
 
     const retrieved = await retrieveLanes(
         host,
-        { ...retrievalInput, evidenceDropped: effectiveDropped },
+        { ...retrievalInput, evidenceDropped: initialEffectiveDropped },
         { prepared, embeddings: preflight.embeddings },
     );
     const cardOptions = {
@@ -441,254 +456,274 @@ export async function selectMemory(
         useDynamicSlot && policy.enabled && !ttlExpiredCoalesce && previous && targets.pages > 0
             ? resolveRetainedCharacterLongTerm(prepared.reading, previous.prefixItems, retrieved.lanes)
             : undefined;
-    const placementOptions: PlacementOptions = {
-        ...(input.placement ?? {}),
-        now,
-        ...(ttlExpiredCoalesce ? { forceRebuild: true } : {}),
-        ...(retainedCharacterLongTerm ? { retainedCharacterLongTerm } : {}),
-    };
-    let card = await buildPlacedMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes }, placementOptions);
-    if (card.type === "requiredOverLimit") {
-        return requiredAlert(card);
-    }
+    const finalizeSelection = async (coalescePendingLongTerm?: MemoryCoalesceReason): Promise<MemorySelection> => {
+        let rawBuffer = initialRawBuffer;
+        let effectiveDropped = initialEffectiveDropped;
+        const placementOptions: PlacementOptions = {
+            ...(input.placement ?? {}),
+            now,
+            ...(ttlExpiredCoalesce ? { forceRebuild: true } : {}),
+            ...(coalescePendingLongTerm !== undefined ? { coalescePendingLongTerm } : {}),
+            ...(retainedCharacterLongTerm ? { retainedCharacterLongTerm } : {}),
+        };
+        let card = await buildPlacedMemoryCard(tokenizer, { ...cardOptions, lanes: retrieved.lanes }, placementOptions);
+        if (card.type === "requiredOverLimit") {
+            return requiredAlert(card);
+        }
 
-    const prefixRebuiltCoalesce =
+        const prefixRebuiltCoalesce =
+            policy.enabled &&
+            policy.coalesceMaintenance &&
+            useDynamicSlot &&
+            !ttlExpiredCoalesce &&
+            !card.precedingCacheCoalesced &&
+            card.placement?.rebuilt === true &&
+            previous !== undefined;
+        let rawBufferCoalesced = false;
+        const coalescedDropped = new Set<number>();
+        if (prefixRebuiltCoalesce && useRawBuffer && rawBuffer.buffered.size > 0) {
+            const coalescedBuffer = await selectRawBuffer({
+                entries,
+                history,
+                window,
+                previousAnchorId: previous.rawBufferAnchorId,
+                policy,
+                forceTrim: true,
+                tokenizer,
+                tokenByIndex: rawBuffer.tokenByIndex,
+            });
+            if (coalescedBuffer.buffered.size < rawBuffer.buffered.size) {
+                for (const index of coalescedBuffer.dropped) {
+                    if (!initialEffectiveDropped.has(index)) {
+                        coalescedDropped.add(index);
+                    }
+                }
+                rawBuffer = coalescedBuffer;
+                effectiveDropped = rawBuffer.dropped;
+                rawBufferCoalesced = true;
+            }
+        }
+        let placed = cardEntries(card, useDynamicSlot);
+
+        let currentTokens = input.currentTokens;
+        for (const index of effectiveDropped) {
+            currentTokens -= rawBuffer.tokenByIndex.get(index) ?? (await tokenizer.tokenizeChat(history[index]));
+        }
+        let placedTokens = 0;
+        for (const entry of [placed.card, placed.midTerm, placed.volatile]) {
+            if (entry) {
+                placedTokens += await cardTextTokens(tokenizer, entry.content);
+            }
+        }
+        currentTokens += placedTokens;
+
+        const raw = [...chats.slice(0, historyStart), ...history.filter((_, index) => !effectiveDropped.has(index))];
+        const tailLength = history.length - window.start;
+        // Nothing from the window on left, so the tail is as long in `raw` as in `history`.
+        const protectedStart = raw.length - tailLength;
+        const pinned = new Set(continued !== -1 && continued < window.start ? [history[continued]] : []);
+
+        let bufferedEntrySet = new Set<OpenAIChat>();
+        const bufferedTokenByEntry = new Map<OpenAIChat, number>();
+        for (const index of rawBuffer.buffered) {
+            const entry = history[index];
+            bufferedEntrySet.add(entry);
+            const tokens = rawBuffer.tokenByIndex.get(index);
+            if (tokens !== undefined) {
+                bufferedTokenByEntry.set(entry, tokens);
+            }
+        }
+        let bufferedTokens = rawBuffer.bufferedTokens;
+
+        const afterYield1 = await yieldBufferedCovered({
+            raw,
+            bufferedEntries: bufferedEntrySet,
+            currentTokens,
+            maxContextTokens,
+            tokenizer,
+            tokenByEntry: bufferedTokenByEntry,
+        });
+        bufferedTokens -= afterYield1.yieldedTokens;
+
+        let trimmed = await trimHistoryToContext({
+            raw: afterYield1.raw,
+            protectedStart: afterYield1.raw.length - tailLength,
+            pinned,
+            maxContextTokens,
+            currentTokens: afterYield1.currentTokens,
+            tokenizer,
+        });
+        let gapTokens = trimmed.gap.tokens;
+        let similarity = retrieved.similarity;
+        if (targets.evidence > 0 && (trimmed.history.length < raw.length || coalescedDropped.size > 0)) {
+            const kept = new Set(trimmed.history);
+            const removed = new Set<number>();
+            if (trimmed.history.length < raw.length) {
+                history.forEach((entry, index) => {
+                    if (
+                        index < window.start &&
+                        (entries[index].messageId !== undefined ||
+                            (entries[index].greeting !== undefined && window.dropped.has(index))) &&
+                        !effectiveDropped.has(index) &&
+                        !pinned.has(entry) &&
+                        !kept.has(entry)
+                    ) {
+                        removed.add(index);
+                    }
+                });
+            }
+            if (removed.size > 0 || coalescedDropped.size > 0) {
+                const evidenceTrimmed =
+                    coalescedDropped.size > 0 ? new Set([...removed, ...coalescedDropped]) : removed;
+                const evidence = await retrieved.evidence(evidenceTrimmed);
+                const nextCard = await buildPlacedMemoryCard(
+                    tokenizer,
+                    {
+                        ...cardOptions,
+                        lanes: retrieved.lanes.map((lane) =>
+                            lane.lane === "evidence" ? { ...lane, items: evidence } : lane,
+                        ),
+                    },
+                    placementOptions,
+                );
+                if (nextCard.type === "requiredOverLimit") {
+                    return requiredAlert(nextCard);
+                }
+                const nextPlaced = cardEntries(nextCard, useDynamicSlot);
+                let nextPlacedTokens = 0;
+                for (const entry of [nextPlaced.card, nextPlaced.midTerm, nextPlaced.volatile]) {
+                    if (entry) {
+                        nextPlacedTokens += await cardTextTokens(tokenizer, entry.content);
+                    }
+                }
+                const nextTokens = trimmed.currentTokens - placedTokens + nextPlacedTokens;
+                let nextTrimmed = { ...trimmed, currentTokens: nextTokens, fits: nextTokens <= maxContextTokens };
+                let nextGapTokens = gapTokens;
+                const nextBufferedEntrySet = new Set(bufferedEntrySet);
+                let nextBufferedTokens = bufferedTokens;
+                if (nextPlacedTokens > placedTokens) {
+                    const afterYield2 = await yieldBufferedCovered({
+                        raw: trimmed.history,
+                        bufferedEntries: nextBufferedEntrySet,
+                        currentTokens: nextTokens,
+                        maxContextTokens,
+                        tokenizer,
+                        tokenByEntry: bufferedTokenByEntry,
+                    });
+                    nextBufferedTokens -= afterYield2.yieldedTokens;
+                    nextTrimmed = await trimHistoryToContext({
+                        raw: afterYield2.raw,
+                        // Shift by removals, not scans: a scanned pinned entry still occupies its place.
+                        protectedStart: afterYield2.raw.length - tailLength,
+                        pinned,
+                        maxContextTokens,
+                        currentTokens: afterYield2.currentTokens,
+                        tokenizer,
+                    });
+                    nextGapTokens += nextTrimmed.gap.tokens;
+                }
+                if (nextTrimmed.fits || !trimmed.fits) {
+                    card = nextCard;
+                    placed = nextPlaced;
+                    trimmed = nextTrimmed;
+                    gapTokens = nextGapTokens;
+                    similarity = retrieved.similarity;
+                    bufferedEntrySet = nextBufferedEntrySet;
+                    bufferedTokens = nextBufferedTokens;
+                }
+            }
+        }
+        if (!trimmed.fits) {
+            return { type: "error", error: `${input.tooMuchToken}\n\nRequired Tokens: ${trimmed.currentTokens}` };
+        }
+        const keptFinalHistory = new Set(trimmed.history);
+        const unseen =
+            card.items.length === 0 &&
+            [...window.dropped].some((index) => !keptFinalHistory.has(history[index]) && !blankEntry(history[index]));
+        const timeline = new Set(
+            card.items.filter(({ lane, reason }) => lane === "flow" && reason === "timeline").map(({ id }) => id),
+        );
+        const admittedPages = new Set(card.items.filter(({ kind }) => kind === "page").map(({ id }) => id));
+        const bufferedCoveredEntries = trimmed.history.filter((entry) => bufferedEntrySet.has(entry));
+        const rebuildDetail = card.placementRebuildDetail;
+        let coalescedMaintenance: CoalescedMaintenanceReport | undefined;
+        if (ttlExpiredCoalesce) {
+            coalescedMaintenance = {
+                reason: "estimated_ttl_expired",
+                rawBufferCoalesced: rawBuffer.trimmed,
+                timelineCompacted: rebuildDetail?.timelineCompacted ?? false,
+                tierPromoted: rebuildDetail?.tierPromoted ?? false,
+            };
+        } else if (prefixRebuiltCoalesce && rawBufferCoalesced) {
+            coalescedMaintenance = {
+                reason: "prefix_rebuilt",
+                rawBufferCoalesced: true,
+                timelineCompacted: rebuildDetail?.timelineCompacted ?? false,
+                tierPromoted: rebuildDetail?.tierPromoted ?? false,
+            };
+        }
+        const prevTrimCount = previous?.rawBufferTrimCount ?? 0;
+        const prevCoalescedCount = previous?.coalescedCount ?? 0;
+        const coalescedCount = prevCoalescedCount + (coalescedMaintenance ? 1 : 0);
+        const rawBufferAnchorId = firstRawAnchorId(entries, keptFinalHistory, history);
+        const placement: PlacementSnapshot | undefined = card.placement
+            ? {
+                  ...card.placement,
+                  ...(rawBufferAnchorId !== undefined ? { rawBufferAnchorId } : {}),
+                  rawBufferTokens: bufferedTokens,
+                  rawBufferTrimCount: prevTrimCount + (rawBuffer.trimmed ? 1 : 0),
+                  rawBufferTrimmed: rawBuffer.trimmed,
+                  ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
+                  ...(coalescedMaintenance ? { coalescedMaintenance } : {}),
+                  coalescedCount,
+              }
+            : undefined;
+        const leadingCards = placed.card ? [placed.card] : [];
+        const hasTieredPrefix = leadingCards.length > 0 && card.hasPrefixItems && useDynamicSlot;
+        return {
+            type: "selected",
+            chats: [...leadingCards, ...trimmed.history],
+            currentTokens: trimmed.currentTokens,
+            protectedEntries: [...raw.slice(protectedStart), ...pinned],
+            bufferedCoveredEntries,
+            midTerm: placed.midTerm,
+            volatile: placed.volatile,
+            prefixMemory: hasTieredPrefix,
+            prefixMemoryCount: hasTieredPrefix ? leadingCards.length : 0,
+            longTermPrefixMemory: placed.card !== null && card.hasLongTermItems === true && useDynamicSlot,
+            useDynamicSlot,
+            ...(card.hadPreviousLongTerm !== undefined ? { hadPreviousLongTerm: card.hadPreviousLongTerm } : {}),
+            ...(card.stagedLongTermTags ? { stagedLongTermTags: card.stagedLongTermTags } : {}),
+            gapTokens,
+            coverage: gapTokens > 0 || unseen ? "gap" : "covered",
+            // The preset's headroom and extra are the summarizer's: this budget spends neither.
+            budget: { maximum, reduced: reduced.filter(({ field }) => field === "memory") },
+            items: card.items,
+            ...(card.itemFragments ? { itemFragments: card.itemFragments } : {}),
+            excluded: [...retrieved.excluded, ...card.excluded].filter(
+                ({ lane, id, kind }) =>
+                    (lane !== "events" || !timeline.has(id)) && !(kind === "page" && admittedPages.has(id)),
+            ),
+            lanes: card.spend,
+            eventsStatus: retrieved.eventsStatus,
+            deferredRecordTexts: retrieved.deferredRecordTexts,
+            lanesStage: similarity === "failed" ? "similarityFailed" : card.items.length > 0 ? "filled" : "empty",
+            ...(placement ? { placement } : {}),
+        };
+    };
+
+    const selection = await finalizeSelection(input.placement?.coalescePendingLongTerm);
+    const canCoalesceLater =
+        selection.type === "selected" &&
+        useDynamicSlot &&
         policy.enabled &&
         policy.coalesceMaintenance &&
-        useDynamicSlot &&
         !ttlExpiredCoalesce &&
-        card.placement?.rebuilt === true &&
-        previous !== undefined;
-    let rawBufferCoalesced = false;
-    const coalescedDropped = new Set<number>();
-    if (prefixRebuiltCoalesce && useRawBuffer && rawBuffer.buffered.size > 0) {
-        const coalescedBuffer = await selectRawBuffer({
-            entries,
-            history,
-            window,
-            previousAnchorId: previous.rawBufferAnchorId,
-            policy,
-            forceTrim: true,
-            tokenizer,
-            tokenByIndex: rawBuffer.tokenByIndex,
-        });
-        if (coalescedBuffer.buffered.size < rawBuffer.buffered.size) {
-            for (const index of coalescedBuffer.dropped) {
-                if (!initialEffectiveDropped.has(index)) {
-                    coalescedDropped.add(index);
-                }
-            }
-            rawBuffer = coalescedBuffer;
-            effectiveDropped = rawBuffer.dropped;
-            rawBufferCoalesced = true;
-        }
-    }
-    let placed = cardEntries(card, useDynamicSlot);
-
-    let currentTokens = input.currentTokens;
-    for (const index of effectiveDropped) {
-        currentTokens -= rawBuffer.tokenByIndex.get(index) ?? (await tokenizer.tokenizeChat(history[index]));
-    }
-    let placedTokens = 0;
-    for (const entry of [placed.card, placed.midTerm, placed.volatile]) {
-        if (entry) {
-            placedTokens += await cardTextTokens(tokenizer, entry.content);
-        }
-    }
-    currentTokens += placedTokens;
-
-    const raw = [...chats.slice(0, historyStart), ...history.filter((_, index) => !effectiveDropped.has(index))];
-    const tailLength = history.length - window.start;
-    // Nothing from the window on left, so the tail is as long in `raw` as in `history`.
-    const protectedStart = raw.length - tailLength;
-    const pinned = new Set(continued !== -1 && continued < window.start ? [history[continued]] : []);
-
-    let bufferedEntrySet = new Set<OpenAIChat>();
-    const bufferedTokenByEntry = new Map<OpenAIChat, number>();
-    for (const index of rawBuffer.buffered) {
-        const entry = history[index];
-        bufferedEntrySet.add(entry);
-        const tokens = rawBuffer.tokenByIndex.get(index);
-        if (tokens !== undefined) {
-            bufferedTokenByEntry.set(entry, tokens);
-        }
-    }
-    let bufferedTokens = rawBuffer.bufferedTokens;
-
-    const afterYield1 = await yieldBufferedCovered({
-        raw,
-        bufferedEntries: bufferedEntrySet,
-        currentTokens,
-        maxContextTokens,
-        tokenizer,
-        tokenByEntry: bufferedTokenByEntry,
-    });
-    bufferedTokens -= afterYield1.yieldedTokens;
-
-    let trimmed = await trimHistoryToContext({
-        raw: afterYield1.raw,
-        protectedStart: afterYield1.raw.length - tailLength,
-        pinned,
-        maxContextTokens,
-        currentTokens: afterYield1.currentTokens,
-        tokenizer,
-    });
-    let gapTokens = trimmed.gap.tokens;
-    let similarity = retrieved.similarity;
-    if (targets.evidence > 0 && (trimmed.history.length < raw.length || coalescedDropped.size > 0)) {
-        const kept = new Set(trimmed.history);
-        const removed = new Set<number>();
-        if (trimmed.history.length < raw.length) {
-            history.forEach((entry, index) => {
-                if (
-                    index < window.start &&
-                    (entries[index].messageId !== undefined ||
-                        (entries[index].greeting !== undefined && window.dropped.has(index))) &&
-                    !effectiveDropped.has(index) &&
-                    !pinned.has(entry) &&
-                    !kept.has(entry)
-                ) {
-                    removed.add(index);
-                }
-            });
-        }
-        if (removed.size > 0 || coalescedDropped.size > 0) {
-            const evidenceTrimmed = coalescedDropped.size > 0 ? new Set([...removed, ...coalescedDropped]) : removed;
-            const evidence = await retrieved.evidence(evidenceTrimmed);
-            const nextCard = await buildPlacedMemoryCard(
-                tokenizer,
-                {
-                    ...cardOptions,
-                    lanes: retrieved.lanes.map((lane) =>
-                        lane.lane === "evidence" ? { ...lane, items: evidence } : lane,
-                    ),
-                },
-                placementOptions,
-            );
-            if (nextCard.type === "requiredOverLimit") {
-                return requiredAlert(nextCard);
-            }
-            const nextPlaced = cardEntries(nextCard, useDynamicSlot);
-            let nextPlacedTokens = 0;
-            for (const entry of [nextPlaced.card, nextPlaced.midTerm, nextPlaced.volatile]) {
-                if (entry) {
-                    nextPlacedTokens += await cardTextTokens(tokenizer, entry.content);
-                }
-            }
-            const nextTokens = trimmed.currentTokens - placedTokens + nextPlacedTokens;
-            let nextTrimmed = { ...trimmed, currentTokens: nextTokens, fits: nextTokens <= maxContextTokens };
-            let nextGapTokens = gapTokens;
-            const nextBufferedEntrySet = new Set(bufferedEntrySet);
-            let nextBufferedTokens = bufferedTokens;
-            if (nextPlacedTokens > placedTokens) {
-                const afterYield2 = await yieldBufferedCovered({
-                    raw: trimmed.history,
-                    bufferedEntries: nextBufferedEntrySet,
-                    currentTokens: nextTokens,
-                    maxContextTokens,
-                    tokenizer,
-                    tokenByEntry: bufferedTokenByEntry,
-                });
-                nextBufferedTokens -= afterYield2.yieldedTokens;
-                nextTrimmed = await trimHistoryToContext({
-                    raw: afterYield2.raw,
-                    // Shift by removals, not scans: a scanned pinned entry still occupies its place.
-                    protectedStart: afterYield2.raw.length - tailLength,
-                    pinned,
-                    maxContextTokens,
-                    currentTokens: afterYield2.currentTokens,
-                    tokenizer,
-                });
-                nextGapTokens += nextTrimmed.gap.tokens;
-            }
-            if (nextTrimmed.fits || !trimmed.fits) {
-                card = nextCard;
-                placed = nextPlaced;
-                trimmed = nextTrimmed;
-                gapTokens = nextGapTokens;
-                similarity = retrieved.similarity;
-                bufferedEntrySet = nextBufferedEntrySet;
-                bufferedTokens = nextBufferedTokens;
-            }
-        }
-    }
-    if (!trimmed.fits) {
-        return { type: "error", error: `${input.tooMuchToken}\n\nRequired Tokens: ${trimmed.currentTokens}` };
-    }
-    const keptFinalHistory = new Set(trimmed.history);
-    const unseen =
-        card.items.length === 0 &&
-        [...window.dropped].some((index) => !keptFinalHistory.has(history[index]) && !blankEntry(history[index]));
-    const timeline = new Set(
-        card.items.filter(({ lane, reason }) => lane === "flow" && reason === "timeline").map(({ id }) => id),
-    );
-    const admittedPages = new Set(card.items.filter(({ kind }) => kind === "page").map(({ id }) => id));
-    const bufferedCoveredEntries = trimmed.history.filter((entry) => bufferedEntrySet.has(entry));
-    const rebuildDetail = card.placementRebuildDetail;
-    let coalescedMaintenance: CoalescedMaintenanceReport | undefined;
-    if (ttlExpiredCoalesce) {
-        coalescedMaintenance = {
-            reason: "estimated_ttl_expired",
-            rawBufferCoalesced: rawBuffer.trimmed,
-            timelineCompacted: rebuildDetail?.timelineCompacted ?? false,
-            tierPromoted: rebuildDetail?.tierPromoted ?? false,
-        };
-    } else if (prefixRebuiltCoalesce && rawBufferCoalesced) {
-        coalescedMaintenance = {
-            reason: "prefix_rebuilt",
-            rawBufferCoalesced: true,
-            timelineCompacted: rebuildDetail?.timelineCompacted ?? false,
-            tierPromoted: rebuildDetail?.tierPromoted ?? false,
-        };
-    }
-    const prevTrimCount = previous?.rawBufferTrimCount ?? 0;
-    const prevCoalescedCount = previous?.coalescedCount ?? 0;
-    const coalescedCount = prevCoalescedCount + (coalescedMaintenance ? 1 : 0);
-    const rawBufferAnchorId = firstRawAnchorId(entries, keptFinalHistory, history);
-    const placement: PlacementSnapshot | undefined = card.placement
-        ? {
-              ...card.placement,
-              ...(rawBufferAnchorId !== undefined ? { rawBufferAnchorId } : {}),
-              rawBufferTokens: bufferedTokens,
-              rawBufferTrimCount: prevTrimCount + (rawBuffer.trimmed ? 1 : 0),
-              rawBufferTrimmed: rawBuffer.trimmed,
-              ...(cacheExpiryEstimate ? { cacheExpiryEstimate } : {}),
-              ...(coalescedMaintenance ? { coalescedMaintenance } : {}),
-              coalescedCount,
-          }
-        : undefined;
-    const leadingCards = placed.card ? [placed.card] : [];
-    const hasTieredPrefix = leadingCards.length > 0 && card.hasPrefixItems && useDynamicSlot;
-    return {
-        type: "selected",
-        chats: [...leadingCards, ...trimmed.history],
-        currentTokens: trimmed.currentTokens,
-        protectedEntries: [...raw.slice(protectedStart), ...pinned],
-        bufferedCoveredEntries,
-        midTerm: placed.midTerm,
-        volatile: placed.volatile,
-        prefixMemory: hasTieredPrefix,
-        prefixMemoryCount: hasTieredPrefix ? leadingCards.length : 0,
-        longTermPrefixMemory: placed.card !== null && card.hasLongTermItems === true && useDynamicSlot,
-        useDynamicSlot,
-        ...(card.hadPreviousLongTerm !== undefined ? { hadPreviousLongTerm: card.hadPreviousLongTerm } : {}),
-        ...(card.stagedLongTermTags ? { stagedLongTermTags: card.stagedLongTermTags } : {}),
-        gapTokens,
-        coverage: gapTokens > 0 || unseen ? "gap" : "covered",
-        // The preset's headroom and extra are the summarizer's: this budget spends neither.
-        budget: { maximum, reduced: reduced.filter(({ field }) => field === "memory") },
-        items: card.items,
-        ...(card.itemFragments ? { itemFragments: card.itemFragments } : {}),
-        excluded: [...retrieved.excluded, ...card.excluded].filter(
-            ({ lane, id, kind }) =>
-                (lane !== "events" || !timeline.has(id)) && !(kind === "page" && admittedPages.has(id)),
-        ),
-        lanes: card.spend,
-        eventsStatus: retrieved.eventsStatus,
-        deferredRecordTexts: retrieved.deferredRecordTexts,
-        lanesStage: similarity === "failed" ? "similarityFailed" : card.items.length > 0 ? "filled" : "empty",
-        ...(placement ? { placement } : {}),
-    };
+        previous !== undefined &&
+        selection.hadPreviousLongTerm === true &&
+        !(selection.placement?.longTermRebuilt ?? selection.placement?.rebuilt) &&
+        input.placement?.coalescePendingLongTerm === undefined;
+    return canCoalesceLater ? { selection, coalesce: (reason) => finalizeSelection(reason) } : { selection };
 }
 
 /**

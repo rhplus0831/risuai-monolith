@@ -323,39 +323,73 @@ describe("lorebook snapshot assembly", () => {
         expect(promoted.report.adjustment).toBe(0);
     });
 
-    it("lowers the lore section when Structured Memory builds its long-term prefix", async () => {
-        const { send, host } = conversation([mist, entry("@@probability 100\nWind", { alwaysActive: true })], {
-            template: [card, { type: "memory" }, beforeLast, dynamic, last],
-            maxContext: 4000,
-            hypaV3: true,
-            db: { memoryAlgorithmType: "structuredMemory" },
-        });
-        const memory = host.memoryJob.structuredMemory;
+    it("preserves a preceding lore card when memory rebuilds and rebuilds a trailing lore card when long-term memory changes", async () => {
+        const makeMemory = (entries: loreBook[], templateOrder: PromptItem[]) => {
+            const { send, host } = conversation(entries, {
+                template: templateOrder,
+                maxContext: 4000,
+                hypaV3: true,
+                db: { memoryAlgorithmType: "structuredMemory" },
+            });
+            const memory = host.memoryJob.structuredMemory;
+            const page = memoryRecords(["map"], "Harbor map").pages[0];
+            page.sections[0].heading = "overview";
+            page.sections[0].body = "The quay faces east.";
+            let pages = [{ ...page, contextMode: "always" as const }];
+            host.memoryJob.structuredMemory = {
+                ...memory,
+                placement: { now: 1000, policy: { estimatedCacheTtlMs: 0 } },
+                records: () => ({ ...memory.records(), pages }),
+            };
+            return {
+                host,
+                send,
+                setPages(next: typeof pages) {
+                    pages = next;
+                },
+            };
+        };
+
+        // lorebook -> memory: rebuilding memory behind lorebook keeps Mist in the preceding card.
+        const loreFirst = makeMemory(
+            [mist, entry("@@probability 100\nWind", { alwaysActive: true })],
+            [card, { type: "memory" }, beforeLast, dynamic, last],
+        );
+        const loreFirstT1 = await loreFirst.send("fog");
+        expect(loreFirstT1.cache?.reason).toBe("initial");
+        const loreFirstT2 = await loreFirst.send("rain");
+        expect(loreFirstT2.texts.join(" ")).toContain("Harbor map");
+        expect(loreFirstT2.texts[0]).toBe("Mist");
+        expect(loreFirstT2.cache).not.toHaveProperty("reason");
+        expect(loreFirstT2.cache?.retained).toBe(7);
+
+        // memory -> lorebook: adding long-term memory in front of lorebook rebuilds the trailing card.
+        const memoryFirst = makeMemory(
+            [mist, entry("@@probability 100\nWind", { alwaysActive: true })],
+            [{ type: "memory" }, card, beforeLast, dynamic, last],
+        );
+        memoryFirst.setPages([]);
+        const memoryFirstT1 = await memoryFirst.send("fog");
+        expect(memoryFirstT1.cache?.reason).toBe("initial");
         const page = memoryRecords(["map"], "Harbor map").pages[0];
         page.sections[0].heading = "overview";
         page.sections[0].body = "The quay faces east.";
-        host.memoryJob.structuredMemory = {
-            ...memory,
-            placement: { now: 1000, policy: { estimatedCacheTtlMs: 0 } },
-            records: () => ({ ...memory.records(), pages: [{ ...page, contextMode: "always" }] }),
-        };
-        const first = await send("fog");
-        expect(first.cache?.reason).toBe("initial");
-        const rebuilt = await send("rain");
-        expect(rebuilt.texts.join(" ")).toContain("Harbor map");
-        expect(rebuilt.section).toBe(first.section - 7);
-        expect(rebuilt.texts).not.toContain("Mist");
-        expect(rebuilt.texts.slice(-3)).toEqual([tail("Wind"), expect.any(String), "rain"]);
-        const tokens = await countPromptTokens(host.tokenizer, rebuilt.formated.slice(-3, -2));
-        expect(rebuilt.cache).toEqual({
+        memoryFirst.setPages([{ ...page, contextMode: "always" }]);
+        const memoryFirstT2 = await memoryFirst.send("rain");
+        expect(memoryFirstT2.texts.join(" ")).toContain("Harbor map");
+        expect(memoryFirstT2.section).toBe(memoryFirstT1.section - 7);
+        expect(memoryFirstT2.texts).not.toContain("Mist");
+        expect(memoryFirstT2.texts.slice(-3)).toEqual([tail("Wind"), expect.any(String), "rain"]);
+        const tokens = await countPromptTokens(memoryFirst.host.tokenizer, memoryFirstT2.formated.slice(-3, -2));
+        expect(memoryFirstT2.cache).toEqual({
             mode: "snapshot",
-            reason: "memoryRebuilt",
+            reason: "prefixChanged",
             card: 0,
             retained: 0,
             tail: tokens,
         });
-        expect(rebuilt.section).toBe(tokens);
-        expect(rebuilt.report.adjustment).toBe(0);
+        expect(memoryFirstT2.section).toBe(tokens);
+        expect(memoryFirstT2.report.adjustment).toBe(0);
     });
 
     it("ignores a warm snapshot in Off, split and the utility bot template", async () => {

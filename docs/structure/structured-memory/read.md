@@ -19,13 +19,15 @@
   without tracking tags or per-line framing; `buildMemoryCard`, `RequiredOverLimit`, `pageLine`, `itemTag`,
   `stripCardItemTags`.
 - `server/src/prompt/memory/structured/placementState.ts` defines process-local placement metadata, line hashes and
-  policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`).
+  policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`),
+  including `precedingPrefixHash` when `longTerm` precedes a snapshot `lorebook` card.
 - `server/src/prompt/memory/structured/placement.ts`: committed `longTerm` prefix reuse, dynamic-slot `midTerm`
-  rendering, lane order stabilization, and low-water compaction; `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
+  rendering, lane order stabilization, low-water compaction, and preceding-cache-break coalescing
+  (`coalescePendingLongTerm`, without `flowLowWaterCount` eviction); `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
-  `readEntries`, `selectMemory`, `writerState`, `sendManifest`.
+  `readEntries`, `selectMemory`, `selectMemoryWithCoalesce`, `writerState`, `sendManifest`.
 - `server/src/prompt/assemble.ts`: job-side selection, placement and report; `structuredMemoryStep`, `takeItemTags`.
 - `server/src/prompt/memory/structured/testRun.ts`: detached writer command; `runMemoryTest`.
 - `shared/contextReport.ts`: report contract; `ContextReport.memory` (including `placement`),

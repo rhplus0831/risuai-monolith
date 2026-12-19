@@ -63,6 +63,8 @@ import {
  *   count low-water mark (`flowLowWaterCount`) so subsequent turns have headroom without 1-by-1 churn.
  */
 
+export type MemoryCoalesceReason = "lore_changed" | "preceding_prefix_changed";
+
 export type PlacementOptions = {
     previous?: PlacementSnapshot;
     policy?: Partial<PlacementPolicy>;
@@ -70,6 +72,11 @@ export type PlacementOptions = {
     now?: number;
     /** Bypass fast prefix reuse and run the batch rebuild/compaction path in this turn. */
     forceRebuild?: boolean;
+    /**
+     * Consolidate valid, budget-fitting pending `longTerm` items because an earlier cache boundary
+     * changed, without triggering aggressive timeline eviction or raw-buffer batch trims.
+     */
+    coalescePendingLongTerm?: MemoryCoalesceReason;
     /** Live-verified retained `pages#longTerm` character fragments and optional volatile deltas. */
     retainedCharacterLongTerm?: ReadonlyMap<string, RetainedCharacterLongTerm>;
 };
@@ -87,6 +94,8 @@ export type PlacedMemoryCard = MemoryCard & {
     hadPreviousLongTerm?: boolean;
     /** Item or fragment tags of newly settled `longTerm` candidates staged into `volatile` on fast reuse. */
     stagedLongTermTags?: readonly string[];
+    /** True when the rebuild ran only to coalesce onto a preceding cache break (skip raw-buffer batch trim). */
+    precedingCacheCoalesced?: boolean;
 };
 
 const STABILIZED_LANES: readonly MemoryManifestLane[] = ["pages", "threads", "evidence"];
@@ -1114,8 +1123,22 @@ export async function buildPlacedMemoryCard(
     const longTermFlushDue =
         stagedLongTermCount >= policy.prefixFlushItems || stagedLongTermTokens >= effectiveFlushTokens;
     const hasPreviousLongTerm = prevLongTermItems.length > 0;
+    const hasRetainedOffStageCharacter =
+        countedRetained.size > 0 && [...countedRetained.keys()].some((id) => !currentPagesItemById.has(id));
+    const coalesceMode = placementOptions?.coalescePendingLongTerm;
+    const coalescedFromPreceding =
+        policy.coalesceMaintenance &&
+        coalesceMode !== undefined &&
+        !forceRebuild &&
+        previous !== undefined &&
+        hasPreviousLongTerm &&
+        !longTermInvalidated &&
+        !longTermFlushDue &&
+        totalFlowCount <= policy.flowHighWaterCount &&
+        (coalesceMode === "preceding_prefix_changed" || stagedLongTermCount > 0 || hasRetainedOffStageCharacter);
     const canTryLongTermReuse =
         !forceRebuild &&
+        !coalescedFromPreceding &&
         previous !== undefined &&
         hasPreviousLongTerm &&
         !longTermInvalidated &&
@@ -1336,9 +1359,13 @@ export async function buildPlacedMemoryCard(
                   ? "flow_high_water"
                   : longTermFlushDue
                     ? "longTerm_flush"
-                    : fellBackForBudget
-                      ? "budget_pressure"
-                      : "longTerm_changed";
+                    : coalescedFromPreceding
+                      ? stagedLongTermCount > 0
+                          ? "longTerm_flush"
+                          : "forced"
+                      : fellBackForBudget
+                        ? "budget_pressure"
+                        : "longTerm_changed";
 
     // Batch compaction / rebuild path (longTerm rebuild).
     const flowLane = spending.find(({ lane }) => lane === "flow");
@@ -1349,6 +1376,7 @@ export async function buildPlacedMemoryCard(
             totalFlowCount > policy.flowHighWaterCount ||
             (longTermInvalidated && flowLane.flow.full.length >= policy.flowHighWaterCount) ||
             (policy.coalesceMaintenance &&
+                !coalescedFromPreceding &&
                 previous !== undefined &&
                 flowLane.flow.full.length > policy.flowLowWaterCount));
     const keepFlowFloor =
@@ -1490,6 +1518,7 @@ export async function buildPlacedMemoryCard(
                 excluded,
                 spend,
                 hadPreviousLongTerm: hadLongTerm,
+                ...(coalescedFromPreceding ? { precedingCacheCoalesced: true } : {}),
                 placement,
                 ...(rebuilt && previous && hadLongTerm
                     ? {
@@ -1533,6 +1562,7 @@ export async function buildPlacedMemoryCard(
         excluded,
         spend,
         hadPreviousLongTerm: hadLongTerm,
+        ...(coalescedFromPreceding ? { precedingCacheCoalesced: true } : {}),
         placement: emptyPlacement,
         ...(hadLongTerm && previous
             ? {

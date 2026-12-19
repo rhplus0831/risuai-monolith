@@ -140,6 +140,8 @@ export interface PlacementSnapshot {
     rawBufferTrimmed?: boolean;
     /** Pre-send elapsed-time estimate of provider cache expiry (distinct from post-send observed telemetry). */
     cacheExpiryEstimate?: CacheExpiryEstimate;
+    /** Hash of the formatted prompt entries before `longTerm` memory when `longTerm` precedes `lorebook`. */
+    precedingPrefixHash?: string;
     /** Post-send provider-reported cache usage (distinct from pre-send estimated expiry). */
     observedCache?: ObservedCacheTelemetry;
     /** Present when this send coalesced maintenance work onto a prefix rebuild or estimated TTL expiry. */

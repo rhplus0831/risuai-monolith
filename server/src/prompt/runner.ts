@@ -1618,6 +1618,10 @@ async function runSpeaker(arg: {
             modelKey: placementScope.modelKey,
             fmIndex: historyNow()?.fmIndex ?? -1,
         };
+        // Both placement snapshots share one clock and the main connection's assumed cache lifetime,
+        // counted from the reply request's start (`committedAt` below).
+        const placementNow = Date.now();
+        const cacheTtlMs = assumedCacheTtlMs(requestDb);
         // The memory steps' side of the job: its kind, the task service, the gap question, the writer
         // lease, the `memoryProgress` runs, the chat's sources, and Structured Memory's records and gap run.
         const memoryJob: AssemblyMemoryJob = {
@@ -1668,10 +1672,8 @@ async function runSpeaker(arg: {
                 },
                 placement: {
                     previous: !preview && !ooc ? deps.memoryPlacement?.get(placementScope) : undefined,
-                    // The main connection's assumed cache lifetime, counted from the reply request's start
-                    // (`committedAt` below).
-                    policy: { estimatedCacheTtlMs: assumedCacheTtlMs(requestDb) },
-                    now: Date.now(),
+                    policy: { estimatedCacheTtlMs: cacheTtlMs },
+                    now: placementNow,
                 },
             },
         };
@@ -1822,8 +1824,8 @@ async function runSpeaker(arg: {
                 // carry and an OOC question can share the chat's cached prefix. Only a send commits one.
                 lorePlacement: {
                     previous: deps.lorePlacement?.get(loreScope),
-                    ttlMs: assumedCacheTtlMs(requestDb),
-                    now: Date.now(),
+                    ttlMs: cacheTtlMs,
+                    now: placementNow,
                 },
             },
             {
