@@ -87,7 +87,7 @@ export function pluginCharacterOrder(order: unknown, membership?: ReadonlySet<st
  * `chats` or `chatPage`, and the same derived activity fallback, without preparing any chats.
  * `characterOrder` omits archived groups. `selectedPersona` is the selected persona's index.
  * With `scope` (a hook's captured presets, checked by the caller), a
- * preset field is its owning preset's of that pair. `pluginCustomStorage`, a user-keyed map, is copied through JSON.
+ * preset field is its owning preset's of that pair. JSON copies preserve own `__proto__` keys as data.
  */
 export function buildDatabaseSubset(
     keys: readonly string[],
@@ -111,7 +111,7 @@ export function buildDatabaseSubset(
         for (const key of keys) {
             if (key === "characters") {
                 subset[key] = characters.map((character) => {
-                    const copy = $state.snapshot(character);
+                    const copy = plainClone(character);
                     if (chats === "summaries") {
                         const lastChatted = characterLastChattedAt(copy.chaId, copy.lastInteraction);
                         return {
@@ -137,7 +137,7 @@ export function buildDatabaseSubset(
             ) {
                 const kind = key === "pluginCustomStorage" ? "pluginStorage" : key;
                 const data = hasRecord(kind) ? recordData(kind) : undefined;
-                subset[key] = kind === "pluginStorage" ? plainClone(data) : $state.snapshot(data);
+                subset[key] = plainClone(data);
                 continue;
             }
             const value =
@@ -146,7 +146,7 @@ export function buildDatabaseSubset(
                     : isSettingsRootKey(key)
                       ? readSettingsRoot(key)
                       : undefined;
-            subset[key] = $state.snapshot(key === "characterOrder" ? pluginCharacterOrder(value, membership) : value);
+            subset[key] = plainClone(key === "characterOrder" ? pluginCharacterOrder(value, membership) : value);
         }
         return subset;
     });
@@ -161,6 +161,7 @@ const REPORT_REMOVED_KEYS: ReadonlySet<string> = new Set([
     "googleSearchCredentials",
     "pluginCustomStorage",
     "loreBook",
+    "globalscript",
     "plugins",
     "personas",
     "username",
@@ -172,6 +173,7 @@ const REPORT_REMOVED_KEYS: ReadonlySet<string> = new Set([
     "modelPresets",
     "modelProfiles",
     "characterOrder",
+    "characterFavorites",
     "webUiUrl",
     "hordeConfig",
     "novelai",
@@ -187,6 +189,7 @@ const REPORT_REMOVED_KEYS: ReadonlySet<string> = new Set([
     "togglePresets",
     "comfyConfig",
     "comfyUiUrl",
+    "NAIImgConfig",
     "translatorPrompt",
     "translatorPresets",
     "translatorPresetId",

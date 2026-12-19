@@ -1,11 +1,11 @@
-import { untrack } from "svelte";
+import { onDestroy, untrack } from "svelte";
 import { fromStore } from "svelte/store";
 import { language } from "src/lang";
 import { alertError } from "../alert";
 import { chatStatusKey, generatingChatKeys } from "../process/chatStatus.svelte";
 import { runningGenerations } from "../process/generationProgress.svelte";
 import { isLocalSend, localSends } from "../process/localSends";
-import { type ChatRef, chatInstallVersion, currentChatRef, isChatBehind, selectedChat } from "./chatStore.svelte";
+import { type ChatRef, chatInstallVersion, currentChatRef, findChat, isChatBehind } from "./chatStore.svelte";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 
 // Lazily observed by draft effects; structural actions can also read the current fence.
@@ -30,6 +30,7 @@ export function memoryEditorWriteFence(ref: ChatRef): string | null {
 /**
  * Creates an independent, lazily started editing copy of the selected chat's array field. Editors
  * bind to and mutate `draft.value`, including nested fields; every change is saved through `write`.
+ * Mounted editors share the effects until the last one leaves. Standalone callers can start a pinned copy.
  * A chat switch or another writer's change to the stored field replaces the copy. Synchronization
  * itself never writes, so opening a chat cannot create an absent optional field.
  *
@@ -40,24 +41,39 @@ export function memoryEditorWriteFence(ref: ChatRef): string | null {
  * job's write replaces the copy when it reaches the chat.
  */
 export function createChatFieldDraft<T>(
-    read: (chat: NonNullable<ReturnType<typeof selectedChat>>) => DeepReadonly<T[]>,
+    read: (chat: NonNullable<ReturnType<typeof findChat>>) => DeepReadonly<T[]>,
     write: (ref: ChatRef, value: T[]) => void,
 ) {
     const draft = $state({ value: [] as T[], key: "" });
-    let synced = "";
-    let started = false;
-    function useDraft(): typeof draft {
-        if (started) {
-            return draft;
-        }
-        started = true;
-        $effect.root(() => {
+    let synced = "[]";
+    let lastSource: DeepReadonly<T[]> | undefined;
+    let mounts = 0;
+    let pinned = false;
+    let stop: (() => void) | undefined;
+
+    function release() {
+        mounts--;
+        if (mounts !== 0 || pinned) return;
+        stop?.();
+        stop = undefined;
+        lastSource = undefined;
+        synced = "[]";
+        draft.key = "";
+        draft.value = [];
+    }
+
+    function start() {
+        return $effect.root(() => {
             $effect.pre(() => {
                 const ref = currentChatRef();
-                const chat = selectedChat();
+                const chat = ref ? findChat(ref) : undefined;
                 const key = ref && chat ? `${ref.chaId}\u0000${ref.chatId}` : "";
-                const text = JSON.stringify($state.snapshot(chat ? read(chat) : []));
+                const source = chat && read(chat);
                 untrack(() => {
+                    // The chat store replaces the field array when a writer changes it.
+                    if (source === lastSource && key === draft.key) return;
+                    lastSource = source;
+                    const text = JSON.stringify(source ?? []);
                     if (key !== draft.key || text !== synced) {
                         draft.key = key;
                         synced = text;
@@ -66,7 +82,8 @@ export function createChatFieldDraft<T>(
                 });
             });
             $effect(() => {
-                const text = JSON.stringify($state.snapshot(draft.value));
+                // JSON reads the proxy's own keys directly, including `__proto__` data.
+                const text = JSON.stringify(draft.value);
                 const ref = currentChatRef();
                 untrack(() => {
                     if (text === synced || !ref || `${ref.chaId}\u0000${ref.chatId}` !== draft.key) {
@@ -78,11 +95,31 @@ export function createChatFieldDraft<T>(
                         draft.value = JSON.parse(synced);
                         return;
                     }
+                    const value: T[] = JSON.parse(text);
+                    write(ref, value);
+                    const chat = findChat(ref);
+                    lastSource = chat && read(chat);
                     synced = text;
-                    write(ref, JSON.parse(text));
+                    // The store can drop duplicate override ids when it installs the array.
+                    if (lastSource && lastSource.length !== value.length) {
+                        synced = JSON.stringify(lastSource);
+                        draft.value = JSON.parse(synced);
+                    }
                 });
             });
         });
+    }
+
+    function useDraft(): typeof draft {
+        try {
+            onDestroy(release);
+            mounts++;
+        } catch (error) {
+            if (!(error instanceof Error) || !error.message.includes("lifecycle_outside_component")) throw error;
+            // Editor event handlers reuse the mounted copy. Only a standalone start pins it.
+            if (mounts === 0) pinned = true;
+        }
+        stop ??= start();
         return draft;
     }
     return { draft, useDraft };

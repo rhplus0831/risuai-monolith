@@ -131,6 +131,7 @@ const COMPONENT_REMOVED_KEYS = [
  * Removed later: the saved toggle presets, the input hooks' prompts, the request interception rules, and folder names
  * hold free user text like `globalChatVariables` and `customPromptTemplateToggle`, and the
  * blocked Realm creators are third-party ids and names. Approved CSS imports identify external hosts.
+ * Image generation inputs, favorite character ids and global regex scripts also hold private data.
  */
 const LATER_REMOVED_KEYS = [
     "togglePresets",
@@ -143,6 +144,9 @@ const LATER_REMOVED_KEYS = [
     "pluginFolders",
     "blockedRealmCreators",
     "allowedCssImportHosts",
+    "NAIImgConfig",
+    "characterFavorites",
+    "globalscript",
 ];
 
 /** The report's filter: the component's removal list, the later removals, and whether `key` is dropped. */
@@ -351,6 +355,37 @@ describe("buildDatabaseSubset (the plugin getDatabase)", () => {
         expect(JSON.parse(JSON.stringify(storage))).toEqual(JSON.parse('{"__proto__": {"evil": 1}, "plain": 2}'));
     });
 
+    it.each(['{"x":1}', "null", "42"])("keeps an own __proto__ value of %s in detached records", (value) => {
+        const extension = () => JSON.parse(`{"__proto__":${value}}`);
+        const raw = fixture();
+        raw.characters[0].extentions = extension();
+        raw.characters[0].globalLore = [{ extentions: extension() }];
+        raw.plugins = [{ name: "Example", realArg: extension() }];
+        raw.modules = [{ id: "mod", lorebook: [{ extentions: extension() }] }];
+        raw.personas[0].module = { id: "persona-mod", lorebook: [{ extentions: extension() }] };
+        raw.enabledModules = ["mod"];
+        raw.loreBook = [{ name: "L0", data: [{ extentions: extension() }] }];
+        installFlatDatabaseWithChats(raw);
+
+        const subset = buildDatabaseSubset(
+            ["characters", "plugins", "modules", "personas", "enabledModules", "loreBook"],
+            null,
+        ) as AnyRecord;
+        expect(subset.enabledModules).toEqual(["mod"]);
+        for (const record of [
+            subset.characters[0].extentions,
+            subset.characters[0].globalLore[0].extentions,
+            subset.plugins[0].realArg,
+            subset.modules[0].lorebook[0].extentions,
+            subset.personas[0].module.lorebook[0].extentions,
+            subset.loreBook[0].data[0].extentions,
+        ]) {
+            expect(Object.hasOwn(record, "__proto__")).toBe(true);
+            expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+            expect(record["__proto__"]).toEqual(JSON.parse(value));
+        }
+    });
+
     it("reads a hook's presets for the preset keys, each from its owner, whatever is selected, and never redirects a gone one", () => {
         boot();
         expect(selection.presetId).toBe("a");
@@ -506,6 +541,27 @@ describe("buildSettingsReport", () => {
         const report = buildSettingsReport();
         expect(report).not.toHaveProperty("allowedCssImportHosts");
         expect(JSON.stringify(report)).not.toContain(allowedCssImportHosts[0]);
+    });
+
+    it("omits image generation inputs, favorite character ids and global scripts from the settings report", () => {
+        const privateSettings = {
+            NAIImgConfig: {
+                base64image: "sample-image-base64",
+                character_base64image: "sample-character-base64",
+                vibe_data: { thumbnail: "sample-vibe-thumbnail", encodings: { v4: { ref: { encoding: "vibe" } } } },
+                v4_prompt: { caption: { base_caption: "Private image prompt" } },
+            },
+            characterFavorites: ["favorite-character-id"],
+            globalscript: [{ type: "editinput", in: "private pattern", out: "private replacement" }],
+        };
+        installFlatDatabaseWithChats({ ...fixture(), ...privateSettings });
+
+        const root = rootSnapshot();
+        const report = buildSettingsReport();
+        for (const [key, value] of Object.entries(privateSettings)) {
+            expect(root[key], key).toEqual(value);
+            expect(Object.hasOwn(report, key), key).toBe(false);
+        }
     });
 
     it("is the root snapshot without the component's removal list, the secret section fields, and every key named like a credential, plus meta", () => {

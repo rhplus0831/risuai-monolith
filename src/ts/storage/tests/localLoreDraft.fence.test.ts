@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The lore draft's generation fence (`docs/structure/chat-store.md` "Whole-chat writers"):
@@ -25,13 +25,15 @@ import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
-import { findChat, selectChat, setChatWorkListener, type ChatRef } from "../chatStore.svelte";
+import { createChatFieldDraft } from "../chatFieldDraft.svelte";
+import { findChat, selectChat, setChatMeta, setChatWorkListener, type ChatRef } from "../chatStore.svelte";
+import type { loreBook } from "../database.svelte";
 import { selectCharacter } from "../selection.svelte";
 import { useLocalLoreDraft } from "../localLoreDraft.svelte";
 import { installFlatDatabaseWithChats } from "./installFlatDatabase";
 
 const ref: ChatRef = { chaId: "c", chatId: "k" };
-const entry = (content: string) => ({
+const entry = (content: string): loreBook => ({
     key: "k",
     secondkey: "",
     insertorder: 100,
@@ -95,6 +97,74 @@ describe("localLoreDraft's write fence", () => {
         expect(stored()).toEqual(["first, edited"]);
         expect(chatWork).toHaveBeenCalled();
         expect(mocks.alertError).not.toHaveBeenCalled();
+    });
+
+    it("retains own __proto__ data when editing a different field of a local lore entry", () => {
+        const extentions = JSON.parse('{"__proto__":{"x":1},"risu_case_sensitive":false}');
+        setChatMeta(ref, { localLore: [{ ...entry("Imported lore"), extentions }] });
+        const draft = useLocalLoreDraft();
+        flushSync();
+        expect(JSON.stringify(draft.value[0].extentions)).toBe(JSON.stringify(extentions));
+        expect(Object.hasOwn(draft.value[0].extentions!, "__proto__")).toBe(true);
+
+        draft.value[0].content = "Edited lore";
+        flushSync();
+        const edited = findChat(ref)!.localLore[0];
+        expect(edited.content).toBe("Edited lore");
+        expect(Object.hasOwn(edited.extentions!, "__proto__")).toBe(true);
+        expect(Object.getPrototypeOf(edited.extentions)).toBe(Object.prototype);
+        expect(JSON.stringify(edited.extentions)).toBe(JSON.stringify(extentions));
+    });
+
+    it("shares local lore synchronization across mounts and reloads the store on remount", async () => {
+        const field = createChatFieldDraft<loreBook>(
+            (chat) => chat.localLore,
+            (ref, localLore) => setChatMeta(ref, { localLore }),
+        );
+        const target = document.createElement("div");
+        const editor = () => ({ draft: field.useDraft() });
+        const editors = new Set([mount(editor, { target }), mount(editor, { target })]);
+        const close = async (component: ReturnType<typeof editor>) => {
+            await unmount(component);
+            editors.delete(component);
+            flushSync();
+        };
+
+        try {
+            const [first, second] = editors;
+            flushSync();
+            const draft = first.draft;
+            expect(second.draft).toBe(draft);
+            expect(draft.value[0].content).toBe("first");
+            // A handler can reuse the active editor's draft outside component initialization.
+            expect(field.useDraft()).toBe(draft);
+
+            await close(first);
+            setChatMeta(ref, { localLore: [entry("External edit with one editor left")] });
+            flushSync();
+            expect(draft.value[0].content).toBe("External edit with one editor left");
+            await close(second);
+
+            const closedValue = draft.value;
+            setChatMeta(ref, { localLore: [entry("External edit while closed")] });
+            flushSync();
+            expect(draft.value).toBe(closedValue);
+            chatWork.mockClear();
+            draft.value.push(entry("Unobserved edit"));
+            flushSync();
+            expect(chatWork).not.toHaveBeenCalled();
+
+            const reopened = mount(editor, { target });
+            editors.add(reopened);
+            flushSync();
+            expect(reopened.draft.value).toEqual([entry("External edit while closed")]);
+            expect(chatWork).not.toHaveBeenCalled();
+            reopened.draft.value[0].content = "Saved after remount";
+            flushSync();
+            expect(stored()).toEqual(["Saved after remount"]);
+        } finally {
+            for (const component of editors) await close(component);
+        }
     });
 
     it("refuses a change with the notice while a job this tab follows runs, undoes it, and replays nothing when the job ends", () => {

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushSync } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatLoreOverride, loreBook } from "../../../../shared/database.ts";
 
@@ -13,6 +13,7 @@ import { alertError } from "src/ts/alert";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
+import { createChatFieldDraft } from "../chatFieldDraft.svelte";
 import { findChat, selectChat, setChatMeta, setChatWorkListener, type ChatRef } from "../chatStore.svelte";
 import { useLoreOverridesDraft } from "../loreOverridesDraft.svelte";
 import { useLocalLoreDraft } from "../localLoreDraft.svelte";
@@ -132,10 +133,66 @@ it("saves override edits and resyncs setChatMeta changes independently of the ex
     expect(draft.value).toEqual([remote]);
     expect(localDraft.value).toEqual([{ ...local, content: "Local edited" }]);
     draft.value[0].entry.insertorder = 777;
+    draft.value.push({ entry: { ...remote.entry }, off: true });
     flushSync();
     expect(stored().loreOverrides).toEqual([{ ...remote, entry: { ...remote.entry, insertorder: 777 } }]);
+    expect(draft.value).toEqual(stored().loreOverrides);
     expect(findChat(other)!).not.toHaveProperty("loreOverrides");
     expect(alertError).not.toHaveBeenCalled();
+});
+
+it("retains own __proto__ data when editing a different field of an override", () => {
+    const extentions = JSON.parse('{"__proto__":{"x":1},"risu_case_sensitive":false}');
+    install([{ entry: { ...pinned.entry, extentions }, off: false }]);
+    const draft = useLoreOverridesDraft();
+    flushSync();
+    expect(Object.hasOwn(draft.value[0].entry.extentions!, "__proto__")).toBe(true);
+    expect(JSON.stringify(draft.value[0].entry.extentions)).toBe(JSON.stringify(extentions));
+
+    draft.value[0].off = true;
+    flushSync();
+    const edited = stored().loreOverrides![0];
+    expect(edited.off).toBe(true);
+    expect(Object.hasOwn(edited.entry.extentions!, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(edited.entry.extentions)).toBe(Object.prototype);
+    expect(JSON.stringify(edited.entry.extentions)).toBe(JSON.stringify(extentions));
+});
+
+it("stops syncing overrides at unmount and tracks external changes again after remount", async () => {
+    install([pinned]);
+    const field = createChatFieldDraft<ChatLoreOverride>(
+        (chat) => chat.loreOverrides ?? [],
+        (ref, loreOverrides) => setChatMeta(ref, { loreOverrides }),
+    );
+    const target = document.createElement("div");
+    const editor = () => ({ draft: field.useDraft() });
+    const first = mount(editor, { target });
+    flushSync();
+    try {
+        expect(first.draft.value).toEqual([pinned]);
+    } finally {
+        await unmount(first);
+        flushSync();
+    }
+
+    const closedValue = field.draft.value;
+    setChatMeta(ref, { loreOverrides: [] });
+    flushSync();
+    expect(field.draft.value).toBe(closedValue);
+    writes.mockClear();
+
+    const reopened = mount(editor, { target });
+    flushSync();
+    try {
+        expect(reopened.draft.value).toEqual([]);
+        expect(writes).not.toHaveBeenCalled();
+        setChatMeta(ref, { loreOverrides: [pinned] });
+        flushSync();
+        expect(reopened.draft.value).toEqual([pinned]);
+        expect(writes).toHaveBeenCalledOnce();
+    } finally {
+        await unmount(reopened);
+    }
 });
 
 it.each(["local send", "followed job"] as const)(
