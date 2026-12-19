@@ -23,9 +23,10 @@ edits.
 - `src/ts/parser/safeHtml.ts` provides `parseGuiHtml` for GUI templates, `escapeHtml` for scalar names and
   `sanitizeExportHtml` for exports and `parseMarkdownSafe`.
 - `src/ts/parser/chatStyleSyntax.ts`: `replaceStyleBlocks` scans style tags for Markdown encoding, render reuse checks,
-  and [translation placeholders](../translation.md#llm-translation). `withoutBackgroundUrls` scans whole inline
-  declarations for Hide All Images. `checkCssStatementStrings` checks string termination in `@import`, `@charset` and
-  `@namespace` before the CSS parser runs. Unfinished strings take the CSS error fallback.
+  and [translation placeholders](../translation.md#llm-translation). `withoutBackgroundUrls` and `scopeCss` strip CSS
+  image `url(...)` and `image-set(...)` declarations (including inside keyframes) for Hide All Images.
+  `checkCssStatementStrings` checks string termination in `@import`, `@charset` and `@namespace` case-insensitively
+  before the CSS parser runs. Unfinished strings take the CSS error fallback.
 - `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
   `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.
@@ -120,8 +121,9 @@ edits.
 
 ### Caches
 
-- `scopeCss`, `literalStyleSources` and `fenceHighlights` each keep up to 256 entries / 4 MiB. Fence keys include the UI
-  language's error label. See [CBS state](runtime.md#state) for `scopedEvaluators`.
+- `scopeCss`, `literalStyleSources` and `fenceHighlights` each keep up to 256 entries / 4 MiB. `scopeCss` keys include
+  `hideAllImages`; fence keys include the UI language's error label. See [CBS state](runtime.md#state) for
+  `scopedEvaluators`.
 - `fileSrcCache` evicts the oldest insertion past 2,000 entries. Controller loss in `src/ts/bootstrap.ts` clears
   `fileSrcCache` through `invalidateFileSrcCache`. `blob:` sources skip `fileSrcCache`: the fallback cache that owns
   them can revoke them. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.

@@ -129,7 +129,7 @@
 - `examine(characterId, chatId, "beforeLoss")` excludes earlier ops of the open batch. The capture survives a rollback.
   Another call at the same key returns `upToDate`. If an availability check, disk check or examination throws, or an
   examination returns `failed`, the hook increments `errors()`. Only the first failure is logged. A shortage or
-  `unavailable` adds nothing. Other results schedule `requestCleanup()`.
+  `unavailable` adds nothing. Only a `captured` outcome schedules `requestCleanup()`.
 
 ### Routes and client
 

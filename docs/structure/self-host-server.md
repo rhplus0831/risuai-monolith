@@ -250,7 +250,7 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
   during snapshotting answers 409.
 - Deleted chats and changed orders publish like other writes. `remove_orphan_chats` deletes rows directly, without
   [`beforeChatLoss`](chat-history.md#before-a-loss), because the safety snapshot holds them. The answer carries the
-  snapshot id and a fresh scan.
+  snapshot id, repaired counts, and a fresh scan (or `report: null` with `rescanError` if the post-commit rescan fails).
 - The worker and writer share `server/src/data/dataHealthOrders.ts`. Both active and trashed chats belong to
   `chatOrders`. The writer reads only the rows and fields needed for the selected actions. `repair_chat_orders` restores
   missing active or trashed entries without dropping trashed chats.
@@ -284,13 +284,15 @@ message search, and the route module for its cap.
 
 ### Proxying
 
-- The tab's `globalFetch` can use `/proxy2` for a local-network URL. See
-  [network clients](network-jobs.md#network-clients) for tab routing and [Proxy routes](#proxy-routes) for server
-  admission.
+- The tab's `globalFetch` can use `/proxy2` for a local-network URL. Non-plugin `/proxy` and `/proxy2` `POST` bodies
+  with a verified outer `Content-Length` over 1 MiB stream upstream via `duplex: "half"`; smaller or chunked bodies
+  assemble via `collectBytes`. See [network clients](network-jobs.md#network-clients) for tab routing and
+  [Proxy routes](#proxy-routes) for server admission.
 - Plugin `risuFetch` requests arrive with outer header `risu-plugin-fetch: 1`, which is stripped before upstream
   dispatch. While `pluginPermissions.allowPrivateNetwork` is false, `fetchWithPluginProxyGuard` validates scheme,
-  hostname, and resolved IPs via `isRestrictedNetworkHost` before reading POST bodies and checks up to 5 manual
-  redirects, stripping `authorization`, `proxy-authorization`, and `cookie` cross-origin and returning `403` JSON on
+  hostname, and resolved IPs via `isRestrictedNetworkHost` before reading POST bodies, pins each hop's connection to the
+  validated IP with a per-hop `undici` `Agent`, and checks up to 5 manual redirects, stripping `authorization`,
+  `proxy-authorization`, `cookie`, and common API-key headers cross-origin and returning `403` JSON on
   `PluginProxyBlockedError`.
 - `createTransport` in `server/src/llm/transport.ts` fetches providers directly. For local OpenAI streams,
   `getLocalNetworkRequestOptions` supplies the profile timeout and the transport consumes `requestTimeoutMs`. A job's

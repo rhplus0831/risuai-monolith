@@ -188,10 +188,10 @@ reconciliation or a live retry answer. The server answers `running` for a live t
 
 At admission, `startChecks` resolves the switch, algorithm and model on a fresh scope. At window and commit boundaries
 HypaV3 checks for explicit `memoryEnabled: false` (`memoryOff`) and a changed algorithm (`notHypaV3`).
-`requireStructured` rechecks the algorithm for Structured Memory (`notStructuredMemory`). Both use
-`server/src/prompt/memory/storedAlgorithm.ts`, which reads `chat.memoryMode` directly; `memorySettingsFingerprint`
-hashes the resolved preset and connection settings. See the [writer task](structured-memory/writer.md#the-writer-task)
-for recording and page-update fences.
+`requireStructured` rechecks explicit `memoryEnabled: false` (`memoryOff`) and the algorithm for Structured Memory
+(`notStructuredMemory`). Both use `server/src/prompt/memory/storedAlgorithm.ts`, which reads `chat.memoryMode` directly;
+`memorySettingsFingerprint` hashes the resolved preset and connection settings. See the
+[writer task](structured-memory/writer.md#the-writer-task) for recording and page-update fences.
 
 ### Progress and the stop control
 
@@ -429,9 +429,9 @@ lookahead starts at stored coverage and does not defer summaries.
   idle refresh). Decision: owner, 2026-11-10 (known-issues review).
 - Experimental's rate limiter is per execution: no provider-wide allowance across runs or chats. Decision: owner,
   2026-11-10 (known-issues review).
-- A cancelled recording stays counted against the shared memory-task capacity while a tracked local encode,
-  script-worker regex, or Google token count settles; its automatic chapter fetch is aborted at cancel. Decision: owner,
-  2026-11-24 (known-issues review): passing the task signal to the counter would also end a running local encode.
+- A cancelled recording stays counted against the shared memory-task capacity while a tracked local count, script-worker
+  regex, or Google token count settles; its automatic chapter fetch is aborted at cancel. Decision: owner, 2026-11-24
+  (known-issues review): passing the task signal to the counter would also end a running local encode.
 - A manual start that landed as waiting for the next send, but whose answer was lost (a timeout included), is not shown
   as waiting until Start is pressed again. Decision: Bounded Client Waits D5, [archive](../archived-plan/README.md).
 

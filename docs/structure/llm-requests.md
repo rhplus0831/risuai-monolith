@@ -73,7 +73,8 @@
   `limitCacheControls` for marker order and limits.
 - `server/src/llm/transport.ts` `createTransport` handles HTTP, body interception and exchange capture. Buffered calls
   format once for tab logs and history, skipping summary-only jobs. `server/src/llm/providerFetch.ts` `providerFetch`
-  serves the transport and local Ollama. `PROVIDER_RESPONSE_TIMEOUT_MS` sets header and body idle deadlines.
+  serves the transport (including local and cloud Ollama and Horde). `PROVIDER_RESPONSE_TIMEOUT_MS` sets header and body
+  idle deadlines.
 - `server/src/llm/jsonSchema.ts` `convertInterfaceToSchema` accepts raw JSON Schema or the required-property interface
   subset in `language.help.jsonSchema`. Optional properties (`?`) fail. `server/src/llm/messages.ts` holds schema and
   Gemini body errors, `customModelUrlMissing` and `customModelUrlInvalid`.
@@ -267,12 +268,12 @@
   [job counter](server-generation.md#generation-channels).
 - Both outer loops stop primary retries on `noRetry`, then switch once to an eligible `fallbackProfileId` (resetting
   `requestRetrys` on a clean prompt copy) unless the failure carries `noFallback`, the request is a preview, tools
-  already ran, or it aborted. OpenAI Chat and Responses classify permanent failures by HTTP status and structured codes
-  (`providerFailureOptions`). Jobs and direct OOC answers can spend `requestRetrys` on transient connection throws
-  before any tool attempt.
-- `requestClaudeHTTP` and buffered `requestHTTPResponsesAPI` retry tool follow-ups inside the adapter with
-  `toolRetryDelay`, `reportRetry` and `abortSignal`. Exhaustion, permanent failure or abort returns `noRetry`.
-  [Response checks](#response-checks) run separately after a successful follow-up.
+  already ran, or it aborted. OpenAI Chat, Responses and Gemini classify permanent failures by HTTP status and
+  structured codes (`providerFailureOptions`). Jobs and direct OOC answers can spend `requestRetrys` on transient
+  connection throws before any tool attempt.
+- `requestClaudeHTTP`, Gemini (`requestGoogleCloudVertex`), and buffered `requestHTTPResponsesAPI` retry tool follow-ups
+  inside the adapter with `toolRetryDelay`, `reportRetry` and `abortSignal`. Exhaustion, permanent failure or abort
+  returns `noRetry`. [Response checks](#response-checks) run separately after a successful follow-up.
 - Each `createLlmRequests` `start` shares `MAX_STANDALONE_TOOL_CALLS` and `MAX_STANDALONE_GENERATION_POSTS` across
   continuations and retries within that request. Exhaustion terminates it, with `noRetry` before stream delivery.
   `cleanup` calls are free. A job has its own tool budget.

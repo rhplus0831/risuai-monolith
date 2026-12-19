@@ -36,8 +36,9 @@ aux-model selector, and playground tools.
   `generateAIImageForProvider` holds backend requests. See the module header for the provider list and cancellation
   rules, and `applyImageOrientation` for the NovelAI size adjustment.
 - NovelAI and WaveSpeed use existing inline reference bytes when present. For
-  [new uploads](settings-i18n.md#media-storage-and-hotkey-pages), `uploadedReference` reads the asset at generation time
-  with the caller's signal. A missing uploaded asset stops the request.
+  [new uploads](settings-i18n.md#media-storage-and-hotkey-pages), `uploadedReference` reads a non-empty asset at
+  generation time with the caller's signal; NovelAI `NAII2I` falls back to a non-empty character avatar when no custom
+  image is uploaded and fails closed (`noData`) without dispatching if neither is available.
 - The NovelAI picker and request use `vibeInformation` in `src/ts/process/naiVibe.ts` to match finite numbers, including
   zero and numeric strings. With a selected Vibe model, missing Information Extracted defaults to 1. An unmatched
   selection omits both reference and strength. If no Vibe model is selected, `defaultVibeModel` maps the current image

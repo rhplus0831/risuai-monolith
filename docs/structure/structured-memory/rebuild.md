@@ -66,9 +66,10 @@ staging tables until [the swap](#the-swap).
 2. `store.memory.rebuild.begin` and `MemoryTaskService.rebuild` share one synchronous step. A queue refusal removes a
    just-created run but leaves a resumed run intact. Job `done` acknowledges the queue. Recording starts on a later
    turn. `rebuildStore` directs reads, writes and [failed-window replay](writer.md#a-writer-run) to staging.
-3. `commitOfRebuild` uses `commitWindow` to check live evidence and adoption. `rebuildStore` advances the cursor with
-   each `recorded` run passing `isWriterRun`. Auxiliary runs leave it alone. Unreadable windows advance separately
-   without spending a call.
+3. `commitOfRebuild` uses `commitWindow` and `requireStructured` (rechecking the algorithm and explicit
+   `memoryEnabled: false`) to check live evidence and adoption. `rebuildStore` advances the cursor with each `recorded`
+   run passing `isWriterRun`. Auxiliary runs leave it alone. Unreadable windows advance separately without spending a
+   call.
 4. At `maxWriterWindows` or half the task deadline, unfinished work queues again with the same input. `startChecks`
    rejects a changed settings fingerprint. Resume takes current settings with the stored plan. Rebuild and fresh use
    [batching](page-updates.md#deferring-page-updates) without the important-event override. The task flushes eligible

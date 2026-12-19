@@ -102,13 +102,15 @@ Otherwise `done` gives at most one reason, in priority order.
 
 With `chapterAuto`, at least one recording, no remaining windows and time for `chapterStepMs` plus `chapterStepMarginMs`
 (`MEMORY_TASK_LIMITS`), `makeTaskChapter` can try one [chapter](#the-chapter-call). Its separate host guards requests
-and chapter writes by signal, gate, epoch and source generation. `untilAborted` bounds the wait, while `pendingCalls`
-counts abandoned work until settlement. Chapter failure preserves recording success. Task cancellation still applies.
+and chapter writes by signal, gate, epoch, source generation, algorithm and explicit `memoryEnabled: false`.
+`untilAborted` bounds the wait, while `pendingCalls` counts abandoned work until settlement. Chapter failure preserves
+recording success. Task cancellation still applies.
 
 Each synchronous `commit(baseRevision, changes)` passes these checks.
 
 1. `commitOf` in `memoryTasks.ts` checks task, gate, service, epoch and source generation (`staleInput`).
-   `requireStructured` rechecks the algorithm at commit and before each live window. Staged writes also recheck it.
+   `requireStructured` rechecks the algorithm and explicit `memoryEnabled: false` (`memoryOff`) at commit and before
+   each live window. Staged writes also recheck both.
 2. On replacement, `retireRerecorded` refuses `windowChanged` if the original is gone, unmarked or retracted. Otherwise
    it retracts the original and transfers marks and [thread provenance](lifecycle.md#retraction-and-edits) atomically.
    `recordJob` uses the same swap. Failure leaves the old event and mark.
