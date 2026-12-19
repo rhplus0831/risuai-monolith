@@ -320,4 +320,40 @@ describe("structured character relationships retrieval", () => {
         });
         expect(items(hiddenResult, "pages").find(({ id }) => id === "harbor")).toBeUndefined();
     });
+
+    it("filters legacy multi-line relationship prose using normalized aliases and cast membership", async () => {
+        const ada = page("ada", {
+            title: "Ada",
+            sections: [
+                section("currentState", "Ready"),
+                section(
+                    "relationships",
+                    [
+                        "- Old Ben: Watches the pier together",
+                        "- Ada and Oren: Old rivalry",
+                        "- Town guard: Neutral",
+                    ].join("\n"),
+                ),
+            ],
+        });
+        const ben = page("ben", { title: "Benjamin", aliases: ["  Old   Ben  "] });
+        const oren = page("oren", { title: "Oren" });
+        const settings = pageSettings();
+
+        const result = await retrieveLanes(harness().host, {
+            events: [],
+            threads: [],
+            pages: [ada, ben, oren],
+            entries: [entry("m1", "Benjamin waves from the dock.")],
+            window: { start: 0, dropped: new Set() },
+            stage: ["ada"],
+            settings,
+            targets: settings.laneTargets,
+        });
+
+        const adaLine = items(result, "pages").find(({ id }) => id === "ada")!.line;
+        expect(adaLine).toContain("Old Ben: Watches the pier together");
+        expect(adaLine).toContain("Town guard: Neutral");
+        expect(adaLine).not.toContain("Old rivalry");
+    });
 });

@@ -314,11 +314,13 @@ describe("payload resolution", () => {
 function stubTokenizers() {
     const calls: [string, string][] = [];
     const tokenizers = {
-        encode: vi.fn(async (family: string, text: string) => {
+        encode: vi.fn<Tokenizers["encode"]>(async (family, text) => {
             calls.push([family, text]);
             return [family.length, text.length];
         }),
-    } as unknown as Tokenizers;
+        count: vi.fn<Tokenizers["count"]>(async () => 2),
+        dispose: async () => {},
+    } satisfies Tokenizers;
     return { tokenizers, calls };
 }
 
@@ -445,7 +447,7 @@ describe("createTokenCounter", () => {
     it("counts Google scopes locally with Gemma SentencePiece without fetching or reading or filling the encode cache", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         try {
-            const { tokenizers, calls } = stubTokenizers();
+            const { tokenizers } = stubTokenizers();
             const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ totalTokens: 7 })));
             const counter = createTokenCounter({ tokenizers, fetchImpl });
             const google = scope({
@@ -462,11 +464,12 @@ describe("createTokenCounter", () => {
             expect(fetchImpl).toHaveBeenCalledTimes(1);
             // The remote result is now cached, but the local count still uses its own tokenizer.
             expect(await counter.countLocal("reply", google)).toBe(2);
-            expect(calls).toEqual([
+            expect(tokenizers.count.mock.calls).toEqual([
                 ["gemmaSentencePiece", "reply"],
                 ["gemmaSentencePiece", "reply"],
                 ["gemmaSentencePiece", "reply"],
             ]);
+            expect(tokenizers.encode).not.toHaveBeenCalled();
             expect(await counter.count("reply", google)).toBe(7);
             expect(fetchImpl).toHaveBeenCalledTimes(1);
         } finally {
@@ -475,18 +478,19 @@ describe("createTokenCounter", () => {
     });
 
     it("counts family scopes like count while bypassing the encode cache in both directions", async () => {
-        const { tokenizers, calls } = stubTokenizers();
+        const { tokenizers } = stubTokenizers();
         const counter = createTokenCounter({ tokenizers });
         const selected = scope({ aiModel: "reverse_proxy", customTokenizer: "glm5", useTokenizerCaching: true });
         expect(await counter.countLocal("reply", selected)).toBe(2);
+        expect(tokenizers.encode).not.toHaveBeenCalled();
         expect(await counter.count("reply", selected)).toBe(2);
         expect(await counter.count("reply", selected)).toBe(2);
         expect(await counter.countLocal("reply", selected)).toBe(2);
-        expect(calls).toEqual([
-            ["GLM5", "reply"],
+        expect(tokenizers.count.mock.calls).toEqual([
             ["GLM5", "reply"],
             ["GLM5", "reply"],
         ]);
+        expect(tokenizers.encode).toHaveBeenCalledExactlyOnceWith("GLM5", "reply");
     });
 
     it("encodes with the routed family and counts the ids; caching off still serves a repeated count from memory", async () => {
@@ -804,20 +808,21 @@ describe("createTokenCounter", () => {
         });
 
         it("falls back to the Gemma SentencePiece tokenizer on a non-200 answer, without caching it", async () => {
-            const { tokenizers, calls } = stubTokenizers();
+            const { tokenizers } = stubTokenizers();
             const fetchImpl = vi.fn(async () => new Response("quota", { status: 429 }));
             const counter = createTokenCounter({ tokenizers, fetchImpl: fetchImpl as unknown as typeof fetch });
             expect(await counter.count("fallback", google())).toBe(2);
             expect(await counter.count("fallback", google())).toBe(2);
-            expect(calls).toEqual([
-                ["gemmaSentencePiece", "fallback"],
-                ["gemmaSentencePiece", "fallback"],
+            expect(tokenizers.count.mock.calls).toEqual([
+                ["gemmaSentencePiece", "fallback", expect.any(AbortSignal)],
+                ["gemmaSentencePiece", "fallback", expect.any(AbortSignal)],
             ]);
+            expect(tokenizers.encode).not.toHaveBeenCalled();
             expect(fetchImpl).toHaveBeenCalledTimes(2);
         });
 
         it("retries Google after a local fallback even with tokenizer caching enabled", async () => {
-            const { tokenizers, calls } = stubTokenizers();
+            const { tokenizers } = stubTokenizers();
             const fetchImpl = vi
                 .fn<typeof fetch>()
                 .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
@@ -828,7 +833,11 @@ describe("createTokenCounter", () => {
             expect(await counter.count("recovering endpoint", selected)).toBe(2);
             expect(await counter.count("recovering endpoint", selected)).toBe(19);
             expect(await counter.count("recovering endpoint", selected)).toBe(19);
-            expect(calls).toEqual([["gemmaSentencePiece", "recovering endpoint"]]);
+            expect(tokenizers.count).toHaveBeenCalledExactlyOnceWith(
+                "gemmaSentencePiece",
+                "recovering endpoint",
+                expect.any(AbortSignal),
+            );
             expect(fetchImpl).toHaveBeenCalledTimes(2);
         });
 
@@ -870,10 +879,10 @@ describe("createTokenCounter", () => {
                 async (last) => {
                     const { tokenizers } = stubTokenizers();
                     const started = deferred<AbortSignal | undefined>();
-                    const ids = deferred<number[]>();
-                    const encode = vi.mocked(tokenizers.encode).mockImplementation((_family, _text, signal) => {
+                    const tokens = deferred<number>();
+                    const count = tokenizers.count.mockImplementation((_family, _text, signal) => {
                         started.resolve(signal);
-                        return ids.promise;
+                        return tokens.promise;
                     });
                     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("quota", { status: 429 }));
                     const counter = createTokenCounter({ tokenizers, fetchImpl });
@@ -893,12 +902,12 @@ describe("createTokenCounter", () => {
                             await expect(remaining).rejects.toBe(right.signal.reason);
                             expect(fallbackSignal?.reason).toBe(right.signal.reason);
                         } else {
-                            ids.resolve([1, 2, 3]);
+                            tokens.resolve(3);
                             await expect(remaining).resolves.toBe(3);
                         }
-                        expect(encode).toHaveBeenCalledExactlyOnceWith("gemmaSentencePiece", "shared", fallbackSignal);
+                        expect(count).toHaveBeenCalledExactlyOnceWith("gemmaSentencePiece", "shared", fallbackSignal);
                     } finally {
-                        ids.resolve([]);
+                        tokens.resolve(0);
                         await settled;
                     }
                 },

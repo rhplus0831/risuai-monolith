@@ -96,16 +96,19 @@ export async function turns(count = 5): Promise<void> {
 const CHARS_PER_TOKEN: Record<string, number> = { claude: 1, cl100k_base: 2, o200k_base: 3, gemmaSentencePiece: 4 };
 
 function stubTokens() {
+    const count: Tokenizers["count"] = async (family, text) => {
+        const per = CHARS_PER_TOKEN[family];
+        if (per === undefined) {
+            throw new Error(`Unexpected tokenizer: ${family}`);
+        }
+        return Math.ceil(text.length / per);
+    };
     const tokenizers = {
-        encode: async (family: string, text: string) => {
-            const per = CHARS_PER_TOKEN[family];
-            if (per === undefined) {
-                throw new Error(`Unexpected tokenizer: ${family}`);
-            }
-            return new Array<number>(Math.ceil(text.length / per)).fill(1);
-        },
-    } satisfies Pick<Tokenizers, "encode">;
-    return { tokenizers, tokens: createTokenCounter({ tokenizers: tokenizers as unknown as Tokenizers }) };
+        count,
+        encode: async (family, text) => new Array<number>(await count(family, text)).fill(1),
+        dispose: async () => {},
+    } satisfies Tokenizers;
+    return { tokenizers, tokens: createTokenCounter({ tokenizers }) };
 }
 
 const json = (data: unknown, status = 200) =>

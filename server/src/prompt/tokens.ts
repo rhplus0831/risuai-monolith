@@ -245,8 +245,8 @@ export function createTokenCounter(options: {
             clearTimeout(timer);
         }
         controller.signal.throwIfAborted();
-        const ids = await tokenizers.encode("gemmaSentencePiece", text, controller.signal);
-        return { count: ids.length, fallback: true };
+        const count = await tokenizers.count("gemmaSentencePiece", text, controller.signal);
+        return { count, fallback: true };
     }
 
     function pumpGoogleQueue(): void {
@@ -460,8 +460,7 @@ export function createTokenCounter(options: {
         /** Counts with the local tokenizer without using caches or Google's endpoint. */
         countLocal: async (text: string, scope: TokenCountScope): Promise<number> => {
             const choice = tokenizerForScope(scope);
-            return (await tokenizers.encode(choice.kind === "googleCloud" ? "gemmaSentencePiece" : choice.family, text))
-                .length;
+            return await tokenizers.count(choice.kind === "googleCloud" ? "gemmaSentencePiece" : choice.family, text);
         },
     };
 }

@@ -375,6 +375,70 @@ describe("bounded memory embeddings", () => {
         expect(h.calls).toEqual([[query]]);
     });
 
+    it("keeps lane scores when the event and page share a vector and evidence is scored again", async () => {
+        const shared = "Lantern: Clue\nBeacon in the harbor";
+        const h = harness((text) => (text === shared || text === "beacon echo" ? [4, 3] : [1, 0]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [event("arrival", ["source"], { summary: shared })],
+                pages: [
+                    page("scene", { type: "scene" }),
+                    page("lantern", {
+                        title: "Lantern",
+                        type: "note",
+                        sections: [section("Clue", "Beacon in the harbor")],
+                    }),
+                ],
+                threads: [{ id: "lead", title: "Follow the beacon", who: [], state: "open" }],
+                entries: [entry("source", "Arrival"), entry("echo", "beacon echo"), entry("query", "beacon", "user")],
+                window: { start: 2, dropped: new Set([0, 1]) },
+                settings: settings({
+                    laneTargets: { flow: 1000, pages: 1000, events: 1000, evidence: 1000, threads: 1000 },
+                }),
+            }),
+        );
+
+        expect(items(result, "required")[0]?.score).toBe(1);
+        expect(items(result, "flow")[0]?.score).toBe(0);
+        expect(items(result, "threads")[0]?.score).toBe(0.25);
+        expect(items(result, "events")[0]?.score).toBeCloseTo(0.64);
+        expect(items(result, "pages")[0]?.score).toBeCloseTo(0.56);
+        const evidence = items(result, "evidence");
+        expect(evidence.map(({ id }) => id)).toEqual(["source", "echo"]);
+        expect(evidence[0].score).toBeCloseTo(0.576);
+        expect(evidence[1].score).toBeCloseTo(0.45);
+        expect(await result.evidence()).toEqual(evidence);
+        expect(h.calls.flat()).toEqual([shared, "beacon", "beacon echo"]);
+    });
+
+    it("scores a cold event text when a later evidence pass embeds it as an excerpt", async () => {
+        const cold = "beacon from the old harbor";
+        const h = harness((text) => (text === "beacon" || text === cold ? [1, 0] : [0, 1]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [
+                    event("cold", ["old"], { summary: cold }),
+                    ...Array.from({ length: RETRIEVAL_LIMITS.recordTexts }, (_, i) =>
+                        event(`noise-${i}`, ["new"], { summary: `Noise ${i}` }),
+                    ),
+                ],
+                entries: [entry("old", cold), entry("new", "Other memories"), entry("query", "beacon", "user")],
+                window: { start: 2, dropped: new Set([0, 1]) },
+                settings: settings({ laneTargets: { flow: 0, pages: 0, events: 1000, evidence: 1000, threads: 0 } }),
+            }),
+        );
+
+        expect(result.deferredRecordTexts).toBe(1);
+        expect(result.eventsStatus).toBe("embedding-cold");
+        expect(items(result, "events")).toEqual([]);
+        expect(h.calls.at(-1)).toEqual([cold]);
+        expect(items(result, "evidence")).toMatchObject([{ id: "old", reason: "matchedMessage", score: 0.5 }]);
+        expect(await result.evidence()).toEqual(items(result, "evidence"));
+        expect(h.calls.flat().filter((text) => text === cold)).toHaveLength(1);
+    });
+
     it("embeds nothing when the smallest memory frame fills the budget", async () => {
         const h = harness();
         const messages: Message[] = [

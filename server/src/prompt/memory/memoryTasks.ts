@@ -897,7 +897,12 @@ export function createMemoryTasks(deps: {
 
     /** Sequential writers can end at a window or commit boundary without aborting another provider call. */
     const requireStructured = (task: Task, input: StructuredMemoryTaskInput) => {
-        if (storedAlgorithm(input) !== STRUCTURED_MEMORY_ALGORITHM) {
+        const current = store.chatMeta(input.chatRef.chaId, input.chatRef.chatId)?.data;
+        if (current?.memoryEnabled === false) {
+            endRunning(task, "skipped", { reason: "memoryOff" });
+            live(task);
+        }
+        if (storedAlgorithm(input, current) !== STRUCTURED_MEMORY_ALGORITHM) {
             endRunning(task, "skipped", { reason: "notStructuredMemory" });
             live(task);
         }
@@ -1206,7 +1211,16 @@ export function createMemoryTasks(deps: {
         const guard = () => {
             signal.throwIfAborted();
             gate.assertOpen();
-            if (task.ended || closed || !inputCurrent(input)) throw new Error("The recording is no longer current");
+            const current = store.chatMeta(input.chatRef.chaId, input.chatRef.chatId)?.data;
+            if (
+                task.ended ||
+                closed ||
+                !inputCurrent(input) ||
+                current?.memoryEnabled === false ||
+                storedAlgorithm(input, current) !== STRUCTURED_MEMORY_ALGORITHM
+            ) {
+                throw new Error("The recording is no longer current");
+            }
         };
         const deadline = setTimeout(() => own.abort(), limits.chapterStepMs);
         try {

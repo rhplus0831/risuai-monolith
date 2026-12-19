@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MEMORY_SECTION_BUDGETS, coveredMessages, memoryChapterMark } from "../../../shared/structuredMemory.ts";
 import { REBUILD_INLINE_COMPACT_CHARS } from "../prompt/memory/structured/compact.ts";
 import { commitWindow, createStructuredWriter, flushPendingPatches } from "../prompt/memory/structured/writer.ts";
@@ -10,6 +10,7 @@ import { readRecordSet, rebuildPlan } from "../prompt/memory/structured/rebuild.
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
 import { reconcileEvents, reconcileMessageChanges } from "../prompt/memory/structured/reconcile.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
+import { HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTasks, type MemoryTaskEvent } from "../prompt/memory/memoryTasks.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
@@ -52,6 +53,7 @@ describe("structured memory tasks", () => {
                     createStructuredWriter(t.store, { now: () => t.clock.now })({ ...arg, trigger }),
             });
             const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            harbor.reshaped = true;
             harbor.sections[0].heading = "overview";
             const { terminal, patchRequest } = await beginPagePatch(t, [harbor]);
             patchRequest.answer(
@@ -552,6 +554,77 @@ describe("structured memory tasks", () => {
         expect(readRecordSet(t.store.memory, "c", "k1")).toEqual(live);
         expect(t.store.memory.rebuild.staged.readContents("c", "k1")!.events.map(({ id }) => id)).toEqual(["staged"]);
     });
+
+    it.each(["during analysis", "before the flush", "during the flush", "before the swap"] as const)(
+        "pauses a rebuild and preserves live records when memory is turned off %s",
+        async (when) => {
+            const t = structuredHarness({
+                hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
+            });
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            harbor.reshaped = true;
+            harbor.sections[0].heading = "overview";
+            writeMemory(t.store, "c", "k1", { pages: [harbor] });
+            const live = readRecordSet(t.store.memory, "c", "k1");
+            const done = when === "during analysis" ? 0 : 1;
+            const disable = () => t.write("k1", [{ op: "meta", set: { memoryEnabled: false } }]);
+            const body = "The rebuilt gate is open";
+            if (when === "before the flush") {
+                t.service.onStatus(({ status }) => {
+                    if (status.state === "running" && status.done === 1) disable();
+                });
+            }
+            if (when === "before the swap") {
+                const addText = HypaProcesser.prototype.addText;
+                const warm = vi.spyOn(HypaProcesser.prototype, "addText").mockImplementation(async function (
+                    this: HypaProcesser,
+                    texts,
+                ) {
+                    if (texts.includes(`Harbor: overview\n${body}`)) disable();
+                    return addText.call(this, texts);
+                });
+                onTestFinished(() => warm.mockRestore());
+            }
+            const terminal = t.nextTerminal("k1");
+            expect(t.service.rebuild(beginStagedRun(t, "rebuild", [["m1", "m2"]])).outcome).toBe("queued");
+            const request = await nextPatch(t, 0, terminal);
+            if (when === "during analysis") disable();
+            request.answer(
+                JSON.stringify({
+                    ...analysis(),
+                    pageCandidates:
+                        when === "during analysis"
+                            ? []
+                            : [{ targetId: harbor.id, reason: "Gate opens", confidence: 1 }],
+                }),
+            );
+            if (when === "during the flush" || when === "before the swap") {
+                const flush = await nextPatch(t, 1, terminal);
+                if (when === "during the flush") disable();
+                flush.answer(
+                    JSON.stringify({
+                        patches: [{ pageId: harbor.id, heading: "overview", op: "upsert", body }],
+                    }),
+                );
+            }
+
+            const ended = await Promise.race([
+                terminal,
+                t.provider.request(when === "during analysis" || when === "before the flush" ? 1 : 2).then(() => {
+                    throw new Error("Unexpected model request after memory was turned off");
+                }),
+            ]);
+            expect(ended.status).toMatchObject({ state: "skipped", reason: "memoryOff", done, total: 1 });
+            await t.service.drain();
+            expect(t.store.memory.rebuild.status("c", "k1")).toMatchObject({ reason: "memoryOff", done, total: 1 });
+            expect(readRecordSet(t.store.memory, "c", "k1")).toEqual(live);
+            const staged = t.store.memory.rebuild.staged;
+            expect(staged.readContents("c", "k1")!.events).toHaveLength(done);
+            expect(staged.readRecord("c", "k1", "pages", harbor.id)?.data?.sections[0].body).toBe(
+                when === "before the swap" ? body : harbor.sections[0].body,
+            );
+        },
+    );
 
     it("uses the chat highlight override before the preset and suppresses rule highlights in rebuilds and backfills", async () => {
         for (const row of [

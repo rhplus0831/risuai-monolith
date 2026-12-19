@@ -34,13 +34,7 @@ import {
     memoryThreadEnded,
     type StructuredMemorySettings,
 } from "../../../../../shared/structuredMemory.ts";
-import {
-    cosineSimilarity,
-    HypaProcesser,
-    type EmbeddingEnv,
-    type memoryVector,
-    type VectorArray,
-} from "../../embeddings.ts";
+import { cosineSimilarity, HypaProcesser, type EmbeddingEnv, type VectorArray } from "../../embeddings.ts";
 import type { MemoryHost } from "../host.ts";
 import {
     eventLine,
@@ -281,9 +275,12 @@ type SendEmbeddings = ReturnType<typeof sendEmbeddings>;
 export type PageReading = {
     /** Every page, in stored order. */
     pages: readonly MemoryPage[];
+    pagesById: ReadonlyMap<string, MemoryPage>;
     scene: MemoryPage | undefined;
     /** Every page but the scene and those `never` hides. */
     visible: readonly MemoryPage[];
+    /** Normalized title and alias keys per visible page for relationship line matching. */
+    visibleNameKeys: readonly { id: string; keys: readonly string[] }[];
     /** What a line may name, by page id: no page `never` hides is here. */
     titles: ReadonlyMap<string, string>;
     stage: ReadonlySet<string>;
@@ -384,16 +381,22 @@ function unitCosine(a: VectorArray, b: VectorArray): number {
 /** Each of `texts` with its best similarity over `queries`. */
 function bestSimilarities(
     texts: readonly string[],
-    vectors: readonly memoryVector[],
+    byContent: ReadonlyMap<string, VectorArray>,
     queries: readonly VectorArray[],
+    scoreCache: Map<string, number>,
 ): Map<string, number> {
-    // By content: `addText` puts new vectors before cached ones.
-    const byContent = new Map(vectors.map(({ content, embedding }) => [content, embedding]));
     const best = new Map<string, number>();
     for (const text of texts) {
+        const cached = scoreCache.get(text);
+        if (cached !== undefined) {
+            best.set(text, cached);
+            continue;
+        }
         const vector = byContent.get(text);
         if (vector) {
-            best.set(text, Math.max(0, ...queries.map((query) => unitCosine(query, vector))));
+            const score = Math.max(0, ...queries.map((query) => unitCosine(query, vector)));
+            scoreCache.set(text, score);
+            best.set(text, score);
         }
     }
     return best;
@@ -422,6 +425,9 @@ export function shareRecordEmbeddingAllowance(env: EmbeddingEnv, job: object): v
 function sendEmbeddings(host: RetrievalHost, queries: string[], enabled: boolean) {
     let processor: HypaProcesser | undefined;
     let queryVectors: VectorArray[] | undefined;
+    let vectorsByContent = new Map<string, VectorArray>();
+    let indexedVectorsLength = 0;
+    const scoreCache = new Map<string, number>();
     let deferred = 0;
     const allowance = environmentAllowances.get(host.embeddings) ?? { remaining: RETRIEVAL_LIMITS.recordTexts };
     const state: Pick<RetrievedLanes, "similarity" | "failure"> = { similarity: "off" };
@@ -484,8 +490,13 @@ function sendEmbeddings(host: RetrievalHost, queries: string[], enabled: boolean
                 if (processor.vectors.length === 0) return new Map();
                 queryVectors ??= await processor.getCachedQueries(queries);
                 host.fence();
+                if (processor.vectors.length !== indexedVectorsLength) {
+                    // By content: `addText` puts new vectors before cached ones.
+                    vectorsByContent = new Map(processor.vectors.map(({ content, embedding }) => [content, embedding]));
+                    indexedVectorsLength = processor.vectors.length;
+                }
                 state.similarity = "used";
-                return bestSimilarities(unique, processor.vectors, queryVectors);
+                return bestSimilarities(unique, vectorsByContent, queryVectors, scoreCache);
             } catch (error) {
                 failed(error);
                 return null;
@@ -797,9 +808,7 @@ function pageKnowledge(
     return reading.facts
         .filter((fact) => {
             if (page.type === "scene") {
-                const subjectPage = fact.subjectPageId
-                    ? reading.pages.find(({ id }) => id === fact.subjectPageId)
-                    : undefined;
+                const subjectPage = fact.subjectPageId ? reading.pagesById.get(fact.subjectPageId) : undefined;
                 return (
                     fact.visibility === "common" &&
                     fact.holders.length === 0 &&
@@ -991,19 +1000,20 @@ function relatedEntries(
 }
 
 /** Relationship lines keep their text; only matching strips bullets, collapses whitespace, and ignores case. */
-function relationshipBody(body: string, page: MemoryPage, { visible, cast }: PageReading): string {
+function relationshipBody(body: string, page: MemoryPage, { visibleNameKeys, cast }: PageReading): string {
     const lines = body.split("\n").filter((line) => line.trim() !== "");
     if (lines.length < 2) return body;
     return lines
         .filter((line) => {
             const text = flattened(line.trim().replace(/^[-*] /, "")).toLowerCase();
-            const named = visible.filter(({ title, aliases }) =>
-                [title, ...aliases].some((name) => {
-                    const key = flattened(name).toLowerCase();
-                    return key !== "" && namesKey(text, key);
-                }),
-            );
-            return named.length === 0 || named.some(({ id }) => id !== page.id && cast.has(id));
+            let namedAny = false;
+            for (const { id, keys } of visibleNameKeys) {
+                if (keys.some((key) => namesKey(text, key))) {
+                    if (id !== page.id && cast.has(id)) return true;
+                    namedAny = true;
+                }
+            }
+            return !namedAny;
         })
         .join("\n");
 }
@@ -1638,8 +1648,13 @@ export async function prepareRetrieval(input: RetrievalInput) {
     const found = foundPages({ visible, stage }, recentTexts);
     const reading: PageReading = {
         pages,
+        pagesById: new Map(pages.map((page) => [page.id, page])),
         scene,
         visible,
+        visibleNameKeys: visible.map(({ id, title, aliases }) => ({
+            id,
+            keys: [...new Set([title, ...aliases].map((name) => flattened(name).toLowerCase()).filter(Boolean))],
+        })),
         titles: new Map(pages.filter(({ contextMode }) => contextMode !== "never").map(({ id, title }) => [id, title])),
         stage,
         cast: new Set(

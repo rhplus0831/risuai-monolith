@@ -392,6 +392,54 @@ describe("structured memory tasks", () => {
         }
     });
 
+    it("keeps recorded windows and stops the remaining recording when memory is turned off during analysis", async () => {
+        const t = structuredHarness();
+        const { request, terminal } = await beginAnalysis(t, writerInput(t, "m7"));
+        request.answer(JSON.stringify(analysis()));
+        const second = await nextPatch(t, 1, terminal);
+        const saved = contents(t).events;
+        expect(saved).toHaveLength(1);
+        t.write("k1", [{ op: "meta", set: { memoryEnabled: false } }]);
+        second.answer(JSON.stringify(analysis({ title: "A second promise", summary: "Cara changes the plan." })));
+
+        await Promise.race([
+            terminal,
+            t.provider.request(2).then(() => {
+                throw new Error("Another window started after memory was turned off");
+            }),
+        ]);
+        expect((await terminal).status).toMatchObject({ state: "skipped", reason: "memoryOff", done: 1 });
+        await t.service.drain();
+        expect(contents(t).events).toEqual(saved);
+        expect(t.provider.requests).toHaveLength(2);
+    });
+
+    it.each([
+        { change: "the memory switch is turned off", set: { memoryEnabled: false } },
+        { change: "the memory mode changes", set: { memoryMode: "hypaV3" as const } },
+    ])("keeps a finished recording and skips the automatic chapter when $change", async ({ set }) => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { chapterAuto: true, eventsPerGroup: 3 } },
+        });
+        // The oldest events can form a chapter after the newest ten are set aside.
+        const messages = Array.from({ length: 15 }, (_, i) => m(`old-${i}`, `Earlier turn ${i}`, "char"));
+        t.write("k1", [{ op: "append", anchor: { start: true }, messages }]);
+        writeMemory(t.store, "c", "k1", {
+            events: messages.map((message, index) =>
+                event(`e${index}`, [{ messageId: message.chatId!, index, hash: messageSourceHash(message) }]),
+            ),
+        });
+        t.service.onStatus(({ status }) => {
+            if (status.state === "running" && status.done === 1) t.write("k1", [{ op: "meta", set }]);
+        });
+        await recordOnly(t, analysis());
+
+        expect(contents(t).events).toHaveLength(16);
+        expect(runRecord(t)).toMatchObject({ result: "recorded" });
+        expect(t.provider.requests).toHaveLength(1);
+        expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({ chapters: [] });
+    });
+
     it.each(["structuredMemory", "hypaV3"] as const)(
         "admits a %s task by the stored chat mode under the opposite global selection",
         async (mode) => {

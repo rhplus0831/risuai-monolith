@@ -119,17 +119,23 @@ const CHARS_PER_TOKEN: Record<string, number> = { claude: 1, cl100k_base: 2, o20
 /** The real counter over a deterministic encoder per family; `fetchImpl` answers Google's `countTokens`. */
 function stubTokens(fetchImpl?: typeof fetch) {
     const encodes: string[] = [];
+    const count: Tokenizers["count"] = async (family, text) => {
+        const per = CHARS_PER_TOKEN[family];
+        if (per === undefined) {
+            throw new Error(`Unexpected tokenizer: ${family}`);
+        }
+        return Math.ceil(text.length / per);
+    };
+    const tokenizers = {
+        count,
+        encode: async (family, text) => {
+            encodes.push(family);
+            return new Array<number>(await count(family, text)).fill(1);
+        },
+        dispose: async () => {},
+    } satisfies Tokenizers;
     const tokens = createTokenCounter({
-        tokenizers: {
-            encode: async (family: string, text: string) => {
-                const per = CHARS_PER_TOKEN[family];
-                if (per === undefined) {
-                    throw new Error(`Unexpected tokenizer: ${family}`);
-                }
-                encodes.push(family);
-                return new Array<number>(Math.ceil(text.length / per)).fill(1);
-            },
-        } as unknown as Tokenizers,
+        tokenizers,
         ...(fetchImpl ? { fetchImpl } : {}),
     });
     return { tokens, encodes };
