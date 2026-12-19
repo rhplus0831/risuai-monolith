@@ -133,7 +133,7 @@ function parseIPv4Octets(host: string): [number, number, number, number] | null 
     return [octets[0], octets[1], octets[2], octets[3]];
 }
 
-function isRestrictedIPv4Octets([a, b]: readonly [number, number, number, number]): boolean {
+function isRestrictedIPv4Octets([a, b, c]: readonly [number, number, number, number]): boolean {
     return (
         a === 0 ||
         a === 10 ||
@@ -141,7 +141,9 @@ function isRestrictedIPv4Octets([a, b]: readonly [number, number, number, number
         a === 127 ||
         (a === 169 && b === 254) ||
         (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
+        (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+        (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+        (a === 203 && b === 0 && c === 113) ||
         a >= 224
     );
 }
@@ -206,27 +208,26 @@ function isRestrictedIPv6(host: string): boolean {
         return true;
     }
 
-    const allZeroPrefix6 = hextets.slice(0, 6).every((value) => value === 0);
-    // Unspecified (::) and loopback (::1)
-    if (allZeroPrefix6 && hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1)) {
+    // ::/96 includes IPv4-compatible addresses, unspecified, and loopback.
+    if (hextets.slice(0, 6).every((value) => value === 0)) {
         return true;
     }
 
-    const embeddedOctets = (h6: number, h7: number): [number, number, number, number] => [
-        (h6 >> 8) & 0xff,
-        h6 & 0xff,
-        (h7 >> 8) & 0xff,
-        h7 & 0xff,
+    const embeddedOctets = (high: number, low: number): [number, number, number, number] => [
+        high >> 8,
+        high & 0xff,
+        low >> 8,
+        low & 0xff,
     ];
 
-    // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96)
+    // IPv4-mapped (::ffff:0:0/96)
     if (
         hextets[0] === 0 &&
         hextets[1] === 0 &&
         hextets[2] === 0 &&
         hextets[3] === 0 &&
         hextets[4] === 0 &&
-        (hextets[5] === 0xffff || hextets[5] === 0)
+        hextets[5] === 0xffff
     ) {
         return isRestrictedIPv4Octets(embeddedOctets(hextets[6], hextets[7]));
     }
@@ -249,16 +250,30 @@ function isRestrictedIPv6(host: string): boolean {
         return isRestrictedIPv4Octets(embeddedOctets(hextets[6], hextets[7]));
     }
 
-    const h0 = hextets[0];
-    // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10), multicast (ff00::/8)
-    return (h0 & 0xfe00) === 0xfc00 || (h0 & 0xffc0) === 0xfe80 || (h0 & 0xffc0) === 0xfec0 || (h0 & 0xff00) === 0xff00;
+    const [h0, h1, h2, h3] = hextets;
+    if (h0 === 0x2002) {
+        // 6to4 derives its destination from the embedded IPv4 address.
+        return isRestrictedIPv4Octets(embeddedOctets(h1, h2));
+    }
+
+    return (
+        (h0 & 0xfe00) === 0xfc00 || // Unique local
+        (h0 & 0xffc0) === 0xfe80 || // Link-local
+        (h0 & 0xffc0) === 0xfec0 || // Site-local
+        (h0 & 0xff00) === 0xff00 || // Multicast
+        (h0 === 0x0064 && h1 === 0xff9b && h2 === 1) || // Local-use NAT64
+        (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) || // Discard-only
+        (h0 === 0x2001 && (h1 <= 0x01ff || h1 === 0x0db8)) || // IETF protocol assignments and documentation
+        (h0 === 0x3fff && h1 <= 0x0fff) || // Documentation
+        h0 === 0x5f00 || // Segment routing
+        (h0 === 0x2620 && h1 === 0x004f && h2 === 0x8000) // AS112 direct delegation
+    );
 }
 
 /**
- * Classifies whether a hostname targets loopback, private, link-local, CGNAT, cloud metadata, or
- * internal-only network space. Unlike `isLocalNetworkHost`, this restricts full `127.0.0.0/8`,
- * `0.0.0.0/8`, `100.64.0.0/10`, `*.localhost`, `*.internal`, `::`, IPv4-mapped IPv6, and
- * non-standard IPv4 forms, failing closed on empty or unparseable hostnames.
+ * Restricts internal names and special-use address ranges for public proxy targets. Checks
+ * embedded IPv4 addresses and canonicalizes non-standard IPv4 forms. Empty or unparseable
+ * hostnames fail closed.
  */
 export function isRestrictedNetworkHost(hostname: string): boolean {
     const normalized = normalizeHost(hostname).replace(/\.+$/, "");

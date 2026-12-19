@@ -1,4 +1,4 @@
-import { createHash, webcrypto } from "node:crypto";
+import { createHash, timingSafeEqual, webcrypto } from "node:crypto";
 import { readFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import type { Context, Hono, MiddlewareHandler } from "hono";
@@ -216,7 +216,10 @@ export function createAuthStore(
     }
 
     function isStoredPassword(token: string | undefined): boolean {
-        return password.state === "set" && !!token && token.trim() === password.value.trim();
+        if (password.state !== "set" || !token) return false;
+        const supplied = createHash("sha256").update(token.trim(), "utf8").digest();
+        const stored = createHash("sha256").update(password.value.trim(), "utf8").digest();
+        return timingSafeEqual(supplied, stored);
     }
 
     /** Returns the error response for a failed JWT check, or null when authorized. */

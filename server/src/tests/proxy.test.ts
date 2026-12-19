@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
+import dns from "node:dns";
 import { createServer } from "node:http";
 import { inspect } from "node:util";
+import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as localNetwork from "../../../shared/localNetwork.ts";
 import { planAuxOp } from "../llm/auxOps.ts";
 import {
     allowListenerOrigin,
@@ -117,6 +120,79 @@ describe("/proxy and /proxy2", () => {
         }
         expect(upstream.requests).toHaveLength(4);
     });
+
+    it.each(["/proxy", "/proxy2"])(
+        "streams large fixed-length POSTs through %s with the outer Content-Length",
+        async (route) => {
+            const auth = await serverWithJwt();
+            const fetching = vi.spyOn(globalThis, "fetch");
+            onTestFinished(() => fetching.mockRestore());
+            const payload = "a".repeat(1_048_576) + "b";
+            const response = await server.app.request(route, {
+                method: "POST",
+                headers: {
+                    "risu-auth": auth,
+                    "risu-url": target("/echo"),
+                    "content-length": String(payload.length),
+                    "risu-header": rh({ "Content-Length": "42" }),
+                },
+                body: payload,
+            });
+            expect(response.status).toBe(200);
+            await response.body?.cancel();
+            const init = fetching.mock.calls[0]?.[1] as UndiciRequestInit;
+            expect(init.body).toBeInstanceOf(ReadableStream);
+            expect(init.duplex).toBe("half");
+            expect(upstream.requests[0].headers["content-length"]).toBe(String(payload.length));
+            expect(upstream.requests[0].headers["transfer-encoding"]).toBeUndefined();
+            expect(upstream.requests[0].body === payload).toBe(true);
+        },
+    );
+
+    it("keeps the body cap on streams with both declared and actual overflow", async () => {
+        const cap = 1_048_577;
+        const auth = await serverWithJwt({ routeLimits: { bodyBytes: cap } });
+        const fetching = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+            await new Response(init?.body).arrayBuffer();
+            return new Response(null, { status: 204 });
+        });
+        onTestFinished(() => fetching.mockRestore());
+        for (const [length, body] of [
+            [cap + 1, "unused"],
+            [cap, "a".repeat(cap + 1)],
+        ] as const) {
+            const response = await server.app.request("/proxy2", {
+                method: "POST",
+                headers: { "risu-auth": auth, "risu-url": target("/echo"), "content-length": String(length) },
+                body,
+            });
+            expect(response.status).toBe(413);
+            expect(await response.json()).toEqual({ error: "Request body too large" });
+        }
+        expect(fetching).toHaveBeenCalledOnce();
+        expect(fetching.mock.calls[0]?.[1]?.body).toBeInstanceOf(ReadableStream);
+    });
+
+    it.each([
+        ["at the threshold", { "content-length": "1048576" }, "a".repeat(1_048_576)],
+        ["chunked", { "transfer-encoding": "chunked" }, "payload"],
+        ["chunked with a length", { "content-length": "1048577", "transfer-encoding": "chunked" }, "payload"],
+        ["with a fractional length", { "content-length": "1048577.5" }, "payload"],
+    ] as const)("buffers a POST %s for redirect replay", async (_framing, framing, body) => {
+        const auth = await serverWithJwt();
+        const fetching = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+        onTestFinished(() => fetching.mockRestore());
+        const response = await server.app.request("/proxy2", {
+            method: "POST",
+            headers: { "risu-auth": auth, "risu-url": target("/echo"), ...framing } as Record<string, string>,
+            body,
+        });
+        expect(response.status).toBe(204);
+        const init = fetching.mock.calls[0]?.[1];
+        expect(init?.body).toBeInstanceOf(ArrayBuffer);
+        expect(Buffer.from(init?.body as ArrayBuffer).toString() === body).toBe(true);
+        expect(new Headers(init?.headers).has("content-length")).toBe(false);
+    });
 });
 
 /** A test server with the password digest "pw" and a JWT registered through `/api/login`. */
@@ -229,6 +305,44 @@ describe("/proxy2", () => {
         expect(upstream.requests).toHaveLength(0);
     });
 
+    it.each(["ordinary", "auxiliary"])(
+        "answers 400 for malformed headers before dispatching an %s request",
+        async (mode) => {
+            const auth = await serverWithJwt();
+            const fetching = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+            onTestFinished(() => fetching.mockRestore());
+            for (const [name, value, error] of [
+                ["risu-url", "https%3A%2F%2Fexample.com%ZZ", "Invalid risu-url header"],
+                ["risu-header", "%ZZ", "Invalid risu-header"],
+                ["risu-header", "%7B", "Invalid risu-header"],
+            ]) {
+                const headers = new Headers({ "risu-auth": auth, "risu-url": target("/echo"), [name]: value });
+                if (mode === "auxiliary") headers.set("risu-aux-op", "openai-models");
+                const response = await server.app.request("/proxy2", { headers });
+                expect(response.status).toBe(400);
+                expect(await response.json()).toEqual({ error });
+            }
+            expect(fetching).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(["2002:7f00:1::", "64:ff9b:1::a9fe:a9fe", "2001:db8::1"])(
+        "blocks plugin IPv6 address %s both as a literal and a DNS answer",
+        async (address) => {
+            const guardFetch = vi.fn<typeof fetch>();
+            const lookup = vi.fn().mockResolvedValue([address]);
+            const auth = await serverWithJwt({ pluginProxyGuard: { lookup, fetch: guardFetch } });
+            for (const host of [`[${address}]`, "plugin.example"]) {
+                const response = await server.app.request("/proxy2", {
+                    headers: { "risu-auth": auth, "risu-url": `https://${host}/`, "risu-plugin-fetch": "1" },
+                });
+                expect(response.status).toBe(403);
+            }
+            expect(lookup).toHaveBeenCalledExactlyOnceWith("plugin.example");
+            expect(guardFetch).not.toHaveBeenCalled();
+        },
+    );
+
     it("blocks loopback and cloud metadata targets on /proxy2 when risu-plugin-fetch is 1", async () => {
         const auth = await serverWithJwt();
         for (const blockedUrl of [upstream.url + "/echo", "http://169.254.169.254/latest/meta-data/"]) {
@@ -329,32 +443,100 @@ describe("/proxy2", () => {
         expect(looped.status).toBe(403);
         expect(guardFetch).toHaveBeenCalledTimes(3);
 
-        // Valid cross-origin redirect strips sensitive auth/cookie headers and strips risu-plugin-fetch.
+        // Same-origin hops keep credentials. A hop to another origin drops them.
         guardFetch.mockReset();
         guardFetch
+            .mockResolvedValueOnce(new Response("moved", { status: 307, headers: { Location: "/next" } }))
             .mockResolvedValueOnce(
                 new Response(null, { status: 302, headers: { Location: "https://other.example.org/final" } }),
             )
             .mockResolvedValueOnce(Response.json({ ok: true }));
+        const credentials = {
+            Authorization: "Bearer sample",
+            "Proxy-Authorization": "proxy sample",
+            Cookie: "sid=1",
+            "X-Api-Key": "sample",
+            "Xi-Api-Key": "sample",
+            "X-Goog-Api-Key": "sample",
+            "Api-Key": "sample",
+            "X-Auth-Token": "sample",
+        };
         const forwarded = await server.app.request("/proxy2", {
             method: "POST",
             headers: {
                 "risu-auth": auth,
                 "risu-url": encodeURIComponent("https://public.example.com/start"),
                 "risu-plugin-fetch": "1",
-                "risu-header": rh({ Authorization: "Bearer secret", Cookie: "sid=1", "X-Custom": "kept" }),
+                "risu-header": rh({ ...credentials, "X-Custom": "kept" }),
             },
             body: JSON.stringify({ hello: 1 }),
         });
         expect(forwarded.status).toBe(200);
         expect(await forwarded.json()).toEqual({ ok: true });
-        expect(guardFetch).toHaveBeenCalledTimes(2);
-        const hopHeaders = new Headers(guardFetch.mock.calls[1][1]!.headers);
-        expect(guardFetch.mock.calls[1][1]!.method).toBe("GET");
-        expect(hopHeaders.get("authorization")).toBeNull();
-        expect(hopHeaders.get("cookie")).toBeNull();
-        expect(hopHeaders.get("x-custom")).toBe("kept");
-        expect(hopHeaders.get("risu-plugin-fetch")).toBeNull();
+        expect(guardFetch).toHaveBeenCalledTimes(3);
+        const dispatchers = guardFetch.mock.calls.map(([, init]) => (init as UndiciRequestInit).dispatcher as Agent);
+        expect(dispatchers).toEqual([expect.any(Agent), expect.any(Agent), expect.any(Agent)]);
+        expect(new Set(dispatchers).size).toBe(3);
+        expect(dispatchers.every((dispatcher) => dispatcher.closed)).toBe(true);
+        const sameOrigin = guardFetch.mock.calls[1][1]!;
+        const crossOrigin = guardFetch.mock.calls[2][1]!;
+        expect(sameOrigin.method).toBe("POST");
+        expect(crossOrigin.method).toBe("GET");
+        for (const [name, value] of Object.entries(credentials)) {
+            expect(new Headers(sameOrigin.headers).get(name), name).toBe(value);
+            expect(new Headers(crossOrigin.headers).get(name), name).toBeNull();
+        }
+        for (const init of [sameOrigin, crossOrigin]) {
+            expect(new Headers(init.headers).get("x-custom")).toBe("kept");
+            expect(new Headers(init.headers).get("risu-plugin-fetch")).toBeNull();
+        }
+    });
+
+    it("connects to the validated DNS answer and finishes streaming after closing the dispatcher", async () => {
+        const loopback = new URL(upstream.url);
+        const publicHost = "pinned.example";
+        const originalIsRestricted = localNetwork.isRestrictedNetworkHost;
+        // Only the test-owned listener is eligible for this real connection.
+        const classify = vi
+            .spyOn(localNetwork, "isRestrictedNetworkHost")
+            .mockImplementation((host) => host !== loopback.hostname && originalIsRestricted(host));
+        const systemLookup = vi.spyOn(dns, "lookup").mockImplementation(() => {
+            throw new Error("The dispatcher must use the validated DNS answer");
+        });
+        onTestFinished(() => {
+            classify.mockRestore();
+            systemLookup.mockRestore();
+            upstream.finishSse();
+        });
+        const lookup = vi.fn().mockResolvedValueOnce([loopback.hostname]).mockResolvedValue(["127.0.0.2"]);
+        const guardFetch = vi.fn<typeof fetch>(async (input, init) => {
+            const options = init as UndiciRequestInit;
+            expect(options.dispatcher).toBeInstanceOf(Agent);
+            return (await undiciFetch(String(input), options)) as unknown as Response;
+        });
+        const auth = await serverWithJwt({ pluginProxyGuard: { lookup, fetch: guardFetch } });
+        const host = `${publicHost}:${loopback.port}`;
+        const response = await server.app.request("/proxy2", {
+            headers: { "risu-auth": auth, "risu-url": `http://${host}/sse`, "risu-plugin-fetch": "1" },
+        });
+        expect(response.status).toBe(200);
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(publicHost);
+        expect(systemLookup).not.toHaveBeenCalled();
+        expect(upstream.requests[0].headers.host).toBe(host);
+        const dispatcher = (guardFetch.mock.calls[0][1] as UndiciRequestInit).dispatcher as Agent;
+        expect(dispatcher.closed).toBe(true);
+        expect(dispatcher.destroyed).toBe(false);
+        let text = "";
+        let firstEvent: string | undefined;
+        for await (const chunk of response.body!) {
+            text += Buffer.from(chunk).toString();
+            if (firstEvent === undefined && text.includes("\n\n")) {
+                firstEvent = text;
+                upstream.finishSse();
+            }
+        }
+        expect(firstEvent).toBe("data: 0\n\n");
+        expect(text).toBe("data: 0\n\ndata: 1\n\ndata: 2\n\n");
     });
 
     it("keeps non-plugin /proxy2 unrestricted, strips risu-plugin-fetch upstream, and honors pluginPermissions.allowPrivateNetwork", async () => {
@@ -1018,7 +1200,18 @@ describe("credentialed auxiliary proxy boundaries", () => {
                     ["application/octet-stream", new Uint8Array([0x00, 0xff, 0x80, 0x0a])],
                 ] as const) {
                     fetching.mockImplementation(
-                        async () => new Response(bytes, { headers: { "content-type": contentType } }),
+                        async () =>
+                            new Response(
+                                new ReadableStream({
+                                    start(controller) {
+                                        controller.enqueue(bytes.subarray(0, 1));
+                                        controller.enqueue(bytes.subarray(1, 3));
+                                        controller.enqueue(bytes.subarray(3));
+                                        controller.close();
+                                    },
+                                }),
+                                { headers: { "content-type": contentType } },
+                            ),
                     );
                     const response = await request(client, route, op, path, { method });
                     expect(response.status).toBe(200);

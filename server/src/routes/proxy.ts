@@ -15,7 +15,8 @@ import type { AuthStore } from "./auth.ts";
 /**
  * Reverse-proxy routes on server/src/app.ts's authenticated limiter bucket. GET/POST /proxy and
  * /proxy2 authenticate with a registered ES256 JWT before reading raw POST
- * bytes; their targets are unrestricted. risu-url (URI-decoded) precedes ?url=; risu-header is a
+ * bytes. Plugin requests are guarded unless the server allows private networks. risu-url
+ * (URI-decoded) precedes ?url=; risu-header is a
  * URI-encoded JSON header object, otherwise incoming headers are used. Hop-by-hop fields,
  * Connection-nominated fields, and risu-auth are stripped, and a missing x-forwarded-for is filled
  * from the trusted client IP. The app's default 100 MiB body cap runs before this module.
@@ -48,6 +49,7 @@ import type { AuthStore } from "./auth.ts";
 const DEFAULT_HUB_URL = "https://sv.risuai.xyz";
 const AUX_INSPECTION_LIMIT_BYTES = 16 * 1024 * 1024;
 const MEDIA_SIGNATURE_BYTES = 12;
+const BUFFERED_PROXY_REQUEST_BYTES = 1_048_576;
 const hubRequestHeaders = [
     "accept",
     "accept-language",
@@ -126,6 +128,30 @@ function buildUpstreamHeaders(source: unknown): Headers {
     return headers;
 }
 
+function readProxyHeaders(c: Context<AppEnv>): Response | { urlParam: string; header: Headers } {
+    const risuUrl = c.req.header("risu-url");
+    let urlParam: string | undefined;
+    try {
+        urlParam = risuUrl ? decodeURIComponent(risuUrl) : c.req.query("url");
+    } catch (error) {
+        if (!(error instanceof URIError)) throw error;
+        return c.json({ error: "Invalid risu-url header" }, 400);
+    }
+    if (!urlParam) {
+        return c.json({ error: "URL has no param" }, 400);
+    }
+
+    const risuHeader = c.req.header("risu-header");
+    let source: unknown;
+    try {
+        source = risuHeader ? JSON.parse(decodeURIComponent(risuHeader)) : c.req.raw.headers;
+    } catch (error) {
+        if (!(error instanceof URIError || error instanceof SyntaxError)) throw error;
+        return c.json({ error: "Invalid risu-header" }, 400);
+    }
+    return { urlParam, header: buildUpstreamHeaders(source) };
+}
+
 function getRequestTimeoutMs(raw: string | undefined): number | null {
     if (!raw) {
         return null;
@@ -163,27 +189,28 @@ async function collectBytes(
     cap = Infinity,
     prefix: readonly Uint8Array[] = [],
 ): Promise<Uint8Array<ArrayBuffer>> {
-    let bytes = new Uint8Array(0);
+    const chunks: Uint8Array[] = [];
     let size = 0;
     let index = 0;
     while (true) {
         const chunk = index < prefix.length ? prefix[index++] : (await reader?.read())?.value;
         signal.throwIfAborted();
-        if (chunk === undefined) return bytes.subarray(0, size);
+        if (chunk === undefined) break;
 
-        const nextSize = size + chunk.byteLength;
-        if (nextSize > cap) {
+        size += chunk.byteLength;
+        if (size > cap) {
             void reader?.cancel().catch(() => {});
             throw new AuxResponseTooLargeError();
         }
-        if (nextSize > bytes.byteLength) {
-            const grown = new Uint8Array(Math.min(cap, Math.max(nextSize, bytes.byteLength * 2, 4096)));
-            grown.set(bytes.subarray(0, size));
-            bytes = grown;
-        }
-        bytes.set(chunk, size);
-        size = nextSize;
+        if (chunk.byteLength) chunks.push(chunk);
     }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return bytes;
 }
 
 function hasMediaSignature(bytes: Uint8Array): boolean {
@@ -310,8 +337,8 @@ function filterHeaders(source: Headers, stripped: string[]): Headers {
 /**
  * The proxies, all on the authenticated limiter: `/proxy` and `/proxy2` (GET and POST,
  * `checkAuth`: a registered ES256 JWT, including with `risu-aux-op`)
- * reach any target the tab names, with no address or local-network restriction; `/hub-proxy/*` (GET,
- * no auth) reaches only `hubURL`. Auxiliary rows require synchronous `auxAdmission` after the
+ * reach the target the tab names under the plugin proxy policy. `/hub-proxy/*` (GET, no auth)
+ * reaches only `hubURL`. Auxiliary rows require synchronous `auxAdmission` after the
  * request-body read and immediately before stored credential resolution, planning, and fetch.
  * Admission owns maintenance/epoch refusals; it must not defer its decision across an await.
  */
@@ -349,15 +376,9 @@ export function registerProxyRoutes(
             return denied;
         }
         const downstreamSignal = c.req.raw.signal;
-        const risuUrl = c.req.header("risu-url");
-        const urlParam = risuUrl ? decodeURIComponent(risuUrl) : c.req.query("url");
-        if (!urlParam) {
-            return c.json({ error: "URL has no param" }, 400);
-        }
-        const risuHeader = c.req.header("risu-header");
-        const header = buildUpstreamHeaders(
-            risuHeader ? JSON.parse(decodeURIComponent(risuHeader)) : c.req.raw.headers,
-        );
+        const decoded = readProxyHeaders(c);
+        if (decoded instanceof Response) return decoded;
+        const { urlParam, header } = decoded;
         const profileId = c.req.header("risu-aux-profile");
         if (profileId !== undefined && !isRecordId(profileId)) {
             return c.json({ error: "Invalid auxiliary model profile id" }, 400);
@@ -551,15 +572,9 @@ export function registerProxyRoutes(
         // Capture before any await on the body: aborts when the client disconnects.
         const downstreamSignal = c.req.raw.signal;
 
-        const risuUrl = c.req.header("risu-url");
-        const urlParam = risuUrl ? decodeURIComponent(risuUrl) : c.req.query("url");
-        if (!urlParam) {
-            return c.json({ error: "URL has no param" }, 400);
-        }
-        const risuHeader = c.req.header("risu-header");
-        const header = buildUpstreamHeaders(
-            risuHeader ? JSON.parse(decodeURIComponent(risuHeader)) : c.req.raw.headers,
-        );
+        const decoded = readProxyHeaders(c);
+        if (decoded instanceof Response) return decoded;
+        const { urlParam, header } = decoded;
         const ip = clientIp(c);
         if (!header.has("x-forwarded-for") && ip) {
             header.set("x-forwarded-for", ip);
@@ -586,12 +601,28 @@ export function registerProxyRoutes(
                     arg.pluginProxyGuard,
                 );
             } else {
-                upstream = await fetch(urlParam, {
+                // limitedBody checks the declared length and counts the bytes on this wrapped stream.
+                const request = c.req.raw;
+                const declaredLength = request.headers.get("content-length") ?? "";
+                const length = Number(declaredLength);
+                const streamBody =
+                    method === "POST" &&
+                    !isPluginFetch &&
+                    request.body !== null &&
+                    !request.headers.has("transfer-encoding") &&
+                    /^\d+$/.test(declaredLength) &&
+                    Number.isSafeInteger(length) &&
+                    length > BUFFERED_PROXY_REQUEST_BYTES;
+                if (streamBody) header.set("content-length", String(length));
+                // Buffered bodies can be replayed by fetch on 307 and 308 responses.
+                const requestInit = {
                     method: upstreamMethod,
                     headers: header,
-                    body: method === "GET" ? undefined : await c.req.arrayBuffer(),
+                    body: streamBody ? request.body : method === "POST" ? await c.req.arrayBuffer() : undefined,
+                    ...(streamBody ? { duplex: "half" as const } : {}),
                     signal: upstreamSignal,
-                });
+                };
+                upstream = await fetch(urlParam, requestInit);
             }
         } catch (error) {
             timeout.cleanup();

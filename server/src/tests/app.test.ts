@@ -703,11 +703,13 @@ describe("auth routes", () => {
         const unknown = await app.request("/api/test_auth", { headers: { "risu-auth": await signer.jwt() } });
         expect(await unknown.json()).toEqual({ status: "incorrect" });
 
-        const wrong = await app.request("/api/login", json({ password: "nope", publicKey: signer.publicJwk }));
-        expect(wrong.status).toBe(400);
-        expect(await wrong.json()).toEqual({ error: "Password incorrect" });
+        for (const password of ["nope", "0".repeat(digest.length)]) {
+            const wrong = await app.request("/api/login", json({ password, publicKey: signer.publicJwk }));
+            expect(wrong.status).toBe(400);
+            expect(await wrong.json()).toEqual({ error: "Password incorrect" });
+        }
 
-        const ok = await app.request("/api/login", json({ password: digest, publicKey: signer.publicJwk }));
+        const ok = await app.request("/api/login", json({ password: ` \t${digest}\n`, publicKey: signer.publicJwk }));
         expect(await ok.json()).toEqual({ status: "success" });
         expect(
             JSON.parse(readFileSync(path.join(savePath, "server", "known_public_key_hashes.json"), "utf-8")),
