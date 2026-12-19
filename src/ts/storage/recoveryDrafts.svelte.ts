@@ -30,6 +30,7 @@ export function forgetRecoveryAttempt(id: string) {
 }
 let timer: ReturnType<typeof setInterval> | undefined;
 let refreshVersion = 0;
+let activeRefreshes = 0;
 
 export function composerDraftLanded(entry: ComposerRecovery): boolean {
     const [chaId, chatId] = entry.chatKey.split("\u0000");
@@ -151,6 +152,7 @@ export const recoveryDrafts = {
     async refresh() {
         const journal = pageDraftJournal();
         const version = ++refreshVersion;
+        activeRefreshes += 1;
         refreshing = true;
         try {
             const rows = await journal.listDrafts();
@@ -159,7 +161,8 @@ export const recoveryDrafts = {
             if (!journal.enabled) rows.push(...drafts.filter((entry) => entry.scope !== "composer"));
             if (version === refreshVersion) recoveryDrafts.replace(rows, getResourceEpoch());
         } finally {
-            refreshing = false;
+            activeRefreshes -= 1;
+            refreshing = activeRefreshes > 0;
         }
     },
     async open() {

@@ -1,4 +1,4 @@
-import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
 import {
@@ -728,7 +728,13 @@ describe("writes, removals, and versions", () => {
         expect(Object.keys(own.find((row) => row.target === other)!.layers)).toEqual(["sent"]);
         // The combined removal also fences a delayed write.
         expect(await writeEntries(journal, [characterWrite(v1, { sent: sent("late A") })])).toEqual(["stale"]);
-        await writeEntries(journal, [], [{ epoch: EPOCH, scope: "record", target: other, version: v3 }]);
+        const sizeScan = vi.spyOn(IDBIndex.prototype, "openKeyCursor");
+        expect(await journal.write([], [{ epoch: EPOCH, scope: "record", target: other, version: v3 }], [])).toEqual({
+            committed: true,
+            writes: [],
+            drafts: [],
+        });
+        expect(sizeScan).not.toHaveBeenCalled();
         expect((await journal.readOwn()).map((row) => row.target)).toEqual([CHARACTER]);
         await journal.close();
     });
@@ -1288,7 +1294,7 @@ describe("budgets and expiry", () => {
         expect(tab.events).toHaveLength(2);
     });
 
-    it("evicts only the oldest recovery drafts and expired composers for a mutation over the total budget", async () => {
+    it("scans eviction candidates once and evicts the oldest eligible rows only when a write can fit", async () => {
         const h = harness();
         const { journal } = await started(h);
         const composer = { input: big(4096), translate: "", files: [] };
@@ -1316,7 +1322,18 @@ describe("budgets and expiry", () => {
         // The 6 KiB write needs both the expired composer and the older 4 KiB recovery draft.
         const value = latest(big(6144));
         const addition = characterWrite(journal.nextVersion(), { latest: value }, recordTarget("characters", "c2"));
-        expect(await writeEntries(journal, [addition])).toEqual(["written"]);
+        const tooBig = ["c3", "c4", "c5"].map((id) =>
+            characterWrite(journal.nextVersion(), { latest: latest(big(16384)) }, recordTarget("characters", id)),
+        );
+        const scan = vi.spyOn(IDBObjectStore.prototype, "openCursor");
+        expect(await writeEntries(journal, [tooBig[0], tooBig[1], addition, tooBig[2]])).toEqual([
+            "skipped",
+            "skipped",
+            "written",
+            "skipped",
+        ]);
+        expect(scan).toHaveBeenCalledTimes(2); // One cursor each for recovery drafts and composers.
+        scan.mockRestore();
         const stored = await rows(h.factory);
         expect(stored[composerKey("c\0old")]).toBeUndefined();
         expect(stored.opaque).toBeDefined();

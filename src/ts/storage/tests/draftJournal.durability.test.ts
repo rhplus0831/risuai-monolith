@@ -75,12 +75,14 @@ describe("composer ownership", () => {
     it("lists active and displaced sends and excludes resource recovery drafts", async () => {
         const journal = await start();
         expect(await journal.putDraft({ ...record, layers: { latest: latest("edit") } })).not.toBeNull();
-        const next = { ...send, userMessageId: "next" };
+        const next = { ...send, userMessageId: "next", files: ["attachment"] };
         await journal.putComposerSend(chatKey, send);
         await journal.putComposerSend(chatKey, next);
         const values = await journal.listComposerValues();
         expect(values).toHaveLength(2);
         expect(values).toEqual(expect.arrayContaining([next, send]));
+        for (const value of values!) value.files.push("caller-only attachment");
+        expect(await journal.listComposerValues()).toEqual(expect.arrayContaining([next, send]));
     });
 
     it("leaves another tab's live hand-off alone until that tab closes", async () => {
@@ -160,6 +162,29 @@ describe("composer ownership", () => {
 });
 
 describe("record recovery ownership", () => {
+    it("accepts a new write when orphan adoption aborts before committing the reservation", async () => {
+        const old = await start();
+        await writeEntries(old, [{ ...record, version: old.nextVersion(), layers: { latest: latest("last copy") } }]);
+        await old.close();
+        sessionStorage.clear();
+        const journal = await start();
+        const put = IDBObjectStore.prototype.put;
+        const abort = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (...args) {
+            const request = put.apply(this, args);
+            request.addEventListener("success", () => this.transaction.abort());
+            return request;
+        });
+        expect(await journal.adoptOrphans()).toBe(0);
+        expect(abort).toHaveBeenCalledOnce();
+        abort.mockRestore();
+        expect(await journal.readOwn()).toEqual([]);
+        expect(
+            await writeEntries(journal, [
+                { ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } },
+            ]),
+        ).toEqual(["written"]);
+    });
+
     it.each([
         ["restart", "release"],
         ["restart", "move"],

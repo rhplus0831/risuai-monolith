@@ -294,6 +294,30 @@ afterEach(async () => {
 });
 
 describe("recovery drafts", () => {
+    it("stays refreshing until both reads settle and keeps interleaved removals and replacements", async () => {
+        const view = drafts.recoveryDrafts;
+        const removed = await put(recordInput());
+        const retained = await put(chatInput([{ op: "setText", id: "b", text: "Recovered B" }]));
+        const first = deferred<DraftEntry[]>();
+        const second = deferred<DraftEntry[]>();
+        vi.spyOn(journal, "listDrafts").mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        const older = view.refresh();
+        const newer = view.refresh();
+        expect(view.refreshing).toBe(true);
+
+        await view.remove(removed.id);
+        second.resolve([removed, retained]);
+        await newer;
+        expect(view.refreshing).toBe(true);
+        expect(view.entries.map(({ id }) => id)).toEqual([retained.id]);
+
+        view.replace([], epoch());
+        first.resolve([removed, retained]);
+        await older;
+        expect(view.refreshing).toBe(false);
+        expect(view.entries).toEqual([]);
+    });
+
     it.each(["edit", "untrash", "create"] as const)(
         "applies a character %s draft when the browser sees a four-day-old trash mark",
         async (kind) => {

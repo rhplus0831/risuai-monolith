@@ -484,6 +484,33 @@ describe("durable composers", () => {
         expect(rows[0].id).not.toBe(rows[1].id);
     });
 
+    it("isolates listed attachments and text from the in-memory send and displaced draft", async () => {
+        const memory = createDraftJournal({ indexedDB: null, now: () => now, report: () => {} });
+        const first = {
+            state: "sending" as const,
+            userMessageId: "first",
+            input: "First",
+            translate: "",
+            files: ["a"],
+        };
+        const second = { ...first, userMessageId: "second", input: "Second", files: ["b"] };
+        try {
+            expect(await memory.putComposerSend(a, first)).toBe("off");
+            expect(await memory.putComposerSend(a, second)).toBe("off");
+            const values = (await memory.listComposerValues())!;
+            expect(values).toEqual([second, first]);
+            for (const value of values) {
+                value.input = "caller edit";
+                value.files.push("caller file");
+            }
+            expect(await memory.readComposerSend(a)).toEqual(second);
+            expect(await memory.listDrafts()).toMatchObject([{ scope: "composer", value: first }]);
+            expect(await memory.listComposerValues()).toEqual([second, first]);
+        } finally {
+            await memory.close();
+        }
+    });
+
     it("persists shown and stashed edits after 500 ms of quiet and restores them", async () => {
         const first = composer();
         first.switchTo(a);

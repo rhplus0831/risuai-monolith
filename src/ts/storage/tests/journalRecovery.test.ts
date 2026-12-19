@@ -6,7 +6,12 @@ import { writeEntries } from "./journalWrites";
 import type { Chat } from "../../../../shared/database.ts";
 import type { ChatOp } from "../../../../shared/chats.ts";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
-import { decideChatRecovery, decideRecordRecovery, replayedHypaV3Data } from "../journalRecovery";
+import {
+    decideChatOpsRecovery,
+    decideChatRecovery,
+    decideRecordRecovery,
+    replayedHypaV3Data,
+} from "../journalRecovery";
 import type { JournalChatOp, RecordLayerValues, StoredLayers } from "../draftJournal";
 
 const A = JSON.stringify({ name: "sent" });
@@ -136,6 +141,66 @@ describe("pending by-id recovery revisions", () => {
         message: [{ chatId: "m", role: "user", data: "Before" }],
     };
     const context = { parent: true, chatId: "chat", canDelete: true };
+
+    it("recognizes ordered message and metadata edits around a multi-message append without changing the observed chat", () => {
+        const first = original.message[0];
+        const last = { chatId: "last", role: "char" as const, data: "Last" };
+        const afterText = { ...first, data: "Edited" };
+        const replacement = { ...afterText, data: "Replacement" };
+        const added = [
+            { chatId: "a", role: "user" as const, data: "A" },
+            { chatId: "b", role: "char" as const, data: "B" },
+        ];
+        const observed = { ...original, message: [first, last], scriptstate: { keep: "1", remove: "2" } };
+        const snapshot = structuredClone(observed);
+        const ops: JournalChatOp[] = [
+            { op: { op: "setText", id: "m", text: afterText.data }, before: { value: first.data } },
+            { op: { op: "append", anchor: { after: "m" }, messages: added }, before: { absent: true } },
+            { op: { op: "setMessage", message: replacement }, before: { value: afterText } },
+            { op: { op: "patchMessage", id: "last", set: { data: "Final" } }, before: { value: { data: "Last" } } },
+            {
+                op: { op: "meta", merge: { scriptstate: { added: "3" } }, mergeUnset: { scriptstate: ["remove"] } },
+                before: { value: { scriptstate: observed.scriptstate } },
+            },
+        ];
+        const editedLast = { ...last, data: "Final" };
+        const landed = {
+            ...observed,
+            scriptstate: { keep: "1", added: "3" },
+            message: [replacement, ...added, editedLast],
+        };
+        expect(decideChatOpsRecovery(ops, observed)).toBe("replay");
+        expect(decideChatOpsRecovery(ops, observed, true)).toBe("draft");
+        expect(decideChatOpsRecovery(ops, landed, true)).toBe("satisfied");
+        expect(decideChatOpsRecovery(ops, { ...landed, message: [replacement, editedLast, ...added] }, true)).toBe(
+            "draft",
+        );
+        expect(observed).toEqual(snapshot);
+        expect(landed.message).toEqual([replacement, ...added, editedLast]);
+    });
+
+    it("tracks removals by id while checking later edits to surviving messages", () => {
+        const first = original.message[0];
+        const second = { chatId: "second", role: "char" as const, data: "Second" };
+        const third = { chatId: "third", role: "user" as const, data: "Third" };
+        const observed = { ...original, message: [first, second, third] };
+        const ops: JournalChatOp[] = [
+            { op: { op: "remove", ids: ["m"] }, before: { value: first } },
+            { op: { op: "patchMessage", id: "third", set: { data: "Updated" } }, before: { value: { data: "Third" } } },
+            { op: { op: "remove", ids: ["second"] }, before: { value: second } },
+        ];
+        expect(decideChatOpsRecovery(ops, observed)).toBe("replay");
+        expect(decideChatOpsRecovery(ops, { ...observed, message: [{ ...third, data: "Updated" }] }, true)).toBe(
+            "satisfied",
+        );
+        expect(
+            decideChatOpsRecovery(
+                [...ops, { op: { op: "setText", id: "m", text: "Gone" }, before: { value: first.data } }],
+                observed,
+            ),
+        ).toBe("draft");
+        expect(observed.message.map(({ data }) => data)).toEqual(["Before", "Second", "Third"]);
+    });
 
     it("requires the recorded base for matching before-values but recognizes final coalesced text on a later revision", () => {
         // Coalescing persists the first before-value and the final text, with no history marker.
@@ -352,8 +417,10 @@ describe("boot recovery from held summaries", () => {
             ]),
         ).toEqual(["written"]);
         const { recoverJournal } = await import("../journalRecovery");
+        const listDrafts = vi.spyOn(journal, "listDrafts");
         await recoverJournal({ journal, now: () => now });
         expect(journal.enabled).toBe(true);
+        expect(listDrafts).toHaveBeenCalledTimes(draft ? 2 : 1);
         const drafts = await journal.listDrafts();
         expect(drafts).toHaveLength(draft ? 1 : 0);
         if (draft)
@@ -376,5 +443,62 @@ describe("boot recovery from held summaries", () => {
             ops,
         });
         expect(chats.findChat(ref)).toBeUndefined();
+    });
+
+    it("files distinct summary values by chat with one deduplication read and one final read", async () => {
+        const otherSummary = { summaries: [{ ...summary.summaries[0], text: "Another summary" }] };
+        const otherMemory: ChatOp = { op: "meta", set: { hypaV3Data: otherSummary } };
+        const preexisting = await journal.putDraft({
+            epoch,
+            scope: "chat",
+            target: "c\0chat",
+            layers: { pending: { baseRevision: revision, groupId: "existing-memory", ops: [{ op: memory }] } },
+        });
+        expect(preexisting).not.toBeNull();
+        expect(
+            await writeEntries(
+                journal,
+                ["c", "other"].map((owner) => ({
+                    epoch,
+                    scope: "chat" as const,
+                    target: `${owner}\0chat`,
+                    version: journal.nextVersion(),
+                    layers: {
+                        resend: {
+                            baseRevision: revision,
+                            groupId: owner,
+                            ops: [memory, otherMemory, memory],
+                            seq: 7,
+                            inDoubt: true,
+                        },
+                    },
+                })),
+            ),
+        ).toEqual(["written", "written"]);
+
+        const listDrafts = vi.spyOn(journal, "listDrafts");
+        const putDraft = vi.spyOn(journal, "putDraft");
+        const { recoverJournal } = await import("../journalRecovery");
+        const { recoveryDrafts } = await import("../recoveryDrafts.svelte");
+        const refresh = vi.spyOn(recoveryDrafts, "refresh");
+        await recoverJournal({ journal, now: () => now });
+        expect(listDrafts).toHaveBeenCalledTimes(2);
+        expect(putDraft).toHaveBeenCalledTimes(3);
+        expect(refresh).not.toHaveBeenCalled();
+        expect(recoveryDrafts.entries).toHaveLength(4);
+        for (const owner of ["c", "other"]) {
+            const drafts = recoveryDrafts.entries.filter(({ target }) => target === `${owner}\0chat`);
+            expect(drafts).toHaveLength(2);
+            expect(drafts).toEqual(
+                expect.arrayContaining(
+                    [memory, otherMemory].map((op) =>
+                        expect.objectContaining({
+                            layers: { pending: { version: 0, value: expect.objectContaining({ ops: [{ op }] }) } },
+                        }),
+                    ),
+                ),
+            );
+        }
+        expect(recoveryDrafts.entries.some(({ id }) => id === preexisting)).toBe(true);
     });
 });

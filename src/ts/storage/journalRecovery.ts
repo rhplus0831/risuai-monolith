@@ -46,6 +46,7 @@ import {
     isChatKnownAbsent,
     memberIds,
     mergeChatMeta,
+    messagePositionOf,
     patchMessage,
     pinChat,
     removeMessagesUnasked,
@@ -59,7 +60,9 @@ import {
 } from "./chatStore.svelte";
 import {
     JOURNAL_ENTRY_TTL_MS,
+    JOURNAL_FORMAT,
     pageDraftJournal,
+    type ChatLayerValues,
     type DraftEntry,
     type DraftJournal,
     type ChatDraftRetry,
@@ -353,15 +356,35 @@ export function decideChatOpsRecovery(
     movedOn = false,
 ): "replay" | "satisfied" | "draft" {
     const observed = copyJson<Chat>(chat as Chat);
-    const scratch = copyJson(observed);
+    const scratch = { ...observed };
+    const indexMessages = (rows: Message[]) => {
+        const indices = new Map<string, number>();
+        rows.forEach(({ chatId }, index) => {
+            if (chatId !== undefined && !indices.has(chatId)) indices.set(chatId, index);
+        });
+        return indices;
+    };
+    const observedIndices = indexMessages(observed.message);
+    let scratchIndices = new Map(observedIndices);
+    const scratchMessage = (id: string) => scratch.message[scratchIndices.get(id) ?? -1];
+    const writeMessage = (id: string, row: Message) => {
+        if (scratch.message === observed.message) scratch.message = observed.message.slice();
+        scratch.message[scratchIndices.get(id)!] = row;
+    };
     const touched = new Map<string, Set<string> | null>();
     const appended = new Set<string>();
     let append: Extract<ChatOp, { op: "append" }> | undefined;
     let notApplied = true;
-    const message = (state: Chat, id: string) => state.message.find((row) => row.chatId === id);
     const touch = (id: string, fields?: string[]) => {
-        if (!fields) touched.set(id, null);
-        else if (touched.get(id) !== null) touched.set(id, new Set([...(touched.get(id) ?? []), ...fields]));
+        if (!fields) {
+            touched.set(id, null);
+        } else {
+            const known = touched.get(id);
+            if (known === null) return;
+            const combined = known ?? new Set<string>();
+            for (const field of fields) combined.add(field);
+            touched.set(id, combined);
+        }
     };
     const fieldsOf = (value: object, fields: string[]) =>
         Object.fromEntries(
@@ -392,25 +415,27 @@ export function decideChatOpsRecovery(
             for (const row of op.messages) {
                 if (touched.has(row.chatId!)) return "draft";
                 appended.add(row.chatId!);
-                if (message(scratch, row.chatId!)) notApplied = false;
+                if (scratchIndices.has(row.chatId!)) notApplied = false;
                 touch(row.chatId!);
             }
             scratch.message = scratch.message.filter((row) => !appended.has(row.chatId!));
+            scratchIndices = indexMessages(scratch.message);
             const at =
                 "start" in op.anchor
                     ? 0
                     : "end" in op.anchor
                       ? scratch.message.length
-                      : scratch.message.findIndex((row) => row.chatId === op.anchor["after"]) + 1;
+                      : (scratchIndices.get(op.anchor.after) ?? -1) + 1;
             if ("after" in op.anchor && at === 0) return "draft";
             const added = copyJson(op.messages);
             added.forEach(dropInvalidTranslation);
             scratch.message.splice(at, 0, ...added);
+            scratchIndices = indexMessages(scratch.message);
             continue;
         }
         if (!("value" in before)) return "draft";
         if (op.op === "meta" || op.op === "patchMessage") {
-            const target = op.op === "meta" ? scratch : message(scratch, op.id);
+            const target = op.op === "meta" ? scratch : scratchMessage(op.id);
             const id = op.op === "meta" ? "" : op.id;
             if (!target || appended.has(id) || !isPlainObject(before.value)) return "draft";
             const fields = [
@@ -433,7 +458,8 @@ export function decideChatOpsRecovery(
             )
                 return "draft";
             if (!equal(fieldsOf(target, fields), before.value)) notApplied = false;
-            const record = target as unknown as Record<string, unknown>;
+            const updated = op.op === "meta" ? target : { ...target };
+            const record = updated as unknown as Record<string, unknown>;
             for (const key of op.unset ?? []) delete record[key];
             for (const [key, value] of Object.entries(op.set ?? {})) record[key] = copyJson(value);
             if (op.op === "meta") {
@@ -448,24 +474,26 @@ export function decideChatOpsRecovery(
                     for (const name of op.mergeUnset?.[key] ?? []) delete map[name];
                     record[key] = { ...map, ...copyJson(op.merge?.[key] ?? {}) };
                 }
-            }
+            } else writeMessage(op.id, updated as Message);
             touch(id, fields);
             continue;
         }
         if (op.op === "create" || op.op === "replace" || op.op === "delete") return "draft";
         const id = op.op === "setMessage" ? op.message.chatId! : op.op === "remove" ? op.ids[0] : op.id;
         if (appended.has(id)) return "draft";
-        const row = message(scratch, id);
+        const row = scratchMessage(id);
         if (op.op === "remove") {
             if (op.ids.length !== 1 || !validMessage(before.value) || before.value.chatId !== id) return "draft";
             if (!equal(row, before.value)) notApplied = false;
-            scratch.message = scratch.message.filter((row) => row.chatId !== id);
+            // Without an append, later predicates only need membership and values. Keep slots
+            // stable and remove the id from the index so later edits cannot see the removed row.
+            scratchIndices.delete(id);
             touch(id);
         } else if (!row) return "draft";
         else if (op.op === "setText") {
             if (typeof before.value !== "string") return "draft";
             if (row.data !== before.value) notApplied = false;
-            row.data = op.text;
+            writeMessage(id, { ...row, data: op.text });
             touch(id, ["data"]);
         } else if (op.op === "setMessage") {
             if (
@@ -475,24 +503,19 @@ export function decideChatOpsRecovery(
             )
                 return "draft";
             if (!equal(row, before.value)) notApplied = false;
-            scratch.message[scratch.message.indexOf(row)] = copyJson(op.message);
+            writeMessage(id, copyJson(op.message));
             touch(id);
         } else return "draft";
     }
     const landed =
         [...touched].every(([id, fields]) => {
-            const current = id ? message(observed, id) : observed;
-            const final = id ? message(scratch, id) : scratch;
+            const current = id ? observed.message[observedIndices.get(id) ?? -1] : observed;
+            const final = id ? scratchMessage(id) : scratch;
             return fields === null
                 ? equal(current, final)
                 : !!current && !!final && equal(fieldsOf(current, [...fields]), fieldsOf(final, [...fields]));
         }) &&
-        (!append ||
-            [...appended].every(
-                (id) =>
-                    observed.message.findIndex((row) => row.chatId === id) ===
-                    scratch.message.findIndex((row) => row.chatId === id),
-            ));
+        (!append || [...appended].every((id) => observedIndices.get(id) === scratchIndices.get(id)));
     return landed ? "satisfied" : notApplied && !movedOn ? "replay" : "draft";
 }
 
@@ -891,8 +914,12 @@ function applyChatOps(
     const skipped: string[] = [];
     const skippedOps: ChatOp[] = [];
     let refusedHypaV3Data: unknown;
+    const rows = findChat(ref)!.message;
+    const present = new Map<string, DeepReadonly<Message>>();
+    for (const row of rows) {
+        if (row.chatId !== undefined && !present.has(row.chatId)) present.set(row.chatId, row);
+    }
     for (const op of ops) {
-        const present = new Set(findChat(ref)!.message.map((message) => message.chatId));
         if (op.op === "begin") continue;
         if (op.op === "selectCandidate") {
             skipped.push(`${op.op}: ${op.messageId}`);
@@ -904,38 +931,53 @@ function applyChatOps(
             continue;
         }
         if (op.op === "append") {
-            const existing = op.messages.filter((message) => present.has(message.chatId));
+            const existing = op.messages.filter((message) => present.has(message.chatId!));
             if (existing.length > 0) skipped.push(`${op.op}: ${existing.map((message) => message.chatId).join(", ")}`);
-            const messages = op.messages.filter((message) => !present.has(message.chatId));
+            const messages = op.messages.filter((message) => !present.has(message.chatId!));
             // An exact copy already landed, including a retry after a lost save answer.
-            const kept = existing.filter((message) => {
-                const normalized = copyJson(message);
-                dropInvalidTranslation(normalized);
-                return !equal(
-                    normalized,
-                    findChat(ref)!.message.find((row) => row.chatId === message.chatId),
-                );
-            });
+            const kept = new Set(
+                existing.filter((message) => {
+                    const normalized = copyJson(message);
+                    dropInvalidTranslation(normalized);
+                    return !equal(normalized, present.get(message.chatId!));
+                }),
+            );
             if (messages.length > 0) {
                 if ("after" in op.anchor && !present.has(op.anchor.after)) {
                     skipped.push(`${op.op}: ${op.anchor.after}`);
-                    kept.push(...messages);
+                    for (const message of messages) kept.add(message);
                 } else {
+                    const length = rows.length;
+                    const at =
+                        "after" in op.anchor
+                            ? messagePositionOf(ref, op.anchor.after) + 1
+                            : "start" in op.anchor
+                              ? 0
+                              : length;
                     try {
                         appendMessage(ref, messages, { anchor: op.anchor });
                     } catch {
                         skipped.push(`${op.op}: ${messages.map((message) => message.chatId).join(", ")}`);
-                        kept.push(...messages);
+                        for (const message of messages) kept.add(message);
+                    } finally {
+                        // The writer splices normalized copies into the live array and can assign ids.
+                        const end = at + rows.length - length;
+                        for (let index = at; index < end; index++) {
+                            const row = rows[index];
+                            present.set(row.chatId!, row);
+                        }
                     }
                 }
             }
-            if (kept.length > 0)
-                skippedOps.push({ ...op, messages: op.messages.filter((message) => kept.includes(message)) });
+            if (kept.size > 0) skippedOps.push({ ...op, messages: op.messages.filter((message) => kept.has(message)) });
         } else if (op.op === "remove") {
             const ids = op.ids.filter((id) => present.has(id));
             const missing = op.ids.filter((id) => !present.has(id));
             if (missing.length > 0) skipped.push(`${op.op}: ${missing.join(", ")}`);
-            if (ids.length > 0) removeMessagesUnasked(ref, ids, op.retract ? { retract: true } : {});
+            if (ids.length > 0) {
+                removeMessagesUnasked(ref, ids, op.retract ? { retract: true } : {});
+                for (const id of ids) present.delete(id);
+            }
         } else if (op.op === "meta") {
             if (op.memoPins !== undefined) {
                 if (!validRecoveryOp(op, ref.chatId)) throw new Error(language.recoveryDrafts.invalid);
@@ -993,9 +1035,17 @@ function applyChatOps(
                     case "setText":
                         setMessageText(ref, id, op.text);
                         break;
-                    case "setMessage":
-                        replaceMessage(ref, op.message);
+                    case "setMessage": {
+                        // Text, field and translation edits mutate the held row. A whole-row edit
+                        // replaces it in the same slot, preserving the current translation.
+                        const at = messagePositionOf(ref, id);
+                        try {
+                            replaceMessage(ref, op.message);
+                        } finally {
+                            if (at >= 0) present.set(id, rows[at]);
+                        }
                         break;
+                    }
                     case "patchMessage":
                         patchMessage(ref, id, op.set, op.unset);
                         break;
@@ -1102,10 +1152,11 @@ async function keepRecoveryMemory(
     hypaV3Data: unknown,
     retry = false,
     journal = pageDraftJournal(),
+    { existingDrafts, refresh = true }: { existingDrafts?: DraftEntry[]; refresh?: boolean } = {},
 ): Promise<boolean> {
     const target = `${ref.chaId}\u0000${ref.chatId}`;
     const text = JSON.stringify(hypaV3Data);
-    const existing = (await journal.listDrafts()).some((draft) => {
+    const existing = (existingDrafts ?? (await journal.listDrafts())).some((draft) => {
         if (draft.id === entry.id || draft.scope !== "chat" || draft.epoch !== entry.epoch || draft.target !== target) {
             return false;
         }
@@ -1115,22 +1166,33 @@ async function keepRecoveryMemory(
     if (!existing) {
         const held = findChat(ref)?.hypaV3Data;
         if (retry && held !== undefined && sameJson(JSON.stringify(held), text)) return false;
+        const pending: ChatLayerValues["pending"] = {
+            ops: [{ op: { op: "meta", set: { hypaV3Data } } }],
+            baseRevision: heldChatRevision(ref) ?? null,
+            groupId: uuidv4(),
+        };
         const id = await journal.putDraft({
             scope: "chat",
             epoch: entry.epoch,
             target,
             createdAt: entry.createdAt,
-            layers: {
-                pending: {
-                    ops: [{ op: { op: "meta", set: { hypaV3Data } } }],
-                    baseRevision: heldChatRevision(ref) ?? null,
-                    groupId: uuidv4(),
-                },
-            },
+            layers: { pending },
         });
         if (id === null) throw new Error(language.recoveryDrafts.memoryDraftFailed);
+        // This row is only used for deduplication. The final read supplies the stored row and size.
+        existingDrafts?.push({
+            format: JOURNAL_FORMAT,
+            type: "draft",
+            scope: "chat",
+            id,
+            epoch: entry.epoch,
+            target,
+            createdAt: entry.createdAt,
+            layers: { pending: { version: 0, value: pending } },
+            size: 0,
+        });
     }
-    await recoveryDrafts.refresh();
+    if (refresh) await recoveryDrafts.refresh();
     return true;
 }
 
@@ -1544,6 +1606,7 @@ export async function recoverJournal(
                 const revision = heldChatRevision(ref);
                 return { entry: entry as Extract<MutationEntry, { scope: "chat" }>, ref, extra, revision };
             });
+        let existingDrafts: DraftEntry[] | undefined;
         for (const { entry, ref, extra, revision } of candidates) {
             check();
             const context = {
@@ -1587,12 +1650,15 @@ export async function recoverJournal(
                 let kept = true;
                 for (const value of values) {
                     try {
+                        existingDrafts ??= await journal.listDrafts();
+                        check();
                         await keepRecoveryMemory(
                             { id: "", epoch: entry.epoch, createdAt: entry.createdAt },
                             ref,
                             value,
                             false,
                             journal,
+                            { existingDrafts, refresh: false },
                         );
                     } catch (error) {
                         console.warn("[Recovery] Could not keep a replayed chat's HypaV3 memory as a draft", error);

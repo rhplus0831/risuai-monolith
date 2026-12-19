@@ -1142,7 +1142,13 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         keep: ReadonlySet<string>,
         expiredOnly = false,
     ): Promise<number> {
+        return (await prepareEviction(store, keep, expiredOnly))(needed);
+    }
+
+    /** Collects candidates once so repeated admissions can use the remaining bytes without rescanning. */
+    async function prepareEviction(store: IDBObjectStore, keep: ReadonlySet<string>, expiredOnly: boolean) {
         const candidates: { key: string; createdAt: number; size: number }[] = [];
+        let available = 0;
         const time = now();
         const collect = (prefix: string, expiredOnly: boolean) =>
             eachCursor(store.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`)), (cursor) => {
@@ -1150,27 +1156,24 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 const key = String(cursor.primaryKey);
                 if (row && !keep.has(key) && (!expiredOnly || isExpired(row.createdAt, time))) {
                     candidates.push({ key, createdAt: row.createdAt, size: row.size });
+                    available += row.size;
                 }
             });
         await collect(DRAFT_PREFIX, expiredOnly);
         await collect(COMPOSER_PREFIX, true);
         candidates.sort((a, b) => a.createdAt - b.createdAt);
-        const chosen: string[] = [];
-        let freed = 0;
-        for (const candidate of candidates) {
-            if (freed >= needed) {
-                break;
+        let next = 0;
+        return (needed: number): number => {
+            if (available < needed) return 0;
+            let freed = 0;
+            while (freed < needed) {
+                const candidate = candidates[next++];
+                store.delete(candidate.key);
+                freed += candidate.size;
             }
-            chosen.push(candidate.key);
-            freed += candidate.size;
-        }
-        if (freed < needed) {
-            return 0;
-        }
-        for (const key of chosen) {
-            store.delete(key);
-        }
-        return freed;
+            available -= freed;
+            return freed;
+        };
     }
 
     function writeBatch(
@@ -1201,6 +1204,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         createdAt: number;
                     },
                     input.id,
+                    { measure: false },
                 );
                 if (!layersEligible(row)) return { row, eligible: false };
                 return { row: structuredClone(row), eligible: true };
@@ -1313,10 +1317,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         store,
                         preparedRemovals.filter(({ key }) => !replacements.has(key)),
                     );
-                    let total = await totalSize(store);
+                    let total: number | undefined;
                     const answers: WriteOutcome[] = new Array(items.length);
                     const draftAnswers: WriteOutcome[] = [];
                     const protectedDrafts = new Set(captures.map(({ key }) => key));
+                    // This batch only writes mutations and protected drafts, so no new candidates can appear.
+                    let reclaim: Awaited<ReturnType<typeof prepareEviction>> | undefined;
                     for (const { row, key, previous, eligible, blocked } of captures) {
                         if (blocked || !eligible) {
                             draftAnswers.push(blocked ? "skipped" : "ineligible");
@@ -1324,8 +1330,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         }
                         let skipped: SyncReason | null = row.size > MAX_JOURNAL_ENTRY_BYTES ? "tooLarge" : null;
                         if (!skipped) {
+                            total ??= await totalSize(store);
                             const needed = total - (previous?.size ?? 0) + row.size - MAX_JOURNAL_TOTAL_BYTES;
-                            if (needed > 0) total -= await evict(store, needed, protectedDrafts);
+                            if (needed > 0) {
+                                reclaim ??= await prepareEviction(store, protectedDrafts, false);
+                                total -= reclaim(needed);
+                            }
                             if (total - (previous?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) skipped = "budget";
                         }
                         if (skipped) {
@@ -1335,7 +1345,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             continue;
                         }
                         store.put(row, key);
-                        total += row.size - (previous?.size ?? 0);
+                        if (total !== undefined) total += row.size - (previous?.size ?? 0);
                         draftAnswers.push("written");
                     }
                     for (const [key, group] of groups) {
@@ -1380,13 +1390,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             if (row && result.touched.length > 0 && row.size > MAX_JOURNAL_ENTRY_BYTES) {
                                 skipped = "tooLarge";
                             } else if (row && result.touched.length > 0) {
+                                total ??= await totalSize(store);
                                 const after = total - (original?.size ?? 0) + row.size;
                                 if (after > MAX_JOURNAL_TOTAL_BYTES) {
-                                    total -= await evict(
-                                        store,
-                                        after - MAX_JOURNAL_TOTAL_BYTES,
-                                        new Set([key, ...protectedDrafts]),
-                                    );
+                                    reclaim ??= await prepareEviction(store, protectedDrafts, false);
+                                    total -= reclaim(after - MAX_JOURNAL_TOTAL_BYTES);
                                     if (total - (original?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) {
                                         skipped = "budget";
                                     }
@@ -1418,11 +1426,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             for (const { index } of group) answers[index] = "skipped";
                         } else {
                             if (current !== original) {
-                                total -= original?.size ?? 0;
+                                if (total !== undefined) total -= original?.size ?? 0;
                                 if (current) {
                                     if (current.size === 0) current.size = sizeOf(current);
                                     store.put(current, key);
-                                    total += current.size;
+                                    if (total !== undefined) total += current.size;
                                 } else store.delete(key);
                             }
                             for (const removal of deferred) fenceRemoval(removal);
@@ -1533,6 +1541,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     function draftOf(
         entry: ScopedLayers & { epoch: string; target: string; createdAt: number },
         id: string,
+        { measure = true } = {},
     ): ResourceDraft {
         const base = {
             format: JOURNAL_FORMAT,
@@ -1544,7 +1553,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             size: 0,
         };
         const row = { ...base, scope: entry.scope, layers: entry.layers } as ResourceDraft;
-        row.size = sizeOf(row);
+        if (measure) row.size = sizeOf(row);
         return row;
     }
 
@@ -1552,7 +1561,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     async function transfer(other: string): Promise<number> {
         const own = tabId!;
         const time = now();
-        return withDatabase(
+        const { taken, adoptedTargets } = await withDatabase(
             "readwrite",
             async (store) => {
                 const rows: { key: string; row: MutationEntry }[] = [];
@@ -1563,6 +1572,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     }
                 });
                 let taken = 0;
+                const adoptedTargets: string[] = [];
                 for (const { key, row } of rows) {
                     if (isExpired(row.createdAt, time) || !layersEligible(row)) {
                         store.delete(key);
@@ -1578,18 +1588,21 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         const id = mintId();
                         store.put(draftOf(row, id), draftKey(id));
                     } else {
-                        reserved.add(target);
                         const adopted = { ...row, tabId: own, version, layers, updatedAt: time } as MutationEntry;
                         adopted.size = sizeOf(adopted);
                         store.put(adopted, target);
+                        adoptedTargets.push(target);
                     }
                     store.delete(key);
                     taken++;
                 }
-                return taken;
+                return { taken, adoptedTargets };
             },
             openTimeoutMs,
         );
+        // Only committed rows belong to this page's recovery reservation set.
+        for (const target of adoptedTargets) reserved.add(target);
+        return taken;
     }
 
     function adoptOrphans(): Promise<number> {
@@ -1934,9 +1947,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
         if (rows === null) return null;
         const time = now();
-        for (const row of handoffs.values()) if (!isExpired(row.createdAt, time)) rows.push(row.value);
-        for (const row of memoryDrafts.values()) if (!isExpired(row.createdAt, time)) rows.push(row.value);
-        return rows.map((value) => structuredClone(value));
+        for (const row of handoffs.values()) if (!isExpired(row.createdAt, time)) rows.push(structuredClone(row.value));
+        for (const row of memoryDrafts.values())
+            if (!isExpired(row.createdAt, time)) rows.push(structuredClone(row.value));
+        return rows;
     }
 
     async function listDrafts(): Promise<DraftEntry[]> {

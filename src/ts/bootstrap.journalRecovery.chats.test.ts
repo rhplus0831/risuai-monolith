@@ -300,6 +300,56 @@ async function stageChatDraft(current: Awaited<ReturnType<typeof boot>>, ops: Ch
     return draft;
 }
 
+it("applies ordered appends, edits and removals using the current version of each message", async () => {
+    seedChats();
+    const current = await boot();
+    const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+    const added = { chatId: "new", role: "char" as const, data: "Added" };
+    const patched = { ...added, data: "Patched" };
+    const replaced = { ...added, data: "Replaced" };
+    const conflict = { chatId: "n", role: "char" as const, data: "Conflicting content" };
+    const missingAnchor = {
+        op: "append",
+        anchor: { after: "n" },
+        messages: [{ ...added, chatId: "waiting" }],
+    } satisfies ChatOp;
+    const entry = await stageChatDraft(current, [
+        { op: "append", anchor: { after: "m" }, messages: [added] },
+        { op: "patchMessage", id: "new", set: { data: patched.data } },
+        { op: "append", anchor: { end: true }, messages: [patched, conflict] },
+        { op: "setMessage", message: replaced },
+        { op: "append", anchor: { end: true }, messages: [replaced] },
+        { op: "remove", ids: ["n"] },
+        missingAnchor,
+        { op: "append", anchor: { end: true }, messages: [{ ...conflict, data: "Appended again" }] },
+        { op: "setText", id: "n", text: "Edited after reinsertion" },
+    ]);
+
+    expect(await applyRecoveryDraft(entry)).toEqual({
+        skipped: ["append: new, n", "append: new", "append: n"],
+        kept: true,
+    });
+    expect(server.chat("c", "chat")!.data.message.map(({ chatId, data }) => [chatId, data])).toEqual([
+        ["m", "before"],
+        ["new", "Replaced"],
+        ["n", "Edited after reinsertion"],
+    ]);
+    expect(await current.journal.listDrafts()).toMatchObject([
+        {
+            layers: {
+                pending: {
+                    value: {
+                        ops: [
+                            { op: { op: "append", anchor: { end: true }, messages: [conflict] } },
+                            { op: missingAnchor },
+                        ],
+                    },
+                },
+            },
+        },
+    ]);
+});
+
 describe("Apply of memo pins", () => {
     const memo = { text: "Original", createdAt: 1, updatedAt: 1 };
 
