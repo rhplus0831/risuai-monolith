@@ -3119,11 +3119,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             memoryEntries.clear();
             prefixMemoryEntries.clear();
             longTermMemoryEntries.clear();
-            for (const chat of chats) {
-                if (isMemoryEntry(chat)) {
-                    memoryEntries.add(chat);
-                }
-            }
             if (next.prefixMemory && next.prefixMemoryCount > 0) {
                 const count = Math.min(next.prefixMemoryCount, next.chats.length);
                 for (let i = 0; i < count; i++) {
@@ -3132,6 +3127,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 if (next.longTermPrefixMemory && next.chats.length > 0) {
                     longTermMemoryEntries.add(next.chats[0]);
                 }
+            }
+        }
+        for (const chat of chats) {
+            if (isMemoryEntry(chat)) {
+                memoryEntries.add(chat);
             }
         }
         protectedEntries.clear();

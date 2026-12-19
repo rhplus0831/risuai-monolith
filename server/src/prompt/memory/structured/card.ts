@@ -606,9 +606,11 @@ export function pruneCardEvidence<T extends MemoryCard>(
         }
     }
 
+    const nextStable = !useDynamicSlot && keptItems.length === 0 ? "" : card.stable;
     const hasItemFragments = keptFragments?.some((entry) => entry !== undefined) ?? false;
     const next: MemoryCard = {
         ...card,
+        stable: nextStable,
         volatile: nextVolatile,
         items: keptItems,
         excluded: keptExcluded,

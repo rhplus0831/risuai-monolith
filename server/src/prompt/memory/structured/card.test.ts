@@ -1179,5 +1179,25 @@ describe("structured memory card", () => {
         expect(cleared.items).toEqual([]);
         expect(cleared.volatile).toBe("");
         expect(cleared.spend.find(({ lane }) => lane === "evidence")?.spent).toBe(0);
+
+        const singleSlotEvidenceOnly = await spentCard(characters, {
+            maximum: 5000,
+            useDynamicSlot: false,
+            storyDate,
+            lanes: [
+                {
+                    lane: "evidence",
+                    target: 2000,
+                    items: [candidate("evidence", "u1", evidenceLine("u1", "user", "Only excerpt"), 1)],
+                },
+            ],
+        });
+        expect(singleSlotEvidenceOnly.stable).toBe(rule);
+        const clearedSingleSlot = pruneCardEvidence(singleSlotEvidenceOnly, new Set(["u1"]), {
+            useDynamicSlot: false,
+        });
+        expect(clearedSingleSlot.items).toEqual([]);
+        expect(clearedSingleSlot.stable).toBe("");
+        expect(clearedSingleSlot.volatile).toBe("");
     });
 });
