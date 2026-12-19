@@ -112,19 +112,20 @@ deletions leave `longTerm` and preceding lore snapshots untouched without compac
 `longTerm` candidates exceeding the optional budget (`maximum - reservedTokens`) are excluded from pending flush counts
 and token totals across all `loreCacheMode` settings (`off`, `split`, `snapshot`) so un-admittable items cannot loop
 rebuilds; affordable candidates keep normal flush thresholds and TTL expiry, while `intervening_prefix_changed` remains
-snapshot-only with an explicit pre-history `memory` card. If a snapshot `lorebook` `prefixChanged` rebuild shifts tokens
-before history emission without a fresh `coalesce`, assembly calls `retrim` to re-run `yieldBufferedCovered` and
-`trimHistoryToContext` while keeping the decided memory card fixed. Committed `pages#longTerm` character fragments
-record metadata-only `characterLongTerm` (`{ identity, abilityIds }`, never raw text);
-`resolveRetainedCharacterLongTerm` re-verifies live visible `auto` pages against `rawHash` so off-stage characters and
-inactive abilities stay pinned until compaction, while edits, suppressions, deletions, `never`/`always` flips, or zero
-`pages` target invalidate immediately (`longTerm_changed`). Newly matched `identity` or `abilities` on a pinned
-character stage into `volatile` as `#longTermStaged` until the next rebuild. The runner sets the TTL to the main
-connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the
-send's last reply request as `committedAt`, as providers count from there. Character pages split across
-`CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain
-single-line when `useDynamicSlot` is false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in
-[chat pipeline](../chat-pipeline.md#invariants) for mismatch enforcement and the `card.ts` header for layout.
+snapshot-only with an explicit pre-history `memory` card. Pre-history cards ahead of `lorebook`/`memory` format before
+initial selection so a real prefix change reclaims retained lore and `longTerm` space before budget rejection; if a
+later snapshot `prefixChanged` frees lore tokens before history emission without a fresh `coalesce`, assembly calls
+`retrim` (leaving post-merge growth to the final recheck). Committed `pages#longTerm` character fragments record
+metadata-only `characterLongTerm` (`{ identity, abilityIds }`, never raw text); `resolveRetainedCharacterLongTerm`
+re-verifies live visible `auto` pages against `rawHash` so off-stage characters and inactive abilities stay pinned until
+compaction, while edits, suppressions, deletions, `never`/`always` flips, or zero `pages` target invalidate immediately
+(`longTerm_changed`). Newly matched `identity` or `abilities` on a pinned character stage into `volatile` as
+`#longTermStaged` until the next rebuild. The runner sets the TTL to the main connection's
+[assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the send's last
+reply request as `committedAt`, as providers count from there. Character pages split across `CHARACTER_LONG_TERM_SLOTS`,
+`CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain single-line when `useDynamicSlot` is
+false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in [chat pipeline](../chat-pipeline.md#invariants) for
+mismatch enforcement and the `card.ts` header for layout.
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
 keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's

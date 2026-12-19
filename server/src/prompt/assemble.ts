@@ -2371,14 +2371,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryVolatile: OpenAIChat | null = null;
     /** The memory branch that ran, for the report. */
     let memoryRun: MemoryRun | null = null;
-    // Transmission order between the single `lorebook` card and the first `memory` card (when any).
+    // Transmission order between the single `lorebook` card, the first `memory` card, and the first `chat` card.
     let loreTemplateIndex = -1;
     let firstMemoryTemplateIndex = -1;
+    let firstChatTemplateIndex = -1;
     if (promptTemplate) {
         for (let i = 0; i < promptTemplate.length; i++) {
             const item = promptTemplate[i];
             if (item.type === "lorebook" && loreTemplateIndex === -1) loreTemplateIndex = i;
             if (item.type === "memory" && firstMemoryTemplateIndex === -1) firstMemoryTemplateIndex = i;
+            if (item.type === "chat" && firstChatTemplateIndex === -1) firstChatTemplateIndex = i;
         }
     }
     const templateCoordinationEligible =
@@ -2432,15 +2434,56 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         placed.tailTokens = tailTokens;
         return delta;
     };
+    const mergesSystemEntries =
+        db.aiModel.startsWith("gpt") ||
+        db.aiModel.startsWith("claude") ||
+        db.aiModel === "openrouter" ||
+        db.aiModel === "reverse_proxy";
+    const mergedLoreTokens = async (card: readonly OpenAIChat[], tail: OpenAIChat | null): Promise<number> => {
+        const merged: OpenAIChat[] = [];
+        for (const chat of card) {
+            if (blankEntry(chat)) {
+                continue;
+            }
+            const prev = merged.at(-1);
+            if (
+                mergesSystemEntries &&
+                chat.role === "system" &&
+                prev &&
+                prev.role === "system" &&
+                prev.memo === chat.memo &&
+                prev.name === chat.name &&
+                !prev.cachePoint &&
+                !chat.cachePoint
+            ) {
+                merged[merged.length - 1] = { ...prev, content: prev.content + "\n\n" + chat.content };
+            } else {
+                merged.push(chat);
+            }
+        }
+        let total = 0;
+        for (const chat of merged) {
+            total += await tokenizeChat(chat);
+        }
+        if (tail) {
+            total += await tokenizeChat(tail);
+        }
+        return total;
+    };
     /**
      * A reason to rebuild the snapshot's card that shows only after the first template pass. The card
-     * and the tail are placed again from the texts already rendered, and counted again.
+     * and the tail are placed again from the texts already rendered, and counted again. Returns a
+     * non-positive budget adjustment for history trimming: system-entry merging can absorb per-message
+     * framing overhead when entries move from the tail into the card, and actual post-merge overflow is
+     * enforced by the final token recheck.
      */
     const addLoreReason = async (placed: LorePlaced, reason: "memoryRebuilt" | "prefixChanged"): Promise<number> => {
         const snapshot = placed.snapshot;
         if (!snapshot || snapshot.reasons.has(reason)) {
             return 0;
         }
+        const beforeCard = placed.card;
+        const beforeTail = placed.tail;
         snapshot.reasons.add(reason);
         const next = composeLoreSnapshot({
             previous: snapshot.previous,
@@ -2453,276 +2496,18 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         placed.tail = next.tail;
         snapshot.next = next.next;
         unformated.lorebook = next.card;
-        return await recountLore(placed);
-    };
-    let beforeMemory: { chat: OpenAIChat; signature: EntrySignature }[] = [];
-    if (useMemory) {
-        // The entries before the step, for the sources of the copies an algorithm returns.
-        beforeMemory = chats.map((chat) => ({ chat, signature: entrySignature(chat) }));
-        input.stageTimings.stage1Duration = Date.now() - stage1Start;
-        const stage2Start = Date.now();
-        host.stage("memory");
-        const memoryTokenizer = { tokenizeChat };
-        try {
-            if (structuredMemory) {
-                const step = await structuredMemoryStep(host, {
-                    chats,
-                    historyStart,
-                    ms,
-                    greeting: structuredGreeting,
-                    messages: currentChat.message,
-                    sourceGeneration: currentChatGeneration,
-                    continueMessageId: input.continueMessageId,
-                    currentTokens,
-                    maxContextTokens,
-                    tokenizer: memoryTokenizer,
-                    useDynamicSlot: templateHasDynamicSlot,
-                    ...(loreBeforeMemory && loreCardChanged(lorePlaced)
-                        ? { coalescePendingLongTerm: "lore_changed" as const }
-                        : {}),
-                });
-                host.fence();
-                if (step.type === "error") {
-                    return { type: "error", error: step.error };
-                }
-                if (step.type === "alert") {
-                    return { type: "alert", error: step.error, code: step.code };
-                }
-                const { selected } = step;
-                chats = selected.chats;
-                if (selected.prefixMemory && selected.prefixMemoryCount > 0) {
-                    const count = Math.min(selected.prefixMemoryCount, selected.chats.length);
-                    for (let i = 0; i < count; i++) {
-                        prefixMemoryEntries.add(selected.chats[i]);
-                    }
-                    if (selected.longTermPrefixMemory && selected.chats.length > 0) {
-                        longTermMemoryEntries.add(selected.chats[0]);
-                    }
-                }
-                currentTokens = selected.currentTokens;
-                for (const entry of selected.protectedEntries) {
-                    protectedEntries.add(entry);
-                }
-                for (const entry of selected.bufferedCoveredEntries) {
-                    bufferedCoveredEntries.add(entry);
-                    const source = sourceOf.get(entry);
-                    if (source) {
-                        bufferedCoveredSources.add(source);
-                    }
-                }
-                memoryMidTerm = selected.midTerm;
-                memoryVolatile = selected.volatile;
-                memoryTask = step.memoryTask;
-                memoryVectorWarm = step.memoryVectorWarm;
-                memoryPlacement = selected.placement;
-                structuredSelection = selected;
-                memoryCoalesce = step.coalesce;
-                memoryRetrim = step.retrim;
-                memoryManifestMeta = step.manifestMeta;
-                // When `longTerm` precedes `lorebook`, its actual transmitted effect is checked by the
-                // lorebook prefix hash once the `memory` card has been formatted (`case "lorebook"`).
-                memoryReceipt = step.receipt;
-                memoryRun = {
-                    kind: "structuredMemory",
-                    coverage: selected.coverage,
-                    budget: selected.budget.maximum,
-                    budgetReduced: selected.budget.reduced,
-                    manifest: step.manifest,
-                };
-            } else if (memoryAlgorithm === "hypaMemoryV3") {
-                const job = host.memoryJob;
-                const sources =
-                    job.preview && job.tasks ? null : hypaV3Sources(chats, historyStart, greetingSource, ms);
-                const step = await hypaV3Step(host, {
-                    chats,
-                    currentTokens,
-                    maxContextTokens,
-                    room: {
-                        message: durableMessages,
-                        firstMessageDisabled: currentChat.firstMessageDisabled,
-                        hypaV3Data: currentChat.hypaV3Data,
-                    },
-                    tokenizer: memoryTokenizer,
-                    sources,
-                    historyStart,
-                    sourceGeneration:
-                        greetingSource && greetingSource.generation !== currentChatGeneration
-                            ? undefined
-                            : currentChatGeneration,
-                });
-                host.fence();
-                if (step.type === "error") {
-                    return { type: "error", error: step.error };
-                }
-                chats = step.chats;
-                currentTokens = step.currentTokens;
-                for (const entry of step.protectedEntries) {
-                    protectedEntries.add(entry);
-                }
-                memoryTask = step.memoryTask;
-                // The task owns the original history. Isolate only the retained entries before formatting
-                // and editRequest can change them, including their mutable media and thought lists.
-                if (memoryTask) {
-                    chats = chats.map((entry) => {
-                        const source = sourceOf.get(entry);
-                        if (!source) return entry;
-                        const copy = copyHistoryEntry(entry);
-                        sourceOf.set(copy, source);
-                        if (protectedEntries.has(entry)) protectedEntries.add(copy);
-                        return copy;
-                    });
-                }
-                memoryRun = {
-                    kind: "hypaV3",
-                    coverage: step.coverage,
-                    budget: step.budget.memoryTokens,
-                    budgetReduced: step.budget.reduced,
-                    meter: step.meter,
-                };
-
-                currentChat = host.chat();
-            }
-        } finally {
-            host.endMemoryProgress();
+        const rawDelta = await recountLore(placed);
+        if (!mergesSystemEntries) {
+            return Math.min(0, rawDelta);
         }
-        host.stage("preparing");
-        input.stageTimings.stage2Duration = Date.now() - stage2Start;
-        for (const chat of chats) {
-            if (chat.memo === "supaMemory" || chat.memo === "hypaMemory") {
-                memoryEntries.add(chat);
-            }
-        }
-        adoptSources(chats, beforeMemory, sourceOf, messageSourceById);
-    } else {
-        input.stageTimings.stage1Duration = Date.now() - stage1Start;
-        while (currentTokens > maxContextTokens) {
-            if (chats.length <= 1) {
-                return { type: "error", error: TOO_MUCH_TOKEN + "\n\nRequired Tokens: " + currentTokens };
-            }
-            currentTokens -= await tokenizeChat(chats[0]);
-            chats.splice(0, 1);
-        }
-        // The first kept message's memo, or none (a stale one would outlive the trim).
-        host.setLastMemory(chats[0]?.memo);
-        // Blank entries fold into the preceding slot (or headroom), including those after the last slot.
-        let end = 0;
-        let queued = 0;
-        for (const chat of chats) {
-            if (!sourceOf.get(chat)?.empty && ++queued > TRIM_QUEUE_LENGTH) {
-                break;
-            }
-            end++;
-        }
-        trimLedger = { headroom: maxContextTokens - currentTokens, next: chats.slice(0, end) };
-    }
-    const biases: [string, number][] = db.bias.concat(currentChar.bias).map((v) => [
-        parse(v[0].replaceAll("\\n", "\n").replaceAll("\\r", "\r").replaceAll("\\\\", "\\"), {
-            chatRef: chatTarget,
-            chara: currentChar,
-        }),
-        v[1],
-    ]);
-
-    // Render depth-positioned lore once so late memory reselection can re-splice without re-running CBS.
-    const renderedDepthPrompts = depthPrompts.map((depthPrompt) => ({
-        pos: depthPrompt.pos,
-        depth: depthPrompt.depth,
-        chat: {
-            role: depthPrompt.role,
-            content: parse(resolvePosition(depthPrompt.prompt), { chatRef: chatTarget, chara: currentChar }),
-        } as OpenAIChat,
-    }));
-
-    /** The sources of the history-side entries the memory step or the trim left (before formatting). */
-    const assembledSources = new Set<ContextSource>();
-    const memories: OpenAIChat[] = [];
-    const implicitPrefix = new Set<OpenAIChat>();
-    const wrappedMemoryEntries = new WeakSet<OpenAIChat>();
-    const automaticCachePoints = db.automaticCachePoint && !hasCachePoint;
-    let lastHistory: OpenAIChat | undefined;
-    let latestUserHistory: OpenAIChat | undefined;
-    let latestUserSource: ContextSource | undefined;
-    let keptHistory: OpenAIChat[] = [];
-    let keptHistorySources: (ContextSource | undefined)[] = [];
-
-    const rebuildHistoryState = (extractLastChat = false) => {
-        assembledSources.clear();
-        for (const chat of chats) {
-            const source = sourceOf.get(chat);
-            if (source) {
-                assembledSources.add(source);
-            }
-        }
-
-        memories.length = 0;
-
-        lastHistory = chats.at(-1);
-        latestUserHistory = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
-        latestUserSource = latestUserHistory ? sourceOf.get(latestUserHistory) : undefined;
-        // Templates need to keep the same trailing reply that the template-less path sets aside.
-        keptHistory = [latestUserHistory ?? lastHistory, promptTemplate ? lastHistory : undefined].filter(
-            (entry) => entry !== undefined,
-        );
-        keptHistorySources = keptHistory.map((entry) => sourceOf.get(entry));
-        if (extractLastChat && !promptTemplate && lastHistory) {
-            unformated.lastChat.push(lastHistory);
-            chats.pop();
-        }
-
-        unformated.chats = chats
-            .map((v) => {
-                if (v.memo !== "supaMemory" && v.memo !== "hypaMemory") {
-                    if (!protectedEntries.has(v)) {
-                        v.removable = true;
-                    } else {
-                        delete v.removable;
-                    }
-                } else if (supaMemoryCardUsed) {
-                    memories.push(v);
-                    return { role: "system", content: "" } as OpenAIChat;
-                } else if (!wrappedMemoryEntries.has(v)) {
-                    v.content = `<Previous Conversation>${v.content}</Previous Conversation>`;
-                    wrappedMemoryEntries.add(v);
-                }
-                return v;
-            })
-            .filter((v) => v.content.trim() !== "" || (v.multimodals && v.multimodals.length > 0));
-
-        for (const depthPrompt of renderedDepthPrompts) {
-            const depth = depthPrompt.pos === "depth" ? depthPrompt.depth : unformated.chats.length - depthPrompt.depth;
-            unformated.chats.splice(depth, 0, depthPrompt.chat);
-        }
-
-        implicitPrefix.clear();
-        if (promptTemplate && !supaMemoryCardUsed && structuredMemory) {
-            for (const chat of unformated.chats) {
-                if (templateHasDynamicSlot ? prefixMemoryEntries.has(chat) : memoryEntries.has(chat)) {
-                    implicitPrefix.add(chat);
-                }
-            }
-        }
+        const mergedDelta =
+            (await mergedLoreTokens(next.card, next.tail)) - (await mergedLoreTokens(beforeCard, beforeTail));
+        return Math.min(0, rawDelta, mergedDelta);
     };
 
-    rebuildHistoryState(true);
-
-    if (triggerResult) {
-        if (triggerResult.additonalSysPrompt.promptend) {
-            unformated.postEverything.push({ role: "system", content: triggerResult.additonalSysPrompt.promptend });
-        }
-        if (triggerResult.additonalSysPrompt.historyend) {
-            unformated.lastChat.push({ role: "system", content: triggerResult.additonalSysPrompt.historyend });
-        }
-        if (triggerResult.additonalSysPrompt.start) {
-            unformated.lastChat.unshift({ role: "system", content: triggerResult.additonalSysPrompt.start });
-        }
+    if (triggerResult?.additonalSysPrompt.promptend) {
+        unformated.postEverything.push({ role: "system", content: triggerResult.additonalSysPrompt.promptend });
     }
-
-    let formated: OpenAIChat[] = [];
-    const formatOrder = db.formatingOrder ? clone(db.formatingOrder) : db.formatingOrder;
-    if (formatOrder) {
-        formatOrder.push("postEverything");
-    }
-
     // continue chat model
     if (
         input.continue &&
@@ -2733,6 +2518,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     ) {
         unformated.postEverything.push({ role: "system", content: "[Continue the last response]" });
     }
+
+    const implicitPrefix = new Set<OpenAIChat>();
+    const automaticCachePoints = db.automaticCachePoint && !hasCachePoint;
+    let latestUserSource: ContextSource | undefined;
+    let formated: OpenAIChat[] = [];
     /**
      * The index in `formated` the dynamic text (the lore tail, then volatile memory) goes to: where the
      * format pass reached the template's first `dynamic` card. Null without one. Entries placed in front
@@ -2745,11 +2535,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             dynamicAt += change;
         }
     };
-    const mergesSystemEntries =
-        db.aiModel.startsWith("gpt") ||
-        db.aiModel.startsWith("claude") ||
-        db.aiModel === "openrouter" ||
-        db.aiModel === "reverse_proxy";
     const canMergeSystemEntry = (
         last: OpenAIChat | undefined,
         chat: OpenAIChat,
@@ -2921,6 +2706,414 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
     };
 
+    const formatStaticTemplateCard = (card: PromptItem) => {
+        switch (card.type) {
+            case "persona": {
+                const pmt = clone(unformated.personaPrompt);
+                applyPromptBlockRole(pmt, card.role2);
+                innerFormat(pmt, card, true, (content) => content);
+                pushPrompts(pmt);
+                break;
+            }
+            case "description": {
+                const pmt = getDescriptionPrompts(card.role2);
+                innerFormat(pmt, card, true, (content) => content);
+                pushPrompts(pmt);
+                break;
+            }
+            case "authornote": {
+                const pmt = clone(unformated.authorNote);
+                applyPromptBlockRole(pmt, card.role2);
+                innerFormat(pmt, card, true, (content) => content || card.defaultText || "");
+                pushPrompts(pmt);
+                break;
+            }
+            case "postEverything": {
+                pushPrompts(unformated.postEverything);
+                if (usingPromptTemplate && db.promptSettings.postEndInnerFormat) {
+                    pushPrompts([{ role: "system", content: db.promptSettings.postEndInnerFormat }]);
+                }
+                break;
+            }
+            case "plain":
+            case "jailbreak":
+            case "cot": {
+                if (!db.jailbreakToggle && card.type === "jailbreak") {
+                    break;
+                }
+                if (!db.chainOfThought && card.type === "cot") {
+                    break;
+                }
+                const prompt = plainCardPrompt(card);
+                if (promptText && card.type2 !== "globalNote") {
+                    pushPromptInfoBody(prompt.role, prompt.content, promptBodyformatedForChatStore);
+                }
+                pushPrompts([prompt]);
+                break;
+            }
+            case "chatML": {
+                const prompts = parseChatML(card.text, (text) => parse(text));
+                pushPrompts(prompts!);
+                break;
+            }
+            case "dynamic": {
+                // Only the first one marks the place; a later one adds nothing.
+                dynamicAt ??= formated.length;
+                break;
+            }
+            case "cache": {
+                let pointer = formated.length - 1;
+                let depthRemaining = card.depth;
+                while (pointer >= 0) {
+                    if (depthRemaining === 0) {
+                        break;
+                    }
+                    if (formated[pointer].role === card.role || card.role === "all") {
+                        formated[pointer].cachePoint = true;
+                        depthRemaining--;
+                    }
+                    pointer--;
+                }
+                break;
+            }
+        }
+    };
+
+    // Format pre-history static cards ahead of `lorebook`/`memory` once so a real prefix change can
+    // reclaim retained lore and long-term memory space before initial selection checks the budget.
+    let nextTemplateIndex = 0;
+    let preCoalesceReason: MemoryCoalesceReason | undefined;
+    if (promptTemplate && useMemory && structuredMemory) {
+        const beforeChat = (index: number) =>
+            index !== -1 && (firstChatTemplateIndex === -1 || index < firstChatTemplateIndex);
+        const memoryPreHash = () =>
+            lorePrefixHash(
+                prefixEntriesForHash(
+                    formated,
+                    (memoryPrevious?.prefixItems.length ?? 0) === 0 && canMergeLaterStaticSystem(formated.at(-1)),
+                ),
+            );
+        const formatTemplateRange = (start: number, end: number) => {
+            for (let i = start; i < end; i++) {
+                formatStaticTemplateCard(promptTemplate[i]);
+            }
+            nextTemplateIndex = end;
+        };
+        if (
+            memoryBeforeLore &&
+            templateCoordinatedExplicitMemory &&
+            memoryPrevious?.precedingPrefixHash !== undefined &&
+            beforeChat(firstMemoryTemplateIndex)
+        ) {
+            formatTemplateRange(0, firstMemoryTemplateIndex);
+            if (memoryPreHash() !== memoryPrevious.precedingPrefixHash) {
+                memoryPrefixChanged = true;
+                preCoalesceReason = "preceding_prefix_changed";
+                if (lorePlaced?.snapshot?.previous) {
+                    currentTokens += await addLoreReason(lorePlaced, "prefixChanged");
+                }
+            }
+        } else if (
+            !templateMemoryBeforeLore &&
+            beforeChat(loreTemplateIndex) &&
+            (lorePlaced?.snapshot?.previous !== undefined ||
+                (loreBeforeMemory &&
+                    templateCoordinatedExplicitMemory &&
+                    memoryPrevious?.precedingPrefixHash !== undefined))
+        ) {
+            formatTemplateRange(0, loreTemplateIndex);
+            if (lorePlaced?.snapshot) {
+                const prefix = prefixHashBeforeCard(unformated.lorebook, "static");
+                lorePlaced.snapshot.prefix = prefix;
+                if (lorePlaced.snapshot.previous && lorePlaced.snapshot.previous.prefix !== prefix) {
+                    currentTokens += await addLoreReason(lorePlaced, "prefixChanged");
+                    lorePlaced.snapshot.prefix = prefixHashBeforeCard(unformated.lorebook, "static");
+                    if (loreBeforeMemory) {
+                        preCoalesceReason = "preceding_prefix_changed";
+                    }
+                }
+            }
+            pushPrompts(unformated.lorebook);
+            nextTemplateIndex = loreTemplateIndex + 1;
+            if (loreBeforeMemory && !preCoalesceReason && loreCardChanged(lorePlaced)) {
+                preCoalesceReason = "lore_changed";
+            }
+            if (
+                loreBeforeMemory &&
+                templateCoordinatedExplicitMemory &&
+                memoryPrevious?.precedingPrefixHash !== undefined &&
+                beforeChat(firstMemoryTemplateIndex)
+            ) {
+                formatTemplateRange(nextTemplateIndex, firstMemoryTemplateIndex);
+                if (!preCoalesceReason && memoryPreHash() !== memoryPrevious.precedingPrefixHash) {
+                    preCoalesceReason = "intervening_prefix_changed";
+                }
+            }
+        }
+    }
+
+    let beforeMemory: { chat: OpenAIChat; signature: EntrySignature }[] = [];
+    if (useMemory) {
+        // The entries before the step, for the sources of the copies an algorithm returns.
+        beforeMemory = chats.map((chat) => ({ chat, signature: entrySignature(chat) }));
+        input.stageTimings.stage1Duration = Date.now() - stage1Start;
+        const stage2Start = Date.now();
+        host.stage("memory");
+        const memoryTokenizer = { tokenizeChat };
+        try {
+            if (structuredMemory) {
+                const initialCoalesce =
+                    preCoalesceReason ??
+                    (loreBeforeMemory && loreCardChanged(lorePlaced) ? ("lore_changed" as const) : undefined);
+                const step = await structuredMemoryStep(host, {
+                    chats,
+                    historyStart,
+                    ms,
+                    greeting: structuredGreeting,
+                    messages: currentChat.message,
+                    sourceGeneration: currentChatGeneration,
+                    continueMessageId: input.continueMessageId,
+                    currentTokens,
+                    maxContextTokens,
+                    tokenizer: memoryTokenizer,
+                    useDynamicSlot: templateHasDynamicSlot,
+                    ...(initialCoalesce ? { coalescePendingLongTerm: initialCoalesce } : {}),
+                });
+                host.fence();
+                if (step.type === "error") {
+                    return { type: "error", error: step.error };
+                }
+                if (step.type === "alert") {
+                    return { type: "alert", error: step.error, code: step.code };
+                }
+                const { selected } = step;
+                chats = selected.chats;
+                if (selected.prefixMemory && selected.prefixMemoryCount > 0) {
+                    const count = Math.min(selected.prefixMemoryCount, selected.chats.length);
+                    for (let i = 0; i < count; i++) {
+                        prefixMemoryEntries.add(selected.chats[i]);
+                    }
+                    if (selected.longTermPrefixMemory && selected.chats.length > 0) {
+                        longTermMemoryEntries.add(selected.chats[0]);
+                    }
+                }
+                currentTokens = selected.currentTokens;
+                for (const entry of selected.protectedEntries) {
+                    protectedEntries.add(entry);
+                }
+                for (const entry of selected.bufferedCoveredEntries) {
+                    bufferedCoveredEntries.add(entry);
+                    const source = sourceOf.get(entry);
+                    if (source) {
+                        bufferedCoveredSources.add(source);
+                    }
+                }
+                memoryMidTerm = selected.midTerm;
+                memoryVolatile = selected.volatile;
+                memoryTask = step.memoryTask;
+                memoryVectorWarm = step.memoryVectorWarm;
+                memoryPlacement = selected.placement;
+                structuredSelection = selected;
+                memoryCoalesce = step.coalesce;
+                memoryRetrim = step.retrim;
+                memoryManifestMeta = step.manifestMeta;
+                // When `longTerm` precedes `lorebook`, its actual transmitted effect is checked by the
+                // lorebook prefix hash once the `memory` card has been formatted (`case "lorebook"`).
+                memoryReceipt = step.receipt;
+                memoryRun = {
+                    kind: "structuredMemory",
+                    coverage: selected.coverage,
+                    budget: selected.budget.maximum,
+                    budgetReduced: selected.budget.reduced,
+                    manifest: step.manifest,
+                };
+            } else if (memoryAlgorithm === "hypaMemoryV3") {
+                const job = host.memoryJob;
+                const sources =
+                    job.preview && job.tasks ? null : hypaV3Sources(chats, historyStart, greetingSource, ms);
+                const step = await hypaV3Step(host, {
+                    chats,
+                    currentTokens,
+                    maxContextTokens,
+                    room: {
+                        message: durableMessages,
+                        firstMessageDisabled: currentChat.firstMessageDisabled,
+                        hypaV3Data: currentChat.hypaV3Data,
+                    },
+                    tokenizer: memoryTokenizer,
+                    sources,
+                    historyStart,
+                    sourceGeneration:
+                        greetingSource && greetingSource.generation !== currentChatGeneration
+                            ? undefined
+                            : currentChatGeneration,
+                });
+                host.fence();
+                if (step.type === "error") {
+                    return { type: "error", error: step.error };
+                }
+                chats = step.chats;
+                currentTokens = step.currentTokens;
+                for (const entry of step.protectedEntries) {
+                    protectedEntries.add(entry);
+                }
+                memoryTask = step.memoryTask;
+                // The task owns the original history. Isolate only the retained entries before formatting
+                // and editRequest can change them, including their mutable media and thought lists.
+                if (memoryTask) {
+                    chats = chats.map((entry) => {
+                        const source = sourceOf.get(entry);
+                        if (!source) return entry;
+                        const copy = copyHistoryEntry(entry);
+                        sourceOf.set(copy, source);
+                        if (protectedEntries.has(entry)) protectedEntries.add(copy);
+                        return copy;
+                    });
+                }
+                memoryRun = {
+                    kind: "hypaV3",
+                    coverage: step.coverage,
+                    budget: step.budget.memoryTokens,
+                    budgetReduced: step.budget.reduced,
+                    meter: step.meter,
+                };
+
+                currentChat = host.chat();
+            }
+        } finally {
+            host.endMemoryProgress();
+        }
+        host.stage("preparing");
+        input.stageTimings.stage2Duration = Date.now() - stage2Start;
+        for (const chat of chats) {
+            if (chat.memo === "supaMemory" || chat.memo === "hypaMemory") {
+                memoryEntries.add(chat);
+            }
+        }
+        adoptSources(chats, beforeMemory, sourceOf, messageSourceById);
+    } else {
+        input.stageTimings.stage1Duration = Date.now() - stage1Start;
+        while (currentTokens > maxContextTokens) {
+            if (chats.length <= 1) {
+                return { type: "error", error: TOO_MUCH_TOKEN + "\n\nRequired Tokens: " + currentTokens };
+            }
+            currentTokens -= await tokenizeChat(chats[0]);
+            chats.splice(0, 1);
+        }
+        // The first kept message's memo, or none (a stale one would outlive the trim).
+        host.setLastMemory(chats[0]?.memo);
+        // Blank entries fold into the preceding slot (or headroom), including those after the last slot.
+        let end = 0;
+        let queued = 0;
+        for (const chat of chats) {
+            if (!sourceOf.get(chat)?.empty && ++queued > TRIM_QUEUE_LENGTH) {
+                break;
+            }
+            end++;
+        }
+        trimLedger = { headroom: maxContextTokens - currentTokens, next: chats.slice(0, end) };
+    }
+    const biases: [string, number][] = db.bias.concat(currentChar.bias).map((v) => [
+        parse(v[0].replaceAll("\\n", "\n").replaceAll("\\r", "\r").replaceAll("\\\\", "\\"), {
+            chatRef: chatTarget,
+            chara: currentChar,
+        }),
+        v[1],
+    ]);
+
+    // Render depth-positioned lore once so late memory reselection can re-splice without re-running CBS.
+    const renderedDepthPrompts = depthPrompts.map((depthPrompt) => ({
+        pos: depthPrompt.pos,
+        depth: depthPrompt.depth,
+        chat: {
+            role: depthPrompt.role,
+            content: parse(resolvePosition(depthPrompt.prompt), { chatRef: chatTarget, chara: currentChar }),
+        } as OpenAIChat,
+    }));
+
+    /** The sources of the history-side entries the memory step or the trim left (before formatting). */
+    const assembledSources = new Set<ContextSource>();
+    const memories: OpenAIChat[] = [];
+    const wrappedMemoryEntries = new WeakSet<OpenAIChat>();
+    let lastHistory: OpenAIChat | undefined;
+    let latestUserHistory: OpenAIChat | undefined;
+    let keptHistory: OpenAIChat[] = [];
+    let keptHistorySources: (ContextSource | undefined)[] = [];
+
+    const rebuildHistoryState = (extractLastChat = false) => {
+        assembledSources.clear();
+        for (const chat of chats) {
+            const source = sourceOf.get(chat);
+            if (source) {
+                assembledSources.add(source);
+            }
+        }
+
+        memories.length = 0;
+
+        lastHistory = chats.at(-1);
+        latestUserHistory = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
+        latestUserSource = latestUserHistory ? sourceOf.get(latestUserHistory) : undefined;
+        // Templates need to keep the same trailing reply that the template-less path sets aside.
+        keptHistory = [latestUserHistory ?? lastHistory, promptTemplate ? lastHistory : undefined].filter(
+            (entry) => entry !== undefined,
+        );
+        keptHistorySources = keptHistory.map((entry) => sourceOf.get(entry));
+        if (extractLastChat && !promptTemplate && lastHistory) {
+            unformated.lastChat.push(lastHistory);
+            chats.pop();
+        }
+
+        unformated.chats = chats
+            .map((v) => {
+                if (v.memo !== "supaMemory" && v.memo !== "hypaMemory") {
+                    if (!protectedEntries.has(v)) {
+                        v.removable = true;
+                    } else {
+                        delete v.removable;
+                    }
+                } else if (supaMemoryCardUsed) {
+                    memories.push(v);
+                    return { role: "system", content: "" } as OpenAIChat;
+                } else if (!wrappedMemoryEntries.has(v)) {
+                    v.content = `<Previous Conversation>${v.content}</Previous Conversation>`;
+                    wrappedMemoryEntries.add(v);
+                }
+                return v;
+            })
+            .filter((v) => v.content.trim() !== "" || (v.multimodals && v.multimodals.length > 0));
+
+        for (const depthPrompt of renderedDepthPrompts) {
+            const depth = depthPrompt.pos === "depth" ? depthPrompt.depth : unformated.chats.length - depthPrompt.depth;
+            unformated.chats.splice(depth, 0, depthPrompt.chat);
+        }
+
+        implicitPrefix.clear();
+        if (promptTemplate && !supaMemoryCardUsed && structuredMemory) {
+            for (const chat of unformated.chats) {
+                if (templateHasDynamicSlot ? prefixMemoryEntries.has(chat) : memoryEntries.has(chat)) {
+                    implicitPrefix.add(chat);
+                }
+            }
+        }
+    };
+
+    rebuildHistoryState(true);
+
+    if (triggerResult) {
+        if (triggerResult.additonalSysPrompt.historyend) {
+            unformated.lastChat.push({ role: "system", content: triggerResult.additonalSysPrompt.historyend });
+        }
+        if (triggerResult.additonalSysPrompt.start) {
+            unformated.lastChat.unshift({ role: "system", content: triggerResult.additonalSysPrompt.start });
+        }
+    }
+
+    const formatOrder = db.formatingOrder ? clone(db.formatingOrder) : db.formatingOrder;
+    if (formatOrder) {
+        formatOrder.push("postEverything");
+    }
+
     let emittedHistory = false;
     const historySlices = new Map<string, OpenAIChat[]>();
 
@@ -3024,26 +3217,20 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const template = promptTemplate;
         const systemizedEntries = new Map<OpenAIChat, OpenAIChat>();
         const emittedPrefix = new Set<OpenAIChat>();
-        for (const card of template) {
+        for (let cardIndex = nextTemplateIndex; cardIndex < template.length; cardIndex++) {
+            const card = template[cardIndex];
             switch (card.type) {
-                case "persona": {
-                    const pmt = clone(unformated.personaPrompt);
-                    applyPromptBlockRole(pmt, card.role2);
-                    innerFormat(pmt, card, true, (content) => content);
-                    pushPrompts(pmt);
-                    break;
-                }
-                case "description": {
-                    const pmt = getDescriptionPrompts(card.role2);
-                    innerFormat(pmt, card, true, (content) => content);
-                    pushPrompts(pmt);
-                    break;
-                }
-                case "authornote": {
-                    const pmt = clone(unformated.authorNote);
-                    applyPromptBlockRole(pmt, card.role2);
-                    innerFormat(pmt, card, true, (content) => content || card.defaultText || "");
-                    pushPrompts(pmt);
+                case "persona":
+                case "description":
+                case "authornote":
+                case "postEverything":
+                case "plain":
+                case "jailbreak":
+                case "cot":
+                case "chatML":
+                case "dynamic":
+                case "cache": {
+                    formatStaticTemplateCard(card);
                     break;
                 }
                 case "lorebook": {
@@ -3078,34 +3265,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         }
                     }
                     pushPrompts(unformated.lorebook);
-                    break;
-                }
-                case "postEverything": {
-                    pushPrompts(unformated.postEverything);
-                    if (usingPromptTemplate && db.promptSettings.postEndInnerFormat) {
-                        pushPrompts([{ role: "system", content: db.promptSettings.postEndInnerFormat }]);
-                    }
-                    break;
-                }
-                case "plain":
-                case "jailbreak":
-                case "cot": {
-                    if (!db.jailbreakToggle && card.type === "jailbreak") {
-                        continue;
-                    }
-                    if (!db.chainOfThought && card.type === "cot") {
-                        continue;
-                    }
-                    const prompt = plainCardPrompt(card);
-                    if (promptText && card.type2 !== "globalNote") {
-                        pushPromptInfoBody(prompt.role, prompt.content, promptBodyformatedForChatStore);
-                    }
-                    pushPrompts([prompt]);
-                    break;
-                }
-                case "chatML": {
-                    const prompts = parseChatML(card.text, (text) => parse(text));
-                    pushPrompts(prompts!);
                     break;
                 }
                 case "chat": {
@@ -3206,26 +3365,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     applyPromptBlockRole(pmt, card.role2);
                     innerFormat(pmt, card, false, (content) => content);
                     pushPrompts(pmt, "memory");
-                    break;
-                }
-                case "dynamic": {
-                    // Only the first one marks the place; a later one adds nothing.
-                    dynamicAt ??= formated.length;
-                    break;
-                }
-                case "cache": {
-                    let pointer = formated.length - 1;
-                    let depthRemaining = card.depth;
-                    while (pointer >= 0) {
-                        if (depthRemaining === 0) {
-                            break;
-                        }
-                        if (formated[pointer].role === card.role || card.role === "all") {
-                            formated[pointer].cachePoint = true;
-                            depthRemaining--;
-                        }
-                        pointer--;
-                    }
                     break;
                 }
             }

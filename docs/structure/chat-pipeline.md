@@ -333,12 +333,13 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
 - `snapshot` resends the last successful card (`composeLoreSnapshot`): slots keyed by an activation-field hash, off
   entries re-rendered, new entries in the tail. `loreSnapshotReasons` checks `initial`, `expired`, `entryChanged` and
   `overBudget`. `prefixChanged` uses merge-aware trimmed prefix hashing without memory tracking tags and recounts the
-  signed difference. Only sends commit, sharing the clock and assumed cache lifetime with Structured Memory.
-- Coordination uses actual order: when `lorebook` precedes `longTerm`, `loreCardHash` or an intervening prompt change
-  before an explicit pre-history `memory` card coalesces valid, budget-fitting pending `longTerm` items (keeping
-  `lorebook` intact on memory-only or intervening changes). When `longTerm` precedes `lorebook`, only a sent prefix
-  change or expiry rebuilds `lorebook`. If a snapshot `prefixChanged` shifts lore tokens before history emission without
-  a fresh memory `coalesce`, `retrim` re-trims history against the decided memory card.
+  signed difference (non-positive merge-aware deltas feed history trimming; final recheck enforces post-merge growth).
+  Only sends commit, sharing the clock and assumed cache lifetime with Structured Memory.
+- Coordination uses actual order: pre-history cards before `lorebook`/`memory` format ahead of selection so a real
+  prefix change reclaims retained lore and `longTerm` space before budget rejection. When `lorebook` precedes
+  `longTerm`, `loreCardHash` or an intervening change before an explicit pre-history `memory` card coalesces valid
+  pending items without resetting `lorebook`. When `longTerm` precedes `lorebook`, only a sent prefix change or expiry
+  rebuilds `lorebook`. Late lore shrinkage uses `retrim`; final recheck enforces post-merge growth.
 - `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck, bounded
   before the first `dynamic` card even when dynamic text is empty. It marks the last non-blank leading static entry,
   leading Structured Memory `longTerm` prefix before history and `dynamic`, post-memory pre-history/pre-dynamic static
