@@ -332,11 +332,12 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   `dynamicSlotPreferenceMismatch` (skipping utility-bot override templates).
 - `snapshot` resends the last successful card (`composeLoreSnapshot`): slots keyed by an activation-field hash, off
   entries re-rendered, new entries in the tail. `loreSnapshotReasons` checks `initial`, `expired`, `entryChanged` and
-  `overBudget`. `prefixChanged` hashes memory without tracking tags and recounts the signed difference. Only sends
-  commit, sharing the clock and assumed cache lifetime with Structured Memory.
-- Coordination uses actual order: when `lorebook` precedes `longTerm`, `loreCardHash` triggers pending coalescing only
-  if sent bytes change, and a memory rebuild alone keeps `lorebook`. When `longTerm` precedes `lorebook`, only a sent
-  prefix change or expiry rebuilds `lorebook`.
+  `overBudget`. `prefixChanged` uses merge-aware trimmed prefix hashing without memory tracking tags and recounts the
+  signed difference. Only sends commit, sharing the clock and assumed cache lifetime with Structured Memory.
+- Coordination uses actual order: when `lorebook` precedes `longTerm`, `loreCardHash` or an intervening prompt change
+  before an explicit pre-history `memory` card coalesces valid, budget-fitting pending `longTerm` items (keeping
+  `lorebook` intact on memory-only or intervening changes). When `longTerm` precedes `lorebook`, only a sent prefix
+  change or expiry rebuilds `lorebook`.
 - `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck, bounded
   before the first `dynamic` card even when dynamic text is empty. It marks the last non-blank leading static entry,
   leading Structured Memory `longTerm` prefix before history and `dynamic`, post-memory pre-history/pre-dynamic static

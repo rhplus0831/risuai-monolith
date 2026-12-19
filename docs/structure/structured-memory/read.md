@@ -20,10 +20,11 @@
   `stripCardItemTags`.
 - `server/src/prompt/memory/structured/placementState.ts` defines process-local placement metadata, line hashes and
   policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`),
-  including `precedingPrefixHash` when `longTerm` precedes a snapshot `lorebook` card.
+  including `precedingPrefixHash` for an explicit `memory` card before history under snapshot lore coordination.
 - `server/src/prompt/memory/structured/placement.ts`: committed `longTerm` prefix reuse, dynamic-slot `midTerm`
   rendering, lane order stabilization, low-water compaction, and preceding-cache-break coalescing
-  (`coalescePendingLongTerm`, without `flowLowWaterCount` eviction); `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
+  (`coalescePendingLongTerm`, preserving affordable timeline details and `rawBuffer` without `lowWaterRatio` or
+  `flowLowWaterCount` eviction); `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
@@ -241,8 +242,10 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `src/lib/Setting/Pages/MemorySettings.svelte` resolves its maximum with `resolveHypaV3Budget` and lane targets with
   `resolveLaneTargets`, as `readBudget` does, for its lane bar, amounts and timeline strip.
 - [The writer's commit](writer.md#the-writer-task) writes recorded and failed window receipts.
-- A send whose step built the `longTerm` prefix (`longTermRebuilt`) also rebuilds a `snapshot` lorebook card
-  (`memoryRebuilt`, [lore cache](../chat-pipeline.md#invariants)). Previews ignore it.
+- Snapshot lorebook coordination follows actual template order ([lore cache](../chat-pipeline.md#invariants)): a
+  preceding `longTerm` rebuild triggers `prefixChanged` on a trailing `lorebook` only when sent bytes change, while a
+  preceding `lorebook` or intervening prompt change (for an explicit `memory` card before history) coalesces valid,
+  budget-fitting pending `longTerm` items. Previews and OOC ignore it.
 
 ## Invariants
 

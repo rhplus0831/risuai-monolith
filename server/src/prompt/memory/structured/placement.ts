@@ -63,7 +63,7 @@ import {
  *   count low-water mark (`flowLowWaterCount`) so subsequent turns have headroom without 1-by-1 churn.
  */
 
-export type MemoryCoalesceReason = "lore_changed" | "preceding_prefix_changed";
+export type MemoryCoalesceReason = "lore_changed" | "preceding_prefix_changed" | "intervening_prefix_changed";
 
 export type PlacementOptions = {
     previous?: PlacementSnapshot;
@@ -1063,34 +1063,44 @@ export async function buildPlacedMemoryCard(
     let stagedLongTermTokens = 0;
     let newFlowFullCount = 0;
     const stagedFlowFullIds = new Set<string>();
+    const stagedFlowIds = new Set<string>();
+    const stagedNewSlotKeys = new Set<string>();
+    const stagedDeltaSlotKeys = new Set<string>();
+    const stagedNewItemKeys = new Set<string>();
 
+    const maxOptionalTokens = Math.max(0, maximum - reservedTokens);
     if (previous && prevLongTermItems.length > 0 && !longTermInvalidated) {
         for (const lane of spending) {
             if (lane.target <= 0) continue;
             if (lane.lane === "flow" && lane.flow?.timeline) {
                 for (const candidate of lane.flow.full) {
                     if (!isNewlySettledPrefixFlow(candidate)) continue;
+                    const minTokens = candidate.plain
+                        ? Math.min(candidate.tokens, candidate.plain.tokens)
+                        : candidate.tokens;
+                    if (minTokens > maxOptionalTokens) continue;
                     stagedLongTermCount++;
                     stagedLongTermTokens += candidate.tokens;
                     newFlowFullCount++;
                     stagedFlowFullIds.add(candidate.id);
+                    stagedFlowIds.add(candidate.id);
                 }
             } else if (lane.lane === "flow") {
                 for (const candidate of lane.items) {
                     if (!isNewlySettledPrefixFlow(candidate)) continue;
+                    if (candidate.tokens > maxOptionalTokens) continue;
                     stagedLongTermCount++;
                     stagedLongTermTokens += candidate.tokens;
+                    stagedFlowIds.add(candidate.id);
                 }
             } else {
                 for (const candidate of lane.items) {
+                    if (candidate.tokens > maxOptionalTokens) continue;
                     if (candidate.fragments && candidate.fragments.length > 0) {
                         for (const fragment of candidate.fragments) {
                             if (fragment.tier === "longTerm") {
-                                if (
-                                    pinnedLongTermSlotKeys.has(
-                                        fragmentSlotKey(candidate.lane, candidate.id, fragment.key),
-                                    )
-                                ) {
+                                const slotKey = fragmentSlotKey(candidate.lane, candidate.id, fragment.key);
+                                if (pinnedLongTermSlotKeys.has(slotKey)) {
                                     const stagedDelta =
                                         candidate.lane === "pages"
                                             ? countedRetained.get(candidate.id)?.stagedDelta
@@ -1098,11 +1108,13 @@ export async function buildPlacedMemoryCard(
                                     if (stagedDelta) {
                                         stagedLongTermCount++;
                                         stagedLongTermTokens += stagedDelta.tokens;
+                                        stagedDeltaSlotKeys.add(slotKey);
                                     }
                                     continue;
                                 }
                                 stagedLongTermCount++;
                                 stagedLongTermTokens += fragment.tokens;
+                                stagedNewSlotKeys.add(slotKey);
                             }
                         }
                         continue;
@@ -1112,6 +1124,7 @@ export async function buildPlacedMemoryCard(
                         if (matchedLongTermKeys.has(key)) continue;
                         stagedLongTermCount++;
                         stagedLongTermTokens += candidate.tokens;
+                        stagedNewItemKeys.add(key);
                     }
                 }
             }
@@ -1126,16 +1139,19 @@ export async function buildPlacedMemoryCard(
     const hasRetainedOffStageCharacter =
         countedRetained.size > 0 && [...countedRetained.keys()].some((id) => !currentPagesItemById.has(id));
     const coalesceMode = placementOptions?.coalescePendingLongTerm;
+    const coalesceTriggered =
+        coalesceMode === "preceding_prefix_changed" ||
+        (coalesceMode === "lore_changed" && (stagedLongTermCount > 0 || hasRetainedOffStageCharacter)) ||
+        (coalesceMode === "intervening_prefix_changed" && stagedLongTermCount > 0);
     const coalescedFromPreceding =
         policy.coalesceMaintenance &&
-        coalesceMode !== undefined &&
+        coalesceTriggered &&
         !forceRebuild &&
         previous !== undefined &&
         hasPreviousLongTerm &&
         !longTermInvalidated &&
         !longTermFlushDue &&
-        totalFlowCount <= policy.flowHighWaterCount &&
-        (coalesceMode === "preceding_prefix_changed" || stagedLongTermCount > 0 || hasRetainedOffStageCharacter);
+        totalFlowCount <= policy.flowHighWaterCount;
     const canTryLongTermReuse =
         !forceRebuild &&
         !coalescedFromPreceding &&
@@ -1145,8 +1161,7 @@ export async function buildPlacedMemoryCard(
         !longTermFlushDue &&
         totalFlowCount <= policy.flowHighWaterCount;
 
-    let fellBackForBudget = false;
-    if (canTryLongTermReuse) {
+    const tryFastReuse = async (prev: PlacementSnapshot): Promise<PlacedMemoryCard | undefined> => {
         const pinnedOptional = [...pinnedLongTermOptional];
         const pinnedSlotKeys = pinnedLongTermSlotKeys;
         const pinnedKeySet = new Set(pinnedOptional.map(itemPlacementKey));
@@ -1277,7 +1292,7 @@ export async function buildPlacedMemoryCard(
                 const pinnedCount = reserved.length + pinnedOptional.length;
                 const included = stabilizeLaneOrders(
                     [...reserved, ...pinnedOptional, ...admittedDynamic],
-                    previous.laneOrders,
+                    prev.laneOrders,
                     pinnedKeySet,
                 );
 
@@ -1312,9 +1327,9 @@ export async function buildPlacedMemoryCard(
                             placement: buildPlacementSnapshot(
                                 included,
                                 false,
-                                previous.compactionCount,
+                                prev.compactionCount,
                                 now,
-                                previous,
+                                prev,
                                 undefined,
                                 cacheExpiryEstimate,
                                 {
@@ -1342,6 +1357,15 @@ export async function buildPlacedMemoryCard(
                     spend.find((row) => row.lane === popped.lane)!.spent -= popped.tokens;
                 }
             }
+        }
+        return undefined;
+    };
+
+    let fellBackForBudget = false;
+    if (canTryLongTermReuse) {
+        const reused = await tryFastReuse(previous);
+        if (reused) {
+            return reused;
         }
         fellBackForBudget = true;
     }
@@ -1410,9 +1434,10 @@ export async function buildPlacedMemoryCard(
                 (lane.flow?.timeline === true && lane.flow.full.some(hasPrefixContent))),
     );
     const spendBudget = maximum - compactFrameCost;
+    const compactToLowWater = hasPrefixCandidates && !coalescedFromPreceding;
     const lowWaterSpend = spendBudget > 0 ? Math.floor(spendBudget * policy.lowWaterRatio) : 0;
     const lowWaterMax = compactFrameCost + lowWaterSpend;
-    const extensionMaximum = hasPrefixCandidates ? Math.min(spendBudget, lowWaterSpend) : spendBudget;
+    const extensionMaximum = compactToLowWater ? Math.min(spendBudget, lowWaterSpend) : spendBudget;
 
     let {
         included: admitted,
@@ -1425,7 +1450,7 @@ export async function buildPlacedMemoryCard(
     });
 
     const flowEvicted = evictFlowToLowWater && (flowLane?.flow?.full.length ?? 0) > policy.flowLowWaterCount;
-    const flowTrimResult = hasPrefixCandidates
+    const flowTrimResult = compactToLowWater
         ? trimOverflowPrefixFlow(admitted, excluded, spend, compactFrameCost, lowWaterMax)
         : { trimmedAny: false, trimmedItems: [] as LaneItem[] };
     const flowOverflowTrimmed = flowTrimResult.trimmedAny;
@@ -1487,6 +1512,30 @@ export async function buildPlacedMemoryCard(
 
     const hadLongTerm = hasPreviousLongTerm;
     const nextCompactionCount = hadLongTerm ? previous!.compactionCount + 1 : (previous?.compactionCount ?? 0);
+    const prevLongTermHashBySlot = new Map<string, string>();
+    for (const prevItem of prevLongTermItems) {
+        if (prevItem.fragment !== undefined) {
+            prevLongTermHashBySlot.set(
+                fragmentSlotKey(prevItem.lane, prevItem.id, prevItem.fragment),
+                prevItem.rawHash,
+            );
+        }
+    }
+    const hasPromotedStagedItem = (nextPrefixItems: readonly CommittedPrefixItem[]): boolean =>
+        nextPrefixItems.some((item) => {
+            if (item.lane === "flow") {
+                return stagedFlowIds.has(item.id);
+            }
+            if (item.fragment !== undefined) {
+                const slotKey = fragmentSlotKey(item.lane, item.id, item.fragment);
+                if (stagedNewSlotKeys.has(slotKey)) return true;
+                if (stagedDeltaSlotKeys.has(slotKey)) {
+                    return prevLongTermHashBySlot.get(slotKey) !== item.rawHash;
+                }
+                return false;
+            }
+            return stagedNewItemKeys.has(item.key);
+        });
 
     while (included.length > 0) {
         const parts = renderCardParts(included, frame);
@@ -1510,6 +1559,17 @@ export async function buildPlacedMemoryCard(
                     rebuildReason: rebuilt ? rebuildReason : "none",
                 },
             );
+            if (
+                coalescedFromPreceding &&
+                coalesceMode === "intervening_prefix_changed" &&
+                previous !== undefined &&
+                !hasPromotedStagedItem(placement.prefixItems)
+            ) {
+                const reused = await tryFastReuse(previous);
+                if (reused) {
+                    return reused;
+                }
+            }
             return {
                 type: "card",
                 ...parts,
@@ -1534,6 +1594,13 @@ export async function buildPlacedMemoryCard(
         const { id, kind, lane, tokens } = included.pop()!;
         excluded.push({ id, kind, lane, reason: "budget" });
         spend.find((row) => row.lane === lane)!.spent -= tokens;
+    }
+
+    if (coalescedFromPreceding && coalesceMode === "intervening_prefix_changed" && previous !== undefined) {
+        const reused = await tryFastReuse(previous);
+        if (reused) {
+            return reused;
+        }
     }
 
     const emptyPlacement = buildPlacementSnapshot(

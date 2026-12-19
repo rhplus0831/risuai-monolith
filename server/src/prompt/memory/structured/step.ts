@@ -358,7 +358,7 @@ export type { MemoryCoalesceReason };
 export type MemorySelectionSession = {
     selection: MemorySelection;
     /** Re-run placement and trim against the already-retrieved lanes when an earlier cache boundary changed. */
-    coalesce?: (reason: MemoryCoalesceReason) => Promise<MemorySelection>;
+    coalesce?: (reason: MemoryCoalesceReason, tokenDelta?: number) => Promise<MemorySelection>;
 };
 
 export async function selectMemory(
@@ -456,7 +456,10 @@ export async function selectMemoryWithCoalesce(
         useDynamicSlot && policy.enabled && !ttlExpiredCoalesce && previous && targets.pages > 0
             ? resolveRetainedCharacterLongTerm(prepared.reading, previous.prefixItems, retrieved.lanes)
             : undefined;
-    const finalizeSelection = async (coalescePendingLongTerm?: MemoryCoalesceReason): Promise<MemorySelection> => {
+    const finalizeSelection = async (
+        coalescePendingLongTerm?: MemoryCoalesceReason,
+        tokenDelta = 0,
+    ): Promise<MemorySelection> => {
         let rawBuffer = initialRawBuffer;
         let effectiveDropped = initialEffectiveDropped;
         const placementOptions: PlacementOptions = {
@@ -505,7 +508,7 @@ export async function selectMemoryWithCoalesce(
         }
         let placed = cardEntries(card, useDynamicSlot);
 
-        let currentTokens = input.currentTokens;
+        let currentTokens = input.currentTokens + tokenDelta;
         for (const index of effectiveDropped) {
             currentTokens -= rawBuffer.tokenByIndex.get(index) ?? (await tokenizer.tokenizeChat(history[index]));
         }
@@ -723,7 +726,9 @@ export async function selectMemoryWithCoalesce(
         selection.hadPreviousLongTerm === true &&
         !(selection.placement?.longTermRebuilt ?? selection.placement?.rebuilt) &&
         input.placement?.coalescePendingLongTerm === undefined;
-    return canCoalesceLater ? { selection, coalesce: (reason) => finalizeSelection(reason) } : { selection };
+    return canCoalesceLater
+        ? { selection, coalesce: (reason, tokenDelta = 0) => finalizeSelection(reason, tokenDelta) }
+        : { selection };
 }
 
 /**

@@ -140,7 +140,10 @@ export interface PlacementSnapshot {
     rawBufferTrimmed?: boolean;
     /** Pre-send elapsed-time estimate of provider cache expiry (distinct from post-send observed telemetry). */
     cacheExpiryEstimate?: CacheExpiryEstimate;
-    /** Hash of the formatted prompt entries before `longTerm` memory when `longTerm` precedes `lorebook`. */
+    /**
+     * Normalized hash of the formatted prompt entries before an explicit `memory` card (when before
+     * history) under `loreCacheMode: "snapshot"` coordination, in either template order.
+     */
     precedingPrefixHash?: string;
     /** Post-send provider-reported cache usage (distinct from pre-send estimated expiry). */
     observedCache?: ObservedCacheTelemetry;

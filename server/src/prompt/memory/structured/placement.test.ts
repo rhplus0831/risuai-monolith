@@ -2382,3 +2382,116 @@ describe("fast-reuse edge cases and regression guards", () => {
         }
     });
 });
+
+describe("preceding-cache and intervening-prefix coalescing", () => {
+    const base: Partial<PlacementPolicy> = { prefixFlushItems: 8, prefixFlushTokens: 5000, flowLowWaterCount: 2 };
+    const run = (maximum: number, lanes: Lane<LaneCandidate>[], opts?: Parameters<typeof placedCard>[2]) =>
+        placedCard(charTokenizer, { maximum, useDynamicSlot: true, lanes }, { policy: base, now: 1e12, ...opts });
+    const req = (n: number) =>
+        candidate("required", "c", `[m:c] C | overview: ${"c".repeat(n)}`, { tier: "longTerm", reason: "always" });
+    const pg = (id: string, n: number, score = 1) =>
+        candidate("pages", id, `[m:${id}] ${id}: ${"x".repeat(n)}`, { tier: "longTerm", reason: "stage", score });
+    const ev = (i: number, n: number, plainLine?: string, fullLine = `[m:flow:e${i}] T${i}: ${"d".repeat(n)}`) =>
+        ({ id: `e${i}`, order: i - 1, tier: "longTerm", fullLine, ...(plainLine ? { plainLine } : {}) }) as const;
+    const mkL = (r: LaneCandidate, p: LaneCandidate[], f?: Lane<LaneCandidate>, t = 300, pt = t) => [
+        { lane: "required" as const, target: t, items: [r] },
+        ...(f ? [f] : []),
+        { lane: "pages" as const, target: pt, items: p },
+    ];
+    const ids = (c: PlacedMemoryCard) => c.placement?.prefixItems.map((i) => i.id);
+
+    it("preserves affordable timeline details on lore_changed while enforcing hard cap and own compaction", async () => {
+        const lowWater = Math.floor(1000 * DEFAULT_PLACEMENT_POLICY.lowWaterRatio);
+        const [ch, ext] = [req(180), pg("ext", 160)];
+        const core = flowLaneOf([ev(1, 88), ev(2, 88), ev(3, 88), ev(4, 88)], { target: 600, titles: 4 });
+        const lore = (previous?: PlacementSnapshot, o?: Parameters<typeof placedCard>[2]) =>
+            ({ previous, coalescePendingLongTerm: "lore_changed", ...o }) as const;
+        const c1 = await run(1000, mkL(ch, [], core));
+        const c2 = await run(1000, mkL(ch, [ext], core), lore(c1.placement));
+        expect(c2.precedingCacheCoalesced && !c2.placementRebuildDetail?.timelineCompacted).toBe(true);
+        expect(c2.placement).toMatchObject({ rebuilt: true, rebuildReason: "longTerm_flush", prefixFlowCount: 4 });
+        expect(ids(c2)?.includes("ext") && c2.tokens > lowWater && c2.tokens <= 1000).toBe(true);
+
+        // Extension round & key-line restoration rely on extensionMaximum when total tokens sit in (82%, 100%].
+        const p3 = `[m:flow:e3] T3: ${"e".repeat(85)}`;
+        const eFlow = flowLaneOf([ev(1, 95), ev(2, 95), ev(3, 85, p3, `${p3} | Key: ${"k".repeat(70)}`)], {
+            target: 130,
+            titles: 4,
+        });
+        const e1 = await run(1000, mkL(ch, [], eFlow));
+        const e2 = await run(1000, mkL(ch, [ext], eFlow), lore(e1.placement));
+        expect(e2).toMatchObject({ precedingCacheCoalesced: true, placement: { prefixFlowCount: 3 } });
+        expect(e2.stable.includes("| Key:") && e2.tokens > lowWater && e2.tokens <= 1000).toBe(true);
+
+        // Memory-owned rebuilds (prefixFlushItems and forceRebuild) still apply lowWaterRatio compaction.
+        const keep4 = { ...base, flowLowWaterCount: 4 };
+        for (const [o, reason] of [
+            [{ policy: { ...keep4, prefixFlushItems: 1 } }, "longTerm_flush"],
+            [{ policy: keep4, forceRebuild: true }, "forced"],
+        ] as const) {
+            const card = await run(1000, mkL(ch, [ext], core), lore(c1.placement, o));
+            expect(card.precedingCacheCoalesced === undefined && card.placement?.rebuildReason === reason).toBe(true);
+            expect(card.placementRebuildDetail?.timelineCompacted).toBe(true);
+            expect(card.placement?.prefixFlowCount).toBeLessThan(4);
+        }
+
+        // Hard maximum budget cap still holds when coalesced candidates exceed maximum.
+        const capF = flowLaneOf([ev(1, 390), ev(2, 390)], { target: 900, titles: 2 });
+        const cap1 = await run(1600, mkL(req(400), [], capF, 500));
+        const capP = [pg("ben", 120, 0.9), pg("giant", 165, 0.8)];
+        const cap2 = await run(1600, mkL(req(400), capP, capF, 500), lore(cap1.placement));
+        expect(cap2.precedingCacheCoalesced && cap2.tokens <= 1600 && ids(cap2)?.includes("ben")).toBe(true);
+        expect(cap2.excluded).toContainEqual(expect.objectContaining({ id: "giant", lane: "pages", reason: "budget" }));
+    });
+
+    it("promotes budget-fitting staged items on intervening_prefix_changed while staying reused otherwise", async () => {
+        const ch = req(20);
+        const mkLt = (line: string, ab?: string) => ({
+            key: "longTerm" as const,
+            tier: "longTerm" as const,
+            line,
+            slots: ab ? (["identity", "abilities"] as ("identity" | "abilities")[]) : (["identity"] as "identity"[]),
+            tag: "[m:jack#longTerm]",
+            longTermMeta: { identity: true, abilityIds: ab ? [ab] : [] },
+        });
+        const f0 = mkLt("[m:jack#longTerm] Jack | identity: Watchman");
+        const toItem = (f: ReturnType<typeof mkLt>): LaneCandidate => ({
+            ...candidate("pages", "jack", f.line, { tier: "longTerm", reason: "stage" }),
+            slots: { included: f.slots },
+            fragments: [f],
+        });
+        const jack = toItem(f0);
+        const entry = { id: "jack", reason: "stage", fragment: f0, slots: { included: ["identity" as const] } };
+        const pL = (p: LaneCandidate[]) => mkL(ch, p, undefined, 250, 400);
+        const iv = (previous?: PlacementSnapshot, retainedCharacterLongTerm = new Map([["jack", entry]])) =>
+            ({ previous, retainedCharacterLongTerm, coalescePendingLongTerm: "intervening_prefix_changed" }) as const;
+        const t1 = await run(800, pL([jack]));
+        // Empty stage, off-stage retained only, and oversized (> maximum) candidate all stay reused.
+        for (const pages of [[jack], [], [pg("giant", 1200)]]) {
+            const next = await run(800, pL(pages), iv(t1.placement));
+            expect(next.stable === t1.stable && next.precedingCacheCoalesced === undefined).toBe(true);
+            expect(next.placement).toMatchObject({ rebuilt: false, rebuildReason: "none", compactionCount: 0 });
+            expect(ids(next)).toEqual(["c", "jack"]);
+        }
+        // Admissible staged item squeezed out by remaining budget falls back from rebuild to fast reuse.
+        const tightF = flowLaneOf([ev(1, 260)], { target: 350, titles: 1 });
+        const tight1 = await run(620, mkL(ch, [], tightF, 250, 100));
+        const tight2 = await run(620, mkL(ch, [pg("sq", 150)], tightF, 250, 100), iv(tight1.placement, new Map()));
+        expect(tight2.stable === tight1.stable && !tight2.placement?.rebuilt).toBe(true);
+        // Valid staged item promotes (skipping oversized companion), and retained stagedDelta promotes.
+        const promoted = await run(800, pL([jack, pg("ben", 20), pg("giant", 1200)]), iv(t1.placement));
+        expect(promoted).toMatchObject({ precedingCacheCoalesced: true, placement: { rebuilt: true } });
+        expect(ids(promoted)?.includes("ben") && !ids(promoted)?.includes("giant")).toBe(true);
+        const stagedDelta = {
+            key: "longTermStaged" as const,
+            tier: "dynamic" as const,
+            line: "[m:jack#longTermStaged] Jack | ab: Horn",
+            slots: ["abilities" as const],
+            tag: "[m:jack#longTermStaged]",
+        };
+        const rMap = new Map([["jack", { ...entry, stagedDelta }]]);
+        const d = await run(800, pL([toItem(mkLt("[m:jack#longTerm] Jack | ab: Horn", "ab"))]), iv(t1.placement, rMap));
+        expect(d.precedingCacheCoalesced && d.placement?.rebuilt && d.stable.includes("ab: Horn")).toBe(true);
+        expect(d.volatile).not.toContain("#longTermStaged");
+    });
+});

@@ -95,6 +95,10 @@ function makeHarness(arg: {
     maxContext?: number;
     windowTurns?: number;
     stage?: string[];
+    aiModel?: string;
+    loreCacheMode?: "off" | "split" | "snapshot";
+    laneSplit?: "auto" | "manual";
+    firstMessageDisabled?: boolean;
 }) {
     const messages: Entry[] = arg.messages ?? [
         { chatId: "u1", role: "user", data: "m1" },
@@ -117,26 +121,36 @@ function makeHarness(arg: {
     const { host, chat } = contextAssembly({
         messages,
         template: arg.template,
-        promptSettings: { loreCacheMode: "snapshot" },
+        promptSettings: { loreCacheMode: arg.loreCacheMode ?? "snapshot" },
         maxContext: arg.maxContext ?? 8000,
         hypaV3: true,
-        db: { memoryAlgorithmType: "structuredMemory" },
+        db: {
+            memoryAlgorithmType: "structuredMemory",
+            ...(arg.aiModel ? { aiModel: arg.aiModel } : {}),
+        },
         embeddings: { db: {}, redact: (text: string) => text } as unknown as MemoryHost["embeddings"],
     });
+    if (arg.firstMessageDisabled) {
+        chat.firstMessageDisabled = true;
+    }
     const preset = host.db.hypaV3Presets[0];
     preset.settings.memoryTokensRatio = 0.4;
     preset.settings.structured = {
         ...(preset.settings.structured ?? {}),
         windowTurns: arg.windowTurns ?? 1,
         flowKeyLineEvents: 0,
-        laneSplit: "manual",
-        laneTargets: {
-            flow: 1200,
-            pages: 1200,
-            events: 0,
-            evidence: 0,
-            threads: 400,
-        },
+        laneSplit: arg.laneSplit ?? "manual",
+        ...(arg.laneSplit === "auto"
+            ? {}
+            : {
+                  laneTargets: {
+                      flow: 1200,
+                      pages: 1200,
+                      events: 0,
+                      evidence: 0,
+                      threads: 400,
+                  },
+              }),
     };
     chat.scriptstate = { $season: "Fall", $mood: "Calm" };
     const persona = { id: "p", name: "Ari", icon: "", personaPrompt: "" };
@@ -181,10 +195,12 @@ function makeHarness(arg: {
             memoryForceRebuild?: boolean;
             memoryTtlMs?: number;
             skipCommit?: boolean;
+            toolSchemaTokens?: number;
         } = {},
     ) {
         chat.message.at(-1)!.data = lastText;
         now += opts.elapsed ?? 1000;
+        host.toolSchemaTokens = opts.toolSchemaTokens !== undefined ? async () => opts.toolSchemaTokens! : undefined;
         host.lorePlacement = { previous: previousLore, now, ttlMs: opts.loreTtlMs ?? ttlMs };
         host.memoryJob.structuredMemory = {
             ...baseStructured,
@@ -217,6 +233,7 @@ function makeHarness(arg: {
         const report = result.generationInfo.context!;
         expect(report.input).toBe(await countPromptTokens(host.tokenizer, result.formated));
         return {
+            report,
             formated: result.formated,
             texts: result.formated.map((m) => m.content),
             loreCache: report.lore.cache,
@@ -716,5 +733,739 @@ describe("lorebook and structured memory placement coordination", () => {
             ).toEqual(["e3", "e2"]);
             expect(t3.memorySnapshot?.coalescedMaintenance?.reason).toBe("estimated_ttl_expired");
         });
+    });
+});
+
+describe("coordination regression checks", () => {
+    const memoryFirst = [prefixNote, memoryCard, loreCard, beforeLast, dynamic, last];
+    const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
+    const ben = charPage("ben", "Ben", "Harbor pilot", "auto");
+
+    it("sends newly fitting history on the same turn as late reselection", async () => {
+        const oldText = "OLD" + "x".repeat(780);
+        const h = makeHarness({
+            template: memoryFirst,
+            lore: [loreEntry("Mist")],
+            pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
+            stage: ["x"],
+            maxContext: 1300,
+            messages: [
+                { chatId: "u1", role: "user", data: oldText },
+                { chatId: "a1", role: "char", data: "ok" },
+                { chatId: "u2", role: "user", data: "two" },
+                { chatId: "a2", role: "char", data: "reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        await h.send("fog");
+        h.setStage([]);
+        const pinned = await h.send("fog");
+        expect(pinned.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("x");
+        h.chat.scriptstate!.$season = "Cold";
+        const changed = await h.send("fog");
+        const repeated = await h.send("fog");
+        expect(changed.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("x");
+        expect(repeated.texts).toContain(oldText);
+        expect(changed.report.memory?.gapTokens).toBe(0);
+        expect(changed.texts.includes(oldText)).toBe(true);
+    });
+
+    it("preserves affordable timeline details when lore alone changes", async () => {
+        const messages: Entry[] = Array.from({ length: 17 }, (_, i) => ({
+            chatId: "m" + i,
+            role: i % 2 ? "char" : "user",
+            data: "chat" + i,
+        }));
+        const events = Array.from({ length: 4 }, (_, i) =>
+            settledEvent("e" + i, "Details  " + i + " summary", messages, ["m" + i]),
+        );
+        const pre = charPage("pre", "Pre", "p".repeat(430), "auto");
+        const ext = charPage("ext", "Ext", "X".repeat(148), "auto");
+        const run = async (policy?: Partial<PlacementPolicy>) => {
+            const h = makeHarness({
+                template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
+                lore: [loreEntry("Mist")],
+                pages: [ada, pre],
+                stage: ["pre"],
+                events,
+                messages,
+                maxContext: 2700,
+                policy,
+            });
+            await h.send("fog");
+            h.setPages([ada, pre, ext]);
+            h.setStage(["pre", "ext"]);
+            const before = await h.send("fog");
+            expect(before.memoryPlacement?.staged).toBe(true);
+            expect(before.memorySnapshot?.prefixFlowCount).toBe(4);
+            h.setLore([loreEntry("Fog changed")]);
+            const after = await h.send("fog");
+            expect(after.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ext");
+            return after;
+        };
+        const control = await run({ lowWaterRatio: 1 });
+        expect(control.memorySnapshot?.prefixFlowCount).toBe(4);
+        expect(control.report.memory!.tokens).toBeLessThanOrEqual(control.report.memory!.budget!);
+        const actual = await run();
+        expect(actual.memorySnapshot?.prefixFlowCount).toBe(4);
+    });
+
+    it("keeps both prefixes when a variable only adds discarded trailing whitespace", async () => {
+        const h = makeHarness({
+            template: memoryFirst,
+            lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
+            pages: [ada],
+        });
+        await h.send("fog");
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const before = await h.send("rain");
+        expect(before.memoryPlacement?.staged).toBe(true);
+        h.chat.scriptstate!.$season = "Fall ";
+        const after = await h.send("rain");
+        expect(after.texts[0]).toBe(before.texts[0]);
+        expect(after.memoryPlacement?.action).toBe("reused");
+        expect(after.loreCache).not.toHaveProperty("reason");
+        expect(after.texts).toEqual(before.texts);
+    });
+
+    it("uses the cache break between lore and memory to promote pending memory", async () => {
+        const h = makeHarness({
+            template: [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last],
+            lore: [loreEntry("Mist")],
+            pages: [ada],
+        });
+        await h.send("fog");
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const before = await h.send("fog");
+        expect(before.memoryPlacement?.staged).toBe(true);
+        h.chat.scriptstate!.$mood = "Tense";
+        const after = await h.send("fog");
+        expect(after.texts.slice(0, 3)).toEqual(["Fall", "Mist", "Tense"]);
+        expect(after.loreCache).not.toHaveProperty("reason");
+        expect(after.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ben");
+    });
+
+    it("restores newly fitting history with implicit longTerm placement on the same turn", async () => {
+        const oldText = "OLD" + "x".repeat(820);
+        const h = makeHarness({
+            template: [prefixNote, loreCard, beforeLast, dynamic, last],
+            lore: [loreEntry("Mist")],
+            pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
+            stage: ["x"],
+            maxContext: 1300,
+            firstMessageDisabled: true,
+            messages: [
+                { chatId: "u1", role: "user", data: oldText },
+                { chatId: "a1", role: "char", data: "ok" },
+                { chatId: "u2", role: "user", data: "two" },
+                { chatId: "a2", role: "char", data: "reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        await h.send("fog");
+        h.setStage([]);
+        const pinned = await h.send("fog");
+        expect(pinned.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("x");
+        expect(pinned.texts).not.toContain(oldText);
+        expect(pinned.report.memory?.coverage).toBe("gap");
+        expect(pinned.report.memory?.gapTokens).toBeGreaterThan(0);
+
+        h.chat.scriptstate!.$season = "Cold";
+        const changed = await h.send("fog");
+        expect(changed.loreCache?.reason).toBe("prefixChanged");
+        expect(changed.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "forced" });
+        expect(changed.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("x");
+        expect(changed.report.memory?.coverage).toBe("covered");
+        expect(changed.report.memory?.gapTokens).toBe(0);
+        expect(changed.texts.filter((text) => text === oldText)).toHaveLength(1);
+
+        const wrapped = changed.formated.find((entry) => entry.content.includes("Lighthouse keeper"));
+        expect(wrapped?.content.startsWith("<Previous Conversation>")).toBe(true);
+        expect(wrapped?.content.endsWith("</Previous Conversation>")).toBe(true);
+        expect(wrapped?.content.match(/<Previous Conversation>/g)?.length).toBe(1);
+
+        const wrappedIndex = changed.formated.indexOf(wrapped!);
+        expect(changed.texts.slice(wrappedIndex + 1)).toEqual([
+            oldText,
+            "ok",
+            "two",
+            "reply",
+            "Current point: Turn 3.",
+            "fog",
+        ]);
+    });
+
+    it("re-splices depth-positioned lore entries and updates removable flags after late reselection", async () => {
+        const oldText = "OLD" + "x".repeat(820);
+        const h = makeHarness({
+            template: memoryFirst,
+            lore: [
+                loreEntry("Mist"),
+                loreEntry("@@depth 1\nDepth {{getvar::season}}", { alwaysActive: true }),
+                loreEntry("@@reverse_depth 1\nReverse {{getvar::season}}", { alwaysActive: true }),
+            ],
+            pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
+            stage: ["x"],
+            maxContext: 1320,
+            firstMessageDisabled: true,
+            messages: [
+                { chatId: "u1", role: "user", data: oldText },
+                { chatId: "a1", role: "char", data: "ok" },
+                { chatId: "u2", role: "user", data: "two" },
+                { chatId: "a2", role: "char", data: "reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        await h.send("fog");
+        h.setStage([]);
+        const pinned = await h.send("fog");
+        expect(pinned.texts).not.toContain(oldText);
+        expect(pinned.texts.slice(3)).toEqual([
+            "ok",
+            "Depth Fall",
+            "two",
+            "reply",
+            "Reverse Fall",
+            "Current point: Turn 3.",
+            "fog",
+        ]);
+
+        // With extra tool schemas forcing token rechecking, the newly re-included entry must be removable.
+        h.chat.scriptstate!.$season = "Cold";
+        const rechecked = await h.send("fog", { skipCommit: true, toolSchemaTokens: 260 });
+        expect(rechecked.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "forced" });
+        expect(rechecked.loreCache?.reason).toBe("prefixChanged");
+        expect(rechecked.texts.slice(3)).toEqual([
+            "Depth Cold",
+            "ok",
+            "two",
+            "reply",
+            "Reverse Cold",
+            "Current point: Turn 3.",
+            "fog",
+        ]);
+        expect(rechecked.report.memory?.coverage).toBe("gap");
+        expect(rechecked.report.memory?.gapTokens).toBeGreaterThan(0);
+
+        // When it fits, the re-included entry stays intact with removable=true and depth lore shifts to match.
+        const changed = await h.send("fog");
+        expect(changed.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "forced" });
+        expect(changed.loreCache?.reason).toBe("prefixChanged");
+        expect(changed.report.memory?.coverage).toBe("covered");
+        expect(changed.report.memory?.gapTokens).toBe(0);
+        expect(changed.texts.slice(3)).toEqual([
+            oldText,
+            "Depth Cold",
+            "ok",
+            "two",
+            "reply",
+            "Reverse Cold",
+            "Current point: Turn 3.",
+            "fog",
+        ]);
+        expect(changed.formated.find((entry) => entry.content === oldText)?.removable).toBe(true);
+        expect(changed.formated.find((entry) => entry.content === "reply")?.removable).toBeUndefined();
+        expect(changed.formated.find((entry) => entry.content === "fog")?.removable).toBeUndefined();
+    });
+
+    it("drops newly overflowing history on the same turn when late reselection grows the memory card", async () => {
+        const oldText = "OLD" + "x".repeat(710);
+        const small = charPage("small", "Sam", "S".repeat(100), "auto");
+        const big = charPage("big", "Bea", "B".repeat(200), "auto");
+        const h = makeHarness({
+            template: memoryFirst,
+            lore: [loreEntry("Mist")],
+            pages: [ada, small],
+            stage: ["small"],
+            maxContext: 1200,
+            firstMessageDisabled: true,
+            messages: [
+                { chatId: "u1", role: "user", data: oldText },
+                { chatId: "a1", role: "char", data: "ok" },
+                { chatId: "u2", role: "user", data: "two" },
+                { chatId: "a2", role: "char", data: "reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        h.setLaneTargets({ flow: 0, pages: 180, events: 0, evidence: 0, threads: 0 });
+        const t1 = await h.send("fog");
+        expect(t1.texts).toContain(oldText);
+        expect(t1.report.memory?.coverage).toBe("covered");
+        expect(t1.report.memory?.gapTokens).toBe(0);
+
+        // Retain small off-stage so big does not fit into fast-reuse remaining budget while staying below flush threshold.
+        h.setPages([ada, small, big]);
+        h.setStage(["big"]);
+        const before = await h.send("fog");
+        expect(before.memoryPlacement?.action).toBe("reused");
+        expect(before.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("small");
+        expect(before.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("big");
+        expect(before.texts).toContain(oldText);
+        expect(before.report.memory?.coverage).toBe("covered");
+        expect(before.report.memory?.gapTokens).toBe(0);
+
+        // Preceding prefix change triggers late reselection: small is evicted, big is promoted, and oldText overflows.
+        h.chat.scriptstate!.$season = "Cold";
+        const changed = await h.send("fog");
+        expect(changed.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(changed.loreCache?.reason).toBe("prefixChanged");
+        expect(changed.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("big");
+        expect(changed.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("small");
+        expect(changed.texts.join("\n")).toContain("B".repeat(200));
+        expect(changed.texts).not.toContain(oldText);
+        expect(changed.texts.slice(3)).toEqual(["ok", "two", "reply", "Current point: Turn 3.", "fog"]);
+        expect(changed.report.memory?.coverage).toBe("gap");
+        expect(changed.report.memory?.gapTokens).toBeGreaterThan(0);
+
+        const repeated = await h.send("fog");
+        expect(repeated.texts).not.toContain(oldText);
+        expect(repeated.report.memory?.gapTokens).toBe(changed.report.memory?.gapTokens);
+    });
+
+    it("preserves affordable timeline details under auto lane split on lorebook change while keeping memory-owned compaction", async () => {
+        const messages: Entry[] = Array.from({ length: 17 }, (_, i) => ({
+            chatId: "m" + i,
+            role: i % 2 ? "char" : "user",
+            data: "chat" + i,
+        }));
+        const events = Array.from({ length: 4 }, (_, i) =>
+            settledEvent("e" + i, `Event ${i} ${"d".repeat(52)}`, messages, ["m" + i]),
+        );
+        const pre = charPage("pre", "Pre", "p".repeat(195), "auto");
+        const ext = charPage("ext", "Ext", "X".repeat(155), "auto");
+
+        const setup = async (policy?: Partial<PlacementPolicy>) => {
+            const h = makeHarness({
+                template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
+                lore: [loreEntry("Mist")],
+                pages: [ada, pre],
+                stage: ["pre"],
+                events,
+                messages,
+                maxContext: 2700,
+                laneSplit: "auto",
+                policy,
+            });
+            const init = await h.send("fog");
+            expect(init.memorySnapshot?.prefixFlowCount).toBe(4);
+            h.setPages([ada, pre, ext]);
+            h.setStage(["pre", "ext"]);
+            return h;
+        };
+
+        // Lorebook-only change coalesces between 82% and 100% budget without capping timeline extension.
+        const coalescedHarness = await setup();
+        const staged = await coalescedHarness.send("fog");
+        expect(staged.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(staged.memorySnapshot?.prefixFlowCount).toBe(4);
+
+        coalescedHarness.setLore([loreEntry("Fog changed")]);
+        const coalesced = await coalescedHarness.send("fog");
+        const budget = coalesced.report.memory!.budget!;
+        expect(coalesced.loreCache?.reason).toBe("entryChanged");
+        expect(coalesced.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(coalesced.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ext");
+        expect(coalesced.memorySnapshot?.prefixFlowCount).toBe(4);
+        expect(coalesced.report.memory!.tokens).toBeGreaterThan(Math.floor(budget * 0.82));
+        expect(coalesced.report.memory!.tokens).toBeLessThanOrEqual(budget);
+        const flowLane = coalesced.report.memory?.lanes?.find((lane) => lane.lane === "flow");
+        expect(flowLane).toBeDefined();
+        expect(flowLane!.spent).toBeGreaterThan(flowLane!.target);
+        for (let i = 0; i < 4; i++) {
+            expect(coalesced.texts.join("\n")).toContain(`Event ${i}`);
+        }
+
+        // Memory's own flush threshold still compacts via extensionMaximum/lowWaterRatio.
+        const flushHarness = await setup({ prefixFlushItems: 1, flowLowWaterCount: 4 });
+        const flushed = await flushHarness.send("fog");
+        expect(flushed.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(flushed.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ext");
+        expect(flushed.memorySnapshot?.prefixFlowCount).toBeLessThan(4);
+
+        // TTL expiry still compacts timeline details as a memory-owned rebuild.
+        const ttlHarness = await setup({ flowLowWaterCount: 4 });
+        const ttlStaged = await ttlHarness.send("fog");
+        expect(ttlStaged.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        const expired = await ttlHarness.send("fog", { elapsed: 300_001 });
+        expect(expired.loreCache?.reason).toBe("expired");
+        expect(expired.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "ttl_expired" });
+        expect(expired.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ext");
+        expect(expired.memorySnapshot?.prefixFlowCount).toBeLessThan(4);
+    });
+
+    it("keeps lorebook and longTerm reused in loreFirst order when a user prefix only changes outer whitespace", async () => {
+        const h = makeHarness({
+            template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
+            lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
+            pages: [ada],
+        });
+        await h.send("fog");
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const before = await h.send("rain");
+        expect(before.loreCache).not.toHaveProperty("reason");
+        expect(before.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        for (const variant of ["Fall ", " Fall"]) {
+            h.chat.scriptstate!.$season = variant;
+            const after = await h.send("rain");
+            expect(after.texts).toEqual(before.texts);
+            expect(after.loreCache).not.toHaveProperty("reason");
+            expect(after.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+            expect(after.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+            expect(after.report.memory?.coverage).toBe("covered");
+            expect(after.report.memory?.gapTokens).toBe(0);
+        }
+    });
+
+    it("distinguishes discarded leading whitespace from internal merged trailing whitespace before lorebook on a merging model", async () => {
+        const sysPrefixNote: PromptItem = {
+            type: "plain",
+            role: "system",
+            type2: "normal",
+            text: "{{getvar::season}}",
+        };
+        const cora = charPage("cora", "Cora", "Dock pilot", "auto");
+        const h = makeHarness({
+            template: [sysPrefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
+            aiModel: "claude-3-5-sonnet",
+            lore: [loreEntry("Mist")],
+            pages: [ada],
+        });
+        const t1 = await h.send("fog");
+        expect(t1.texts[0]).toBe("Fall\n\nMist");
+
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const staged = await h.send("fog");
+        expect(staged.texts[0]).toBe("Fall\n\nMist");
+        expect(staged.loreCache).not.toHaveProperty("reason");
+        expect(staged.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        // Leading whitespace is trimmed off the merged system entry, so transmitted text stays "Fall\n\nMist".
+        h.chat.scriptstate!.$season = " Fall";
+        const leading = await h.send("fog");
+        expect(leading.texts[0]).toBe("Fall\n\nMist");
+        expect(leading.texts).toEqual(staged.texts);
+        expect(leading.loreCache).not.toHaveProperty("reason");
+        expect(leading.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(leading.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+
+        // Trailing whitespace becomes internal whitespace "Fall \n\nMist" after system merge, so both rebuild.
+        h.chat.scriptstate!.$season = "Fall ";
+        const trailing = await h.send("fog");
+        expect(trailing.texts[0]).toBe("Fall \n\nMist");
+        expect(trailing.loreCache?.reason).toBe("prefixChanged");
+        expect(trailing.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(trailing.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ben");
+        expect(trailing.texts.join("\n")).toContain("Harbor pilot");
+        expect(trailing.report.memory?.coverage).toBe("covered");
+        expect(trailing.report.memory?.gapTokens).toBe(0);
+
+        // Real body change is also detected and promotes newly staged memory.
+        h.setPages([ada, ben, cora]);
+        h.setStage(["ben", "cora"]);
+        const stagedNext = await h.send("fog");
+        expect(stagedNext.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        h.chat.scriptstate!.$season = "Fall  day";
+        const bodyChanged = await h.send("fog");
+        expect(bodyChanged.texts[0]).toBe("Fall  day\n\nMist");
+        expect(bodyChanged.loreCache?.reason).toBe("prefixChanged");
+        expect(bodyChanged.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(bodyChanged.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("cora");
+        expect(bodyChanged.texts.join("\n")).toContain("Dock pilot");
+        expect(bodyChanged.report.memory?.coverage).toBe("covered");
+        expect(bodyChanged.report.memory?.gapTokens).toBe(0);
+    });
+
+    it("distinguishes internal merged whitespace from discarded trailing whitespace across two system cards before memory on a merging model", async () => {
+        const sysPrefixA: PromptItem = {
+            type: "plain",
+            role: "system",
+            type2: "normal",
+            text: "{{getvar::season}}",
+        };
+        const sysPrefixB: PromptItem = {
+            type: "plain",
+            role: "system",
+            type2: "normal",
+            text: "{{getvar::mood}}",
+        };
+        const h = makeHarness({
+            template: [sysPrefixA, sysPrefixB, memoryCard, loreCard, beforeLast, dynamic, last],
+            aiModel: "gpt-4o",
+            lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
+            pages: [ada],
+        });
+        h.chat.scriptstate!.$mood = "Season";
+        const t1 = await h.send("fog");
+        expect(t1.texts[0]).toBe("Fall\n\nSeason");
+
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const staged = await h.send("rain");
+        expect(staged.texts[0]).toBe("Fall\n\nSeason");
+        expect(staged.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(staged.loreCache).not.toHaveProperty("reason");
+
+        // Second card does not merge into the separate memory section, so its trailing space is discarded.
+        h.chat.scriptstate!.$mood = "Season ";
+        const outerTrailing = await h.send("rain");
+        expect(outerTrailing.texts[0]).toBe("Fall\n\nSeason");
+        expect(outerTrailing.texts).toEqual(staged.texts);
+        expect(outerTrailing.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(outerTrailing.loreCache).not.toHaveProperty("reason");
+        expect(outerTrailing.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+
+        // First card merges into the second card, so its trailing space becomes internal "Fall \n\nSeason".
+        h.chat.scriptstate!.$mood = "Season";
+        h.chat.scriptstate!.$season = "Fall ";
+        const internalTrailing = await h.send("rain");
+        expect(internalTrailing.texts[0]).toBe("Fall \n\nSeason");
+        expect(internalTrailing.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(internalTrailing.loreCache?.reason).toBe("prefixChanged");
+        expect(internalTrailing.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ben");
+        expect(internalTrailing.texts.join("\n")).toContain("Harbor pilot");
+        expect(internalTrailing.texts.join("\n")).toContain("Cloud");
+        expect(internalTrailing.report.memory?.coverage).toBe("covered");
+        expect(internalTrailing.report.memory?.gapTokens).toBe(0);
+    });
+
+    it("keeps memory reused on intervening prompt change when no pending item can be promoted", async () => {
+        const template = [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last];
+        const h = makeHarness({
+            template,
+            lore: [loreEntry("Mist")],
+            pages: [ada],
+        });
+        await h.send("fog");
+
+        // No pending items: intervening prompt change keeps both lorebook and memory reused.
+        h.chat.scriptstate!.$mood = "Tense";
+        const noPending = await h.send("fog");
+        expect(noPending.texts.slice(0, 3)).toEqual(["Fall", "Mist", "Tense"]);
+        expect(noPending.loreCache).not.toHaveProperty("reason");
+        expect(noPending.memoryPlacement).toMatchObject({ action: "reused" });
+        expect(noPending.memorySnapshot?.compactionCount).toBe(0);
+        expect(noPending.report.memory?.coverage).toBe("covered");
+        expect(noPending.report.memory?.gapTokens).toBe(0);
+
+        // Only an oversized (> budget) pending page: still stays reused without forcing a rebuild.
+        const oversized = charPage("cora", "Cora", "X".repeat(5000), "auto");
+        h.setPages([ada, oversized]);
+        h.setStage(["cora"]);
+        h.chat.scriptstate!.$mood = "Stormy";
+        const overMax = await h.send("fog");
+        expect(overMax.texts.slice(0, 3)).toEqual(["Fall", "Mist", "Stormy"]);
+        expect(overMax.loreCache).not.toHaveProperty("reason");
+        expect(overMax.memoryPlacement).toMatchObject({ action: "reused" });
+        expect(overMax.memorySnapshot?.compactionCount).toBe(0);
+        expect(overMax.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("cora");
+        expect(overMax.report.memory?.coverage).toBe("covered");
+        expect(overMax.report.memory?.gapTokens).toBe(0);
+
+        // Pending page smaller than maxOptionalTokens yet squeezed out by remaining card budget also stays reused.
+        const pre = charPage("pre", "Pre", "P".repeat(380), "auto");
+        const squeezed = charPage("sq", "Squeezed", "Q".repeat(185), "auto");
+        const tight = makeHarness({
+            template,
+            lore: [loreEntry("Mist")],
+            pages: [ada, pre],
+            stage: ["pre"],
+            maxContext: 1800,
+        });
+        tight.setLaneTargets({ flow: 0, pages: 120, events: 0, evidence: 0, threads: 0 });
+        const tightInit = await tight.send("fog");
+        expect(tightInit.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("pre");
+        tight.setPages([ada, pre, squeezed]);
+        tight.setStage(["pre", "sq"]);
+        tight.chat.scriptstate!.$mood = "Tense";
+        const tightAfter = await tight.send("fog");
+        expect(tightAfter.texts.slice(0, 3)).toEqual(["Fall", "Mist", "Tense"]);
+        expect(tightAfter.loreCache).not.toHaveProperty("reason");
+        expect(tightAfter.memoryPlacement).toMatchObject({ action: "reused" });
+        expect(tightAfter.memorySnapshot?.compactionCount).toBe(0);
+        expect(tightAfter.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("sq");
+        expect(tightAfter.texts.join("\n")).not.toContain("Squeezed");
+        expect(tightAfter.report.memory?.coverage).toBe("covered");
+        expect(tightAfter.report.memory?.gapTokens).toBe(0);
+    });
+
+    it("keeps lorebook and memory reused when an intervening prompt only adds discarded trailing whitespace", async () => {
+        const h = makeHarness({
+            template: [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last],
+            lore: [loreEntry("Mist")],
+            pages: [ada],
+        });
+        await h.send("fog");
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const before = await h.send("fog");
+        expect(before.loreCache).not.toHaveProperty("reason");
+        expect(before.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        h.chat.scriptstate!.$mood = "Calm ";
+        const after = await h.send("fog");
+        expect(after.texts).toEqual(before.texts);
+        expect(after.texts.slice(0, 3)).toEqual(["Fall", "Mist", "Calm"]);
+        expect(after.loreCache).not.toHaveProperty("reason");
+        expect(after.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(after.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+        expect(after.report.memory?.coverage).toBe("covered");
+        expect(after.report.memory?.gapTokens).toBe(0);
+    });
+
+    it.each(["off", "split"] as const)(
+        "does not promote pending memory on intervening prompt change when loreCacheMode is %s",
+        async (loreCacheMode) => {
+            const h = makeHarness({
+                template: [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last],
+                loreCacheMode,
+                lore: [loreEntry("Mist")],
+                pages: [ada],
+            });
+            await h.send("fog");
+            h.setPages([ada, ben]);
+            h.setStage(["ben"]);
+            const before = await h.send("fog");
+            expect(before.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+            h.chat.scriptstate!.$mood = "Tense";
+            const after = await h.send("fog");
+            expect(after.texts).toContain("Tense");
+            expect(after.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+            expect(after.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+            expect(after.report.memory?.coverage).toBe("covered");
+            expect(after.report.memory?.gapTokens).toBe(0);
+            if (loreCacheMode === "off") {
+                expect(after.loreCache).toBeUndefined();
+            } else {
+                expect(after.loreCache?.mode).toBe("split");
+                expect(after.loreCache).not.toHaveProperty("reason");
+            }
+        },
+    );
+
+    it("does not promote pending memory on intervening prompt change with implicit longTerm placement", async () => {
+        const h = makeHarness({
+            template: [prefixNote, loreCard, betweenNote, beforeLast, dynamic, last],
+            lore: [loreEntry("Mist")],
+            pages: [ada],
+        });
+        await h.send("fog");
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const before = await h.send("fog");
+        const loreBytes = JSON.stringify(before.formated[1]);
+        expect(before.loreCache).not.toHaveProperty("reason");
+        expect(before.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        h.chat.scriptstate!.$mood = "Tense";
+        const after = await h.send("fog");
+        expect(after.loreCache).not.toHaveProperty("reason");
+        expect(JSON.stringify(after.formated[1])).toBe(loreBytes);
+        expect(after.texts[2]).toBe("Tense");
+        expect(after.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(after.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+        expect(after.texts.some((text) => text.startsWith("<Previous Conversation>"))).toBe(true);
+        expect(after.report.memory?.coverage).toBe("covered");
+        expect(after.report.memory?.gapTokens).toBe(0);
+    });
+
+    it("skips late coalesce at memory card after history was emitted while keeping history and report consistent", async () => {
+        const h = makeHarness({
+            template: [prefixNote, loreCard, beforeLast, betweenNote, memoryCard, dynamic, last],
+            lore: [loreEntry("Mist")],
+            pages: [ada],
+            firstMessageDisabled: true,
+            messages: [{ chatId: "u2", role: "user", data: "fog" }],
+        });
+        // Turn 1 has no history before memoryCard, so precedingPrefixHash is committed.
+        const t1 = await h.send("fog");
+        expect(t1.loreCache?.mode).toBe("snapshot");
+        expect(t1.memorySnapshot?.precedingPrefixHash).toBeDefined();
+
+        // Turn 2 emits history before memoryCard and changes betweenNote with ben staged: late coalesce must skip.
+        h.chat.message.unshift(
+            { chatId: "u1", role: "user", data: "earlier" },
+            { chatId: "a1", role: "char", data: "reply1" },
+        );
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        h.chat.scriptstate!.$mood = "Tense";
+        const t2 = await h.send("fog");
+        expect(t2.loreCache).not.toHaveProperty("reason");
+        expect(t2.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+        expect(t2.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("ben");
+        expect(t2.texts.slice(0, 5)).toEqual(["Fall", "Mist", "earlier", "reply1", "Tense"]);
+        expect(t2.texts[5]).toContain("Lighthouse keeper");
+        expect(t2.texts[5]).not.toContain("Harbor pilot");
+        expect(t2.texts.at(-1)).toBe("fog");
+        expect(t2.report.memory?.coverage).toBe("covered");
+        expect(t2.report.memory?.gapTokens).toBe(0);
+    });
+
+    it("preserves pre-chat coalescing and own memory rebuilds when chat precedes memory", async () => {
+        const cora = charPage("cora", "Cora", "Dock pilot", "auto");
+        const h = makeHarness({
+            template: [prefixNote, loreCard, beforeLast, memoryCard, dynamic, last],
+            lore: [loreEntry("Mist", { id: "mist" })],
+            pages: [ada],
+        });
+        const t1 = await h.send("fog");
+        expect(t1.loreCache?.mode).toBe("snapshot");
+        expect(t1.loreCache?.reason).toBe("initial");
+        expect(t1.memoryPlacement?.action).toBe("initial");
+
+        // Pre-chat coalesce via lorebook body change (pre-loop loreCardChanged).
+        h.setPages([ada, ben]);
+        h.setStage(["ben"]);
+        const stagedBen = await h.send("fog");
+        expect(stagedBen.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        h.setLore([loreEntry("Dense Mist", { id: "mist-2" })]);
+        const onLoreChange = await h.send("fog");
+        expect(onLoreChange.loreCache?.reason).toBe("entryChanged");
+        expect(onLoreChange.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(onLoreChange.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ben");
+        expect(onLoreChange.texts.join("\n").match(/Harbor pilot/g)?.length ?? 0).toBe(1);
+        expect(onLoreChange.report.memory?.coverage).toBe("covered");
+        expect(onLoreChange.report.memory?.gapTokens).toBe(0);
+
+        // Pre-chat coalesce via preceding prefix change before loreCard (case "lorebook" runs before case "chat").
+        h.setPages([ada, ben, cora]);
+        h.setStage(["ben", "cora"]);
+        const stagedCora = await h.send("fog");
+        expect(stagedCora.memoryPlacement).toMatchObject({ action: "reused", staged: true });
+
+        h.chat.scriptstate!.$season = "Winter";
+        const onPrefixChange = await h.send("fog");
+        expect(onPrefixChange.loreCache?.reason).toBe("prefixChanged");
+        expect(onPrefixChange.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+        expect(onPrefixChange.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("cora");
+        expect(onPrefixChange.texts[0]).toBe("Winter");
+        expect(onPrefixChange.texts.join("\n").match(/Dock pilot/g)?.length ?? 0).toBe(1);
+        expect(onPrefixChange.report.memory?.coverage).toBe("covered");
+        expect(onPrefixChange.report.memory?.gapTokens).toBe(0);
+
+        // Memory's own rebuild on longTerm_changed still works while keeping front lorebook reused.
+        h.setPages([charPage("ada", "Ada", "Harbor master", "always"), ben, cora]);
+        const onOwnChange = await h.send("fog");
+        expect(onOwnChange.loreCache).not.toHaveProperty("reason");
+        expect(onOwnChange.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_changed" });
+        expect(onOwnChange.texts.join("\n")).toContain("Harbor master");
+        expect(onOwnChange.texts.join("\n")).not.toContain("Lighthouse keeper");
+        expect(onOwnChange.report.memory?.coverage).toBe("covered");
+        expect(onOwnChange.report.memory?.gapTokens).toBe(0);
+
+        // Memory's own TTL expiry rebuild still works alongside lorebook expiry.
+        const onExpiry = await h.send("fog", { elapsed: 300_001 });
+        expect(onExpiry.loreCache?.reason).toBe("expired");
+        expect(onExpiry.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "ttl_expired" });
+        expect(onExpiry.report.memory?.coverage).toBe("covered");
+        expect(onExpiry.report.memory?.gapTokens).toBe(0);
     });
 });

@@ -738,7 +738,7 @@ type StructuredMemoryStepResult =
           selected: MemorySelected;
           manifest: MemorySendManifest;
           manifestMeta: StructuredMemoryManifestMeta;
-          coalesce?: (reason: MemoryCoalesceReason) => Promise<MemorySelection>;
+          coalesce?: (reason: MemoryCoalesceReason, tokenDelta?: number) => Promise<MemorySelection>;
           memoryTask?: { input: StructuredMemoryTaskInput; due: boolean };
           memoryVectorWarm?: MemoryTaskBase;
           receipt?: MemoryReceipt;
@@ -2355,7 +2355,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryVectorWarm: MemoryTaskBase | undefined;
     let memoryPlacement: PlacementSnapshot | undefined;
     let structuredSelection: MemorySelected | undefined;
-    let memoryCoalesce: ((reason: MemoryCoalesceReason) => Promise<MemorySelection>) | undefined;
+    let memoryCoalesce: ((reason: MemoryCoalesceReason, tokenDelta?: number) => Promise<MemorySelection>) | undefined;
     let memoryManifestMeta: StructuredMemoryManifestMeta | undefined;
     let memoryPrecedingPrefixHash: string | undefined;
     let memoryPrefixChanged = false;
@@ -2378,22 +2378,15 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             if (item.type === "memory" && firstMemoryTemplateIndex === -1) firstMemoryTemplateIndex = i;
         }
     }
+    const templateCoordinationEligible =
+        lorePlaced?.snapshot !== undefined && useMemory && structuredMemory && templateHasDynamicSlot;
+    const templateCoordinatedExplicitMemory =
+        templateCoordinationEligible && !host.memoryJob.preview && !input.ooc && firstMemoryTemplateIndex !== -1;
     const templateMemoryBeforeLore =
-        lorePlaced?.snapshot !== undefined &&
-        useMemory &&
-        structuredMemory &&
-        templateHasDynamicSlot &&
-        firstMemoryTemplateIndex !== -1 &&
-        firstMemoryTemplateIndex < loreTemplateIndex;
+        templateCoordinationEligible && firstMemoryTemplateIndex !== -1 && firstMemoryTemplateIndex < loreTemplateIndex;
     const memoryPrevious = host.memoryJob.structuredMemory.placement?.previous;
     const coordinatedPlacement =
-        lorePlaced?.snapshot !== undefined &&
-        useMemory &&
-        structuredMemory &&
-        templateHasDynamicSlot &&
-        !host.memoryJob.preview &&
-        !input.ooc &&
-        memoryPrevious !== undefined;
+        templateCoordinationEligible && !host.memoryJob.preview && !input.ooc && memoryPrevious !== undefined;
     const memoryBeforeLore = coordinatedPlacement && templateMemoryBeforeLore;
     const loreBeforeMemory = coordinatedPlacement && !templateMemoryBeforeLore;
     const sameLoreSlots = (prevSlots: readonly LoreSlot[], nextSlots: readonly LoreSlot[]) =>
@@ -2416,7 +2409,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
      * the `lorebook` section and the trim headroom by the difference. The difference has either sign:
      * entries that leave the tail for the card each add a message's overhead.
      */
-    const recountLore = async (placed: LorePlaced) => {
+    const recountLore = async (placed: LorePlaced): Promise<number> => {
         let cardTokens = 0;
         for (const chat of placed.card) {
             cardTokens += await tokenizeChat(chat);
@@ -2434,15 +2427,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         placed.cardTokens = cardTokens;
         placed.retainedTokens = retainedTokens;
         placed.tailTokens = tailTokens;
+        return delta;
     };
     /**
      * A reason to rebuild the snapshot's card that shows only after the first template pass. The card
      * and the tail are placed again from the texts already rendered, and counted again.
      */
-    const addLoreReason = async (placed: LorePlaced, reason: "memoryRebuilt" | "prefixChanged") => {
+    const addLoreReason = async (placed: LorePlaced, reason: "memoryRebuilt" | "prefixChanged"): Promise<number> => {
         const snapshot = placed.snapshot;
         if (!snapshot || snapshot.reasons.has(reason)) {
-            return;
+            return 0;
         }
         snapshot.reasons.add(reason);
         const next = composeLoreSnapshot({
@@ -2456,11 +2450,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         placed.tail = next.tail;
         snapshot.next = next.next;
         unformated.lorebook = next.card;
-        await recountLore(placed);
+        return await recountLore(placed);
     };
+    let beforeMemory: { chat: OpenAIChat; signature: EntrySignature }[] = [];
     if (useMemory) {
         // The entries before the step, for the sources of the copies an algorithm returns.
-        const beforeMemory = chats.map((chat) => ({ chat, signature: entrySignature(chat) }));
+        beforeMemory = chats.map((chat) => ({ chat, signature: entrySignature(chat) }));
         input.stageTimings.stage1Duration = Date.now() - stage1Start;
         const stage2Start = Date.now();
         host.stage("memory");
@@ -2616,15 +2611,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
         trimLedger = { headroom: maxContextTokens - currentTokens, next: chats.slice(0, end) };
     }
-    /** The sources of the history-side entries the memory step or the trim left (before formatting). */
-    const assembledSources = new Set<ContextSource>();
-    for (const chat of chats) {
-        const source = sourceOf.get(chat);
-        if (source) {
-            assembledSources.add(source);
-        }
-    }
-
     const biases: [string, number][] = db.bias.concat(currentChar.bias).map((v) => [
         parse(v[0].replaceAll("\\n", "\n").replaceAll("\\r", "\r").replaceAll("\\\\", "\\"), {
             chatRef: chatTarget,
@@ -2633,46 +2619,87 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         v[1],
     ]);
 
-    const memories: OpenAIChat[] = [];
-
-    const lastHistory = chats.at(-1);
-    const latestUserHistory = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
-    const latestUserSource = latestUserHistory ? sourceOf.get(latestUserHistory) : undefined;
-    const automaticCachePoints = db.automaticCachePoint && !hasCachePoint;
-    // Templates need to keep the same trailing reply that the template-less path sets aside.
-    const keptHistory = [latestUserHistory ?? lastHistory, promptTemplate ? lastHistory : undefined].filter(
-        (entry) => entry !== undefined,
-    );
-    const keptHistorySources = keptHistory.map((entry) => sourceOf.get(entry));
-    if (!promptTemplate && lastHistory) {
-        unformated.lastChat.push(lastHistory);
-        chats.pop();
-    }
-
-    unformated.chats = chats
-        .map((v) => {
-            if (v.memo !== "supaMemory" && v.memo !== "hypaMemory") {
-                if (!protectedEntries.has(v)) {
-                    v.removable = true;
-                }
-            } else if (supaMemoryCardUsed) {
-                memories.push(v);
-                return { role: "system", content: "" } as OpenAIChat;
-            } else {
-                v.content = `<Previous Conversation>${v.content}</Previous Conversation>`;
-            }
-            return v;
-        })
-        .filter((v) => v.content.trim() !== "" || (v.multimodals && v.multimodals.length > 0));
-
-    for (const depthPrompt of depthPrompts) {
-        const chat: OpenAIChat = {
+    // Render depth-positioned lore once so late memory reselection can re-splice without re-running CBS.
+    const renderedDepthPrompts = depthPrompts.map((depthPrompt) => ({
+        pos: depthPrompt.pos,
+        depth: depthPrompt.depth,
+        chat: {
             role: depthPrompt.role,
             content: parse(resolvePosition(depthPrompt.prompt), { chatRef: chatTarget, chara: currentChar }),
-        };
-        const depth = depthPrompt.pos === "depth" ? depthPrompt.depth : unformated.chats.length - depthPrompt.depth;
-        unformated.chats.splice(depth, 0, chat);
-    }
+        } as OpenAIChat,
+    }));
+
+    /** The sources of the history-side entries the memory step or the trim left (before formatting). */
+    const assembledSources = new Set<ContextSource>();
+    const memories: OpenAIChat[] = [];
+    const implicitPrefix = new Set<OpenAIChat>();
+    const wrappedMemoryEntries = new WeakSet<OpenAIChat>();
+    const automaticCachePoints = db.automaticCachePoint && !hasCachePoint;
+    let lastHistory: OpenAIChat | undefined;
+    let latestUserHistory: OpenAIChat | undefined;
+    let latestUserSource: ContextSource | undefined;
+    let keptHistory: OpenAIChat[] = [];
+    let keptHistorySources: (ContextSource | undefined)[] = [];
+
+    const rebuildHistoryState = (extractLastChat = false) => {
+        assembledSources.clear();
+        for (const chat of chats) {
+            const source = sourceOf.get(chat);
+            if (source) {
+                assembledSources.add(source);
+            }
+        }
+
+        memories.length = 0;
+
+        lastHistory = chats.at(-1);
+        latestUserHistory = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
+        latestUserSource = latestUserHistory ? sourceOf.get(latestUserHistory) : undefined;
+        // Templates need to keep the same trailing reply that the template-less path sets aside.
+        keptHistory = [latestUserHistory ?? lastHistory, promptTemplate ? lastHistory : undefined].filter(
+            (entry) => entry !== undefined,
+        );
+        keptHistorySources = keptHistory.map((entry) => sourceOf.get(entry));
+        if (extractLastChat && !promptTemplate && lastHistory) {
+            unformated.lastChat.push(lastHistory);
+            chats.pop();
+        }
+
+        unformated.chats = chats
+            .map((v) => {
+                if (v.memo !== "supaMemory" && v.memo !== "hypaMemory") {
+                    if (!protectedEntries.has(v)) {
+                        v.removable = true;
+                    } else {
+                        delete v.removable;
+                    }
+                } else if (supaMemoryCardUsed) {
+                    memories.push(v);
+                    return { role: "system", content: "" } as OpenAIChat;
+                } else if (!wrappedMemoryEntries.has(v)) {
+                    v.content = `<Previous Conversation>${v.content}</Previous Conversation>`;
+                    wrappedMemoryEntries.add(v);
+                }
+                return v;
+            })
+            .filter((v) => v.content.trim() !== "" || (v.multimodals && v.multimodals.length > 0));
+
+        for (const depthPrompt of renderedDepthPrompts) {
+            const depth = depthPrompt.pos === "depth" ? depthPrompt.depth : unformated.chats.length - depthPrompt.depth;
+            unformated.chats.splice(depth, 0, depthPrompt.chat);
+        }
+
+        implicitPrefix.clear();
+        if (promptTemplate && !supaMemoryCardUsed && structuredMemory) {
+            for (const chat of unformated.chats) {
+                if (templateHasDynamicSlot ? prefixMemoryEntries.has(chat) : memoryEntries.has(chat)) {
+                    implicitPrefix.add(chat);
+                }
+            }
+        }
+    };
+
+    rebuildHistoryState(true);
 
     if (triggerResult) {
         if (triggerResult.additonalSysPrompt.promptend) {
@@ -2702,14 +2729,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     ) {
         unformated.postEverything.push({ role: "system", content: "[Continue the last response]" });
     }
-
-    const implicitPrefix = new Set(
-        promptTemplate && !supaMemoryCardUsed && structuredMemory
-            ? unformated.chats.filter((chat) =>
-                  templateHasDynamicSlot ? prefixMemoryEntries.has(chat) : memoryEntries.has(chat),
-              )
-            : [],
-    );
     /**
      * The index in `formated` the dynamic text (the lore tail, then volatile memory) goes to: where the
      * format pass reached the template's first `dynamic` card. Null without one. Entries placed in front
@@ -2722,41 +2741,86 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             dynamicAt += change;
         }
     };
+    const mergesSystemEntries =
+        db.aiModel.startsWith("gpt") ||
+        db.aiModel.startsWith("claude") ||
+        db.aiModel === "openrouter" ||
+        db.aiModel === "reverse_proxy";
+    const canMergeSystemEntry = (
+        last: OpenAIChat | undefined,
+        chat: OpenAIChat,
+        chatSection: PromptSection,
+    ): last is OpenAIChat =>
+        Boolean(
+            mergesSystemEntries &&
+            chat.role === "system" &&
+            last &&
+            last.role === "system" &&
+            last.memo === chat.memo &&
+            last.name === chat.name &&
+            entrySections.get(last) === chatSection &&
+            !last.cachePoint &&
+            !chat.cachePoint &&
+            !(chatSection === "history" && automaticCachePoints) &&
+            longTermMemoryEntries.has(last) === longTermMemoryEntries.has(chat) &&
+            !implicitPrefix.has(chat) &&
+            !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource)) &&
+            // Entries on the two sides of a `dynamic` card stay apart, with or without dynamic text.
+            formated.length !== dynamicAt,
+        );
+    /**
+     * Conservative check when the current card has no non-blank entries yet: a later static system
+     * card could still merge into `last`, keeping `last`'s trailing whitespace as internal text.
+     */
+    const canMergeLaterStaticSystem = (last: OpenAIChat | undefined): boolean =>
+        Boolean(
+            mergesSystemEntries &&
+            last &&
+            last.role === "system" &&
+            entrySections.get(last) === "static" &&
+            !last.cachePoint &&
+            formated.length !== dynamicAt,
+        );
+    /**
+     * Normalizes formatted prefix entries the way assembly transmits them: final trimming strips
+     * outer whitespace on sealed entries (and leading whitespace on `last`), while preserving
+     * `last`'s trailing whitespace when the next entry can merge into it via `"\n\n"`. Internal
+     * memory tracking tags are stripped after trimming, matching `formated.map(trim)` -> `takeItemTags`.
+     */
+    const prefixEntriesForHash = (
+        entries: readonly OpenAIChat[],
+        preserveLastTrailing: boolean,
+    ): Pick<OpenAIChat, "role" | "content">[] =>
+        entries.map((entry, index) => {
+            const isLast = index === entries.length - 1;
+            const trimmed = isLast && preserveLastTrailing ? entry.content.trimStart() : entry.content.trim();
+            const content = entrySections.get(entry) === "memory" ? stripCardItemTags(trimmed) : trimmed;
+            return { role: entry.role, content };
+        });
+    const prefixHashBeforeCard = (entries: readonly OpenAIChat[], section: PromptSection): string => {
+        const firstEntry = entries.find((chat) => !blankEntry(chat));
+        const last = formated.at(-1);
+        const preserveLastTrailing = firstEntry
+            ? canMergeSystemEntry(last, firstEntry, memoryEntries.has(firstEntry) ? "memory" : section)
+            : canMergeLaterStaticSystem(last);
+        return lorePrefixHash(prefixEntriesForHash(formated, preserveLastTrailing));
+    };
     /** The entries `pushPrompts` made by merging, which only `formated` holds. */
     const mergedEntries = new Set<OpenAIChat>();
     function pushPrompts(cha: OpenAIChat[], section: PromptSection = "static") {
         for (const chat of cha) {
-            if (!chat.content.trim() && !(chat.multimodals && chat.multimodals.length > 0)) {
+            if (blankEntry(chat)) {
                 continue;
             }
             const chatSection = memoryEntries.has(chat) ? "memory" : section;
             entrySections.set(chat, chatSection);
-            if (!(
-                db.aiModel.startsWith("gpt") ||
-                db.aiModel.startsWith("claude") ||
-                db.aiModel === "openrouter" ||
-                db.aiModel === "reverse_proxy"
-            )) {
+            if (!mergesSystemEntries) {
                 formated.push(chat);
                 continue;
             }
             if (chat.role === "system") {
                 const last = formated.at(-1);
-                if (
-                    last &&
-                    last.role === "system" &&
-                    last.memo === chat.memo &&
-                    last.name === chat.name &&
-                    entrySections.get(last) === chatSection &&
-                    !last.cachePoint &&
-                    !chat.cachePoint &&
-                    !(chatSection === "history" && automaticCachePoints) &&
-                    !(longTermMemoryEntries.has(last) !== longTermMemoryEntries.has(chat)) &&
-                    !implicitPrefix.has(chat) &&
-                    !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource)) &&
-                    // Entries on the two sides of a `dynamic` card stay apart, with or without dynamic text.
-                    formated.length !== dynamicAt
-                ) {
+                if (canMergeSystemEntry(last, chat, chatSection)) {
                     const into = provenanceOf(last);
                     const from = provenanceOf(chat);
                     // A later chat range can push the same history object again: merge into a copy,
@@ -2853,13 +2917,19 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
     };
 
-    const applyMemoryCoalesce = async (reason: MemoryCoalesceReason): Promise<AssembledPrompt | null> => {
-        if (!memoryCoalesce || !structuredSelection || !memoryManifestMeta) {
+    let emittedHistory = false;
+    const historySlices = new Map<string, OpenAIChat[]>();
+
+    const applyMemoryCoalesce = async (
+        reason: MemoryCoalesceReason,
+        tokenDelta = 0,
+    ): Promise<AssembledPrompt | null> => {
+        if (emittedHistory || !memoryCoalesce || !structuredSelection || !memoryManifestMeta) {
             return null;
         }
         const run = memoryCoalesce;
         memoryCoalesce = undefined;
-        const next = await run(reason);
+        const next = await run(reason, tokenDelta);
         host.fence();
         if (next.type === "error") {
             return { type: "error", error: next.error };
@@ -2867,54 +2937,24 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         if (next.type === "alert") {
             return { type: "alert", error: next.error, code: next.code };
         }
-        const prev = structuredSelection;
-        const oldCard = prev.chats[0]?.memo === "supaMemory" ? prev.chats[0] : undefined;
-        const newCard = next.chats[0]?.memo === "supaMemory" ? next.chats[0] : undefined;
-        const oldHistory = new Set(prev.chats.slice(oldCard ? 1 : 0));
-        const newHistory = new Set(next.chats.slice(newCard ? 1 : 0));
-        const removedHistory = new Set<OpenAIChat>();
-        for (const entry of oldHistory) {
-            if (!newHistory.has(entry)) {
-                removedHistory.add(entry);
-                const source = sourceOf.get(entry);
-                if (source) {
-                    assembledSources.delete(source);
-                }
+        chats = next.chats;
+        currentTokens = next.currentTokens;
+        adoptSources(chats, beforeMemory, sourceOf, messageSourceById);
+        memoryEntries.clear();
+        prefixMemoryEntries.clear();
+        longTermMemoryEntries.clear();
+        for (const chat of chats) {
+            if (isMemoryEntry(chat)) {
+                memoryEntries.add(chat);
             }
         }
-        if (oldCard) {
-            memoryEntries.delete(oldCard);
-            prefixMemoryEntries.delete(oldCard);
-            longTermMemoryEntries.delete(oldCard);
-        }
-        if (supaMemoryCardUsed) {
-            memories.length = 0;
-            if (newCard) {
-                memories.push(newCard);
+        if (next.prefixMemory && next.prefixMemoryCount > 0) {
+            const count = Math.min(next.prefixMemoryCount, next.chats.length);
+            for (let i = 0; i < count; i++) {
+                prefixMemoryEntries.add(next.chats[i]);
             }
-            if (removedHistory.size > 0) {
-                unformated.chats = unformated.chats.filter((entry) => !removedHistory.has(entry));
-                chats = chats.filter((entry) => !removedHistory.has(entry));
-            }
-        } else {
-            if (oldCard) {
-                implicitPrefix.delete(oldCard);
-            }
-            unformated.chats = unformated.chats.filter((entry) => entry !== oldCard && !removedHistory.has(entry));
-            chats = chats.filter((entry) => entry !== oldCard && !removedHistory.has(entry));
-            if (newCard) {
-                newCard.content = `<Previous Conversation>${newCard.content}</Previous Conversation>`;
-                unformated.chats.unshift(newCard);
-                implicitPrefix.add(newCard);
-            }
-        }
-        if (newCard) {
-            memoryEntries.add(newCard);
-            if (next.prefixMemory && next.prefixMemoryCount > 0) {
-                prefixMemoryEntries.add(newCard);
-            }
-            if (next.longTermPrefixMemory) {
-                longTermMemoryEntries.add(newCard);
+            if (next.longTermPrefixMemory && next.chats.length > 0) {
+                longTermMemoryEntries.add(next.chats[0]);
             }
         }
         protectedEntries.clear();
@@ -2934,19 +2974,26 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         memoryVolatile = next.volatile;
         memoryPlacement = next.placement;
         structuredSelection = next;
+        const manifestMeta: StructuredMemoryManifestMeta =
+            next.gapTokens > 0
+                ? { ...memoryManifestMeta, gap: memoryManifestMeta.gap ?? "unasked" }
+                : memoryManifestMeta.gap === "unasked"
+                  ? { ...memoryManifestMeta, gap: undefined }
+                  : memoryManifestMeta;
         memoryRun = {
             kind: "structuredMemory",
             coverage: next.coverage,
             budget: next.budget.maximum,
             budgetReduced: next.budget.reduced,
-            manifest: sendManifest(next, memoryManifestMeta),
+            manifest: sendManifest(next, manifestMeta),
         };
+        rebuildHistoryState();
+        historySlices.clear();
         return null;
     };
 
     if (promptTemplate) {
         const template = promptTemplate;
-        const historySlices = new Map<string, OpenAIChat[]>();
         const systemizedEntries = new Map<OpenAIChat, OpenAIChat>();
         const emittedPrefix = new Set<OpenAIChat>();
         for (const card of template) {
@@ -2973,24 +3020,21 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 case "lorebook": {
                     if (lorePlaced?.snapshot) {
-                        // The entries in front of the card. Strip internal memory tracking tags so an
-                        // identical transmitted `longTerm` entry keeps the same prefix hash.
-                        const prefix = lorePrefixHash(
-                            formated.map((entry) =>
-                                entrySections.get(entry) === "memory"
-                                    ? { role: entry.role, content: stripCardItemTags(entry.content) }
-                                    : entry,
-                            ),
-                        );
+                        // The entries in front of the card. Normalize whitespace that final trimming
+                        // removes (keeping `last`'s trailing whitespace when the next entry will merge
+                        // into it) and strip internal memory tracking tags so an identical transmitted
+                        // prefix keeps the same hash.
+                        const prefix = prefixHashBeforeCard(unformated.lorebook, "static");
                         lorePlaced.snapshot.prefix = prefix;
                         if (
                             lorePlaced.snapshot.previous &&
                             (lorePlaced.snapshot.previous.prefix !== prefix ||
                                 (memoryBeforeLore && memoryPrefixChanged))
                         ) {
-                            await addLoreReason(lorePlaced, "prefixChanged");
+                            const loreDelta = await addLoreReason(lorePlaced, "prefixChanged");
+                            lorePlaced.snapshot.prefix = prefixHashBeforeCard(unformated.lorebook, "static");
                             if (loreBeforeMemory) {
-                                const coalesced = await applyMemoryCoalesce("preceding_prefix_changed");
+                                const coalesced = await applyMemoryCoalesce("preceding_prefix_changed", loreDelta);
                                 if (coalesced) {
                                     return coalesced;
                                 }
@@ -3083,22 +3127,33 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         });
                     }
                     pushPrompts(chats, "history");
+                    if (chats.some((chat) => !blankEntry(chat))) {
+                        emittedHistory = true;
+                    }
                     break;
                 }
                 case "memory": {
-                    if (!checkedMemoryPrefix && templateMemoryBeforeLore && !host.memoryJob.preview && !input.ooc) {
+                    if (!checkedMemoryPrefix && templateCoordinatedExplicitMemory && !emittedHistory) {
                         checkedMemoryPrefix = true;
-                        const memPrefix = lorePrefixHash(formated);
+                        const memPrefix = prefixHashBeforeCard(memories, "memory");
                         memoryPrecedingPrefixHash = memPrefix;
                         if (
-                            memoryBeforeLore &&
                             memoryPrevious?.precedingPrefixHash !== undefined &&
                             memoryPrevious.precedingPrefixHash !== memPrefix
                         ) {
-                            memoryPrefixChanged = true;
-                            const coalesced = await applyMemoryCoalesce("preceding_prefix_changed");
-                            if (coalesced) {
-                                return coalesced;
+                            if (memoryBeforeLore) {
+                                memoryPrefixChanged = true;
+                                const coalesced = await applyMemoryCoalesce("preceding_prefix_changed");
+                                if (coalesced) {
+                                    return coalesced;
+                                }
+                                memoryPrecedingPrefixHash = prefixHashBeforeCard(memories, "memory");
+                            } else if (loreBeforeMemory) {
+                                const coalesced = await applyMemoryCoalesce("intervening_prefix_changed");
+                                if (coalesced) {
+                                    return coalesced;
+                                }
+                                memoryPrecedingPrefixHash = prefixHashBeforeCard(memories, "memory");
                             }
                         }
                     }
