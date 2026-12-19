@@ -1083,4 +1083,53 @@ describe("cancellable image generation", () => {
             }
         },
     );
+
+    it.each([false, true])(
+        "fails closed with alertError and zero network requests when NovelAI img2img has no valid reference image (storedKey=%s)",
+        async (hasStoredKey) => {
+            settings.memoryTranslateMedia.sdProvider = "novelai";
+            settings.memoryTranslateMedia.NAII2I = true;
+            settings.secrets.NAIApiKey = hasStoredKey ? "pst-fixture-key" : "";
+
+            // 1. Empty character avatar image without uploaded image
+            const noAvatarChar = { ...structuredClone(char), image: "" };
+            const read = vi.spyOn(assetClient, "readAsset");
+            await expect(generateAIImage("garden", noAvatarChar, "blurry", "inlay")).resolves.toBe(false);
+            expect(read).not.toHaveBeenCalled();
+            expect(deps.alert).toHaveBeenCalledTimes(1);
+            expect(deps.auxFetch).not.toHaveBeenCalled();
+            expect(deps.globalFetch).not.toHaveBeenCalled();
+
+            // 2. Character avatar read returns null or 0-byte buffer
+            for (const emptyBytes of [null, Buffer.alloc(0)]) {
+                deps.alert.mockClear();
+                read.mockResolvedValueOnce(emptyBytes as any);
+                const withAvatar = { ...structuredClone(char), image: "assets/avatar.png" };
+                await expect(generateAIImage("garden", withAvatar, "blurry", "")).resolves.toBe(false);
+                expect(deps.alert).toHaveBeenCalledTimes(1);
+                expect(deps.auxFetch).not.toHaveBeenCalled();
+                expect(deps.globalFetch).not.toHaveBeenCalled();
+            }
+
+            // 3. Character avatar read throws
+            deps.alert.mockClear();
+            read.mockRejectedValueOnce(new Error("storage unavailable"));
+            await expect(
+                generateAIImage("garden", { ...structuredClone(char), image: "assets/avatar.png" }, "blurry", ""),
+            ).resolves.toBe(false);
+            expect(deps.alert).toHaveBeenCalledTimes(1);
+            expect(deps.auxFetch).not.toHaveBeenCalled();
+            expect(deps.globalFetch).not.toHaveBeenCalled();
+
+            // 4. Uploaded reference asset returns 0-byte buffer
+            deps.alert.mockClear();
+            settings.memoryTranslateMedia.NAIImgConfig.image = "assets/upload.png";
+            settings.memoryTranslateMedia.NAIImgConfig.base64image = "";
+            read.mockResolvedValueOnce(Buffer.alloc(0));
+            await expect(generateAIImage("garden", noAvatarChar, "blurry", "inlay")).resolves.toBe(false);
+            expect(deps.alert).toHaveBeenCalledTimes(1);
+            expect(deps.auxFetch).not.toHaveBeenCalled();
+            expect(deps.globalFetch).not.toHaveBeenCalled();
+        },
+    );
 });

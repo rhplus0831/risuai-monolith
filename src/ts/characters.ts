@@ -825,6 +825,9 @@ export async function importChat() {
 export async function exportAllChats() {
     try {
         const char = selectedCharacter();
+        if (!char) {
+            return;
+        }
         const date = new Date().toISOString().replace(/[:.]/g, "-");
         // The character, name, and folders as the export starts; the chats as saved, read from the server.
         const chaId = char.chaId;

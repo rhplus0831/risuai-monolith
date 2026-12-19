@@ -751,4 +751,15 @@ describe("chat memo exports", () => {
         expect(alerts.select).toHaveBeenCalledTimes(1);
         expect(alerts.select.mock.calls[0][0]).toEqual(memoOptions);
     });
+
+    it("returns cleanly without errors or downloads when exportAllChats runs with no selected character", async () => {
+        const { characters, selectionModule, downloads } = await boot();
+        selectionModule.selectCharacter(null);
+
+        await expect(characters.exportAllChats()).resolves.toBeUndefined();
+
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(alerts.select).not.toHaveBeenCalled();
+        expect(downloads).toEqual([]);
+    });
 });

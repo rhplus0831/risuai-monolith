@@ -753,21 +753,21 @@ function getModuleByIds(ids: string[], personaIds: ReadonlySet<string> = new Set
 }
 
 function deduplicateModuleById(modules: RisuModule[]) {
-    let ids: string[] = [];
-    let newModules: RisuModule[] = [];
+    const ids = new Set<string>();
+    const newModules: RisuModule[] = [];
     for (let i = 0; i < modules.length; i++) {
-        if (ids.includes(modules[i].id)) {
+        if (ids.has(modules[i].id)) {
             continue;
         }
-        ids.push(modules[i].id);
+        ids.add(modules[i].id);
         newModules.push(modules[i]);
     }
     return newModules;
 }
 
-let lastModules = "";
+const MAX_MODULE_CACHE_ENTRIES = 64;
 let lastModuleRevision = -1;
-let lastModuleData: RisuModule[] = [];
+const moduleCache = new Map<string, RisuModule[]>();
 /** A chat by id (structural, so this module does not depend on the chat module). */
 export type ModuleChatRef = { chaId: string; chatId: string } | null | undefined;
 
@@ -788,17 +788,28 @@ export function getModules(chatRef?: ModuleChatRef, scope?: PresetScope) {
     const { ids, personaIds, embeddedModule } = enabledModuleIds(chatRef, scope);
     // The persona's links resolve apart from the other ids (by id only), so they key apart too.
     const idsJoined = JSON.stringify([ids, [...personaIds]]);
-    if (lastModules !== idsJoined || lastModuleRevision !== revision) {
-        // Membership is tracked by the revision, including on cache hits. Filtering need not track
-        // every wrapper read, which would give a cache miss different dependencies from a hit.
-        lastModuleData = untrack(() => getModuleByIds(ids, personaIds));
-        lastModules = idsJoined;
+    if (lastModuleRevision !== revision) {
+        moduleCache.clear();
         lastModuleRevision = revision;
     }
+    let cachedModules = moduleCache.get(idsJoined);
+    if (cachedModules !== undefined) {
+        moduleCache.delete(idsJoined);
+        moduleCache.set(idsJoined, cachedModules);
+    } else {
+        // Membership is tracked by the revision, including on cache hits. Filtering need not track
+        // every wrapper read, which would give a cache miss different dependencies from a hit.
+        cachedModules = untrack(() => getModuleByIds(ids, personaIds));
+        if (moduleCache.size >= MAX_MODULE_CACHE_ENTRIES) {
+            const oldest = moduleCache.keys().next().value;
+            if (oldest !== undefined) moduleCache.delete(oldest);
+        }
+        moduleCache.set(idsJoined, cachedModules);
+    }
     // Read the bound object on cache hits too: another persona or replacement can reuse its id.
-    return embeddedModule && !untrack(() => lastModuleData.some((module) => module.id === embeddedModule.id))
-        ? [...lastModuleData, embeddedModule]
-        : lastModuleData;
+    return embeddedModule && !untrack(() => cachedModules.some((module) => module.id === embeddedModule.id))
+        ? [...cachedModules, embeddedModule]
+        : cachedModules;
 }
 
 /** The ids and persona links `getModules` resolves. */

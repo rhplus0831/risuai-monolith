@@ -1434,4 +1434,56 @@ describe("LoreBookList filter", () => {
         expect(visibleLabels()).toEqual(["Mirror"]);
         expect(unhandled).toEqual([]);
     });
+
+    it("preserves nested subfolder children, orphan order, and cyclic folder keys during drag reorder", async () => {
+        install({
+            alpha: [
+                folder("Parent", "f-parent"),
+                entry("ParentItem", { folder: "f-parent" }),
+                { ...folder("Sub", "f-sub"), folder: "f-parent" },
+                entry("SubItem", { folder: "f-sub" }),
+                entry("Orphan", { folder: "f-missing" }),
+                { ...folder("CycleA", "f-ca"), folder: "f-cb" },
+                { ...folder("CycleB", "f-cb"), folder: "f-ca" },
+                entry("CycleChild", { folder: "f-ca" }),
+                entry("TopFirst"),
+                entry("TopSecond"),
+            ],
+        });
+        selectCharacter("alpha");
+        selectChat("alpha", "k-alpha");
+        render({ submenu: 0 });
+
+        const topRows = rows();
+        const rootList = liveSortables(topRows[0].parentElement)[0];
+        vi.useFakeTimers();
+        try {
+            // Drag TopSecond (last index 9) before TopFirst (index 8).
+            const dropped = rootList.options.onEnd({
+                item: topRows.at(-1)!,
+                from: rootList.el,
+                to: rootList.el,
+                oldIndex: 9,
+                newIndex: 8,
+            });
+            await vi.runAllTimersAsync();
+            await dropped;
+            flushSync();
+        } finally {
+            vi.useRealTimers();
+        }
+
+        expect(globalLore("alpha").map(({ comment }) => comment)).toEqual([
+            "Parent",
+            "ParentItem",
+            "Sub",
+            "SubItem",
+            "Orphan",
+            "TopSecond",
+            "TopFirst",
+            "CycleA",
+            "CycleB",
+            "CycleChild",
+        ]);
+    });
 });

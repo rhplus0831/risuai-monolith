@@ -523,4 +523,39 @@ describe("module reloads", () => {
             target.remove();
         }
     });
+
+    it("caches alternating chat module sets in a bounded LRU and clears entries on membership revision changes", async () => {
+        const { chat, collectionStore: c, modules } = await boot();
+        const catalog = Array.from({ length: 70 }, (_, index) => module(`m${index}`));
+        c.setModules(catalog);
+        c.setEnabledModules([]);
+        chat.setChatMeta(refK, { modules: ["m0"] });
+        chat.setChatMeta(refJ, { modules: ["m1"] });
+
+        const firstK = modules.getModules(refK);
+        const firstJ = modules.getModules(refJ);
+        expect(firstK.map((entry) => entry.id)).toEqual(["m0"]);
+        expect(firstJ.map((entry) => entry.id)).toEqual(["m1"]);
+        // Alternating between two chats returns the exact cached array instances without recomputation.
+        expect(modules.getModules(refK) === firstK).toBe(true);
+        expect(modules.getModules(refJ) === firstJ).toBe(true);
+
+        // Filling past the 64-entry LRU cap evicts least-recently-used entries while keeping refreshed refK.
+        for (let index = 2; index < 66; index++) {
+            chat.setChatMeta(refJ, { modules: [`m${index}`] });
+            modules.getModules(refJ);
+            if (index === 30) {
+                expect(modules.getModules(refK) === firstK).toBe(true);
+            }
+        }
+        expect(modules.getModules(refK) === firstK).toBe(true);
+        chat.setChatMeta(refJ, { modules: ["m1"] });
+        expect(modules.getModules(refJ) === firstJ).toBe(false);
+
+        // Any module membership revision bump clears cached entries across all keys.
+        c.addModule(module("m70"));
+        const refreshedK = modules.getModules(refK);
+        expect(refreshedK === firstK).toBe(false);
+        expect(refreshedK.map((entry) => entry.id)).toEqual(["m0"]);
+    });
 });

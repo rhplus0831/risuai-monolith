@@ -510,27 +510,49 @@
                 // Insert updated item at new position
                 newArray.splice(adjustedFinalIndex, 0, updatedMovedItem);
 
-                // 4-3-2. Reorganize entire array according to folder structure
-                const sortedArray = [];
-                const processedItems = new Set();
-
-                // Maintain basic order while organizing folder structure only
+                // 4-3-2. Reorganize entire array according to folder structure in O(N)
+                const sortedArray: loreBook[] = [];
+                const processedItems = new Set<loreBook>();
+                const folderKeys = new Set<string>();
                 for (const item of newArray) {
-                    if (processedItems.has(item)) continue;
+                    if (item.mode === "folder" && item.key) {
+                        folderKeys.add(item.key);
+                    }
+                }
+                const childrenByFolder = new Map<string, loreBook[]>();
+                for (const item of newArray) {
+                    if (item.folder && folderKeys.has(item.folder)) {
+                        const bucket = childrenByFolder.get(item.folder);
+                        if (bucket) {
+                            bucket.push(item);
+                        } else {
+                            childrenByFolder.set(item.folder, [item]);
+                        }
+                    }
+                }
 
-                    // Add current item first (whether folder or regular item)
-                    sortedArray.push(item);
+                const visitItem = (item: loreBook) => {
+                    if (processedItems.has(item)) return;
                     processedItems.add(item);
-
-                    // If current item is a folder, add items belonging to that folder immediately after
-                    if (item.mode === "folder") {
-                        for (const subItem of newArray) {
-                            if (processedItems.has(subItem)) continue;
-                            if (subItem.folder === item.key) {
-                                sortedArray.push(subItem);
-                                processedItems.add(subItem);
+                    sortedArray.push(item);
+                    if (item.mode === "folder" && item.key) {
+                        const children = childrenByFolder.get(item.key);
+                        if (children) {
+                            for (const child of children) {
+                                visitItem(child);
                             }
                         }
+                    }
+                };
+
+                for (const item of newArray) {
+                    if (!item.folder || !folderKeys.has(item.folder)) {
+                        visitItem(item);
+                    }
+                }
+                for (const item of newArray) {
+                    if (!processedItems.has(item)) {
+                        visitItem(item);
                     }
                 }
 

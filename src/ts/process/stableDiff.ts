@@ -217,7 +217,7 @@ async function uploadedReference(assetId: string, signal?: AbortSignal): Promise
     try {
         const bytes = await readAsset(assetId, { signal });
         signal?.throwIfAborted();
-        if (bytes) return bytes.toString("base64");
+        if (bytes && bytes.length > 0) return bytes.toString("base64");
         alertError(language.errors.noData);
     } catch (error) {
         signal?.throwIfAborted();
@@ -518,13 +518,19 @@ async function generateAIImageForProvider(
         }
 
         if (NAII2I) {
-            let seed = random(0, 1000000000);
-
             let base64img = "";
             if (!image) {
-                const img = await readAsset(currentChar.image, { signal });
-                signal?.throwIfAborted();
-                if (img) base64img = img.toString("base64");
+                if (currentChar?.image) {
+                    try {
+                        const img = await readAsset(currentChar.image, { signal });
+                        signal?.throwIfAborted();
+                        if (img && img.length > 0) base64img = img.toString("base64");
+                    } catch (error) {
+                        signal?.throwIfAborted();
+                        alertError(error);
+                        return false;
+                    }
+                }
             } else {
                 const reference = base64image || (await uploadedReference(image, signal));
                 signal?.throwIfAborted();
@@ -532,13 +538,15 @@ async function generateAIImageForProvider(
                 base64img = reference;
             }
 
-            if (base64img) {
-                reqlist = commonReq;
-                reqlist.body.action = "img2img";
-                reqlist.body.parameters.image = base64img;
-                reqlist.body.parameters.strength = strength || 0.7;
-                reqlist.body.parameters.noise = noise || 0;
+            if (!base64img) {
+                alertError(language.errors.noData);
+                return false;
             }
+            reqlist = commonReq;
+            reqlist.body.action = "img2img";
+            reqlist.body.parameters.image = base64img;
+            reqlist.body.parameters.strength = strength || 0.7;
+            reqlist.body.parameters.noise = noise || 0;
         } else {
             reqlist = commonReq;
             reqlist.body.action = "generate";
