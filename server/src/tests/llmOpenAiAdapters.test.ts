@@ -736,4 +736,63 @@ describe("OpenAI Chat streaming usage", () => {
         });
         expect((customProxy.calls[0].body as Record<string, any>).stream_options).toBeUndefined();
     });
+
+    it("wraps buffered reasoning once when reasoning_content or <think> tags co-occur with message.reasoning", async () => {
+        const withReasoningContent = await run({
+            settings: {},
+            arg: prompt(),
+            upstream: () =>
+                json({
+                    choices: [
+                        {
+                            message: {
+                                content: "Final answer",
+                                reasoning_content: "Primary reasoning",
+                                reasoning: "Duplicate reasoning",
+                            },
+                        },
+                    ],
+                }),
+        });
+        expect(withReasoningContent.result).toEqual({
+            type: "success",
+            result: "<Thoughts>\nPrimary reasoning\n</Thoughts>\nFinal answer",
+        });
+
+        const withThinkTag = await run({
+            settings: {
+                preset: { aiModel: "deepseek-v4-pro" },
+                secrets: { OaiCompAPIKeys: { deepseek: "ds-key" } },
+            },
+            arg: prompt(),
+            upstream: () =>
+                json({
+                    choices: [
+                        {
+                            message: {
+                                content: "<think>Inline reasoning</think>Final answer",
+                                reasoning: "Duplicate reasoning",
+                            },
+                        },
+                    ],
+                }),
+        });
+        expect(withThinkTag.result).toEqual({
+            type: "success",
+            result: "<Thoughts>\nInline reasoning\n</Thoughts>\nFinal answer",
+        });
+
+        const reasoningOnly = await run({
+            settings: {},
+            arg: prompt(),
+            upstream: () =>
+                json({
+                    choices: [{ message: { content: "Final answer", reasoning: "OpenRouter reasoning" } }],
+                }),
+        });
+        expect(reasoningOnly.result).toEqual({
+            type: "success",
+            result: "<Thoughts>\nOpenRouter reasoning\n</Thoughts>\nFinal answer",
+        });
+    });
 });

@@ -1223,4 +1223,46 @@ describe("OpenAI Responses API helpers", () => {
         const chunks = await chunksPromise;
         expect(chunks.at(-1)?.["0"]).toBe("<Thoughts>\n\nReasoned once\n\n</Thoughts>\nHello");
     });
+
+    it("preserves indexed, interleaved, and unindexed multi-part text and reasoning streams without response.completed", async () => {
+        const unindexedEvents = [
+            { type: "response.reasoning_summary_text.delta", delta: "Step " },
+            { type: "response.reasoning_summary_text.delta", delta: "one." },
+            { type: "response.reasoning_summary_text.done", text: "Step one." },
+            { type: "response.reasoning_summary_text.delta", delta: "ha" },
+            { type: "response.reasoning_summary_text.delta", delta: "ha" },
+            { type: "response.reasoning_summary_text.done", text: "haha" },
+            { type: "response.output_text.delta", delta: "Part 1" },
+            { type: "response.output_text.done", text: "Part 1" },
+            { type: "response.output_text.done", text: "Part 2" },
+        ].map((event) => `data: ${JSON.stringify(event)}\n\n`);
+        const unindexedChunks = await collectStream(
+            sseStream(unindexedEvents).pipeThrough(__testResponsesAPI.getResponsesTranStream(baseArg())),
+        );
+        expect(unindexedChunks.at(-1)?.["0"]).toBe("<Thoughts>\n\nStep one.\n\nhaha\n\n</Thoughts>\nPart 1\nPart 2");
+
+        const indexedEvents = [
+            { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 0, delta: "First " },
+            { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 1, delta: "Second " },
+            { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 0, delta: "thought." },
+            { type: "response.reasoning_summary_text.done", item_id: "rs_1", summary_index: 0, text: "First thought." },
+            {
+                type: "response.reasoning_summary_text.done",
+                item_id: "rs_1",
+                summary_index: 1,
+                text: "Second thought.",
+            },
+            { type: "response.output_text.delta", item_id: "msg_1", content_index: 0, delta: "Alpha" },
+            { type: "response.output_text.delta", item_id: "msg_2", content_index: 0, delta: "Beta" },
+            { type: "response.output_text.delta", item_id: "msg_1", content_index: 0, delta: " line" },
+            { type: "response.output_text.done", item_id: "msg_1", content_index: 0, text: "Alpha line" },
+            { type: "response.output_text.done", item_id: "msg_2", content_index: 0, text: "Beta" },
+        ].map((event) => `data: ${JSON.stringify(event)}\n\n`);
+        const indexedChunks = await collectStream(
+            sseStream(indexedEvents).pipeThrough(__testResponsesAPI.getResponsesTranStream(baseArg())),
+        );
+        expect(indexedChunks.at(-1)?.["0"]).toBe(
+            "<Thoughts>\n\nFirst thought.\n\nSecond thought.\n\n</Thoughts>\nAlpha line\nBeta",
+        );
+    });
 });

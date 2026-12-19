@@ -37,7 +37,7 @@ type Call = { url: string; method: string; headers: Record<string, string>; body
 function harness(
     preset: Record<string, unknown>,
     providers: Record<string, unknown>,
-    respond: (call: Call) => Response,
+    respond: (call: Call) => Response | Promise<Response>,
     options: Partial<LlmRequestsOptions> = {},
 ) {
     const records: Record<string, unknown> = {
@@ -295,35 +295,28 @@ describe("the legacy formats on the server", () => {
 
     it("Horde: the async request with the api key header, then the status polls until the generation is done", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const realFetch = globalThis.fetch;
-        const seen: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
         let polls = 0;
-        globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
-            seen.push({
-                url: input,
-                method: init.method ?? "GET",
-                headers: (init.headers as Record<string, string>) ?? {},
-                body: init.body ? JSON.parse(init.body as string) : undefined,
-            });
-            if (input.endsWith("/generate/text/async")) {
-                return json({ id: "gen-1", kudos: 1, message: "" }, 202);
-            }
-            polls++;
-            return json(
-                polls < 2
-                    ? { is_possible: true, done: false }
-                    : { is_possible: true, done: true, generations: [{ text: "horde says" }] },
-            );
-        }) as typeof fetch;
         try {
-            const { registry } = harness({ aiModel: "horde:::auto", maxContext: 2000, top_k: 1, top_p: 0.5 }, {}, () =>
-                json({}),
+            const { registry, calls } = harness(
+                { aiModel: "horde:::auto", maxContext: 2000, top_k: 1, top_p: 0.5 },
+                {},
+                (call) => {
+                    if (call.url.endsWith("/generate/text/async")) {
+                        return json({ id: "gen-1", kudos: 1, message: "" }, 202);
+                    }
+                    polls++;
+                    return json(
+                        polls < 2
+                            ? { is_possible: true, done: false }
+                            : { is_possible: true, done: true, generations: [{ text: "horde says" }] },
+                    );
+                },
             );
             const pending = run(registry, body({ maxTokens: 17 }));
             await vi.advanceTimersByTimeAsync(2000);
             await vi.advanceTimersByTimeAsync(2000);
             expect(await pending).toEqual({ type: "result", response: { type: "success", result: "horde says" } });
-            expect(seen[0]).toMatchObject({
+            expect(calls[0]).toMatchObject({
                 url: "https://stablehorde.net/api/v2/generate/text/async",
                 method: "POST",
                 headers: { apikey: SECRETS.horde, "content-type": "application/json" },
@@ -332,14 +325,14 @@ describe("the legacy formats on the server", () => {
                     trusted_workers: false,
                 },
             });
-            expect((seen[0].body as { models?: unknown }).models).toBeUndefined();
-            expect(seen.slice(1).map((entry) => entry.url)).toEqual([
+            expect((calls[0].body as { models?: unknown }).models).toBeUndefined();
+            expect(calls.slice(1).map((entry) => entry.url)).toEqual([
                 "https://stablehorde.net/api/v2/generate/text/status/gen-1",
                 "https://stablehorde.net/api/v2/generate/text/status/gen-1",
             ]);
             await registry.dispose();
         } finally {
-            globalThis.fetch = realFetch;
+            vi.useRealTimers();
         }
     });
 
@@ -520,19 +513,21 @@ describe("disabled sampling parameters", () => {
     );
 
     it("Horde omits disabled sliders from the nested submission parameters", async () => {
-        const submit = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("refused", { status: 400 }));
-        const { registry } = harness({ aiModel: "horde:::auto", ...disabled }, {}, () => json({}));
+        const { registry, calls } = harness(
+            { aiModel: "horde:::auto", ...disabled },
+            {},
+            () => new Response("refused", { status: 400 }),
+        );
         try {
             await run(registry, body());
-            expect(submit).toHaveBeenCalledOnce();
-            expect(JSON.parse(submit.mock.calls[0][1]!.body as string).params).toEqual({
+            expect(calls).toHaveLength(1);
+            expect((calls[0].body as { params: unknown }).params).toEqual({
                 n: 1,
                 max_context_length: 4100,
                 max_length: 250,
                 singleline: false,
             });
         } finally {
-            submit.mockRestore();
             await registry.dispose();
         }
     });
@@ -586,15 +581,14 @@ describe("caller output token limits on legacy and native routes", () => {
             field: "num_predict",
             parent: "options",
             reply: ollamaReply,
-            raw: true,
         },
         { aiModel: "ollama-cloud", preset: ollama, field: "num_predict", parent: "options", reply: ollamaReply },
         { aiModel: "cohere-command-r", field: "max_tokens", reply: { text: "ok" } },
-        { aiModel: "horde:::auto", field: "max_length", parent: "params", reply: {}, raw: true },
+        { aiModel: "horde:::auto", field: "max_length", parent: "params", reply: {} },
         { aiModel: "mancer", preset: ooba, field: "max_new_tokens", reply: { results: [{ text: "ok" }] } },
     ])(
         "$aiModel caps $field at the caller's limit and accepts a smaller override",
-        async ({ aiModel, preset, field, parent, reply, raw }) => {
+        async ({ aiModel, preset, field, parent, reply }) => {
             const key = parent ? `${parent}.${field}` : field;
             const horde = aiModel.startsWith("horde:::");
             for (const [value, expectedCap] of [
@@ -609,26 +603,17 @@ describe("caller output token limits on legacy and native routes", () => {
                 const keepTemperature = parent === "options" && value !== undefined && !deletion;
                 const additionalParams = value === undefined ? [] : [[deletion ? parent : key, value]];
                 if (keepTemperature) additionalParams.push(["options.temperature", "0.25"]);
-                const rawBodies: unknown[] = [];
                 const { registry, calls } = harness(
                     { aiModel, maxResponse: 250, ...preset },
                     { applyAdditionalParamsToAll: true, additionalParams },
-                    () => json(reply),
+                    () => (horde ? new Response("refused", { status: 400 }) : json(reply)),
                 );
-                const realFetch = globalThis.fetch;
-                if (raw) {
-                    globalThis.fetch = (async (_input: unknown, init: RequestInit = {}) => {
-                        rawBodies.push(JSON.parse(init.body as string));
-                        // A refused Horde submit records the body without starting the poll loop.
-                        return horde ? new Response("refused", { status: 400 }) : json(reply);
-                    }) as typeof fetch;
-                }
                 try {
                     expect(await run(registry, body({ maxTokens: 17 }))).toMatchObject({
                         type: "result",
                         response: { type: horde ? "fail" : "success" },
                     });
-                    const bodies = raw ? rawBodies : calls.map((call) => call.body);
+                    const bodies = calls.map((call) => call.body);
                     expect(bodies).toHaveLength(1);
                     const wire = bodies[0] as Record<string, unknown>;
                     expect(parent ? wire[parent] : wire, String(value)).toMatchObject({ [field]: expectedCap });
@@ -640,7 +625,6 @@ describe("caller output token limits on legacy and native routes", () => {
                     }
                     if (aiModel === "mancer") expect(wire.truncation_length).toBe(8192);
                 } finally {
-                    globalThis.fetch = realFetch;
                     await registry.dispose();
                 }
             }
@@ -755,7 +739,6 @@ describe("Horde's first byte", () => {
         options: { observe?: boolean; now?: () => number } = {},
     ) {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const realFetch = globalThis.fetch;
         let tick = 1000;
         const now = options.now ?? (() => tick++);
         const seen: Seen[] = [];
@@ -766,17 +749,17 @@ describe("Horde's first byte", () => {
         };
         const fetched: Fetched[] = [];
         const queue = answers();
-        globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
-            fetched.push({ url: input, method: init.method ?? "GET", at: now() });
-            const next = queue.shift();
-            if (!next) throw new Error("Unexpected raw Horde fetch");
-            return next();
-        }) as typeof fetch;
         try {
             const { registry, calls } = harness(
                 { aiModel: "horde:::auto" },
                 {},
-                () => json({}),
+                (call) => {
+                    if (call.method === "DELETE") return json({});
+                    fetched.push({ url: call.url, method: call.method, at: now() });
+                    const next = queue.shift();
+                    if (!next) throw new Error("Unexpected Horde fetch");
+                    return next();
+                },
                 options.observe === false ? { now } : { now, observer },
             );
             let settled = false;
@@ -786,9 +769,16 @@ describe("Horde's first byte", () => {
             }
             const { events } = await pending;
             await registry.dispose();
-            return { result: terminal(events)[0], events, fetched, calls, seen, kinds: seen.map((entry) => entry[0]) };
+            const cleanupCalls = calls.filter((call) => call.method === "DELETE");
+            return {
+                result: terminal(events)[0],
+                events,
+                fetched,
+                calls: cleanupCalls,
+                seen,
+                kinds: seen.map((entry) => entry[0]),
+            };
         } finally {
-            globalThis.fetch = realFetch;
             vi.useRealTimers();
         }
     }
@@ -855,7 +845,7 @@ describe("Horde's first byte", () => {
                         throw new TypeError("fetch failed");
                     },
                 ],
-                { type: "error", message: "fetch failed" },
+                { type: "error", message: expect.stringContaining("fetch failed") },
                 ["begin", "finish"],
             ],
         ];
@@ -870,7 +860,7 @@ describe("Horde's first byte", () => {
                 expect(firstByteAt(observed.seen), name).toBeGreaterThan(ending.at);
             }
         }
-        // Cleanup goes through the transport with its cleanup logging disabled.
+        // Submit and terminal poll log once each; cleanup goes through the transport with logging disabled.
         const impossible = await runHorde(() => [accepted, () => json({ is_possible: false })]);
         expect(impossible.fetched.map(({ url, method }) => [url, method])).toEqual([
             [ASYNC, "POST"],
@@ -883,7 +873,7 @@ describe("Horde's first byte", () => {
                 headers: expect.objectContaining({ apikey: SECRETS.horde }),
             }),
         ]);
-        expect(impossible.events.filter((event) => event.type === "log")).toEqual([]);
+        expect(impossible.events.filter((event) => event.type === "log")).toHaveLength(2);
     });
 
     it.each([
@@ -917,14 +907,15 @@ describe("Horde's first byte", () => {
     const stopStatus = "https://stablehorde.net/api/v2/generate/text/status/gen%2F1%3Fx";
     const stopAccepted = () => json({ id: "gen/1?x" }, 202);
     function expectCleanup(calls: Call[]) {
-        expect(calls).toEqual([
+        const deletes = calls.filter((call) => call.method === "DELETE");
+        expect(deletes).toEqual([
             expect.objectContaining({
                 method: "DELETE",
                 url: stopStatus,
                 headers: expect.objectContaining({ apikey: SECRETS.horde }),
             }),
         ]);
-        expect(calls[0].signal.aborted).toBe(false);
+        expect(deletes[0].signal.aborted).toBe(false);
     }
 
     it.each(["poll sleep", "poll fetch", "acceptance body"] as const)(
@@ -937,11 +928,10 @@ describe("Horde's first byte", () => {
             const atBoundary = new Promise<void>((resolve) => (reachedBoundary = resolve));
             const released = new Promise<void>((resolve) => (release = resolve));
             const fetched: [string, string][] = [];
-            const realFetch = globalThis.fetch;
-            globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
-                const method = init.method ?? "GET";
-                fetched.push([url, method]);
-                if (method === "POST") {
+            const { registry, calls } = harness({ aiModel: "horde:::auto" }, {}, async (call) => {
+                if (call.method === "DELETE") return json({});
+                fetched.push([call.url, call.method]);
+                if (call.method === "POST") {
                     if (stage !== "acceptance body") return stopAccepted();
                     return new Response(
                         new ReadableStream<Uint8Array>(
@@ -958,12 +948,11 @@ describe("Horde's first byte", () => {
                         { status: 202 },
                     );
                 }
-                if (method !== "GET" || stage !== "poll fetch") throw new Error("Unexpected raw Horde fetch");
+                if (call.method !== "GET" || stage !== "poll fetch") throw new Error("Unexpected Horde fetch");
                 reachedBoundary();
                 await released;
                 return finished();
-            }) as typeof fetch;
-            const { registry, calls } = harness({ aiModel: "horde:::auto" }, {}, () => json({}));
+            });
             try {
                 const pending = runRequest(registry, body(), undefined, controller.signal);
                 if (stage === "poll sleep") {
@@ -972,10 +961,10 @@ describe("Horde's first byte", () => {
                     await vi.advanceTimersByTimeAsync(stage === "poll fetch" ? 2000 : 0);
                     await atBoundary;
                 }
-                expect(calls).toEqual([]);
+                expect(calls.filter((call) => call.method === "DELETE")).toEqual([]);
                 controller.abort();
                 expect(terminal((await pending).events)).toEqual([{ type: "error", message: "The client went away" }]);
-                if (stage === "acceptance body") expect(calls).toEqual([]);
+                if (stage === "acceptance body") expect(calls.filter((call) => call.method === "DELETE")).toEqual([]);
                 release();
                 await vi.advanceTimersByTimeAsync(6000);
                 await registry.dispose();
@@ -992,14 +981,13 @@ describe("Horde's first byte", () => {
                 controller.abort();
                 release();
                 await registry.dispose();
-                globalThis.fetch = realFetch;
+                vi.useRealTimers();
             }
         },
     );
 
     it("cleans up once when stopped during a poll body read and drops its pending first-byte observation", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const realFetch = globalThis.fetch;
         const seen: Seen[] = [];
         const observer: RequestObserver = {
             begin: (request) => void seen.push(["begin", request]),
@@ -1010,36 +998,40 @@ describe("Horde's first byte", () => {
         let pulledAgain!: () => void;
         const chunkTaken = new Promise<void>((resolve) => (pulledAgain = resolve));
         const urls: string[] = [];
-        globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
-            urls.push(input);
-            if (input.endsWith("/generate/text/async")) {
-                return stopAccepted();
-            }
-            if (init.method === "DELETE") throw new Error("Unexpected raw Horde DELETE");
-            // One chunk, then open until `release`.
-            let pulls = 0;
-            return new Response(
-                new ReadableStream<Uint8Array>({
-                    pull(controller) {
-                        if (pulls++ === 0) {
-                            controller.enqueue(new TextEncoder().encode("{"));
-                            return;
-                        }
-                        pulledAgain();
-                        return new Promise<void>((resolve) => {
-                            release = () => {
-                                controller.enqueue(new TextEncoder().encode(' "is_possible": false }'));
-                                controller.close();
-                                resolve();
-                            };
-                        });
-                    },
-                }),
-                { status: 200 },
-            );
-        }) as typeof fetch;
         try {
-            const { registry, calls } = harness({ aiModel: "horde:::auto" }, {}, () => json({}), { observer });
+            const { registry, calls } = harness(
+                { aiModel: "horde:::auto" },
+                {},
+                (call) => {
+                    if (call.method === "DELETE") return json({});
+                    urls.push(call.url);
+                    if (call.url.endsWith("/generate/text/async")) {
+                        return stopAccepted();
+                    }
+                    // One chunk, then open until `release`.
+                    let pulls = 0;
+                    return new Response(
+                        new ReadableStream<Uint8Array>({
+                            pull(controller) {
+                                if (pulls++ === 0) {
+                                    controller.enqueue(new TextEncoder().encode("{"));
+                                    return;
+                                }
+                                pulledAgain();
+                                return new Promise<void>((resolve) => {
+                                    release = () => {
+                                        controller.enqueue(new TextEncoder().encode(' "is_possible": false }'));
+                                        controller.close();
+                                        resolve();
+                                    };
+                                });
+                            },
+                        }),
+                        { status: 200 },
+                    );
+                },
+                { observer },
+            );
             const controller = new AbortController();
             const started = registry.start(body(), controller.signal);
             if (!started.ok) {
@@ -1063,7 +1055,6 @@ describe("Horde's first byte", () => {
             expect(urls).toEqual([ASYNC, stopStatus]);
             expectCleanup(calls);
         } finally {
-            globalThis.fetch = realFetch;
             vi.useRealTimers();
         }
     });
@@ -1205,17 +1196,12 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
 
     it("Horde custom model submits, polls, and cancels on its configured custom URL", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const realFetch = globalThis.fetch;
-        const seen: { url: string; method: string; headers: Record<string, string> }[] = [];
         let polls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
-            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-            seen.push({
-                url,
-                method: init.method ?? "GET",
-                headers: Object.fromEntries(new Headers(init.headers as Record<string, string>)),
-            });
-            if (url.endsWith("/generate/text/async")) {
+        const respondHorde = (call: { url: string; method: string }) => {
+            if (call.method === "DELETE") {
+                return json({});
+            }
+            if (call.url.endsWith("/generate/text/async")) {
                 return json({ id: polls === 0 ? "gen-1" : "gen-2", kudos: 1, message: "" }, 202);
             }
             polls++;
@@ -1224,7 +1210,7 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
                     ? { is_possible: true, done: true, generations: [{ text: "horde custom" }] }
                     : { is_possible: true, done: false },
             );
-        }) as typeof fetch;
+        };
 
         try {
             const originRecords = makeRecords({ preset: { aiModel: "xcustom:::horde-origin", credentialId: "proxy" } });
@@ -1240,20 +1226,23 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
                     params: "",
                 },
             ];
-            const { registry: originRegistry } = requestHarness(originRecords, () => json({}));
+            const { registry: originRegistry, calls: originCalls } = requestHarness(originRecords, respondHorde);
             try {
                 const pending = runRequest(originRegistry, requestBody({ maxTokens: 32 }));
                 await vi.advanceTimersByTimeAsync(2000);
                 const { events } = await pending;
                 expect(terminal(events)).toEqual([
-                    { type: "result", response: { type: "success", result: "horde custom" } },
+                    {
+                        type: "result",
+                        response: { type: "success", result: "horde custom" },
+                    },
                 ]);
-                expect(seen[0]).toMatchObject({
+                expect(originCalls[0]).toMatchObject({
                     url: "https://horde-custom.test/api/v2/generate/text/async",
                     method: "POST",
                     headers: expect.objectContaining({ apikey: SECRET }),
                 });
-                expect(seen[1]).toMatchObject({
+                expect(originCalls[1]).toMatchObject({
                     url: "https://horde-custom.test/api/v2/generate/text/status/gen-1",
                     method: "GET",
                 });
@@ -1261,7 +1250,6 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
                 await originRegistry.dispose();
             }
 
-            seen.length = 0;
             const fullRecords = makeRecords({ preset: { aiModel: "xcustom:::horde-full", credentialId: "proxy" } });
             fullRecords.customModels = [
                 {
@@ -1275,7 +1263,7 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
                     params: "",
                 },
             ];
-            const { registry: fullRegistry, calls } = requestHarness(fullRecords, () => json({}));
+            const { registry: fullRegistry, calls } = requestHarness(fullRecords, respondHorde);
             const abort = new AbortController();
             try {
                 const started = fullRegistry.start(requestBody({ maxTokens: 32 }), abort.signal);
@@ -1284,7 +1272,7 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
                 }
                 const responseText = new Response(started.stream).text();
                 await vi.advanceTimersByTimeAsync(2000);
-                expect(seen.map((entry) => entry.url)).toEqual([
+                expect(calls.map((entry) => entry.url)).toEqual([
                     "https://horde-custom.test/sub/api/v2/generate/text/async",
                     "https://horde-custom.test/sub/api/v2/generate/text/status/gen-2",
                 ]);
@@ -1300,81 +1288,59 @@ describe("custom model URL dispatch across legacy and local adapters", () => {
                 await fullRegistry.dispose();
             }
         } finally {
-            globalThis.fetch = realFetch;
             vi.useRealTimers();
         }
     });
 
     it("Ollama custom model dispatches to its custom URL with internalId model and Authorization header", async () => {
-        const realFetch = globalThis.fetch;
-        const seen: { url: string; headers: Record<string, string>; body: unknown }[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
-            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-            const rawBody =
-                typeof init.body === "string"
-                    ? init.body
-                    : init.body instanceof Uint8Array
-                      ? new TextDecoder().decode(init.body)
-                      : "";
-            seen.push({
-                url,
-                headers: Object.fromEntries(new Headers(init.headers as Record<string, string>)),
-                body: rawBody ? JSON.parse(rawBody) : undefined,
+        for (const url of ["https://ollama-custom.test/api/chat", "https://ollama-custom.test"]) {
+            const records = makeRecords({
+                preset: {
+                    aiModel: "xcustom:::ollama",
+                    credentialId: "proxy",
+                    ollamaURL: "http://global-ollama.test",
+                    ollamaModel: "global-model",
+                },
             });
-            return json({ message: { content: "ollama custom reply" }, done: true });
-        }) as typeof fetch;
-
-        try {
-            for (const url of ["https://ollama-custom.test/api/chat", "https://ollama-custom.test"]) {
-                seen.length = 0;
-                const records = makeRecords({
-                    preset: {
-                        aiModel: "xcustom:::ollama",
-                        credentialId: "proxy",
-                        ollamaURL: "http://global-ollama.test",
-                        ollamaModel: "global-model",
-                    },
-                });
-                records.customModels = [
+            records.customModels = [
+                {
+                    id: "xcustom:::ollama",
+                    name: "Custom Ollama",
+                    internalId: "custom-llama",
+                    url,
+                    format: LLMFormat.Ollama,
+                    flags: [],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ];
+            const { registry, calls } = requestHarness(records, () =>
+                json({ message: { content: "ollama custom reply" }, done: true }),
+            );
+            try {
+                const { events } = await runRequest(registry, requestBody());
+                expect(terminal(events)).toEqual([
                     {
-                        id: "xcustom:::ollama",
-                        name: "Custom Ollama",
-                        internalId: "custom-llama",
-                        url,
-                        format: LLMFormat.Ollama,
-                        flags: [],
-                        tokenizer: 0,
-                        params: "",
+                        type: "result",
+                        response: { type: "success", result: "ollama custom reply", model: "xcustom:::ollama" },
                     },
-                ];
-                const { registry } = requestHarness(records, () => json({}));
-                try {
-                    const { events } = await runRequest(registry, requestBody());
-                    expect(terminal(events)).toEqual([
-                        {
-                            type: "result",
-                            response: { type: "success", result: "ollama custom reply", model: "xcustom:::ollama" },
-                        },
-                    ]);
-                    expect(seen).toHaveLength(1);
-                    const parsedUrl = new URL(seen[0].url);
-                    expect(parsedUrl.origin).toBe("https://ollama-custom.test");
-                    expect(parsedUrl.pathname).toBe("/api/chat");
-                    expect(seen[0].headers.authorization).toBe(`Bearer ${SECRET}`);
-                    expect(seen[0].body).toMatchObject({ model: "custom-llama" });
+                ]);
+                expect(calls).toHaveLength(1);
+                const parsedUrl = new URL(calls[0].url);
+                expect(parsedUrl.origin).toBe("https://ollama-custom.test");
+                expect(parsedUrl.pathname).toBe("/api/chat");
+                expect(calls[0].headers.authorization).toBe(`Bearer ${SECRET}`);
+                expect(JSON.parse(calls[0].body as string)).toMatchObject({ model: "custom-llama" });
 
-                    const { events: previewEvents } = await runRequest(registry, requestBody({ previewBody: true }));
-                    const previewResult = terminal(previewEvents)[0] as {
-                        response: { type: string; result: string };
-                    };
-                    expect(previewResult.response.type).toBe("success");
-                    expect(JSON.parse(previewResult.response.result).url).toBe("https://ollama-custom.test/api/chat");
-                } finally {
-                    await registry.dispose();
-                }
+                const { events: previewEvents } = await runRequest(registry, requestBody({ previewBody: true }));
+                const previewResult = terminal(previewEvents)[0] as {
+                    response: { type: string; result: string };
+                };
+                expect(previewResult.response.type).toBe("success");
+                expect(JSON.parse(previewResult.response.result).url).toBe("https://ollama-custom.test/api/chat");
+            } finally {
+                await registry.dispose();
             }
-        } finally {
-            globalThis.fetch = realFetch;
         }
     });
 });

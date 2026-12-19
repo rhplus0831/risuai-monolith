@@ -114,7 +114,7 @@ function ollamaContext(url: string, signal: AbortSignal, firstByte: () => void):
         speakerName: null,
         userName: "User",
         firstByte: { now: () => Date.now(), mark: firstByte },
-        transport: createTransport({ signal, log: () => {} }),
+        transport: createTransport({ signal, log: () => {}, onFirstByte: firstByte }),
         alertError: () => {},
         redactText: (text) => text,
         tokenizeNum: async () => [],

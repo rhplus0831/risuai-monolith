@@ -18,6 +18,7 @@ import {
     applyParameters,
     getAdditionalParameters,
     hasNoRetry,
+    providerFailureOptions,
     type LLMParameter,
 } from "./shared.ts";
 
@@ -675,12 +676,14 @@ async function requestGoogle(
 
         if (f.status !== 200) {
             const text = await textifyReadableStream(f.body!);
+            const failureOptions = providerFailureOptions(text, f.status);
             if (text.includes("RESOURCE_EXHAUSTED")) {
-                return { type: "fail", result: text, failByServerError: true };
+                return { type: "fail", result: text, failByServerError: true, ...failureOptions };
             }
             return {
                 type: "fail",
                 result: text,
+                ...failureOptions,
             };
         }
 
@@ -708,12 +711,14 @@ async function requestGoogle(
     if (!res.ok) {
         const data = await res.text();
         const text = JSON.stringify(data);
+        const failureOptions = providerFailureOptions(data, res.status);
         if (text.includes("RESOURCE_EXHAUSTED")) {
-            return { type: "fail", result: text, failByServerError: true };
+            return { type: "fail", result: text, failByServerError: true, ...failureOptions };
         }
         return {
             type: "fail",
             result: `${text} (status: ${res.status})`,
+            ...failureOptions,
         };
     }
 
@@ -839,7 +844,7 @@ async function requestGoogle(
             if (attempt > 1) arg.ctx.reportRetry?.();
             resRec = await requestGoogle(url, body, headers, arg);
 
-            if (resRec.type != "fail") {
+            if (resRec.type != "fail" || resRec.noRetry) {
                 break;
             }
             if (attempt <= db.requestRetrys) {
@@ -1076,6 +1081,10 @@ function wrapToolStream(
                             if (resRec.status == 200) {
                                 // `fetchStream` logged and records this call itself.
                                 errorFlag = false;
+                                break;
+                            }
+                            const errorBody = await resRec.text().catch(() => "");
+                            if (arg.abortSignal?.aborted || providerFailureOptions(errorBody, resRec.status).noRetry) {
                                 break;
                             }
                             if (attempt <= db.requestRetrys) {

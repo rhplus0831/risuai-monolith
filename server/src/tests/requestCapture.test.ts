@@ -1550,37 +1550,88 @@ describe("the Anthropic batch's exchanges and first byte", () => {
     });
 });
 
-describe("Horde's malformed submit id", () => {
-    it("ends the request as an error with the submit's first byte; the row has no exchanges (Horde fetches outside the transport)", async () => {
-        const realFetch = globalThis.fetch;
-        const urls: string[] = [];
-        globalThis.fetch = (async (input: string) => {
-            urls.push(input);
-            return json({ id: 42, kudos: 1, message: "" }, 202);
-        }) as typeof fetch;
+describe("Horde transport capture", () => {
+    it("records the submit exchange with redacted apikey and first byte on a malformed submit id", async () => {
+        const records = makeRecords({
+            preset: { aiModel: "horde:::auto" },
+            secrets: { hordeConfig: { apiKey: "horde-SENTINEL-key", model: "", softPrompt: "" } },
+        });
+        const { registry, calls, history } = harness(records, () => json({ id: 42, kudos: 1, message: "" }, 202));
+        const { id, events } = await run(registry, body());
+        expect(terminal(events)).toEqual([{ type: "error", message: "Horde did not return a request id" }]);
+        expect(calls.map((call) => call.url)).toEqual(["https://stablehorde.net/api/v2/generate/text/async"]);
+        const row = history.get(id)!;
+        expect(row).toMatchObject({
+            status: "error",
+            error: "Horde did not return a request id",
+            provider: "Horde",
+            exchangeCount: 1,
+            httpStatus: 202,
+        });
+        expect(row.firstByteAt).toBeGreaterThan(row.startedAt);
+        expect(JSON.stringify(row)).not.toContain("horde-SENTINEL-key");
+        await registry.dispose();
+    });
+
+    it("records Horde submit and terminal poll once while skipping intermediate polls and enforcing standalone POST budgets", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         try {
             const records = makeRecords({
                 preset: { aiModel: "horde:::auto" },
                 secrets: { hordeConfig: { apiKey: "horde-SENTINEL-key", model: "", softPrompt: "" } },
             });
-            const { registry, history } = harness(records, () => json({}));
-            const { id, events } = await run(registry, body());
-            expect(terminal(events)).toEqual([{ type: "error", message: "Horde did not return a request id" }]);
-            expect(urls).toEqual(["https://stablehorde.net/api/v2/generate/text/async"]);
-            const row = history.get(id)!;
-            expect(row).toMatchObject({
-                status: "error",
-                error: "Horde did not return a request id",
-                provider: "Horde",
-                exchangeCount: 0,
-                exchanges: [],
-                httpStatus: null,
+            let polls = 0;
+            const { registry, calls, history } = harness(records, (call) => {
+                if (call.url.endsWith("/generate/text/async")) {
+                    return json({ id: "job-7", kudos: 1, message: "" }, 202);
+                }
+                polls++;
+                return json(
+                    polls < 3
+                        ? { is_possible: true, done: false }
+                        : { is_possible: true, done: true, generations: [{ text: "captured horde reply" }] },
+                );
             });
-            expect(row.firstByteAt).toBeGreaterThan(row.startedAt);
+            const pending = run(registry, body());
+            await vi.advanceTimersByTimeAsync(2000);
+            await vi.advanceTimersByTimeAsync(2000);
+            await vi.advanceTimersByTimeAsync(2000);
+            const { id, events } = await pending;
+            expect(terminal(events)).toEqual([
+                { type: "result", response: { type: "success", result: "captured horde reply" } },
+            ]);
+            expect(calls).toHaveLength(4);
+            const row = history.get(id)!;
+            expect(row).toMatchObject({ status: "success", provider: "Horde", exchangeCount: 2, httpStatus: 200 });
+            expect(row.exchanges?.map((entry) => entry.url)).toEqual([
+                "https://stablehorde.net/api/v2/generate/text/async",
+                "https://stablehorde.net/api/v2/generate/text/status/job-7",
+            ]);
             expect(JSON.stringify(row)).not.toContain("horde-SENTINEL-key");
             await registry.dispose();
+
+            const retryRecords = makeRecords({
+                preset: { aiModel: "horde:::auto" },
+                providers: { requestRetrys: 70 },
+                secrets: { hordeConfig: { apiKey: "horde-SENTINEL-key", model: "", softPrompt: "" } },
+            });
+            const { registry: retryRegistry, calls: retryCalls } = harness(
+                retryRecords,
+                () => new Response("upstream unavailable", { status: 500 }),
+            );
+            const started = retryRegistry.start(body(), new AbortController().signal, { outerLoop: true });
+            if (!started.ok) throw new Error(started.error);
+            const retryPending = readAll(started.stream);
+            await vi.runAllTimersAsync();
+            const retryEvents = await retryPending;
+            expect(terminal(retryEvents)[0]).toMatchObject({
+                type: "result",
+                response: { type: "fail", noRetry: true },
+            });
+            expect(retryCalls).toHaveLength(65);
+            await retryRegistry.dispose();
         } finally {
-            globalThis.fetch = realFetch;
+            vi.useRealTimers();
         }
     });
 });

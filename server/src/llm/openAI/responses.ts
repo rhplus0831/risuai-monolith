@@ -743,8 +743,11 @@ function getResponsesTranStream(
     const db = arg.ctx.db;
     const decoder = new TextDecoder();
     let buffer = "";
-    let text = "";
-    let reasoning = "";
+    type StreamPart = { key?: string; text: string; done: boolean };
+    const textParts: StreamPart[] = [];
+    const reasoningParts: StreamPart[] = [];
+    let completedText: string | undefined;
+    let clearStreamReasoning = false;
     let lastExtraction: { source: string; value: string } | undefined;
     const calls: Record<string, ResponseFunctionCallItem> = {};
     let callsChanged = false;
@@ -770,21 +773,65 @@ function getResponsesTranStream(
         }
     };
 
-    const appendReasoning = (incoming?: string) => {
-        if (!incoming) {
-            return;
+    const outputPartKey = (event: any): string | undefined =>
+        event?.item_id !== undefined || event?.output_index !== undefined || event?.content_index !== undefined
+            ? `${event.item_id ?? event.output_index ?? ""}:${event.content_index ?? 0}`
+            : undefined;
+
+    const reasoningPartKey = (event: any, kind: string): string | undefined =>
+        event?.item_id !== undefined ||
+        event?.output_index !== undefined ||
+        event?.summary_index !== undefined ||
+        event?.content_index !== undefined
+            ? `${kind}:${event.item_id ?? event.output_index ?? ""}:${event.summary_index ?? event.content_index ?? 0}`
+            : undefined;
+
+    const appendPartDelta = (parts: StreamPart[], key: string | undefined, delta?: string) => {
+        if (!delta) return;
+        let part =
+            key !== undefined
+                ? parts.find((entry) => entry.key === key)
+                : parts.findLast((entry) => !entry.done && entry.key === undefined);
+        if (!part) {
+            part = { ...(key !== undefined ? { key } : {}), text: "", done: false };
+            parts.push(part);
         }
-        if (reasoning.endsWith(incoming)) {
-            return;
-        }
-        if (reasoning) {
-            reasoning += "\n\n";
-        }
-        reasoning += incoming;
+        part.text += delta;
     };
 
+    const finalizePart = (parts: StreamPart[], key: string | undefined, finalPartText?: string) => {
+        let part =
+            key !== undefined
+                ? parts.find((entry) => entry.key === key)
+                : parts.findLast((entry) => !entry.done && entry.key === undefined);
+        if (!part) {
+            if (!finalPartText) return;
+            parts.push({ ...(key !== undefined ? { key } : {}), text: finalPartText, done: true });
+            return;
+        }
+        if (finalPartText) {
+            part.text = finalPartText;
+        }
+        part.done = true;
+    };
+
+    const currentText = () =>
+        completedText ??
+        textParts
+            .map((part) => part.text)
+            .filter((partText) => partText.length > 0)
+            .join("\n");
+    const currentReasoning = () =>
+        clearStreamReasoning
+            ? ""
+            : reasoningParts
+                  .map((part) => part.text)
+                  .filter((partText) => partText.length > 0)
+                  .join("\n\n");
+
     const emit = async (controller: TransformStreamDefaultController<StreamResponseChunk>) => {
-        let result = text;
+        let result = currentText();
+        const reasoning = currentReasoning();
         if (reasoning) {
             result = `<Thoughts>\n\n${reasoning}\n\n</Thoughts>\n${result}`;
         }
@@ -807,19 +854,33 @@ function getResponsesTranStream(
     const applyEvent = async (event: any) => {
         const type = event?.type;
         if (type === "response.output_text.delta" || type === "response.refusal.delta") {
-            text += event.delta ?? "";
-        } else if (type === "response.output_text.done" && event.text && !text.endsWith(event.text)) {
-            text = event.text;
+            appendPartDelta(textParts, outputPartKey(event), event.delta);
+        } else if (type === "response.output_text.done" || type === "response.refusal.done") {
+            const doneText =
+                typeof event.text === "string"
+                    ? event.text
+                    : typeof event.refusal === "string"
+                      ? event.refusal
+                      : undefined;
+            finalizePart(textParts, outputPartKey(event), doneText);
         } else if (
             type === "response.reasoning_summary_text.delta" ||
             type === "response.reasoning_text.delta" ||
             type === "response.reasoning.delta"
         ) {
-            appendReasoning(event.delta);
-        } else if (type === "response.reasoning_summary_text.done" || type === "response.reasoning_text.done") {
-            if (event.text && !reasoning.endsWith(event.text)) {
-                reasoning = event.text;
-            }
+            const kind = type === "response.reasoning_summary_text.delta" ? "summary" : "reasoning";
+            appendPartDelta(reasoningParts, reasoningPartKey(event, kind), event.delta);
+        } else if (
+            type === "response.reasoning_summary_text.done" ||
+            type === "response.reasoning_text.done" ||
+            type === "response.reasoning.done"
+        ) {
+            const kind = type === "response.reasoning_summary_text.done" ? "summary" : "reasoning";
+            finalizePart(
+                reasoningParts,
+                reasoningPartKey(event, kind),
+                typeof event.text === "string" ? event.text : undefined,
+            );
         } else if (type === "response.function_call_arguments.delta") {
             callsChanged = true;
             const key = event.call_id ?? event.item_id ?? event.output_index?.toString() ?? "0";
@@ -833,7 +894,7 @@ function getResponsesTranStream(
                 providerFailureOptions(event),
             );
         } else if (type === "response.incomplete" || event.response?.status === "incomplete") {
-            throw await incompleteResponseError(event.response, arg, text);
+            throw await incompleteResponseError(event.response, arg, currentText());
         } else if (type === "response.completed") {
             if (event.response?.usage) {
                 const parsedUsage = parseOpenAIUsage(event.response.usage);
@@ -843,9 +904,9 @@ function getResponsesTranStream(
             // Preserve the full answer like the deltas above. Only emit applies the JSON path.
             const finalText = await extractResponsesText(event.response, { ...arg, extractJson: undefined });
             if (finalText) {
-                text = finalText;
+                completedText = finalText;
                 if (finalText.startsWith("<Thoughts>")) {
-                    reasoning = "";
+                    clearStreamReasoning = true;
                 }
             }
         }
@@ -863,8 +924,8 @@ function getResponsesTranStream(
         }
 
         // Apply all events in order, then publish at most one cumulative snapshot per upstream read.
-        const previousText = text;
-        const previousReasoning = reasoning;
+        const previousText = currentText();
+        const previousReasoning = currentReasoning();
         let received = false;
         for (const rawEvent of events) {
             const dataLines = rawEvent
@@ -889,8 +950,8 @@ function getResponsesTranStream(
         if (
             (!emitted && (received || final)) ||
             callsChanged ||
-            previousText !== text ||
-            previousReasoning !== reasoning
+            previousText !== currentText() ||
+            previousReasoning !== currentReasoning()
         ) {
             await emit(controller);
         }

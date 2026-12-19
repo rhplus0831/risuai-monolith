@@ -261,3 +261,158 @@ describe.each(formats)("Google function responses ($mode)", ({ useStreaming }) =
         },
     );
 });
+
+describe("Google permanent vs retryable failure classification", () => {
+    it("marks initial buffered and streaming HTTP 400/403 responses with noRetry while keeping 429 and RESOURCE_EXHAUSTED retryable", async () => {
+        for (const useStreaming of [false, true]) {
+            for (const status of [400, 403]) {
+                const permanent = await run({
+                    settings: { preset: { aiModel: "gemini-2.5-flash" }, providers: { useStreaming } },
+                    arg: { ...prompt(), useStreaming },
+                    upstream: () =>
+                        json({ error: { code: status, message: "Rejected", status: "INVALID_ARGUMENT" } }, status),
+                });
+                expect(permanent.calls).toHaveLength(1);
+                expect(permanent.result).toMatchObject({ type: "fail", noRetry: true });
+            }
+
+            const exhausted = await run({
+                settings: { preset: { aiModel: "gemini-2.5-flash" }, providers: { useStreaming } },
+                arg: { ...prompt(), useStreaming },
+                upstream: () =>
+                    json({ error: { code: 429, message: "Rate limit", status: "RESOURCE_EXHAUSTED" } }, 429),
+            });
+            expect(exhausted.calls).toHaveLength(1);
+            expect(exhausted.result).toMatchObject({ type: "fail", failByServerError: true });
+            expect((exhausted.result as { noRetry?: boolean }).noRetry).toBeUndefined();
+        }
+    });
+
+    it.each(formats)(
+        "stops $mode tool follow-ups immediately on permanent 400/403 while draining error bodies and still retries 500/429",
+        async ({ useStreaming }) => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            try {
+                let permanentCalls = 0;
+                const permanent = await run({
+                    settings: {
+                        preset: { aiModel: "gemini-2.5-flash" },
+                        providers: { useStreaming, requestRetrys: 3, saveSignatures: false },
+                    },
+                    arg: { ...prompt(), useStreaming },
+                    tools: [ROLL_DICE],
+                    toolAnswer: [{ type: "text", text: "4" }],
+                    upstream: () => {
+                        if (permanentCalls++ === 0) {
+                            const first = candidate([
+                                { text: "Rolling." },
+                                { functionCall: { name: "rollDice", args: { sides: 6 } } },
+                            ]);
+                            return useStreaming ? sse([first]) : json(first);
+                        }
+                        return json({ error: { code: 400, message: "Bad tool output" } }, 400);
+                    },
+                });
+                expect(permanentCalls).toBe(2);
+                expect(permanent.alerts).toContain("Failed to fetch model response after tool execution");
+
+                let transientCalls = 0;
+                const transientPromise = run({
+                    settings: {
+                        preset: { aiModel: "gemini-2.5-flash" },
+                        providers: { useStreaming, requestRetrys: 2, saveSignatures: false },
+                    },
+                    arg: { ...prompt(), useStreaming },
+                    tools: [ROLL_DICE],
+                    toolAnswer: [{ type: "text", text: "4" }],
+                    upstream: () => {
+                        const index = transientCalls++;
+                        if (index === 0) {
+                            const first = candidate([
+                                { text: "Rolling." },
+                                { functionCall: { name: "rollDice", args: { sides: 6 } } },
+                            ]);
+                            return useStreaming ? sse([first]) : json(first);
+                        }
+                        if (index === 1) {
+                            return json({ error: { code: 429, status: "RESOURCE_EXHAUSTED" } }, 429);
+                        }
+                        return useStreaming ? sse([done]) : json(done);
+                    },
+                });
+                await vi.runAllTimersAsync();
+                const transient = await transientPromise;
+                expect(transientCalls).toBe(3);
+                expect(transient.alerts).toEqual([]);
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it("drains non-200 streaming tool follow-up error bodies and stops when structured error status is permanent", async () => {
+        const records = makeRecords({
+            preset: { aiModel: "gemini-2.5-flash" },
+            secrets: { google: { accessToken: "test-key" } },
+        });
+        const { spec } = jobSpec(records);
+        const signal = new AbortController().signal;
+        let fetchCount = 0;
+        let drained = false;
+        const ctx: RequestContext = {
+            db: { ...spec.loaded.db, useStreaming: true, saveSignatures: false, requestRetrys: 3 },
+            signal,
+            tools: {
+                ...noRecords,
+                call: async () => [{ type: "text", text: "4" }],
+            },
+            transport: createTransport({
+                signal,
+                log() {},
+                fetchImpl: async () => {
+                    if (fetchCount++ === 0) {
+                        const first = sse([candidate([{ functionCall: { name: "rollDice", args: { sides: 6 } } }])]);
+                        return new Response(first.body, first);
+                    }
+                    const stream = new ReadableStream<Uint8Array>({
+                        pull(controller) {
+                            drained = true;
+                            controller.enqueue(
+                                new TextEncoder().encode(
+                                    JSON.stringify({ error: { status: 403, code: "permission_denied" } }),
+                                ),
+                            );
+                            controller.close();
+                        },
+                    });
+                    return new Response(stream, { status: 500 });
+                },
+            }),
+            selectedCharacterName: "Cara",
+            speakerName: null,
+            userName: "Uma",
+            alertError: () => {},
+            redactText: (value) => value,
+            tokenizeNum: async () => [],
+            strongBan: async (_text, bias) => bias,
+            parseCbs: async (value) => value,
+            inlays: spec.inlays,
+            intercept: async (value) => value,
+            supportsInlayImage: () => false,
+            getModelInfo: (id) => resolveModelInfo(id),
+            vertexAccessToken: async () => "",
+            registerClaudeObserver() {},
+        };
+        const response = await requestChatDataMain(
+            { ...prompt(), useStreaming: true, tools: [ROLL_DICE] },
+            "model",
+            ctx,
+        );
+        expect(response.type).toBe("streaming");
+        if (response.type === "streaming") {
+            await collectStreamingText(response.result);
+        }
+        expect(fetchCount).toBe(2);
+        expect(drained).toBe(true);
+    });
+});

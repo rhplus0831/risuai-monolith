@@ -30,7 +30,6 @@ import { NovelAIBadWordIds, stringlizeNAIChat } from "./nai.ts";
 import { requestClaude } from "./anthropic.ts";
 import { requestGoogleCloudVertex } from "./google.ts";
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests.ts";
-import { providerFetch } from "./providerFetch.ts";
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from "./shared.ts";
 import type { RequestDb } from "./settings.ts";
 import { getStopStrings, stringlizeAINChat, unstringlizeAIN, unstringlizeChat } from "./stringlize.ts";
@@ -216,9 +215,9 @@ function normalizeFetchHeaders(headers?: RequestInit["headers"]): { [key: string
     return headers as { [key: string]: string };
 }
 
-/** The client's `ollamaCloudFetch`, over the request's transport. */
-const ollamaCloudFetch =
-    (transport: RequestContext["transport"]) =>
+/** Routes Ollama SDK calls through the request transport, normalizing cloud JSON-line frames when enabled. */
+const ollamaTransportFetch =
+    (transport: RequestContext["transport"], { normalize }: { normalize: boolean }) =>
     async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
         const url = input instanceof Request ? input.url : input.toString();
         const method = (init.method ?? (input instanceof Request ? input.method : "GET")) as
@@ -234,7 +233,7 @@ const ollamaCloudFetch =
             interceptor: "ollama_sdk",
         });
 
-        return normalizeOllamaStreamResponse(response);
+        return normalize ? normalizeOllamaStreamResponse(response) : response;
     };
 
 function normalizeOllamaStreamResponse(response: Response): Response {
@@ -1660,18 +1659,7 @@ async function requestOllama(
     const ollama = new Ollama({
         host: ollamaHost,
         headers: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
-        // The browser's local Ollama used the page's fetch directly; here it is the server's,
-        // aborted with the request (the SDK's `abort()` reaches only streams it has registered).
-        fetch: isCloud
-            ? ollamaCloudFetch(arg.ctx.transport)
-            : (input: string | URL | Request, init: RequestInit = {}) =>
-                  providerFetch(input, {
-                      ...init,
-                      signal: init.signal ? AbortSignal.any([init.signal, arg.ctx.signal]) : arg.ctx.signal,
-                  }).then((response) => {
-                      const hook = arg.ctx.firstByte;
-                      return hook ? watchFirstByte(response, () => hook.mark()) : response;
-                  }),
+        fetch: ollamaTransportFetch(arg.ctx.transport, { normalize: isCloud }),
     });
     // The SDK takes no signal; `abort()` ends its open requests when the request ends.
     if (arg.ctx.signal.aborted) {
@@ -1923,11 +1911,12 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         });
     }
 
-    const submitResponse = await fetch(hordeUrls.submitUrl, {
+    const submitResponse = await arg.ctx.transport.fetchStream(hordeUrls.submitUrl, {
         body: JSON.stringify(finalBody),
         method: "POST",
         headers: headers,
         signal,
+        firstByte: false,
     });
 
     if (submitResponse.status !== 202) {
@@ -1985,7 +1974,12 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
             if (signal.aborted) break;
             let response: Response;
             try {
-                response = await fetch(statusUrl, { signal });
+                response = await arg.ctx.transport.fetchStream(statusUrl, {
+                    method: "GET",
+                    signal,
+                    firstByte: false,
+                    logFetch: false,
+                });
             } catch (error) {
                 if (signal.aborted) break;
                 throw error;
@@ -1995,12 +1989,23 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
                 break;
             }
             const poll = watchHorde(response);
+            let rawPoll = "";
             try {
-                const data: any = await poll.response.json();
+                rawPoll = await poll.response.text();
                 if (signal.aborted) break;
+                const data: any = JSON.parse(rawPoll);
                 if (data.done && Array.isArray(data.generations) && data.generations.length > 0) {
                     finished = true;
                     poll.answered();
+                    arg.ctx.transport.addLog({
+                        body: "",
+                        headers,
+                        response: data,
+                        success: true,
+                        url: statusUrl,
+                        chatId: arg.chatId,
+                        status: response.status,
+                    });
                     return {
                         type: "success",
                         result: unstringlizeChat(
@@ -2013,6 +2018,15 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
                 }
                 if (!data.is_possible) {
                     poll.answered();
+                    arg.ctx.transport.addLog({
+                        body: "",
+                        headers,
+                        response: data,
+                        success: false,
+                        url: statusUrl,
+                        chatId: arg.chatId,
+                        status: response.status,
+                    });
                     void cancelJob();
                     return {
                         type: "fail",
@@ -2024,6 +2038,15 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
                 if (signal.aborted) break;
                 // A poll whose body cannot be read or interpreted ends the request.
                 poll.answered();
+                arg.ctx.transport.addLog({
+                    body: "",
+                    headers,
+                    response: rawPoll || String(error),
+                    success: false,
+                    url: statusUrl,
+                    chatId: arg.chatId,
+                    status: response.status,
+                });
                 throw error;
             }
         }

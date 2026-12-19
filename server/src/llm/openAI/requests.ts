@@ -844,7 +844,7 @@ export async function requestHTTPOpenAI(
             result = `<Thoughts>\n${reasoningContentField}\n</Thoughts>\n${result}`;
         }
         // For openrouter, https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request#response.body.choices.message.reasoning
-        if (dat?.choices?.[0]?.message?.reasoning) {
+        if (dat?.choices?.[0]?.message?.reasoning && !result.startsWith("<Thoughts>")) {
             result = `<Thoughts>\n${dat.choices[0].message.reasoning}\n</Thoughts>\n${result}`;
         }
 
