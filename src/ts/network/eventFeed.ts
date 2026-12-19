@@ -72,6 +72,7 @@ import {
  * change to its worker preference, host mode or withheld plugins. Name edits wait for 250 ms of quiet.
  * Retiring a connection or an epoch mismatch clears presence, except an immediate `resumeReconnect`
  * replacement keeps `feedConnected` and `connectedClients` until the new connection's `hello` or failure.
+ * `feedConnecting` stays true while a connection is starting or waiting to retry, including that replacement.
  *
  * One connection is current at a time (`generation`). A connection that has not opened within 10 s
  * (authentication included) or that has had no frame for 45 s while the page is visible is
@@ -135,6 +136,16 @@ const connected = writable(false);
  * the new connection's hello arrives or the attempt ends.
  */
 export const feedConnected = readonly(connected);
+const connecting = writable(false);
+/**
+ * True while the feed is establishing a connection (including across a `resumeReconnect`
+ * replacement) or waiting to retry after one failed.
+ */
+export const feedConnecting = readonly(connecting);
+
+function syncConnecting() {
+    connecting.set(!stopped && (helloPending || retryTimer !== null));
+}
 
 let nameTimer: ReturnType<typeof setTimeout> | undefined;
 let authTimer: ReturnType<typeof setTimeout> | undefined;
@@ -321,6 +332,8 @@ function clearAdvertised() {
     replaceHandoffOffers([]);
     connectedGeneration = -1;
     connected.set(false);
+    helloPending = false;
+    syncConnecting();
     replaceConnectedClients([]);
 }
 
@@ -377,7 +390,7 @@ function settleHelloWaiters() {
  * Ends the current connection's attempt without closing anything: its late results do nothing,
  * except that an epoch-mismatch error of its read still resets memory tasks, generation progress, translation runs, and the advertised map.
  */
-function retire(keepPresence = false) {
+function retire(keepPresence = false, keepConnecting = false) {
     clearTimeout(nameTimer);
     clearTimeout(authTimer);
     authTimer = undefined;
@@ -388,6 +401,9 @@ function retire(keepPresence = false) {
     }
     rerollInPlace = false;
     helloPending = false;
+    if (!keepConnecting) {
+        syncConnecting();
+    }
     generation += 1;
     listingOverlay = null;
     liveness?.stop();
@@ -409,6 +425,7 @@ function scheduleReconnect() {
     // The attempt ended: no hello comes before the retry.
     settleHelloWaiters();
     if (stopped || retryTimer) {
+        syncConnecting();
         return;
     }
     const baseDelay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(attempt, 5));
@@ -422,6 +439,7 @@ function scheduleReconnect() {
         void connect();
     }, delay);
     retryTimer = timer;
+    syncConnecting();
 }
 
 /**
@@ -434,7 +452,7 @@ function abandon(gen: number, phase: "stale" | "connectTimeout", connectAttempt:
         return;
     }
     const ws = socket;
-    retire();
+    retire(false, true);
     ws?.close();
     recordClientEvent({ kind: "feed", phase, attempt: connectAttempt });
     scheduleReconnect();
@@ -575,7 +593,7 @@ async function reconcile(
         console.error("[Live updates]", error);
         // Reconnecting reconciles again. It is scheduled here rather than by the socket's `close`,
         // which a dead link may never fire.
-        retire();
+        retire(false, true);
         ws.close();
         recordClientEvent({ kind: "feed", phase: "disconnected", attempt: connectAttempt });
         scheduleReconnect();
@@ -612,6 +630,7 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
             }
             connectedGeneration = gen;
             connected.set(true);
+            syncConnecting();
             registerClient();
             scheduleAuthRefresh(gen, ws, tokenSignedAt + AUTH_REFRESH_MS - livenessClock.now());
             reconcileRemoteSends(frame.epoch);
@@ -680,13 +699,14 @@ async function connect(keepPresence = false) {
     }
     const previous = socket;
     const preservePresence = keepPresence && get(connected);
-    retire(preservePresence);
+    retire(preservePresence, true);
     helloPending = true;
     const gen = generation;
     if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = null;
     }
+    syncConnecting();
     previous?.close();
     // The attempt this connection is (0 for the first after a reconciled `hello`), for its events.
     const connectAttempt = attempt;
@@ -704,7 +724,7 @@ async function connect(keepPresence = false) {
             return;
         }
         console.error("[Live updates]", error);
-        retire();
+        retire(false, true);
         recordClientEvent({ kind: "feed", phase: "connectFailed", attempt: connectAttempt });
         scheduleReconnect();
         return;
@@ -721,7 +741,7 @@ async function connect(keepPresence = false) {
         );
     } catch (error) {
         console.error("[Live updates]", error);
-        retire();
+        retire(false, true);
         recordClientEvent({ kind: "feed", phase: "connectFailed", attempt: connectAttempt });
         scheduleReconnect();
         return;
@@ -756,7 +776,7 @@ async function connect(keepPresence = false) {
     });
     ws.addEventListener("close", (event) => {
         if (gen === generation) {
-            retire();
+            retire(false, true);
             // A socket that never got its `hello` did not connect.
             recordClientEvent({
                 kind: "feed",

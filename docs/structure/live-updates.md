@@ -54,6 +54,8 @@ Identifiers the flows below name are not repeated here.
   `feedConnected` drives the host lock screen as soon as the tab gets that hello, while revision reconciliation may
   still be pending. An immediate `resumeReconnect` replacement retains `feedConnected` and `connectedClients` until the
   replacement socket's hello arrives or the attempt fails.
+- `feedConnecting` stays true while a connection is starting or waiting to retry (including that replacement), driving
+  the chat marker's connecting state.
 - An open connection proactively refreshes its five-minute JWT in band with an `auth` frame at `AUTH_REFRESH_MS` (also
   checked on incoming frames when a hidden tab's timers are throttled), retrying on signing failures without dropping
   presence.

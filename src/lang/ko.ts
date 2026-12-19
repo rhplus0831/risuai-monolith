@@ -1661,7 +1661,9 @@ export const languageKorean = {
             },
             marker: {
                 connected: "{host} 호스트를 통해 전송 · 연결됨",
+                connecting: "{host} 호스트를 통해 전송 · 연결 시도 중",
                 disconnected: "{host} 호스트를 통해 전송 · 연결되지 않음",
+                pending: "연결 시도 중",
                 offline: "연결되지 않음",
             },
             uncertain:

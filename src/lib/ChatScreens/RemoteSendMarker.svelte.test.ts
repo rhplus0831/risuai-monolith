@@ -1,6 +1,11 @@
 import { flushSync, mount, unmount } from "svelte";
+import { get, writable, type Writable } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+vi.mock("src/ts/network/eventFeed", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("src/ts/network/eventFeed")>();
+    return { ...actual, feedConnecting: writable(false) };
+});
 vi.mock("src/ts/network/generationJobs", async () =>
     (await import("src/ts/network/tests/generationJobsMock")).createGenerationJobsMock({
         generationClientId: () => "self",
@@ -13,7 +18,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
 );
 
-import { get } from "svelte/store";
+import { feedConnecting } from "src/ts/network/eventFeed";
 import { replaceConnectedClients } from "src/ts/network/handoff";
 import { hostMode } from "src/ts/network/remoteHost";
 import { remoteSend, remoteSendHost } from "src/ts/network/remoteSend";
@@ -22,6 +27,8 @@ import { DEVICE_LINK_SETTINGS_MENU } from "src/ts/settingsMenu";
 import { SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
 import RemoteSendMarker from "./RemoteSendMarker.svelte";
 
+const connecting = feedConnecting as Writable<boolean>;
+
 let target: HTMLDivElement;
 let component: ReturnType<typeof mount>;
 
@@ -29,6 +36,7 @@ beforeEach(() => {
     hostMode.set(false);
     remoteSend.set(false);
     remoteSendHost.set("Desk");
+    connecting.set(false);
     replaceConnectedClients([]);
     target = document.createElement("div");
     document.body.append(target);
@@ -42,6 +50,7 @@ afterEach(async () => {
     hostMode.set(false);
     remoteSend.set(false);
     remoteSendHost.set("");
+    connecting.set(false);
     replaceConnectedClients([]);
     const jump = currentJump();
     if (jump) finishJump(jump.version);
@@ -68,6 +77,13 @@ const connectedTo = (host: string) => ({
     title: `Sends go through ${host} · Connected`,
     host,
     words: null,
+});
+const connectingTo = (host: string) => ({
+    state: "connecting",
+    name: `Sends go through ${host} · Connecting`,
+    title: `Sends go through ${host} · Connecting`,
+    host,
+    words: "· Connecting",
 });
 const awayFrom = (host: string) => ({
     state: "disconnected",
@@ -131,4 +147,39 @@ it("names an unnamed host and opens the remote host section of Device Link when 
     expect(get(settingsOpen)).toBe(true);
     expect(get(SettingsMenuIndex)).toBe(DEVICE_LINK_SETTINGS_MENU);
     expect(currentJump()).toMatchObject({ kind: "section", sectionId: "deviceLink.remoteHost", available: true });
+});
+
+it("shows connecting while the feed is connecting or replacing its connection, even with retained presence", () => {
+    const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
+    remoteSend.set(true);
+    connecting.set(true);
+    flushSync();
+    expect(shown()).toEqual(connectingTo("Desk"));
+
+    // Retained presence during a resume replacement still reports connecting until hello settles.
+    replaceConnectedClients([desk]);
+    flushSync();
+    expect(shown()).toEqual(connectingTo("Desk"));
+
+    // Once connecting ends, presence decides connected vs disconnected.
+    connecting.set(false);
+    flushSync();
+    expect(shown()).toEqual(connectedTo("Desk"));
+
+    replaceConnectedClients([]);
+    flushSync();
+    expect(shown()).toEqual(awayFrom("Desk"));
+
+    connecting.set(true);
+    remoteSendHost.set("");
+    flushSync();
+    expect(shown()).toEqual(connectingTo("Unnamed host"));
+
+    hostMode.set(true);
+    flushSync();
+    expect(shown()).toBeNull();
+    hostMode.set(false);
+    remoteSend.set(false);
+    flushSync();
+    expect(shown()).toBeNull();
 });

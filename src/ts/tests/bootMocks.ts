@@ -309,6 +309,7 @@ const factories: BootFactories = {
             AUTH_REFRESH_MS: 3 * 60_000,
             RECONCILE_DEADLINE_MS: 30_000,
             feedConnected: writable(false),
+            feedConnecting: writable(false),
         } satisfies BootModules["eventFeed"];
     },
     pushNotifications() {

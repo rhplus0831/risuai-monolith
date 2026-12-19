@@ -2330,7 +2330,9 @@ export const languageEnglish = {
             },
             marker: {
                 connected: "Sends go through {host} · Connected",
+                connecting: "Sends go through {host} · Connecting",
                 disconnected: "Sends go through {host} · Not connected",
+                pending: "Connecting",
                 offline: "Not connected",
             },
             uncertain: "Outcome unknown. Retry with unchanged text to reuse the same request.",

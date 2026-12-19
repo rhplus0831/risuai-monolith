@@ -53,7 +53,8 @@ start the send and handle its callbacks.
 - `src/ts/network/remoteHost.ts` runs [host commands](#remote-host-commands) and recovers attempts.
 - `src/ts/network/remoteSend.ts` handles eligibility, dispatch and frame reconciliation (`remoteSendEligible`,
   `sendChatRemotely`, `receiveRemoteCommandState`). `src/lib/Setting/Pages/Device/RemoteHostControls.svelte` edits
-  preferences. `src/lib/ChatScreens/RemoteSendMarker.svelte` shows host presence and opens Device Link.
+  preferences. `src/lib/ChatScreens/RemoteSendMarker.svelte` shows host presence or `feedConnecting` and opens Device
+  Link.
 - `util/headlessHost.mjs` runs an unattended host on loopback. For its dialog handling, configuration and standing
   plugin grants, see [headless host](build-test-platforms.md#headless-host).
 

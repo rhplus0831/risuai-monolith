@@ -1277,6 +1277,85 @@ describe("the connection's liveness and the resume reconnect", () => {
         expect(get(feed.feedConnected)).toBe(false);
         expect(get(connectedClients)).toEqual([]);
     });
+
+    it("tracks feedConnecting continuously through initial connect, resume replacement, retries, and timeouts", async () => {
+        const { connectedClients } = await import("./handoff");
+        const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
+        const laptop = { clientId: "laptop", name: "Laptop", worker: false, host: true };
+        const transitions: boolean[] = [];
+        let sawHelloState: { connected: boolean; clients: unknown } | null = null;
+        const unsubscribe = feed.feedConnecting.subscribe((value) => {
+            transitions.push(value);
+            if (!value && transitions.length > 1) {
+                sawHelloState = { connected: get(feed.feedConnected), clients: get(connectedClients) };
+            }
+        });
+        try {
+            expect(transitions).toEqual([false]);
+
+            // Initial connect starts connecting before the socket opens or receives hello.
+            const first = await started();
+            expect(transitions).toEqual([false, true]);
+            first.open();
+            expect(get(feed.feedConnecting)).toBe(true);
+
+            // Hello publishes fresh presence and feedConnected before feedConnecting turns false.
+            first.frame({ type: "hello", epoch: "E1", clients: [desk] });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(transitions).toEqual([false, true, false]);
+            expect(sawHelloState).toEqual({ connected: true, clients: [desk] });
+
+            // Resume replacement marks connecting while retaining presence until the new hello or failure.
+            first.silent = true;
+            window.dispatchEvent(new Event("online"));
+            await vi.advanceTimersByTimeAsync(250);
+            const second = FakeSocket.instances[1];
+            expect(get(feed.feedConnected)).toBe(true);
+            expect(get(connectedClients)).toEqual([desk]);
+            expect(transitions).toEqual([false, true, false, true]);
+
+            // A close before hello and its retry wait stay connecting with no false dip.
+            second.close();
+            expect(get(feed.feedConnected)).toBe(false);
+            expect(get(connectedClients)).toEqual([]);
+            expect(transitions).toEqual([false, true, false, true]);
+            await vi.advanceTimersByTimeAsync(1_000);
+            const third = FakeSocket.instances[2];
+            expect(transitions).toEqual([false, true, false, true]);
+
+            // A connect timeout and its next retry wait also stay connecting continuously.
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(third.closed).toBe(true);
+            expect(transitions).toEqual([false, true, false, true]);
+            await vi.advanceTimersByTimeAsync(2_000);
+            const fourth = FakeSocket.instances[3];
+            expect(transitions).toEqual([false, true, false, true]);
+
+            // Receiving hello on the retry settles connecting with the new presence snapshot.
+            fourth.open();
+            fourth.frame({ type: "hello", epoch: "E1", clients: [laptop] });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(transitions).toEqual([false, true, false, true, false]);
+            expect(sawHelloState).toEqual({ connected: true, clients: [laptop] });
+
+            // Stop clears connecting after a drop.
+            fourth.close();
+            expect(transitions).toEqual([false, true, false, true, false, true]);
+            feed.stopEventFeed();
+            expect(transitions).toEqual([false, true, false, true, false, true, false]);
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it("clears feedConnecting when hello reports a different epoch", async () => {
+        const ws = await started();
+        expect(get(feed.feedConnecting)).toBe(true);
+        ws.open();
+        ws.frame({ type: "hello", epoch: "E2" });
+        expect(get(feed.feedConnecting)).toBe(false);
+        expect(get(feed.feedConnected)).toBe(false);
+    });
 });
 
 describe("advertised revision reconciliation", () => {

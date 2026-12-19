@@ -34,8 +34,9 @@ message jumps, navigation, greeting controls and screenshot export.
   and Draft textareas. `createComposer` in `src/ts/process/composerDrafts.svelte.ts` owns text and files.
   `src/ts/process/inputTranslation.svelte.ts` owns translation and key routing. See `bindingIncomplete` for the
   read-only and setup rules.
-- `src/lib/ChatScreens/RemoteSendMarker.svelte` shows the sender's selected host above the composer and opens the Device
-  Link controls ([remote send](network-jobs.md#remote-send)).
+- `src/lib/ChatScreens/RemoteSendMarker.svelte` shows the sender's selected host (including connecting while
+  `feedConnecting` is true) above the composer and opens the Device Link controls
+  ([remote send](network-jobs.md#remote-send)).
 - `src/lib/ChatScreens/InputHookPicker.svelte`: BTW hook choice from the composer menu. See `showDraft` for when the
   Draft textarea is mounted, `draftCardShown` for when its card is displayed and
   [Input hooks](chat-pipeline.md#input-hooks) for ownership of the results.
