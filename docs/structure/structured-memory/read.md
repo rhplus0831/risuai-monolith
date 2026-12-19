@@ -22,13 +22,15 @@
   policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`),
   including `precedingPrefixHash` for an explicit `memory` card before history under snapshot lore coordination.
 - `server/src/prompt/memory/structured/placement.ts`: committed `longTerm` prefix reuse, dynamic-slot `midTerm`
-  rendering, lane order stabilization, low-water compaction, and preceding-cache-break coalescing
-  (`coalescePendingLongTerm`, preserving affordable timeline details and `rawBuffer` without `lowWaterRatio` or
-  `flowLowWaterCount` eviction); `buildPlacedMemoryCard`, `stabilizeLaneOrders`.
+  rendering, lane order stabilization, low-water compaction, over-budget staged-candidate exclusion
+  (`maximum - reservedTokens`), and preceding-cache-break coalescing (`coalescePendingLongTerm`, preserving affordable
+  timeline details and `rawBuffer` without `lowWaterRatio` or `flowLowWaterCount` eviction); `buildPlacedMemoryCard`,
+  `stabilizeLaneOrders`.
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
-  `readEntries`, `selectMemory`, `selectMemoryWithCoalesce`, `writerState`, `sendManifest`.
+  `readEntries`, `selectMemory`, `selectMemoryWithCoalesce` (returning optional `coalesce` and `retrim`), `writerState`,
+  `sendManifest`.
 - `server/src/prompt/assemble.ts`: job-side selection, placement and report; `structuredMemoryStep`, `takeItemTags`.
 - `server/src/prompt/memory/structured/testRun.ts`: detached writer command; `runMemoryTest`.
 - `shared/contextReport.ts`: report contract; `ContextReport.memory` (including `placement`),
@@ -106,12 +108,18 @@ per-event story dates, and the single trailing `Current point` anchor (`prepareR
 template `dynamic` card (`useDynamicSlot`), `buildPlacedMemoryCard` pins and validates only `longTerm` in the cached
 prefix while emitting the latest `midTerm` selection into the dynamic slot on every turn: `midTerm` edits, additions, or
 deletions leave `longTerm` and preceding lore snapshots untouched without compacting the timeline or force-trimming
-`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. Committed
-`pages#longTerm` character fragments record metadata-only `characterLongTerm` (`{ identity, abilityIds }`, never raw
-text); `resolveRetainedCharacterLongTerm` re-verifies live visible `auto` pages against `rawHash` so off-stage
-characters and inactive abilities stay pinned until compaction, while edits, suppressions, deletions, `never`/`always`
-flips, or zero `pages` target invalidate immediately (`longTerm_changed`). Newly matched `identity` or `abilities` on a
-pinned character stage into `volatile` as `#longTermStaged` until the next rebuild. The runner sets the TTL to the main
+`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. Staged
+`longTerm` candidates exceeding the optional budget (`maximum - reservedTokens`) are excluded from pending flush counts
+and token totals across all `loreCacheMode` settings (`off`, `split`, `snapshot`) so un-admittable items cannot loop
+rebuilds; affordable candidates keep normal flush thresholds and TTL expiry, while `intervening_prefix_changed` remains
+snapshot-only with an explicit pre-history `memory` card. If a snapshot `lorebook` `prefixChanged` rebuild shifts tokens
+before history emission without a fresh `coalesce`, assembly calls `retrim` to re-run `yieldBufferedCovered` and
+`trimHistoryToContext` while keeping the decided memory card fixed. Committed `pages#longTerm` character fragments
+record metadata-only `characterLongTerm` (`{ identity, abilityIds }`, never raw text);
+`resolveRetainedCharacterLongTerm` re-verifies live visible `auto` pages against `rawHash` so off-stage characters and
+inactive abilities stay pinned until compaction, while edits, suppressions, deletions, `never`/`always` flips, or zero
+`pages` target invalidate immediately (`longTerm_changed`). Newly matched `identity` or `abilities` on a pinned
+character stage into `volatile` as `#longTermStaged` until the next rebuild. The runner sets the TTL to the main
 connection's [assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the
 send's last reply request as `committedAt`, as providers count from there. Character pages split across
 `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain

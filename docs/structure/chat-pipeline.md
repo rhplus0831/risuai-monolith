@@ -337,7 +337,8 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
 - Coordination uses actual order: when `lorebook` precedes `longTerm`, `loreCardHash` or an intervening prompt change
   before an explicit pre-history `memory` card coalesces valid, budget-fitting pending `longTerm` items (keeping
   `lorebook` intact on memory-only or intervening changes). When `longTerm` precedes `lorebook`, only a sent prefix
-  change or expiry rebuilds `lorebook`.
+  change or expiry rebuilds `lorebook`. If a snapshot `prefixChanged` shifts lore tokens before history emission without
+  a fresh memory `coalesce`, `retrim` re-trims history against the decided memory card.
 - `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck, bounded
   before the first `dynamic` card even when dynamic text is empty. It marks the last non-blank leading static entry,
   leading Structured Memory `longTerm` prefix before history and `dynamic`, post-memory pre-history/pre-dynamic static

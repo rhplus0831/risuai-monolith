@@ -187,7 +187,7 @@ function makeHarness(arg: {
     let previousMemory: PlacementSnapshot | undefined;
     let now = 1_000_000;
 
-    async function send(
+    async function sendRaw(
         lastText: string,
         opts: {
             elapsed?: number;
@@ -218,13 +218,27 @@ function makeHarness(arg: {
                 ...(opts.memoryForceRebuild ? { forceRebuild: true } : {}),
             },
         };
-        const result = await assemblePrompt(host, {
+        return await assemblePrompt(host, {
             chatAdditonalTokens: 3,
             continue: false,
             generationId: "coord",
             stageTimings: { stage1Duration: 0, stage2Duration: 0 },
             stopOverLoreBudget: true,
         });
+    }
+
+    async function send(
+        lastText: string,
+        opts: {
+            elapsed?: number;
+            loreTtlMs?: number;
+            memoryForceRebuild?: boolean;
+            memoryTtlMs?: number;
+            skipCommit?: boolean;
+            toolSchemaTokens?: number;
+        } = {},
+    ) {
+        const result = await sendRaw(lastText, opts);
         if (result.type !== "prompt") throw new Error(JSON.stringify(result));
         if (!opts.skipCommit) {
             if (result.lorePlacement) previousLore = { ...result.lorePlacement, committedAt: now };
@@ -247,6 +261,7 @@ function makeHarness(arg: {
         chat,
         host,
         send,
+        sendRaw,
         setLore(next: loreBook[]) {
             loreEntries = next;
         },
@@ -1468,4 +1483,212 @@ describe("coordination regression checks", () => {
         expect(onExpiry.report.memory?.coverage).toBe("covered");
         expect(onExpiry.report.memory?.gapTokens).toBe(0);
     });
+});
+
+describe("released lore budget during memory reselection", () => {
+    const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
+    for (const [order, cards] of [
+        ["memory first", [memoryCard, loreCard]],
+        ["lore first", [loreCard, memoryCard]],
+        ["lore first with a new user-role entry", [loreCard, memoryCard]],
+    ] as const) {
+        it(`restores newly fitting history immediately with ${order}`, async () => {
+            const oldText = "OLD" + "x".repeat(780);
+            const h = makeHarness({
+                template: [prefixNote, ...cards, beforeLast, dynamic, last],
+                lore: [loreEntry("M".repeat(300)), loreEntry("@@role user\nAsk", { key: "ask" })],
+                pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
+                stage: ["x"],
+                maxContext: 1300,
+                messages: [
+                    { chatId: "u1", role: "user", data: oldText },
+                    { chatId: "a1", role: "char", data: "ok" },
+                    { chatId: "u2", role: "user", data: "two" },
+                    { chatId: "a2", role: "char", data: "reply" },
+                    { chatId: "u3", role: "user", data: "fog" },
+                ],
+            });
+            await h.send("fog");
+            h.setStage([]);
+            const retained = await h.send("dry");
+            expect(retained.loreCache?.retained).toBeGreaterThan(0);
+            expect(retained.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("x");
+            expect(retained.texts).not.toContain(oldText);
+            h.chat.scriptstate!.$season = "Cold";
+            const message = order.includes("new") ? "ask" : "dry";
+            const changed = await h.send(message);
+            const repeated = await h.send(message);
+            expect(changed.loreCache?.reason).toBe("prefixChanged");
+            expect(changed.loreCache?.retained).toBe(0);
+            expect(changed.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("x");
+            expect(changed.texts.join("\n")).not.toContain("M".repeat(300));
+            expect(changed.texts.join("\n")).not.toContain("J".repeat(225));
+            if (order.includes("new")) {
+                expect(changed.texts).toContain("Ask");
+            }
+            expect(repeated.texts).toContain(oldText);
+            expect(repeated.report.memory?.gapTokens).toBe(0);
+            expect(changed.texts.filter((text) => text === oldText)).toHaveLength(1);
+            expect(changed.texts.indexOf(oldText)).toBeLessThan(changed.texts.indexOf("ok"));
+            expect(changed.texts.indexOf("ok")).toBeLessThan(changed.texts.indexOf("two"));
+            expect(changed.report.memory?.coverage).toBe("covered");
+            expect(changed.report.memory?.gapTokens).toBe(0);
+        });
+    }
+
+    it("restores newly fitting history immediately with implicit longTerm and a new user-role lore entry", async () => {
+        const oldText = "OLD" + "x".repeat(780);
+        const h = makeHarness({
+            template: [prefixNote, loreCard, beforeLast, dynamic, last],
+            lore: [loreEntry("M".repeat(300)), loreEntry("@@role user\nAsk", { key: "ask" })],
+            pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
+            stage: ["x"],
+            maxContext: 1300,
+            messages: [
+                { chatId: "u1", role: "user", data: oldText },
+                { chatId: "a1", role: "char", data: "ok" },
+                { chatId: "u2", role: "user", data: "two" },
+                { chatId: "a2", role: "char", data: "reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        await h.send("fog");
+        h.setStage([]);
+        const retained = await h.send("dry");
+        expect(retained.loreCache?.retained).toBeGreaterThan(0);
+        expect(retained.texts).not.toContain(oldText);
+
+        h.chat.scriptstate!.$season = "Cold";
+        const changed = await h.send("ask");
+        expect(changed.loreCache?.reason).toBe("prefixChanged");
+        expect(changed.loreCache?.retained).toBe(0);
+        expect(changed.texts).toContain("Ask");
+        expect(changed.texts.join("\n")).not.toContain("M".repeat(300));
+        expect(changed.texts.join("\n")).not.toContain("J".repeat(225));
+        expect(changed.texts.join("\n")).not.toContain("<Previous Conversation><Previous Conversation>");
+        expect(changed.texts.filter((text) => text === oldText)).toHaveLength(1);
+        expect(changed.texts.indexOf(oldText)).toBeLessThan(changed.texts.indexOf("ok"));
+        expect(changed.report.memory?.coverage).toBe("covered");
+        expect(changed.report.memory?.gapTokens).toBe(0);
+    });
+
+    it("trims non-protected history and keeps report aligned when lore grows on prefixChanged", async () => {
+        const oldText = "OLD" + "y".repeat(60);
+        const growEntries = Array.from({ length: 25 }, (_, i) =>
+            loreEntry(`G${i}`, { key: "grow", id: `grow-${i}`, insertorder: 100 - i }),
+        );
+        const h = makeHarness({
+            template: [prefixNote, memoryCard, loreCard, beforeLast, dynamic, last],
+            lore: [
+                loreEntry("Mist", { alwaysActive: true }),
+                ...growEntries,
+                loreEntry("Fresh", { key: "fresh", id: "fresh" }),
+            ],
+            pages: [ada],
+            maxContext: 1000,
+            windowTurns: 1,
+            firstMessageDisabled: true,
+            messages: [
+                { chatId: "u1", role: "user", data: oldText },
+                { chatId: "a1", role: "char", data: "ok" },
+                { chatId: "u2", role: "user", data: "protected-turn-" + "p".repeat(430) },
+                { chatId: "a2", role: "char", data: "protected-reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        await h.send("fog");
+        await h.send("grow");
+        // Without prefixChanged, all 25 entries plus Fresh stay in one tail entry and u1 still fits.
+        const inTail = await h.send("grow fresh", { skipCommit: true });
+        expect(inTail.loreCache?.tail).toBeGreaterThan(0);
+        expect(inTail.texts).toContain(oldText);
+        expect(inTail.report.memory?.gapTokens).toBe(0);
+
+        // On prefixChanged, the 25 settled entries move from tail into individual card messages while
+        // Fresh stays in the tail, increasing lore tokens by +25 (positive loreDelta).
+        h.chat.scriptstate!.$season = "Cold";
+        const grown = await h.send("grow fresh");
+        expect(grown.loreCache?.reason).toBe("prefixChanged");
+        expect(grown.loreCache!.card + grown.loreCache!.tail).toBeGreaterThan(
+            inTail.loreCache!.card + inTail.loreCache!.tail,
+        );
+        expect(grown.report.input + grown.report.maxResponse).toBeLessThanOrEqual(grown.report.maxContext);
+        expect(grown.texts).not.toContain(oldText);
+        expect(grown.texts.some((text) => text.startsWith("protected-turn-"))).toBe(true);
+        expect(grown.texts).toContain("protected-reply");
+        expect(grown.texts).toContain("grow fresh");
+        expect(grown.report.memory?.coverage).toBe("gap");
+        expect(grown.report.memory?.gapTokens).toBeGreaterThan(0);
+    });
+
+    it("enforces budget error without dropping protected messages when growing lore exceeds context", async () => {
+        const protectedMsg = "protected-" + "z".repeat(520);
+        const growEntries = Array.from({ length: 25 }, (_, i) =>
+            loreEntry(`G${i}`, { key: "grow", id: `grow-${i}`, insertorder: 100 - i }),
+        );
+        const h = makeHarness({
+            template: [prefixNote, memoryCard, loreCard, beforeLast, dynamic, last],
+            lore: [
+                loreEntry("Mist", { alwaysActive: true }),
+                ...growEntries,
+                loreEntry("Fresh", { key: "fresh", id: "fresh" }),
+            ],
+            pages: [ada],
+            maxContext: 1000,
+            windowTurns: 1,
+            firstMessageDisabled: true,
+            messages: [
+                { chatId: "u2", role: "user", data: protectedMsg },
+                { chatId: "a2", role: "char", data: "reply" },
+                { chatId: "u3", role: "user", data: "fog" },
+            ],
+        });
+        await h.send("fog");
+        await h.send("grow");
+        const inTail = await h.send("grow fresh", { skipCommit: true });
+        expect(inTail.texts).toContain(protectedMsg);
+
+        h.chat.scriptstate!.$season = "Cold";
+        const overflow = await h.sendRaw("grow fresh");
+        expect(overflow.type).toBe("error");
+    });
+});
+
+describe("oversized pending candidates across loreCacheMode", () => {
+    const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
+
+    for (const loreCacheMode of ["off", "split"] as const) {
+        it(`keeps longTerm reused without admitting an over-budget auto character in loreCacheMode=${loreCacheMode}`, async () => {
+            const huge = charPage("huge", "Colossus", "x".repeat(5000), "auto");
+            const affordableFlush = charPage("ben", "Ben", "H".repeat(900), "auto");
+            const h = makeHarness({
+                template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
+                lore: [loreEntry("Mist")],
+                pages: [ada],
+                loreCacheMode,
+            });
+            const first = await h.send("fog");
+            expect(first.memoryPlacement?.action).toBe("initial");
+            expect(first.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ada");
+
+            h.setPages([ada, huge]);
+            h.setStage(["huge"]);
+            const second = await h.send("fog");
+            expect(second.memoryPlacement?.action).toBe("reused");
+            expect(second.memorySnapshot?.prefixItems.map((item) => item.id)).toEqual(["ada"]);
+            expect(second.texts.join("\n")).not.toContain("x".repeat(5000));
+
+            // Affordable candidates still trigger memory's own flush threshold.
+            h.setPages([ada, huge, affordableFlush]);
+            h.setStage(["huge", "ben"]);
+            const flushed = await h.send("fog");
+            expect(flushed.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "longTerm_flush" });
+            expect(flushed.memorySnapshot?.prefixItems.map((item) => item.id)).toContain("ben");
+            expect(flushed.memorySnapshot?.prefixItems.map((item) => item.id)).not.toContain("huge");
+
+            // Estimated cache TTL expiry still rebuilds as before.
+            const expired = await h.send("fog", { elapsed: 300_001 });
+            expect(expired.memoryPlacement).toMatchObject({ action: "rebuilt", reason: "ttl_expired" });
+        });
+    }
 });

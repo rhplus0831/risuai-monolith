@@ -739,6 +739,7 @@ type StructuredMemoryStepResult =
           manifest: MemorySendManifest;
           manifestMeta: StructuredMemoryManifestMeta;
           coalesce?: (reason: MemoryCoalesceReason, tokenDelta?: number) => Promise<MemorySelection>;
+          retrim?: (tokenDelta: number) => Promise<MemorySelection>;
           memoryTask?: { input: StructuredMemoryTaskInput; due: boolean };
           memoryVectorWarm?: MemoryTaskBase;
           receipt?: MemoryReceipt;
@@ -913,6 +914,7 @@ async function structuredMemoryStep(
         manifest: sendManifest(selected, manifestMeta),
         manifestMeta,
         ...(session.coalesce ? { coalesce: session.coalesce } : {}),
+        ...(session.retrim ? { retrim: session.retrim } : {}),
         ...(memoryTask ? { memoryTask } : {}),
         ...(deferredRecords && vectorInput ? { memoryVectorWarm: vectorInput } : {}),
         ...(handsOff && notice ? { receipt: notice } : {}),
@@ -2356,6 +2358,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryPlacement: PlacementSnapshot | undefined;
     let structuredSelection: MemorySelected | undefined;
     let memoryCoalesce: ((reason: MemoryCoalesceReason, tokenDelta?: number) => Promise<MemorySelection>) | undefined;
+    let memoryRetrim: ((tokenDelta: number) => Promise<MemorySelection>) | undefined;
     let memoryManifestMeta: StructuredMemoryManifestMeta | undefined;
     let memoryPrecedingPrefixHash: string | undefined;
     let memoryPrefixChanged = false;
@@ -2514,6 +2517,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 memoryPlacement = selected.placement;
                 structuredSelection = selected;
                 memoryCoalesce = step.coalesce;
+                memoryRetrim = step.retrim;
                 memoryManifestMeta = step.manifestMeta;
                 // When `longTerm` precedes `lorebook`, its actual transmitted effect is checked by the
                 // lorebook prefix hash once the `memory` card has been formatted (`case "lorebook"`).
@@ -2920,41 +2924,27 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let emittedHistory = false;
     const historySlices = new Map<string, OpenAIChat[]>();
 
-    const applyMemoryCoalesce = async (
-        reason: MemoryCoalesceReason,
-        tokenDelta = 0,
-    ): Promise<AssembledPrompt | null> => {
-        if (emittedHistory || !memoryCoalesce || !structuredSelection || !memoryManifestMeta) {
-            return null;
-        }
-        const run = memoryCoalesce;
-        memoryCoalesce = undefined;
-        const next = await run(reason, tokenDelta);
-        host.fence();
-        if (next.type === "error") {
-            return { type: "error", error: next.error };
-        }
-        if (next.type === "alert") {
-            return { type: "alert", error: next.error, code: next.code };
-        }
+    const applyMemorySelectionUpdate = (next: MemorySelected, resetMemoryEntrySets: boolean) => {
         chats = next.chats;
         currentTokens = next.currentTokens;
         adoptSources(chats, beforeMemory, sourceOf, messageSourceById);
-        memoryEntries.clear();
-        prefixMemoryEntries.clear();
-        longTermMemoryEntries.clear();
-        for (const chat of chats) {
-            if (isMemoryEntry(chat)) {
-                memoryEntries.add(chat);
+        if (resetMemoryEntrySets) {
+            memoryEntries.clear();
+            prefixMemoryEntries.clear();
+            longTermMemoryEntries.clear();
+            for (const chat of chats) {
+                if (isMemoryEntry(chat)) {
+                    memoryEntries.add(chat);
+                }
             }
-        }
-        if (next.prefixMemory && next.prefixMemoryCount > 0) {
-            const count = Math.min(next.prefixMemoryCount, next.chats.length);
-            for (let i = 0; i < count; i++) {
-                prefixMemoryEntries.add(next.chats[i]);
-            }
-            if (next.longTermPrefixMemory && next.chats.length > 0) {
-                longTermMemoryEntries.add(next.chats[0]);
+            if (next.prefixMemory && next.prefixMemoryCount > 0) {
+                const count = Math.min(next.prefixMemoryCount, next.chats.length);
+                for (let i = 0; i < count; i++) {
+                    prefixMemoryEntries.add(next.chats[i]);
+                }
+                if (next.longTermPrefixMemory && next.chats.length > 0) {
+                    longTermMemoryEntries.add(next.chats[0]);
+                }
             }
         }
         protectedEntries.clear();
@@ -2976,10 +2966,10 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         structuredSelection = next;
         const manifestMeta: StructuredMemoryManifestMeta =
             next.gapTokens > 0
-                ? { ...memoryManifestMeta, gap: memoryManifestMeta.gap ?? "unasked" }
-                : memoryManifestMeta.gap === "unasked"
-                  ? { ...memoryManifestMeta, gap: undefined }
-                  : memoryManifestMeta;
+                ? { ...memoryManifestMeta!, gap: memoryManifestMeta!.gap ?? "unasked" }
+                : memoryManifestMeta!.gap === "unasked"
+                  ? { ...memoryManifestMeta!, gap: undefined }
+                  : memoryManifestMeta!;
         memoryRun = {
             kind: "structuredMemory",
             coverage: next.coverage,
@@ -2989,6 +2979,44 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         };
         rebuildHistoryState();
         historySlices.clear();
+    };
+
+    const applyMemoryCoalesce = async (
+        reason: MemoryCoalesceReason,
+        tokenDelta = 0,
+    ): Promise<AssembledPrompt | null> => {
+        if (emittedHistory || !memoryCoalesce || !structuredSelection || !memoryManifestMeta) {
+            return null;
+        }
+        const run = memoryCoalesce;
+        memoryCoalesce = undefined;
+        const next = await run(reason, tokenDelta);
+        host.fence();
+        if (next.type === "error") {
+            return { type: "error", error: next.error };
+        }
+        if (next.type === "alert") {
+            return { type: "alert", error: next.error, code: next.code };
+        }
+        applyMemorySelectionUpdate(next, true);
+        return null;
+    };
+
+    const applyMemoryRetrim = async (tokenDelta: number): Promise<AssembledPrompt | null> => {
+        if (tokenDelta === 0 || emittedHistory || !memoryRetrim || !structuredSelection || !memoryManifestMeta) {
+            return null;
+        }
+        const next = await memoryRetrim(tokenDelta);
+        host.fence();
+        if (next.type === "error") {
+            return { type: "error", error: next.error };
+        }
+        if (next.type === "alert") {
+            return { type: "alert", error: next.error, code: next.code };
+        }
+        // Keep `memoryEntries`/`prefixMemoryEntries`/`longTermMemoryEntries` intact because `case "memory"`
+        // may already have emitted cloned/merged memory entries into `formated` (memory-before-lore order).
+        applyMemorySelectionUpdate(next, false);
         return null;
     };
 
@@ -3033,10 +3061,18 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         ) {
                             const loreDelta = await addLoreReason(lorePlaced, "prefixChanged");
                             lorePlaced.snapshot.prefix = prefixHashBeforeCard(unformated.lorebook, "static");
-                            if (loreBeforeMemory) {
+                            let appliedLoreDelta = false;
+                            if (loreBeforeMemory && memoryCoalesce && !emittedHistory) {
+                                appliedLoreDelta = true;
                                 const coalesced = await applyMemoryCoalesce("preceding_prefix_changed", loreDelta);
                                 if (coalesced) {
                                     return coalesced;
+                                }
+                            }
+                            if (!appliedLoreDelta && loreDelta !== 0) {
+                                const retrimmed = await applyMemoryRetrim(loreDelta);
+                                if (retrimmed) {
+                                    return retrimmed;
                                 }
                             }
                         }

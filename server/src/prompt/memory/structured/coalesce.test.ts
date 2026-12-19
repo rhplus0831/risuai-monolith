@@ -17,7 +17,7 @@ import {
     type PlacementSnapshot,
 } from "./placementState.ts";
 import { selectRawBuffer } from "./rawBuffer.ts";
-import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
+import { readEntries, selectMemory, selectMemoryWithCoalesce, type MemorySelectionInput } from "./step.ts";
 import { event, harness, page, section } from "./tests/retrieveHarness.ts";
 
 const charTokenizer: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
@@ -1288,5 +1288,92 @@ describe("Pass 2 evidence rebuild and rollback safety with coalescing", () => {
             "Silver compass",
         );
         expect(t3.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m3", "m4"]);
+    });
+
+    it("retrim keeps the decided memory card while restoring or yielding buffered and uncovered history", async () => {
+        const spec = [
+            { id: "m1", role: "user" as const, text: "covered-one-" + "a".repeat(30) },
+            { id: "m2", role: "char" as const, text: "covered-two-" + "b".repeat(30) },
+            { id: "m3", role: "user" as const, text: "uncovered-mid-" + "c".repeat(60) },
+            { id: "m4", role: "char" as const, text: "reply-mid" },
+            { id: "m5", role: "user" as const, text: "window-turn" },
+            { id: "m6", role: "char" as const, text: "window-reply" },
+            { id: "m7", role: "user" as const, text: "latest-turn" },
+        ];
+        const data = makeMessages(spec);
+        const e1 = makeEventFor("e1", data.messages, ["m1", "m2"], {
+            title: "Arrival",
+            summary: "Met at the dock.",
+            createdRevision: 1,
+        });
+        const ada = page("ada", {
+            type: "character",
+            title: "Ada",
+            contextMode: "always",
+            sections: [section("identity", "Harbor archivist")],
+            entries: [],
+        });
+        const policy: Partial<PlacementPolicy> = {
+            rawBufferMaxTokens: 300,
+            rawBufferLowWaterTokens: 200,
+            coalesceMaintenance: true,
+        };
+        const baseInput = makeSelectionInput({
+            ...data,
+            windowTurns: 1,
+            maxContextTokens: 800,
+            memoryBudgetTokens: 400,
+            flowKeyLineEvents: 0,
+            laneTargets: { flow: 200, pages: 200, events: 0, evidence: 0, threads: 0 },
+            placement: { now: 1_000_000, policy },
+        });
+        const records = { events: [e1], threads: [], pages: [ada], facts: [], stage: ["ada"] };
+
+        // Start with a baseline that fits everything to measure exact headroom.
+        const roomy = await selectMemoryWithCoalesce(baseInput, records);
+        expect(roomy.selection.type).toBe("selected");
+        if (roomy.selection.type !== "selected") return;
+        const fullTokens = roomy.selection.currentTokens;
+        expect(roomy.selection.chats[0].memo).toBe("supaMemory");
+        expect(roomy.selection.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m1", "m2"]);
+        expect(roomy.selection.chats.map((e) => e.memo)).toContain("m3");
+        expect(roomy.selection.gapTokens).toBe(0);
+
+        // Now start tight enough (extra +120 tokens) to yield buffered m1..m2 and drop uncovered m3.
+        const tight = await selectMemoryWithCoalesce(
+            { ...baseInput, currentTokens: baseInput.currentTokens + (800 - fullTokens) + 120 },
+            records,
+        );
+        expect(tight.selection.type).toBe("selected");
+        expect(tight.retrim).toBeTypeOf("function");
+        if (tight.selection.type !== "selected" || !tight.retrim) return;
+        expect(tight.selection.chats[0].memo).toBe("supaMemory");
+        expect(tight.selection.bufferedCoveredEntries).toHaveLength(0);
+        expect(tight.selection.chats.map((e) => e.memo)).not.toContain("m3");
+        expect(tight.selection.gapTokens).toBeGreaterThan(0);
+        expect(tight.selection.coverage).toBe("gap");
+
+        // Releasing those 120 tokens via retrim restores both buffered covered entries and uncovered m3
+        // while keeping the exact decided memory card entry intact.
+        const restored = await tight.retrim(-120);
+        expect(restored.type).toBe("selected");
+        if (restored.type !== "selected") return;
+        expect(restored.chats[0]).toBe(tight.selection.chats[0]);
+        expect(restored.bufferedCoveredEntries.map((e) => e.memo)).toEqual(["m1", "m2"]);
+        expect(restored.chats.map((e) => e.memo)).toContain("m3");
+        expect(restored.gapTokens).toBe(0);
+        expect(restored.coverage).toBe("covered");
+        expect(restored.placement?.rawBufferAnchorId).toBe("m1");
+        expect(restored.placement?.rawBufferTokens).toBeGreaterThan(0);
+
+        // Growing later by +120 trims again cleanly without mutating the memory card.
+        const regrown = await tight.retrim(120);
+        expect(regrown.type).toBe("selected");
+        if (regrown.type !== "selected") return;
+        expect(regrown.chats[0]).toBe(tight.selection.chats[0]);
+        expect(regrown.bufferedCoveredEntries).toHaveLength(0);
+        expect(regrown.chats.map((e) => e.memo)).not.toContain("m3");
+        expect(regrown.gapTokens).toBeGreaterThan(0);
+        expect(regrown.coverage).toBe("gap");
     });
 });
