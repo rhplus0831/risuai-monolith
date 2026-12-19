@@ -23,6 +23,7 @@ import {
 } from "../../../shared/presets.ts";
 import { FORWARDED_MODEL_PRESET_KEYS, FORWARDED_PRESET_KEYS, SECTION_FIELDS } from "../../../shared/sections.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
+import { createNodeCbsEvaluator } from "./cbsHost.ts";
 import {
     REPO_ROOT,
     readJson,
@@ -1602,5 +1603,55 @@ describe("the context report", () => {
         const plainSend = await run();
         expect(plainSend.report.trim?.replyPrefix).toBeUndefined();
         expect(plainSend.report.adjustment).toBe(0);
+    });
+
+    it("evaluates depth and reverse_depth lorebook CBS once per send and matches counted tokens", async () => {
+        const { run, host, chat } = contextAssembly({
+            lore: [
+                {
+                    entry: 0,
+                    constant: false,
+                    cacheable: true,
+                    depth: 1,
+                    pos: "depth",
+                    prompt: "Depth count {{addvar::depthHits::1}}{{getvar::depthHits}}",
+                    role: "system",
+                    order: 0,
+                    tokens: 13,
+                    priority: 0,
+                    source: "lore",
+                    inject: null,
+                },
+                {
+                    entry: 1,
+                    constant: false,
+                    cacheable: true,
+                    depth: 1,
+                    pos: "reverse_depth",
+                    prompt: "Reverse count {{addvar::revHits::1}}{{getvar::revHits}}",
+                    role: "system",
+                    order: 1,
+                    tokens: 15,
+                    priority: 0,
+                    source: "lore",
+                    inject: null,
+                },
+            ],
+            messages: [
+                { chatId: "u1", data: "first" },
+                { chatId: "c1", data: "second", role: "char" },
+                { chatId: "u2", data: "third" },
+            ],
+        });
+        chat.scriptstate = { $depthHits: "0", $revHits: "0" };
+        host.db.characters = [{ ...host.owner, chats: [chat], chatPage: 0 }];
+        const cbs = createNodeCbsEvaluator(host.db, { selectedCharID: 0 });
+        host.parse = (text, arg) => cbs.risuChatParser(text, { ...arg, runVar: true });
+
+        const { texts, formated, report } = await run();
+        expect(texts).toContain("Depth count 1");
+        expect(texts).toContain("Reverse count 1");
+        expect(chat.scriptstate).toMatchObject({ $depthHits: "1", $revHits: "1" });
+        expect(report.input).toBe(await countPromptTokens(host.tokenizer, formated));
     });
 });

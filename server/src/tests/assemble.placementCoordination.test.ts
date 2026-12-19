@@ -2075,4 +2075,56 @@ describe("prefix change with a long protected message", () => {
         expect(changed.texts).toEqual(control.texts);
         expect(changed.report.input).toBe(control.report.input);
     });
+
+    it("prunes duplicated volatile evidence excerpts when lore shrinkage restores a trimmed raw message", async () => {
+        const u1Text = "lantern harbor signal " + "w".repeat(600);
+        const h = makeHarness({
+            template: [prefixNote, memoryCard, betweenNote, loreCard, beforeLast, dynamic, last],
+            lore: [loreEntry("L".repeat(800))],
+            pages: [charPage("ada", "Ada", "Lighthouse keeper", "always")],
+            maxContext: 1620,
+            firstMessageDisabled: true,
+            messages: [
+                { chatId: "u1", role: "user", data: u1Text },
+                { chatId: "a1", role: "char", data: "x" },
+                { chatId: "u2", role: "user", data: "y" },
+                { chatId: "a2", role: "char", data: "z" },
+                { chatId: "u3", role: "user", data: "fog lantern harbor signal" },
+            ],
+        });
+        h.host.db.hypaV3Presets[0].settings.memoryTokensRatio = 0.8;
+        h.host.db.hypaV3Presets[0].settings.structured!.laneTargets!.evidence = 500;
+
+        const first = await h.send("fog lantern harbor signal");
+        expect(first.texts).not.toContain(u1Text);
+        expect(first.report.memory?.items?.some((item) => item.lane === "evidence" && item.id === "u1")).toBe(true);
+        const emittedLongTerm = first.texts.find((text) => text.includes("Lighthouse keeper"));
+        expect(emittedLongTerm).toBeDefined();
+
+        h.chat.scriptstate!.$mood = "Stormy";
+        const second = await h.send("dry lantern harbor signal");
+        expect(second.loreCache?.reason).toBe("prefixChanged");
+        expect(second.texts.filter((text) => text === u1Text)).toHaveLength(1);
+        expect(second.report.memory?.items?.some((item) => item.lane === "evidence" && item.id === "u1")).toBe(false);
+        expect(second.texts.some((text) => text.includes("Original messages:"))).toBe(false);
+        expect(second.texts.find((text) => text.includes("Lighthouse keeper"))).toBe(emittedLongTerm);
+    });
+
+    it("keeps a stable precedingPrefixHash before an explicit memory card across empty-to-populated memory transitions", async () => {
+        const trailingStatic: PromptItem = { type: "plain", role: "system", type2: "normal", text: "System header   " };
+        const h = makeHarness({
+            template: [loreCard, trailingStatic, memoryCard, beforeLast, dynamic, last],
+            lore: [loreEntry("Coastal fog rolls in.")],
+            pages: [],
+        });
+
+        const emptyTurn = await h.send("fog");
+        expect(emptyTurn.memorySnapshot?.precedingPrefixHash).toBeDefined();
+
+        h.setPages([charPage("ada", "Ada", "Lighthouse keeper", "always")]);
+        const populatedTurn = await h.send("fog");
+        expect(populatedTurn.memorySnapshot?.precedingPrefixHash).toBe(emptyTurn.memorySnapshot?.precedingPrefixHash);
+        expect(populatedTurn.memorySnapshot?.coalescedMaintenance).toBeUndefined();
+        expect(populatedTurn.loreCache?.reason).toBeUndefined();
+    });
 });

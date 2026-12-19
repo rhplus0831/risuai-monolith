@@ -19,6 +19,7 @@ import {
     type MemoryPage,
     type MemoryReceipt,
     type MemoryThread,
+    MEMORY_GREETING_EVIDENCE_ID,
     memoryEventHasReadableFields,
     memoryThreadEnded,
     normalizeStructuredMemorySettings,
@@ -31,6 +32,7 @@ import { blankEntry, trimHistoryToContext } from "../hypav3.ts";
 import {
     cardTextTokens,
     preflightMemoryCard,
+    pruneCardEvidence,
     type MemoryCard,
     type MemoryItemFragment,
     type RequiredOverLimit,
@@ -834,17 +836,48 @@ export async function selectMemoryWithCoalesce(
         if (!trimmed.fits) {
             return { type: "error", error: `${input.tooMuchToken}\n\nRequired Tokens: ${trimmed.currentTokens}` };
         }
+        const survivingHistory = new Set(trimmed.history);
+        const survivingIds = new Set<string>();
+        history.forEach((entry, index) => {
+            if (!survivingHistory.has(entry)) return;
+            const id = entries[index]?.greeting !== undefined ? MEMORY_GREETING_EVIDENCE_ID : entries[index]?.messageId;
+            if (id !== undefined) survivingIds.add(id);
+        });
+        let card = state.card;
+        let placed = state.placed;
+        let finalTrimmed = trimmed;
+        const prunedCard = pruneCardEvidence(state.card, survivingIds, { useDynamicSlot });
+        if (prunedCard !== state.card) {
+            const rebuiltPlaced = cardEntries(prunedCard, useDynamicSlot);
+            placed = useDynamicSlot
+                ? { card: state.placed.card, midTerm: state.placed.midTerm, volatile: rebuiltPlaced.volatile }
+                : rebuiltPlaced;
+            let nextPlacedTokens = 0;
+            for (const entry of [placed.card, placed.midTerm, placed.volatile]) {
+                if (entry) {
+                    nextPlacedTokens += await cardTextTokens(tokenizer, entry.content);
+                }
+            }
+            const volatileDelta = Math.max(0, state.placedTokens - nextPlacedTokens);
+            card = {
+                ...prunedCard,
+                tokens: prunedCard.items.length === 0 ? 0 : Math.max(0, prunedCard.tokens - volatileDelta),
+            };
+            if (volatileDelta > 0) {
+                finalTrimmed = { ...trimmed, currentTokens: Math.max(0, trimmed.currentTokens - volatileDelta) };
+            }
+        }
         state.appliedTokenDelta = nextTokenDelta;
         return buildSelectedResult({
-            card: state.card,
-            placed: state.placed,
+            card,
+            placed,
             rawBuffer: state.rawBuffer,
             raw: state.raw,
             protectedStart: state.protectedStart,
             pinned: state.pinned,
             bufferedEntrySet,
             bufferedTokens,
-            trimmed,
+            trimmed: finalTrimmed,
             gapTokens: trimmed.gap.tokens,
             similarity: state.similarity,
             coalescedMaintenance: state.coalescedMaintenance,

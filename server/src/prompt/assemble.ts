@@ -2312,11 +2312,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
 
     const depthPrompts = lorepmt.actives.filter((v) => (v.pos === "depth" && v.depth > 0) || v.pos === "reverse_depth");
+    // Render depth-positioned lore once so token counts and late memory reselection share the same parsed output.
+    const renderedDepthPrompts: { pos: (typeof depthPrompts)[number]["pos"]; depth: number; chat: OpenAIChat }[] = [];
     for (const depthPrompt of depthPrompts) {
         const chat: OpenAIChat = {
             role: depthPrompt.role,
             content: parse(resolvePosition(depthPrompt.prompt), { chatRef: chatTarget, chara: currentChar }),
         };
+        renderedDepthPrompts.push({ pos: depthPrompt.pos, depth: depthPrompt.depth, chat });
         const tokens = await tokenizeChat(chat);
         currentTokens += tokens;
         addSection("lorebook", tokens);
@@ -2591,7 +2594,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const last = formated.at(-1);
         const preserveLastTrailing = firstEntry
             ? canMergeSystemEntry(last, firstEntry, memoryEntries.has(firstEntry) ? "memory" : section)
-            : canMergeLaterStaticSystem(last);
+            : section === "static" && canMergeLaterStaticSystem(last);
         return lorePrefixHash(prefixEntriesForHash(formated, preserveLastTrailing));
     };
     /** The entries `pushPrompts` made by merging, which only `formated` holds. */
@@ -2793,13 +2796,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     if (promptTemplate && useMemory && structuredMemory) {
         const beforeChat = (index: number) =>
             index !== -1 && (firstChatTemplateIndex === -1 || index < firstChatTemplateIndex);
-        const memoryPreHash = () =>
-            lorePrefixHash(
-                prefixEntriesForHash(
-                    formated,
-                    (memoryPrevious?.prefixItems.length ?? 0) === 0 && canMergeLaterStaticSystem(formated.at(-1)),
-                ),
-            );
+        const memoryPreHash = () => lorePrefixHash(prefixEntriesForHash(formated, false));
         const formatTemplateRange = (start: number, end: number) => {
             for (let i = start; i < end; i++) {
                 formatStaticTemplateCard(promptTemplate[i]);
@@ -3027,16 +3024,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }),
         v[1],
     ]);
-
-    // Render depth-positioned lore once so late memory reselection can re-splice without re-running CBS.
-    const renderedDepthPrompts = depthPrompts.map((depthPrompt) => ({
-        pos: depthPrompt.pos,
-        depth: depthPrompt.depth,
-        chat: {
-            role: depthPrompt.role,
-            content: parse(resolvePosition(depthPrompt.prompt), { chatRef: chatTarget, chara: currentChar }),
-        } as OpenAIChat,
-    }));
 
     /** The sources of the history-side entries the memory step or the trim left (before formatting). */
     const assembledSources = new Set<ContextSource>();

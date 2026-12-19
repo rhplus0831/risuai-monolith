@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { MEMORY_GREETING_EVIDENCE_ID } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryTokenizer } from "../host.ts";
 import {
     buildMemoryCard,
@@ -8,9 +9,11 @@ import {
     evidenceLine,
     flowEventLine,
     flowLine,
+    itemFragmentTag,
     itemTag,
     pageLine,
     preflightMemoryCard,
+    pruneCardEvidence,
     stripCardItemTags,
     threadLine,
 } from "./card.ts";
@@ -1083,5 +1086,98 @@ describe("structured memory card", () => {
             await expect(pendingPreflight).rejects.toThrow("aborted");
         });
         expect(withRequiredUnhandled).toEqual([]);
+    });
+
+    it("prunes dropped evidence lines, spent tokens, exclusions, and empty volatile headers while keeping itemFragments aligned", async () => {
+        const splitPage: LaneCandidate = {
+            ...candidate("pages", "ada", "[m:ada] Ada"),
+            kind: "page",
+            fragments: [
+                {
+                    key: "longTerm",
+                    tier: "longTerm",
+                    tag: itemFragmentTag({ lane: "pages", id: "ada" }, "longTerm"),
+                    slots: ["identity"],
+                    line: "[m:ada#longTerm] Ada | identity: Keeper",
+                },
+                {
+                    key: "dynamic",
+                    tier: "dynamic",
+                    tag: itemFragmentTag({ lane: "pages", id: "ada" }, "dynamic"),
+                    slots: ["currentState"],
+                    line: "[m:ada#dynamic] Ada | currentState: On watch",
+                },
+            ],
+        };
+        const base = await spentCard(characters, {
+            maximum: 5000,
+            useDynamicSlot: true,
+            storyDate,
+            lanes: [
+                { lane: "pages", target: 2000, items: [splitPage] },
+                {
+                    lane: "evidence",
+                    target: 2000,
+                    items: [
+                        candidate(
+                            "evidence",
+                            MEMORY_GREETING_EVIDENCE_ID,
+                            evidenceLine(MEMORY_GREETING_EVIDENCE_ID, "char", "Welcome aboard"),
+                            0,
+                        ),
+                        candidate("evidence", "u1", evidenceLine("u1", "user", "First beacon clue"), 1),
+                        candidate("evidence", "u2", evidenceLine("u2", "user", "Second beacon clue"), 2),
+                    ],
+                },
+            ],
+        });
+        const withExcluded = {
+            ...base,
+            excluded: [
+                ...base.excluded,
+                { id: "u1", kind: "evidence" as const, lane: "evidence" as const, reason: "budget" as const },
+            ],
+        };
+
+        const partial = pruneCardEvidence(withExcluded, new Set([MEMORY_GREETING_EVIDENCE_ID, "u1"]), {
+            useDynamicSlot: true,
+        });
+        expect(partial.stable).toBe(withExcluded.stable);
+        expect(partial.items.map(({ id }) => id)).toEqual(["ada", "u2"]);
+        expect(partial.itemFragments).toHaveLength(2);
+        expect(partial.itemFragments?.[0]?.map(({ slots }) => slots)).toEqual([["identity"], ["currentState"]]);
+        expect(partial.itemFragments?.[1]).toBeUndefined();
+        expect(partial.excluded.some(({ id }) => id === "u1")).toBe(false);
+        expect(partial.volatile).toContain('Original messages:\n[m:u2] user: "Second beacon clue"');
+        expect(partial.volatile).not.toContain("Welcome aboard");
+        expect(partial.volatile).not.toContain("First beacon clue");
+        expect(partial.spend.find(({ lane }) => lane === "evidence")?.spent).toBe(
+            partial.items.find(({ id }) => id === "u2")!.tokens,
+        );
+
+        const withoutEvidence = pruneCardEvidence(partial, new Set(["u2"]), { useDynamicSlot: true });
+        expect(withoutEvidence.stable).toBe(withExcluded.stable);
+        expect(withoutEvidence.volatile).not.toContain("Original messages:");
+        expect(withoutEvidence.volatile).toContain("Ada | currentState: On watch");
+        expect(withoutEvidence.volatile).toContain(anchor);
+        expect(withoutEvidence.spend.find(({ lane }) => lane === "evidence")?.spent).toBe(0);
+
+        const evidenceOnly = await spentCard(characters, {
+            maximum: 5000,
+            useDynamicSlot: true,
+            storyDate,
+            lanes: [
+                {
+                    lane: "evidence",
+                    target: 2000,
+                    items: [candidate("evidence", "u1", evidenceLine("u1", "user", "Only excerpt"), 1)],
+                },
+            ],
+        });
+        expect(evidenceOnly.volatile).toContain(rule);
+        const cleared = pruneCardEvidence(evidenceOnly, new Set(["u1"]), { useDynamicSlot: true });
+        expect(cleared.items).toEqual([]);
+        expect(cleared.volatile).toBe("");
+        expect(cleared.spend.find(({ lane }) => lane === "evidence")?.spent).toBe(0);
     });
 });

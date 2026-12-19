@@ -24,7 +24,7 @@ import { waitFor } from "./testSupport.ts";
 // path `editoutput` once on the completed text (Lua `editOutput`, the plugin hook as a callback, the
 // regex) while the chunks stream raw, the output trigger, the `chatOutput` callback with the reply's
 // id and speaker, the `tts` notice with the raw result, the `notification` notice, the timings and
-// the final write; the non-streaming continue's two `editoutput` calls; auto-continue as a continue
+// the final write; the non-streaming continue's single `editoutput` call on the combined message; auto-continue as a continue
 // round of the same reply with `igp` once on the terminal reply (a prompt that is not ChatML an error
 // notice); the cap of 8 rounds with the terminal tail after it; a trigger's resend with `igp` only on
 // the last reply; a trigger that removes the reply ending the turn; a trigger's rewrite of the reply
@@ -296,7 +296,7 @@ describe("the non-streaming tail", () => {
     });
 
     it(
-        "a continue runs editoutput on the new text and again on the continued message plus the new text, stores the second, and keeps the reply open through the tail",
+        "a continue runs editoutput once on the continued message plus the new text, stores the result, and keeps the reply open through the tail",
         async () => {
             const chaId = await seedCharacter({
                 name: "Ann",
@@ -305,6 +305,12 @@ describe("the non-streaming tail", () => {
                     { role: "char", data: "Again.", chatId: "r1" },
                 ],
                 customscript: [regex("more", "More", "MORE")],
+                triggerscript: [
+                    lua(`listenEdit('editOutput', function(id, data)
+                        setChatVar(id, 'edits', tostring((tonumber(getChatVar(id, 'edits')) or 0) + 1))
+                        return data
+                    end)`),
+                ],
             });
             await withSettings({ useStreaming: false, ttsAutoSpeech: true }, async () => {
                 providerState.answers = [{ chunks: [" More text."] }];
@@ -322,12 +328,12 @@ describe("the non-streaming tail", () => {
                 );
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
                 expect(events.filter((event) => event.type === "chunk")).toHaveLength(0);
-                // Both of the tab's `processScriptFull` calls: the new text, then the whole message.
+                // Buffered continue runs `editoutput` once on the combined completed message, matching streaming.
                 expect(callbacks(events, "editoutput").map((event) => event.payload.text)).toEqual([
-                    "More text.",
                     "Again. More text.",
                 ]);
                 const chat = await readChat(chaId);
+                expect(chat.data.scriptstate?.$edits).toBe("1");
                 expect(texts(chat)).toEqual(["user:q", "char:Again. MORE text."]);
                 expect(chat.data.message[1].chatId).toBe("r1");
                 expect(callbacks(events, "chatOutput").map((event) => event.payload)).toEqual([

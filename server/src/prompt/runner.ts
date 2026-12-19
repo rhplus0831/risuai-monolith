@@ -2483,26 +2483,16 @@ async function runSpeaker(arg: {
                 arg.continueSend ? (lastMessage?.data ?? "") : "",
                 false,
             );
-            let result2 = await scripts.process(
+            const rawOutput = arg.continueSend ? ((lastMessage?.data ?? "") + mess).trim() : mess.trim();
+            const result2 = await scripts.process(
                 owner,
-                mess.trim(),
+                rawOutput,
                 "editoutput",
-                outputIndex,
+                arg.continueSend ? indexOfMessage(lastMessage?.chatId) : outputIndex,
                 {},
                 { messageId: outputMessageId! },
             );
             setup.check();
-            if (arg.continueSend) {
-                result2 = await scripts.process(
-                    owner,
-                    ((lastMessage?.data ?? "") + mess).trim(),
-                    "editoutput",
-                    indexOfMessage(lastMessage?.chatId),
-                    {},
-                    { messageId: outputMessageId! },
-                );
-                setup.check();
-            }
             if (db.removeIncompleteResponse) {
                 result2.data = trimUntilPunctuation(result2.data);
             }

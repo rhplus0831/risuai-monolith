@@ -543,6 +543,85 @@ export function renderCardParts(
     return renderParts(linesOf(items), frame);
 }
 
+/**
+ * Purely removes evidence items and exclusions whose IDs returned to raw history during a late
+ * retrim, updating only the volatile card part while leaving emitted stable and midTerm text intact.
+ */
+export function pruneCardEvidence<T extends MemoryCard>(
+    card: T,
+    dropIds: ReadonlySet<string>,
+    { useDynamicSlot = true }: { useDynamicSlot?: boolean } = {},
+): T {
+    if (dropIds.size === 0) return card;
+    const hasDroppedItem = card.items.some((item) => item.lane === "evidence" && dropIds.has(item.id));
+    const hasDroppedExcluded = card.excluded.some((entry) => entry.lane === "evidence" && dropIds.has(entry.id));
+    if (!hasDroppedItem && !hasDroppedExcluded) return card;
+
+    let removedTokens = 0;
+    const droppedTags = new Set<string>();
+    const keptItems: MemoryManifestItem[] = [];
+    const keptFragments: (readonly MemoryItemFragment[] | undefined)[] | undefined = card.itemFragments
+        ? []
+        : undefined;
+    for (let index = 0; index < card.items.length; index++) {
+        const item = card.items[index];
+        if (item.lane === "evidence" && dropIds.has(item.id)) {
+            removedTokens += item.tokens;
+            droppedTags.add(itemTag({ lane: "evidence", id: item.id }));
+            droppedTags.add(`[m:evidence:${encodeURIComponent(item.id)}]`);
+        } else {
+            keptItems.push(item);
+            keptFragments?.push(card.itemFragments![index]);
+        }
+    }
+    const keptExcluded = hasDroppedExcluded
+        ? card.excluded.filter((entry) => !(entry.lane === "evidence" && dropIds.has(entry.id)))
+        : card.excluded;
+    const nextSpend = hasDroppedItem
+        ? card.spend.map((entry) =>
+              entry.lane === "evidence" ? { ...entry, spent: Math.max(0, entry.spent - removedTokens) } : entry,
+          )
+        : card.spend;
+
+    let nextVolatile = card.volatile;
+    if (hasDroppedItem && card.volatile !== "") {
+        const evidenceHeading = CARD_LANES.evidence.heading;
+        const blocks = card.volatile.split("\n\n").flatMap((block) => {
+            if (block !== evidenceHeading && !block.startsWith(`${evidenceHeading}\n`)) {
+                return [block];
+            }
+            const [heading, ...lines] = block.split("\n");
+            const remainingLines = lines.filter((line) => {
+                const space = line.indexOf(" ");
+                const tag = space === -1 ? line : line.slice(0, space);
+                return !droppedTags.has(tag);
+            });
+            return remainingLines.length > 0 ? [[heading, ...remainingLines].join("\n")] : [];
+        });
+        const hasStableOrMidTerm = useDynamicSlot ? card.stable !== "" || Boolean(card.midTerm) : keptItems.length > 0;
+        if (!hasStableOrMidTerm && (keptItems.length === 0 || blocks.every((block) => block === RULE_HEADER))) {
+            nextVolatile = "";
+        } else {
+            nextVolatile = blocks.join("\n\n");
+        }
+    }
+
+    const hasItemFragments = keptFragments?.some((entry) => entry !== undefined) ?? false;
+    const next: MemoryCard = {
+        ...card,
+        volatile: nextVolatile,
+        items: keptItems,
+        excluded: keptExcluded,
+        spend: nextSpend,
+    };
+    if (hasItemFragments) {
+        next.itemFragments = keptFragments;
+    } else {
+        delete next.itemFragments;
+    }
+    return next as T;
+}
+
 /** The real frame, including the header, required lines and each nonempty part's own system message. */
 export async function cardFrameTokens(
     tokenizer: MemoryTokenizer,
