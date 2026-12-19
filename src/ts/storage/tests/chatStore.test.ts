@@ -1585,4 +1585,66 @@ describe("new characters", () => {
         chat.adoptCharacter("n");
         expect(chat.takeChatWork(new Set()).groups).toEqual([]);
     });
+
+    it("hydrates windowed chats in parallel during loadChats and returns empty if the character resets mid-hydration", async () => {
+        const { chat, server, commit } = await boot();
+        chat.createChat("c", {
+            id: "w1",
+            name: "W1",
+            note: "",
+            localLore: [],
+            memos: { m1: { text: "memo-1", createdAt: 1, updatedAt: 1 } },
+            message: [m("w1-a", "one")],
+        });
+        chat.createChat("c", {
+            id: "w2",
+            name: "W2",
+            note: "",
+            localLore: [],
+            memos: { m2: { text: "memo-2", createdAt: 1, updatedAt: 1 } },
+            message: [m("w2-a", "two")],
+        });
+        commit();
+        assembleSummaries(chat, server);
+
+        await chat.ensureChatWindowLoaded({ chaId: "c", chatId: "w1" });
+        await chat.ensureChatWindowLoaded({ chaId: "c", chatId: "w2" });
+        await chat.ensureFullChatLoaded({ chaId: "c", chatId: "k" });
+        expect(chat.chatWindow({ chaId: "c", chatId: "w1" })?.omittedMeta).toContain("memos");
+        expect(chat.chatWindow({ chaId: "c", chatId: "w2" })?.omittedMeta).toContain("memos");
+
+        const releases: (() => void)[] = [];
+        const originalFetch = server.fetch;
+        const requestedChatIds: string[] = [];
+        const spy = vi.spyOn(server, "fetch").mockImplementation(async (url, init) => {
+            const parsed = init?.body
+                ? (JSON.parse(init.body as string) as { chats?: { id: string }[]; chatRows?: { id: string }[] })
+                : {};
+            const entries = [...(parsed.chats ?? []), ...(parsed.chatRows ?? [])];
+            if (entries.length) {
+                for (const entry of entries) requestedChatIds.push(entry.id);
+                await new Promise<void>((resolve) => releases.push(resolve));
+            }
+            return originalFetch(url, init);
+        });
+
+        const loadingAll = chat.loadChats("c");
+        await vi.waitFor(() => expect(releases).toHaveLength(2));
+        expect(requestedChatIds.sort()).toEqual(["w1", "w2"]);
+        for (const release of releases.splice(0)) release();
+
+        const loaded = await loadingAll;
+        expect(loaded.map((entry) => entry.id)).toEqual(["k", "w1", "w2"]);
+        expect(chat.chatsLoaded("c")).toBe(true);
+
+        // Reset mid-hydration resolves cleanly to [].
+        assembleSummaries(chat, server);
+        await chat.ensureChatWindowLoaded({ chaId: "c", chatId: "w1" });
+        const loadingBeforeReset = chat.loadChats("c");
+        await vi.waitFor(() => expect(releases).toHaveLength(1));
+        chat.forgetCharacterChats("c");
+        for (const release of releases.splice(0)) release();
+        expect(await loadingBeforeReset).toEqual([]);
+        spy.mockRestore();
+    });
 });

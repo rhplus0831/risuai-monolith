@@ -1076,4 +1076,45 @@ describe("strict plugin chat reconciliation", () => {
         expect(chat.takeChatWork(new Set()).groups.filter(({ chatId }) => chatId === "k")).toEqual([]);
         expect(conflict).toHaveBeenCalledExactlyOnceWith("chat.k.deleted");
     });
+
+    it("scopes per-character revision tracking across multi-character reorders and remote deletions", async () => {
+        const { chat, server, commit, records, characterStore } = await boot();
+        const characters = server.kind("characters");
+        server.store.applyChanges({
+            ops: [{ kind: characters, id: "other", baseRevision: null, data: { chaId: "other", name: "Other" } }],
+            chats: [
+                {
+                    characterId: "other",
+                    chatId: "o1",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { name: "O1", note: "", localLore: [], message: [] } }],
+                },
+                {
+                    characterId: "other",
+                    chatId: "o2",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { name: "O2", note: "", localLore: [], message: [] } }],
+                },
+            ],
+        });
+        records.insertCharacterRecords([{ chaId: "other", name: "Other", chats: [] } as never]);
+        expect(characterStore.characterList().some((entry) => entry.chaId === "other")).toBe(true);
+        const readOther = server.store.readRefs([], { chatCollections: ["other"] }).chatCollections[0];
+        chat.acceptRemoteCollection(readOther);
+
+        chat.createChat("c", { id: "k2", name: "K2", note: "", localLore: [], message: [] });
+        chat.reorderActiveChats("c", ["k2", "k"]);
+        commit();
+        expect(server.order("c")?.ids).toEqual(["k2", "k"]);
+        expect(server.order("other")?.ids).toEqual(["o1", "o2"]);
+
+        chat.acceptRemoteCollection({
+            characterId: "other",
+            order: { characterId: "other", revision: "epoch:99:2", ids: ["o2"] },
+            chats: readOther.chats.filter((entry) => entry.id === "o2"),
+        });
+        chat.reorderActiveChats("c", ["k", "k2"]);
+        commit();
+        expect(server.order("c")?.ids).toEqual(["k", "k2"]);
+    });
 });

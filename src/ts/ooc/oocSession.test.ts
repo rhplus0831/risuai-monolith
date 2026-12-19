@@ -1544,4 +1544,42 @@ describe("OOC auxiliary plugin admission", () => {
         expect(plain(stored())).toEqual(before);
         expect(io.request).not.toHaveBeenCalled();
     });
+
+    it("ignores stale held oocLog in readOocSegments, captureOocRemoval, and toggleOocAttachment while omittedMeta includes oocLog", () => {
+        const earlier = { ...exchange("old-1", "seg-old", 1), answer: "Old answer" };
+        const current = { ...exchange("cur-1", "seg-cur", 2), answer: "Current answer" };
+        seed({
+            oocSegment: { id: "seg-cur", anchorMessageId: "newest" },
+            oocLog: { "old-1": earlier, "cur-1": current },
+        });
+        const windowSpy = vi.spyOn(m.chat, "chatWindow").mockReturnValue({
+            startIndex: 0,
+            totalMessages: 2,
+            hasOlder: false,
+            hasNewer: false,
+            omittedMeta: ["oocLog"],
+            memoCount: 0,
+            oocCount: 2,
+        });
+
+        expect(m.ooc.readOocSegments(ref)).toEqual([]);
+        expect(m.ooc.captureOocRemoval(ref).ids).toEqual([]);
+        expect(m.ooc.toggleOocAttachment(ref, "old-1")).toMatchObject({
+            status: "refused",
+            error: { kind: "attachmentUnavailable", exchangeId: "old-1" },
+        });
+
+        windowSpy.mockReturnValue({
+            startIndex: 0,
+            totalMessages: 2,
+            hasOlder: false,
+            hasNewer: false,
+            omittedMeta: [],
+            memoCount: 0,
+            oocCount: 2,
+        });
+        expect(m.ooc.readOocSegments(ref).map((segment) => segment.id)).toEqual(["seg-old", "seg-cur"]);
+        expect(m.ooc.captureOocRemoval(ref).ids).toEqual(["old-1"]);
+        expect(m.ooc.toggleOocAttachment(ref, "old-1")).toEqual({ status: "done", exchangeId: "old-1" });
+    });
 });

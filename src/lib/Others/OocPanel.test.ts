@@ -23,6 +23,7 @@ type Fixture = {
     messagesAfter: number | null;
     generatingKeys: string[];
     definitionsText: string;
+    windowOmitted: ("memos" | "oocLog")[] | null;
 };
 
 const mocks = vi.hoisted(() => ({
@@ -34,8 +35,11 @@ const mocks = vi.hoisted(() => ({
     captureOocRemoval: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").captureOocRemoval>(),
     clearOocLog: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").clearOocLog>(),
     pinChat: vi.fn<typeof import("src/ts/storage/chatStore.svelte").pinChat>(),
+    chatWindow: vi.fn<typeof import("src/ts/storage/chatStore.svelte").chatWindow>(),
+    ensureChatMetaLoaded: vi.fn<typeof import("src/ts/storage/chatStore.svelte").ensureChatMetaLoaded>(),
     setChatMeta: vi.fn<typeof import("src/ts/storage/chatStore.svelte").setChatMeta>(),
     alertConfirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
+    alertError: vi.fn<typeof import("src/ts/alert").alertError>(),
 }));
 
 vi.mock(
@@ -62,6 +66,8 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
         currentChatRef: () => ({ chaId: "character", chatId: mocks.fixture!.chat.id! }),
         findChat: () => mocks.fixture!.chat,
         chatEntry: () => ({ id: "chat", promptPresetId: mocks.fixture!.chat.promptPresetId }),
+        chatWindow: mocks.chatWindow,
+        ensureChatMetaLoaded: mocks.ensureChatMetaLoaded,
         pinChat: mocks.pinChat,
         setChatMeta: mocks.setChatMeta,
     }),
@@ -77,7 +83,10 @@ vi.mock("src/ts/process/chatStatus.svelte", () => ({
     generatingChatKeys: () => new Set(mocks.fixture!.generatingKeys),
 }));
 vi.mock("src/ts/alert", async () =>
-    (await import("src/ts/tests/alertMock")).createAlertMock({ alertConfirm: mocks.alertConfirm }),
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertConfirm: mocks.alertConfirm,
+        alertError: mocks.alertError,
+    }),
 );
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/gui/colorscheme", async () => ({
@@ -126,6 +135,20 @@ beforeEach(() => {
         ids: ["earlier-answered", "earlier-unanswered"],
     }));
     mocks.pinChat.mockReturnValue(() => {});
+    mocks.chatWindow.mockImplementation(() =>
+        mocks.fixture?.windowOmitted
+            ? {
+                  startIndex: 0,
+                  totalMessages: 10,
+                  hasOlder: false,
+                  hasNewer: false,
+                  omittedMeta: mocks.fixture.windowOmitted,
+                  memoCount: 0,
+                  oocCount: 2,
+              }
+            : undefined,
+    );
+    mocks.ensureChatMetaLoaded.mockResolvedValue(undefined);
     mocks.alertConfirm.mockResolvedValue(false);
     const exchanges: OocExchange[] = [
         {
@@ -185,6 +208,7 @@ beforeEach(() => {
         messagesAfter: 12,
         generatingKeys: [],
         definitionsText: "",
+        windowOmitted: null,
     });
     mocks.fixture = fixture;
     closeOocPanel();
@@ -637,8 +661,10 @@ it("pins the chat and captures the earlier removal plan before confirmation, rel
         (node) => node.textContent?.trim() === language.oocPanel.clearEarlier,
     )!;
     clearButton.click();
-
     expect(mocks.pinChat).toHaveBeenCalledExactlyOnceWith(ref);
+    await tick();
+
+    expect(mocks.ensureChatMetaLoaded).toHaveBeenCalledExactlyOnceWith(ref, ["oocLog"]);
     expect(mocks.captureOocRemoval).toHaveBeenCalledExactlyOnceWith(ref);
     expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.oocPanel.clearConfirm);
     expect(release).not.toHaveBeenCalled();
@@ -651,12 +677,57 @@ it("pins the chat and captures the earlier removal plan before confirmation, rel
     // Empty captured plan skips confirmation and releases immediately.
     vi.clearAllMocks();
     mocks.pinChat.mockReturnValue(release);
+    mocks.ensureChatMetaLoaded.mockResolvedValue(undefined);
     mocks.captureOocRemoval.mockReturnValue({ ref, owner: "owner-1", ids: [] });
     clearButton.click();
     await tick();
     expect(mocks.alertConfirm).not.toHaveBeenCalled();
     expect(mocks.clearOocLog).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
+});
+
+it("hides stale picked chips, disables Clear earlier while oocLog is omitted, and hydrates oocLog before capturing removal ids", async () => {
+    fixture.windowOmitted = ["oocLog"];
+    let resolveHydrate!: () => void;
+    mocks.ensureChatMetaLoaded.mockImplementation(
+        () =>
+            new Promise<undefined>((resolve) => {
+                resolveHydrate = () => {
+                    fixture.windowOmitted = [];
+                    resolve(undefined);
+                };
+            }),
+    );
+
+    render();
+    fixture.session.picks = ["earlier-answered"];
+    flushSync();
+    expect(document.body.textContent).not.toContain("Why did Mira leave the city?");
+
+    const clearButton = [...document.querySelectorAll("button")].find(
+        (node) => node.textContent?.trim() === language.oocPanel.clearEarlier,
+    )!;
+    expect(clearButton.disabled).toBe(true);
+
+    resolveHydrate();
+    await tick();
+    flushSync();
+    expect(clearButton.disabled).toBe(false);
+    expect(document.body.textContent).toContain("Why did Mira leave the city?");
+
+    const callOrder: string[] = [];
+    mocks.ensureChatMetaLoaded.mockImplementationOnce(async () => {
+        callOrder.push("hydrate");
+        return undefined;
+    });
+    mocks.captureOocRemoval.mockImplementationOnce((target) => {
+        callOrder.push("capture");
+        return { ref: { ...target }, owner: "owner-1", ids: ["fresh-id"] };
+    });
+    mocks.alertConfirm.mockResolvedValueOnce(true);
+    clearButton.click();
+    await vi.waitFor(() => expect(mocks.clearOocLog).toHaveBeenCalledOnce());
+    expect(callOrder).toEqual(["hydrate", "capture"]);
 });
 
 it("uses the not-loaded notice and hides the count when an anchor or its position is outside the loaded window", () => {

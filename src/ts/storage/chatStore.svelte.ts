@@ -333,6 +333,33 @@ export type SentChatOrder = { characterId: string; baseRevision: string; ids: st
 export type ChatWork = { groups: SentChatGroup[]; orders: SentChatOrder[] };
 
 const chatRevisions = new Map<string, string>();
+const characterRevisionKeys = new Map<string, Set<string>>();
+
+function setChatRevision(key: string, revision: string) {
+    chatRevisions.set(key, revision);
+    const chaId = key.split("\u0000", 1)[0];
+    let keys = characterRevisionKeys.get(chaId);
+    if (!keys) {
+        keys = new Set();
+        characterRevisionKeys.set(chaId, keys);
+    }
+    keys.add(key);
+}
+
+function deleteChatRevision(key: string) {
+    if (!chatRevisions.delete(key)) return;
+    const chaId = key.split("\u0000", 1)[0];
+    const keys = characterRevisionKeys.get(chaId);
+    if (keys) {
+        keys.delete(key);
+        if (keys.size === 0) characterRevisionKeys.delete(chaId);
+    }
+}
+
+function clearChatRevisions() {
+    chatRevisions.clear();
+    characterRevisionKeys.clear();
+}
 /**
  * Per chat (`keyOf`): bumped when this client first holds a revision for a chat it did not hold one
  * for (its first save landed or a landed create was recognized; not the boot seed or a restore), so
@@ -446,7 +473,7 @@ function serverHolds(key: string): boolean {
 /** Records a chat's held revision (every runtime install but the seed): see `savedVersions`. */
 function holdChatRevision(key: string, revision: string) {
     const first = !chatRevisions.has(key);
-    chatRevisions.set(key, revision);
+    setChatRevision(key, revision);
     dirtyChatJournal(key, "pending");
     dirtyOrderJournal(key.split("\u0000")[0], "latest");
     if (first) {
@@ -467,7 +494,7 @@ function dropChatRevision(key: string, keepListedMark = false) {
             membershipVersions.set(key.split("\u0000")[0], ++membershipVersionCounter);
         }
     }
-    chatRevisions.delete(key);
+    deleteChatRevision(key);
     ackedRevisions.delete(key);
     absentChats.delete(key);
     idleReadStamps.delete(key);
@@ -6080,7 +6107,7 @@ export function seedChats(
     orders: readonly ChatOrderRecord[],
 ) {
     storedGenerationText.clear();
-    chatRevisions.clear();
+    clearChatRevisions();
     ackedRevisions.clear();
     absentChats.clear();
     parkedResends.clear();
@@ -6090,7 +6117,7 @@ export function seedChats(
     noticedChats.clear();
     idleReadStamps.clear();
     for (const chat of chats) {
-        chatRevisions.set(keyOf(chat.characterId, chat.id), chat.revision);
+        setChatRevision(keyOf(chat.characterId, chat.id), chat.revision);
     }
     for (const order of orders) {
         orderRevisions.set(order.characterId, order.revision);
@@ -7119,8 +7146,12 @@ export function takeChatWork(
         }
         const visible = new Set(memberOrder(chaId).ids);
         const prefix = `${chaId}\u0000`;
-        const serverAfter = [...new Set([...chatRevisions.keys(), ...createdHere])].filter(
-            (key) => key.startsWith(prefix) && !deletedHere.has(key) && (serverHolds(key) || createdHere.has(key)),
+        const candidateKeys = new Set<string>(characterRevisionKeys.get(chaId));
+        for (const key of createdHere) {
+            if (key.startsWith(prefix)) candidateKeys.add(key);
+        }
+        const serverAfter = [...candidateKeys].filter(
+            (key) => !deletedHere.has(key) && (serverHolds(key) || createdHere.has(key)),
         );
         if (serverAfter.some((key) => !visible.has(key.slice(prefix.length)))) {
             // The server will still hold a chat the mirror no longer shows (its delete is not in
@@ -7515,11 +7546,10 @@ export function ackChatWork(
     });
     for (const order of orders) {
         const prefix = `${order.characterId}\u0000`;
-        const known = new Set(
-            [...chatRevisions.keys()]
-                .filter((key) => key.startsWith(prefix) && serverHolds(key))
-                .map((key) => key.slice(prefix.length)),
-        );
+        const known = new Set<string>();
+        for (const key of characterRevisionKeys.get(order.characterId) ?? []) {
+            if (serverHolds(key)) known.add(key.slice(prefix.length));
+        }
         if (order.ids.length === known.size && order.ids.every((id) => known.has(id))) {
             orderRevisions.set(order.characterId, order.revision);
         } else {
@@ -10251,8 +10281,18 @@ export async function loadChats(chaId: string): Promise<readonly DeepReadonly<Ch
             }
             const missing = activeIds(chaId).filter((id) => !isLoaded({ chaId, chatId: id }));
             if (missing.length === 0) {
-                for (const id of activeIds(chaId)) {
-                    await loadFullChat({ chaId, chatId: id });
+                const partial = activeIds(chaId).filter((id) => {
+                    const chat = heldChat({ chaId, chatId: id });
+                    const state = chat && windowStates.get(chat);
+                    return (
+                        !chat ||
+                        (state !== undefined && (state.hasOlder || state.hasNewer || state.omittedMeta.length > 0))
+                    );
+                });
+                for (let start = 0; start < partial.length; start += LOAD_CHUNK) {
+                    await Promise.all(
+                        partial.slice(start, start + LOAD_CHUNK).map((id) => loadFullChat({ chaId, chatId: id })),
+                    );
                     if (lifetimeOf(chaId) !== lifetime) return [];
                 }
                 if (chatsLoaded(chaId)) return chatsOf(chaId, true);

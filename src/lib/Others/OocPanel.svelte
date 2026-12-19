@@ -86,6 +86,7 @@
         if (!oocPanel.open || !settingsOpen) settingsFor = null;
     });
     const session = $derived(ref ? readOocState(ref) : null);
+    const oocLogOmitted = $derived(!!ref && !!chatWindow(ref)?.omittedMeta.includes("oocLog"));
     const segments = $derived(ref && chat ? readOocSegments(ref) : []);
     const hasEarlier = $derived(segments.some((segment) => !segment.current));
     // isChatBusy's default local-send read is synchronous; subscribe to that source here.
@@ -113,10 +114,12 @@
                 : "",
     );
     const picks = $derived(
-        (session?.picks ?? []).flatMap((id) => {
-            const exchange = chat?.oocLog?.[id];
-            return exchange ? [exchange] : [];
-        }),
+        oocLogOmitted
+            ? []
+            : (session?.picks ?? []).flatMap((id) => {
+                  const exchange = chat?.oocLog?.[id];
+                  return exchange ? [exchange] : [];
+              }),
     );
 
     type BodyState = { translated: boolean; translating: boolean; retranslate: boolean };
@@ -179,9 +182,12 @@
     async function clearEarlier(target: ChatRef) {
         const release = pinChat(target);
         try {
+            await ensureChatMetaLoaded(target, ["oocLog"]);
             const plan = captureOocRemoval(target);
             if (plan.ids.length === 0) return;
             if (await alertConfirm(language.oocPanel.clearConfirm)) await clearOocLog(plan);
+        } catch (error) {
+            alertError(error instanceof Error ? error : String(error));
         } finally {
             release();
         }
@@ -317,7 +323,7 @@
                     >
                     <button
                         class="rounded-md border border-darkborderc px-2 py-1 hover:bg-selected disabled:opacity-50"
-                        disabled={!hasEarlier}
+                        disabled={!hasEarlier || oocLogOmitted}
                         onclick={() => clearEarlier(target)}>{language.oocPanel.clearEarlier}</button
                     >
                 </div>

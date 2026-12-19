@@ -295,8 +295,12 @@ function sameChat(ref: ChatRef, owner: string): boolean {
     return chatOwnerToken(ref.chaId) === owner && isActiveChat(ref);
 }
 
+function chatWithLoadedOocLog(ref: ChatRef) {
+    return chatWindow(ref)?.omittedMeta.includes("oocLog") ? undefined : findChat(ref);
+}
+
 function exchangeOf(ref: ChatRef, id: string): DeepReadonly<OocExchange> | undefined {
-    const log = findChat(ref)?.oocLog;
+    const log = chatWithLoadedOocLog(ref)?.oocLog;
     return log && Object.hasOwn(log, id) ? log[id] : undefined;
 }
 
@@ -756,7 +760,7 @@ export type OocRemovalPlan = {
 
 /** Capture exactly the earlier exchanges the confirmation describes. The caller pins across the dialog. */
 export function captureOocRemoval(ref: ChatRef): OocRemovalPlan {
-    const chat = findChat(ref);
+    const chat = chatWithLoadedOocLog(ref);
     return {
         ref: { ...ref },
         owner: chatOwnerToken(ref.chaId),
@@ -797,7 +801,7 @@ export function toggleOocAttachment(ref: ChatRef, id: string): OocActionResult {
 
 /** Earlier segments by their first exchange time, current last (even empty); exchanges by time then id. */
 export function readOocSegments(ref: ChatRef): OocSegmentView[] {
-    const chat = findChat(ref);
+    const chat = chatWithLoadedOocLog(ref);
     const current = chat?.oocSegment;
     const groups = new Map<string, OocSegmentView & { exchanges: DeepReadonly<OocExchange>[] }>();
     const exchanges = Object.values(chat?.oocLog ?? {}).sort(
