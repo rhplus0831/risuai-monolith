@@ -2497,13 +2497,14 @@ export const languageEnglish = {
         approximate: "≈ The breakdown is approximate: the prompt was rewritten or an entry could not be traced.",
         dynamicHelp:
             "Lorebook and memory text sent apart because it can change on every send, so it is usually not cached.",
-        dynamicIncluded: "Already counted in the sections above",
+        dynamicIncluded: "Already counted in the sections above; shown separately on the bar.",
         groups: {
             fixed: "Fixed",
             fixedRest: "Other fixed",
             lore: "Lorebook",
             character: "Character and persona",
             memory: "Memory",
+            dynamic: "Dynamic",
             history: "Chat history",
         },
         legendReserveEmpty: "Memory reserve (empty)",

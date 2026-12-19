@@ -47,8 +47,8 @@ message jumps, navigation, greeting controls and screenshot export.
 ### Context meter
 
 - `src/lib/ChatScreens/ContextMeter.svelte`: the composer's context line and popover. See `estimateBasis`,
-  `displacement`, `position`, `SPLIT_GROUPS`, `SPLIT_FROM`, and `chipLine`. The meter colors for lore, character, and
-  memory are fixed across themes in `src/styles.css`.
+  `displacement`, `position`, `SPLIT_GROUPS`, `SPLIT_FROM`, and `chipLine`. The meter colors for lore, character,
+  memory, and dynamic are fixed across themes in `src/styles.css`.
 - The [quiet-thread chip](structured-memory/threads.md#chip-and-popover) sits beside the meter and can show when the
   meter is off.
 - The popover's `loreBudgetWarnOff` toggle also controls the chat's lore budget send stop
@@ -59,8 +59,9 @@ message jumps, navigation, greeting controls and screenshot export.
   (`omitWriter: true`). The meter and Preview share
   [MemoryManifest](structured-memory/read.md#page-selection-and-slot-reports).
 - `dynamicSection` sizes the text sent apart because it can change every send: `lore.cache.tail` plus
-  [`memory.dynamic`](structured-memory/read.md#state). Both are already in the section rows. A Structured Memory report
-  without `memory.dynamic` shows no total.
+  [`memory.dynamic`](structured-memory/read.md#state). Both stay in the section rows, while the bar and legend split
+  their clamped shares into a striped `dynamic` segment right before history (omitting the legend count when
+  `memory.dynamic` is unknown). A Structured Memory report without `memory.dynamic` shows no total or share.
 
 ## Flows
 

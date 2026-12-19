@@ -793,8 +793,20 @@
         };
     });
     const historyTokens = $derived(rows.find((row) => row.kind === "history")?.tokens ?? 0);
-    // The fixed group, less the groups split out of it, then those groups, the memory, and the history. A
-    // fixed share over its warning shows on the tick and the line under the bar: the segments keep their colors.
+    const loreSectionTokens = $derived(rows.find((row) => row.kind === "lorebook")?.tokens ?? 0);
+    const memorySectionTokens = $derived(rows.find((row) => row.kind === "memory")?.tokens ?? 0);
+    // Clamp each dynamic share to its owning section so an older or incomplete report cannot yield a negative bar.
+    const loreDynamicBarTokens = $derived(dynamicSection ? Math.min(dynamicSection.lore, loreSectionTokens) : 0);
+    const memoryDynamicBarTokens = $derived(
+        dynamicSection?.memory !== null && dynamicSection?.memory !== undefined
+            ? Math.min(dynamicSection.memory, memorySectionTokens)
+            : 0,
+    );
+    const dynamicBarTokens = $derived(loreDynamicBarTokens + memoryDynamicBarTokens);
+    const loreSplitActive = $derived(splits.some((split) => split.kind === "lore"));
+    // The fixed group, less the groups split out of it, then those groups, the memory, the dynamic slot,
+    // and the history. A fixed share over its warning shows on the tick and the line under the bar: the
+    // segments keep their colors.
     const barRows = $derived(
         [
             {
@@ -803,17 +815,34 @@
                     rows.reduce(
                         (sum, row) => sum + (row.kind !== "memory" && row.kind !== "history" ? row.tokens : 0),
                         0,
-                    ) - splits.reduce((sum, split) => sum + split.tokens, 0),
+                    ) -
+                    splits.reduce((sum, split) => sum + split.tokens, 0) -
+                    (loreSplitActive ? 0 : loreDynamicBarTokens),
                 color: "bg-neutral-400",
             },
-            ...splits.map((split) => ({ kind: split.kind, tokens: split.tokens, color: split.color })),
+            ...splits.map((split) => ({
+                kind: split.kind,
+                tokens: split.kind === "lore" ? split.tokens - loreDynamicBarTokens : split.tokens,
+                color: split.color,
+            })),
             {
                 kind: "memory" as const,
-                tokens: rows.find((row) => row.kind === "memory")?.tokens ?? 0,
+                tokens: memorySectionTokens - memoryDynamicBarTokens,
                 color: memoryColor,
             },
+            {
+                kind: "dynamic" as const,
+                tokens: dynamicBarTokens,
+                color: "context-meter-dynamic",
+            },
             { kind: "history" as const, tokens: historyTokens, color: "bg-primary-500" },
-        ].filter((row) => row.tokens > 0),
+        ]
+            .filter((row) => row.tokens > 0)
+            .map((row) => ({
+                ...row,
+                // Omit the legend count for `dynamic` when `memory.dynamic` is unknown so the lore tail is not shown as a total.
+                displayTokens: row.kind === "dynamic" ? (dynamicSection?.total ?? null) : row.tokens,
+            })),
     );
     const barEntries = $derived(rows.reduce((sum, row) => sum + (hypa && row.kind === "memory" ? 0 : row.tokens), 0));
     const unusedReserve = $derived(hypa ? Math.max(0, hypa.reserved - hypa.tokens) : 0);
@@ -1363,6 +1392,7 @@
                                     class="shrink-0 {row.color}"
                                     class:border-l={index > 0}
                                     class:border-darkbg={index > 0}
+                                    data-bar-segment={row.kind}
                                     style:width="{widthOf(row.tokens, barScale)}%"
                                 ></div>
                             {/each}
@@ -1386,10 +1416,12 @@
                     </div>
                     <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-textcolor2 tabular-nums">
                         {#each barRows as row (row.kind)}
-                            <span class="flex items-center gap-1">
+                            <span class="flex items-center gap-1" data-bar-legend={row.kind}>
                                 <span class="h-2.5 w-2.5 shrink-0 rounded-xs {row.color}" aria-hidden="true"></span>
                                 {language.contextUsage.groups[row.kind]}
-                                {fmt(row.tokens)}
+                                {#if row.displayTokens !== null}
+                                    {fmt(row.displayTokens)}
+                                {/if}
                             </span>
                         {/each}
                         {#if unusedReserve > 0}
@@ -1450,18 +1482,32 @@
                 {/if}
 
                 {#if dynamicSection}
-                    <div class="flex flex-col gap-1" data-context-meter-dynamic>
-                        <div class="flex justify-between gap-2 text-textcolor">
-                            <span title={language.contextUsage.dynamicHelp}>{language.promptEditor.types.dynamic}</span>
+                    <div
+                        class="flex flex-col gap-1 rounded-md border border-darkborderc/60 bg-darkbutton/40 p-2"
+                        data-context-meter-dynamic
+                    >
+                        <div class="flex items-center gap-2 text-textcolor">
+                            <span class="h-2.5 w-2.5 shrink-0 rounded-full context-meter-dynamic" aria-hidden="true"
+                            ></span>
+                            <span class="grow" title={language.contextUsage.dynamicHelp}
+                                >{language.promptEditor.types.dynamic}</span
+                            >
                             {#if dynamicSection.total !== null}
                                 <span class="shrink-0 tabular-nums" data-context-meter-dynamic-total
                                     >{language.contextUsage.tokens(fmt(dynamicSection.total))}</span
                                 >
+                                {#if promptBudget > 0}
+                                    <span
+                                        class="w-10 shrink-0 text-right tabular-nums text-textcolor2"
+                                        data-context-meter-dynamic-percent
+                                        >{percentOf(dynamicSection.total, promptBudget)}%</span
+                                    >
+                                {/if}
                             {/if}
                         </div>
                         {#if dynamicSection.lore > 0}
                             <div
-                                class="flex justify-between gap-2 text-xs text-textcolor2"
+                                class="flex justify-between gap-2 pl-4.5 text-xs text-textcolor2"
                                 data-context-meter-lore-tail
                             >
                                 <span title={language.contextUsage.loreTailHelp}
@@ -1474,7 +1520,7 @@
                         {/if}
                         {#if dynamicSection.memory !== null && dynamicSection.memory > 0}
                             <div
-                                class="flex justify-between gap-2 text-xs text-textcolor2"
+                                class="flex justify-between gap-2 pl-4.5 text-xs text-textcolor2"
                                 data-context-meter-memory-dynamic
                             >
                                 <span>{language.contextUsage.memoryKinds.structuredMemory}</span>
@@ -1483,7 +1529,7 @@
                                 >
                             </div>
                         {/if}
-                        <span class="text-xs text-textcolor2">{language.contextUsage.dynamicIncluded}</span>
+                        <span class="pl-4.5 text-xs text-textcolor2">{language.contextUsage.dynamicIncluded}</span>
                     </div>
                 {/if}
 
@@ -1745,6 +1791,15 @@
             135deg,
             color-mix(in srgb, var(--color-secondary-500) 45%, transparent) 0 3px,
             transparent 3px 7px
+        );
+    }
+
+    /* Text sent apart in the template's dynamic slot so it can change every send. */
+    .context-meter-dynamic {
+        background: repeating-linear-gradient(
+            -45deg,
+            var(--color-meter-dynamic) 0 3px,
+            color-mix(in srgb, var(--color-meter-dynamic) 72%, #fff) 3px 6px
         );
     }
 </style>

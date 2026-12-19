@@ -502,6 +502,142 @@ describe("the popover", () => {
             expect(memoryBlock()!.dataset.contextMeterMemoryNow).toBe("off");
             expect(shown()).toEqual([lore("62"), structured("75"), s.tokens("137")]);
         });
+
+        it("separates dynamic tokens on the bar and legend with matching budget share", async () => {
+            const make = (
+                sections: ContextReport["sections"],
+                tail: number,
+                memory?: Pick<Memory, "kind" | "tokens" | "dynamic">,
+                overrides: Partial<ContextReport> = {},
+            ) =>
+                report({
+                    sections,
+                    input: 800,
+                    adjustment: 0,
+                    lore: { ...report().lore, cache: { mode: "split", card: 40, retained: 0, tail } },
+                    memory: memory && { coverage: "covered", ...memory },
+                    ...overrides,
+                });
+            const barEntries = () =>
+                [...(panel()!.querySelectorAll<HTMLElement>("[data-context-meter-bar] [data-bar-segment]") ?? [])].map(
+                    (el) => [el.dataset.barSegment, parseFloat(el.style.width)],
+                );
+            const legendEntries = () =>
+                [...(panel()!.querySelectorAll<HTMLElement>("[data-bar-legend]") ?? [])].map((el) => [
+                    el.dataset.barLegend,
+                    el.textContent?.replace(/\s+/g, " ").trim(),
+                ]);
+
+            install([
+                reply("m1", {
+                    context: make(
+                        [
+                            { kind: "main", tokens: 200 },
+                            { kind: "lorebook", tokens: 100 },
+                            { kind: "memory", tokens: 200 },
+                            { kind: "history", tokens: 300 },
+                        ],
+                        60,
+                        { kind: "structuredMemory", tokens: 200, dynamic: 40 },
+                    ),
+                }),
+            ]);
+            render();
+            await openPanel();
+            expect(barEntries()).toEqual([
+                ["fixedRest", 25],
+                ["lore", 5],
+                ["memory", 20],
+                ["dynamic", 12.5],
+                ["history", 37.5],
+            ]);
+            expect(legendEntries()).toEqual([
+                ["fixedRest", `${s.groups.fixedRest} 200`],
+                ["lore", `${s.groups.lore} 40`],
+                ["memory", `${s.groups.memory} 160`],
+                ["dynamic", `${s.groups.dynamic} 100`],
+                ["history", `${s.groups.history} 300`],
+            ]);
+            expect(
+                panel()!.querySelector("[data-bar-segment='dynamic']")!.classList.contains("context-meter-dynamic"),
+            ).toBe(true);
+            expect(block()!.querySelector(".context-meter-dynamic")).not.toBeNull();
+            expect(block()!.querySelector("[data-context-meter-dynamic-percent]")?.textContent?.trim()).toBe("13%");
+            expect(
+                panel()!.querySelector('[data-context-meter-sections] [data-section="lorebook"]')?.textContent,
+            ).toContain(s.tokens("100"));
+            expect(
+                panel()!.querySelector('[data-context-meter-sections] [data-section="memory"]')?.textContent,
+            ).toContain(s.tokens("200"));
+
+            // Unsplit lorebook (< 5% of prompt budget) subtracts its tail from the fixed group.
+            show(
+                make(
+                    [
+                        { kind: "main", tokens: 200 },
+                        { kind: "lorebook", tokens: 30 },
+                        { kind: "history", tokens: 570 },
+                    ],
+                    25,
+                ),
+            );
+            expect(barEntries()).toEqual([
+                ["fixed", (205 / 800) * 100],
+                ["dynamic", (25 / 800) * 100],
+                ["history", (570 / 800) * 100],
+            ]);
+            expect(legendEntries()).toEqual([
+                ["fixed", `${s.groups.fixed} 205`],
+                ["dynamic", `${s.groups.dynamic} 25`],
+                ["history", `${s.groups.history} 570`],
+            ]);
+
+            // Full dynamic lorebook stays out of `fixedRest` and drops its empty static segment.
+            show(
+                make(
+                    [
+                        { kind: "main", tokens: 200 },
+                        { kind: "lorebook", tokens: 50 },
+                        { kind: "history", tokens: 550 },
+                    ],
+                    50,
+                ),
+            );
+            expect(barEntries()).toEqual([
+                ["fixedRest", 25],
+                ["dynamic", 6.25],
+                ["history", 68.75],
+            ]);
+
+            // Unknown `memory.dynamic` plots the known lore tail on the bar without claiming a total in the legend.
+            show(
+                make(
+                    [
+                        { kind: "main", tokens: 200 },
+                        { kind: "lorebook", tokens: 100 },
+                        { kind: "memory", tokens: 200 },
+                        { kind: "history", tokens: 300 },
+                    ],
+                    60,
+                    { kind: "structuredMemory", tokens: 200 },
+                ),
+            );
+            expect(barEntries()).toEqual([
+                ["fixedRest", 25],
+                ["lore", 5],
+                ["memory", 25],
+                ["dynamic", 7.5],
+                ["history", 37.5],
+            ]);
+            expect(legendEntries().find(([kind]) => kind === "dynamic")).toEqual(["dynamic", s.groups.dynamic]);
+            expect(block()!.querySelector("[data-context-meter-dynamic-total]")).toBeNull();
+            expect(block()!.querySelector("[data-context-meter-dynamic-percent]")).toBeNull();
+
+            // Missing owning sections clamp the dynamic bar segment to 0 while keeping reported text.
+            show(make([{ kind: "main", tokens: 200 }], 60, { kind: "structuredMemory", tokens: 0, dynamic: 40 }));
+            expect(barEntries()).toEqual([["fixed", 25]]);
+            expect(shown()).toEqual([lore("60"), structured("40"), s.tokens("100")]);
+        });
     });
 
     it("shows the HypaV3 budget row only with a budget, else the memory line, with the coverage text", async () => {
