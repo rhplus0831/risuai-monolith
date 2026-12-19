@@ -4995,6 +4995,8 @@ export const languageKorean = {
             confirm:
                 "선택한 항목을 복구하기 전에 서버 스냅샷을 만듭니다. 연결된 캐릭터가 없는 채팅, 잘못된 순서 항목, 삭제된 플러그인의 소유 데이터가 제거될 수 있습니다. 누락된 파일은 이 작업으로 복구할 수 없습니다. 계속할까요?",
             snapshotCreated: "안전 스냅샷 생성 완료: {id}",
+            rescanFailed:
+                "복구는 완료되었으나(안전 스냅샷: {id}), 후속 상태 검사에 실패했습니다: {error}. 상태 검사를 다시 실행하거나 필요하면 스냅샷을 복원해 주세요.",
             categories: {
                 sqlite_integrity: "데이터베이스 무결성 오류",
                 orphan_chat: "연결된 캐릭터가 없는 채팅",

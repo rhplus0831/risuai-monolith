@@ -596,7 +596,7 @@ describe("Structured Memory bounds, rebuild staging, chapters, and Page Trash", 
 
 describe("before-loss chat history admission and prioritized trimming", () => {
     it("skips before-loss capture when disk admission denies headroom and coalesces cleanup after admitted captures", () => {
-        const examine = vi.fn(() => ({ outcome: "unchanged" as const }));
+        const examine = vi.fn((): { outcome: "captured" | "unchanged" } => ({ outcome: "captured" }));
         const afterCapture = vi.fn();
 
         const denied = createChatLossCapture({
@@ -618,6 +618,10 @@ describe("before-loss chat history admission and prioritized trimming", () => {
         });
         admitted.beforeChatLoss("c1", "k1");
         expect(examine).toHaveBeenCalledWith("c1", "k1", "beforeLoss");
+        expect(afterCapture).toHaveBeenCalledTimes(1);
+
+        examine.mockReturnValueOnce({ outcome: "unchanged" });
+        admitted.beforeChatLoss("c1", "k1");
         expect(afterCapture).toHaveBeenCalledTimes(1);
     });
 

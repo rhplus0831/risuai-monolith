@@ -422,4 +422,32 @@ describe("chat history retention", () => {
         });
         expect(freePages(file)).toBe(0);
     });
+
+    it("skips redundant overCap metadata writes when overCap is unchanged across cleanup passes", () => {
+        const { store, history, file } = fixture();
+        seed(store, chat("Note under cap"));
+        capture(history);
+        const observer = new DatabaseSync(file, { readOnly: true });
+        onTestFinished(() => observer.close());
+        const dataVersion = () =>
+            (observer.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+
+        const beforeUnder = dataVersion();
+        expect(history.cleanup({ days: 30, maxMb: 10 })).toMatchObject({ outcome: "ok", overCap: false });
+        expect(dataVersion()).toBe(beforeUnder);
+        expect(history.cleanup({ days: 30, maxMb: 10 })).toMatchObject({ outcome: "ok", overCap: false });
+        expect(dataVersion()).toBe(beforeUnder);
+
+        expect(history.cleanup({ days: 30, maxMb: 1 / mib })).toMatchObject({ outcome: "ok", overCap: true });
+        const afterOver = dataVersion();
+        expect(afterOver).not.toBe(beforeUnder);
+        expect(history.status()).toMatchObject({ outcome: "ok", overCap: true });
+
+        expect(history.cleanup({ days: 30, maxMb: 1 / mib })).toMatchObject({ outcome: "ok", overCap: true });
+        expect(dataVersion()).toBe(afterOver);
+
+        expect(history.cleanup({ days: 30, maxMb: 10 })).toMatchObject({ outcome: "ok", overCap: false });
+        expect(dataVersion()).not.toBe(afterOver);
+        expect(history.status()).toMatchObject({ outcome: "ok", overCap: false });
+    });
 });

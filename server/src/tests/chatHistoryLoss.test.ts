@@ -438,3 +438,27 @@ it("commits writes despite failed or throwing examines, reports each error in ev
     }
     expect(examine).toHaveBeenCalledTimes(2);
 });
+
+it("triggers afterCapture only when beforeChatLoss writes a new capture", () => {
+    const outcomes = [
+        { outcome: "captured" as const },
+        { outcome: "upToDate" as const },
+        { outcome: "unchanged" as const },
+        { outcome: "missing" as const },
+        { outcome: "unavailable" as const },
+    ];
+    for (const outcome of outcomes) {
+        const afterCapture = vi.fn();
+        const loss = createChatLossCapture({
+            history: {
+                available: () => true,
+                examine: () => outcome,
+            },
+            enabled: () => true,
+            admit: () => true,
+            afterCapture,
+        });
+        loss.beforeChatLoss("c", "k");
+        expect(afterCapture.mock.calls.length, outcome.outcome).toBe(outcome.outcome === "captured" ? 1 : 0);
+    }
+});

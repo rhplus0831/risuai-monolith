@@ -772,3 +772,56 @@ it("waits for the export worker and keeps its candidate through download finaliz
         timer.mockRestore();
     }
 });
+
+it("errors the download stream and cleans staging when the client aborts between archive chunks", async () => {
+    const s = await server();
+    await seed(s, { onDisk: true });
+    const { token } = await prepare(s);
+    const controller = new AbortController();
+    const res = await downloadRequest(s, token, { signal: controller.signal });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    controller.abort(new DOMException("Client disconnected", "AbortError"));
+    await expect(reader.read()).rejects.toThrow();
+    await vi.waitFor(() => {
+        expect(staged(s)).toEqual([]);
+    });
+});
+
+it("skips store backup and cleans staging when aborted, closed, or out of disk while queued on snapshots.exclusive", async () => {
+    for (const mode of ["abort", "disk", "shutdown"] as const) {
+        let free = Number.MAX_SAFE_INTEGER;
+        const s = await server({ assetLifecycle: { statfs: async () => diskWithFree(free) } });
+        const entered = defer();
+        const release = defer();
+        const held = s.context.snapshots.exclusive(async () => {
+            entered.resolve();
+            await release.promise;
+        });
+        await entered.promise;
+
+        const controller = new AbortController();
+        const pending = s.json(UPSTREAM_EXPORT_PREPARE_PATH, prepareBody(), { signal: controller.signal });
+        await vi.waitFor(() => {
+            expect(staged(s)).toHaveLength(1);
+        });
+
+        vi.mocked(runUpstreamExportWorker).mockClear();
+        if (mode === "abort") {
+            controller.abort();
+        } else if (mode === "disk") {
+            free = 0;
+        } else {
+            await s.context.upstreamExportStaging.close();
+        }
+        release.resolve();
+        await held;
+
+        const response = await pending;
+        expect(response.status, mode).toBe(mode === "abort" ? 400 : mode === "disk" ? 507 : 503);
+        expect(vi.mocked(runUpstreamExportWorker), mode).not.toHaveBeenCalled();
+        expect(staged(s), mode).toEqual([]);
+    }
+});

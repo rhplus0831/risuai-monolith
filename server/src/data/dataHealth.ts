@@ -248,10 +248,20 @@ export function createDataHealth(options: {
                     );
                 }
                 const repaired = store.transaction(() => store.dataHealth.repair(actions));
-                const report = await store.dataHealth.scan(savePath, signal);
-                signal.throwIfAborted();
-                admit(expectedEpoch, false);
-                return { snapshotId: snapshot.id, repaired, report };
+                try {
+                    const report = await store.dataHealth.scan(savePath, signal);
+                    signal.throwIfAborted();
+                    admit(expectedEpoch, false);
+                    return { snapshotId: snapshot.id, repaired, report };
+                } catch (error) {
+                    if (signal.aborted) throw error;
+                    return {
+                        snapshotId: snapshot.id,
+                        repaired,
+                        report: null,
+                        rescanError: error instanceof Error ? error.message : String(error),
+                    };
+                }
             } finally {
                 repairing = false;
                 scanning = false;

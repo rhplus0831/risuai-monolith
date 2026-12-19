@@ -34,16 +34,19 @@ export function createChatHistoryExamineWorker(options: {
         if (ending) return ending;
         failure = error;
         signal.removeEventListener("abort", onAbort);
-        ending = worker.terminate().then(() => {
-            // Termination can land after COMMIT but before its reply. Conservatively invalidate an
-            // asset scan for an unanswered request, after the worker can no longer commit anything.
-            if (pending) {
-                noteExternalWrite();
-                pending.release();
-                pending.reject(error);
-                pending = undefined;
-            }
-        });
+        ending = worker
+            .terminate()
+            .catch(() => {})
+            .then(() => {
+                // Termination can land after COMMIT but before its reply. Conservatively invalidate an
+                // asset scan for an unanswered request, after the worker can no longer commit anything.
+                if (pending) {
+                    noteExternalWrite();
+                    pending.release();
+                    pending.reject(error);
+                    pending = undefined;
+                }
+            });
         return ending;
     }
     const onAbort = () => {

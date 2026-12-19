@@ -312,11 +312,27 @@ export function registerUpstreamExportRoutes(
         let hold: ExportHold | undefined;
         try {
             const copy = path.join(folder, "resources.sqlite");
-            await snapshots.exclusive(() => {
+            let abortedInExclusive = false;
+            await snapshots.exclusive(async () => {
+                if (staging.closed) {
+                    throw new MaintenanceError("The server is shutting down");
+                }
+                if (signal.aborted) {
+                    abortedInExclusive = true;
+                    return;
+                }
+                await ensureFreeSpace(savePath, 2 * (await liveDatabaseBytes(savePath)), { statfs: arg.statfs });
+                if (staging.closed) {
+                    throw new MaintenanceError("The server is shutting down");
+                }
+                if (signal.aborted) {
+                    abortedInExclusive = true;
+                    return;
+                }
                 hold = staging.hold();
                 return store.backupTo(copy);
             });
-            if (signal.aborted) {
+            if (abortedInExclusive || signal.aborted) {
                 return null;
             }
             const onDisk = new Set(await listAssetKeys(assetsPath));
@@ -527,23 +543,9 @@ export function registerUpstreamExportRoutes(
                 await finalize();
             }
         }
-        // As the version-2 export: a client that leaves may never cancel the stream, so the request
-        // signal returns the generator, and `finalize` covers one that never started.
-        const iterator = records();
-        signal.addEventListener(
-            "abort",
-            () => {
-                void iterator
-                    .return(undefined)
-                    .catch(() => {})
-                    .finally(finalize);
-            },
-            { once: true },
-        );
-
         c.header("Content-Type", "application/octet-stream");
         c.header("Cache-Control", "no-store");
-        return c.body(iteratorStream(iterator, finalize), 200);
+        return c.body(iteratorStream(records(), finalize, { signal }), 200);
     });
 
     app.post(UPSTREAM_EXPORT_CANCEL_PATH, limiter, async (c) => {

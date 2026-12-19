@@ -102,7 +102,7 @@ export function createChatLossCapture(options: ChatLossCaptureOptions): ChatLoss
             try {
                 if (options.admit ? !options.admit() : !hasHeadroom()) return;
                 const answer = history.examine(characterId, chatId, "beforeLoss");
-                if (answer.outcome !== "failed" && answer.outcome !== "unavailable") options.afterCapture?.();
+                if (answer.outcome === "captured") options.afterCapture?.();
                 if (answer.outcome === "failed") {
                     failure = { error: answer.error };
                 }

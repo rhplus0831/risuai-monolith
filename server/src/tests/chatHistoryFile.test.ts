@@ -7,6 +7,7 @@ import * as workerThreads from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatHistoryImportAnswer } from "../../../shared/chatHistory.ts";
 import * as worker from "../data/chatHistoryFile/runner.ts";
+import { createChatHistoryExamineWorker } from "../data/chatHistoryFile/examineRunner.ts";
 import { validateChatHistoryFile } from "../data/chatHistoryFile/validate.ts";
 import { HISTORY_RETENTION_INDEXES_SQL } from "../data/chatHistoryStore.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
@@ -620,4 +621,30 @@ it("keeps an asset named only by imported history when a sweep starts after the 
     expect(result.deleted).toEqual(["assets/unreferenced"]);
     expect(existsSync(kept)).toBe(true);
     expect(existsSync(discarded)).toBe(false);
+});
+
+it("releases the capture flight and rejects pending examine when worker.terminate rejects", async () => {
+    const releaseFlight = vi.fn();
+    const noteExternalWrite = vi.fn();
+    vi.spyOn(workerThreads, "Worker").mockImplementationOnce(
+        class {
+            on() {}
+            postMessage() {}
+            terminate = vi.fn(() => Promise.reject(new Error("terminate failed")));
+        } as unknown as typeof workerThreads.Worker,
+    );
+    const controller = new AbortController();
+    const runner = createChatHistoryExamineWorker({
+        file: "history.sqlite",
+        databaseFile: "resources.sqlite",
+        signal: controller.signal,
+        noteExternalWrite,
+        beginCaptureFlight: () => releaseFlight,
+    });
+    const pending = runner.examine("guide", "harbor", now);
+    const abortReason = new Error("shutdown abort");
+    controller.abort(abortReason);
+    await expect(pending).rejects.toBe(abortReason);
+    expect(noteExternalWrite).toHaveBeenCalledOnce();
+    expect(releaseFlight).toHaveBeenCalledOnce();
 });

@@ -156,4 +156,24 @@ it("shows Data Health and waits for a successful save before applying the confir
     expect(section.textContent).not.toContain("orphan-id");
     expect(section.textContent).toContain("chatOrders / missing-owner");
     expect(button(copy.repair).disabled).toBe(true);
+
+    const orderCheckbox = section.querySelector<HTMLInputElement>(
+        `input[aria-label="${copy.categories.orphan_chat_order}"]`,
+    )!;
+    orderCheckbox.click();
+    flushSync();
+    vi.mocked(alertError).mockClear();
+    vi.mocked(repairDataHealth).mockResolvedValueOnce({
+        snapshotId: "partial-safety-snapshot",
+        repaired: { remove_orphan_chat_orders: 1 },
+        report: null,
+        rescanError: "Worker exited unexpectedly",
+    });
+    button(copy.repair).click();
+    await settle();
+    expect(section.textContent).toContain(copy.snapshotCreated.replace("{id}", "partial-safety-snapshot"));
+    expect(section.textContent).not.toContain("chatOrders / missing-owner");
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(
+        copy.rescanFailed.replace("{id}", "partial-safety-snapshot").replace("{error}", "Worker exited unexpectedly"),
+    );
 });

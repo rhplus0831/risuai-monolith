@@ -227,7 +227,7 @@ it.each(["scan", "repair"] as const)("checks referenced assets off the serving t
     } else {
         const response = await server.json(repairPath, { actions: ["repair_chat_orders"] });
         expect(response.status).toBe(200);
-        report = ((await response.json()) as DataHealthRepairResult).report;
+        report = ((await response.json()) as DataHealthRepairResult).report!;
     }
     expect(report.totalFindings).toBe(1);
     expect(report.findings).toMatchObject([{ code: "missing_record_asset", detail: key }]);
@@ -679,4 +679,38 @@ it("treats trashed chats as valid chatOrders members across dangling removal, mi
     const rows = ((await readBack.json()) as { chats: { id: string; trashedAt: number | null }[] }).chats;
     expect(rows.find((entry) => entry.id === "active")?.trashedAt).toBeNull();
     expect(typeof rows.find((entry) => entry.id === "trashed")?.trashedAt).toBe("number");
+});
+
+it("answers 200 with snapshotId, repaired counts, null report, and rescanError when post-commit rescan fails", async ({
+    onTestFinished,
+}) => {
+    const { server, db } = await fixture(onTestFinished);
+    seedFindings(db, server.savePath);
+    const initial = await scan(server);
+    expect(initial.findings.some((finding) => finding.code === "orphan_owned_plugin_storage")).toBe(true);
+
+    healthWorker.start = (Worker) => {
+        healthWorker.start = undefined;
+        return new Worker("throw new Error('post-commit rescan worker boom')", { eval: true });
+    };
+    onTestFinished(() => {
+        healthWorker.start = undefined;
+    });
+
+    const response = await server.json(repairPath, {
+        actions: ["remove_orphan_chats", "prune_orphan_plugin_storage"],
+    });
+    expect(response.status).toBe(200);
+    const answer = (await response.json()) as DataHealthRepairResult;
+    expect(answer.snapshotId).toMatch(/\S+/);
+    expect(answer.repaired).toEqual({
+        remove_orphan_chats: 1,
+        prune_orphan_plugin_storage: 1,
+    });
+    expect(answer.report).toBeNull();
+    expect(answer.rescanError).toContain("post-commit rescan worker boom");
+
+    const followUp = await scan(server);
+    expect(followUp.findings.some((finding) => finding.code === "orphan_chat")).toBe(false);
+    expect(followUp.findings.some((finding) => finding.code === "orphan_owned_plugin_storage")).toBe(false);
 });

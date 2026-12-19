@@ -39,6 +39,13 @@
             snapshotId = result.snapshotId;
             report = result.report;
             selected = [];
+            if (result.rescanError) {
+                alertError(
+                    copy.rescanFailed.replace(/\{(id|error)\}/g, (_, key: string) =>
+                        key === "id" ? result.snapshotId : result.rescanError!,
+                    ),
+                );
+            }
         } catch (error) {
             alertError(String(error));
         } finally {

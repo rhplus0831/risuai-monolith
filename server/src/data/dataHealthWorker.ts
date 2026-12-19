@@ -105,13 +105,16 @@ function scanSnapshot(db: DatabaseSync, epoch: string): DataHealthReport {
         if (!characters.has(order.characterId))
             add("orphan_chat_order", "chatOrders", order.characterId, order.characterId, "remove_orphan_chat_orders");
     }
+    const selectChatOrder = db.prepare("SELECT ids FROM chatOrders WHERE characterId = ?");
+    const selectCharacterChatIds = db.prepare("SELECT id FROM chats WHERE characterId = ? ORDER BY seq");
     for (const id of characters.keys()) {
         check();
-        const order = db.prepare("SELECT ids FROM chatOrders WHERE characterId = ?").get(id) as
-            { ids: string } | undefined;
+        const order = selectChatOrder.get(id) as { ids: string } | undefined;
         const members: string[] = [];
-        for (const chat of rows<{ id: string }>("SELECT id FROM chats WHERE characterId = ? ORDER BY seq", id))
+        for (const chat of selectCharacterChatIds.iterate(id) as Iterable<{ id: string }>) {
+            check();
             members.push(chat.id);
+        }
         const checked = chatOrder(order ? JSON.parse(order.ids) : [], members);
         for (const chatId of checked.dangling)
             add("dangling_chat_order_entry", "chatOrders", id, String(chatId), "repair_chat_orders", "warning", id);
@@ -119,7 +122,7 @@ function scanSnapshot(db: DatabaseSync, epoch: string): DataHealthReport {
             add("missing_chat_order_entry", "chatOrders", id, chatId, "repair_chat_orders", "warning", id);
     }
     for (const row of rows<ResourceRow>(
-        "SELECT kind, id, data FROM resources WHERE kind IN ('characters', 'characterOrder', 'inlays', 'personas', 'modules', 'plugins', 'pluginStorage') ORDER BY seq",
+        "SELECT kind, id, data FROM resources WHERE kind IN ('characters', 'characterOrder', 'inlays', 'personas', 'modules') ORDER BY seq",
     )) {
         const data: unknown = JSON.parse(row.data);
         if (row.kind === RESOURCE_KIND.characterOrder && row.id === SINGLETON_RESOURCE_ID && Array.isArray(data)) {

@@ -5025,6 +5025,8 @@ export const languageEnglish = {
             confirm:
                 "A server snapshot will be taken before repairing the selected categories. Repair may remove orphan chats, invalid order entries, and uninstalled plugins’ owned data. Missing files cannot be recovered by this repair. Continue?",
             snapshotCreated: "Safety snapshot created: {id}",
+            rescanFailed:
+                "Repair completed (safety snapshot: {id}), but the follow-up health check failed: {error}. Run a health check again or restore the snapshot if needed.",
             categories: {
                 sqlite_integrity: "Database integrity errors",
                 orphan_chat: "Chats without a character",

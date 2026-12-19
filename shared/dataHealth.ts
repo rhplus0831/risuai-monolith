@@ -44,5 +44,6 @@ export type DataHealthRepairRequest = { actions: DataHealthRepairAction[] };
 export type DataHealthRepairResult = {
     snapshotId: string;
     repaired: Partial<Record<DataHealthRepairAction, number>>;
-    report: DataHealthReport;
+    report: DataHealthReport | null;
+    rescanError?: string;
 };

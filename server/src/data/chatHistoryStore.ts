@@ -1985,7 +1985,12 @@ export function createChatHistoryStore(options: {
                         pagesRemoved += removed.pagesRemoved;
                         bytesFreed += removed.bytesFreed;
                     }
-                    write(() => s.setMeta.run(OVER_CAP_KEY, overCap ? "1" : "0"));
+                    const nextOverCap = overCap ? "1" : "0";
+                    const storedOverCap =
+                        (s.metaValue.get(OVER_CAP_KEY) as { value: string } | undefined)?.value ?? "0";
+                    if (storedOverCap !== nextOverCap) {
+                        write(() => s.setMeta.run(OVER_CAP_KEY, nextOverCap));
+                    }
                     return { aged, trimmed, lineagesRemoved, pagesRemoved, bytesFreed, overCap };
                 })();
                 return { outcome: "ok", ...result };
