@@ -2126,4 +2126,123 @@ describe("server-owned character trash", () => {
             stopFeed();
         }
     });
+
+    it("reuses budgeted chatSummaries from budget sizing and batch-overlays structured memory projections across character collections", () => {
+        const dir = mkdtempSync(path.join(os.tmpdir(), "risu-resource-batch-proj-"));
+        dirs.push(dir);
+        const file = path.join(dir, "resources.sqlite");
+        const defaultKinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const characters = defaultKinds.get("characters")!;
+        const store = createResourceStore({ file, kinds: defaultKinds });
+        stores.push(store);
+
+        store.applyChanges({
+            ops: [{ kind: characters, id: "c", baseRevision: null, data: { chaId: "c", name: "Char" } }],
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "s1",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: {
+                                name: "Structured One",
+                                memoryMode: "structuredMemory",
+                                message: [{ chatId: "m1", role: "user", data: "Hello one" }],
+                            },
+                        },
+                    ],
+                },
+                {
+                    characterId: "c",
+                    chatId: "s2",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: {
+                                name: "Structured Two",
+                                memoryMode: "structuredMemory",
+                                message: [{ chatId: "m2", role: "user", data: "Hello two" }],
+                            },
+                        },
+                    ],
+                },
+                {
+                    characterId: "c",
+                    chatId: "empty-events",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: {
+                                name: "No Events",
+                                memoryMode: "structuredMemory",
+                                message: [],
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+
+        const makeEvent = (id: string, summary: string) => ({
+            id,
+            title: `Title ${id}`,
+            summary,
+            status: "active" as const,
+            participants: [],
+            storyTime: { text: "Noon" },
+            keyLines: [],
+            stateChanges: [],
+            knowledge: [],
+            relationshipShifts: [],
+            openThreads: { add: [], close: [], transitions: [] },
+            sources: [],
+            writerRun: id,
+            createdRevision: 1,
+        });
+
+        for (const [chatId, text] of [
+            ["s1", "First event summary"],
+            ["s2", "Second event summary"],
+        ] as const) {
+            const rev = store.memory.readContents("c", chatId)!.revision;
+            store.memory.write(
+                "c",
+                chatId,
+                { epoch: store.epoch(), baseRevision: rev },
+                {
+                    events: [makeEvent(`ev-${chatId}`, text)],
+                },
+            );
+        }
+
+        const singleSummaryBytes = Buffer.byteLength(
+            JSON.stringify(store.readRefs([], { chatSummaries: [{ characterId: "c", id: "s1" }] }).chatSummaries![0]),
+        );
+        const budgetedSummaries = store.readRefsWithinBudget(
+            [],
+            {
+                chatSummaries: [
+                    { characterId: "c", id: "s1" },
+                    { characterId: "c", id: "missing" },
+                    { characterId: "c", id: "s2" },
+                ],
+            },
+            singleSummaryBytes + 4,
+        );
+        expect(budgetedSummaries.chatSummaries).toMatchObject([
+            { characterId: "c", id: "s1", name: "Structured One" },
+            { characterId: "c", id: "missing", revision: null },
+        ]);
+        expect(budgetedSummaries.unanswered?.chatSummaries).toEqual([{ characterId: "c", id: "s2" }]);
+
+        const collectionRead = store.readRefs([], { chatCollections: ["c"], memoryProjection: true });
+        const byId = new Map(collectionRead.chatCollections[0].chats.map((entry) => [entry.id, entry.data]));
+        expect(byId.get("s1")?.hypaV3Data).toMatchObject({ summaries: [{ text: "First event summary" }] });
+        expect(byId.get("s2")?.hypaV3Data).toMatchObject({ summaries: [{ text: "Second event summary" }] });
+        expect(byId.get("empty-events")).not.toHaveProperty("hypaV3Data");
+    });
 });

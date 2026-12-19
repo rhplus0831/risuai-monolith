@@ -2043,6 +2043,9 @@ export function createChatTables(
     const selectCharacterSummaries = db.prepare(`${summaryRead} WHERE c.characterId = ? ORDER BY c.seq`);
     const selectAllMessages = db.prepare("SELECT chatSeq, data FROM messages ORDER BY chatSeq, position");
     const selectChatMessages = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position");
+    const selectCharacterChatMessages = db.prepare(
+        "SELECT m.chatSeq AS chatSeq, m.data AS data FROM messages m JOIN chats c ON c.seq = m.chatSeq WHERE c.characterId = ? ORDER BY m.chatSeq, m.position",
+    );
     // Only rows with candidate state need their previous revision carried through a replacement.
     const selectCandidateRows = db.prepare(`SELECT id, data FROM messages WHERE chatSeq = ? AND (
         json_type(data, '$.candidates') IS NOT NULL OR json_type(data, '$.selected') IS NOT NULL OR
@@ -2203,6 +2206,12 @@ export function createChatTables(
     const windowSizes = db.prepare(
         "SELECT position, octet_length(data) AS bytes FROM messages WHERE chatSeq = ? ORDER BY position LIMIT ? OFFSET ?",
     );
+    const windowSizesDesc = db.prepare(
+        "SELECT position, octet_length(data) AS bytes FROM messages WHERE chatSeq = ? ORDER BY position DESC LIMIT ? OFFSET ?",
+    );
+    const windowSizesTailFrom = db.prepare(
+        "SELECT position, octet_length(data) AS bytes FROM messages WHERE chatSeq = ? AND position >= ? ORDER BY position DESC LIMIT ?",
+    );
     const windowMessages = db.prepare(
         "SELECT data FROM messages WHERE chatSeq = ? AND position >= ? AND position <= ? ORDER BY position",
     );
@@ -2249,36 +2258,67 @@ export function createChatTables(
         let start: number;
         let count: number;
         let first: number;
+        let sizes: { position: number; bytes: number }[];
         if (request.tailFromMessageId !== undefined) {
             const maxRows = Math.max(1, Math.min(2000, request.limit ?? 2000));
-            const target = indexOfMessage(request.tailFromMessageId);
+            const anchor = windowPosition.get(row.seq, request.tailFromMessageId) as { position: number } | undefined;
             // Never before the anchor; later than it when the suffix exceeds `maxRows`.
-            start =
-                target === undefined
-                    ? Math.max(0, totalMessages - Math.min(maxRows, limit))
-                    : Math.max(0, totalMessages - maxRows, Math.min(target, totalMessages - 1));
-            count = totalMessages - start;
+            if (anchor === undefined) {
+                const fallbackCount = Math.min(totalMessages, Math.min(maxRows, limit));
+                sizes =
+                    fallbackCount > 0
+                        ? (
+                              windowSizesDesc.all(row.seq, fallbackCount, 0) as {
+                                  position: number;
+                                  bytes: number;
+                              }[]
+                          ).reverse()
+                        : [];
+            } else {
+                sizes = (
+                    windowSizesTailFrom.all(row.seq, anchor.position, maxRows) as {
+                        position: number;
+                        bytes: number;
+                    }[]
+                ).reverse();
+            }
+            start = totalMessages - sizes.length;
+            count = sizes.length;
             first = count - 1;
-        } else if (request.fromMessageId !== undefined) {
-            start = indexOfMessage(request.fromMessageId) ?? clampIndex(request.startIndex ?? totalMessages - limit);
-            // A negative SQLite LIMIT is unlimited, so the count is clamped at zero.
-            count = Math.min(limit, Math.max(0, (request.beforeIndex ?? totalMessages) - start));
-            first = 0;
         } else {
-            const target = request.messageId === undefined ? undefined : indexOfMessage(request.messageId);
-            start = clampIndex(
-                request.startIndex ??
-                    (target === undefined
-                        ? Math.min(totalMessages, request.beforeIndex ?? totalMessages) - limit
-                        : target - Math.floor(limit / 2)),
-            );
-            count = Math.min(limit, Math.max(0, (request.beforeIndex ?? totalMessages) - start));
-            first = target === undefined ? (request.startIndex === undefined ? count - 1 : 0) : target - start;
+            const upperBound = clampIndex(request.beforeIndex ?? totalMessages);
+            if (request.fromMessageId !== undefined) {
+                start =
+                    indexOfMessage(request.fromMessageId) ?? clampIndex(request.startIndex ?? totalMessages - limit);
+                // A negative SQLite LIMIT is unlimited, so the count is clamped at zero.
+                count = Math.min(limit, Math.max(0, upperBound - start));
+                first = 0;
+            } else {
+                const target = request.messageId === undefined ? undefined : indexOfMessage(request.messageId);
+                start = clampIndex(
+                    request.startIndex ?? (target === undefined ? upperBound - limit : target - Math.floor(limit / 2)),
+                );
+                count = Math.min(limit, Math.max(0, upperBound - start));
+                first = target === undefined ? (request.startIndex === undefined ? count - 1 : 0) : target - start;
+            }
+            if (count === 0) {
+                sizes = [];
+            } else {
+                const tailOffset = totalMessages - (start + count);
+                sizes =
+                    start > tailOffset
+                        ? (
+                              windowSizesDesc.all(row.seq, count, tailOffset) as {
+                                  position: number;
+                                  bytes: number;
+                              }[]
+                          ).reverse()
+                        : (windowSizes.all(row.seq, count, start) as {
+                              position: number;
+                              bytes: number;
+                          }[]);
+            }
         }
-        const sizes = windowSizes.all(row.seq, count, start) as {
-            position: number;
-            bytes: number;
-        }[];
         const requestedMeta = request.omitMeta;
         const omitted = OMISSIBLE_WINDOW_META.filter(([field]) =>
             requestedMeta !== undefined ? requestedMeta.includes(field) : request.omitHeavyMeta,
@@ -2287,13 +2327,25 @@ export function createChatTables(
         const metaExpression = omitted.length
             ? `json_remove(meta, ${omitted.map(([, path]) => path).join(", ")})`
             : "meta";
-        const metaBytes = skipAllMeta
-            ? 0
-            : (
-                  fieldStatement(
-                      `SELECT octet_length(${metaExpression}) AS bytes FROM chatMetadata WHERE chatSeq = ?`,
-                  ).get(row.seq) as { bytes: number }
-              ).bytes;
+        let retainedMeta: string | undefined;
+        let metaBytes = 0;
+        if (!skipAllMeta) {
+            if (omitted.length > 0) {
+                retainedMeta = (
+                    fieldStatement(`SELECT ${metaExpression} AS meta FROM chatMetadata WHERE chatSeq = ?`).get(
+                        row.seq,
+                    ) as { meta: string } | undefined
+                )?.meta;
+                metaBytes = retainedMeta === undefined ? 0 : Buffer.byteLength(retainedMeta, "utf8");
+            } else {
+                metaBytes =
+                    (
+                        fieldStatement("SELECT octet_length(meta) AS bytes FROM chatMetadata WHERE chatSeq = ?").get(
+                            row.seq,
+                        ) as { bytes: number } | undefined
+                    )?.bytes ?? 0;
+            }
+        }
         let bytes = metaBytes;
         const center = Math.max(0, Math.min(sizes.length - 1, first));
         let lo = center,
@@ -2309,11 +2361,15 @@ export function createChatTables(
         return {
             bytes,
             read: () => {
+                const preloadedMeta = retainedMeta;
+                retainedMeta = undefined;
+                const needMetaFromDb = !skipAllMeta && preloadedMeta === undefined;
                 const meta = fieldStatement(
-                    `SELECT ${skipAllMeta ? "" : `${metaExpression} AS meta, `}trashedAt,
+                    `SELECT ${needMetaFromDb ? `${metaExpression} AS meta, ` : ""}trashedAt,
                             ${WINDOW_META_COUNTS}
                          FROM chats JOIN chatMetadata ON chatSeq = seq WHERE seq = ?`,
                 ).get(row.seq) as { meta?: string; trashedAt: number | null; memoCount: number; oocCount: number };
+                const metaText = preloadedMeta ?? meta.meta;
                 const messages = sizes.length
                     ? (windowMessages.all(row.seq, sizes[lo].position, sizes[hi].position) as { data: string }[]).map(
                           ({ data }) => readMessage(data),
@@ -2326,7 +2382,7 @@ export function createChatTables(
                     hasOlder: startIndex > 0,
                     hasNewer: startIndex + messages.length < totalMessages,
                 };
-                if (skipAllMeta || meta.meta === undefined) {
+                if (skipAllMeta || metaText === undefined) {
                     return {
                         characterId,
                         id,
@@ -2341,7 +2397,7 @@ export function createChatTables(
                     };
                 }
                 return {
-                    ...chatRecord(characterId, { ...row, id, meta: meta.meta, trashedAt: meta.trashedAt }, messages),
+                    ...chatRecord(characterId, { ...row, id, meta: metaText, trashedAt: meta.trashedAt }, messages),
                     ...coordinates,
                     omittedMeta: omitted.map(([field]) => field),
                     memoCount: meta.memoCount,
@@ -4780,12 +4836,22 @@ export function createChatTables(
             if (!order) {
                 return null;
             }
-            const chats = (selectCharacterChats.all(characterId) as (ChatRow & { id: string })[]).map((row) => {
-                const messages = (selectChatMessages.all(row.seq) as { data: string }[]).map((entry) =>
-                    readMessage(entry.data),
-                );
-                return chatRecord(characterId, row, messages);
-            });
+            const rows = selectCharacterChats.all(characterId) as (ChatRow & { id: string })[];
+            const messagesBySeq = new Map<number, unknown[]>();
+            if (rows.length > 0) {
+                for (const entry of selectCharacterChatMessages.all(characterId) as {
+                    chatSeq: number;
+                    data: string;
+                }[]) {
+                    let list = messagesBySeq.get(entry.chatSeq);
+                    if (!list) {
+                        list = [];
+                        messagesBySeq.set(entry.chatSeq, list);
+                    }
+                    list.push(readMessage(entry.data));
+                }
+            }
+            const chats = rows.map((row) => chatRecord(characterId, row, messagesBySeq.get(row.seq) ?? []));
             return {
                 order: { characterId, revision: tokens.token(order.seq, order.revision), ids: order.ids },
                 chats,

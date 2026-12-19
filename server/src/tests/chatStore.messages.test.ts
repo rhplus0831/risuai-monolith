@@ -1647,3 +1647,142 @@ describe("persisted reply candidates", () => {
         expect({ scriptstate, memos }).toEqual({ scriptstate: checkpoint.after, memos: [] });
     });
 });
+
+describe("window planning coordinates across forward and tail scans", () => {
+    it("matches startIndex, bounds, and message rows across tail, tailFromMessageId, fromMessageId, messageId, and beforeIndex", () => {
+        const store = memoryStore();
+        store.applyChanges({ ops: [createCharacter("c")] });
+        const messages = Array.from({ length: 12 }, (_, index) => m(`m-${index}`, `msg-${index}`));
+        store.applyChanges({
+            chats: [
+                group("k", null, [
+                    { op: "create", chat: { name: "Windowed", note: "", localLore: [], message: messages } },
+                ]),
+            ],
+        });
+        const readWindow = (request: Record<string, unknown>) => {
+            const window = store.readRefs([], { chatWindows: [{ characterId: "c", id: "k", ...request }] })
+                .chatWindows![0];
+            if (window.revision === null) throw new Error("expected present chat window");
+            return window;
+        };
+        const idsOf = (window: ReturnType<typeof readWindow>) => window.data!.message.map((entry) => entry.chatId);
+
+        const tail = readWindow({ limit: 4 });
+        expect({
+            startIndex: tail.startIndex,
+            hasOlder: tail.hasOlder,
+            hasNewer: tail.hasNewer,
+            ids: idsOf(tail),
+        }).toEqual({
+            startIndex: 8,
+            hasOlder: true,
+            hasNewer: false,
+            ids: ["m-8", "m-9", "m-10", "m-11"],
+        });
+
+        const nearTailSlice = readWindow({ startIndex: 7, beforeIndex: 10, limit: 5 });
+        expect({
+            startIndex: nearTailSlice.startIndex,
+            hasOlder: nearTailSlice.hasOlder,
+            hasNewer: nearTailSlice.hasNewer,
+            ids: idsOf(nearTailSlice),
+        }).toEqual({
+            startIndex: 7,
+            hasOlder: true,
+            hasNewer: true,
+            ids: ["m-7", "m-8", "m-9"],
+        });
+
+        const clampedBefore = readWindow({ startIndex: 9, beforeIndex: 99, limit: 10 });
+        expect({
+            startIndex: clampedBefore.startIndex,
+            hasOlder: clampedBefore.hasOlder,
+            hasNewer: clampedBefore.hasNewer,
+            ids: idsOf(clampedBefore),
+        }).toEqual({
+            startIndex: 9,
+            hasOlder: true,
+            hasNewer: false,
+            ids: ["m-9", "m-10", "m-11"],
+        });
+
+        const emptyBefore = readWindow({ startIndex: 8, beforeIndex: 5, limit: 4 });
+        expect({
+            startIndex: emptyBefore.startIndex,
+            hasOlder: emptyBefore.hasOlder,
+            hasNewer: emptyBefore.hasNewer,
+            ids: idsOf(emptyBefore),
+        }).toEqual({
+            startIndex: 8,
+            hasOlder: true,
+            hasNewer: true,
+            ids: [],
+        });
+
+        const tailFound = readWindow({ tailFromMessageId: "m-8" });
+        expect({
+            startIndex: tailFound.startIndex,
+            hasOlder: tailFound.hasOlder,
+            hasNewer: tailFound.hasNewer,
+            ids: idsOf(tailFound),
+        }).toEqual({
+            startIndex: 8,
+            hasOlder: true,
+            hasNewer: false,
+            ids: ["m-8", "m-9", "m-10", "m-11"],
+        });
+
+        const tailCapped = readWindow({ tailFromMessageId: "m-2", limit: 3 });
+        expect({
+            startIndex: tailCapped.startIndex,
+            hasOlder: tailCapped.hasOlder,
+            hasNewer: tailCapped.hasNewer,
+            ids: idsOf(tailCapped),
+        }).toEqual({
+            startIndex: 9,
+            hasOlder: true,
+            hasNewer: false,
+            ids: ["m-9", "m-10", "m-11"],
+        });
+
+        const tailMissing = readWindow({ tailFromMessageId: "missing", limit: 3 });
+        expect({
+            startIndex: tailMissing.startIndex,
+            hasOlder: tailMissing.hasOlder,
+            hasNewer: tailMissing.hasNewer,
+            ids: idsOf(tailMissing),
+        }).toEqual({
+            startIndex: 9,
+            hasOlder: true,
+            hasNewer: false,
+            ids: ["m-9", "m-10", "m-11"],
+        });
+
+        const fromAnchor = readWindow({ fromMessageId: "m-7", limit: 3 });
+        expect({
+            startIndex: fromAnchor.startIndex,
+            hasOlder: fromAnchor.hasOlder,
+            hasNewer: fromAnchor.hasNewer,
+            ids: idsOf(fromAnchor),
+        }).toEqual({
+            startIndex: 7,
+            hasOlder: true,
+            hasNewer: true,
+            ids: ["m-7", "m-8", "m-9"],
+        });
+
+        const centeredNearTail = readWindow({ messageId: "m-9", limit: 4 });
+        expect({
+            startIndex: centeredNearTail.startIndex,
+            hasOlder: centeredNearTail.hasOlder,
+            hasNewer: centeredNearTail.hasNewer,
+            ids: idsOf(centeredNearTail),
+        }).toEqual({
+            startIndex: 7,
+            hasOlder: true,
+            hasNewer: true,
+            ids: ["m-7", "m-8", "m-9", "m-10"],
+        });
+    });
+});

@@ -1,12 +1,19 @@
 // @vitest-environment node
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ChatWindowRequest, ResourceReadRefsResult } from "../../../shared/resources.ts";
-import { createKindRegistry, type ResourceKind } from "../data/kinds.ts";
+import {
+    RESOURCE_EPOCH_HEADER,
+    type ChatWindowRequest,
+    type ResourceReadRefsResult,
+} from "../../../shared/resources.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "../data/kinds.ts";
 import { createResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
+import { assetLeased, inlayClaimed } from "../http/assetLeases.ts";
 import { registerResourceRoutes } from "../routes/resources.ts";
+import { resolveStorageKey } from "../routes/storage.ts";
 import type { AppEnv } from "../types.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
@@ -666,6 +673,88 @@ describe("default kinds over the routes", () => {
             ((await (await s.list("characters")).json()) as { items: { id: string }[] }).items.map((i) => i.id),
         ).toEqual(["§playground"]);
         expect((await s.get("inlays", "assets/abc.png")).status).toBe(200);
+    });
+
+    it("claims inlay ids and asset leases for both whole-write and patch batch inlay operations without redundant store reads", async () => {
+        const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "risu-inlay-batch-"));
+        try {
+            const dataDir = path.join(tmpRoot, "data");
+            mkdirSync(dataDir, { recursive: true });
+            const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+            const store = createResourceStore({ file: path.join(dataDir, "resources.sqlite"), kinds });
+            readStores.push(store);
+            const app = new Hono<AppEnv>();
+            registerResourceRoutes(app, {
+                store,
+                kinds,
+                auth: { checkAuth: async () => null } as unknown as Parameters<
+                    typeof registerResourceRoutes
+                >[1]["auth"],
+                limiter: async (_c, next) => {
+                    await next();
+                },
+                maintenance: { active: false, assertOpen() {}, enter: () => () => {} },
+            });
+
+            const wholeInlayId = `batch-whole-${Date.now()}`;
+            const patchInlayId = `batch-patch-${Date.now()}`;
+            const wholeAsset = `assets/inlay_${wholeInlayId}.png`;
+            const patchAssetInitial = `assets/inlay_${patchInlayId}_v1.png`;
+            const patchAssetUpdated = `assets/inlay_${patchInlayId}_v2.png`;
+
+            const seeded = store.put(
+                kinds.get("inlays")!,
+                patchInlayId,
+                {
+                    name: "patched",
+                    ext: "png",
+                    type: "image",
+                    asset: patchAssetInitial,
+                },
+                null,
+            );
+
+            const getSpy = vi.spyOn(store, "get");
+            const batchResponse = await app.request("/api/resources/batch", {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    [RESOURCE_EPOCH_HEADER]: store.epoch(),
+                },
+                body: JSON.stringify({
+                    ops: [
+                        {
+                            kind: "inlays",
+                            id: wholeInlayId,
+                            baseRevision: null,
+                            data: {
+                                name: "whole",
+                                ext: "png",
+                                type: "image",
+                                asset: wholeAsset,
+                            },
+                        },
+                        {
+                            kind: "inlays",
+                            id: patchInlayId,
+                            baseRevision: seeded.revision,
+                            patch: { set: { asset: patchAssetUpdated } },
+                        },
+                    ],
+                }),
+            });
+            expect(batchResponse.status).toBe(200);
+            const inlayGets = getSpy.mock.calls.filter(([kind]) => kind.name === "inlays");
+            expect(inlayGets.map(([, id]) => id)).toEqual([patchInlayId]);
+            expect(inlayClaimed(wholeInlayId)).toBe(true);
+            expect(inlayClaimed(patchInlayId)).toBe(true);
+            expect(assetLeased(resolveStorageKey(tmpRoot, wholeAsset)!)).toBe(true);
+            expect(assetLeased(resolveStorageKey(tmpRoot, patchAssetUpdated)!)).toBe(true);
+            store.close();
+            readStores.pop();
+        } finally {
+            rmSync(tmpRoot, { recursive: true, force: true });
+        }
     });
 });
 

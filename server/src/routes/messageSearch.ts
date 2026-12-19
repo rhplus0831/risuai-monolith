@@ -13,10 +13,11 @@ import type { MessageSearchPosition } from "../data/chatStore.ts";
 import {
     isValidResourceId,
     MessageSearchEpochError,
+    ResourceStoreClosedError,
     type MessageSearchLimits,
     type ResourceStore,
 } from "../data/resourceStore.ts";
-import type { MaintenanceGate } from "../data/snapshots.ts";
+import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
 import { compressedJson } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
@@ -252,6 +253,9 @@ export function registerMessageSearchRoutes(
             if (error instanceof MessageSearchEpochError) {
                 const body: MessageSearchEpochConflict = { error: error.message, reason: "epoch" };
                 return c.json(body, 409);
+            }
+            if (error instanceof MaintenanceError || error instanceof ResourceStoreClosedError) {
+                return storeErrorResponse(c, error);
             }
             if (signal.aborted) {
                 // The tab went away: nobody reads the answer.

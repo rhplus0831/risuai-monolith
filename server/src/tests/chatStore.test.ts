@@ -1169,4 +1169,77 @@ describe("inline metadata schema upgrade", () => {
             db.close();
         }
     });
+
+    it("reads character collections in chat and message order, including empty chats, and charges omitted-meta window budgets accurately", () => {
+        const store = memoryStore();
+        store.applyChanges({ ops: [createCharacter("c")] });
+        store.applyChanges({
+            chats: [
+                group("one", null, [
+                    {
+                        op: "create",
+                        chat: { name: "One", note: "", localLore: [], message: [m("a1", "first"), m("a2", "second")] },
+                    },
+                ]),
+                group("empty", null, [{ op: "create", chat: { name: "Empty", note: "", localLore: [], message: [] } }]),
+                group("three", null, [
+                    {
+                        op: "create",
+                        chat: {
+                            name: "Three",
+                            note: "",
+                            localLore: [],
+                            memos: { m1: { text: "x".repeat(400), createdAt: 1, updatedAt: 1 } },
+                            oocLog: {
+                                q1: {
+                                    id: "q1",
+                                    segment: "s",
+                                    anchorMessageId: null,
+                                    question: "y".repeat(400),
+                                    time: 1,
+                                },
+                            },
+                            message: [m("c1", "alpha"), m("c2", "beta"), m("c3", "gamma")],
+                        },
+                    },
+                ]),
+            ],
+        });
+
+        const collection = store.readRefs([], { chatCollections: ["c"] }).chatCollections[0];
+        expect(collection.order?.ids).toEqual(["one", "empty", "three"]);
+        expect(
+            collection.chats.map((entry) => ({
+                id: entry.id,
+                messages: entry.data.message.map((msg) => msg.chatId),
+            })),
+        ).toEqual([
+            { id: "one", messages: ["a1", "a2"] },
+            { id: "empty", messages: [] },
+            { id: "three", messages: ["c1", "c2", "c3"] },
+        ]);
+
+        const omittedWindow = store.readRefsWithinBudget(
+            [],
+            {
+                chatWindows: [
+                    { characterId: "c", id: "three", omitHeavyMeta: true, limit: 2 },
+                    { characterId: "c", id: "one", omitHeavyMeta: true, limit: 2 },
+                ],
+            },
+            220,
+        );
+        expect(omittedWindow.chatWindows).toHaveLength(1);
+        expect(omittedWindow.chatWindows![0]).toMatchObject({
+            id: "three",
+            omittedMeta: ["memos", "oocLog"],
+            memoCount: 1,
+            oocCount: 1,
+        });
+        expect(omittedWindow.chatWindows![0].data).not.toHaveProperty("memos");
+        expect(omittedWindow.chatWindows![0].data).not.toHaveProperty("oocLog");
+        expect(omittedWindow.unanswered?.chatWindows).toEqual([
+            { characterId: "c", id: "one", omitHeavyMeta: true, limit: 2 },
+        ]);
+    });
 });

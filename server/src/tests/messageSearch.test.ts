@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import {
@@ -14,7 +15,8 @@ import {
 import { createServerContext } from "../app.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
-import type { MessageSearchRouteOptions } from "../routes/messageSearch.ts";
+import { registerMessageSearchRoutes, type MessageSearchRouteOptions } from "../routes/messageSearch.ts";
+import type { AppEnv } from "../types.ts";
 import { createSigner, json, TEST_INDEX_HTML, testRestoreRunner } from "./testSupport.ts";
 
 /**
@@ -816,6 +818,59 @@ describe("POST /api/chats/search between batches", () => {
             expect(ended.headers.get("retry-after")).toBe("5");
         });
         expect((await s.search({ query: "hit" })).status).toBe(200);
+    });
+
+    it("answers 503 with Retry-After when maintenance or store closure coincides with a client abort", async () => {
+        const maintenanceGate = createYieldGate();
+        const s1 = await createSearchServer({ batchRows: 1, yieldTurn: maintenanceGate.yieldTurn });
+        await seedWorld(s1);
+        maintenanceGate.hold();
+        const abortDuringMaintenance = new AbortController();
+        const pendingMaintenance = s1.search({ query: "hit" }, { signal: abortDuringMaintenance.signal });
+        await maintenanceGate.parked(1);
+
+        await s1.context.snapshots.withMaintenance(async () => {
+            abortDuringMaintenance.abort();
+            maintenanceGate.release();
+            const ended = await pendingMaintenance;
+            expect(ended.status).toBe(503);
+            expect(ended.headers.get("retry-after")).toBe("5");
+        });
+
+        const closeGate = createYieldGate();
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const characters = kinds.get("characters")!;
+        const directStore = createResourceStore({ file: ":memory:", kinds });
+        directStore.applyChanges({
+            ops: [{ kind: characters, id: "c", baseRevision: null, data: { chaId: "c", name: "Char" } }],
+            chats: [createChat("c", "k", [m("a", "hit one"), m("b", "hit two")])],
+        });
+        const directApp = new Hono<AppEnv>();
+        registerMessageSearchRoutes(directApp, {
+            store: directStore,
+            auth: { checkAuth: async () => null } as unknown as Parameters<
+                typeof registerMessageSearchRoutes
+            >[1]["auth"],
+            limiter: async (_c, next) => {
+                await next();
+            },
+            maintenance: { active: false, assertOpen() {}, enter: () => () => {} },
+            limits: { batchRows: 1, yieldTurn: closeGate.yieldTurn },
+        });
+        closeGate.hold();
+        const abortDuringClose = new AbortController();
+        const pendingClose = directApp.request(MESSAGE_SEARCH_PATH, {
+            ...json({ query: "hit" }),
+            signal: abortDuringClose.signal,
+        });
+        await closeGate.parked(1);
+
+        directStore.close();
+        abortDuringClose.abort();
+        closeGate.release();
+        const endedClose = await pendingClose;
+        expect(endedClose.status).toBe(503);
+        expect(endedClose.headers.get("retry-after")).toBe("5");
     });
 
     it("is refused during shutdown while a running search is waited for", async () => {

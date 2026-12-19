@@ -1821,6 +1821,13 @@ export function createResourceStore(options: {
         projectsChat: (chatSeq, modeAfter) => projectsMode(modeAfter) && memoryTables.hasEvents(chatSeq),
         beforeChatLoss: options.beforeChatLoss,
     });
+    const selectBatchMemoryProjectionRows = db.prepare(
+        "SELECT target.value AS chatSeq, COALESCE(s.revision, 0) AS revision, e.data AS eventData " +
+            "FROM json_each(?) target " +
+            "LEFT JOIN memory_state s ON s.chatSeq = target.value " +
+            "JOIN memory_events e ON e.chatSeq = target.value " +
+            "ORDER BY target.key, e.seq",
+    );
     db.exec("BEGIN IMMEDIATE");
     try {
         const removed = checkpointTables.sweep();
@@ -2169,9 +2176,49 @@ export function createResourceStore(options: {
             : {};
         const chatCollections = (options.chatCollections ?? []).map((characterId) => {
             const collection = chatTables.readCollection(characterId);
-            if (overlaying) {
-                for (const chat of collection?.chats ?? []) {
-                    overlayMemoryProjection(chat);
+            if (overlaying && collection && collection.chats.length > 0) {
+                const eligible: { chat: ChatRecord; seq: number }[] = [];
+                for (const chat of collection.chats) {
+                    const seq = parseToken(chat.revision)?.seq;
+                    if (
+                        seq !== undefined &&
+                        projectsMode(chat.data.memoryMode) &&
+                        !hypaV3DataHoldsSummaries(chat.data.hypaV3Data)
+                    ) {
+                        eligible.push({ chat, seq });
+                    }
+                }
+                if (eligible.length > 0) {
+                    const grouped = new Map<number, { revision: number; rawEvents: string[] }>();
+                    const rows = selectBatchMemoryProjectionRows.all(
+                        JSON.stringify(eligible.map((entry) => entry.seq)),
+                    ) as { chatSeq: number; revision: number; eventData: string }[];
+                    for (const row of rows) {
+                        let bucket = grouped.get(row.chatSeq);
+                        if (!bucket) {
+                            bucket = { revision: row.revision, rawEvents: [] };
+                            grouped.set(row.chatSeq, bucket);
+                        }
+                        bucket.rawEvents.push(row.eventData);
+                    }
+                    for (const { chat, seq } of eligible) {
+                        const bucket = grouped.get(seq);
+                        if (!bucket || bucket.rawEvents.length === 0) {
+                            continue;
+                        }
+                        try {
+                            const events = bucket.rawEvents.map((raw) => JSON.parse(raw) as MemoryEvent);
+                            chat.data.hypaV3Data = sealHypaV3Data(
+                                projectChatMemory(events, chat.data.message),
+                                token(seq, bucket.revision),
+                            );
+                        } catch (error) {
+                            if (!unprojectedChats.has(seq)) {
+                                unprojectedChats.add(seq);
+                                console.warn(`[memory] chat ${chat.id} is answered without its projection:`, error);
+                            }
+                        }
+                    }
                 }
             }
             return { characterId, order: collection?.order ?? null, chats: collection?.chats ?? [] };
@@ -3634,8 +3681,15 @@ export function createResourceStore(options: {
                         (overlaying ? memoryTables.chatEventBytes(characterId, id) : 0),
                 ),
             );
-            const namedSummaryGroups = chatSummaries.map(({ characterId, id }) =>
-                groupOf(null, () => Buffer.byteLength(JSON.stringify(chatTables.readChatSummary(characterId, id)))),
+            const cachedNamedSummaries = new Array<ChatSummary | { characterId: string; id: string; revision: null }>(
+                chatSummaries.length,
+            );
+            const namedSummaryGroups = chatSummaries.map(({ characterId, id }, index) =>
+                groupOf(null, () => {
+                    const summary = chatTables.readChatSummary(characterId, id);
+                    cachedNamedSummaries[index] = summary ?? { characterId, id, revision: null };
+                    return Buffer.byteLength(JSON.stringify(summary));
+                }),
             );
             const windowGroups = chatWindows.map((request) =>
                 groupOf(null, () => {
@@ -3674,20 +3728,21 @@ export function createResourceStore(options: {
             const [servedChats, leftChats] = fates(chats, chatGroups);
             const [servedWindows, leftWindows] = fates(chatWindows, windowGroups);
             const [servedRows, leftRows] = fates(chatRows, rowGroups);
-            const [servedNamedSummaries, leftNamedSummaries] = fates(chatSummaries, namedSummaryGroups);
+            const [, leftNamedSummaries] = fates(chatSummaries, namedSummaryGroups);
             const [servedCollections, leftCollections] = fates(chatCollections, collectionGroups);
             const [servedSummaries, leftSummaries] = fates(chatSummaryCollections, summaryGroups);
             const read = readNamed(
                 servedRefs,
                 {
                     chats: servedChats,
-                    ...(options.chatSummaries !== undefined ? { chatSummaries: servedNamedSummaries } : {}),
                     chatRows: servedRows,
                     chatCollections: servedCollections,
                     chatSummaryCollections: servedSummaries,
                 },
                 overlaying,
             );
+            if (options.chatSummaries !== undefined)
+                read.chatSummaries = cachedNamedSummaries.filter((_, index) => namedSummaryGroups[index].served);
             if (options.chatWindows !== undefined)
                 read.chatWindows = servedWindows.map((request) => windowPlans.get(request)!.read());
             if (groups.every((group) => group.served)) {
@@ -4344,11 +4399,11 @@ export function createResourceStore(options: {
                 throw new Error("A message search cannot run inside a transaction");
             }
             const check = () => {
-                options.signal?.throwIfAborted();
                 assertOpen();
+                options.between?.();
+                options.signal?.throwIfAborted();
             };
             check();
-            options.between?.();
             const startEpoch = epoch;
             const characters = new Map<string, { name: string; trashed: boolean; group: boolean } | null>();
             /** The character's search fields and what reading them cost (0 once cached). */
@@ -4478,7 +4533,6 @@ export function createResourceStore(options: {
                 if (epoch !== startEpoch) {
                     throw new MessageSearchEpochError();
                 }
-                options.between?.();
             }
         },
 

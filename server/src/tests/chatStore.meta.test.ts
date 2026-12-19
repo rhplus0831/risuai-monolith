@@ -883,4 +883,34 @@ describe("targeted metadata writes", () => {
         expect(refused.chats[0].oocAnswerRefusals).toEqual(["answered"]);
         expect(chat(store, "k")!.data.oocLog!.old).toEqual(old);
     });
+
+    it("refuses __proto__ in meta patches and strips own __proto__ on create and replace without prototype pollution", () => {
+        const store = memoryStore();
+        store.applyChanges({ ops: [createCharacter("c")] });
+        const rawCreate = JSON.parse('{"__proto__":{"name":99,"polluted":true},"note":"initial"}') as never;
+        const created = store.applyChanges({
+            chats: [group("k", null, [{ op: "create", chat: rawCreate }])],
+        }).chats[0].revision!;
+        const afterCreate = chat(store, "k")!.data;
+        expect(Object.hasOwn(afterCreate, "__proto__")).toBe(false);
+        expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+        expect(afterCreate).toMatchObject({ id: "k", name: "", note: "initial", localLore: [], fmIndex: -1 });
+
+        const rawSet = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
+        expect(() => store.applyChanges({ chats: [group("k", created, [{ op: "meta", set: rawSet }])] })).toThrow(
+            /chat meta cannot change __proto__/,
+        );
+        expect(() =>
+            store.applyChanges({ chats: [group("k", created, [{ op: "meta", unset: ["__proto__"] }])] }),
+        ).toThrow(/chat meta cannot change __proto__/);
+
+        const rawReplace = JSON.parse('{"__proto__":{"fmIndex":"bad","polluted":true},"name":"replaced"}') as never;
+        store.applyChanges({
+            chats: [group("k", created, [{ op: "replace", chat: rawReplace }])],
+        });
+        const afterReplace = chat(store, "k")!.data;
+        expect(Object.hasOwn(afterReplace, "__proto__")).toBe(false);
+        expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+        expect(afterReplace).toMatchObject({ id: "k", name: "replaced", note: "", localLore: [], fmIndex: -1 });
+    });
 });

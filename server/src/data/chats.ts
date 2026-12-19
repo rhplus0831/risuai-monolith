@@ -50,18 +50,23 @@ export function normalizeChatMeta(
     const meta: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(input)) {
         if (!forbiddenMetaKeys.has(key)) {
-            meta[key] = value;
+            Object.defineProperty(meta, key, {
+                value,
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            });
         }
     }
-    meta.name ??= "";
-    meta.note ??= "";
-    meta.localLore ??= [];
+    if (!Object.hasOwn(meta, "name") || meta.name == null) meta.name = "";
+    if (!Object.hasOwn(meta, "note") || meta.note == null) meta.note = "";
+    if (!Object.hasOwn(meta, "localLore") || meta.localLore == null) meta.localLore = [];
     // The greeting the chat starts from (-1: the first message). The client gives a chat it creates its
     // character's `firstMsgIndex` (`prepareChatInput`); a chat written without one starts from the first
     // message, as a selection's formatter gave it before characters were normalized by the shared
     // `normalizeCharacter`.
-    meta.fmIndex ??= -1;
-    if (recoverMemos && meta.memos !== undefined) {
+    if (!Object.hasOwn(meta, "fmIndex") || meta.fmIndex == null) meta.fmIndex = -1;
+    if (recoverMemos && Object.hasOwn(meta, "memos") && meta.memos !== undefined) {
         const memos = normalizeLegacyChatMemos(meta.memos);
         if (memos === undefined) delete meta.memos;
         else meta.memos = memos;

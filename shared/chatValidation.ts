@@ -11,24 +11,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Checks a whole chat or the fields a write supplies. Nullish values of defaulted fields take their defaults. */
 export function chatMetaError(meta: unknown, checkMemos = true): string | null {
     if (!isRecord(meta)) return "chat must be an object";
-    if (typeof (meta.name ?? "") !== "string" || typeof (meta.note ?? "") !== "string")
+    const own = (key: string) => (Object.hasOwn(meta, key) ? meta[key] : undefined);
+    const name = own("name");
+    const note = own("note");
+    if (typeof (name ?? "") !== "string" || typeof (note ?? "") !== "string")
         return "chat.name and chat.note must be strings";
-    if (meta.localLore != null && !Array.isArray(meta.localLore)) return "chat.localLore must be an array";
-    if (meta.loreOverrides !== undefined) {
-        const error = loreOverridesError(meta.loreOverrides);
+    const localLore = own("localLore");
+    if (localLore != null && !Array.isArray(localLore)) return "chat.localLore must be an array";
+    const loreOverrides = own("loreOverrides");
+    if (loreOverrides !== undefined) {
+        const error = loreOverridesError(loreOverrides);
         if (error) return error;
     }
-    if (typeof (meta.fmIndex ?? -1) !== "number") return "chat.fmIndex must be a number";
-    if (meta.firstMessageDisabled !== undefined && typeof meta.firstMessageDisabled !== "boolean")
+    const fmIndex = own("fmIndex");
+    if (typeof (fmIndex ?? -1) !== "number") return "chat.fmIndex must be a number";
+    const firstMessageDisabled = own("firstMessageDisabled");
+    if (firstMessageDisabled !== undefined && typeof firstMessageDisabled !== "boolean")
         return "chat.firstMessageDisabled must be a boolean";
-    if (meta.characterVersionId !== undefined && !isValidResourceId(meta.characterVersionId))
+    const characterVersionId = own("characterVersionId");
+    if (characterVersionId !== undefined && !isValidResourceId(characterVersionId))
         return "chat.characterVersionId must be a resource id";
+    const toolCalls = own("toolCalls");
+    const memos = own("memos");
+    const oocLog = own("oocLog");
+    const oocSegment = own("oocSegment");
+    const oocToggles = own("oocToggles");
     return (
-        (meta.toolCalls !== undefined ? toolCallsError(meta.toolCalls) : null) ??
-        (checkMemos && meta.memos !== undefined ? chatMemosError(meta.memos) : null) ??
-        (meta.oocLog !== undefined ? oocLogError(meta.oocLog) : null) ??
-        (meta.oocSegment !== undefined ? oocSegmentError(meta.oocSegment) : null) ??
-        (meta.oocToggles !== undefined ? oocTogglesError(meta.oocToggles) : null)
+        (toolCalls !== undefined ? toolCallsError(toolCalls) : null) ??
+        (checkMemos && memos !== undefined ? chatMemosError(memos) : null) ??
+        (oocLog !== undefined ? oocLogError(oocLog) : null) ??
+        (oocSegment !== undefined ? oocSegmentError(oocSegment) : null) ??
+        (oocToggles !== undefined ? oocTogglesError(oocToggles) : null)
     );
 }
 

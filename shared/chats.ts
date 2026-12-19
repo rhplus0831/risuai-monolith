@@ -8,8 +8,14 @@ import type { ChatTranslationFields } from "./translation/chatSettings.ts";
  * resource batch (`POST /api/resources/batch`) beside resource ops.
  */
 
-/** Chat fields a `meta` op may not set or unset: identity, the messages, and client-only state. */
-export const CHAT_META_FORBIDDEN_KEYS = ["id", "message", "isStreaming", "activeStreamingDisplayOptimizationMode"];
+/** Chat fields a `meta` op may not set or unset: identity, the messages, client-only state, and prototype keys. */
+export const CHAT_META_FORBIDDEN_KEYS = [
+    "id",
+    "message",
+    "isStreaming",
+    "activeStreamingDisplayOptimizationMode",
+    "__proto__",
+];
 
 /**
  * The chat fields a `meta` op may `merge` entries into (and remove entries from with `mergeUnset`):

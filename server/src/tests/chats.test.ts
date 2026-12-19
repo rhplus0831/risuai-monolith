@@ -186,16 +186,26 @@ describe("normalizeChatMeta", () => {
         // An absent `fmIndex` starts the chat from the first message (-1); a given one is kept.
         expect(normalizeChatMeta({ fmIndex: undefined }, "k").fmIndex).toBe(-1);
         expect(normalizeChatMeta({ fmIndex: 2 }, "k").fmIndex).toBe(2);
+        const withProto = JSON.parse('{"__proto__":{"name":123,"polluted":"yes"},"note":"ok"}') as Record<
+            string,
+            unknown
+        >;
+        const normalized = normalizeChatMeta(withProto, "k");
+        expect(Object.getPrototypeOf(normalized)).toBe(Object.prototype);
+        expect(Object.hasOwn(normalized, "__proto__")).toBe(false);
+        expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+        expect(normalized).toEqual({ id: "k", name: "", note: "ok", localLore: [], fmIndex: -1 });
     });
 });
 
 describe("assertPatchableMetaKeys", () => {
-    it("refuses the identity, the messages, and the streaming flags, and accepts everything else", () => {
+    it("refuses the identity, the messages, the streaming flags, and prototype keys, and accepts everything else", () => {
         expect(CHAT_META_FORBIDDEN_KEYS).toEqual([
             "id",
             "message",
             "isStreaming",
             "activeStreamingDisplayOptimizationMode",
+            "__proto__",
         ]);
         for (const key of CHAT_META_FORBIDDEN_KEYS) {
             rejects(() => assertPatchableMetaKeys(["name", key]), `chat meta cannot change ${key}`);

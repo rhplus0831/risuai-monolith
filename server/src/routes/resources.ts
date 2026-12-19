@@ -502,10 +502,15 @@ export function registerResourceRoutes(
                 }
             }
             const applied = store.applyChanges({ ops: operations, chats, chatOrders });
-            for (const result of applied.results) {
+            for (const [index, result] of applied.results.entries()) {
                 if (result.kind === RESOURCE_KIND.inlays && result.revision !== null) {
-                    const saved = store.get(kinds.get(result.kind)!, result.id);
-                    if (saved) claimInlay(result.kind, result.id, saved.data);
+                    const operation = operations[index];
+                    if (!operation.delete && !Object.hasOwn(operation, "patch")) {
+                        claimInlay(result.kind, result.id, operation.data);
+                    } else {
+                        const saved = store.get(kinds.get(result.kind)!, result.id);
+                        if (saved) claimInlay(result.kind, result.id, saved.data);
+                    }
                 }
             }
             return compressedJson(c, { epoch: store.epoch(), ...applied });
