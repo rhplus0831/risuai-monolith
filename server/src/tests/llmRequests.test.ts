@@ -259,28 +259,20 @@ describe("a buffered request", () => {
         const records = makeRecords({
             preset: { aiModel: "ollama-hosted", ollamaURL: "http://ollama.test", ollamaModel: "llama" },
         });
-        const realFetch = globalThis.fetch;
-        const seen: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request) => {
-            seen.push(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
-            return json({ message: { content: "trimmed answer\nSpeaker: a second turn" }, done: true });
-        }) as typeof fetch;
-        try {
-            const { registry } = harness(records, () => chat("x"));
-            const { events } = await run(registry, {
-                ...body(),
-                context: { ...body().context, speakerId: "s" },
-            });
-            // `unstringlizeChat` cuts the answer where the replying character speaks again, as the client did with `arg.currentChar`.
-            expect(terminal(events)[0]).toEqual({
-                type: "result",
-                response: { type: "success", result: "trimmed answer", model: "ollama-hosted" },
-            });
-            expect(seen.map((url) => new URL(url).pathname)).toEqual(["/api/chat"]);
-            await registry.dispose();
-        } finally {
-            globalThis.fetch = realFetch;
-        }
+        const { registry, calls } = harness(records, () =>
+            json({ message: { content: "trimmed answer\nSpeaker: a second turn" }, done: true }),
+        );
+        const { events } = await run(registry, {
+            ...body(),
+            context: { ...body().context, speakerId: "s" },
+        });
+        // `unstringlizeChat` cuts the answer where the replying character speaks again, as the client did with `arg.currentChar`.
+        expect(terminal(events)[0]).toEqual({
+            type: "result",
+            response: { type: "success", result: "trimmed answer", model: "ollama-hosted" },
+        });
+        expect(calls.map((call) => new URL(call.url).pathname)).toEqual(["/api/chat"]);
+        await registry.dispose();
     });
 
     it("refuses a Plugin or WebLLM model (they run in the tab) without a retry", async () => {
@@ -878,22 +870,20 @@ describe("the lifecycle", () => {
                 ["options.temperature", "0.25"],
             ],
         });
-        const realFetch = globalThis.fetch;
-        let fetched!: (init: RequestInit) => void;
+        let fetched!: (call: { body: string; signal?: AbortSignal }) => void;
         let release!: (value: Response) => void;
-        const upstream = new Promise<RequestInit>((resolve) => (fetched = resolve));
+        const upstream = new Promise<{ body: string; signal?: AbortSignal }>((resolve) => (fetched = resolve));
         const late = new Promise<Response>((resolve) => (release = resolve));
-        globalThis.fetch = (async (_input: unknown, init: RequestInit = {}) => {
-            fetched(init);
+        const { registry } = harness(records, (call) => {
+            fetched(call);
             return late;
-        }) as typeof fetch;
-        const { registry } = harness(records, () => chat("x"));
+        });
         const controller = new AbortController();
         try {
             const started = registry.start(body({ maxTokens: 17 }), controller.signal);
             if (!started.ok) throw new Error(started.error);
             const init = await upstream;
-            expect(JSON.parse(init.body as string)).toMatchObject({
+            expect(JSON.parse(init.body)).toMatchObject({
                 options: { num_predict: 17, temperature: 0.25 },
             });
             controller.abort();
@@ -905,7 +895,6 @@ describe("the lifecycle", () => {
             controller.abort();
             release(json({ message: { content: "late answer" }, done: true }));
             await registry.dispose();
-            globalThis.fetch = realFetch;
         }
         expect(registry.liveCount()).toBe(0);
     });
