@@ -42,6 +42,22 @@ const CATALOG_PRICING: readonly CatalogEntry[] = [
         },
     },
     {
+        match: /^gemini-4-neon\b/i,
+        rates: {
+            inputPerMillion: 3.0,
+            cacheReadPerMillion: 0.15,
+            outputPerMillion: 15.0,
+        },
+    },
+    {
+        match: /^gemini-(?:4-hydrogen|helium)\b/i,
+        rates: {
+            inputPerMillion: 1.5,
+            cacheReadPerMillion: 0.075,
+            outputPerMillion: 7.5,
+        },
+    },
+    {
         match: /^gemini-4-argon\b/i,
         rates: {
             inputPerMillion: 2.0,

@@ -119,6 +119,35 @@ describe("shared/llm/pricing", () => {
         expect(calculateGenerationCost("gemini-4-carbon-vertex", usage)?.totalUsd).toBeCloseTo(0.28, 6);
     });
 
+    it("calculates flat rates for Gemini 4 Neon, Gemini 4 Hydrogen, and Gemini Helium across >200K prompts", () => {
+        const usage = parseGeminiUsageMetadata({
+            promptTokenCount: 250_000,
+            cachedContentTokenCount: 200_000,
+            candidatesTokenCount: 1_000,
+            thoughtsTokenCount: 1_000,
+        })!;
+
+        // Neon: uncached 50k * $3/M = $0.15; cached 200k * $0.15/M = $0.03; output+thinking 2k * $15/M = $0.03
+        const neonCost = calculateGenerationCost("gemini-4-neon", usage)!;
+        expect(neonCost.longContext).toBeUndefined();
+        expect(neonCost.totalUsd).toBeCloseTo(0.21, 6);
+        expect(neonCost.savedUsd).toBeCloseTo(0.57, 6);
+        expect(calculateGenerationCost("gemini-4-neon-vertex", usage)?.totalUsd).toBeCloseTo(0.21, 6);
+
+        // Hydrogen & Helium: uncached 50k * $1.50/M = $0.075; cached 200k * $0.075/M = $0.015; output 2k * $7.50/M = $0.015
+        for (const modelId of [
+            "gemini-4-hydrogen",
+            "gemini-4-hydrogen-vertex",
+            "gemini-helium",
+            "gemini-helium-vertex",
+        ]) {
+            const cost = calculateGenerationCost(modelId, usage)!;
+            expect(cost.longContext, modelId).toBeUndefined();
+            expect(cost.totalUsd, modelId).toBeCloseTo(0.105, 6);
+            expect(cost.savedUsd, modelId).toBeCloseTo(0.285, 6);
+        }
+    });
+
     it("prefers provider-reported cost when available and supports custom overrides", () => {
         const usage = parseOpenAIUsage({
             prompt_tokens: 1_000,

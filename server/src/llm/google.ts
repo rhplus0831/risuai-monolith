@@ -435,8 +435,13 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
     let para: LLMParameter[] = ["temperature", "top_p", "top_k", "presence_penalty", "frequency_penalty"];
 
     if (arg.modelInfo.flags.includes(LLMFlags.geminiThinking)) {
-        para.push("thinking_tokens");
-        para.push("reasoning_effort");
+        para.push(
+            "thinking_tokens",
+            "reasoning_effort",
+            "reasoning_effort_min_medium",
+            "reasoning_effort_none",
+            "reasoning_effort_xhigh",
+        );
     }
 
     para = para.filter((v) => {
@@ -535,12 +540,14 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
     const isVertexGlobalOnlyModel = (modelId: string) => {
         // Gemini 3 preview models and the 3.5/3.6/3.7/3.8 Flash family are not served from the regions
         // selectable in settings (us-central1, us-west1); route them through the global endpoint.
-        // Vertex serves Gemini 4 Argon and Carbon from global and the multi-regions (us, eu), not those regions.
+        // Vertex serves Gemini 4 (Argon, Carbon, Neon, Hydrogen) and Gemini Helium from global and the
+        // multi-regions (us, eu), not those single regions.
         // Flash Latest follows its global-only Flash target.
         return (
             /^gemini-3-.*-preview$/.test(modelId) ||
             /^gemini-3\.[5678]-flash/.test(modelId) ||
-            /^gemini-4-(?:argon|carbon)/.test(modelId) ||
+            /^gemini-4-(?:argon|carbon|neon|hydrogen)\b/.test(modelId) ||
+            /^gemini-helium\b/.test(modelId) ||
             modelId === "gemini-flash-latest"
         );
     };

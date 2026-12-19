@@ -156,10 +156,13 @@ describe("static model catalogue", () => {
     });
 
     it.each([
-        ["gemini-flash-latest", "Gemini Flash Latest"],
-        ["gemini-4-carbon", "Gemini 4 Carbon"],
-        ["gemini-4-argon", "Gemini 4 Argon"],
-    ])("resolves %s with its Gemini API capabilities", (id, name) => {
+        ["gemini-flash-latest", "Gemini Flash Latest", ["reasoning_effort"], true],
+        ["gemini-4-carbon", "Gemini 4 Carbon", ["reasoning_effort"], true],
+        ["gemini-4-neon", "Gemini 4 Neon", ["reasoning_effort", "reasoning_effort_xhigh"], true],
+        ["gemini-helium", "Gemini Helium", ["reasoning_effort", "reasoning_effort_xhigh"], false],
+        ["gemini-4-hydrogen", "Gemini 4 Hydrogen", ["reasoning_effort", "reasoning_effort_xhigh"], true],
+        ["gemini-4-argon", "Gemini 4 Argon", ["reasoning_effort"], true],
+    ])("resolves %s with its Gemini API capabilities", (id, name, parameters, noMinimal) => {
         const model = resolveModelInfo(id);
         expect(model).toMatchObject({
             id,
@@ -168,7 +171,7 @@ describe("static model catalogue", () => {
             provider: LLMProvider.GoogleCloud,
             format: LLMFormat.GoogleCloud,
             tokenizer: LLMTokenizer.GoogleCloud,
-            parameters: ["reasoning_effort"],
+            parameters,
             recommended: true,
         });
         expect(model.flags.toSorted()).toEqual(
@@ -180,34 +183,46 @@ describe("static model catalogue", () => {
                 LLMFlags.hasStreaming,
                 LLMFlags.requiresAlternateRole,
                 LLMFlags.geminiThinking,
-                LLMFlags.geminiThinkingNoMinimal,
+                ...(noMinimal ? [LLMFlags.geminiThinkingNoMinimal] : []),
                 LLMFlags.hasFirstSystemPrompt,
             ].sort(),
         );
     });
 
-    it("derives the Vertex AI variant for Gemini 4 Carbon", () => {
-        expect(resolveModelInfo("gemini-4-carbon-vertex")).toMatchObject({
-            id: "gemini-4-carbon-vertex",
-            name: "Gemini 4 Carbon Vertex",
-            internalID: "gemini-4-carbon",
+    it.each([
+        ["gemini-4-carbon", "Gemini 4 Carbon"],
+        ["gemini-4-neon", "Gemini 4 Neon"],
+        ["gemini-helium", "Gemini Helium"],
+        ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+    ])("derives the Vertex AI variant for %s", (id, name) => {
+        expect(resolveModelInfo(`${id}-vertex`)).toMatchObject({
+            id: `${id}-vertex`,
+            name: `${name} Vertex`,
+            internalID: id,
             provider: LLMProvider.VertexAI,
             format: LLMFormat.VertexAIGemini,
             recommended: true,
         });
     });
 
-    it("recommends Flash Latest, Argon, and Carbon instead of the Gemini 3 series", () => {
+    it("recommends Flash Latest, Gemini 4, and Gemini Helium instead of the Gemini 3 series", () => {
         const recommended = BASE_LLM_MODELS.filter(
             (model) =>
                 model.provider === LLMProvider.GoogleCloud &&
                 (model.id.startsWith("gemini-3") ||
                     model.id === "gemini-flash-latest" ||
-                    model.id === "gemini-4-argon" ||
-                    model.id === "gemini-4-carbon") &&
+                    model.id.startsWith("gemini-4-") ||
+                    model.id === "gemini-helium") &&
                 model.recommended,
         ).map((model) => model.id);
-        expect(recommended.sort()).toEqual(["gemini-4-argon", "gemini-4-carbon", "gemini-flash-latest"]);
+        expect(recommended.sort()).toEqual([
+            "gemini-4-argon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-flash-latest",
+            "gemini-helium",
+        ]);
     });
 
     it("resolves dated and undated GPT 5 ids to their own names and wire ids", () => {

@@ -985,6 +985,9 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
 
     it.each([
         ["gemini-flash-latest", "low"],
+        ["gemini-4-neon", "low"],
+        ["gemini-4-hydrogen", "low"],
+        ["gemini-helium", "minimal"],
         ["gemini-3.6-flash", "low"],
         ["gemini-3.5-flash", "low"],
         ["gemini-3.6-flash-vertex", "low"],
@@ -993,6 +996,24 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
         const { calls } = await run({
             settings: {
                 preset: { aiModel, reasonEffort: -1 },
+                secrets: { vertexClientEmail: "svc@example.test", vertexPrivateKey: "mock" },
+            },
+            arg: { ...prompt(), useStreaming: false },
+            upstream: geminiAnswer,
+        });
+        expect(calls[0].body).toHaveProperty("generation_config.thinkingConfig.thinkingLevel", level);
+    });
+
+    it.each([
+        ["gemini-4-neon", "xhigh"],
+        ["gemini-4-hydrogen", "xhigh"],
+        ["gemini-helium", "xhigh"],
+        ["gemini-4-neon-vertex", "xhigh"],
+        ["gemini-4-carbon", "high"],
+    ])("sends the saved xhigh effort for %s as %s", async (aiModel, level) => {
+        const { calls } = await run({
+            settings: {
+                preset: { aiModel, reasonEffort: 3 },
                 secrets: { vertexClientEmail: "svc@example.test", vertexPrivateKey: "mock" },
             },
             arg: { ...prompt(), useStreaming: false },

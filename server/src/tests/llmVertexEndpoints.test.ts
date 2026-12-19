@@ -29,6 +29,18 @@ describe("Vertex model endpoints", () => {
             "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-4-carbon:generateContent",
         ],
         [
+            "gemini-4-neon-vertex",
+            "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-4-neon:generateContent",
+        ],
+        [
+            "gemini-helium-vertex",
+            "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-helium:generateContent",
+        ],
+        [
+            "gemini-4-hydrogen-vertex",
+            "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-4-hydrogen:generateContent",
+        ],
+        [
             "gemini-4-argon-vertex",
             "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-4-argon:generateContent",
         ],
