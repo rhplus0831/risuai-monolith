@@ -70,9 +70,10 @@ vi.mock("src/ts/model/modellist", () => ({ getModelInfoForMode: vi.fn(() => ({ i
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 // A stored DeepL key sends the DeepL request through the server's auxiliary operation.
 vi.mock("src/ts/network/auxFetch", () => ({ auxFetch: vi.fn(), auxFetchJson: vi.fn() }));
-vi.mock("src/ts/util", () => ({
+vi.mock("src/ts/util", async (importOriginal) => ({
     getNodetextToSentence: vi.fn(),
     sleep: vi.fn(async () => undefined),
+    sleepAbortable: (await importOriginal<typeof import("src/ts/util")>()).sleepAbortable,
     selectSingleFile: vi.fn(),
     decryptBuffer: vi.fn(),
     encryptBuffer: vi.fn(),
@@ -1604,5 +1605,30 @@ describe.each([
             'Hello <style-data style-index="0"></style-data><style-data style-index="1"></style-data> world',
         ]);
         expect(result).toBe(`Translated ${blocks} world`);
+    });
+});
+
+describe("translateHTML prefetchedCache handoff", () => {
+    it("uses prefetchedCache without reading storage when its key matches and falls back to storage on mismatch", async () => {
+        const source = "<p>Hello prefetch</p>";
+        const key = llmTranslationCacheKey(source);
+        const getSpy = vi.spyOn(LLMCacheStorage, "getItem");
+
+        const fromPrefetch = await translateHTML(source, false, "", -1, false, null, undefined, true, {
+            key,
+            value: "<p>Prefetched result</p>",
+        });
+        expect(fromPrefetch).toBe("<p>Prefetched result</p>");
+        expect(getSpy).not.toHaveBeenCalled();
+        expect(request.requestChatData).not.toHaveBeenCalled();
+
+        await writeLLMCacheEntry(key, "<p>Stored fallback</p>");
+        const fromFallback = await translateHTML(source, false, "", -1, false, null, undefined, true, {
+            key: `${key}:other`,
+            value: "<p>Wrong key result</p>",
+        });
+        expect(fromFallback).toBe("<p>Stored fallback</p>");
+        expect(getSpy).toHaveBeenCalledExactlyOnceWith(key);
+        expect(request.requestChatData).not.toHaveBeenCalled();
     });
 });

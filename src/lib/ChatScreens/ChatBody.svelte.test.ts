@@ -869,4 +869,56 @@ describe("ChatBody held row", () => {
         flushSync();
         expect(target.textContent).toBe("Old text");
     });
+
+    it("hands off a one-shot prefetchedCache hit to translateHTML and clears it across revision bumps and retranslate", async () => {
+        hoisted.settings.memoryTranslateMedia = { autoTranslateCachedOnly: true, translatorType: "llm" };
+        vi.mocked(getLLMCache).mockResolvedValue("Cached translated HTML");
+        vi.mocked(translateHTML).mockImplementation(
+            async (_html, _rev, _char, _idx, _regen, _tr, _sig, _co, prefetched) =>
+                prefetched ? `<p>FromPrefetch:${prefetched.value}</p>` : "<p>FromStorage</p>",
+        );
+
+        await vi.mocked(llmTranslationCacheKey).withImplementation(
+            (source) => `llm:k:${source}`,
+            async () =>
+                vi.mocked(ParseMarkdown).withImplementation(
+                    async (text) => `<p>${text}</p>`,
+                    async () => {
+                        const props = $state({ ...bodyProps(), autoTranslate: true, renderRevision: 0 });
+                        const { instance, target } = mountBody(props);
+                        await vi.runAllTimersAsync();
+                        flushSync();
+                        await instance.whenRendered();
+
+                        expect(getLLMCache).toHaveBeenCalledExactlyOnceWith("<p>Old text</p>");
+                        expect(translateHTML).toHaveBeenCalledTimes(1);
+                        expect(vi.mocked(translateHTML).mock.calls[0]?.[8]).toEqual({
+                            key: "llm:k:<p>Old text</p>",
+                            value: "Cached translated HTML",
+                        });
+                        expect(target.textContent).toBe("FromPrefetch:Cached translated HTML");
+
+                        // Revision bump re-renders without reusing stale one-shot prefetchedCache.
+                        props.renderRevision = 1;
+                        flushSync();
+                        await vi.runAllTimersAsync();
+                        flushSync();
+                        await instance.whenRendered();
+                        expect(translateHTML).toHaveBeenCalledTimes(2);
+                        expect(vi.mocked(translateHTML).mock.calls[1]?.[8]).toBeUndefined();
+                        expect(target.textContent).toBe("FromStorage");
+
+                        // Explicit retranslate (and its 10 ms retranslate=false settle) also passes no prefetchedCache.
+                        props.retranslate = true;
+                        flushSync();
+                        await vi.runAllTimersAsync();
+                        flushSync();
+                        await instance.whenRendered();
+                        expect(translateHTML).toHaveBeenCalledTimes(4);
+                        expect(vi.mocked(translateHTML).mock.calls[2]?.[8]).toBeUndefined();
+                        expect(vi.mocked(translateHTML).mock.calls[3]?.[8]).toBeUndefined();
+                    },
+                ),
+        );
+    });
 });

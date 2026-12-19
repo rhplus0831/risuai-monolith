@@ -36,9 +36,10 @@ vi.mock("src/ts/network/auxFetch", () => ({
         status: 200,
     })),
 }));
-vi.mock("src/ts/util", () => ({
+vi.mock("src/ts/util", async (importOriginal) => ({
     getNodetextToSentence: vi.fn(),
     sleep: vi.fn(async () => undefined),
+    sleepAbortable: (await importOriginal<typeof import("src/ts/util")>()).sleepAbortable,
     selectSingleFile: vi.fn(),
     decryptBuffer: vi.fn(),
     encryptBuffer: vi.fn(),

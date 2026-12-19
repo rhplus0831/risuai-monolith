@@ -18,7 +18,7 @@ vi.mock("src/ts/translator/translator", async (importOriginal) => ({
 }));
 
 import { language } from "src/lang";
-import { alertError, alertInput, alertSelect, alertToast, doingAlert } from "src/ts/alert";
+import { alertError, alertInput, alertRequestData, alertSelect, alertToast, doingAlert } from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
@@ -1492,5 +1492,63 @@ describe("actions from a historical message window", () => {
         await instance.whenRendered();
         expect(element.querySelector('[data-chat-id="tail"] .button-icon-reroll')).not.toBeNull();
         expect(element.querySelector('[data-chat-id="tail"] .button-icon-unreroll')).not.toBeNull();
+    });
+
+    it("reads generationInfo and message from displayedChat rather than selectedChat when opening request info", async () => {
+        settings.ui.requestInfoInsideChat = true;
+        patchMessage(ref, "message", {
+            generationInfo: { model: "selected-model", generationId: "gen-selected" },
+        });
+        createChat(ref.chaId, {
+            id: "non-selected-chat",
+            name: "Non-selected",
+            note: "",
+            localLore: [],
+            message: [
+                {
+                    role: "char",
+                    chatId: "other-row",
+                    data: "Non-selected reply",
+                    generationInfo: { model: "other-model", generationId: "gen-other" },
+                },
+            ],
+        });
+        const nonSelectedRef = { chaId: ref.chaId, chatId: "non-selected-chat" };
+        // Keep `ref` selected while mounting a row bound to `nonSelectedRef`.
+        selectChat(ref.chaId, ref.chatId);
+
+        const rowElement = target();
+        const instance = mount(Chat, {
+            target: rowElement,
+            props: {
+                chatRef: nonSelectedRef,
+                messageId: "other-row",
+                message: "Non-selected reply",
+                messageGenerationInfo: { model: "other-model", generationId: "gen-other" },
+                idx: 0,
+                role: "char",
+                name: "Owner",
+                character: createSimpleCharacter(characterList().find((c) => c.chaId === ref.chaId)),
+                isLastMemory: false,
+            },
+        });
+        mounted.push(instance);
+        flushSync();
+        await settle(16);
+
+        vi.mocked(alertRequestData).mockClear();
+        const infoButton = [...rowElement.querySelectorAll("button")].find((button) =>
+            button.textContent?.toLowerCase().includes("other-model"),
+        );
+        expect(infoButton).toBeDefined();
+        infoButton!.click();
+        flushSync();
+
+        expect(alertRequestData).toHaveBeenCalledOnce();
+        expect(vi.mocked(alertRequestData).mock.calls[0]?.[0]).toMatchObject({
+            genInfo: { model: "other-model", generationId: "gen-other" },
+            message: { chatId: "other-row", data: "Non-selected reply" },
+            chatRef: nonSelectedRef,
+        });
     });
 });

@@ -34,6 +34,7 @@ import { isRecordWrapper, resetRecords } from "src/ts/storage/records.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { getModuleAssets } from "src/ts/process/modules";
 import { findAssetPrefix } from "src/ts/parser/assetSearch";
+import { getFileSrc } from "src/ts/globalApi.svelte";
 
 // `imageAssets` (the module-level `$derived` over the selected character's `additionalAssets`) on
 // the real records: the character's list is a frozen leaf, read without a wrapper,
@@ -349,5 +350,47 @@ describe("ChatBody finished asset renders", () => {
         await held.ready();
         expect(held.target.textContent).not.toContain("Finished eligibility guards");
         expect(markdown).not.toHaveBeenCalled();
+    });
+
+    it("resolves exact-match module images without throwing when no character is selected and skips overwriting a mutated img.src", async () => {
+        modules.assets = [["pose.png", "blob:module-pose", "png"]];
+        installFlatDatabase({
+            newImageHandlingBeta: true,
+            characters: [],
+        });
+        selectCharacter(null);
+
+        const target = document.createElement("div");
+        document.body.append(target);
+        const props = $state({
+            msgDisplay: '<img src="pose.png">',
+            bodyRoot: target,
+            role: "char",
+            translated: false,
+            translating: false,
+            retranslate: false,
+        });
+        mounted.push(mount(ChatBody, { target, props }));
+        await settle();
+        const img = target.querySelector("img")!;
+        expect(img.getAttribute("src")).toBe("blob:module-pose");
+        expect(img.classList.contains("root-loaded-image")).toBe(true);
+
+        let resolveSrc!: (src: string) => void;
+        vi.mocked(getFileSrc).mockImplementationOnce(
+            () =>
+                new Promise<string>((resolve) => {
+                    resolveSrc = resolve;
+                }),
+        );
+        modules.assets = [["next.png", "blob:next-pose", "png"]];
+        props.msgDisplay = '<img src="next.png">';
+        await settle();
+        const mutatedImg = target.querySelector("img")!;
+        mutatedImg.setAttribute("src", "different.png");
+        resolveSrc("blob:next-pose");
+        await settle();
+        expect(mutatedImg.getAttribute("src")).toBe("different.png");
+        expect(mutatedImg.classList.contains("root-loaded-image")).toBe(false);
     });
 });

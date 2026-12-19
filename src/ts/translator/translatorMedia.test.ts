@@ -37,10 +37,11 @@ vi.mock("src/ts/parser/transformClient", () => ({
 }));
 vi.mock("src/ts/process/modules", () => ({ moduleUpdate: vi.fn(), getModuleRegexScripts: () => [] }));
 vi.mock("src/ts/model/modellist", () => ({ getModelInfoForMode: () => ({ id: "gpt-test" }) }));
-vi.mock("src/ts/util", () => ({
+vi.mock("src/ts/util", async (importOriginal) => ({
     getNodetextToSentence: (node: Node) => node.textContent,
     // On the timers, so the DeepLX spacing runs on the fake clock.
     sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    sleepAbortable: (await importOriginal<typeof import("src/ts/util")>()).sleepAbortable,
 }));
 
 import { settings } from "src/ts/storage/settingsViews.svelte";

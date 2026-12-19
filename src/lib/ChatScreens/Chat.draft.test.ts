@@ -43,11 +43,12 @@ vi.mock("src/ts/process/serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock(),
 );
 vi.mock("src/ts/process/tts", () => ({ sayTTS: vi.fn() }));
-vi.mock("src/ts/util", () => ({
+vi.mock("src/ts/util", async (importOriginal) => ({
     capitalize: (text: string) => text,
     getUserIcon: () => "",
     getUserName: () => "User",
     sleep: async (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleepAbortable: (await importOriginal<typeof import("src/ts/util")>()).sleepAbortable,
     selectSingleFile: vi.fn(),
     selectFileByDom: vi.fn(),
     decryptBuffer: vi.fn(),
@@ -87,6 +88,8 @@ vi.mock("src/ts/gui/longtouch", () => ({
 }));
 
 import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
+import { captureTransform, type CapturedTransform } from "src/ts/parser/transformClient";
+import { readLLMCacheEntry } from "src/ts/translator/translator";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import {
@@ -176,7 +179,12 @@ function bootDraftChat(theme = "") {
     selectChat("c", ref.chatId);
 }
 
-type RowOverrides = Partial<Pick<Parameters<typeof Chat>[1], "message" | "idx" | "isComment" | "onOpenInlineEditor">>;
+type RowOverrides = Partial<
+    Pick<
+        Parameters<typeof Chat>[1],
+        "message" | "idx" | "isComment" | "onOpenInlineEditor" | "chatRef" | "messageId" | "absoluteChatIndex" | "role"
+    >
+>;
 
 function render(theme = "", overrides: RowOverrides = {}) {
     bootDraftChat(theme);
@@ -919,5 +927,76 @@ describe("Chat message editor auto popup", () => {
         const short = render();
         short.toggle();
         expect(short.textarea().style.height).not.toBe("16rem");
+    });
+
+    it("passes displayedChat transform and an abort signal when loading cached translations for edit and aborts on unmount", async () => {
+        bootDraftChat();
+        settings.memoryTranslateMedia.translator = "ko";
+        settings.memoryTranslateMedia.translatorType = "llm";
+        settings.memoryTranslateMedia.llmTranslationTarget = "rendered";
+        settings.memoryTranslateMedia.translateBeforeHTMLFormatting = false;
+        settings.memoryTranslateMedia.legacyTranslation = false;
+
+        createChat(ref.chaId, {
+            id: "other-chat",
+            name: "Other",
+            note: "",
+            localLore: [],
+            message: [{ role: "char", chatId: "other-msg", data: "Other message" }],
+        });
+        const otherChatRef = { chaId: ref.chaId, chatId: "other-chat" };
+        const fakeTransform = {
+            chatRef: otherChatRef,
+            messageId: "other-msg",
+            context: { presetId: "p", modelPresetId: "m", personaId: "u" },
+        } as unknown as CapturedTransform;
+
+        const ui = mountRow({
+            chatRef: otherChatRef,
+            messageId: "other-msg",
+            message: "Other message",
+            idx: 0,
+            absoluteChatIndex: 4,
+            role: "char",
+        });
+        await ui.instance.whenRendered();
+        ui.target.querySelector<HTMLButtonElement>(".button-icon-translate")!.click();
+        flushSync();
+        await ui.instance.whenRendered();
+
+        const editButton = [...ui.target.querySelectorAll("button")].find(
+            (btn) => btn.textContent?.trim() === language.editTranslation,
+        )!;
+        expect(editButton).toBeDefined();
+
+        let capturedSignal: AbortSignal | undefined;
+        let resolveParse!: (value: string) => void;
+        vi.mocked(captureTransform).mockClear().mockReturnValue(fakeTransform);
+        vi.mocked(readLLMCacheEntry).mockClear();
+        vi.mocked(ParseMarkdown)
+            .mockClear()
+            .mockImplementationOnce(
+                (_text, _char, _mode, _idx, _cond, _transform, signal) =>
+                    new Promise<string>((resolve) => {
+                        capturedSignal = signal;
+                        resolveParse = resolve;
+                    }),
+            );
+
+        editButton.click();
+        flushSync();
+        expect(captureTransform).toHaveBeenCalledWith(0, {
+            chatRef: otherChatRef,
+            message: { messageId: "other-msg", chatIndex: 4 },
+        });
+        expect(vi.mocked(ParseMarkdown).mock.calls[0]?.[5]).toBe(fakeTransform);
+        expect(capturedSignal).toBeInstanceOf(AbortSignal);
+        expect(capturedSignal?.aborted).toBe(false);
+
+        await ui.destroy();
+        expect(capturedSignal?.aborted).toBe(true);
+        resolveParse("<p>Other message</p>");
+        await tick();
+        expect(readLLMCacheEntry).not.toHaveBeenCalled();
     });
 });

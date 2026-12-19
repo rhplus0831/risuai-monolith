@@ -239,7 +239,9 @@
     let lastAutoDecision: boolean | undefined;
     /** A row with a message id keeps its choice when paging changes its local index. */
     let userOwnsTranslation = false;
-    let lastCacheProbe: { key?: string; data: string; prefix: string; mode: string; policyVersion: number } | undefined;
+    let lastCacheProbe:
+        { key?: string; hit?: string; data: string; prefix: string; mode: string; policyVersion: number } | undefined;
+    let lastProbeRevision: number | null = null;
     let lastRenderedRevision: number | null = null;
     /**
      * The newest render's run. Only that render writes `lastParsed` and `lastRenderedRevision`: an
@@ -636,6 +638,11 @@
         };
         const translate = async (text: string, cacheOnly: boolean) => {
             signal?.throwIfAborted();
+            let prefetched: { key: string; value: string } | undefined;
+            if (cacheOnly && !retranslate && lastCacheProbe?.hit !== undefined && lastCacheProbe.key !== undefined) {
+                prefetched = { key: lastCacheProbe.key, value: lastCacheProbe.hit };
+                lastCacheProbe.hit = undefined;
+            }
             translatingRun = run;
             translating = true;
             try {
@@ -648,6 +655,7 @@
                     transform,
                     signal,
                     cacheOnly,
+                    prefetched,
                 );
                 signal?.throwIfAborted();
                 observe(result);
@@ -694,6 +702,9 @@
                 settings.memoryTranslateMedia.autoTranslateCachedOnly &&
                 settings.memoryTranslateMedia.translatorType === "llm";
             const cacheOnly = cachedOnly && !userOwnsTranslation;
+            if (retranslate || (lastProbeRevision !== null && requestedRevision !== lastProbeRevision)) {
+                if (lastCacheProbe) lastCacheProbe.hit = undefined;
+            }
             // Read synchronously so configuration changes invalidate this render, including after a miss.
             const cachePrefix = cacheOnly ? llmTranslationCacheKey("") : undefined;
             const policyChanged = lastCacheProbe !== undefined && policyVersion !== lastCacheProbe.policyVersion;
@@ -717,14 +728,23 @@
                 lastParsedQueue = "";
                 let translateText = translated;
                 let probeKey: string | undefined;
+                let probeHit: string | undefined;
                 const rememberProbe = () => {
                     if (signal?.aborted || destroyed || run !== parseRun) return;
                     lastCharArg = charArg;
                     lastMessageKey = messageKey;
                     lastAutoTranslate = auto;
                     lastAutoDecision = userOwnsTranslation ? undefined : translateText;
+                    lastProbeRevision = requestedRevision;
                     lastCacheProbe = cacheOnly
-                        ? { key: probeKey, data, prefix: cachePrefix, mode: translationMode, policyVersion }
+                        ? {
+                              key: probeKey,
+                              hit: probeHit,
+                              data,
+                              prefix: cachePrefix,
+                              mode: translationMode,
+                              policyVersion,
+                          }
                         : undefined;
                 };
                 try {
@@ -741,8 +761,10 @@
                                     const cache = await getLLMCache(translationSource);
                                     signal?.throwIfAborted();
                                     translateText = cache !== null;
+                                    probeHit = cache ?? undefined;
                                 } else {
                                     translateText = lastAutoDecision ?? false;
+                                    probeHit = lastCacheProbe?.hit;
                                 }
                             } else {
                                 translateText = true;
@@ -755,6 +777,7 @@
                     // An unsuccessful check cannot carry an earlier hit's permission forward.
                     translateText = false;
                     probeKey = undefined;
+                    probeHit = undefined;
                 }
 
                 // State change of `translated` triggers markParsing again,
@@ -911,7 +934,7 @@
         ) as NodeListOf<HTMLImageElement>;
 
         if (imgs.length > 0) {
-            const styl = effectiveCharacter().prebuiltAssetStyle;
+            const styl = effectiveCharacter(chatRef ?? undefined)?.prebuiltAssetStyle ?? "";
             const { list: normalizedAssets, exact: exactAssets, results } = imageAssets;
 
             imgs.forEach(async (img) => {
@@ -924,9 +947,14 @@
 
                 const foundAsset = exactAssets.get(name);
                 if (foundAsset) {
-                    img.classList.add("root-loaded-image");
-                    img.classList.add("root-loaded-image-" + styl);
-                    img.src = await getFileSrc(foundAsset);
+                    const got = await getFileSrc(foundAsset);
+                    if (destroyed) return;
+                    const name2 = img.getAttribute("src")?.toLocaleLowerCase() || "";
+                    if (name === name2) {
+                        img.classList.add("root-loaded-image");
+                        img.classList.add("root-loaded-image-" + styl);
+                        img.src = got;
+                    }
                     return;
                 }
 
@@ -942,16 +970,16 @@
                 }
                 if (currentFound) {
                     const got = await getFileSrc(currentFound);
+                    if (destroyed) return;
                     const name2 = img.getAttribute("src")?.toLocaleLowerCase() || "";
                     if (name === name2) {
                         img.setAttribute("src", got);
+                        if (img.classList.length === 0) {
+                            img.classList.add("root-loaded-image");
+                            img.classList.add("root-loaded-image-" + styl);
+                        }
+                        img.removeAttribute("noimage");
                     }
-
-                    if (img.classList.length === 0) {
-                        img.classList.add("root-loaded-image");
-                        img.classList.add("root-loaded-image-" + styl);
-                    }
-                    img.removeAttribute("noimage");
                 } else {
                     img.setAttribute("noimage", "true");
                 }

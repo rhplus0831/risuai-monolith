@@ -543,4 +543,49 @@ describe("rendered provider worker limit", () => {
         expect(fresh).toEqual({ value: translated([source]) });
         expect(joined).toEqual(fresh);
     });
+
+    it("aborts deeplX slot waits immediately and rolls back unclaimed slots without stalling later requests", async () => {
+        vi.setSystemTime(new Date("2030-06-01T00:00:00Z"));
+        installTranslationSettings({
+            translatorType: "deeplX",
+            noWaitForTranslate: false,
+            deeplXOptions: { url: "https://deeplx.example", token: "" },
+        });
+        const start = Date.now();
+        const sentAt: { text: string; elapsed: number }[] = [];
+        vi.mocked(globalFetch).mockImplementation(async (_url, arg) => {
+            const text = String((arg?.body as { text?: string } | undefined)?.text ?? "");
+            sentAt.push({ text, elapsed: Date.now() - start });
+            return { ok: true, data: { data: `DX:${text}` }, headers: {}, status: 200 };
+        });
+
+        // First call claims t = 0 and sets next free slot to t = 3000.
+        const first = translate("first-line", false);
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(first).resolves.toBe("DX:first-line");
+        expect(sentAt).toEqual([{ text: "first-line", elapsed: 0 }]);
+
+        // Pre-aborted call must reject before advancing the slot timer.
+        const preAborted = new AbortController();
+        preAborted.abort(new DOMException("Pre-aborted", "AbortError"));
+        await expect(translate("skipped-pre", false, preAborted.signal)).rejects.toThrow("Pre-aborted");
+
+        // Mid-wait call claims t = 3000 (advancing next slot to 6000), then aborts at t = 500 and rolls back to 3000.
+        const midWait = new AbortController();
+        const pendingMid = translate("skipped-mid", false, midWait.signal);
+        await vi.advanceTimersByTimeAsync(500);
+        midWait.abort(new DOMException("Cancelled mid-wait", "AbortError"));
+        await expect(pendingMid).rejects.toThrow("Cancelled mid-wait");
+
+        // Subsequent live request at t = 500 should fire at t = 3000 (2500 ms later), not t = 6000.
+        const third = translate("third-line", false);
+        await vi.advanceTimersByTimeAsync(2499);
+        expect(sentAt).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(third).resolves.toBe("DX:third-line");
+        expect(sentAt).toEqual([
+            { text: "first-line", elapsed: 0 },
+            { text: "third-line", elapsed: 3000 },
+        ]);
+    });
 });

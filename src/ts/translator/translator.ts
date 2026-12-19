@@ -41,7 +41,7 @@ import type { FixedPluginTarget } from "../plugins/apiV3/pluginContext";
 import { anyLocalSend } from "../process/localSends";
 import { applyMarkdownToNode, risuChatParser, type simpleCharacterArgument } from "../parser/parser.svelte";
 import { getModuleRegexScripts } from "../process/modules";
-import { getNodetextToSentence, sleep } from "../util";
+import { getNodetextToSentence, sleepAbortable } from "../util";
 import { type CapturedTransform, captureTransform, serverProcessScript } from "../parser/transformClient";
 import { markTransient } from "../parser/renderErrors";
 import { replaceStyleBlocks } from "../parser/chatStyleSyntax";
@@ -549,13 +549,21 @@ async function translateMain(
         return f.data.translations[0].text;
     }
     if (provider.translatorType === "deeplX") {
+        arg.signal?.throwIfAborted();
         if (!provider.noWaitForTranslate) {
             // Each request takes the next free slot, 3 s after the one before it.
             const now = Date.now();
             const slot = Math.max(now, waitTrans);
             waitTrans = slot + 3000;
             if (slot > now) {
-                await sleep(slot - now);
+                try {
+                    await sleepAbortable(slot - now, arg.signal);
+                } catch (error) {
+                    if (waitTrans === slot + 3000) {
+                        waitTrans = slot;
+                    }
+                    throw error;
+                }
             }
         }
         arg.signal?.throwIfAborted();
@@ -726,6 +734,7 @@ export async function translateHTML(
     capturedTransform?: CapturedTransform | (FixedPluginTarget & { transform: CapturedTransform | null }) | null,
     signal?: AbortSignal,
     cacheOnly?: boolean,
+    prefetchedCache?: { key: string; value: string },
 ): Promise<string> {
     signal?.throwIfAborted();
     if (!html) {
@@ -750,10 +759,13 @@ export async function translateHTML(
         settings.memoryTranslateMedia.translatorType === "llm"
             ? renderedLLMContext(cardRef, transform, exported?.owner)
             : null;
+    const cacheKey = llmContext ? llmCacheKeyPrefix(llmContext) + html : null;
     let cached: string | null = null;
-    if (cacheOnly || (get(anyLocalSend) && isExpTranslator())) {
+    if (!regenerate && cacheKey !== null && prefetchedCache && prefetchedCache.key === cacheKey) {
+        cached = prefetchedCache.value;
+    } else if (cacheOnly || (get(anyLocalSend) && isExpTranslator())) {
         signal?.throwIfAborted();
-        cached = llmContext ? await readLLMCacheEntry(llmCacheKeyPrefix(llmContext) + html) : null;
+        cached = cacheKey !== null ? await readLLMCacheEntry(cacheKey) : null;
         signal?.throwIfAborted();
         if (cached === null) {
             return html;

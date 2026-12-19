@@ -98,7 +98,7 @@
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { tick } from "svelte";
-    import { type CapturedTransform, rerenderMessage } from "src/ts/parser/transformClient";
+    import { type CapturedTransform, captureTransform, rerenderMessage } from "src/ts/parser/transformClient";
     import { copyMessage } from "./messageCopy";
     import {
         displayTransformMessageKey,
@@ -686,11 +686,20 @@
         disposeSettledRender = waitForSettledRender(target.ref, renderSettledRow);
     }
 
+    let translationKeyController: AbortController | undefined;
+    function resetTranslationKeyController() {
+        translationKeyController?.abort();
+        translationKeyController = undefined;
+    }
+
     $effect(() => {
         displayedChat?.chaId;
         displayedChat?.chatId;
         messageId;
-        return clearSettledRender;
+        return () => {
+            clearSettledRender();
+            resetTranslationKeyController();
+        };
     });
 
     // Styles can discover history reads after the pre-pass, inside an asynchronous render. Refresh only
@@ -1368,14 +1377,27 @@
      * The full `LLMTranslateCache` key of this message's translation as it is translated now. The
      * editors keep it and write back to it, so an edit lands on the entry it was read from.
      */
-    async function getTranslationCacheKey(): Promise<string> {
+    async function getTranslationCacheKey(): Promise<string | null> {
+        const transform = captureTransform(idx, {
+            chatRef: displayedChat,
+            message:
+                messageId && absoluteChatIndex !== undefined ? { messageId, chatIndex: absoluteChatIndex } : undefined,
+        });
         if (settings.memoryTranslateMedia.translateBeforeHTMLFormatting) {
             return llmTranslationCacheKey(msgDisplay);
         }
-        const source = !settings.memoryTranslateMedia.legacyTranslation
-            ? await ParseMarkdown(msgDisplay, character, "pretranslate", idx, getCbsCondition())
-            : await ParseMarkdown(msgDisplay, character, "notrim", idx, getCbsCondition());
-        return llmTranslationCacheKey(source);
+        translationKeyController ??= new AbortController();
+        const signal = translationKeyController.signal;
+        try {
+            const source = !settings.memoryTranslateMedia.legacyTranslation
+                ? await ParseMarkdown(msgDisplay, character, "pretranslate", idx, getCbsCondition(), transform, signal)
+                : await ParseMarkdown(msgDisplay, character, "notrim", idx, getCbsCondition(), transform, signal);
+            if (signal.aborted) return null;
+            return llmTranslationCacheKey(source);
+        } catch (error) {
+            if (signal.aborted) return null;
+            throw error;
+        }
     }
 
     async function loadTranslationForEdit() {
@@ -1401,6 +1423,7 @@
         const reply = editorReply;
         try {
             const key = await getTranslationCacheKey();
+            if (!key) return;
             const cached = await readLLMCacheEntry(key);
             if (
                 popupEditorsDestroyed ||
@@ -1766,6 +1789,7 @@
 
     onDestroy(() => {
         clearSettledRender();
+        resetTranslationKeyController();
         if (shownTarget) releaseDisplayTransformSource(shownTarget.ref, shownTarget.id, shownOwner);
         retainPopupMessageDraft?.();
         retainPopupTranslationDraft?.();
@@ -2124,15 +2148,22 @@
                 class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center"
                 onclick={() => {
-                    const currentGenerationInfo =
-                        idx >= 0 ? currentChat?.message[idx]?.generationInfo : messageGenerationInfo;
+                    const liveMessage = displayedChat
+                        ? messageId !== undefined
+                            ? heldMessage(displayedChat, messageId)
+                            : idx >= 0
+                              ? findChat(displayedChat)?.message[idx]
+                              : undefined
+                        : idx >= 0
+                          ? currentChat?.message[idx]
+                          : undefined;
+                    const currentGenerationInfo = liveMessage?.generationInfo ?? messageGenerationInfo;
 
                     // The dialog keeps its own copy of the message: it may wait behind another dialog.
-                    const message = idx >= 0 ? currentChat?.message[idx] : undefined;
                     alertRequestData({
                         genInfo: currentGenerationInfo,
                         idx: idx,
-                        message: message ? $state.snapshot(message) : undefined,
+                        message: liveMessage ? $state.snapshot(liveMessage) : undefined,
                         chatRef: displayedChat ?? undefined,
                     });
                 }}

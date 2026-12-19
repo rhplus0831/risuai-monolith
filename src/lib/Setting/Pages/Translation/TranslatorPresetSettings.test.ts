@@ -32,12 +32,16 @@ vi.mock("src/ts/alert", async () =>
 vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
-vi.mock("src/ts/util", async (original) => ({
-    selectSingleFile: vi.fn(),
-    decryptBuffer: vi.fn(),
-    encryptBuffer: vi.fn(),
-    sleep: (await original<typeof import("src/ts/util")>()).sleep,
-}));
+vi.mock("src/ts/util", async (original) => {
+    const actual = await original<typeof import("src/ts/util")>();
+    return {
+        selectSingleFile: vi.fn(),
+        decryptBuffer: vi.fn(),
+        encryptBuffer: vi.fn(),
+        sleep: actual.sleep,
+        sleepAbortable: actual.sleepAbortable,
+    };
+});
 
 import { language } from "src/lang";
 import PopupEditor from "src/lib/Others/PopupEditor.svelte";

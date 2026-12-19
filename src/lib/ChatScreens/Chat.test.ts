@@ -57,11 +57,12 @@ vi.mock("src/ts/process/serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock(),
 );
 vi.mock("src/ts/process/tts", () => ({ sayTTS: vi.fn() }));
-vi.mock("src/ts/util", () => ({
+vi.mock("src/ts/util", async (importOriginal) => ({
     capitalize: (text: string) => text,
     getUserIcon: () => "",
     getUserName: () => "User",
     sleep: async (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleepAbortable: (await importOriginal<typeof import("src/ts/util")>()).sleepAbortable,
     selectSingleFile: vi.fn(),
     selectFileByDom: vi.fn(),
     decryptBuffer: vi.fn(),
