@@ -15,6 +15,7 @@ import {
 } from "../storage/chatStore.svelte";
 import { setChatVarOf } from "../parser/chatVar.svelte";
 import { alertInput, alertMd, alertNormal, alertSelect } from "../alert";
+import { debugLog } from "../diagnostics/debugLog";
 import { sayTTS } from "./tts";
 import { risuChatParser } from "../parser/parser.svelte";
 import { loadLoreBookV3Prompt } from "./lorebook.svelte";
@@ -231,7 +232,7 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
         }
         case "test_lorebook": {
             const p = await loadLoreBookV3Prompt(ref);
-            console.log(p);
+            debugLog(p);
             alertNormal(p.actives.map((e) => e.prompt).join("§"));
             return JSON.stringify(p);
         }

@@ -118,6 +118,27 @@ function render(bodies: Body[]) {
 }
 
 describe("ChatBody under a chat style registry", () => {
+    it("updates mounted styles when image visibility changes", async () => {
+        const previous = settings.ui.hideAllImages;
+        const visible = ".chattext .x-risu-probe{background-image:url(picture.png);color:red;}";
+        try {
+            settings.ui.hideAllImages = false;
+            const text = styled(".probe{background-image:url(picture.png);color:red}", "row");
+            render([{ id: "row", idx: 0, msgDisplay: text }]);
+            await until(() => sheets()[0] === visible);
+
+            settings.ui.hideAllImages = true;
+            await until(() => sheets()[0] === RED);
+            expect(sheets()).toEqual([RED]);
+
+            settings.ui.hideAllImages = false;
+            await until(() => sheets()[0] === visible);
+            expect(sheets()).toEqual([visible]);
+        } finally {
+            settings.ui.hideAllImages = previous;
+        }
+    });
+
     it("refreshes shared styles immediately on approval, revocation, and synchronized grants", async () => {
         const imported = '@import "https://live.example/a.css";';
         const { target } = render([{ id: "a", idx: 0, msgDisplay: styled(imported + ".probe{color:red}", "hello") }]);

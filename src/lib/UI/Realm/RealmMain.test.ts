@@ -13,6 +13,7 @@ import { language } from "src/lang";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { REALM_TERMS_VERSION } from "src/ts/realmTerms";
+import { allowCssImportHost, removeCssImportHost } from "src/ts/parser/cssImportTrust.svelte";
 
 beforeEach(() => {
     installFlatDatabase({ characters: [], realmTermsAccepted: REALM_TERMS_VERSION });
@@ -85,4 +86,28 @@ it("renders sanitized hub HTML on the first listing and updates it on later list
         expect(target.querySelector("h2")?.textContent).toBe("New notice");
         expect(target.querySelector("#realm-extra")).toBeNull();
     }
+});
+
+it("updates the current listing notice when its CSS import host is allowed or removed", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    onTestFinished(() => clock.mockRestore());
+    const host = "realm-styles.example";
+    const imported = `@import "https://${host}/theme.css";`;
+    const css = ".chattext .x-risu-probe{color:red;}";
+    const { target, fetch } = await mountListing({
+        cards: [],
+        additionalHTML: `<section id="realm-extra"><style>${imported}.probe{color:red}</style></section>`,
+    });
+    const renderedCss = () => target.querySelector("#realm-extra style")?.textContent;
+    expect(renderedCss()).toBe(css);
+    try {
+        allowCssImportHost(host);
+        await tick();
+        expect(renderedCss()).toBe(imported + css);
+    } finally {
+        removeCssImportHost(host);
+    }
+    await tick();
+    expect(renderedCss()).toBe(css);
+    expect(fetch).toHaveBeenCalledOnce();
 });

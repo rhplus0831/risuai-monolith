@@ -47,27 +47,66 @@ export function replaceStyleBlocks(
     return result + text.slice(from);
 }
 
+/** Detect image-loading functions in declaration values while allowing local SVG references. */
+export function hasCssImageUrlValue(value: string): boolean {
+    const name = /[#@]?(?:[\w\u0080-\uffff-]|\\(?:[0-9a-f]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/iy;
+    const fragment = /[\t\n\f\r ]*(?:["'][\t\n\f\r ]*)?#/y;
+    let quote = "";
+    for (let i = 0; i < value.length; i++) {
+        const c = value[i];
+        if (quote) {
+            if (c === "\\") i++;
+            else if (c === quote) quote = "";
+        } else if (c === '"' || c === "'") {
+            quote = c;
+        } else if (c === "/" && value[i + 1] === "*") {
+            const end = value.indexOf("*/", i + 2);
+            if (end < 0) return false;
+            i = end + 1;
+        } else {
+            name.lastIndex = i;
+            const token = name.exec(value);
+            if (!token) continue;
+            i = name.lastIndex - 1;
+            if (value[i + 1] !== "(") continue;
+
+            // CSS identifiers can spell an ASCII function name using simple or hex escapes.
+            const functionName = token[0]
+                .replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\f\r]))/gi, (_, hex, literal) => {
+                    if (!hex) return literal;
+                    const code = parseInt(hex, 16);
+                    return code < 128 ? String.fromCharCode(code) : "\ufffd";
+                })
+                .toLowerCase();
+            if (functionName === "image-set" || functionName === "-webkit-image-set") return true;
+            if (functionName === "url") {
+                fragment.lastIndex = i + 2;
+                if (!fragment.test(value)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 /**
  * Remove declarations as units, so a semicolon in url(...) or quoted text cannot split one.
  * An incomplete image value consumes the rest of the attribute. Each character is scanned
  * once for boundaries, then a constant number of times within its declaration.
  */
 export function withoutBackgroundUrls(style: string): string {
-    if (!/url\(/i.test(style)) return style;
     const kept: string[] = [];
     let start = 0;
-    let property = -1;
+    let valueStart = -1;
     let quote = "";
     let depth = 0;
     for (let i = 0; i <= style.length; i++) {
         const c = style[i];
         if (i === style.length || (c === ";" && !quote && !depth)) {
-            const declaration = property === -1 ? "" : style.slice(property, i);
-            if (!/^background(?:-image)?\s*:/i.test(declaration) || !/url\(/i.test(declaration)) {
+            if (valueStart === -1 || !hasCssImageUrlValue(style.slice(valueStart, i))) {
                 kept.push(style.slice(start, i + 1));
             }
             start = i + 1;
-            property = -1;
+            valueStart = -1;
             continue;
         }
         if (!quote && c === "/" && style[i + 1] === "*") {
@@ -75,7 +114,6 @@ export function withoutBackgroundUrls(style: string): string {
             i = end < 0 ? style.length - 1 : end + 1;
             continue;
         }
-        if (property === -1 && !/\s/.test(c)) property = i;
         if (c === "\\") {
             if (i + 1 < style.length) i++;
         } else if (quote) {
@@ -86,6 +124,8 @@ export function withoutBackgroundUrls(style: string): string {
             depth++;
         } else if (c === ")" && depth) {
             depth--;
+        } else if (c === ":" && !depth && valueStart === -1) {
+            valueStart = i + 1;
         }
     }
     return kept.join("");
@@ -97,7 +137,7 @@ export function withoutBackgroundUrls(style: string): string {
  * Scan once, skipping comments and quoted content that can themselves name an at-rule.
  */
 export function checkCssStatementStrings(text: string): void {
-    if (!/@(?:import|charset|namespace)/.test(text)) return;
+    if (!/@(?:import|charset|namespace)/i.test(text)) return;
     let statement = false;
     let quote = "";
     for (let i = 0; i < text.length; i++) {
@@ -116,8 +156,9 @@ export function checkCssStatementStrings(text: string): void {
             if (end < 0) throw new Error("Unterminated CSS comment");
             i = end + 1;
         } else if (c === "@") {
+            const atRule = text.slice(i, i + 10).toLowerCase();
             statement =
-                text.startsWith("@import", i) || text.startsWith("@charset", i) || text.startsWith("@namespace", i);
+                atRule.startsWith("@import") || atRule.startsWith("@charset") || atRule.startsWith("@namespace");
         }
     }
     if (quote) throw new Error("Unterminated CSS string");

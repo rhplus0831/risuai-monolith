@@ -44,6 +44,16 @@ afterEach(() => {
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html").body;
 const trimPaths = [trimMarkdown, (html: string) => trimMarkdownSharingStyles(html).html];
 
+it("prefixes every HTML class token across literal and entity whitespace", async () => {
+    const input =
+        '<span class="probe\thost-a\nhost-b\fhost-c\rhost-d&#9;host-e&#10;host-f&#12;host-g&#13;host-h  hljs-keyword x-risu-kept">text</span>';
+    for (const html of [...trimPaths.map((trim) => trim(input)), await ParseMarkdown(input)]) {
+        expect(parse(html).querySelector("span")?.getAttribute("class")).toBe(
+            "x-risu-probe x-risu-host-a x-risu-host-b x-risu-host-c x-risu-host-d x-risu-host-e x-risu-host-f x-risu-host-g x-risu-host-h hljs-keyword x-risu-kept",
+        );
+    }
+});
+
 /**
  * Every rendered style rule must stay scoped to the chat text container.
  * `count` is required so a run that drops the styles entirely — the regression
@@ -213,6 +223,53 @@ describe("sanitized images", () => {
                 expect(paragraph?.getAttribute("style")).toBe(keep);
             }
         });
+
+        it("removes image functions from any inline property and keeps local references and text", () => {
+            const images = [
+                'mask-image:URL("https://example.test/mask.svg")',
+                "border-image:url(border.png) 30",
+                "list-style-image:url(bullet.png)",
+                "content:url(badge.png)",
+                "cursor:url(cursor.cur), auto",
+                'background-image:IMAGE-SET("one.png" 1x, "two.png" 2x)',
+                "background:-webkit-image-set('one.png' 1x)",
+                "--bg:url(poster.png)",
+                String.raw`mask-image:u\72l(shape.svg)`,
+            ].join(";");
+            const keep = String.raw`filter:url(#blur);clip-path:url( "#clip" );mask:url('#mask');content:'Example \'url(icon)';color:/* url(ignored.png); */blue`;
+            const input = `<p style="${`${images};${keep}`.replaceAll('"', "&quot;")}">text</p>`;
+            for (const trim of trimPaths) {
+                expect(parse(trim(input)).querySelector("p")?.getAttribute("style")).toBe(keep);
+            }
+        });
+
+        it("filters style rules and keyframes when image visibility changes, including cached styles", () => {
+            const sheet = `<style>
+                .probe{background:url(main.png);content:'url(example.png)';filter:url(#blur);color:red}
+                @media all{@supports (display:grid){@layer cards{@container (width > 10px){.probe{mask:url(mask.png);color:blue}}}}}
+                @keyframes pulse{from{background-image:image-set('frame.png' 1x);opacity:0}to{opacity:1}}
+                @font-face{font-family:demo;src:url(font.woff2)}
+            </style><p>kept</p>`;
+            const originals = ["main.png", "mask.png", "frame.png"];
+            for (const trim of trimPaths) {
+                settings.ui.hideAllImages = false;
+                const visible = parse(trim(sheet)).querySelector("style")?.textContent;
+                for (const path of originals) expect(visible).toContain(path);
+
+                settings.ui.hideAllImages = true;
+                const hidden = parse(trim(sheet)).querySelector("style")?.textContent;
+                for (const path of originals) expect(hidden).not.toContain(path);
+                expect(hidden).toContain(
+                    ".chattext .x-risu-probe{content:'url(example.png)';filter:url(#blur);color:red;}",
+                );
+                expect(hidden).toContain(".chattext .x-risu-probe{color:blue;}");
+                expect(hidden).toContain("@keyframes pulse{from{opacity:0;}to{opacity:1;}}");
+                expect(hidden).toContain("@font-face{font-family:demo;src:url(font.woff2);}");
+
+                settings.ui.hideAllImages = false;
+                expect(parse(trim(sheet)).querySelector("style")?.textContent).toBe(visible);
+            }
+        });
     });
 });
 
@@ -364,6 +421,9 @@ describe.each([
         "@media all {@namespace 'unfinished}",
         '/* encoding */ @charset "unfinished',
         '@layer fonts @import "unfinished',
+        String.raw`@IMPORT "unfinished\\";`,
+        String.raw`@CharSet "unfinished\\";`,
+        String.raw`@NAMESPACE svg "unfinished\\";`,
     ])("rejects an unfinished statement string before CSS parsing: %s", (sheet) => {
         const parseSheet = vi.spyOn(css, "parse");
         const result = trim(`<style>${sheet}</style><p>kept</p>`);

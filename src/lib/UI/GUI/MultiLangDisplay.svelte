@@ -2,6 +2,7 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
+    import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { parseMultilangString, toLangName } from "src/ts/util";
 
     interface Props {
@@ -31,6 +32,12 @@
             rest: languages.filter((k) => k !== prioritized),
         };
     });
+
+    function renderMarkdownNotes(text: string) {
+        // Subscribe before the parser awaits so the selected notes update with the import policy.
+        void cssImportTrust.cssImportPolicyVersion;
+        return ParseMarkdown(text);
+    }
 </script>
 
 <div class="flex flex-col">
@@ -68,7 +75,7 @@
             class="ml-2 max-w-full wrap-break-word text chat chattext prose"
             class:prose-invert={$ColorSchemeTypeStore !== "light"}
         >
-            {#await ParseMarkdown(valueObject[selectedLang]) then md}
+            {#await renderMarkdownNotes(valueObject[selectedLang]) then md}
                 {@html md}
             {/await}
         </div>

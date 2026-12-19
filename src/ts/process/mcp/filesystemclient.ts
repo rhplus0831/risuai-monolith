@@ -6,6 +6,46 @@ import { getImageType } from "../../media/imageType";
 import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
 
+/** Keep case comparisons and question marks on the same UTF-16 units as the filename. */
+function foldGlobCase(value: string): string {
+    return value.replace(/[a-z\u0080-\uffff]/g, (unit) => {
+        const upper = unit.toUpperCase();
+        // Match the legacy case-insensitive comparison without expanding a unit or folding non-ASCII into ASCII.
+        return upper.length === 1 && (unit.charCodeAt(0) < 128 || upper.charCodeAt(0) >= 128) ? upper : unit;
+    });
+}
+
+function createGlobMatcher(pattern: string, caseSensitive: boolean): (name: string) => boolean {
+    const collapsed = pattern.replace(/\*+/g, "*");
+    const glob = caseSensitive ? collapsed : foldGlobCase(collapsed);
+    return (name) => {
+        const filename = caseSensitive ? name : foldGlobCase(name);
+        let nameIndex = 0;
+        let patternIndex = 0;
+        let star = -1;
+        let starEnd = 0;
+
+        while (nameIndex < filename.length) {
+            const token = glob[patternIndex];
+            if (token === "*") {
+                star = patternIndex++;
+                starEnd = nameIndex;
+            } else if (token === "?" || token === filename[nameIndex]) {
+                patternIndex++;
+                nameIndex++;
+            } else if (star !== -1) {
+                // Only the latest star needs to grow. Each retry consumes one more filename unit.
+                patternIndex = star + 1;
+                nameIndex = ++starEnd;
+            } else {
+                return false;
+            }
+        }
+        if (glob[patternIndex] === "*") patternIndex++;
+        return patternIndex === glob.length;
+    };
+}
+
 /**
  * `internal:fs` is one tab instance shared with server jobs through `readyTabClient` in
  * `src/ts/process/mcp/mcp.ts`. Its first handshake opens the directory picker; a server job reaches
@@ -703,9 +743,9 @@ export class FileSystemClient extends MCPClientLike {
         const searchDir = searchPath ? await this.getDirectoryHandle(searchPath) : this.directoryHandle;
 
         const prefix = this.parsePathParts(searchPath).join("/");
-        const pattern = args.pattern ? this.globToRegex(args.pattern, caseSensitive) : undefined;
+        const matcher = args.pattern ? createGlobMatcher(args.pattern, caseSensitive) : undefined;
         const content = caseSensitive ? args.content : args.content?.toLowerCase();
-        await this.searchInDirectory(searchDir, pattern, content, prefix, maxDepth, caseSensitive, results);
+        await this.searchInDirectory(searchDir, matcher, content, prefix, maxDepth, caseSensitive, results);
 
         return [
             {
@@ -718,7 +758,7 @@ export class FileSystemClient extends MCPClientLike {
 
     private async searchInDirectory(
         dirHandle: FileSystemDirectoryHandle,
-        pattern?: RegExp,
+        matcher?: (name: string) => boolean,
         content?: string,
         currentPath: string = "",
         maxDepth: number = 10,
@@ -731,7 +771,7 @@ export class FileSystemClient extends MCPClientLike {
             const fullPath = currentPath ? `${currentPath}/${name}` : name;
 
             if (handle.kind === "file") {
-                let matches = pattern?.test(name);
+                let matches = matcher?.(name);
                 if (!matches && content) {
                     try {
                         matches = await this.fileContains(await handle.getFile(), content, caseSensitive);
@@ -740,11 +780,11 @@ export class FileSystemClient extends MCPClientLike {
                     }
                 }
 
-                if (matches || (!pattern && !content)) {
+                if (matches || (!matcher && !content)) {
                     results.push(fullPath);
                 }
             } else if (handle.kind === "directory") {
-                await this.searchInDirectory(handle, pattern, content, fullPath, maxDepth - 1, caseSensitive, results);
+                await this.searchInDirectory(handle, matcher, content, fullPath, maxDepth - 1, caseSensitive, results);
             }
         }
     }
@@ -768,16 +808,6 @@ export class FileSystemClient extends MCPClientLike {
             overlap = query.length > 1 ? text.slice(1 - query.length) : "";
         }
         return false;
-    }
-
-    private globToRegex(pattern: string, caseSensitive: boolean): RegExp {
-        const escaped = pattern
-            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-            .replace(/\*/g, ".*")
-            .replace(/\?/g, ".");
-
-        const flags = caseSensitive ? "" : "i";
-        return new RegExp(`^${escaped}$`, flags);
     }
 
     private async copyFileUnconfirmed(source: string, destination: string): Promise<void> {

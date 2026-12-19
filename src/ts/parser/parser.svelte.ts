@@ -54,7 +54,7 @@ import { type CapturedTransform, captureTransform, serverProcessScript } from ".
 import { readRenderIO } from "./renderErrors";
 import { get } from "svelte/store";
 import { selectedIndex } from "../storage/selection.svelte";
-import css, { type CssAtRuleAST } from "@adobe/css-tools";
+import css, { type CssAtRuleAST, type CssDeclarationAST, type CssCommentAST } from "@adobe/css-tools";
 import { calcString } from "../process/infunctions";
 import { calcString as calcStringWith } from "../../../shared/cbs/calc.ts";
 import { findCharacterbyId, getPersonaPrompt, getUserIcon, getUserName, pickHashRand, replaceAsync } from "../util";
@@ -77,7 +77,12 @@ import type { CbsConditions, CbsDatabase } from "../../../shared/cbs/types.ts";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
 import { assetExtension, assetMimeType } from "../../../shared/assetMime.ts";
 import cssSelectorParser from "postcss-selector-parser";
-import { checkCssStatementStrings, replaceStyleBlocks, withoutBackgroundUrls } from "./chatStyleSyntax";
+import {
+    checkCssStatementStrings,
+    hasCssImageUrlValue,
+    replaceStyleBlocks,
+    withoutBackgroundUrls,
+} from "./chatStyleSyntax";
 
 /**
  * The tab's CBS host and its message renderer.
@@ -163,16 +168,11 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
         case "class": {
             if (data.attrValue) {
                 data.attrValue = data.attrValue
-                    .split(" ")
-                    .map((v) => {
-                        if (v.startsWith("hljs")) {
-                            return v;
-                        }
-                        if (v.startsWith("x-risu-")) {
-                            return v;
-                        }
-                        return "x-risu-" + v;
-                    })
+                    .split(/[\t\n\f\r ]+/)
+                    .filter(Boolean)
+                    .map((token) =>
+                        token.startsWith("hljs") || token.startsWith("x-risu-") ? token : "x-risu-" + token,
+                    )
                     .join(" ");
             }
             break;
@@ -1737,10 +1737,17 @@ function encodeStyle(txt: string) {
 }
 
 type BlockedCssImport = { host: string; url: string };
+function filterImageDeclarations(declarations: (CssDeclarationAST | CssCommentAST)[]) {
+    return declarations.filter(
+        (declaration) => declaration.type !== "declaration" || !hasCssImageUrlValue(declaration.value),
+    );
+}
+
 function decodeStyleRule(
     rule: CssAtRuleAST,
     hosts: readonly string[],
     blocked: Map<string, BlockedCssImport>,
+    hideImages: boolean,
 ): CssAtRuleAST | null {
     if (rule.type === "import") {
         const result = classifyCssImport(rule.import, hosts);
@@ -1748,6 +1755,7 @@ function decodeStyleRule(
         return result.outcome === "allow" ? rule : null;
     }
     if (rule.type === "rule") {
+        if (hideImages) rule.declarations = filterImageDeclarations(rule.declarations);
         if (rule.selectors) {
             for (let i = 0; i < rule.selectors.length; i++) {
                 let slt: string = rule.selectors[i];
@@ -1782,11 +1790,16 @@ function decodeStyleRule(
             }
         }
     }
+    if (hideImages && rule.type === "keyframes") {
+        for (const frame of rule.keyframes) {
+            if (frame.type === "keyframe") frame.declarations = filterImageDeclarations(frame.declarations);
+        }
+    }
     // Grouping rules carry nested style rules. Statement layers have no rules,
     // while keyframes and declaration blocks use different AST fields.
     if ("rules" in rule && rule.rules) {
         rule.rules = rule.rules.flatMap((child) => {
-            const decoded = decodeStyleRule(child, hosts, blocked);
+            const decoded = decodeStyleRule(child, hosts, blocked, hideImages);
             return decoded ? [decoded] : [];
         });
     }
@@ -1804,11 +1817,13 @@ onCssImportPolicyChange(() => {
 
 /** Scopes post-CBS CSS; successful strings use an LRU bounded by entries and UTF-16 key/value bytes. */
 function scopeCss(text: string): string {
+    const hideImages = !!settings.ui.hideAllImages;
+    const key = (hideImages ? "1:" : "0:") + text;
     const hosts = currentCssImportHosts();
-    const cached = scopedCssCache.get(text);
+    const cached = scopedCssCache.get(key);
     if (cached !== undefined) {
-        scopedCssCache.delete(text);
-        scopedCssCache.set(text, cached);
+        scopedCssCache.delete(key);
+        scopedCssCache.set(key, cached);
         for (const { host, url } of cached.blocked) recordBlockedCssImport(host, url);
         return cached.css;
     }
@@ -1819,7 +1834,7 @@ function scopeCss(text: string): string {
     const rules = ast?.stylesheet?.rules;
     if (rules) {
         ast.stylesheet.rules = rules.flatMap((rule) => {
-            const decoded = decodeStyleRule(rule, hosts, blocked);
+            const decoded = decodeStyleRule(rule, hosts, blocked, hideImages);
             return decoded ? [decoded] : [];
         });
     }
@@ -1830,9 +1845,7 @@ function scopeCss(text: string): string {
     const blockedHosts = [...blocked.values()];
     for (const { host, url } of blockedHosts) recordBlockedCssImport(host, url);
     const size =
-        (text.length +
-            scoped.length +
-            blockedHosts.reduce((sum, item) => sum + item.host.length + item.url.length, 0)) *
+        (key.length + scoped.length + blockedHosts.reduce((sum, item) => sum + item.host.length + item.url.length, 0)) *
         2;
     if (size > SCOPED_CSS_MAX_BYTES) return scoped;
 
@@ -1841,7 +1854,7 @@ function scopeCss(text: string): string {
         scopedCssCacheBytes -= scopedCssCache.get(oldest)!.size;
         scopedCssCache.delete(oldest);
     }
-    scopedCssCache.set(text, { css: scoped, blocked: blockedHosts, size });
+    scopedCssCache.set(key, { css: scoped, blocked: blockedHosts, size });
     scopedCssCacheBytes += size;
     return scoped;
 }

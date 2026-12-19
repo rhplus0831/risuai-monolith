@@ -10,6 +10,7 @@
     import { alertInput } from "src/ts/alert";
     import { language } from "src/lang";
     import { trimMarkdown } from "src/ts/parser/parser.svelte";
+    import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import RisuHubIcon from "./RealmHubIcon.svelte";
     import RealmBlockedCreators from "./RealmBlockedCreators.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -29,6 +30,10 @@
 
     let charas: hubType[] = $state([]);
     let visibleCharas = $derived(filterBlockedRealmCards(charas, settings.ui.blockedRealmCreators ?? []));
+    const additionalHtml = $derived.by(() => {
+        void cssImportTrust.cssImportPolicyVersion;
+        return trimMarkdown($hubAdditionalHTML);
+    });
 
     let page = $state(0);
     let sort = $state("recommended");
@@ -144,7 +149,7 @@
         {language.random}
     </button>
 </div>
-{@html trimMarkdown($hubAdditionalHTML)}
+{@html additionalHtml}
 <div class="w-full flex gap-4 p-2 flex-wrap justify-center">
     {#key visibleCharas}
         {#each visibleCharas as chara}

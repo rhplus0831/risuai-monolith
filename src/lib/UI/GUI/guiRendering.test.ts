@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRawSnippet, mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
+import { allowCssImportHost, removeCssImportHost } from "src/ts/parser/cssImportTrust.svelte";
 import Alert from "./Alert.svelte";
 import Button from "./Button.svelte";
 import CheckInput from "./CheckInput.svelte";
@@ -127,6 +128,34 @@ describe("GUI rendering without a browser session", () => {
             expect(prose.map((node) => node.classList.contains("prose-invert"))).toEqual([false, false]);
         } finally {
             ColorSchemeTypeStore.set(originalScheme);
+        }
+    });
+
+    it("refreshes Markdown notes when their CSS import host is allowed or removed", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        vi.spyOn(performance, "now").mockReturnValue(0);
+        const host = "notes-styles.example";
+        const imported = `@import "https://${host}/theme.css";`;
+        const css = ".chattext .x-risu-probe{color:red;}";
+        try {
+            const view = renderGui(MultiLangDisplay, {
+                value: `<style>${imported}.probe{color:red}</style>`,
+                markdown: true,
+            });
+            const renderedCss = () => view.target.querySelector(".prose style")?.textContent;
+            await vi.advanceTimersByTimeAsync(0);
+            expect(renderedCss()).toBe(css);
+
+            allowCssImportHost(host);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(renderedCss()).toBe(imported + css);
+
+            removeCssImportHost(host);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(renderedCss()).toBe(css);
+        } finally {
+            removeCssImportHost(host);
+            vi.useRealTimers();
         }
     });
 

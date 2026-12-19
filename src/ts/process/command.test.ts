@@ -56,7 +56,8 @@ vi.mock("./serverCommands", async () =>
 );
 
 import { processMultiCommand } from "./command";
-import { alertConfirm, alertMd, alertSelect } from "../alert";
+import { alertConfirm, alertMd, alertNormal, alertSelect } from "../alert";
+import { isDebugLogEnabled, setDebugLogEnabled } from "../diagnostics/debugLog";
 import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import { initializeRecords, patchRawCharacter } from "../storage/records.svelte";
@@ -160,6 +161,24 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.restoreAllMocks();
+});
+
+it("logs lorebook activation details only with debug logging enabled", async () => {
+    const previous = isDebugLogEnabled();
+    const ref = freshChat();
+    const activation = { actives: [] };
+    try {
+        setDebugLogEnabled(false);
+        await expect(processMultiCommand("/test_lorebook", ref)).resolves.toBe(JSON.stringify(activation));
+        expect(console.log).not.toHaveBeenCalled();
+        expect(alertNormal).toHaveBeenLastCalledWith("");
+
+        setDebugLogEnabled(true);
+        await expect(processMultiCommand("/test_lorebook", ref)).resolves.toBe(JSON.stringify(activation));
+        expect(console.log).toHaveBeenCalledExactlyOnceWith(activation);
+    } finally {
+        setDebugLogEnabled(previous);
+    }
 });
 
 describe("/?", () => {

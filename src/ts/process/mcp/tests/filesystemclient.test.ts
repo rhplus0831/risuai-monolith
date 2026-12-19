@@ -415,6 +415,41 @@ describe("filesystem image reads", () => {
 });
 
 describe("filesystem search paths", () => {
+    it.each([
+        ["lit*[+].TXT", false, ["Lit[+].txt", "Lit-more[+].txt", "Lit1[+].txt"]],
+        ["lit*[+].TXT", true, []],
+        ["Lit?[+].txt", true, ["Lit1[+].txt"]],
+        ["Lit[+].txt", true, ["Lit[+].txt"]],
+        ["?.txt", true, []],
+        ["??.txt", true, ["📎.txt"]],
+    ] as const)("matches filename glob %j with caseSensitive=%s", async (pattern, caseSensitive, expected) => {
+        const { client } = await openClient({
+            "Lit[+].txt": "",
+            "Lit-more[+].txt": "",
+            "Lit1[+].txt": "",
+            "LitZZ.txt": "",
+            "📎.txt": "",
+        });
+        expect(await client.callTool("fs_search_files", { pattern, caseSensitive })).toEqual([
+            {
+                type: "text",
+                text: expected.length
+                    ? `Found ${expected.length} matches:\n${expected.join("\n")}`
+                    : "No matches found",
+            },
+        ]);
+    });
+
+    it.each([
+        ["adjacent stars", "*".repeat(2048) + "x"],
+        ["stars separated by literals", "*a".repeat(64) + "*b"],
+    ])("rejects a long filename with a missing suffix in a glob with %s", async (_label, pattern) => {
+        const { client } = await openClient({ ["a".repeat(240) + ".txt"]: "" });
+        expect(await client.callTool("fs_search_files", { pattern })).toEqual([
+            { type: "text", text: "No matches found" },
+        ]);
+    });
+
     it("finds text across split UTF-8 sequences", async () => {
         const size = 64 * 1024;
         const file = new File(["a".repeat(size - 2), "Zé가A", "b".repeat(3 * size)], "book.txt");

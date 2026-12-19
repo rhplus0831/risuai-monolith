@@ -54,6 +54,7 @@
     import { jobDebugInfo } from "../../ts/diagnostics/jobDebugInfo";
 
     import { ParseMarkdown } from "../../ts/parser/parser.svelte";
+    import { cssImportTrust } from "../../ts/parser/cssImportTrust.svelte";
     import { ChevronRightIcon } from "@lucide/svelte";
     import { isCharacterHasAssets } from "src/ts/characterCards";
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -355,6 +356,12 @@
         if (showDetails) void loadTranslatedTrace();
     }
 
+    function renderMarkdownNotice(text: string) {
+        // Subscribe before the parser awaits so the open notice updates with the import policy.
+        void cssImportTrust.cssImportPolicyVersion;
+        return ParseMarkdown(text);
+    }
+
     async function loadTranslatedTrace() {
         if (isTranslating || translatedStackTrace || stackTraceTranslationFailed || !$alertStore.stackTrace) return;
         const run = ++traceRun;
@@ -409,7 +416,7 @@
                         class="text-gray-300 chattext prose chattext2"
                         class:prose-invert={$ColorSchemeTypeStore !== "light"}
                     >
-                        {#await ParseMarkdown($alertStore.msg) then msg}
+                        {#await renderMarkdownNotice($alertStore.msg) then msg}
                             {@html msg}
                         {/await}
                     </span>

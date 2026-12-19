@@ -28,6 +28,7 @@ import { startPopupEditorSession, closePopupEditorSession, popUpEditorStore } fr
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as sourcemap from "src/ts/sourcemap";
 import * as tokenizer from "src/ts/tokenizer";
+import { allowCssImportHost, removeCssImportHost } from "src/ts/parser/cssImportTrust.svelte";
 
 const dialogs: AlertDialog[] = [];
 let component: ReturnType<typeof mount> | undefined;
@@ -101,6 +102,28 @@ afterEach(async () => {
     window.dispatchEvent(new Event("blur"));
     vi.restoreAllMocks();
     vi.useRealTimers();
+});
+
+it("refreshes the current Markdown dialog when its CSS import host is allowed or removed", async () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const host = "dialog-styles.example";
+    const imported = `@import "https://${host}/theme.css";`;
+    const css = ".chattext .x-risu-probe{color:red;}";
+    const renderedCss = () => dialogPanel().querySelector(".chattext style")?.textContent;
+    open({ type: "markdown", msg: `<style>${imported}.probe{color:red}</style>` });
+    await showAlert();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renderedCss()).toBe(css);
+
+    try {
+        allowCssImportHost(host);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(renderedCss()).toBe(imported + css);
+    } finally {
+        removeCssImportHost(host);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renderedCss()).toBe(css);
 });
 
 it.each([0, 1])("keeps version action %i at its original index when a label contains pipes", async (index) => {
