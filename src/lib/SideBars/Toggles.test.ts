@@ -28,7 +28,10 @@ import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { getModuleToggles } from "src/ts/process/modules";
 import {
     assembleChats,
+    currentChatRef,
     findChat,
+    installChatTrashState,
+    seedChats,
     selectChat,
     setChatMeta,
     setChatWorkListener,
@@ -313,6 +316,90 @@ describe("per-chat prompt toggles", () => {
         expect(findChat(ref)).toBeUndefined();
         expect(target.querySelector("fieldset")!.disabled).toBe(true);
     });
+
+    it.each(["before the panel shows the next chat", "as the browser removes the focused control"])(
+        "saves an edit to the chat it was begun in when it is committed %s",
+        (moment) => {
+            const next = { chaId: "c", chatId: "j" };
+            const stored = { toggle_title: "same title", toggle_notes: "same notes" };
+            installFlatDatabaseWithChats({
+                botPresets: [{ id: "toggles", name: "Toggles", customPromptTemplateToggle: definitions }],
+                characters: [
+                    {
+                        chaId: "c",
+                        type: "character",
+                        name: "C",
+                        chats: ["k", "j"].map((id) => ({
+                            id,
+                            name: id,
+                            message: [],
+                            GLGlobalVariables: { ...stored },
+                        })),
+                    },
+                ],
+            });
+            selectCharacter("c");
+            selectChat("c", "k");
+            const target = document.createElement("div");
+            document.body.append(target);
+            const props = {
+                // Live, as the panel's real parents pass it.
+                get chatRef() {
+                    return currentChatRef();
+                },
+            };
+            mounted.push(mount(Toggles, { target, props }));
+            flushSync();
+            const controls = () => ({
+                flag: target.querySelector<HTMLInputElement>("fieldset input[type=checkbox]")!,
+                mode: target.querySelector<HTMLSelectElement>("select:not([data-toggle-preset-select])")!,
+                title: target.querySelector<HTMLInputElement>('input[type="text"]')!,
+                notes: target.querySelector("textarea")!,
+            });
+            const begun = controls();
+            begun.title.focus();
+            const commit = () => {
+                begun.flag.checked = true;
+                begun.mode.value = "1";
+                begun.title.value = "typed title";
+                begun.notes.value = "typed notes";
+                for (const control of Object.values(begun))
+                    control.dispatchEvent(new Event("change", { bubbles: true }));
+            };
+            if (moment === "before the panel shows the next chat") {
+                selectChat("c", "j");
+                commit();
+            } else {
+                // happy-dom fires no change event for a control that is removed while it is edited.
+                const remove = Element.prototype.remove;
+                const removal = vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+                    if (this.contains(begun.title)) commit();
+                    remove.call(this);
+                });
+                selectChat("c", "j");
+                flushSync();
+                removal.mockRestore();
+            }
+            flushSync();
+
+            expect(findChat(ref)!.GLGlobalVariables).toEqual({
+                toggle_flag: "1",
+                toggle_mode: "1",
+                toggle_title: "typed title",
+                toggle_notes: "typed notes",
+            });
+            const shown = controls();
+            expect([shown.flag.checked, shown.mode.value, shown.title.value, shown.notes.value]).toEqual([
+                false,
+                "0",
+                "same title",
+                "same notes",
+            ]);
+            // The abandoned controls write nothing to the chat now shown.
+            commit();
+            expect(findChat(next)!.GLGlobalVariables).toEqual(stored);
+        },
+    );
 });
 
 describe("toggle preset panel", () => {
@@ -679,6 +766,40 @@ describe("toggle preset panel", () => {
             expect(recordsWritten).not.toHaveBeenCalled();
         },
     );
+
+    it.each(
+        (["chat went to the trash", "panel was unmounted"] as const).flatMap((change) =>
+            (["apply", "save", "saveAsNew", "rename", "remove"] as const).map((action) => ({ action, change })),
+        ),
+    )("$action changes nothing when its dialog is answered after the $change", async ({ action, change }) => {
+        settings.togglePresets[1].values.title = "different";
+        const presets = [saved(), saved("q", { ...defaults, title: "different" })];
+        setChatMeta(ref, { togglePresetId: "p", GLGlobalVariables: { toggle_title: "chat title" } });
+        const epoch = "11111111-2222-4333-8444-555555555555";
+        seedChats([{ characterId: "c", id: "k", revision: `${epoch}:1:1` }], []);
+        const { target } = render();
+        const confirm = pending<boolean>();
+        const input = pending<string>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(confirm.promise);
+        vi.mocked(alertInput).mockReturnValueOnce(input.promise);
+        if (action === "apply") choose(target, "q");
+        else button(target, action).click();
+        expect(vi.mocked(alertConfirm).mock.calls.length + vi.mocked(alertInput).mock.calls.length).toBe(1);
+        const { chatWritten, recordsWritten } = observeWrites();
+        if (change === "chat went to the trash") installChatTrashState(ref, `${epoch}:1:2`, 5);
+        else unmount(mounted.pop()!);
+        chatWritten.mockClear();
+        confirm.resolve(true);
+        input.resolve("New name");
+        await settle();
+        expect(settings.togglePresets).toEqual(presets);
+        expect(findChat(ref)).toMatchObject({
+            togglePresetId: "p",
+            GLGlobalVariables: { toggle_title: "chat title" },
+        });
+        expect(chatWritten).not.toHaveBeenCalled();
+        expect(recordsWritten).not.toHaveBeenCalled();
+    });
 
     it.each(["save", "rename", "remove"] as const)(
         "%s keeps the captured id when the link and preset objects change during the dialog",

@@ -5,12 +5,17 @@ import {
     toggleValuesForChat,
     type TogglePreset,
 } from "../../../shared/togglePresets.ts";
-import { findChat, mergeChatMeta, setChatMeta, type ChatRef } from "../storage/chatStore.svelte";
+import { findChat, isActiveChat, mergeChatMeta, setChatMeta, type ChatRef } from "../storage/chatStore.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { chatToggleDefinitions } from "./chatToggles.svelte";
 
+/** The loaded chat, or undefined for a trashed one: `findChat` still returns it, and it takes no writes. */
+function writableChat(ref: ChatRef) {
+    return isActiveChat(ref) ? findChat(ref) : undefined;
+}
+
 function captureChat(ref: ChatRef) {
-    const chat = findChat(ref);
+    const chat = writableChat(ref);
     if (!chat) return undefined;
     const definitionsText = chatToggleDefinitions(ref);
     return captureToggleValues(definitionsText, (key) =>
@@ -42,7 +47,7 @@ export function overwriteTogglePreset(ref: ChatRef, id: string): boolean {
 }
 
 export function applyTogglePreset(ref: ChatRef, id: string): boolean {
-    const chat = findChat(ref);
+    const chat = writableChat(ref);
     const preset = settings.togglePresets?.find((entry) => entry.id === id);
     if (!chat || !preset) return false;
     const definitionsText = chatToggleDefinitions(ref);
@@ -59,7 +64,7 @@ export function applyTogglePreset(ref: ChatRef, id: string): boolean {
 }
 
 export function unlinkTogglePreset(ref: ChatRef): boolean {
-    if (!findChat(ref)) return false;
+    if (!writableChat(ref)) return false;
     setChatMeta(ref, {}, ["togglePresetId"]);
     return true;
 }

@@ -552,3 +552,94 @@ it("captures nothing when the screen is destroyed while its rows render", async 
     expect(io.compose).not.toHaveBeenCalled();
     expect(io.alertError).not.toHaveBeenCalled();
 });
+
+/** Holds the capture's full-history load; what it answers, and when, is the test's to decide. */
+async function holdFullLoad() {
+    const store = await import("src/ts/storage/chatStore.svelte");
+    const load = deferred<Awaited<ReturnType<typeof store.ensureFullChatLoaded>>>();
+    const ensure = vi.spyOn(store, "ensureFullChatLoaded").mockReturnValue(load.promise);
+    return { ensure, full: store.findChat({ chaId: "c", chatId: "k" }), resolve: load.resolve };
+}
+
+it.each([
+    { phase: "the full history loads", how: "opens another chat" },
+    { phase: "the full history loads", how: "cancels" },
+    { phase: "the last page is composed", how: "opens another chat" },
+    { phase: "the last page is composed", how: "cancels" },
+])("reports nothing saved and keeps the window bounded when the reader $how as $phase", async ({ phase, how }) => {
+    io.alertWait.mockImplementation((msg, onInstall, onCancel) => onInstall?.({ type: "wait", msg, onCancel }));
+    const loading = phase === "the full history loads";
+    const load = loading ? await holdFullLoad() : null;
+    const composed = deferred();
+    io.compose.mockReturnValue(composed.promise);
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => (load ? load.ensure : io.compose).mock.calls.length === 1);
+
+    // A capture that goes on mounts the whole transcript before it stops, even when it then restores the window.
+    const mountedRows = new Set<string | undefined>();
+    const observer = new MutationObserver((records) => {
+        for (const { addedNodes } of records)
+            for (const node of addedNodes)
+                if (node instanceof HTMLElement)
+                    for (const row of [node, ...node.querySelectorAll<HTMLElement>(".risu-chat")])
+                        if (row.matches(".risu-chat[data-chat-id]")) mountedRows.add(row.dataset.chatId);
+    });
+    observer.observe(target, { childList: true, subtree: true });
+    // Svelte flushes a chat switch, and with it the effect that aborts the capture, in a microtask. Hold that
+    // back so the capture always resumes between the switch and its flush.
+    const flushes: VoidFunction[] = [];
+    const scheduling = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((flush) => void flushes.push(flush));
+    if (how === "cancels") io.alertWait.mock.calls.at(-1)![2]!();
+    else selectChat("c", "branch");
+    load?.resolve(load.full);
+    composed.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    scheduling.mockRestore();
+    for (const flush of flushes) flush();
+    await until(() => io.alertClear.mock.calls.length === 1 && !io.readProps!().capture);
+
+    expect(io.alertClear).toHaveBeenCalledWith(
+        expect.objectContaining({
+            msg: how === "cancels" ? language.screenshotCancelling : language.screenshotCapturing,
+        }),
+    );
+    expect(io.alertNormal).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
+    expect(io.compose).toHaveBeenCalledTimes(loading ? 0 : 1);
+    expect(io.readProps!()).toMatchObject({ loadPages: 2, windowEnd: null });
+    const shown = [...target.querySelectorAll<HTMLElement>(".risu-chat[data-chat-id]")];
+    expect(shown.map((row) => row.dataset.chatId)).toEqual(how === "cancels" ? ["k-3", "k-2"] : ["k-7", "k-6"]);
+    expect(mountedRows).toEqual(new Set(how === "cancels" ? [] : ["k-7", "k-6"]));
+    observer.disconnect();
+});
+
+it.each(["the load finds no chat", "the character's chats are replaced"])(
+    "fails without a partial transcript when the open chat cannot be loaded in full because %s",
+    async (reason) => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const load = await holdFullLoad();
+        openSelection();
+        click(barButton(language.screenshotCaptureAll));
+        await until(() => load.ensure.mock.calls.length === 1);
+        if (reason === "the load finds no chat") {
+            load.resolve(undefined);
+        } else {
+            const { assembleChats } = await import("src/ts/storage/chatStore.svelte");
+            assembleChats(
+                [{ chaId: "c" }],
+                [{ characterId: "c", id: "k", revision: "r2", data: chat("k", 1), trashedAt: null }],
+                [{ characterId: "c", ids: ["k"], revision: "o2" }],
+            );
+            load.resolve(load.full);
+        }
+        await until(() => io.alertError.mock.calls.length + io.alertNormal.mock.calls.length > 0);
+        await until(() => !io.readProps!().capture);
+        // The error takes the place of the wait.
+        expect(io.alertError).toHaveBeenCalledExactlyOnceWith(language.screenshotFailed);
+        expect(io.alertNormal).not.toHaveBeenCalled();
+        expect(io.plan).not.toHaveBeenCalled();
+        expect(io.compose).not.toHaveBeenCalled();
+        expect(io.readProps!().loadPages).toBe(2);
+    },
+);

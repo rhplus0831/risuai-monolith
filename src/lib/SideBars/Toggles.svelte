@@ -1,9 +1,10 @@
 <script lang="ts">
+    import { onDestroy } from "svelte";
     import { settings, activePreset } from "src/ts/storage/settingsViews.svelte";
     import { parseToggleSyntax, type sidebarToggle, type sidebarToggleGroup } from "src/ts/util";
     import { language } from "src/lang";
     import type { PromptItem } from "src/ts/process/prompt";
-    import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { findChat, isActiveChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import Accordion from "../UI/Accordion.svelte";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
@@ -28,9 +29,12 @@
     /**
      * The prompt toggles of `chatRef`'s chat, and its toggle preset link. A value resolves as the chat's value, then
      * the legacy global, then the toggle's kind default (`resolveGlobalChatVar`, `shared/prompt/toggles.ts`); a write
-     * sets one key (`setChatToggle`, `src/ts/toggles/chatToggles.svelte.ts`). The chat-value and preset actions
-     * capture `chatRef` at their start and check again after each await and at write time that the chat is still
-     * loaded, so a dialog cannot land on another chat or a removed one.
+     * sets one key (`setChatToggle`, `src/ts/toggles/chatToggles.svelte.ts`).
+     *
+     * Every write goes to the chat its control was rendered for, and only while that chat is loaded and not trashed.
+     * The controls are rebuilt for another chat and hold a frozen copy of their own chat's ref: the browser may commit
+     * an edit while it removes them, when `chatRef` already names the next chat. The preset actions capture `chatRef`
+     * at their start, and after a dialog they act only if that chat still takes writes and the panel is still mounted.
      */
 
     interface Props {
@@ -40,6 +44,13 @@
 
     let { chatRef, presets = true }: Props = $props();
 
+    let mounted = true;
+    onDestroy(() => {
+        mounted = false;
+    });
+
+    // One item, so the keyed block below rebuilds its controls per chat. A `{#key}` would hand them the live prop.
+    const targets = $derived([chatRef ? { chaId: chatRef.chaId, chatId: chatRef.chatId } : null]);
     const chat = $derived(chatRef ? findChat(chatRef) : undefined);
     const loaded = $derived(chat !== undefined);
     const definitionsText = $derived(chatToggleDefinitions(chatRef));
@@ -68,12 +79,15 @@
                   : "",
     );
 
+    /** Whether the chat takes writes: loaded and not trashed (`findChat` still returns a trashed chat). */
+    const isWritable = (ref: ChatRef) => findChat(ref) !== undefined && isActiveChat(ref);
+
     async function selectPreset(event: Event & { currentTarget: HTMLSelectElement }) {
         const select = event.currentTarget;
         const previous = linkedId;
         const id = select.value;
         const ref = chatRef;
-        if (!ref || !findChat(ref)) {
+        if (!ref || !isWritable(ref)) {
             select.value = previous;
             return;
         }
@@ -95,44 +109,47 @@
             return;
         }
         // Resolve again inside the operation: the record may have been removed during the dialog.
-        if (!findChat(ref) || !applyTogglePreset(ref, id)) {
+        if (!mounted || !isWritable(ref) || !applyTogglePreset(ref, id)) {
             select.value = previous;
         }
     }
 
     async function savePreset(asNew = false) {
         const ref = chatRef;
-        if (!ref || !findChat(ref)) return;
+        if (!ref || !isWritable(ref)) return;
         if (!asNew && linkedPreset) {
             const { id, name } = linkedPreset;
-            if ((await alertConfirm(language.togglePresets.overwriteConfirm(name))) && findChat(ref)) {
+            if ((await alertConfirm(language.togglePresets.overwriteConfirm(name))) && mounted && isWritable(ref)) {
                 overwriteTogglePreset(ref, id);
             }
         } else {
             const name = await alertInput(language.togglePresets.namePrompt);
-            if (name && findChat(ref)) saveTogglePresetFromChat(ref, name);
+            if (name && mounted && isWritable(ref)) saveTogglePresetFromChat(ref, name);
         }
     }
 
     async function renamePreset() {
         const ref = chatRef;
-        if (!ref || !findChat(ref) || !linkedPreset) return;
+        if (!ref || !isWritable(ref) || !linkedPreset) return;
         const { id, name } = linkedPreset;
         const nextName = await alertInput(language.togglePresets.namePrompt, [], name);
-        if (nextName && findChat(ref)) renameTogglePreset(id, nextName);
+        if (nextName && mounted && isWritable(ref)) renameTogglePreset(id, nextName);
     }
 
     async function removePreset() {
         const ref = chatRef;
-        if (!ref || !findChat(ref) || !linkedPreset) return;
+        if (!ref || !isWritable(ref) || !linkedPreset) return;
         const { id, name } = linkedPreset;
-        if ((await alertConfirm(language.removeConfirm + name)) && findChat(ref)) deleteTogglePreset(id);
+        if ((await alertConfirm(language.removeConfirm + name)) && mounted && isWritable(ref)) deleteTogglePreset(id);
     }
 
-    /** Re-check the target at event time: it may have unloaded or disappeared since rendering. */
-    function write(key: string, value: string) {
-        if (chatRef && findChat(chatRef)) {
-            setChatToggle(chatRef, key, value);
+    /**
+     * Writes to the control's own chat. Checks it at event time: it may have unloaded or gone to the trash since
+     * rendering. An edit committed while the panel unmounts is still saved there.
+     */
+    function write(ref: ChatRef | null, key: string, value: string) {
+        if (ref && isWritable(ref)) {
+            setChatToggle(ref, key, value);
         }
     }
 
@@ -198,12 +215,12 @@
 {/snippet}
 
 <!-- A control fills the row beside its name, and wraps below when less than its basis is left. -->
-{#snippet toggles(items: sidebarToggle[])}
+{#snippet toggles(items: sidebarToggle[], ref: ChatRef | null)}
     {#each items as toggle, index}
         {#if toggle.type === "group" && toggle.children.length > 0}
             <div class="w-full">
                 <Accordion styled name={toggle.value}>
-                    {@render toggles((toggle as sidebarToggleGroup).children)}
+                    {@render toggles((toggle as sidebarToggleGroup).children, ref)}
                 </Accordion>
             </div>
         {:else if toggle.type === "select"}
@@ -216,7 +233,7 @@
                     title={toggle.options[Number(valueOf(`toggle_${toggle.key}`))]}
                     value={valueOf(`toggle_${toggle.key}`)}
                     onchange={(e) => {
-                        write(`toggle_${toggle.key}`, e.currentTarget.value);
+                        write(ref, `toggle_${toggle.key}`, e.currentTarget.value);
                     }}
                 >
                     {#each toggle.options as option, i}
@@ -233,7 +250,7 @@
                     className="min-w-0 grow basis-40"
                     value={valueOf(`toggle_${toggle.key}`)}
                     onchange={(e) => {
-                        write(`toggle_${toggle.key}`, e.currentTarget.value);
+                        write(ref, `toggle_${toggle.key}`, e.currentTarget.value);
                     }}
                 />
             </div>
@@ -246,13 +263,13 @@
                     className="min-w-0 grow basis-40"
                     height="20"
                     value={valueOf(`toggle_${toggle.key}`)}
-                    popupEditorContext={chatRef ? `${chatRef.chaId}\u0000${chatRef.chatId}\u0000${toggle.key}` : null}
+                    popupEditorContext={ref ? `${ref.chaId}\u0000${ref.chatId}\u0000${toggle.key}` : null}
                     onchange={(e) => {
                         //check is div
                         if (e.currentTarget instanceof HTMLDivElement) {
-                            write(`toggle_${toggle.key}`, e.currentTarget.innerText);
+                            write(ref, `toggle_${toggle.key}`, e.currentTarget.innerText);
                         } else {
-                            write(`toggle_${toggle.key}`, e.currentTarget.value);
+                            write(ref, `toggle_${toggle.key}`, e.currentTarget.value);
                         }
                     }}
                 />
@@ -276,7 +293,7 @@
                 <CheckInput
                     check={valueOf(`toggle_${toggle.key}`) === "1"}
                     name={toggle.value}
-                    onChange={(check) => write(`toggle_${toggle.key}`, check ? "1" : "0")}
+                    onChange={(check) => write(ref, `toggle_${toggle.key}`, check ? "1" : "0")}
                 >
                     {@render differenceMarker(toggle.key)}
                 </CheckInput>
@@ -290,62 +307,64 @@
         <CheckInput bind:check={settings.ui.jailbreakToggle} name={language.jailbreakToggle} />
     </div>
 {/if}
-<fieldset disabled={!loaded} class="m-0 min-w-0 border-0 p-0">
-    {#if presets && hasValueToggles}
-        <div class="flex min-w-0 flex-col gap-2 mt-2 mb-3" data-toggle-presets>
-            <div class="flex flex-wrap items-center gap-2 text-sm text-textcolor2">
-                <span>{language.togglePresets.title}</span>
-                {#if presetState}<span data-toggle-preset-state>{presetState}</span>{/if}
-            </div>
-            <SelectInput
-                className="w-full min-w-0"
-                size="sm"
-                aria-label={language.togglePresets.title}
-                data-toggle-preset-select
-                value={linkedId}
-                onchange={selectPreset}
-            >
-                <OptionInput value="">{language.togglePresets.none}</OptionInput>
-                {#if linkedId && !linkedPreset}
-                    <OptionInput value={linkedId}>{language.togglePresets.deleted}</OptionInput>
-                {/if}
-                {#each savedPresets as preset (preset.id)}
-                    <OptionInput value={preset.id}>{preset.name}</OptionInput>
-                {/each}
-            </SelectInput>
-            <div class="flex flex-wrap items-center gap-3">
-                <button
-                    type="button"
-                    class="text-textcolor2 hover:text-green-500 cursor-pointer"
-                    title={language.togglePresets.save}
-                    aria-label={language.togglePresets.save}
-                    onclick={() => savePreset()}><SaveIcon size={18} /></button
+{#each targets as ref (ref ? `${ref.chaId}\u0000${ref.chatId}` : null)}
+    <fieldset disabled={!loaded} class="m-0 min-w-0 border-0 p-0">
+        {#if presets && hasValueToggles}
+            <div class="flex min-w-0 flex-col gap-2 mt-2 mb-3" data-toggle-presets>
+                <div class="flex flex-wrap items-center gap-2 text-sm text-textcolor2">
+                    <span>{language.togglePresets.title}</span>
+                    {#if presetState}<span data-toggle-preset-state>{presetState}</span>{/if}
+                </div>
+                <SelectInput
+                    className="w-full min-w-0"
+                    size="sm"
+                    aria-label={language.togglePresets.title}
+                    data-toggle-preset-select
+                    value={linkedId}
+                    onchange={selectPreset}
                 >
-                <button
-                    type="button"
-                    class="text-textcolor2 hover:text-green-500 cursor-pointer"
-                    title={language.togglePresets.saveAsNew}
-                    aria-label={language.togglePresets.saveAsNew}
-                    onclick={() => savePreset(true)}><CopyPlusIcon size={18} /></button
-                >
-                {#if linkedPreset}
+                    <OptionInput value="">{language.togglePresets.none}</OptionInput>
+                    {#if linkedId && !linkedPreset}
+                        <OptionInput value={linkedId}>{language.togglePresets.deleted}</OptionInput>
+                    {/if}
+                    {#each savedPresets as preset (preset.id)}
+                        <OptionInput value={preset.id}>{preset.name}</OptionInput>
+                    {/each}
+                </SelectInput>
+                <div class="flex flex-wrap items-center gap-3">
                     <button
                         type="button"
                         class="text-textcolor2 hover:text-green-500 cursor-pointer"
-                        title={language.togglePresets.rename}
-                        aria-label={language.togglePresets.rename}
-                        onclick={renamePreset}><PencilIcon size={18} /></button
+                        title={language.togglePresets.save}
+                        aria-label={language.togglePresets.save}
+                        onclick={() => savePreset()}><SaveIcon size={18} /></button
                     >
                     <button
                         type="button"
                         class="text-textcolor2 hover:text-green-500 cursor-pointer"
-                        title={language.togglePresets.remove}
-                        aria-label={language.togglePresets.remove}
-                        onclick={removePreset}><TrashIcon size={18} /></button
+                        title={language.togglePresets.saveAsNew}
+                        aria-label={language.togglePresets.saveAsNew}
+                        onclick={() => savePreset(true)}><CopyPlusIcon size={18} /></button
                     >
-                {/if}
+                    {#if linkedPreset}
+                        <button
+                            type="button"
+                            class="text-textcolor2 hover:text-green-500 cursor-pointer"
+                            title={language.togglePresets.rename}
+                            aria-label={language.togglePresets.rename}
+                            onclick={renamePreset}><PencilIcon size={18} /></button
+                        >
+                        <button
+                            type="button"
+                            class="text-textcolor2 hover:text-green-500 cursor-pointer"
+                            title={language.togglePresets.remove}
+                            aria-label={language.togglePresets.remove}
+                            onclick={removePreset}><TrashIcon size={18} /></button
+                        >
+                    {/if}
+                </div>
             </div>
-        </div>
-    {/if}
-    {@render toggles(groupedToggles)}
-</fieldset>
+        {/if}
+        {@render toggles(groupedToggles, ref)}
+    </fieldset>
+{/each}

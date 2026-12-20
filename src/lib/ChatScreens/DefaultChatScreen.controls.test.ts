@@ -1985,3 +1985,98 @@ it("rechecks the binding after confirmation without running a later slash comman
     expect(chat.chatWindow(ref)?.hasNewer).toBe(true);
     expect(ui.input().value).toBe("/send still typing");
 });
+
+it.each(
+    (["onReroll", "unReroll"] as const).flatMap((press) =>
+        (["finds no chat", "outlives the loaded chat", "outlives a chat replacement"] as const).map((outcome) => ({
+            press,
+            outcome,
+        })),
+    ),
+)("$press switches no reply of a windowed chat when its full load $outcome", async ({ press, outcome }) => {
+    await mountComposer({
+        configureChat: (chat) => {
+            // A candidate on either side, so both directions have a reply to switch to.
+            Object.assign(chat.message[1], {
+                candidates: ["first", "second", "third"].map((id) => ({ id, data: `${id} answer` })),
+                selected: 1,
+                data: "second answer",
+            });
+        },
+    });
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const { chatWindowFixture } = await import("src/ts/storage/tests/chatWindowFixture");
+    const fixture = chatWindowFixture(navRef);
+    await drive(fixture.page(1, 1));
+    expect(chat.chatWindow(navRef)).toMatchObject({ startIndex: 1 });
+    const selected = () => chat.findChat(navRef)?.message.at(-1)?.selected;
+    const load = deferred<Awaited<ReturnType<typeof chat.ensureFullChatLoaded>>>();
+    const ensure = vi.spyOn(chat, "ensureFullChatLoaded").mockReturnValue(load.promise);
+
+    const handled = Promise.resolve(transcript.readProps!()[press]());
+    expect(ensure).toHaveBeenCalledExactlyOnceWith(navRef);
+    if (outcome !== "finds no chat") {
+        const unloaded = outcome === "outlives the loaded chat";
+        const record = { characterId: "c", id: "a", revision: "r2" };
+        chat.assembleChats(
+            [{ chaId: "c" }],
+            [
+                unloaded
+                    ? { ...record, name: "a", fmIndex: -1 }
+                    : { ...record, data: structuredClone(fixture.stored), trashedAt: null },
+            ],
+            [{ characterId: "c", ids: ["a"], revision: "o2" }],
+        );
+    }
+    load.resolve(outcome === "finds no chat" ? undefined : fixture.stored);
+    await expect(drive(handled)).resolves.toBeUndefined();
+
+    expect(selected()).toBe(outcome === "outlives the loaded chat" ? undefined : 1);
+    expect(chat.hasUnsavedChatWork()).toBe(false);
+    expect(io.createJob).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
+});
+
+it.each(["onReroll", "unReroll"] as const)(
+    "%s swaps no reply bundle of a windowed chat that becomes busy during its full load",
+    async (press) => {
+        const ui = await mountComposer();
+        const chat = await import("src/ts/storage/chatStore.svelte");
+        const { beginLocalSend } = await import("src/ts/process/localSends");
+        const { chatWindowFixture } = await import("src/ts/storage/tests/chatWindowFixture");
+        // The screen makes its own history when it mounts. The replies have no candidates, so only it can swap them.
+        const create = vi.spyOn(await import("src/ts/process/rerollHistory"), "createRerollHistory");
+        await ui.remount();
+        const history: ReturnType<typeof create> = create.mock.results.at(-1)!.value;
+        const other = { role: "char" as const, chatId: "other-answer", data: "other answer" };
+        history.begin(navRef, "a-user", [other]);
+        history.record(navRef, "a-user", chat.findChat(navRef)!.message.slice(1));
+        if (press === "onReroll") {
+            // Reroll needs a later bundle to return to: step back to the other reply and save that swap.
+            expect(history.back(navRef)).toBe(true);
+            chat.ackChatWork(chat.takeChatWork(new Set()), [{ characterId: "c", id: "a", revision: "r2" }], []);
+        }
+        const [before, after] = press === "onReroll" ? ["other-answer", "a-answer"] : ["a-answer", "other-answer"];
+        const ids = () => chat.findChat(navRef)!.message.map((message) => message.chatId);
+        const fixture = chatWindowFixture(navRef);
+        await drive(fixture.page(1, 1));
+        expect(chat.chatWindow(navRef)).toMatchObject({ startIndex: 1 });
+        const reading = deferred();
+        fixture.holdFullRead(() => reading.promise);
+
+        const handled = Promise.resolve(transcript.readProps!()[press]());
+        await until(() => fixture.fullReads() === 1);
+        const release = beginLocalSend(navRef)!;
+        reading.resolve();
+        await drive(handled);
+        expect(ids()).toEqual(["a-user", before]);
+        expect(io.alertError.mock.calls.map(([error]) => (error instanceof Error ? error.message : error))).toEqual([
+            language.chatGenerating,
+        ]);
+
+        // The same press swaps the bundle once the chat is free, so the history did hold one to swap.
+        release();
+        await drive(Promise.resolve(transcript.readProps!()[press]()));
+        expect(ids()).toEqual(["a-user", after]);
+    },
+);

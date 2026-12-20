@@ -518,4 +518,36 @@ describe("toggle preset operations", () => {
         expect(recordsWritten).not.toHaveBeenCalled();
         expect(authFetch).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ["setChatToggle", ({ setChatToggle }) => setChatToggle(ref, "toggle_flag", "1")],
+        ["saveTogglePresetFromChat", ({ saveTogglePresetFromChat }) => saveTogglePresetFromChat(ref, "New")],
+        ["overwriteTogglePreset", ({ overwriteTogglePreset }) => overwriteTogglePreset(ref, "other")],
+        ["applyTogglePreset", ({ applyTogglePreset }) => applyTogglePreset(ref, "other")],
+        ["unlinkTogglePreset", ({ unlinkTogglePreset }) => unlinkTogglePreset(ref)],
+    ] satisfies [string, (tools: typeof fixture) => unknown][])(
+        "%s refuses a loaded chat that is in the trash and leaves the saved presets alone",
+        (_name, write) => {
+            const { server, chat, settings, commit, recordsWritten } = fixture;
+            settings.togglePresets = [saved(), saved("other")];
+            chat.setChatMeta(ref, { togglePresetId: "saved" });
+            commit();
+            const trashed = server.store.changeChatTrash(
+                "trash",
+                { characterId: "c", chatId: "k", revision: server.chat("c", "k")!.revision },
+                server.store.epoch(),
+                server.chatHeld,
+            );
+            if ("error" in trashed) throw new Error(trashed.error);
+            chat.installChatTrashState(ref, trashed.revision, trashed.trashedAt);
+            recordsWritten.mockClear();
+
+            expect(write(fixture)).toBeFalsy();
+            expect(chat.findChat(ref)).toMatchObject({ togglePresetId: "saved" });
+            expect(chat.findChat(ref)!.GLGlobalVariables).toEqual({ toggle_keep: "original" });
+            expectNoChatWork(chat);
+            expect(settings.togglePresets).toEqual([saved(), saved("other")]);
+            expect(recordsWritten).not.toHaveBeenCalled();
+        },
+    );
 });

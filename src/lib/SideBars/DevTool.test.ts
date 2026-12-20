@@ -421,3 +421,108 @@ it("drops a stale lorebook preview result when a newer preview finishes first", 
     await Promise.resolve();
     expect(alertMd).toHaveBeenCalledTimes(1);
 });
+
+it.each(["before the pane shows the next chat", "as the browser removes the focused control"])(
+    "saves a variable edit to the chat it was begun in when it is committed %s",
+    (moment) => {
+        const stored = { count: 1, mood: "calm" };
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c",
+                    type: "character",
+                    name: "C",
+                    chats: ["k", "j"].map((id) => ({ id, name: id, message: [], scriptstate: { ...stored } })),
+                },
+            ],
+        });
+        selectCharacter("c");
+        selectChat("c", "k");
+        target = document.createElement("div");
+        document.body.append(target);
+        component = mount(DevTool, { target });
+        flushSync();
+        [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Variables")!.click();
+        flushSync();
+        const controls = () => ({
+            count: target!.querySelector<HTMLInputElement>("input[type=number]")!,
+            mood: target!.querySelector<HTMLInputElement>("input[type=text]")!,
+        });
+        const begun = controls();
+        begun.mood.focus();
+        const commit = () => {
+            begun.count.value = "2";
+            begun.mood.value = "angry";
+            for (const control of Object.values(begun))
+                for (const type of ["input", "change"]) control.dispatchEvent(new Event(type, { bubbles: true }));
+        };
+        if (moment === "before the pane shows the next chat") {
+            selectChat("c", "j");
+            commit();
+        } else {
+            // happy-dom fires no event for a control that is removed while it is edited.
+            const remove = Element.prototype.remove;
+            const committed = new Set<Element>();
+            const removal = vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+                if (committed.size === 0 && Object.values(begun).some((control) => this.contains(control))) {
+                    committed.add(this);
+                    commit();
+                }
+                remove.call(this);
+            });
+            selectChat("c", "j");
+            flushSync();
+            removal.mockRestore();
+        }
+        flushSync();
+
+        expect(findChat({ chaId: "c", chatId: "k" })!.scriptstate).toEqual({ count: 2, mood: "angry" });
+        const shown = controls();
+        expect([shown.count.value, shown.mood.value]).toEqual(["1", "calm"]);
+        // The abandoned controls write nothing to the chat now shown.
+        commit();
+        expect(findChat({ chaId: "c", chatId: "j" })!.scriptstate).toEqual(stored);
+    },
+);
+
+it("keeps the autopilot lines and shows an error when an imported .json file is malformed", async () => {
+    vi.useFakeTimers();
+    renderAutopilot();
+    vi.spyOn(await import("src/ts/util"), "selectSingleFile").mockResolvedValue({
+        name: "lines.json",
+        data: new TextEncoder().encode('["cut off'),
+    });
+    target!.querySelector(".lucide-hard-drive-upload")!.closest("button")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(alertError).toHaveBeenCalledOnce();
+    expect([...target!.querySelectorAll("textarea")].map((line) => line.value)).toEqual(["hello", "again"]);
+});
+
+it("shows the raw body after an error when the previewed request is not JSON", async () => {
+    vi.useFakeTimers();
+    renderAutopilot();
+    mocks.serverSend.mockReset().mockResolvedValue({
+        ok: true,
+        outcome: "started",
+        settled: true,
+        result: "model=luna&prompt=Hello",
+    });
+    const header = (name: string) =>
+        [...target!.querySelectorAll("button")].find((button) => button.textContent.trim() === name)!;
+    header("Autopilot").click();
+    header("Preview Prompt").click();
+    flushSync();
+    const join = [...target!.querySelectorAll("select")].find((select) =>
+        [...select.options].some((option) => option.value === "prompt"),
+    )!;
+    changeSelect(join, "prompt");
+    flushSync();
+    header("Run").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alertError).toHaveBeenCalledOnce();
+    expect(alertMd).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("model=luna&prompt=Hello"));
+    expect(vi.mocked(alertError).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(alertMd).mock.invocationCallOrder[0],
+    );
+});

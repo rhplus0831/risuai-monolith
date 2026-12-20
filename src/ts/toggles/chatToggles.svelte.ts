@@ -1,7 +1,7 @@
 import { untrack } from "svelte";
 import type { Chat } from "../../../shared/database.ts";
 import { globalToggleDefinitions } from "../parser/chatVar.svelte";
-import { type ChatRef, findChat, mergeChatMeta, selectedChatId } from "../storage/chatStore.svelte";
+import { type ChatRef, findChat, isActiveChat, mergeChatMeta, selectedChatId } from "../storage/chatStore.svelte";
 import { settings, type PresetScope } from "../storage/settingsViews.svelte";
 
 /** The same ref/scope definitions used by the global-variable readers. */
@@ -9,11 +9,14 @@ export function chatToggleDefinitions(ref: ChatRef | null, scope?: PresetScope):
     return globalToggleDefinitions(ref, scope);
 }
 
-/** Writes one stored `toggle_<key>` entry without replacing another writer's entries. */
+/**
+ * Writes one stored `toggle_<key>` entry without replacing another writer's entries. Returns false without
+ * writing for an unloaded or trashed chat, or an unchanged value.
+ */
 export function setChatToggle(ref: ChatRef, key: string, value: string): boolean {
     const chat = findChat(ref);
     // Compare the stored value: a first explicit value must be saved even if it equals the default.
-    if (!chat || chat.GLGlobalVariables?.[key] === value) {
+    if (!chat || !isActiveChat(ref) || chat.GLGlobalVariables?.[key] === value) {
         return false;
     }
     mergeChatMeta(ref, "GLGlobalVariables", { [key]: value });

@@ -15,9 +15,11 @@
         currentChatRef,
         chatCoordinates,
         findChat,
+        isActiveChat,
         mergeChatMeta,
         selectedChat,
         streamingEntry,
+        type ChatRef,
     } from "src/ts/storage/chatStore.svelte";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
@@ -36,10 +38,11 @@
 
     /**
      * The developer pane: chat variables, token counts, an autopilot that sends lines into the selected chat, and the
-     * prompt and lorebook previews. The prompt preview is a server preview job (`previewChat`,
-     * `src/ts/process/index.svelte.ts`) for the chat selected at the click, refused while that chat is busy. The
-     * instruct preview takes the character and user names of that chat before the await, so a selection change
-     * meanwhile cannot rename the result. Each preview view starts with the note on plugins withheld here
+     * prompt and lorebook previews. Each variable row reads and writes the chat it was built for, so an edit the
+     * browser commits while another chat opens stays with its own chat. The prompt preview is a server preview job
+     * (`previewChat`, `src/ts/process/index.svelte.ts`) for the chat selected at the click, refused while that chat is
+     * busy. The instruct preview takes the character and user names of that chat before the await, so a selection
+     * change meanwhile cannot rename the result. Each preview view starts with the note on plugins withheld here
      * (`withheldPreviewNoteMarkdown`), read when the result is shown.
      */
 
@@ -92,9 +95,16 @@
     };
 
     function showPreviewBody(body: string) {
+        let text = body;
+        try {
+            text = JSON.stringify(JSON.parse(body), null, 2);
+        } catch (error) {
+            // The raw body is still worth reading; its dialog waits behind this one.
+            alertError(error);
+        }
         let md = withheldPreviewNoteMarkdown();
         md += "### Prompt\n";
-        md += "```json\n" + JSON.stringify(JSON.parse(body), null, 2).replaceAll("```", "\\`\\`\\`") + "\n```\n";
+        md += "```json\n" + text.replaceAll("```", "\\`\\`\\`") + "\n```\n";
         alertMd(md);
     }
 
@@ -164,11 +174,17 @@
 
     let autopilot = $state([]);
 
-    /** Sets one chat variable of the selected chat (one `scriptstate` entry merged through the chat module). */
-    function setScriptVariable(key: string, value: string | number) {
-        const chat = selectedChat();
+    /** The selected chat's variables, each with that chat's ref: a row being removed must not follow the selection. */
+    const variableRows = $derived.by(() => {
         const ref = currentChatRef();
-        if (chat && ref && chat.scriptstate?.[key] !== value) {
+        const variables = ref ? findChat(ref)?.scriptstate : undefined;
+        return ref && variables ? Object.keys(variables).map((key) => ({ ref, key })) : [];
+    });
+
+    /** Sets one variable of `ref`'s chat (one `scriptstate` entry merged through the chat module) while it is active. */
+    function setScriptVariable(ref: ChatRef, key: string, value: string | number) {
+        const chat = findChat(ref);
+        if (chat && isActiveChat(ref) && chat.scriptstate?.[key] !== value) {
             mergeChatMeta(ref, "scriptstate", { [key]: value });
         }
     }
@@ -176,28 +192,19 @@
 
 <Accordion styled name={"Variables"}>
     <div class="rounded-md border border-darkborderc grid grid-cols-2 gap-2 p-2">
-        {#if currentChat?.scriptstate && Object.keys(currentChat.scriptstate).length > 0}
-            {#each Object.keys(currentChat.scriptstate) as key}
-                <span>{key}</span>
-                {#if typeof currentChat.scriptstate[key] === "object"}
-                    <div class="p-2 text-center">Object</div>
-                {:else if typeof currentChat.scriptstate[key] === "string"}
-                    <TextInput
-                        bind:value={
-                            () => currentChat.scriptstate[key] as string, (value) => setScriptVariable(key, value)
-                        }
-                    />
-                {:else if typeof currentChat.scriptstate[key] === "number"}
-                    <NumberInput
-                        bind:value={
-                            () => currentChat.scriptstate[key] as number, (value) => setScriptVariable(key, value)
-                        }
-                    />
-                {/if}
-            {/each}
+        {#each variableRows as { ref, key } (`${ref.chaId}\u0000${ref.chatId}\u0000${key}`)}
+            {@const stored = findChat(ref)?.scriptstate?.[key]}
+            <span>{key}</span>
+            {#if typeof stored === "object"}
+                <div class="p-2 text-center">Object</div>
+            {:else if typeof stored === "string"}
+                <TextInput bind:value={() => stored, (value) => setScriptVariable(ref, key, value)} />
+            {:else if typeof stored === "number"}
+                <NumberInput bind:value={() => stored, (value) => setScriptVariable(ref, key, value)} />
+            {/if}
         {:else}
             <div class="p-2 text-center">No variables</div>
-        {/if}
+        {/each}
     </div>
 </Accordion>
 
@@ -275,7 +282,13 @@
                 }
                 const file = new TextDecoder().decode(selected.data);
                 if (selected.name.endsWith(".json")) {
-                    const parsed = JSON.parse(file);
+                    let parsed: unknown;
+                    try {
+                        parsed = JSON.parse(file);
+                    } catch {
+                        alertError(language.errors.noData);
+                        return;
+                    }
                     if (Array.isArray(parsed)) {
                         autopilot = parsed;
                     }

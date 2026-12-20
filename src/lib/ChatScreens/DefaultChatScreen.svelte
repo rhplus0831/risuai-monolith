@@ -1735,14 +1735,29 @@
             return;
         }
         if (chatWindow(ref)) {
+            const owner = chatOwnerToken(ref.chaId);
+            let loaded: Awaited<ReturnType<typeof ensureFullChatLoaded>>;
             try {
-                await ensureFullChatLoaded(ref);
+                loaded = await ensureFullChatLoaded(ref);
             } catch (error) {
                 alertError(error);
                 return;
             }
             const current = currentChatRef();
-            if (current?.chaId !== ref.chaId || current.chatId !== ref.chatId) return;
+            if (
+                !loaded ||
+                chatOwnerToken(ref.chaId) !== owner ||
+                current?.chaId !== ref.chaId ||
+                current.chatId !== ref.chatId ||
+                !currentChat ||
+                rerollAwaitsHello
+            ) {
+                return;
+            }
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return;
+            }
         }
         // The override check further down reads a pinned chat's version snapshot from the cache.
         if (overrideOwnerUnloaded(ref)) {
@@ -2008,14 +2023,28 @@
             return;
         }
         if (chatWindow(ref)) {
+            const owner = chatOwnerToken(ref.chaId);
+            let loaded: Awaited<ReturnType<typeof ensureFullChatLoaded>>;
             try {
-                await ensureFullChatLoaded(ref);
+                loaded = await ensureFullChatLoaded(ref);
             } catch (error) {
                 alertError(error);
                 return;
             }
             const current = currentChatRef();
-            if (current?.chaId !== ref.chaId || current.chatId !== ref.chatId) return;
+            if (
+                !loaded ||
+                chatOwnerToken(ref.chaId) !== owner ||
+                current?.chaId !== ref.chaId ||
+                current.chatId !== ref.chatId ||
+                !currentChat
+            ) {
+                return;
+            }
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return;
+            }
         }
         const carrier = rerollCarrier(currentChat);
         const previous = neighborCandidateId(carrier, -1);
@@ -2420,7 +2449,9 @@
      * stops at the next check (the row being captured runs to its end) and shows no error; when some pages were
      * already downloaded, a notice says how many of them, since a download cannot be taken back. Leaving the chat
      * cancels the same way, so no row of the next chat is captured, and font preparation is raced against the
-     * cancel. One screenshot runs at a time.
+     * cancel. Until the full history is loaded the window is untouched: a chat left meanwhile ends as a cancel, so
+     * the next chat keeps its own bounded window, and a chat that cannot be loaded in full ends as a failure instead
+     * of a partial transcript. One screenshot runs at a time.
      */
     async function screenShot(selection?: ReadonlySet<string>) {
         if (takingScreenshot) return;
@@ -2444,14 +2475,28 @@
         const showProgress = (msg: string) => {
             if (!signal.aborted) alertWait(msg, installStatus, cancel);
         };
+        /**
+         * Ends the capture as a cancel once it was canceled or its chat was left. The effect that aborts on a chat
+         * switch runs after the flush, so an await can resume before it: compare the chat here too.
+         */
+        const stopIfLeft = () => {
+            if (chatKey !== capturedChat) controller.abort();
+            signal.throwIfAborted();
+        };
         let pageCount = 0;
         let savedPages = 0;
         takingScreenshot = true;
         try {
             showProgress(language.screenshotCapturing);
             const captureRef = currentChatRef();
-            if (captureRef) await ensureFullChatLoaded(captureRef);
-            controller.signal.throwIfAborted();
+            if (captureRef) {
+                const owner = chatOwnerToken(captureRef.chaId);
+                const loaded = await ensureFullChatLoaded(captureRef);
+                stopIfLeft();
+                if (!loaded || chatOwnerToken(captureRef.chaId) !== owner) {
+                    throw new Error("The chat could not be loaded in full");
+                }
+            }
             windowEnd = null;
             capturingSelection = selection ? { keys: selection, chat: capturedChat } : null;
             loadPages = selection
@@ -2497,6 +2542,7 @@
                     signal,
                 });
             });
+            stopIfLeft();
             alertNormal(language.screenshotSaved);
         } catch (error) {
             if (signal.aborted) {

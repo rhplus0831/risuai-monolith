@@ -19,8 +19,9 @@
      * entry, so they show while the chat loads), the loaded chat's Draft hook choice and author note,
      * and the toggles.
      *
-     * Every child is bound to the open chat's ref, and its pickers and dialogs act on that ref. The editors that
-     * capture the ref at mount (the header, the author note) are keyed by it, so another chat gets new ones.
+     * Every child is bound to the open chat's ref, and its pickers and dialogs act on that ref. The header, the
+     * author note and the toggles are keyed by it, so another chat gets new ones: the first two capture the ref at
+     * mount, and a toggle preset dialog left open by a chat switch finds its panel unmounted and changes nothing.
      */
 
     const currentChat = $derived(selectedChat());
@@ -58,5 +59,7 @@
         {/key}
     {/if}
 
-    <Toggles chatRef={currentRef} />
+    {#key currentRef ? `${currentRef.chaId}\n${currentRef.chatId}` : null}
+        <Toggles chatRef={currentRef} />
+    {/key}
 </div>
