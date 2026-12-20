@@ -380,3 +380,8 @@ Left by the run: what the [replay](../reports/measurements/server/lorebook-promp
 - A rebuild for the tail's cost alone (D6) paid only in a long session without Structured Memory and with long-lived entries: every 25th send saved 16% in English and 5% in Korean on Anthropic, while every 10th send cost 18% more in Korean, where the history a rebuild writes again is about twice the tokens. A rule would weigh that history against the tail tokens that stayed active, not count sends.
 - In `snapshot`, an edit to only the comment of an always-active entry costs one `entryChanged` rebuild and leaves the entry in the tail at full price until a rebuild for another reason (7% to 9% over the session on Anthropic with two such edits).
 - A per-connection `ttl` or 1-hour cache markers through OpenRouter, and learning the cache lifetime from reported cache reads.
+
+## Static Audit Remediation Phase 2 (2026-12-20)
+
+- A stored `customBackground` of `"-"`, which an earlier failed or interrupted upload left behind, still shows the custom background box checked (`src/lib/Setting/Pages/Display/CustomBackgroundToggle.svelte` compares with the empty string). Turning the box off clears it. Nothing migrates the value.
+- Deleting confirmed messages at the end of a chat rewinds a page's relationships through `rewindPageHeadings` (`server/src/prompt/memory/structured/reconcile.ts`). Its duplicate and 64-row rules are tested only through a branch (`inheritedRecords`), not through that deletion.
