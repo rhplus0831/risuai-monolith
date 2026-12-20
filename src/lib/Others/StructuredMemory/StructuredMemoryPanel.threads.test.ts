@@ -220,6 +220,59 @@ it.each(["done", "cancelled"] as const)(
     },
 );
 
+it.each([
+    {
+        history: "skips every hidden message at the end",
+        messages: [
+            message("u0", "user"),
+            message("a0", "char"),
+            { ...message("u1", "user"), disabled: true as const },
+            { ...message("a1", "char"), disabled: true as const },
+        ],
+        from: "a0",
+    },
+    {
+        history: "names a message after the cutoff",
+        messages: [
+            message("u0", "user"),
+            { ...message("a0", "char"), disabled: "allBefore" as const },
+            message("u1", "user"),
+        ],
+        from: "u1",
+    },
+    {
+        history: "names nothing at or before the cutoff",
+        messages: [
+            message("u0", "user"),
+            { ...message("a0", "char"), disabled: "allBefore" as const },
+            { ...message("u1", "user"), disabled: true as const },
+        ],
+        from: undefined,
+    },
+    {
+        history: "sends none if the newest id is invalid",
+        messages: [message("u0", "user"), message("..", "char")],
+        from: undefined,
+    },
+])("$history when a thread edit restarts its reminder", async ({ messages, from }) => {
+    install(messages);
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    serveResponseAt("/api/memory/structured/c/k/edits", () =>
+        Response.json({ revision: "finished", kind: "threads", data: { ...memory.thread, state: "done" } }),
+    );
+    await open();
+    await chooseTab("threads");
+    press('[data-memory-thread-action="done"]');
+    await settle();
+    expect(sentEdits()).toEqual([
+        {
+            revision: memory.revision,
+            edit: { kind: "thread", threadId: "t", state: "done", ...(from ? { reminder: { from } } : {}) },
+        },
+    ]);
+});
+
 it("shares one contents read when the thread target updates the tab count", async () => {
     const rows = [reviewRow("lost")];
     const ready = deferred<void>();

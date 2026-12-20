@@ -33,7 +33,8 @@ export function relationshipMeta(id: string, resolveMeta: ResolveRelationshipMet
     return resolveMeta(id) ?? { title: id, type: "", missing: true };
 }
 
-function flattenShifts(events: readonly RelationshipInput[]): RelationshipShift[] {
+/** Every shift of the events, newest first; `groupShifts` accepts it so callers can reuse one list. */
+export function flattenShifts(events: readonly RelationshipInput[]): RelationshipShift[] {
     return events
         .toSorted((a, b) => (b.sourceIndex ?? -Infinity) - (a.sourceIndex ?? -Infinity))
         .flatMap((event, order) => {
@@ -55,8 +56,16 @@ export function groupPageShifts(
     events: readonly RelationshipInput[],
     resolveMeta: ResolveRelationshipMeta,
 ): CounterpartyGroup[] {
+    return groupShifts(pageId, flattenShifts(events), resolveMeta);
+}
+
+export function groupShifts(
+    pageId: string,
+    shifts: readonly RelationshipShift[],
+    resolveMeta: ResolveRelationshipMeta,
+): CounterpartyGroup[] {
     const groups = new Map<string, CounterpartyGroup>();
-    for (const shift of flattenShifts(events)) {
+    for (const shift of shifts) {
         if (shift.from !== pageId && shift.to !== pageId) continue;
         const other = shift.from === pageId ? shift.to : shift.from;
         let group = groups.get(other);
@@ -156,8 +165,11 @@ export type RelationshipGraph = {
     edges: GraphEdge[];
     pairs: GraphPair[];
     view: GraphView;
+    /** The nodes took their positions from the `previous` graph instead of a new layout. */
+    layoutKept: boolean;
 };
-const pairKey = (a: string, b: string) => JSON.stringify([a, b].sort());
+/** The same key for both directions between two pages. */
+export const pairKey = (a: string, b: string) => JSON.stringify([a, b].sort());
 const edgeKey = (a: string, b: string) => JSON.stringify([a, b]);
 
 export function buildRelationshipGraph(
@@ -168,11 +180,14 @@ export function buildRelationshipGraph(
         mutualOnly = false,
         minShifts = 0,
         standings = [],
+        previous,
     }: {
         onlyCharacters?: boolean;
         mutualOnly?: boolean;
         minShifts?: number;
         standings?: readonly StructuredMemoryRelationshipStanding[];
+        /** The graph on screen. Its node positions are kept when the visible pairs are the same. */
+        previous?: Pick<RelationshipGraph, "pairs" | "nodeMap">;
     } = {},
 ): RelationshipGraph {
     const allPairs = new Map<string, GraphPair>();
@@ -276,6 +291,20 @@ export function buildRelationshipGraph(
                 : [];
         });
     });
+    const view = { x: 0, y: 0, k: 1 };
+    // New labels and history can arrive without changing the connections a person arranged.
+    if (
+        previous &&
+        pairs.length === previous.pairs.length &&
+        pairs.every(({ key }, index) => key === previous.pairs[index].key)
+    ) {
+        for (const node of nodes) {
+            const prior = previous.nodeMap.get(node.id)!;
+            node.x = prior.x;
+            node.y = prior.y;
+        }
+        return { nodes, nodeMap, edges, pairs, view, layoutKept: true };
+    }
     // Fixed initial positions, pair ordering and tick count make layout reproducible without randomness.
     const k = Math.sqrt((640 * 440) / Math.max(1, nodes.length)) * 1.05;
     for (let tick = 0; tick < 180; tick++) {
@@ -317,7 +346,7 @@ export function buildRelationshipGraph(
             node.vy *= 0.25;
         }
     }
-    return { nodes, nodeMap, edges, pairs, view: { x: 0, y: 0, k: 1 } };
+    return { nodes, nodeMap, edges, pairs, view, layoutKept: false };
 }
 
 export function fitGraphView(sim: Pick<RelationshipGraph, "nodes">, width: number, height: number): GraphView {

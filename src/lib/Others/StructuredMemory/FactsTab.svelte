@@ -790,7 +790,13 @@
             {/snippet}
             {#snippet body()}
                 {#if viewMode === "matrix"}
-                    <MemoryFactMatrix facts={filtered} {characters} {stageIds} onSelectFact={(id) => void reveal(id)} />
+                    <MemoryFactMatrix
+                        facts={filtered}
+                        {characters}
+                        {stageIds}
+                        resetKey={JSON.stringify([filter, query, pageFilter])}
+                        onSelectFact={(id) => void reveal(id)}
+                    />
                 {:else}
                     {#if addOpen}
                         <fieldset

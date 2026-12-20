@@ -29,7 +29,6 @@
     import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
     import SegmentedControl from "src/lib/UI/GUI/SegmentedControl.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
-    import { eligibleHistory } from "../../../../shared/eligibleHistory.ts";
     import { isValidResourceId } from "../../../../shared/resources.ts";
     import {
         MEMORY_THREAD_STATES,
@@ -143,7 +142,9 @@
 
     const messages = $derived(transcriptComplete ? (findChat(chatRef)?.message ?? []) : []);
     const from = $derived.by(() => {
-        const id = eligibleHistory(messages).messages.at(-1)?.chatId;
+        // The last message `eligibleHistory` keeps, found from the end without copying a long history.
+        const last = messages.findLast(({ disabled }) => disabled !== true);
+        const id = last?.disabled === "allBefore" ? undefined : last?.chatId;
         return isValidResourceId(id) ? id : undefined;
     });
     const used = $derived(memoryItemsUsed(messages, "thread"));

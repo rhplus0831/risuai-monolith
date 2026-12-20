@@ -1253,6 +1253,87 @@ it("highlights unaware subjects and on-stage characters, role groups, and the re
     expect(query(factHead("secret-unaware"))?.getAttribute("aria-expanded")).toBe("true");
 });
 
+const matrixRows = () =>
+    [...target.querySelectorAll("[data-memory-fact-matrix] tbody th button > span:last-child")].map(
+        (fact) => fact.textContent,
+    );
+const matrixColumns = () =>
+    [...target.querySelectorAll("[data-memory-fact-matrix] thead th")].slice(1).map((th) => th.textContent?.trim());
+const matrixButton = (label: string) =>
+    [...target.querySelectorAll<HTMLButtonElement>("[data-memory-fact-matrix] button")].find(
+        (button) => button.textContent?.trim() === label,
+    );
+function pressMatrixButton(label: string) {
+    const button = matrixButton(label);
+    expect(button, label).toBeDefined();
+    button!.click();
+    flushSync();
+}
+const { showMore } = language.structuredMemory.panel;
+/** Secrets in the order the tab lists them: `record-0` is the newest. Ada knows all but one, which is about her. */
+const matrixFacts = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+        fact(`record-${i}`, {
+            visibility: "secret",
+            updatedAt: 1000 - i,
+            ...(i === 110
+                ? { subjectPageId: "ada", holders: [{ pageId: "bea", stance: "believes" as const }] }
+                : { holders: [{ pageId: "ada", stance: "knows" as const }] }),
+        }),
+    );
+const recordIds = (count: number) => Array.from({ length: count }, (_, i) => `record-${i}`);
+async function openFactMatrix(facts: MemoryFact[]) {
+    const state = serveFactsAndPages(facts, { pages: [person("ada"), person("bea"), person("cora")] });
+    await open();
+    await chooseTab("facts");
+    const matrix = [...target.querySelectorAll<HTMLButtonElement>("[data-memory-fact-view] button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.facts.views.matrix,
+    );
+    expect(matrix).toBeDefined();
+    matrix!.click();
+    flushSync();
+    return state;
+}
+
+it("adds fifty matrix rows per Show more, keeps them over a refresh and takes columns from facts not yet shown", async () => {
+    const state = await openFactMatrix(matrixFacts(120));
+    expect(matrixRows()).toEqual(recordIds(50));
+    // Only `record-110` names Bea, and no fact names Cora.
+    expect(matrixColumns()).toEqual(["ada", "bea"]);
+    expect(query('[data-memory-fact-cell="record-110:bea"]')).toBeNull();
+
+    pressMatrixButton(showMore(70));
+    expect(matrixRows()).toEqual(recordIds(100));
+    state.replaceFacts(matrixFacts(121));
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(matrixRows()).toEqual(recordIds(100));
+
+    pressMatrixButton(showMore(21));
+    expect(matrixRows()).toEqual(recordIds(121));
+    expect([...target.querySelectorAll("[data-memory-fact-matrix] > button")]).toEqual([]);
+    const stance = (cell: string) => query(`[data-memory-fact-cell="${cell}"]`)?.dataset.stance;
+    expect(stance("record-110:ada")).toBe("unaware-subject");
+    expect(stance("record-110:bea")).toBe("believes");
+    expect(stance("record-111:ada")).toBe("knows");
+    expect(stance("record-111:bea")).toBe("unaware");
+});
+
+// Each change leaves the same 110 facts listed, so only the change itself can shorten the table.
+it.each([
+    { change: "filter", apply: () => chooseFactFilter("all") },
+    { change: "search text", apply: () => typePageField(factSearch, "record") },
+    { change: "chosen person", apply: () => click('[data-memory-fact-person="ada"]') },
+    { change: "scope", apply: () => pressMatrixButton(language.structuredMemory.facts.matrix.scopes.all) },
+])("shows the first fifty matrix rows again when the $change changes", async ({ apply }) => {
+    await openFactMatrix(matrixFacts(110));
+    pressMatrixButton(showMore(60));
+    expect(matrixRows()).toEqual(recordIds(100));
+    apply();
+    expect(matrixRows()).toEqual(recordIds(50));
+    expect(matrixButton(showMore(60))).toBeDefined();
+});
+
 it("groups character page Read facts by perspective and hides empty slots with an Add in Manage line", async () => {
     const pages: MemoryPage[] = [
         {

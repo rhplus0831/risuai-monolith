@@ -11,7 +11,9 @@
         computeScreenEdgePath,
         estimateLabelWidth,
         fitGraphView,
-        groupPageShifts,
+        flattenShifts,
+        groupShifts,
+        pairKey,
         standingsForPage,
         standingPreview,
         type GraphEdge,
@@ -51,6 +53,7 @@
         edges: [],
         pairs: [],
         view: { x: 0, y: 0, k: 1 },
+        layoutKept: false,
     });
     let view = $state<GraphView>({ x: 0, y: 0, k: 1 });
     let geometry = $state(0);
@@ -79,19 +82,15 @@
                 : [],
         ),
     );
-    const pair = $derived(graph.pairs.find(({ key }) => key === selectedPair));
+    const pairByKey = $derived(new Map(graph.pairs.map((pair) => [pair.key, pair])));
+    const pairFor = (from: string, to: string) => pairByKey.get(pairKey(from, to));
+    const pair = $derived(selectedPair ? pairByKey.get(selectedPair) : undefined);
     const selected = $derived(selectedNode ? graph.nodeMap.get(selectedNode) : undefined);
-    const counterparties = $derived(
-        selectedNode
-            ? groupPageShifts(selectedNode, events, resolveMeta).filter((group) =>
-                  graph.pairs.some(
-                      (pair) =>
-                          (pair.a === selectedNode && pair.b === group.other) ||
-                          (pair.b === selectedNode && pair.a === group.other),
-                  ),
-              )
-            : [],
-    );
+    const shifts = $derived(flattenShifts(events));
+    const counterparties = $derived.by(() => {
+        const id = selectedNode;
+        return id ? groupShifts(id, shifts, resolveMeta).filter((group) => pairFor(id, group.other)) : [];
+    });
     const projected = $derived.by(() => {
         geometry;
         return new Map(
@@ -124,8 +123,6 @@
     const pageLabel = (id: string) => resolveMeta(id)?.title ?? fallbackTitles.get(id) ?? id;
     const targetLabel = (standing: StructuredMemoryRelationshipStanding) =>
         standing.target.kind === "page" ? pageLabel(standing.target.pageId) : standing.target.name;
-    const pairFor = (from: string, to: string) =>
-        graph.pairs.find((p) => (p.a === from && p.b === to) || (p.a === to && p.b === from));
     const edgeLabel = (edge: GraphEdge) =>
         edge.latest
             ? edge.latest.direction || text.noDirection
@@ -135,25 +132,20 @@
         view = fitGraphView(graph, width, height);
     }
     function rebuild(rearrange = false) {
-        const next = buildRelationshipGraph(events, resolveMeta, { onlyCharacters, mutualOnly, minShifts, standings });
+        const next = buildRelationshipGraph(events, resolveMeta, {
+            onlyCharacters,
+            mutualOnly,
+            minShifts,
+            standings,
+            // Untracked: the effect that calls this also writes `graph`.
+            previous: rearrange ? undefined : untrack(() => graph),
+        });
         untrack(() => {
-            // New labels and history can arrive without changing the connections a person arranged.
-            const keepLayout =
-                !rearrange &&
-                next.pairs.length === graph.pairs.length &&
-                next.pairs.every(({ key }, index) => key === graph.pairs[index].key);
-            if (keepLayout) {
-                for (const node of next.nodes) {
-                    const prior = graph.nodeMap.get(node.id)!;
-                    node.x = prior.x;
-                    node.y = prior.y;
-                }
-            }
             graph = next;
-            if (selectedPair && !next.pairs.some(({ key }) => key === selectedPair)) selectedPair = null;
+            if (selectedPair && !pairByKey.has(selectedPair)) selectedPair = null;
             hoveredNode = null;
             hoveredPair = null;
-            if (!keepLayout) fit();
+            if (!next.layoutKept) fit();
         });
     }
     $effect(() => rebuild());
@@ -216,7 +208,7 @@
     }
     function nodeOpacity(node: GraphNode) {
         if (activePair) {
-            const pair = graph.pairs.find(({ key }) => key === activePair);
+            const pair = pairByKey.get(activePair);
             return pair?.a === node.id || pair?.b === node.id ? 1 : 0.15;
         }
         if (activeNode) return neighbors.has(node.id) ? 1 : 0.15;

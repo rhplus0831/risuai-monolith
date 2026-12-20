@@ -1,5 +1,9 @@
-// @vitest-environment node
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { flushSync, mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { language } from "src/lang";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import type {
     StructuredMemoryRelationshipEvent,
     StructuredMemoryRelationshipStanding,
@@ -15,6 +19,7 @@ import {
     standingsForPage,
     type RelationshipMeta,
 } from "./relationshipGraph";
+import MemoryRelationshipGraph from "./MemoryRelationshipGraph.svelte";
 
 const meta: Record<string, RelationshipMeta> = {
     alice: { title: "Alice", type: "character" },
@@ -59,6 +64,15 @@ const sampleEvents: StructuredMemoryRelationshipEvent[] = [
         ],
     },
 ];
+
+/** The same connections between pages as `sampleEvents`, told by newer labels. */
+const relabelledEvents = sampleEvents.map((event) => ({
+    ...event,
+    title: `${event.title} (revised)`,
+    shifts: event.shifts.map((shift) => ({ ...shift, direction: `${shift.direction}, revised` })),
+}));
+
+afterEach(() => void vi.restoreAllMocks());
 
 describe("relationshipGraph", () => {
     it("groups shifts by counterparty, marks mutual only for distinct partners, and filters/sorts cleanly", () => {
@@ -127,6 +141,35 @@ describe("relationshipGraph", () => {
         expect(estimateLabelWidth("신뢰 상승", 13.5)).toBeGreaterThan(estimateLabelWidth("ally", 13.5));
     });
 
+    it("keeps exact positions without simulating for the same visible pairs and lays out changed pairs afresh", () => {
+        const onScreen = buildRelationshipGraph(sampleEvents, resolveMeta);
+        Object.assign(onScreen.nodeMap.get("kael")!, { x: 412.5, y: -87.25 });
+        const positions = (graph: typeof onScreen) => graph.nodes.map(({ id, x, y }) => [id, x, y]);
+        const arranged = positions(onScreen);
+        const hypot = vi.spyOn(Math, "hypot");
+
+        const refreshed = buildRelationshipGraph(relabelledEvents, resolveMeta, { previous: onScreen });
+        // Every pair already has a shift, so this minimum hides none of them.
+        const filtered = buildRelationshipGraph(sampleEvents, resolveMeta, { minShifts: 1, previous: onScreen });
+        expect(hypot).toHaveBeenCalledTimes(0);
+        for (const graph of [refreshed, filtered]) {
+            expect(positions(graph)).toEqual(arranged);
+            expect(graph.layoutKept).toBe(true);
+        }
+        expect(refreshed.edges.find(({ key }) => key === '["alice","kael"]')?.latest?.direction).toBe("wary, revised");
+
+        // As many pairs and the same pages as before, but Mina now connects to the guild instead of Alice.
+        const rewired = sampleEvents.map((event) => ({
+            ...event,
+            shifts: event.shifts.map((shift) => (shift.from === "mina" ? { ...shift, to: "guild" } : shift)),
+        }));
+        const changed = buildRelationshipGraph(rewired, resolveMeta, { previous: onScreen });
+        expect(changed.pairs).toHaveLength(onScreen.pairs.length);
+        expect(changed.layoutKept).toBe(false);
+        expect(positions(changed)).toEqual(positions(buildRelationshipGraph(rewired, resolveMeta)));
+        expect(positions(changed)).not.toEqual(arranged);
+    });
+
     it("includes 0-shift page standings as standingOnly edges without counting them as shifts and keeps name entries unlinked", () => {
         const standings: StructuredMemoryRelationshipStanding[] = [
             {
@@ -173,5 +216,165 @@ describe("relationshipGraph", () => {
         expect(forAlice.linkedOut.map((s) => s.id)).toEqual(["rel-bob"]);
         expect(forAlice.linkedIn.map((s) => s.id)).toEqual(["rel-alice"]);
         expect(forAlice.unlinked.map((s) => s.id)).toEqual(["rel-npc"]);
+    });
+});
+
+describe("MemoryRelationshipGraph", () => {
+    const text = language.structuredMemory.relationships;
+    // Without Alice's shift toward herself, every counterparty is another page.
+    const betweenPages = sampleEvents.map((event) => ({
+        ...event,
+        shifts: event.shifts.filter(({ from, to }) => from !== to),
+    }));
+    let target: HTMLDivElement;
+    let instance: ReturnType<typeof mount> | undefined;
+
+    beforeEach(() => {
+        target = document.createElement("div");
+        document.body.append(target);
+    });
+    afterEach(async () => {
+        if (instance) await unmount(instance);
+        instance = undefined;
+        target.remove();
+    });
+
+    /** Mounts the graph and returns a function that hands it new events, as a data refresh does. */
+    function show(initial: StructuredMemoryRelationshipEvent[]) {
+        const events = writable(initial);
+        const current = fromStore(events);
+        instance = mount(MemoryRelationshipGraph, {
+            target,
+            props: {
+                get events() {
+                    return current.current;
+                },
+                resolveMeta,
+                open: () => {},
+            },
+        });
+        flushSync();
+        return (next: StructuredMemoryRelationshipEvent[]) => {
+            events.set(next);
+            flushSync();
+        };
+    }
+    function element<T extends Element>(selector: string) {
+        const found = target.querySelector<T>(selector);
+        expect(found, selector).not.toBeNull();
+        return found!;
+    }
+    const nodeAttributes = (name: string) =>
+        Object.fromEntries(
+            [...target.querySelectorAll("[data-relationship-node]")].map((node) => [
+                node.getAttribute("data-relationship-node"),
+                node.getAttribute(name),
+            ]),
+        );
+    const positions = () => nodeAttributes("transform");
+    function pointer(on: Element, type: string, clientX = 0, clientY = 0) {
+        on.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX, clientY }));
+        flushSync();
+    }
+    function drag(on: Element, dx: number, dy: number) {
+        pointer(on, "pointerdown", 100, 100);
+        pointer(on, "pointermove", 100 + dx, 100 + dy);
+        pointer(on, "pointerup", 100 + dx, 100 + dy);
+    }
+    function pressButton(label: string) {
+        const button = [...target.querySelectorAll("button")].find(
+            (button) => button.textContent?.trim() === label || button.getAttribute("aria-label") === label,
+        );
+        expect(button, label).toBeDefined();
+        button!.click();
+        flushSync();
+    }
+    function toggleOnlyCharacters() {
+        element<HTMLInputElement>('[data-memory-relationships-filters] input[type="checkbox"]').click();
+        flushSync();
+    }
+    function chooseMinShifts(count: number) {
+        const select = element<HTMLSelectElement>(`select[aria-label="${text.minShiftsLabel}"]`);
+        changeSelect(select, String(count));
+        flushSync();
+    }
+    function arrange() {
+        pressButton(text.zoomIn);
+        drag(element("[data-memory-relationships-graph]"), -35, 20);
+        drag(element('[data-relationship-node="kael"]'), 60, 45);
+    }
+
+    it("leaves dragged nodes, pan and zoom alone while the visible pairs stay, and lays out and fits otherwise", () => {
+        const refresh = show(sampleEvents);
+        const fitted = positions();
+        arrange();
+        const arranged = positions();
+        expect(Object.keys(arranged)).toEqual(["alice", "guild", "kael", "mina"]);
+        for (const id of Object.keys(arranged)) expect(arranged[id]).not.toBe(fitted[id]);
+
+        const hypot = vi.spyOn(Math, "hypot");
+        refresh(relabelledEvents);
+        expect(element('[data-relationship-edge=\'["alice","kael"]\']').getAttribute("aria-label")).toContain(
+            "wary, revised",
+        );
+        expect(positions()).toEqual(arranged);
+        chooseMinShifts(1);
+        expect(positions()).toEqual(arranged);
+        // Drawing the edges measures a few distances; the simulation measures thousands over its 180 ticks.
+        expect(hypot.mock.calls.length).toBeLessThan(180);
+        hypot.mockRestore();
+
+        toggleOnlyCharacters();
+        expect(Object.keys(positions())).toEqual(["alice", "kael", "mina"]);
+        toggleOnlyCharacters();
+        expect(positions()).toEqual(fitted);
+
+        arrange();
+        expect(positions()).toEqual(arranged);
+        pressButton(text.rearrange);
+        expect(positions()).toEqual(fitted);
+    });
+
+    it("highlights a hovered edge's two ends and lists a page's visible counterparties newest first", () => {
+        const refresh = show(betweenPages.toReversed());
+        const edge = element('[data-relationship-edge=\'["kael","alice"]\']');
+        pointer(edge, "pointerenter");
+        expect(nodeAttributes("opacity")).toEqual({ alice: "1", kael: "1", guild: "0.15", mina: "0.15" });
+        pointer(edge, "pointerleave");
+        expect(nodeAttributes("opacity")).toEqual({ alice: "1", kael: "1", guild: "1", mina: "1" });
+
+        const select = (id: string) => {
+            const node = element(`[data-relationship-node="${id}"]`);
+            pointer(node, "pointerdown");
+            pointer(node, "pointerup");
+        };
+        const counterparties = () =>
+            [...target.querySelectorAll("[data-memory-relationship-node-shifts] button")].map((button) =>
+                button.textContent?.replace(/\s+/g, " ").trim(),
+            );
+        const { shiftCount } = text;
+        select("guild");
+        expect(counterparties()).toEqual([`Alice · ${shiftCount(1)} ←`]);
+        select("alice");
+        expect(counterparties()).toEqual([
+            `Kael · ${shiftCount(3)} ↔`,
+            `Dawn Guild · ${shiftCount(1)} →`,
+            `Mina · ${shiftCount(1)} ←`,
+        ]);
+        toggleOnlyCharacters();
+        expect(counterparties()).toEqual([`Kael · ${shiftCount(3)} ↔`, `Mina · ${shiftCount(1)} ←`]);
+
+        refresh([
+            ...betweenPages,
+            {
+                id: "e4",
+                title: "Farewell",
+                sourceIndex: 20,
+                storyTime: "Day 4",
+                grade: 3,
+                shifts: [{ from: "mina", to: "alice", direction: "grateful", note: "Waved from the pier" }],
+            },
+        ]);
+        expect(counterparties()).toEqual([`Mina · ${shiftCount(2)} ←`, `Kael · ${shiftCount(3)} ↔`]);
     });
 });

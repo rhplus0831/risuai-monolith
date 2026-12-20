@@ -1,6 +1,7 @@
 <script lang="ts">
     import { LockIcon } from "@lucide/svelte";
     import { language } from "src/lang";
+    import Button from "src/lib/UI/GUI/Button.svelte";
     import SegmentedControl from "src/lib/UI/GUI/SegmentedControl.svelte";
     import type { MemoryFact, MemoryFactHolder, MemoryPage } from "../../../../shared/structuredMemory.ts";
 
@@ -8,13 +9,19 @@
         facts,
         characters,
         stageIds,
+        resetKey,
         onSelectFact,
     }: {
         facts: readonly MemoryFact[];
         characters: readonly Pick<MemoryPage, "id" | "title">[];
         stageIds: ReadonlySet<string>;
+        /** Identifies the filters behind `facts`: a new value shows the first rows again, a data refresh does not. */
+        resetKey: string;
         onSelectFact: (id: string) => void;
     } = $props();
+
+    /** The rows the table renders at once, each with a cell per character; the rest wait behind "show more". */
+    const MATRIX_ROWS_AT_ONCE = 50;
 
     const text = language.structuredMemory.facts;
     type Scope = keyof typeof text.matrix.scopes;
@@ -23,6 +30,12 @@
         { value: "all", label: text.matrix.scopes.all },
     ];
     let scope = $state<Scope>("relevant");
+    // "Show more" assigns over the derived value until the filters or the scope change.
+    let shown = $derived.by(() => {
+        resetKey;
+        scope;
+        return MATRIX_ROWS_AT_ONCE;
+    });
 
     const columns = $derived.by(() => {
         if (scope === "all") return characters;
@@ -113,7 +126,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {#each facts as fact (fact.id)}
+                    {#each facts.slice(0, shown) as fact (fact.id)}
                         {@const holders = holderStances(fact)}
                         <tr>
                             <th
@@ -154,5 +167,10 @@
                 </tbody>
             </table>
         </div>
+        {#if facts.length > shown}
+            <Button size="sm" styled="outlined" className="self-start" onclick={() => (shown += MATRIX_ROWS_AT_ONCE)}
+                >{language.structuredMemory.panel.showMore(facts.length - shown)}</Button
+            >
+        {/if}
     {/if}
 </div>
