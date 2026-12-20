@@ -42,6 +42,8 @@ import { selectCharacter, selection, selectModelPreset, selectPreset } from "src
 import { chatBinding, chatBindingPatch } from "src/ts/storage/chatBinding.svelte";
 import { acceptRemoteChat, chatEntry, selectChat } from "src/ts/storage/chatStore.svelte";
 import { language } from "src/lang";
+import { downloadFile } from "src/ts/globalApi.svelte";
+import * as presetStore from "src/ts/storage/presets.svelte";
 import Botpreset from "./botpreset.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
@@ -181,6 +183,68 @@ describe("the prompt preset list", () => {
         flushSync();
         expect(activePreset.id).toBe("p2");
         expect(activeModelPreset.id).toBe("m1");
+    });
+});
+
+// The row is a button, so an action's key event that kept its default action would activate the row too.
+// happy-dom has no such native activation: `defaultPrevented` stands for it.
+describe("the keyboard on a prompt preset's row actions", () => {
+    type List = ReturnType<typeof render>;
+    const actions: { action: string; icon: string; ranOnce: (list: List) => void | Promise<void> }[] = [
+        {
+            action: "compare",
+            icon: "git-compare",
+            // A second run would drop the pick again.
+            ranOnce: (list) =>
+                expect(
+                    list.icon(list.rowNamed("Prompt Two"), "git-compare")!.classList.contains("text-green-500"),
+                ).toBe(true),
+        },
+        {
+            action: "copy",
+            icon: "copy",
+            ranOnce: () =>
+                expect(settings.presets.map((preset) => preset.name)).toEqual([
+                    "Prompt One",
+                    "Prompt Two",
+                    "Prompt Two Copy",
+                ]),
+        },
+        {
+            action: "share",
+            icon: "share-2",
+            ranOnce: async () => {
+                await Promise.all(vi.mocked(presetStore.downloadPreset).mock.results.map(({ value }) => value));
+                expect(downloadFile).toHaveBeenCalledExactlyOnceWith("Prompt Two_preset.risup", expect.anything());
+            },
+        },
+        {
+            action: "delete",
+            icon: "trash",
+            ranOnce: async () => {
+                await settle();
+                expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(`${language.removeConfirm}Prompt Two`);
+                expect(settings.presets.map((preset) => preset.id)).toEqual(["p1"]);
+            },
+        },
+    ];
+    const cases = actions.flatMap((entry) => [
+        { ...entry, keyName: "Enter", key: "Enter" },
+        { ...entry, keyName: "Space", key: " " },
+    ]);
+
+    it.each(cases)("$keyName runs $action once without activating the row", async ({ icon, key, ranOnce }) => {
+        vi.spyOn(presetStore, "downloadPreset");
+        mocks.confirm.mockResolvedValueOnce(true);
+        const list = render("prompt");
+        const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        list.icon(list.rowNamed("Prompt Two"), icon)!.dispatchEvent(press);
+        flushSync();
+
+        await ranOnce(list);
+        expect(press.defaultPrevented).toBe(true);
+        expect(selection.presetId).toBe("p1");
+        expect(list.close).not.toHaveBeenCalled();
     });
 });
 

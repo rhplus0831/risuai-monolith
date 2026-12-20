@@ -283,6 +283,17 @@
         return last ? { index, after: true } : { index: index + 1, after: false };
     }
 
+    /**
+     * Enter and Space run a row action. The actions sit inside the row's button, which the key's default
+     * action would activate too, selecting the preset and closing the list.
+     */
+    function activateRowAction(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.click();
+    }
+
     function markDropTarget(e: DragEvent, target: DropTarget) {
         if (!isPresetDrag(e)) return;
         e.preventDefault();
@@ -480,13 +491,7 @@
                                     e.stopPropagation();
                                     void moveListedToFolder(preset.id);
                                 }}
-                                onkeydown={(e) => {
-                                    if (e.key === "Enter" || e.key === " ") {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        e.currentTarget.click();
-                                    }
-                                }}
+                                onkeydown={activateRowAction}
                             >
                                 <FolderInputIcon size={18} />
                             </div>
@@ -502,11 +507,7 @@
                                     e.stopPropagation();
                                     handleDiffMode(preset.id);
                                 }}
-                                onkeydown={(e) => {
-                                    if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
-                                        e.currentTarget.click();
-                                    }
-                                }}
+                                onkeydown={activateRowAction}
                             >
                                 <GitCompare size={18} />
                             </div>
@@ -519,11 +520,7 @@
                                 e.stopPropagation();
                                 copyListed(preset.id);
                             }}
-                            onkeydown={(e) => {
-                                if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
-                                    e.currentTarget.click();
-                                }
-                            }}
+                            onkeydown={activateRowAction}
                         >
                             <CopyIcon size={18} />
                         </div>
@@ -541,16 +538,7 @@
                                     e.stopPropagation();
                                     setArchived(preset.id, preset.archived !== true);
                                 }}
-                                onkeydown={(e) => {
-                                    if (
-                                        (e.key === "Enter" || e.key === " ") &&
-                                        e.currentTarget instanceof HTMLElement
-                                    ) {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        e.currentTarget.click();
-                                    }
-                                }}
+                                onkeydown={activateRowAction}
                             >
                                 {#if preset.archived === true}
                                     <ArchiveRestoreIcon size={18} />
@@ -566,11 +554,7 @@
                                     e.stopPropagation();
                                     downloadPreset(preset.id);
                                 }}
-                                onkeydown={(e) => {
-                                    if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
-                                        e.currentTarget.click();
-                                    }
-                                }}
+                                onkeydown={activateRowAction}
                             >
                                 <Share2Icon size={18} />
                             </div>
@@ -583,11 +567,7 @@
                                 e.stopPropagation();
                                 await removeListed(preset.id, preset.name);
                             }}
-                            onkeydown={(e) => {
-                                if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
-                                    e.currentTarget.click();
-                                }
-                            }}
+                            onkeydown={activateRowAction}
                         >
                             <TrashIcon size={18} />
                         </div>

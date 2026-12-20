@@ -140,6 +140,15 @@ describe("the Translation page's stored-translation items", () => {
 });
 
 describe("translation cache import", () => {
+    /** Clicks the import button and answers its file picker. */
+    function importFile(text: string, name: string) {
+        const pending = Promise.resolve(item("lang.importCache").options!.onClick!());
+        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+        Object.defineProperty(input, "files", { value: [new File([text], name)] });
+        input.dispatchEvent(new Event("change"));
+        return { pending, input };
+    }
+
     it.each([
         { name: "translation_cache.json", approved: false },
         { name: "Cache.Json", approved: true },
@@ -156,11 +165,7 @@ describe("translation cache import", () => {
             });
         vi.mocked(importLLMCacheFromJSON).mockClear().mockResolvedValue({ count: 1, failed: 0 });
         const cache = { greeting: "Hello" };
-        const pending = Promise.resolve(item("lang.importCache").options!.onClick!());
-        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
-        const file = new File([JSON.stringify(cache)], name);
-        Object.defineProperty(input, "files", { value: [file] });
-        input.dispatchEvent(new Event("change"));
+        const { pending, input } = importFile(JSON.stringify(cache), name);
         try {
             expect(await Promise.race([asked.promise.then(() => "confirm"), pending.then(() => "finished")])).toBe(
                 "confirm",
@@ -175,6 +180,20 @@ describe("translation cache import", () => {
         if (approved) expect(importLLMCacheFromJSON).toHaveBeenCalledExactlyOnceWith(cache);
         else expect(importLLMCacheFromJSON).not.toHaveBeenCalled();
         expect(alertError).not.toHaveBeenCalled();
+    });
+
+    it.each(["null", "[]"])("refuses a file that holds %s instead of an object", async (text) => {
+        initializeRecords({ ui: { allowAllExtentionFiles: false } });
+        onTestFinished(resetRecords);
+        onTestFinished(() => void vi.mocked(alertError).mockClear());
+        vi.mocked(alertConfirm).mockClear();
+        vi.mocked(importLLMCacheFromJSON).mockClear();
+
+        await importFile(text, "cache.json").pending;
+
+        expect(alertError).toHaveBeenCalledExactlyOnceWith("Invalid JSON format");
+        expect(alertConfirm).not.toHaveBeenCalled();
+        expect(importLLMCacheFromJSON).not.toHaveBeenCalled();
     });
 });
 

@@ -100,7 +100,7 @@ export const languageChineseTraditional = {
             "在對話中顯示的額外資源。\n\n - 使用 `{{raw::<asset name>}}` 取得資源路徑。\n - 使用 `{{image::<asset name>}}` 顯示圖片。\n - 使用 `{{video::<asset name>}}` 顯示影片。\n - 使用 `{{audio::<asset name>}}` 播放音訊。\n    - 建議放在背景 HTML 中",
         replaceGlobalNote: "此欄位不為空時，會以此內容取代目前的全域備註",
         backgroundHTML:
-            "會插入對話畫面背景的 Markdown／HTML 內容。\n\n也可搭配額外資源，例如使用 `{{audio::<asset name}}` 播放背景音樂。" +
+            "會插入對話畫面背景的 Markdown／HTML 內容。\n\n也可搭配額外資源，例如使用 `{{audio::<asset name>}}` 播放背景音樂。" +
             "\n\n另外還可使用：" +
             "\n - `{{bg::<asset name>}}`：將指定資源顯示為背景圖片",
         additionalText:

@@ -49,11 +49,17 @@
 
     async function uploadImage(slot: keyof typeof uploadTokens, apply: (assetId: string) => void) {
         const token = ++uploadTokens[slot];
-        const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
-        if (!img || !mounted || token !== uploadTokens[slot]) return;
-
-        const assetId = await saveAsset(img.data);
-        if (!mounted || token !== uploadTokens[slot]) return;
+        const isCurrent = () => mounted && token === uploadTokens[slot];
+        let assetId: string;
+        try {
+            const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
+            if (!img || !isCurrent()) return;
+            assetId = await saveAsset(img.data);
+        } catch (error) {
+            if (isCurrent()) alertError(error instanceof Error ? error : String(error));
+            return;
+        }
+        if (!isCurrent()) return;
 
         // Clear any inline copy from a previous upload in the same write as the new asset ID.
         batchRecordWrites(() => apply(assetId));

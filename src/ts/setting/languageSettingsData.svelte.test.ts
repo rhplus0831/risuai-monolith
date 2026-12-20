@@ -27,7 +27,12 @@ vi.mock("src/lang", () => ({
     },
 }));
 
+import { languageChinese } from "src/lang/cn";
+import { languageGerman } from "src/lang/de";
 import { languageEnglish } from "src/lang/en";
+import { languageSpanish } from "src/lang/es";
+import { languageVietnamese } from "src/lang/vi";
+import { languageChineseTraditional } from "src/lang/zh-Hant";
 import { langState, languageSettingsItems } from "./languageSettingsData.svelte";
 import { getSettingValue, setSettingValue } from "./utils";
 
@@ -232,4 +237,52 @@ describe("UI language changes", () => {
             }
         },
     );
+});
+
+describe("Vietnamese inlay asset counts", () => {
+    it.each(["inlayDeleteMultipleConfirm", "inlayTotalAssets"] as const)("%s shows the bare number", (key) => {
+        const text = languageVietnamese.playground[key];
+        expect(text).toContain("{count}");
+        // `PlaygroundInlayExplorer.svelte` fills the count this way.
+        expect(text.replace("{count}", "3")).not.toMatch(/[${}]/);
+    });
+});
+
+// Users copy these tokens from the help into a prompt or a card, where a misspelled one does nothing.
+describe("tokens in translated help texts", () => {
+    const tokens = (text: string) => [...new Set(text.match(/\{\{.+?\}\}/g) ?? [])].sort();
+
+    it.each([
+        ["de", languageGerman],
+        ["es", languageSpanish],
+        ["vi", languageVietnamese],
+    ] as const)("%s names the translator prompt's content slot", (_code, locale) => {
+        expect(languageEnglish.help.translatorPrompt).toContain("{{slot::content}}");
+        expect(locale.help.translatorPrompt).toContain("{{slot::content}}");
+    });
+
+    it("es shows the example messages with the tokens English uses", () => {
+        expect(tokens(languageSpanish.help.exampleMessage)).toEqual(["{{char}}", "{{user}}"]);
+        expect(tokens(languageEnglish.help.exampleMessage)).toEqual(["{{char}}", "{{user}}"]);
+    });
+
+    it.each([
+        ["cn", languageChinese],
+        ["de", languageGerman],
+        ["es", languageSpanish],
+        ["vi", languageVietnamese],
+        ["zh-Hant", languageChineseTraditional],
+    ] as const)("%s closes the background HTML's audio token", (_code, locale) => {
+        const audio = tokens(locale.help.backgroundHTML).filter((token) => token.startsWith("{{audio"));
+        expect(audio).toEqual([expect.stringMatching(/^\{\{audio::<[^<>{}]+>\}\}$/)]);
+    });
+
+    it.each([
+        ["de", languageGerman],
+        ["vi", languageVietnamese],
+    ] as const)("%s names the image prompt's slot without broken emphasis", (_code, locale) => {
+        expect(tokens(locale.help.imggen)).toEqual(tokens(languageEnglish.help.imggen));
+        expect(tokens(locale.help.imggen)).toEqual(["{{slot}}"]);
+        expect(locale.help.imggen).not.toContain("***");
+    });
 });

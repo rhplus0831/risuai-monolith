@@ -19,7 +19,8 @@ vi.mock("src/ts/tokenizer", async (importOriginal) => ({
 import { language } from "src/lang";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { applyServerGeneration, endServerJob, initializeChats } from "src/ts/storage/chatStore.svelte";
-import { activeMainProfile, activePreset } from "src/ts/storage/settingsViews.svelte";
+import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+import { activeMainProfile, activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { getCharToken, tokenCountInput, tokenizeAccurate } from "src/ts/tokenizer";
 import MemorySettings from "./MemorySettings.svelte";
@@ -214,5 +215,49 @@ describe("the HypaV3 max memory estimate", () => {
         await estimate(target);
         expect(getCharToken).toHaveBeenCalledTimes(1);
         expect(vi.mocked(getCharToken).mock.calls[0][0]).toMatchObject({ chaId: "c" });
+    });
+
+    it.each([
+        {
+            source: "the character's lore budget",
+            loreSettings: { tokenBudget: 500 },
+            before: "0.53",
+            edit: () => (effectiveCharacter()!.loreSettings!.tokenBudget = 800),
+            after: "0.38",
+        },
+        {
+            source: "the global lore budget",
+            loreSettings: undefined,
+            before: "0.38",
+            edit: () => (settings.providers.loreBookToken = 500),
+            after: "0.53",
+        },
+        {
+            source: "the preset's maximum response",
+            loreSettings: { tokenBudget: 500 },
+            before: "0.53",
+            edit: () => (activePreset.maxResponse = 200),
+            after: "0.38",
+        },
+    ])("follows an edit of $source", async ({ loreSettings, before, edit, after }) => {
+        const chats = [{ id: "k", name: "K", note: "", localLore: [], message: [] }];
+        const target = render([{ chaId: "c", type: "character", name: "C", chatPage: 0, loreSettings, chats }]);
+        initializeChats();
+        selectCharacter("c");
+        activeMainProfile.maxContext = 2000;
+        vi.mocked(getCharToken).mockResolvedValue({ persistant: 40, dynamic: 1000 });
+        open(target);
+        // From 2,000 tokens reserve 100 for the template, 40 persistent, the lore budget and three replies.
+        expect(await estimate(target)).toBe(before);
+        edit();
+        flushSync();
+        expect(await estimate(target)).toBe(after);
+    });
+
+    it("is 0 for a negative max context", async () => {
+        const target = render([]);
+        activeMainProfile.maxContext = -100;
+        open(target);
+        expect(await estimate(target)).toBe("0");
     });
 });

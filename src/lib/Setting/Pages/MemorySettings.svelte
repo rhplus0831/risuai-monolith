@@ -182,21 +182,20 @@
 
     /**
      * The room the max context leaves for the memory once the prompt template, the character, its lore
-     * budget, and three replies are taken out, as a ratio of the max context.
+     * budget, and three replies are taken out, as a ratio of the max context; 0 without a usable max context.
      */
     async function estimateMaxMemoryRatio(): Promise<number> {
+        if (!hypaMaxContextUsable) return 0;
+        // The `{#await}` block tracks only what is read before the first `await`, so every setting the
+        // estimate must follow is read here.
         const maxContext = hypaMaxContext;
-        const promptTemplateToken = await estimateTemplateTokens();
         const char = currentCharacter;
-        const charToken = char ? await getCharToken(char) : { persistant: 0, dynamic: 0 };
         const maxLoreToken = char?.loreSettings?.tokenBudget ?? settings.providers.loreBookToken;
         const maxResponse = activePreset.maxResponse;
+        const promptTemplateToken = await estimateTemplateTokens();
+        const charToken = char ? await getCharToken(char) : { persistant: 0, dynamic: 0 };
         const requiredToken =
             promptTemplateToken + charToken.persistant + Math.min(charToken.dynamic, maxLoreToken) + maxResponse * 3;
-
-        if (maxContext === 0) {
-            return 0;
-        }
 
         const maxMemoryRatio = Math.max((maxContext - requiredToken) / maxContext, 0);
 

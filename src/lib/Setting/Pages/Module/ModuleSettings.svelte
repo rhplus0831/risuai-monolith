@@ -21,7 +21,7 @@
     } from "@lucide/svelte";
     import { v4 } from "uuid";
     import { tooltip } from "src/ts/gui/tooltip";
-    import { alertConfirm, alertInput, alertNormal, alertSelect, type alertData } from "src/ts/alert";
+    import { alertConfirm, alertError, alertInput, alertNormal, alertSelect, type alertData } from "src/ts/alert";
     import { alertStore } from "src/ts/stores.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import { prepareQuery } from "src/ts/util/koreanSearch";
@@ -184,18 +184,24 @@
                     <span class="text-lg">{rmodule.name}</span>
                     <div class="grow flex justify-end">
                         {#if charConversionMode}
-                            <button
-                                class="cursor-pointer text-violet-500 mr-2"
-                                onclick={async (e) => {
-                                    e.stopPropagation();
-                                    const module = settings.modules.find((v) => v.id === rmodule.id);
-                                    const char = convertModuleToCharacter(module);
-                                    addCharacter(char);
-                                    alertNormal(language.successfullyConverted);
-                                }}
-                            >
-                                <UserIcon size={18} />
-                            </button>
+                            {#if !rmodule.mcp}
+                                <button
+                                    class="cursor-pointer text-violet-500 mr-2"
+                                    onclick={async (e) => {
+                                        e.stopPropagation();
+                                        const module = settings.modules.find((v) => v.id === rmodule.id);
+                                        try {
+                                            addCharacter(convertModuleToCharacter(module));
+                                        } catch (error) {
+                                            alertError(error instanceof Error ? error : String(error));
+                                            return;
+                                        }
+                                        alertNormal(language.successfullyConverted);
+                                    }}
+                                >
+                                    <UserIcon size={18} />
+                                </button>
+                            {/if}
                         {:else}
                             <button
                                 class={settings.enabledModules.includes(rmodule.id)

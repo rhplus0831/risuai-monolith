@@ -41,6 +41,8 @@ const initial: Lora[] = [{ path: "owner/initial", scale: 1 }];
 const remoteA: Lora[] = [{ path: "owner/remote-a", scale: 0.5 }];
 const remoteB: Lora[] = [{ path: "owner/remote-b", scale: 1.5 }];
 const mounted: ReturnType<typeof mount>[] = [];
+/** Runs every promise continuation that is ready; nothing here waits on a timer. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const writes = vi.fn<(loras: Lora[] | undefined) => void>();
 const saved = () => {
     const loras = settings.secrets.wavespeedImage.loras;
@@ -524,8 +526,9 @@ describe("reference image uploads", () => {
     };
     function heldSave() {
         let finish!: (asset: string) => void;
-        const answer = new Promise<string>((resolve) => (finish = resolve));
-        return { answer, finish };
+        let fail!: (error: Error) => void;
+        const answer = new Promise<string>((resolve, reject) => ([finish, fail] = [resolve, reject]));
+        return { answer, finish, fail };
     }
     async function waveSpeed() {
         Object.assign(settings.secrets.wavespeedImage, {
@@ -540,6 +543,7 @@ describe("reference image uploads", () => {
     }
 
     beforeEach(() => {
+        vi.mocked(alertError).mockClear();
         vi.spyOn(globalApi, "getFileSrc").mockImplementation(async (path) => "/" + path);
         // The reference tiles read a thumbnail variant; these cases follow which upload it shows, not its size.
         vi.spyOn(globalApi, "getThumbSrc").mockImplementation(async (path) => "/" + path);
@@ -674,6 +678,56 @@ describe("reference image uploads", () => {
         expect(settings.memoryTranslateMedia.NAIImgConfig[bytes]).toBeUndefined();
         expect(preview(target)).toBeNull();
     });
+
+    // A rejection nobody handles also fails these cases: Vitest fails the run on it.
+    it("shows a failed WaveSpeed save and keeps the saved reference", async () => {
+        const { target } = await waveSpeed();
+        const failure = new Error("Storage is full");
+        chooseImages(1);
+        vi.spyOn(globalApi, "saveAsset").mockRejectedValueOnce(failure);
+        upload(target).click();
+        await settle();
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(failure);
+        expect(settings.secrets.wavespeedImage).toMatchObject({
+            reference_image: "assets/current.png",
+            reference_base64image: "AA==",
+        });
+    });
+
+    it.each(["a newer upload replaced it", "the page closed"])(
+        "shows nothing for a failed save once %s",
+        async (end) => {
+            const { target } = await waveSpeed();
+            const stale = heldSave();
+            const newer = heldSave();
+            chooseImages(1, 2);
+            const save = vi
+                .spyOn(globalApi, "saveAsset")
+                .mockReturnValueOnce(stale.answer)
+                .mockReturnValueOnce(newer.answer);
+            upload(target).click();
+            await tick();
+            expect(save).toHaveBeenCalledOnce();
+
+            const closed = end === "the page closed";
+            if (closed) {
+                await unmount(mounted.pop()!);
+            } else {
+                upload(target).click();
+                await tick();
+                expect(save).toHaveBeenCalledTimes(2);
+            }
+            stale.fail(new Error("Storage is full"));
+            await settle();
+            expect(alertError).not.toHaveBeenCalled();
+
+            newer.finish("assets/newer.png");
+            await settle();
+            expect(settings.secrets.wavespeedImage.reference_image).toBe(
+                closed ? "assets/current.png" : "assets/newer.png",
+            );
+        },
+    );
 });
 
 describe("reference image preview thumbnails", () => {

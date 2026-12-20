@@ -314,7 +314,7 @@ export const translationSettingsItems: SettingItem[] = [
                     }
                     const text = await files[0].text();
                     const data = JSON.parse(text);
-                    if (typeof data !== "object" || Array.isArray(data)) {
+                    if (data === null || typeof data !== "object" || Array.isArray(data)) {
                         alertError("Invalid JSON format");
                         return;
                     }

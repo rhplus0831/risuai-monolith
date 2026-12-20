@@ -304,6 +304,21 @@
     if (window.innerWidth >= 900 && $SettingsMenuIndex === -1) {
         $SettingsMenuIndex = MODEL_SETTINGS_MENU;
     }
+
+    /** From this width the list and the page show together. Matches `WIDE_SETTINGS_WIDTH` in `src/ts/router/router.svelte.ts`. */
+    const WIDE_LAYOUT_WIDTH = 700;
+    let windowWidth = $state(window.innerWidth);
+    const isWide = $derived(windowWidth >= WIDE_LAYOUT_WIDTH);
+
+    function onWindowResize() {
+        windowWidth = window.innerWidth;
+        // The router's `normalize()` applies the same rule, but runs only after a store change, which a
+        // resize is not: without a page here the page pane would stay blank.
+        if (isWide && $SettingsMenuIndex === -1) {
+            $SettingsMenuIndex = MODEL_SETTINGS_MENU;
+        }
+    }
+
     const page = $derived(pages[$SettingsMenuIndex]);
     const Page = $derived(page?.component);
     const PromptPresets = $derived(page === promptPresets ? promptPresets.component : undefined);
@@ -312,14 +327,16 @@
     const onGoBack = () => ($SettingsMenuIndex = PROMPT_SETTINGS_MENU);
 </script>
 
+<svelte:window onresize={onWindowResize} />
+
 <div class="h-full w-full flex justify-center rs-setting-cont setting-bg">
     <div class="h-full max-w-(--breakpoint-lg) w-full flex relative rs-setting-cont-2">
-        {#if window.innerWidth >= 700 || $SettingsMenuIndex === -1}
+        {#if isWide || $SettingsMenuIndex === -1}
             <div
                 class="flex h-full flex-col p-4 pt-8 gap-2 overflow-y-auto relative rs-setting-cont-3 shrink-0 bg-darkbg"
-                class:w-full={window.innerWidth < 700}
+                class:w-full={!isWide}
             >
-                <div class="flex flex-col gap-2" class:w-56={window.innerWidth >= 700}>
+                <div class="flex flex-col gap-2" class:w-56={isWide}>
                     <input
                         type="search"
                         class="w-full rounded-md border border-darkborderc bg-transparent px-2 py-1 text-sm text-textcolor shadow-xs transition-colors duration-200 focus:border-borderc focus:outline-hidden focus:ring-2 focus:ring-borderc"
@@ -393,7 +410,7 @@
                     </div>
                 {/each}
 
-                {#if window.innerWidth < 700}
+                {#if !isWide}
                     <button
                         class="absolute top-2 right-2 hover:text-green-500 text-textcolor"
                         onclick={() => {
@@ -405,7 +422,7 @@
                 {/if}
             </div>
         {/if}
-        {#if window.innerWidth >= 700 || $SettingsMenuIndex !== -1}
+        {#if isWide || $SettingsMenuIndex !== -1}
             <!-- Keyed by the jump version too (never by the pending jump), so a jump remounts its page. -->
             {#key `${$SettingsMenuIndex}:${jumpVersion()}`}
                 {#if Page}
@@ -433,7 +450,7 @@
             <button
                 class="absolute top-2 right-2 hover:text-green-500 text-textcolor"
                 onclick={() => {
-                    if (window.innerWidth >= 700) {
+                    if (isWide) {
                         settingsOpen.set(false);
                     } else {
                         $SettingsMenuIndex = -1;

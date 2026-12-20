@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { get } from "svelte/store";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `SettingsSections` renders an ordinary section as a named region (`section` labelled by its `h3`), a
 // collapsible one as a closed accordion with its badge, and nothing for a section whose items all hide by
-// their conditions.
+// their conditions. The last block mounts the `Settings.svelte` shell around two stand-in pages.
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -28,6 +29,10 @@ vi.mock(import("./Pages/Storage/StorageCleanup.svelte"), (load) => {
     return load();
 });
 
+// The shell's pages: the responsive layout needs to know only which one shows.
+vi.mock("./Pages/ModelSettings.svelte", () => ({ default: (anchor: ChildNode) => anchor.before("Model page") }));
+vi.mock("./Pages/HotkeySettings.svelte", () => ({ default: (anchor: ChildNode) => anchor.before("Hotkey page") }));
+
 import * as models from "src/ts/model/modellist";
 import { language } from "src/lang";
 import type { SettingHit } from "src/ts/setting/searchIndex";
@@ -43,7 +48,7 @@ import type { SettingItem, SettingSection } from "src/ts/setting/types";
 import type { Database } from "src/ts/storage/database.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
+import { MODEL_SETTINGS_MENU, SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
 import SettingsSections from "./SettingsSections.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
@@ -286,4 +291,87 @@ it("renders DeepL and DeepLX translation credential items as masked inputs that 
     } finally {
         llmSecretState.queue.splice(0);
     }
+});
+
+describe("the settings shell's layout", () => {
+    const HOTKEY_MENU = 15;
+    // Loaded here, so that the sections above run without the shell's module graph.
+    let Settings: typeof import("./Settings.svelte").default;
+    let initialWidth: number;
+
+    beforeAll(async () => {
+        Settings = (await import("./Settings.svelte")).default;
+    });
+
+    beforeEach(() => {
+        initialWidth = window.innerWidth;
+        settingsOpen.set(true);
+    });
+
+    afterEach(() => {
+        settingsOpen.set(false);
+        SettingsMenuIndex.set(-1);
+        window.innerWidth = initialWidth;
+    });
+
+    async function settlePage() {
+        flushSync();
+        await vi.dynamicImportSettled();
+        flushSync();
+    }
+
+    async function open(width: number, menu: number) {
+        window.innerWidth = width;
+        SettingsMenuIndex.set(menu);
+        const target = document.createElement("div");
+        document.body.append(target);
+        mounted.push(mount(Settings, { target }));
+        await settlePage();
+        return {
+            async resize(width: number) {
+                window.innerWidth = width;
+                window.dispatchEvent(new Event("resize"));
+                await settlePage();
+            },
+            listShown: () => target.querySelector('input[type="search"]') !== null,
+            pageShown: () => target.textContent?.match(/(Model|Hotkey) page/)?.[0] ?? null,
+            close() {
+                const buttons = target.querySelectorAll("button:has(.lucide-circle-x)");
+                expect(buttons).toHaveLength(1);
+                (buttons[0] as HTMLButtonElement).click();
+                flushSync();
+            },
+        };
+    }
+
+    it("separates the list and the page once the window narrows below 700 px, and close returns to the list", async () => {
+        const shell = await open(1024, HOTKEY_MENU);
+        expect([shell.listShown(), shell.pageShown()]).toEqual([true, "Hotkey page"]);
+
+        await shell.resize(699);
+        expect([shell.listShown(), shell.pageShown()]).toEqual([false, "Hotkey page"]);
+        shell.close();
+        expect([shell.listShown(), shell.pageShown()]).toEqual([true, null]);
+        expect(get(settingsOpen)).toBe(true);
+    });
+
+    it("shows the list beside the open page once the window widens to 700 px, and close closes the settings", async () => {
+        const shell = await open(699, HOTKEY_MENU);
+        expect([shell.listShown(), shell.pageShown()]).toEqual([false, "Hotkey page"]);
+
+        await shell.resize(700);
+        expect([shell.listShown(), shell.pageShown()]).toEqual([true, "Hotkey page"]);
+        shell.close();
+        expect(get(settingsOpen)).toBe(false);
+        expect(get(SettingsMenuIndex)).toBe(HOTKEY_MENU);
+    });
+
+    it("opens the Model page when the window widens to 700 px with only the list showing", async () => {
+        const shell = await open(699, -1);
+        expect([shell.listShown(), shell.pageShown()]).toEqual([true, null]);
+
+        await shell.resize(700);
+        expect(get(SettingsMenuIndex)).toBe(MODEL_SETTINGS_MENU);
+        expect([shell.listShown(), shell.pageShown()]).toEqual([true, "Model page"]);
+    });
 });

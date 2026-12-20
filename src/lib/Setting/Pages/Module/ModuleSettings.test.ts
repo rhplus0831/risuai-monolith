@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-import { alertConfirm, alertSelect } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal, alertSelect } from "src/ts/alert";
 import { language } from "src/lang";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
+import { characterList } from "src/ts/storage/characterStore.svelte";
+import * as interchangeability from "src/ts/interchangeability";
 import ModuleSettings from "./ModuleSettings.svelte";
 import * as modules from "src/ts/process/modules";
 
@@ -234,4 +236,53 @@ it("returns to the catalog without writing when the edited module is deleted", (
         { id: "after", name: "After" },
     ]);
     expect(settings.modules.map((module) => module.description)).toEqual(["keep before", "keep after"]);
+});
+
+describe("character conversion", () => {
+    function openConversion() {
+        vi.mocked(alertError).mockClear();
+        vi.mocked(alertNormal).mockClear();
+        installFlatDatabase({
+            characters: [],
+            enabledModules: [],
+            modules: [
+                { id: "plain", name: "Plain", description: "" },
+                { id: "mcp", name: "Tools", description: "", mcp: { url: "https://mcp.example/" } },
+            ],
+        });
+        target = document.createElement("div");
+        document.body.append(target);
+        instance = mount(ModuleSettings, { target });
+        flushSync();
+        // The list's rows have no such icon yet: this is the bottom bar's switch.
+        target.querySelector<HTMLButtonElement>("button:has(.lucide-user)")!.click();
+        flushSync();
+        return (name: string) =>
+            [...target.querySelectorAll("span.text-lg")]
+                .find((span) => span.textContent === name)!
+                .parentElement!.querySelector<HTMLButtonElement>("button:has(.lucide-user)");
+    }
+
+    it("converts an ordinary module and offers no conversion for an MCP module", () => {
+        const convertButton = openConversion();
+        expect(convertButton("Tools")).toBeNull();
+
+        convertButton("Plain")!.click();
+        expect(characterList().map((character) => character.name)).toEqual(["Plain"]);
+        expect(alertNormal).toHaveBeenCalledExactlyOnceWith(language.successfullyConverted);
+        expect(alertError).not.toHaveBeenCalled();
+    });
+
+    it("shows a conversion failure and adds no character", () => {
+        const convertButton = openConversion();
+        const failure = new Error("Unreadable lorebook");
+        vi.spyOn(interchangeability, "convertModuleToCharacter").mockImplementationOnce(() => {
+            throw failure;
+        });
+
+        convertButton("Plain")!.click();
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(failure);
+        expect(characterList()).toHaveLength(0);
+        expect(alertNormal).not.toHaveBeenCalled();
+    });
 });
