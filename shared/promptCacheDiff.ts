@@ -37,7 +37,10 @@ export interface AlignedSegmentRow {
     status: SegmentCacheStatus;
     baseline?: PromptSegment;
     target?: PromptSegment;
-    /** 0-based index in `targetSegments`, or null for `trimmed` baseline-only rows. */
+    /**
+     * 0-based index in `targetSegments`, or null for baseline-only rows (`trimmed`, or a `first_break` whose
+     * baseline segment has no target counterpart). A paired row's two indices differ after trimmed turns.
+     */
     targetIndex: number | null;
     /** 0-based index in `baselineSegments`, or null for `appended` target-only rows. */
     baselineIndex: number | null;
@@ -523,22 +526,36 @@ function firstCharAndLineDiff(a: string, b: string): { offset: number; line: num
     return { offset, line };
 }
 
+interface LeadingTurnTrim {
+    /** Number of conversation turns dropped from the front. */
+    trimmedTurns: number;
+    /** Index in `baseline` of the first turn that survived. */
+    survivorIndex: number;
+}
+
 /**
- * Checks whether the target's conversation turns (`kind === "turn"`) start with a shifted suffix
- * of the baseline's conversation turns (classic sliding-window context trimming).
+ * Checks whether the prefix diverges at `fromIndex` because the target's conversation turns
+ * (`kind === "turn"`) start with a shifted suffix of the baseline's conversation turns (classic
+ * sliding-window context trimming). Only turns are compared, so `system`/`developer` messages
+ * between them do not hide the shift.
+ *
+ * Both segments at `fromIndex` must be turns. When the model line, tools or a system segment
+ * diverges first, that segment is what invalidates the cache, whether or not turns were dropped too.
  */
 function detectLeadingTurnTrim(
     baseline: readonly PromptSegment[],
     target: readonly PromptSegment[],
     fromIndex: number,
-): number {
-    const bTurnStart = baseline.findIndex((s, idx) => idx >= fromIndex && s.kind === "turn");
-    const tTurnStart = target.findIndex((s, idx) => idx >= fromIndex && s.kind === "turn");
-    if (bTurnStart < 0 || tTurnStart < 0 || bTurnStart !== tTurnStart) return 0;
+): LeadingTurnTrim | null {
+    if (baseline[fromIndex]?.kind !== "turn" || target[fromIndex]?.kind !== "turn") return null;
 
-    const bTurns = baseline.slice(bTurnStart).filter((s) => s.kind === "turn");
-    const tTurns = target.slice(tTurnStart).filter((s) => s.kind === "turn");
-    if (bTurns.length < 2 || tTurns.length < 2) return 0;
+    const bTurnIndices: number[] = [];
+    for (let i = fromIndex; i < baseline.length; i++) {
+        if (baseline[i].kind === "turn") bTurnIndices.push(i);
+    }
+    const bTurns = bTurnIndices.map((i) => baseline[i]);
+    const tTurns = target.slice(fromIndex).filter((s) => s.kind === "turn");
+    if (bTurns.length < 2 || tTurns.length < 2) return null;
 
     // Look for the smallest positive shift k where at least 2 consecutive turns (or all remaining) match.
     const maxShift = Math.min(bTurns.length - 1, 24);
@@ -553,10 +570,10 @@ function detectLeadingTurnTrim(
             }
         }
         if (matches && (compareCount >= 2 || bTurns[shift].text.length >= 20)) {
-            return shift;
+            return { trimmedTurns: shift, survivorIndex: bTurnIndices[shift] };
         }
     }
-    return 0;
+    return null;
 }
 
 /** Checks whether target inserted 1–3 new segments at `breakIndex` before continuing with baseline[breakIndex]. */
@@ -729,49 +746,42 @@ export function analyzePromptCacheDiff(
     }
 
     // Case B: Prefix diverged at `prefixCount`. Check for context trimming (leading turn shift) first!
-    const trimmedTurns = detectLeadingTurnTrim(baselineSegments, targetSegments, prefixCount);
+    const leadingTrim = detectLeadingTurnTrim(baselineSegments, targetSegments, prefixCount);
+    const trimmedTurns = leadingTrim?.trimmedTurns ?? 0;
     const firstBreakRowIndex = rows.length;
     const bBreak = baselineSegments[prefixCount];
     const tBreak = targetSegments[prefixCount];
 
-    if (trimmedTurns > 0) {
-        for (let k = 0; k < trimmedTurns; k++) {
+    if (leadingTrim) {
+        // The dropped range ends at the first surviving turn. It holds the dropped turns and any
+        // non-turn segments between them, so it can be longer than `trimmedTurns`.
+        const bRestStart = leadingTrim.survivorIndex;
+        for (let i = prefixCount; i < bRestStart; i++) {
             rows.push({
-                status: k === 0 ? "first_break" : "trimmed",
-                baseline: baselineSegments[prefixCount + k],
-                baselineIndex: prefixCount + k,
+                status: i === prefixCount ? "first_break" : "trimmed",
+                baseline: baselineSegments[i],
+                baselineIndex: i,
                 targetIndex: null,
             });
         }
-        // Align remaining baseline[prefixCount + trimmedTurns..] with target[prefixCount..]
-        const bRestStart = prefixCount + trimmedTurns;
-        const bRestLen = baselineSegments.length - bRestStart;
-        const tRestLen = targetSegments.length - prefixCount;
-        const pairLen = Math.min(bRestLen, tRestLen);
-        for (let j = 0; j < pairLen; j++) {
-            rows.push({
-                status: "invalidated",
-                baseline: baselineSegments[bRestStart + j],
-                target: targetSegments[prefixCount + j],
-                baselineIndex: bRestStart + j,
-                targetIndex: prefixCount + j,
-            });
-        }
-        for (let j = pairLen; j < tRestLen; j++) {
-            rows.push({
-                status: "appended",
-                target: targetSegments[prefixCount + j],
-                baselineIndex: null,
-                targetIndex: prefixCount + j,
-            });
-        }
-        for (let j = pairLen; j < bRestLen; j++) {
-            rows.push({
-                status: "trimmed",
-                baseline: baselineSegments[bRestStart + j],
-                baselineIndex: bRestStart + j,
-                targetIndex: null,
-            });
+        // Align baseline[bRestStart..] with target[prefixCount..] by turn position: a turn pairs only with
+        // a turn and a non-turn only with a non-turn, and a segment without such a partner gets its own row.
+        let b = bRestStart;
+        let t = prefixCount;
+        while (b < baselineSegments.length || t < targetSegments.length) {
+            const bSeg = b < baselineSegments.length ? baselineSegments[b] : undefined;
+            const tSeg = t < targetSegments.length ? targetSegments[t] : undefined;
+            if (bSeg && tSeg && (bSeg.kind === "turn") === (tSeg.kind === "turn")) {
+                rows.push({ status: "invalidated", baseline: bSeg, target: tSeg, baselineIndex: b, targetIndex: t });
+                b++;
+                t++;
+            } else if (bSeg && (!tSeg || bSeg.kind !== "turn")) {
+                rows.push({ status: "trimmed", baseline: bSeg, baselineIndex: b, targetIndex: null });
+                b++;
+            } else {
+                rows.push({ status: "appended", target: tSeg, baselineIndex: null, targetIndex: t });
+                t++;
+            }
         }
     } else {
         // Direct segment-by-segment divergence. Only compare text offsets when both sides share kind and role;
@@ -824,7 +834,7 @@ export function analyzePromptCacheDiff(
 
     // Classify root cause of divergence at `prefixCount`.
     let cause: CacheBreakCause;
-    if (trimmedTurns > 0) {
+    if (leadingTrim) {
         cause = "context_trimmed";
     } else if (bBreak?.kind === "meta" || tBreak?.kind === "meta") {
         cause = "model_changed";

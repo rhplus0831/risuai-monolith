@@ -13,11 +13,12 @@ import {
     PROMPT_SNAPSHOTS_PATH,
     type ChatPromptSnapshotsResponse,
     type PromptSnapshotRecord,
+    type PromptSnapshotSummary,
 } from "../../../shared/promptSnapshots.ts";
 import { createPromptSnapshots } from "../data/promptSnapshots.ts";
 import { createRequestHistory } from "../data/requestHistory.ts";
 import { createHistoryObserver } from "../llm/historyObserver.ts";
-import { registerPromptSnapshotRoutes } from "../routes/promptSnapshots.ts";
+import { orderChatSnapshotItems, registerPromptSnapshotRoutes } from "../routes/promptSnapshots.ts";
 import type { AppEnv } from "../types.ts";
 
 const tempDirs: string[] = [];
@@ -98,6 +99,36 @@ describe("server/src/data/promptSnapshots", () => {
 
         const listB = snapshots.listByChat("char-1", "chat-b");
         expect(listB.map((s) => s.requestId)).toEqual(["req-b-1"]);
+
+        snapshots.close();
+    });
+
+    it.each([
+        { title: "300 ASCII characters", fill: (char: "a" | "b") => char.repeat(300) },
+        { title: "100 Hangul characters", fill: (char: "a" | "b") => (char === "a" ? "가" : "나").repeat(100) },
+    ])("retains, lists and deletes per chat under character and chat ids of $title", ({ fill }) => {
+        const snapshots = createPromptSnapshots({
+            filePath: tempFile("prompt-snapshots.sqlite"),
+            perChatLimit: 2,
+        });
+        const chaId = fill("a");
+        const chatId = fill("b");
+        // Differs from `chatId` only in its last character, so a shortened id would mix the two chats.
+        const siblingChatId = `${chatId.slice(0, -1)}x`;
+        const begin = (requestId: string, chat: string, createdAt: number) =>
+            snapshots.begin({ requestId, jobId: null, chaId, chatId: chat, messageId: null, createdAt });
+        begin("req-sibling", siblingChatId, 500);
+        begin("req-1", chatId, 1_000);
+        begin("req-2", chatId, 2_000);
+        begin("req-3", chatId, 3_000);
+
+        expect(snapshots.listByChat(chaId, chatId).map((s) => s.requestId)).toEqual(["req-2", "req-3"]);
+        expect(snapshots.get("req-1")).toBeNull();
+        expect(snapshots.get("req-3")).toMatchObject({ chaId, chatId });
+
+        expect(snapshots.deleteByChat(chaId, chatId)).toBe(2);
+        expect(snapshots.get("req-3")).toBeNull();
+        expect(snapshots.listByChat(chaId, siblingChatId).map((s) => s.requestId)).toEqual(["req-sibling"]);
 
         snapshots.close();
     });
@@ -265,6 +296,106 @@ describe("server/src/data/promptSnapshots", () => {
         expect(snapshots.get("req-turn-2")).toBeNull();
 
         snapshots.close();
+    });
+
+    it("places snapshots of removed turns by time among live replies whose times run against the transcript", async () => {
+        const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
+        for (const [requestId, createdAt] of [
+            ["req-removed-20", 20_000],
+            ["req-removed-35", 35_000],
+        ] as const) {
+            snapshots.begin({
+                requestId,
+                jobId: null,
+                chaId: "char-1",
+                chatId: "chat-1",
+                messageId: `m-${requestId}`,
+                createdAt,
+            });
+        }
+        const reply = (requestId: string, time?: number) => ({
+            role: "char",
+            chatId: `m-${requestId}`,
+            data: requestId,
+            time,
+            generationInfo: { model: "gemini-3.6-flash", requestId },
+        });
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [reply("req-live-30", 30_000), reply("req-live-no-time"), reply("req-live-40", 40_000)],
+        };
+
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+
+        const res = await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as ChatPromptSnapshotsResponse;
+        // The reply without a time follows the 30 s reply, so it counts as 30 s for placement only.
+        expect(body.items.map((item) => [item.requestId, item.messageIndex, item.createdAt])).toEqual([
+            ["req-removed-20", null, 20_000],
+            ["req-live-30", 0, 30_000],
+            ["req-live-no-time", 1, 0],
+            ["req-removed-35", null, 35_000],
+            ["req-live-40", 2, 40_000],
+        ]);
+
+        snapshots.close();
+    });
+
+    it("orders the same snapshot rows identically from every input order", () => {
+        const row = (requestId: string, messageIndex: number | null, createdAt: number): PromptSnapshotSummary => ({
+            id: requestId,
+            requestId,
+            jobId: null,
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: null,
+            messageIndex,
+            replyPreview: null,
+            modelId: null,
+            provider: null,
+            endpoint: null,
+            createdAt,
+            usage: null,
+            cost: null,
+            hasWireBody: false,
+            wireBodyBytes: 0,
+            truncated: false,
+        });
+        const permutations = <T>(values: T[]): T[][] =>
+            values.length <= 1
+                ? [values]
+                : values.flatMap((value, i) =>
+                      permutations([...values.slice(0, i), ...values.slice(i + 1)]).map((rest) => [value, ...rest]),
+                  );
+        const expected = [
+            row("y-removed", null, 20),
+            row("m-live", 1, 30),
+            // Both rows of message 3 are placed at 30, the latest time up to their message.
+            row("z-live-no-time", 3, 0),
+            row("a-live-reroll", 3, 10),
+            // At an equal time the live rows come first, then `requestId` decides.
+            row("c-removed-1", null, 30),
+            row("c-removed-2", null, 30),
+            row("b-live", 5, 40),
+        ];
+
+        const orders = new Set(
+            permutations(expected).map((items) =>
+                orderChatSnapshotItems(items)
+                    .map((item) => item.requestId)
+                    .join(" "),
+            ),
+        );
+        expect([...orders]).toEqual(["y-removed m-live z-live-no-time a-live-reroll c-removed-1 c-removed-2 b-live"]);
     });
 
     it("projects dynamic-slot cache preservation from live messages and reroll candidates without misattribution", async () => {

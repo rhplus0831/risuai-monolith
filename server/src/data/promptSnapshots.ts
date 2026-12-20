@@ -8,6 +8,7 @@ import {
     type MessageTokenUsage,
 } from "../../../shared/llm/usage.ts";
 import type { PromptSnapshotRecord, PromptSnapshotSummary } from "../../../shared/promptSnapshots.ts";
+import { isValidResourceId } from "../../../shared/resources.ts";
 import { checkpointWal, incrementalVacuum, initializeAutoVacuum, type VacuumOptions } from "./sqliteMaintenance.ts";
 
 /**
@@ -286,7 +287,17 @@ export function createPromptSnapshots(options: {
 
         begin(entry) {
             runSafe("begin", undefined, (conn) => {
-                if (!entry.requestId || entry.requestId.length > 256 || !entry.chaId || !entry.chatId) return;
+                // The per-chat prune, list and delete queries match the whole id, so both ids are stored
+                // unchanged. The routes refuse an invalid id, so a snapshot under one could never be
+                // listed or cleared per chat.
+                if (
+                    !entry.requestId ||
+                    entry.requestId.length > 256 ||
+                    !isValidResourceId(entry.chaId) ||
+                    !isValidResourceId(entry.chatId)
+                ) {
+                    return;
+                }
                 const createdAt = entry.createdAt ?? now();
                 const initialBytes = ROW_OVERHEAD_BYTES;
                 const info = conn
@@ -299,8 +310,8 @@ export function createPromptSnapshots(options: {
                         entry.requestId,
                         entry.requestId,
                         boundShort(entry.jobId, 256),
-                        boundShort(entry.chaId, 256),
-                        boundShort(entry.chatId, 256),
+                        entry.chaId,
+                        entry.chatId,
                         boundShort(entry.messageId, 256),
                         createdAt,
                         initialBytes,

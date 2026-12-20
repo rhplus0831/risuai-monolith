@@ -24,6 +24,41 @@ function previewOf(text: string | undefined): string | null {
     return compact.length > 90 ? `${compact.slice(0, 90)}…` : compact;
 }
 
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Returns the chat's snapshot rows in their one display order, whatever order they arrive in.
+ *
+ * Rows linked to a live message keep the transcript's order (`messageIndex`, then `createdAt`, then
+ * `requestId`). Rows without a `messageIndex` (rerolls and removed turns) are placed among them by time.
+ * A linked row's own `createdAt` cannot serve as that time: it may be 0 for a message without a time, or
+ * out of step with the transcript, and comparing it directly gives cycles. Each linked row is therefore
+ * placed at the latest `createdAt` of the linked rows up to and including it, which never decreases along
+ * the transcript. At equal times a linked row comes first.
+ */
+export function orderChatSnapshotItems(items: readonly PromptSnapshotSummary[]): PromptSnapshotSummary[] {
+    const compareWithinTranscript = (a: PromptSnapshotSummary, b: PromptSnapshotSummary): number =>
+        (a.messageIndex ?? 0) - (b.messageIndex ?? 0) ||
+        a.createdAt - b.createdAt ||
+        compareCodeUnits(a.requestId, b.requestId);
+
+    const effectiveTime = new Map<PromptSnapshotSummary, number>();
+    let latest = Number.NEGATIVE_INFINITY;
+    for (const item of items.filter((entry) => entry.messageIndex !== null).sort(compareWithinTranscript)) {
+        latest = Math.max(latest, item.createdAt);
+        effectiveTime.set(item, latest);
+    }
+
+    return [...items].sort((a, b) => {
+        const aTime = effectiveTime.get(a) ?? a.createdAt;
+        const bTime = effectiveTime.get(b) ?? b.createdAt;
+        if (aTime !== bTime) return aTime - bTime;
+        const aLinked = a.messageIndex !== null;
+        if (aLinked !== (b.messageIndex !== null)) return aLinked ? -1 : 1;
+        return compareWithinTranscript(a, b);
+    });
+}
+
 /**
  * Merges durable prompt snapshots (`save/data/prompt-snapshots.sqlite`) with the chat's stored
  * messages (`Message.generationInfo`) so:
@@ -65,7 +100,7 @@ function buildChatSnapshotsResponse(
         }
     }
 
-    const items: PromptSnapshotSummary[] = [];
+    const collected: PromptSnapshotSummary[] = [];
     const liveItems: PromptSnapshotSummary[] = [];
     const includedRequestIds = new Set<string>();
 
@@ -108,7 +143,7 @@ function buildChatSnapshotsResponse(
                 cost,
                 cachePlacement,
             };
-            items.push(entry);
+            collected.push(entry);
             liveItems.push(entry);
         } else if (gen?.usage || gen?.cost || gen?.model) {
             const usage = gen.usage ?? null;
@@ -135,7 +170,7 @@ function buildChatSnapshotsResponse(
                 wireBodyBytes: 0,
                 truncated: false,
             };
-            items.push(entry);
+            collected.push(entry);
             liveItems.push(entry);
         }
     }
@@ -147,7 +182,7 @@ function buildChatSnapshotsResponse(
         const live = snap.messageId ? messageById.get(snap.messageId) : undefined;
         const matchedCandidate = candidateByRequestId.get(snap.requestId);
         const cachePlacement = extractPromptSnapshotCachePlacement(matchedCandidate?.generationInfo?.context);
-        items.push({
+        collected.push({
             ...snap,
             messageIndex: live?.index ?? null,
             replyPreview: live ? previewOf(live.message.data) : null,
@@ -156,12 +191,7 @@ function buildChatSnapshotsResponse(
         });
     }
 
-    items.sort((a, b) => {
-        if (a.messageIndex !== null && b.messageIndex !== null && a.messageIndex !== b.messageIndex) {
-            return a.messageIndex - b.messageIndex;
-        }
-        return a.createdAt - b.createdAt;
-    });
+    const items = orderChatSnapshotItems(collected);
 
     // Aggregate totals across live message rows (falling back to snapshots if chat is unavailable).
     const totals: ChatUsageTotals = {

@@ -287,6 +287,113 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
         expect(result.rows.some((r) => r.status === "trimmed")).toBe(true);
     });
 
+    it("attributes the break to a changed system instruction even when leading turns were dropped with it", () => {
+        const turns = [
+            { role: "user", parts: [{ text: "Turn 1: opening" }] },
+            { role: "model", parts: [{ text: "Turn 2: reply" }] },
+            { role: "user", parts: [{ text: "Turn 3: town" }] },
+            { role: "model", parts: [{ text: "Turn 4: guards" }] },
+            { role: "user", parts: [{ text: "Turn 5: rumors" }] },
+        ];
+        const model = { provider: "GoogleCloud", modelId: "gemini-2.5-pro" };
+        const result = analyzePromptCacheDiff(
+            { ...model, wireBody: geminiBody({ system: "Persona\nTime: 10:00", contents: turns.slice(0, 4) }) },
+            { ...model, wireBody: geminiBody({ system: "Persona\nTime: 10:05", contents: turns.slice(2) }) },
+        );
+
+        expect(result.diagnosis.cause).toBe("system_changed");
+        expect(result.diagnosis.firstBreakLabel).toBe("System Instruction");
+        const breakRow = result.rows[result.diagnosis.firstBreakRowIndex!];
+        expect([breakRow.status, breakRow.baseline?.text, breakRow.target?.text]).toEqual([
+            "first_break",
+            "Persona\nTime: 10:00",
+            "Persona\nTime: 10:05",
+        ]);
+        // The unchanged start of the instruction is still a reusable prefix.
+        expect(result.diagnosis.matchedPrefixChars).toBe("Persona\nTime: 10:0".length);
+        expect(extractBaselinePrefixSplit(result)).toEqual({
+            hasBaseline: true,
+            matchedTexts: ["Persona\nTime: 10:0"],
+            invalidatedTexts: ["0", "Turn 1: opening", "Turn 2: reply", "Turn 3: town", "Turn 4: guards"],
+        });
+    });
+
+    it.each([
+        { kind: "meta", cause: "model_changed", modelId: "gemini-3.6-flash", tool: "roll_dice" },
+        { kind: "tools", cause: "tools_changed", modelId: "gemini-2.5-pro", tool: "draw_card" },
+    ])("reports $cause when leading turns were dropped in the same request", ({ kind, cause, modelId, tool }) => {
+        const turns = [
+            { role: "user", parts: [{ text: "Turn 1: opening" }] },
+            { role: "model", parts: [{ text: "Turn 2: reply" }] },
+            { role: "user", parts: [{ text: "Turn 3: town" }] },
+            { role: "model", parts: [{ text: "Turn 4: guards" }] },
+        ];
+        const result = analyzePromptCacheDiff(
+            {
+                modelId: "gemini-2.5-pro",
+                wireBody: geminiBody({ system: "Narrator", tools: [{ name: "roll_dice" }], contents: turns }),
+            },
+            {
+                modelId,
+                wireBody: geminiBody({ system: "Narrator", tools: [{ name: tool }], contents: turns.slice(2) }),
+            },
+        );
+
+        expect(result.diagnosis.cause).toBe(cause);
+        const breakRow = result.rows[result.diagnosis.firstBreakRowIndex!];
+        expect([breakRow.status, breakRow.baseline?.kind, breakRow.target?.kind]).toEqual(["first_break", kind, kind]);
+    });
+
+    it("keeps surviving turns paired after a trim when system messages sit between the turns", () => {
+        const body = (messages: [role: string, content: string][]) => ({
+            modelId: "gpt-4o",
+            wireBody: JSON.stringify({ messages: messages.map(([role, content]) => ({ role, content })) }),
+        });
+        const result = analyzePromptCacheDiff(
+            body([
+                ["system", "Narrator"],
+                ["user", "Question 1"],
+                ["system", "Lore in the dropped range"],
+                ["assistant", "Answer 1"],
+                ["user", "Question 2"],
+                ["system", "Memory v1"],
+                ["assistant", "Answer 2"],
+                ["system", "Lore only in the baseline"],
+                ["user", "Question 3"],
+                ["assistant", "Answer 3"],
+            ]),
+            body([
+                ["system", "Narrator"],
+                ["user", "Question 2"],
+                ["system", "Memory v2"],
+                ["assistant", "Answer 2"],
+                ["user", "Question 3"],
+                ["developer", "Note only in the target"],
+                ["assistant", "Answer 3"],
+                ["user", "Question 4"],
+            ]),
+        );
+
+        expect(result.diagnosis.cause).toBe("context_trimmed");
+        // Two turns were dropped; the lore message between them is not a turn.
+        expect(result.diagnosis.trimmedTurns).toBe(2);
+        expect(result.rows.map((row) => [row.status, row.baseline?.text ?? null, row.target?.text ?? null])).toEqual([
+            ["cached", "gpt-4o", "gpt-4o"],
+            ["cached", "Narrator", "Narrator"],
+            ["first_break", "Question 1", null],
+            ["trimmed", "Lore in the dropped range", null],
+            ["trimmed", "Answer 1", null],
+            ["invalidated", "Question 2", "Question 2"],
+            ["invalidated", "Memory v1", "Memory v2"],
+            ["invalidated", "Answer 2", "Answer 2"],
+            ["trimmed", "Lore only in the baseline", null],
+            ["invalidated", "Question 3", "Question 3"],
+            ["appended", null, "Note only in the target"],
+            ["invalidated", "Answer 3", "Answer 3"],
+            ["appended", null, "Question 4"],
+        ]);
+    });
+
     it("detects Gemini thoughtSignature changes and TTL misses on identical prefixes", () => {
         const baseSig = {
             provider: "GoogleCloud",
