@@ -173,6 +173,88 @@ describe("background resource refreshes", () => {
         expect(chat.chatSummaryList("c").map((entry) => entry.id)).toEqual(["remote", "local", "j", "k"]);
     });
 
+    it("gives each noticed unloaded chat its own summary from one named read, and reads the whole list only for the character with an unanswered chat", async () => {
+        const { fake, sync, chat } = await boot();
+        // Three characters arrive with their chats unloaded. `shared` is a chat id of each of them.
+        const chatIds = { d: ["shared", "d1", "d2"], e: ["e1", "shared", "e2"], f: ["f1", "f2", "shared"] };
+        const refs = Object.entries(chatIds).flatMap(([characterId, ids]) => ids.map((id) => ({ characterId, id })));
+        fake.store.applyChanges({
+            ops: Object.keys(chatIds).map((id) => ({
+                kind: fake.kind("characters"),
+                id,
+                baseRevision: null,
+                data: { chaId: id, name: id },
+            })),
+            chats: refs.map(({ characterId, id }) => ({
+                characterId,
+                chatId: id,
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id, name: "Old", note: "", localLore: [], message: [] } }],
+            })),
+        });
+        sync.noteRemoteChanges({
+            resources: Object.keys(chatIds).map((id) => ({
+                kind: "characters",
+                id,
+                revision: fake.record("characters", id)!.revision,
+            })),
+            chats: [],
+            chatOrders: [],
+        });
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        const names = () =>
+            Object.keys(chatIds).map((chaId) => chat.chatSummaryList(chaId).map(({ id, name }) => [id, name]));
+        expect(names()).toEqual(Object.values(chatIds).map((ids) => ids.map((id) => [id, "Old"])));
+        fake.requests.length = 0;
+
+        // Another writer renames every chat. The named read leaves out `shared` of `f`, the other rows come reversed.
+        fake.chatBatch(
+            refs.map(({ characterId, id }) => ({
+                characterId,
+                chatId: id,
+                baseRevision: fake.chat(characterId, id)!.revision,
+                ops: [{ op: "meta", set: { name: `${characterId}/${id}` } }],
+            })),
+        );
+        const fetch = fake.fetch;
+        vi.spyOn(fake, "fetch").mockImplementation(async (path, init) => {
+            const response = await fetch(path, init);
+            if (path !== "/api/resources/read") return response;
+            const body = await response.json();
+            body.chatSummaries = body.chatSummaries
+                ?.filter((row: any) => row.characterId !== "f" || row.id !== "shared")
+                .reverse();
+            return Response.json(body);
+        });
+        sync.noteRemoteChanges({
+            resources: [],
+            chats: refs.map(({ characterId, id }) => ({
+                characterId,
+                id,
+                revision: fake.chat(characterId, id)!.revision,
+            })),
+            chatOrders: [],
+        });
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+
+        expect(names()).toEqual(Object.entries(chatIds).map(([chaId, ids]) => ids.map((id) => [id, `${chaId}/${id}`])));
+        const requested = reads(fake).map(({ body }) => ({
+            named: body.chatSummaries ?? [],
+            lists: body.chatSummaryCollections ?? [],
+        }));
+        expect(requested).toEqual([
+            { named: expect.any(Array), lists: [] },
+            { named: [], lists: ["f"] },
+        ]);
+        expect(requested[0].named).toHaveLength(refs.length);
+        expect(requested[0].named).toEqual(expect.arrayContaining(refs));
+        // Nothing is left to refresh.
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(reads(fake)).toHaveLength(2);
+        expect(fake.batchCount()).toBe(0);
+        expect(alerts.reload).not.toHaveBeenCalled();
+    });
+
     it("waits for a character write to settle before retrying a stale list response", async () => {
         const { fake, chat, sync, character } = await boot();
         const held = await holdListRefresh({ fake, sync, chat });

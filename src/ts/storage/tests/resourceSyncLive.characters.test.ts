@@ -1,6 +1,9 @@
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFakeLockManager } from "./fakeLockManager";
 import { characterTrashTransport } from "./fakeResourceServer";
+import { advanceUntil, settleFlush } from "./flushRetry";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
@@ -462,6 +465,119 @@ describe("characters another writer created or deleted", () => {
         expect(selection.selectedIndex()).toBe(0);
         expect(characters()[0].chaId).toBe("d");
         expect(fake.batchCount()).toBe(batches);
+    });
+});
+
+describe("a trashed character's create that the server answers with a conflict", () => {
+    /** The clock when the character is added (the server stamps a later one), and the older mark this tab sends. */
+    const NOW = Date.UTC(2026, 10, 2, 3, 4, 5, 678);
+    const SENT_MARK = NOW - 86_400_000;
+
+    /** Boots with the draft journal and adds trashed character `n` with one chat; the feed stays silent. */
+    async function bootWithTrashed() {
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        vi.spyOn(navigator, "locks", "get").mockReturnValue(createFakeLockManager());
+        const booted = await boot();
+        const journal = (await import("../draftJournal")).pageDraftJournal();
+        expect(await journal.start()).toBe(true);
+        booted.live.paused = true;
+        vi.setSystemTime(NOW);
+        const characterStore = await import("../characterStore.svelte");
+        characterStore.addCharacter({
+            chaId: "n",
+            name: "Trashed",
+            desc: "Local content",
+            type: "character",
+            trashTime: SENT_MARK,
+            chats: [chat("imported", [m("imported-message", "Local history")])],
+        });
+        const close = async () => {
+            booted.sync.stopResourceSync();
+            await journal.close();
+        };
+        return { ...booted, journal, close };
+    }
+
+    it("recognizes its own create after a lost answer although the server stamped another mark, and keeps its chats and a later edit", async () => {
+        const { fake, sync, journal, close, character, chatIds, texts } = await bootWithTrashed();
+        try {
+            fake.dropNextBatchResponse = true;
+            const flushing = sync.flushResources();
+            await advanceUntil(() => fake.record("characters", "n") !== null);
+            // The server committed the create with its own clock; the answer never arrived.
+            expect(fake.batchCount()).toBe(1);
+            expect(fake.dropNextBatchResponse).toBe(false);
+            const serverMark = fake.record("characters", "n")!.data.trashTime;
+            expect(serverMark).toBeGreaterThanOrEqual(NOW);
+            expect(character("n").trashTime).toBe(SENT_MARK);
+            character("n").name = "Renamed since";
+
+            expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+            await settle(fake);
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+
+            expect(character("n")).toMatchObject({
+                name: "Renamed since",
+                desc: "Local content",
+                trashTime: serverMark,
+            });
+            expect(chatIds("n")).toEqual(["imported"]);
+            expect(texts("n", "imported")).toEqual(["Local history"]);
+            expect(fake.record("characters", "n")!.data).toMatchObject({
+                name: "Renamed since",
+                desc: "Local content",
+                trashTime: serverMark,
+            });
+            expect(fake.order("n")!.ids).toEqual(["imported"]);
+            expect(fake.texts("n", "imported")).toEqual(["Local history"]);
+            noNotice();
+            expect(await journal.listDrafts()).toEqual([]);
+        } finally {
+            await close();
+        }
+    });
+
+    it.each([
+        {
+            title: "holds no trash mark",
+            change: { trashTime: undefined },
+            expected: { desc: "Local content", trashed: false },
+        },
+        {
+            title: "is trashed but differs in another field",
+            change: { desc: "Another writer's content" },
+            expected: { desc: "Another writer's content", trashed: true },
+        },
+    ])("takes the server's copy with a notice and a draft when the record $title", async ({ change, expected }) => {
+        const { fake, sync, journal, close, character, chatIds } = await bootWithTrashed();
+        try {
+            // Another writer takes the id first, with the record this tab sends except for `change`.
+            fake.beforeNextBatch = () => {
+                const sent = fake
+                    .batchBodies()
+                    .at(-1)
+                    .ops.find((op: any) => op.id === "n").data;
+                expect(sent.trashTime).toBe(SENT_MARK);
+                fake.store.applyChanges({
+                    ops: [{ kind: characterKind(fake), id: "n", baseRevision: null, data: { ...sent, ...change } }],
+                    chats: [create("n", "theirs")],
+                });
+            };
+            expect(await settleFlush(sync.flushResources())).toEqual({ discarded: ["characters/n"], refused: [] });
+            await settle(fake);
+
+            expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+            expect(character("n").desc).toBe(expected.desc);
+            const serverMark = fake.record("characters", "n")!.data.trashTime;
+            expect(serverMark >= NOW).toBe(expected.trashed);
+            expect(character("n").trashTime).toBe(serverMark);
+            expect(chatIds("n")).toEqual(["theirs"]);
+            const drafts = (await journal.listDrafts()).filter((draft) => draft.scope === "record");
+            expect(drafts.map((draft) => draft.target)).toEqual(["characters\0n"]);
+        } finally {
+            await close();
+        }
     });
 });
 

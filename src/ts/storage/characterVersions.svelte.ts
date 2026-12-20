@@ -598,8 +598,13 @@ async function serverListsVersion(chaId: string, versionId: string): Promise<boo
  * The character of chat `ref` for an action, awaited: the server's resolution
  * (`overlayPinnedVersion`) over the tab's head and the snapshot record. Reads the snapshot when it
  * is not loaded (a failed read is tried again) and rejects when that read fails, so a failure is
- * never taken for a gone snapshot. The pin is read again after each await; a caller that must act
- * on one pin compares `versionId` with `chatVersionPin` in its own synchronous step.
+ * never taken for a gone snapshot. The head and the pin are read again after the reads, and the
+ * resolution starts over when either changed, at most three times. When they changed in the last
+ * round too, the answer is the cache's for the head and pin of that moment
+ * (`resolvedEffectiveCharacterNow`), or a rejection when the new pin's snapshot is not loaded or
+ * its read failed: what was read for a replaced head or pin is never the answer, and a snapshot
+ * that was not read is never reported gone. A caller that must act on one pin compares `versionId`
+ * with `chatVersionPin` in its own synchronous step.
  */
 export async function resolveEffectiveCharacter(ref: ChatRef): Promise<ResolvedEffectiveCharacter> {
     for (let round = 0; ; round += 1) {
@@ -614,8 +619,16 @@ export async function resolveEffectiveCharacter(ref: ChatRef): Promise<ResolvedE
         const listed = untrack(() => listsVersion(head, versionId)) || (await serverListsVersion(ref.chaId, versionId));
         const record = listed ? await loadCharacterVersion(versionId) : null;
         const now = untrack(() => headOf(ref.chaId));
-        if (round < 3 && (!Object.is(now, head) || untrack(() => chatVersionPin(ref)) !== versionId)) {
-            continue;
+        if (!Object.is(now, head) || untrack(() => chatVersionPin(ref)) !== versionId) {
+            if (round < 3) {
+                continue;
+            }
+            // `record` was read for the replaced head or pin; no further read, so the cache answers.
+            const current = resolvedEffectiveCharacterNow(ref);
+            if ("unresolved" in current) {
+                throw new Error("The chat's character version changed while it was being read");
+            }
+            return current;
         }
         if (!record || !belongsTo(record, head)) {
             return { missingVersionId: versionId };

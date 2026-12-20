@@ -4691,6 +4691,31 @@ export function sameJson(a: string, b: string): boolean {
 }
 
 /**
+ * Whether the server's record `data` is the character create `op` sent, but for the trash mark. The
+ * server stamps a trashed create with its own clock, so a create that landed without its answer
+ * comes back with another mark than the one sent. Both marks must be valid and every other field
+ * equal: a record restored elsewhere or changed in anything else is another writer's. Any other
+ * kind, an update, and a record without a valid mark are refused before anything is parsed.
+ */
+function isRestampedTrashCreate(op: PendingOp, data: unknown): boolean {
+    if (
+        op.kind !== RESOURCE_KIND.characters ||
+        op.baseRevision !== null ||
+        op.text === null ||
+        !isPlainObject(data) ||
+        !isValidCharacterTrashTime(data.trashTime)
+    ) {
+        return false;
+    }
+    const mark = projectedTrashTime(op.text, op.parts);
+    if (!isValidCharacterTrashTime(mark) || mark === data.trashTime) {
+        return false;
+    }
+    // The sent mark replaces the server's in its key position, so texts in one key order are equal strings.
+    return sameJson(op.text, recordText(op.kind, { ...data, trashTime: mark }));
+}
+
+/**
  * Keeps the texts of a batch whose answer was lost as in-doubt (`inDoubt`). A key already in doubt
  * keeps its entry (the batch resent that text, or deleted the record); a deletion starts none.
  */
@@ -4751,10 +4776,11 @@ function rebuildConflictRecord(conflict: { kind: string; id: string; revision: s
 
 /**
  * Another tab or device wrote records this batch was based on. Rebuilds an already received revision
- * or reads it back. An exact JSON match of sent text recognizes a lost reply; otherwise independent
- * changes merge before accepting the server copy and drafting discarded local intent. The rest of
- * the batch goes out next cycle. This read is a write dependency under `deadlineRead`; `hydrate` lists
- * queued by recovery run in the background refresh queue instead.
+ * or reads it back. A JSON match of sent text recognizes a lost reply: an exact one, or a trashed
+ * character create that differs only in the mark the server stamped (`isRestampedTrashCreate`).
+ * Otherwise independent changes merge before accepting the server copy and drafting discarded local
+ * intent. The rest of the batch goes out next cycle. This read is a write dependency under
+ * `deadlineRead`; `hydrate` lists queued by recovery run in the background refresh queue instead.
  * The reload notice is shown once per recovery, when it discarded anything, also when a read after
  * the first discard throws.
  */
@@ -4924,9 +4950,12 @@ async function recoverConflictedWork(
         const key = recordKey(item.kind, item.id);
         const text = item.revision === null ? null : recordText(item.kind, item.data);
         const op = sent.get(key);
-        if (text !== null && op?.text != null && sameJson(op.text, text)) {
+        const restamped = text !== null && op !== undefined && isRestampedTrashCreate(op, item.data);
+        if (text !== null && op?.text != null && (restamped || sameJson(op.text, text))) {
             // A retry after a lost response: the server holds what was sent (a patch's result keeps
-            // the server's key order, so the text may differ in order only).
+            // the server's key order, so the text may differ in order only; a trashed create has
+            // the server's mark). The sent text stays the saved base, so the mirror's mark is not
+            // taken for a local edit.
             if (isWriteOnlyKind(item.kind)) setMaskedSecrets(item.data as MaskedSecrets, "all", item.kind);
             inDoubt.delete(key);
             persisted.set(key, { revision: item.revision!, text: op.text, parts: op.parts });
@@ -4934,6 +4963,8 @@ async function recoverConflictedWork(
             journalSettled(key);
             if (op.kind === RESOURCE_KIND.characters && op.baseRevision === null) {
                 queueCharacterRefresh(item.id, "listRefresh");
+                // As after an acknowledged create: the mirror takes the server's mark by a read.
+                if (restamped) characterTrashReadbacks.add(item.id);
             }
             continue;
         }
@@ -5443,11 +5474,12 @@ async function refreshIdleSummaries() {
     const notices = summaryRefreshNotices(ids);
     const issued = heldChatRevisionsByCharacter(ids);
     const orders = new Map(ids.map((id) => [id, heldOrderRevision(id)]));
-    const eligible = idleSummaryRefs().filter((ref) => ids.includes(ref.chaId) && !remoteCollections.has(ref.chaId));
+    const idSet = new Set(ids);
+    const eligible = idleSummaryRefs().filter((ref) => idSet.has(ref.chaId) && !remoteCollections.has(ref.chaId));
     const wanted = eligible.slice(0, MAX_REMOTE_READS);
-    const fallback = new Set(
-        ids.filter((id) => remoteCollections.has(id) || !eligible.some((ref) => ref.chaId === id)),
-    );
+    // The owners of all eligible members: one whose members are beyond the read's cap does not fall back.
+    const eligibleOwners = new Set(eligible.map((ref) => ref.chaId));
+    const fallback = new Set(ids.filter((id) => remoteCollections.has(id) || !eligibleOwners.has(id)));
     if (wanted.length) {
         let named: ResourceReadRefsResult | undefined;
         try {
@@ -5465,10 +5497,14 @@ async function refreshIdleSummaries() {
         if (!named?.chatSummaries) {
             for (const ref of wanted) fallback.add(ref.chaId);
         } else {
+            // The first row of a chat answers for it.
+            const rows = new Map<string, NonNullable<ResourceReadRefsResult["chatSummaries"]>[number]>();
+            for (const row of named.chatSummaries) {
+                const key = `${row.characterId}\u0000${row.id}`;
+                if (!rows.has(key)) rows.set(key, row);
+            }
             for (const ref of wanted) {
-                const summary = named.chatSummaries.find(
-                    (row) => row.characterId === ref.chaId && row.id === ref.chatId,
-                );
+                const summary = rows.get(`${ref.chaId}\u0000${ref.chatId}`);
                 if (!summary || !("name" in summary)) {
                     fallback.add(ref.chaId);
                     continue;

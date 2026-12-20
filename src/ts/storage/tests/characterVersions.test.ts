@@ -109,8 +109,10 @@ async function boot() {
     return { ...b, versions, pin, remote, reads };
 }
 
+type Booted = Awaited<ReturnType<typeof boot>>;
+
 /** Captures the answer before a change and delivers it on release, even after an abort. */
-function holdNextRead(b: Awaited<ReturnType<typeof boot>>) {
+function holdNextRead(b: Booted) {
     const arrived = deferred<AbortSignal | null | undefined>();
     const release = deferred();
     transport.fetch = async (path, init) => {
@@ -276,6 +278,60 @@ describe("the chat's effective character", () => {
             }
         },
     );
+
+    it.each([
+        {
+            title: "nothing when the owner was deleted",
+            change: (b: Booted) => b.characterStore.removeCharacter("c"),
+            expected: {},
+        },
+        {
+            title: "the head when the chat was unpinned",
+            change: (b: Booted) => b.pin(undefined),
+            expected: { name: "Head", versionId: undefined },
+        },
+        {
+            title: "the new pin's card when that snapshot is loaded",
+            change: (b: Booted) => b.pin("v1"),
+            expected: { name: "Archive", versionId: "v1" },
+        },
+        {
+            title: "a failure, not a gone snapshot, when the new pin's snapshot is not loaded",
+            change: (b: Booted) => b.pin("v5"),
+            expected: "rejects" as const,
+        },
+    ])("after three retries for changed pins, answers for a change during the last read: $title", async (row) => {
+        const b = await boot();
+        const ids = ["v1", "v2", "v3", "v4", "v5"];
+        for (const id of ids.slice(2)) b.fake.set("characterVersions", id, snapshot(id, `Archive ${id}`));
+        b.characterStore.updateCharacter("c", { versions: ids.map(meta) });
+        b.pin("v1");
+        let held = holdNextRead(b);
+        const pending = b.versions.resolveEffectiveCharacter(refK);
+        // Each of the first three reads finds the chat repinned; a resolution that gives up early fails below.
+        for (const next of ["v2", "v3", "v4"]) {
+            await Promise.race([held.arrived, pending]);
+            b.pin(next);
+            const release = held.release;
+            held = holdNextRead(b);
+            release();
+        }
+        await Promise.race([held.arrived, pending]);
+        row.change(b);
+        held.release();
+        if (row.expected === "rejects") {
+            await expect(pending).rejects.toThrow();
+        } else {
+            const { character, ...answer } = await pending;
+            expect({ name: character?.name, ...answer }).toEqual(row.expected);
+        }
+        expect(b.reads().map((ref: { id: string }) => ref.id)).toEqual(["v1", "v2", "v3", "v4"]);
+        if (row.expected === "rejects") {
+            // The snapshot exists: the next resolution reads it.
+            const { character, versionId } = await b.versions.resolveEffectiveCharacter(refK);
+            expect({ name: character?.name, versionId }).toEqual({ name: "Archive v5", versionId: "v5" });
+        }
+    });
 
     it("reconciles changed and removed snapshots after reconnect without reading unrelated snapshots", async () => {
         const b = await boot();
