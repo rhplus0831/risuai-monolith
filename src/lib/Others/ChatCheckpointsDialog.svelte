@@ -37,7 +37,8 @@
      * An action captures the chat ref and the selected row, with its revision, before its prompt and checks
      * afterward that the chat is still listed; one action runs at a time and the list and policy are read again
      * after each one that answered or threw. A cancelled prompt, or a chat gone by the end of its prompt, skips
-     * the refresh. The dialog closes itself once the chat's entry is gone, but not while a load
+     * the refresh. A load asks again when the chat's held revision changed, or first arrived, during its
+     * confirmation. The dialog closes itself once the chat's entry is gone, but not while a load
      * holds `checkpointLoadBusy` (from before its flush until its refresh ends).
      */
 
@@ -188,8 +189,7 @@
         void act(async () => {
             const revisionBefore = heldChatRevision(ref);
             if (!(await alertConfirm(language.chatCheckpoints.loadConfirm(row.name))) || !stillHere(ref)) return null;
-            const revisionAfter = heldChatRevision(ref);
-            if (revisionBefore !== null && revisionAfter !== revisionBefore) {
+            if (heldChatRevision(ref) !== revisionBefore) {
                 if (!(await alertConfirm(language.chatCheckpoints.loadChangedConfirm(row.name))) || !stillHere(ref))
                     return null;
             }

@@ -61,10 +61,10 @@
                 isNavigating: false,
             };
 
-            // Focus on search element after it's rendered
+            // Focus on search element after it's rendered, unless the search was closed meanwhile
             await tick();
 
-            if (searchState.ref) {
+            if (searchState?.ref) {
                 searchState.ref.focus();
             }
         } else {

@@ -366,6 +366,8 @@ describe("checkpoint dialog", () => {
         confirmation.resolve(true);
         await settle();
         expect(mocks.load).toHaveBeenCalledExactlyOnceWith(ref, rows[1].id);
+        // The chat held no revision before or after the answer, so nothing changed to ask about.
+        expect(mocks.confirm).toHaveBeenCalledTimes(1);
         const dialog = target.querySelector('[role="dialog"]')!;
         expect(dialog.getAttribute("aria-modal")).toBe("true");
         expect(dialog.getAttribute("aria-busy")).toBe("true");
@@ -516,5 +518,29 @@ describe("checkpoint load confirmation recheck", () => {
         nextSecond.resolve(true);
         await settle();
         expect(mocks.load).toHaveBeenCalledExactlyOnceWith(ref, rows[1].id);
+    });
+
+    it("asks a second confirmation when the chat's first revision arrives while loadConfirm is open", async () => {
+        const { acceptRemoteChat, heldChatRevision } = await import("src/ts/storage/chatStore.svelte");
+        const firstConfirm = deferred<boolean>();
+        mocks.confirm.mockReturnValueOnce(firstConfirm.promise).mockResolvedValueOnce(false);
+        await render();
+        select(rows[1]);
+        expect(heldChatRevision(ref)).toBeNull();
+        button(labels.load).click();
+        await settle();
+
+        acceptRemoteChat({
+            characterId: "c",
+            id: "k",
+            revision: "00000000-0000-4000-8000-000000000000:1:1",
+            trashedAt: null,
+            data: { id: "k", name: "Story", note: "", localLore: [], message: [] },
+        });
+        firstConfirm.resolve(true);
+        await settle();
+        expect(mocks.confirm).toHaveBeenCalledTimes(2);
+        expect(mocks.confirm).toHaveBeenLastCalledWith(labels.loadChangedConfirm(rows[1].name));
+        expect(mocks.load).not.toHaveBeenCalled();
     });
 });

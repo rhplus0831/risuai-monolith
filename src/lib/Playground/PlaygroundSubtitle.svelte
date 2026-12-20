@@ -69,6 +69,13 @@
         return file.name.split(".").pop().toLowerCase();
     }
 
+    async function readMedia(file: File) {
+        const ext = mediaExtension(file);
+        const type = videoExtensions.includes(ext) ? "video" : "audio";
+        const data = Buffer.from(await file.arrayBuffer()).toString("base64");
+        return { type, base64: `data:${type}/${ext};base64,${data}` } as const;
+    }
+
     let nextRunId = 0;
     let activeRun: SubtitleRun | undefined;
 
@@ -247,14 +254,10 @@
     }
 
     async function runLLMMode(run: SubtitleRun, file: File) {
-        const fileBuffer = await file.arrayBuffer();
+        const media = await readMedia(file);
         if (!isRunActive(run)) return;
+        fileB64 = media.base64;
 
-        const ext = mediaExtension(file);
-        const mediaType = videoExtensions.includes(ext) ? "video" : "audio";
-        fileB64 = `data:${mediaType}/${ext};base64,${Buffer.from(fileBuffer).toString("base64")}`;
-
-        const media = { type: mediaType, base64: fileB64 } as const;
         let time = "";
         let duration: number | undefined;
 
@@ -414,11 +417,11 @@
             latest = match[3].trim();
         }
 
-        const fileBuffer = await file.arrayBuffer();
+        const media = await readMedia(file);
         if (!isRunActive(run)) return;
         outputText = latest;
         vttB64 = `data:text/vtt;base64,${Buffer.from(outputText).toString("base64")}`;
-        fileB64 = `data:audio/wav;base64,${Buffer.from(fileBuffer).toString("base64")}`;
+        fileB64 = media.base64;
 
         const audio = new Audio(sendSound);
         audio.play().catch(() => {});
@@ -534,15 +537,16 @@
     }
 
     function webVttToSrt() {
-        const srt = outputText
-            .replace("WEBVTT", "")
-            .trim()
-            .split("\n\n")
-            .map((v, i) => {
-                const [time, ...text] = v.split("\n");
-                const [start, end] = time.split(" --> ");
-                return `${i + 1}\n${start.replace(".", ",")} --> ${end.replace(".", ",")}\n${text.join("\n")}`;
-            });
+        const srt: string[] = [];
+        for (const block of outputText.replace("WEBVTT", "").trim().split("\n\n")) {
+            const lines = block.split("\n");
+            // A cue identifier may precede the timing line; header, NOTE and STYLE blocks have none.
+            const timing = lines.findIndex((line) => line.includes(" --> "));
+            if (timing === -1) continue;
+            const [start, end] = lines[timing].split(" --> ");
+            const text = lines.slice(timing + 1).join("\n");
+            srt.push(`${srt.length + 1}\n${start.replace(".", ",")} --> ${end.replace(".", ",")}\n${text}`);
+        }
         return srt;
     }
 

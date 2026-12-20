@@ -2,7 +2,7 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import { writable, type Writable } from "svelte/store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // The prompt comparison is the topmost layer over the preset list, so Escape closes it through its
 // own close (which saves the preferences) and never reaches the global hotkey listener
@@ -19,7 +19,7 @@ vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/module
 vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
-import { doingAlert, terminalNotice } from "src/ts/alert";
+import { alertError, doingAlert, terminalNotice } from "src/ts/alert";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import PromptDiffModal from "./PromptDiffModal.svelte";
@@ -96,5 +96,76 @@ describe("the comparison's Escape", () => {
         document.body.dispatchEvent(key("Escape"));
         expect(modal.onClose).not.toHaveBeenCalled();
         expect(bubbled).toHaveBeenCalledTimes(1);
+    });
+});
+
+it("keeps the Diff, Format and View radios focusable while they are visually hidden", () => {
+    const { target } = render();
+    const radios = [...target.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(new Set(radios.map((radio) => radio.name))).toEqual(new Set(["diffStyle", "formatStyle", "viewStyle"]));
+    for (const radio of radios) {
+        expect([...radio.classList]).toContain("sr-only");
+        // `display: none` takes an input out of the tab order.
+        expect([...radio.classList]).not.toContain("hidden");
+    }
+});
+
+describe("a failed load of the diff module", () => {
+    type DiffModule = typeof import("diff");
+    /** Replaces `diff` for the next import, and resolves with the real module once the replacement is in effect. */
+    function replaceDiff(load: () => Promise<DiffModule>) {
+        vi.doMock("diff", load);
+        // Vitest applies a queued mock while it fetches another module.
+        return vi.importActual<DiffModule>("diff");
+    }
+    /** Holds the next import of `diff` until the test fails it. */
+    async function holdDiff() {
+        let start!: () => void;
+        let fail!: (error: Error) => void;
+        const started = new Promise<void>((resolve) => (start = resolve));
+        const load = new Promise<DiffModule>((_, reject) => (fail = reject));
+        onTestFinished(() => void vi.doUnmock("diff"));
+        const real = await replaceDiff(() => {
+            start();
+            return load;
+        });
+        return { started, fail, real };
+    }
+    async function settle() {
+        await vi.dynamicImportSettled();
+        await new Promise((resolve) => setImmediate(resolve));
+        flushSync();
+    }
+
+    beforeEach(() => void vi.mocked(alertError).mockReset());
+
+    it("is shown, and the next recompute imports the module again", async () => {
+        const diff = await holdDiff();
+        const { target } = render();
+        await diff.started;
+        const error = new Error("The chunk is missing");
+        diff.fail(error);
+        await settle();
+        // Vitest wraps the error of a mock factory.
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cause: error }));
+        expect(target.textContent).not.toContain("Role: system");
+
+        await replaceDiff(async () => diff.real);
+        const legacy = [...target.querySelectorAll("label")].find((label) => label.textContent?.trim() === "Legacy")!;
+        legacy.querySelector("input")!.click();
+        flushSync();
+        await settle();
+        expect(target.textContent).toContain("Role: system");
+        expect(alertError).toHaveBeenCalledOnce();
+    });
+
+    it("is not reported once the comparison is closed", async () => {
+        const diff = await holdDiff();
+        render();
+        await diff.started;
+        await unmount(mounted.pop()!);
+        diff.fail(new Error("The chunk is missing"));
+        await settle();
+        expect(alertError).not.toHaveBeenCalled();
     });
 });

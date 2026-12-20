@@ -240,6 +240,20 @@ describe("dialogs keep their requested character and chat", () => {
         expect(target.textContent).toContain("Branch a-other");
     });
 
+    it("layers the branches close button above the nodes and the hover tooltip", async () => {
+        installChats();
+        open({ type: "branches", msg: "", chaId: "a" });
+        await showAlert();
+        const node = target.querySelectorAll<HTMLElement>('[role="table"]')[1];
+        node.dispatchEvent(new MouseEvent("mouseenter"));
+        flushSync();
+
+        const tooltip = [...target.querySelectorAll("div")].findLast((div) => div.textContent?.trim() === "Branch a")!;
+        expect([...node.classList]).toContain("z-20");
+        expect([...tooltip.classList]).toContain("z-30");
+        expect([...target.querySelector("button:has(.lucide-x)")!.parentElement!.classList]).toContain("z-50");
+    });
+
     it("shows the requested character's branches after selection changes while queued and while open", async () => {
         installChats();
         const blocker = open({ type: "normal", msg: "Before branches" });

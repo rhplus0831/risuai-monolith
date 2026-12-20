@@ -1184,7 +1184,7 @@
             </div>
         {/if}
 
-        <div class="x-50 right-2 top-2 absolute">
+        <div class="z-50 right-2 top-2 absolute">
             <button
                 class="bg-darkbg border-darkborderc border p-2 rounded-md"
                 onclick={() => {

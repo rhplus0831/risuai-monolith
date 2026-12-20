@@ -7,7 +7,7 @@
 <script lang="ts">
     import { downloadRisuHub, getRisuHub, hubAdditionalHTML, type hubType } from "src/ts/characterCards";
     import { ArrowLeft, ArrowRight, MenuIcon, SearchIcon, XIcon } from "@lucide/svelte";
-    import { alertInput } from "src/ts/alert";
+    import { alertError, alertInput } from "src/ts/alert";
     import { language } from "src/lang";
     import { trimMarkdown } from "src/ts/parser/parser.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
@@ -16,6 +16,7 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { filterBlockedRealmCards } from "src/ts/realmBlocking";
     import { ensureRealmTerms } from "src/ts/realmTerms";
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { OpenRealmStore } from "src/ts/stores.svelte";
 
     /**
@@ -23,6 +24,7 @@
      * `src/ts/realmTerms.ts`, and decline leaves the Realm screen. Reactive creator filtering keeps
      * cards hidden when either popup host or another tab changes the shared block list; missing
      * creator metadata stays visible. The menu's management dialog refetches after unblocking.
+     * Only the newest listing request updates the cards.
      * Additional hub HTML passes through the shared DOMPurify helper before insertion.
      */
 
@@ -43,13 +45,18 @@
     let blockedCreatorsOpen = $state(false);
     let nsfw = $state(false);
 
+    let hubRequestId = 0;
+
     async function getHub() {
-        charas = await getRisuHub({
+        const requestId = ++hubRequestId;
+        const result = await getRisuHub({
             search: search,
             page: page,
             nsfw: nsfw,
             sort: sort,
         });
+        if (requestId !== hubRequestId) return;
+        charas = result;
     }
 
     function changeSort(type: string) {
@@ -106,6 +113,7 @@
         class:ring-3={nsfw}
         onclick={() => {
             nsfw = !nsfw;
+            page = 0;
             getHub();
         }}
     >
@@ -215,11 +223,15 @@
         class="top-0 left-0 z-50 fixed w-full h-full bg-black/50 flex justify-center items-center"
         role="button"
         tabindex="0"
-        onclick={() => {
+        {@attach backdropDismiss(() => {
             menuOpen = false;
-        }}
+        })}
     >
-        <div class="max-w-full bg-darkbg rounded-md flex flex-col gap-4 overflow-y-auto p-4">
+        <div
+            class="max-w-full bg-darkbg rounded-md flex flex-col gap-4 overflow-y-auto p-4"
+            role="presentation"
+            onclick={(e) => e.stopPropagation()}
+        >
             <h1 class="font-bold text-2xl w-full">
                 <span> Menu </span>
                 <button
@@ -246,8 +258,15 @@
                     e.stopPropagation();
                     menuOpen = false;
                     const input = await alertInput("Input URL or ID");
+                    if (!input.trim()) return;
                     if (input.startsWith("http")) {
-                        const url = new URL(input);
+                        let url: URL;
+                        try {
+                            url = new URL(input);
+                        } catch (error) {
+                            alertError(error);
+                            return;
+                        }
                         const id =
                             url.searchParams.get("realm") ?? url.searchParams.get("code") ?? input.split("/").at(-1);
                         if (id) {

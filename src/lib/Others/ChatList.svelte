@@ -36,7 +36,7 @@
                 </button>
             </div>
         </div>
-        {#each chats as chat}
+        {#each chats as chat (chat.id)}
             <button
                 onclick={() => {
                     if (!editMode) {
@@ -50,11 +50,11 @@
                 {#if editMode}
                     <TextInput
                         value={chat.name}
-                        oninput={(e) =>
-                            setChatMeta(
-                                { chaId: currentCharacter.chaId, chatId: chat.id },
-                                { name: e.currentTarget.value },
-                            )}
+                        oninput={(e) => {
+                            const cha = currentCharacter;
+                            if (!cha) return;
+                            setChatMeta({ chaId: cha.chaId, chatId: chat.id }, { name: e.currentTarget.value });
+                        }}
                         padding={false}
                     />
                 {:else}
@@ -79,7 +79,9 @@
                         tabindex="0"
                         onclick={async (e) => {
                             e.stopPropagation();
-                            await confirmTrashChat({ chaId: currentCharacter.chaId, chatId: chat.id }, chat.name);
+                            const cha = currentCharacter;
+                            if (!cha) return;
+                            await confirmTrashChat({ chaId: cha.chaId, chatId: chat.id }, chat.name);
                         }}
                         onkeydown={() => {}}
                     >

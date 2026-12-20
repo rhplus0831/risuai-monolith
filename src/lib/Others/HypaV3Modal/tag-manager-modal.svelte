@@ -8,6 +8,7 @@
      * The tag editor of one summary (`tagManagerState.currentSummaryIndex`) in the modal's copy.
      * Nothing renders, and no handler changes anything, when that summary is missing; the modal
      * closes it and resets its editing state when the copy is replaced or the summary moves.
+     * `tagManagerState.editingTag` holds the inline edit only; the name being added is local.
      */
 
     interface Props {
@@ -19,6 +20,14 @@
 
     let { readOnly, tagManagerState = $bindable(), hypaV3Data }: Props = $props();
     const currentSummary = $derived(hypaV3Data.summaries[tagManagerState.currentSummaryIndex]);
+    let newTagName = $state("");
+
+    // This component stays mounted while the dialog is closed, and the modal can close it too.
+    $effect(() => {
+        void tagManagerState.isOpen;
+        void tagManagerState.currentSummaryIndex;
+        newTagName = "";
+    });
 
     function closeTagManager() {
         tagManagerState.isOpen = false;
@@ -76,8 +85,8 @@
 
     function handleAddTagEnter() {
         if (readOnly) return;
-        addTag(tagManagerState.currentSummaryIndex, tagManagerState.editingTag);
-        tagManagerState.editingTag = "";
+        addTag(tagManagerState.currentSummaryIndex, newTagName);
+        newTagName = "";
     }
 
     function handleEditTagKeydown(e: KeyboardEvent) {
@@ -119,7 +128,7 @@
                         class="flex-1 px-3 py-2 text-sm rounded-sm border border-zinc-600 bg-zinc-900 text-zinc-200 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                         placeholder={language.hypaV3Modal.newTagName}
                         readonly={readOnly}
-                        bind:value={tagManagerState.editingTag}
+                        bind:value={newTagName}
                         onkeydown={handleAddTagKeydown}
                     />
                     <button

@@ -2,7 +2,7 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { XIcon } from "@lucide/svelte";
     import { get } from "svelte/store";
-    import { doingAlert, terminalNotice } from "src/ts/alert";
+    import { alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { type PromptDiffPrefs } from "../../ts/storage/database.svelte";
     import { language } from "src/lang";
     import type { PromptItemCache, PromptRole } from "src/ts/process/prompt.ts";
@@ -23,7 +23,11 @@
     // -----------------------------------------------------------------------------
     let diffModulePromise: Promise<typeof import("diff")> | null = null;
     function loadDiffModule() {
-        return (diffModulePromise ??= import("diff"));
+        return (diffModulePromise ??= import("diff").catch((error) => {
+            // Let the next recompute import again.
+            diffModulePromise = null;
+            throw error;
+        }));
     }
 
     // Config / constants
@@ -254,6 +258,10 @@
         isFlatText;
         expandedRanges = [];
         void recomputeDiff(firstCards, secondCards);
+        // Supersede the run when its inputs change or the modal closes.
+        return () => {
+            diffRunId++;
+        };
     });
 
     $effect(() => {
@@ -275,7 +283,9 @@
         };
     }
 
-    const pillBase = "px-2 py-1 text-xs cursor-pointer select-none";
+    // The radio is visually hidden, so its label shows the focus; the group clips an outset ring.
+    const pillBase =
+        "relative px-2 py-1 text-xs cursor-pointer select-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-primary-500";
     const pillActive = "text-black bg-white";
     const pillInactive = "text-textcolor2 bg-transparent";
     const diffLineBase = "whitespace-pre-wrap";
@@ -485,18 +495,26 @@
     async function recomputeDiff(firstCards: PromptCard[], secondCards: PromptCard[]) {
         const runId = ++diffRunId;
 
-        if (isFlatText) {
-            const r = await computeDiffFlat(renderRaw(firstCards), renderRaw(secondCards));
-            if (runId !== diffRunId) return;
-            diffResult = r;
-            cardDiffResult = null;
-            return;
-        }
+        try {
+            if (isFlatText) {
+                const r = await computeDiffFlat(renderRaw(firstCards), renderRaw(secondCards));
+                if (runId !== diffRunId) return;
+                diffResult = r;
+                cardDiffResult = null;
+                return;
+            }
 
-        const cr = await computeCardViewDiff(firstCards, secondCards);
-        if (runId !== diffRunId) return;
-        cardDiffResult = cr;
-        diffResult = null;
+            const cr = await computeCardViewDiff(firstCards, secondCards);
+            if (runId !== diffRunId) return;
+            cardDiffResult = cr;
+            diffResult = null;
+        } catch (error) {
+            if (runId !== diffRunId) return;
+            // The shown result may belong to other inputs.
+            diffResult = null;
+            cardDiffResult = null;
+            alertError(error);
+        }
     }
 
     async function computeCardViewDiff(prompt1: PromptCard[], prompt2: PromptCard[]): Promise<CardDiffResult> {
@@ -1278,7 +1296,7 @@
                     }`}
                 >
                     <input
-                        class="hidden"
+                        class="sr-only"
                         type="radio"
                         {name}
                         value={opt.value}

@@ -466,6 +466,47 @@ describe("PlaygroundSubtitle", () => {
         expect(alerted instanceof Error ? alerted.message : alerted).toContain(expectedError);
     });
 
+    it.each([
+        { name: "clip.mp4", url: "data:video/mp4;base64,AQIDBA==" },
+        { name: "voice.mp3", url: "data:audio/mp3;base64,AQIDBA==" },
+    ])("previews $name with its own media type after Whisper", async ({ name, url }) => {
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile(name)]);
+        deps.auxFetch.mockResolvedValueOnce(new Response("WEBVTT\n\n00:00.000 --> 00:01.000\nHello"));
+        deps.requestChatData.mockResolvedValueOnce(
+            streamingResponse(["```webvtt\nWEBVTT\n\n00:00.000 --> 00:01.000\nBonjour\n```"]).response,
+        );
+
+        mountSubtitle();
+        await selectMode("whisper");
+        clickButton(language.run);
+        await flush(20);
+
+        expect(target.querySelector("video")?.getAttribute("src")).toBe(url);
+    });
+
+    it("numbers only the timed cues of the SRT download, with or without an identifier line", async () => {
+        const vtt = [
+            "WEBVTT",
+            "NOTE Translated from English",
+            "intro\n00:00:00.000 --> 00:00:01.000\nBonjour",
+            "NOTE\nThe speaker changes here",
+            "00:00:01.000 --> 00:00:02.500\nSalut\nles amis",
+        ].join("\n\n");
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("voice.wav")]);
+        deps.auxFetch.mockResolvedValueOnce(new Response("WEBVTT\n\n00:00.000 --> 00:01.000\nHello"));
+        deps.requestChatData.mockResolvedValueOnce(streamingResponse([`\`\`\`webvtt\n${vtt}\n\`\`\``]).response);
+
+        mountSubtitle();
+        await selectMode("whisper");
+        clickButton(language.run);
+        await flush();
+
+        await expectSubtitles(
+            vtt,
+            "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n\n2\n00:00:01,000 --> 00:00:02,500\nSalut\nles amis",
+        );
+    });
+
     it("closes AudioContext on decode failure without masking the original error when close() rejects", async () => {
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
         nextDecodeAudio = () => Promise.reject(new Error("corrupt audio stream"));
