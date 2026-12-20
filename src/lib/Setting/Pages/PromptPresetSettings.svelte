@@ -644,6 +644,10 @@
                 }
                 const canvas = document.createElement("canvas");
                 const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                    alertError(language.pngEncodingFailed);
+                    return;
+                }
                 const img = new Image();
                 //@ts-expect-error Uint8Array buffer type (ArrayBufferLike) is incompatible with BlobPart's ArrayBuffer
                 const blob = new Blob([sel.data], { type: "image/png" });
@@ -651,6 +655,9 @@
                 img.src = url;
                 try {
                     await img.decode();
+                } catch {
+                    alertError(language.errors.noData);
+                    return;
                 } finally {
                     URL.revokeObjectURL(url);
                 }

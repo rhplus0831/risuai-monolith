@@ -35,6 +35,8 @@
     let period: Period = $state("today");
     let busy = $state(false);
     let notice: string | null = $state(null);
+    /** Raised by each refresh and clear; a read applies its result only while its number is the latest. */
+    let readSeq = 0;
 
     const summary = $derived(
         rows
@@ -66,10 +68,15 @@
     }
 
     async function refresh() {
+        const seq = ++readSeq;
+        let next: TrafficRow[] | null;
         try {
-            rows = await readTraffic();
+            next = await readTraffic();
         } catch {
-            rows = null;
+            next = null;
+        }
+        if (seq === readSeq) {
+            rows = next;
         }
     }
 
@@ -107,6 +114,7 @@
         }
         busy = true;
         notice = null;
+        readSeq++;
         try {
             await clearTraffic();
         } catch {

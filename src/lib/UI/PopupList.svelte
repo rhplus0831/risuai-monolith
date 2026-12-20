@@ -1,7 +1,6 @@
 <script lang="ts">
     import { popupStore } from "src/ts/stores.svelte";
-    import { sleep } from "src/ts/util";
-    import { onDestroy, onMount } from "svelte";
+    import { onMount } from "svelte";
 
     /**
      * The fixed-position menu host mounted by `src/App.svelte`. The next document click clears both `children`
@@ -33,13 +32,12 @@
         popupStore.openId = 0;
     };
 
-    onMount(async () => {
-        await sleep(0);
-        document.addEventListener("click", close);
-    });
-
-    onDestroy(() => {
-        document.removeEventListener("click", close);
+    onMount(() => {
+        const timer = setTimeout(() => document.addEventListener("click", close), 0);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener("click", close);
+        };
     });
 </script>
 

@@ -3,10 +3,18 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
+import { alertError } from "src/ts/alert";
 import { editedPreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { selectSingleFile } from "src/ts/util";
 import { PRESET_DEFAULTS } from "../../../../shared/presets.ts";
 import PromptPresetSettings from "./PromptPresetSettings.svelte";
+
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/util", async (original) => ({
+    ...(await original<typeof import("src/ts/util")>()),
+    selectSingleFile: vi.fn<typeof selectSingleFile>(),
+}));
 
 let component: ReturnType<typeof mount> | undefined;
 let target: HTMLDivElement | undefined;
@@ -16,6 +24,7 @@ afterEach(async () => {
     target?.remove();
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    vi.useRealTimers();
 });
 
 function render() {
@@ -121,4 +130,50 @@ it("shows dynamic slot status, mismatch warnings, one-click auto-insert, opt-out
     ];
     flushSync();
     expect(page.querySelector("[data-add-dynamic-slot]")).toBeNull();
+});
+
+it.each([
+    { problem: "the image is damaged", message: language.errors.noData, decodes: false, hasContext: true },
+    {
+        problem: "the browser gives no 2D canvas",
+        message: language.pngEncodingFailed,
+        decodes: true,
+        hasContext: false,
+    },
+])("reports an icon upload and keeps the stored icon when $problem", async ({ message, decodes, hasContext }) => {
+    vi.useFakeTimers();
+    const storedIcon = "data:image/png;base64,AA==";
+    installFlatDatabase({
+        characters: [],
+        botPresets: [{ ...PRESET_DEFAULTS, id: "preset", name: "Preset", image: storedIcon }],
+    });
+    vi.mocked(selectSingleFile).mockResolvedValueOnce({ name: "icon.png", data: new Uint8Array([0]) });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        hasContext ? ({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D) : null,
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/jpeg;base64,BB==");
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode");
+    if (decodes) decode.mockResolvedValue();
+    else decode.mockRejectedValue(new DOMException("Cannot decode this image", "EncodingError"));
+    const allocatedUrls = new Set<string>();
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+        const url = `blob:icon-${allocatedUrls.size}`;
+        allocatedUrls.add(url);
+        return url;
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => void allocatedUrls.delete(url));
+
+    const page = render();
+    const button = (label: string) =>
+        [...page.querySelectorAll("button")].find((node) => node.textContent?.trim() === label)!;
+    button(language.others).click();
+    flushSync();
+    button(language.icon).click();
+    flushSync();
+    button(language.icon).nextElementSibling!.querySelector("button")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(message);
+    expect(settings.presets.map(({ id, image }) => [id, image])).toEqual([["preset", storedIcon]]);
+    expect([...allocatedUrls]).toEqual([]);
 });

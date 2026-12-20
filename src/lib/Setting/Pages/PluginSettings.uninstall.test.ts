@@ -1,19 +1,21 @@
 import { flushSync, mount, unmount } from "svelte";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
-import { alertConfirmWithCheckbox, alertError } from "src/ts/alert";
+import { alertConfirm, alertConfirmWithCheckbox, alertError } from "src/ts/alert";
 import { installBootRecords } from "src/ts/bootstrap";
+import { globalFetch } from "src/ts/globalApi.svelte";
 import { loadPlugins, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
 import { resetPluginPermissions } from "src/ts/plugins/apiV3/runtime";
 import { readKinds, setResourceEpoch } from "src/ts/storage/resourceClient";
 import * as pluginStorage from "src/ts/storage/pluginStorageStore.svelte";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
-import { settings } from "src/ts/storage/settingsViews.svelte";
+import { activeMainProfile, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import type { PluginUninstallResult } from "../../../../shared/pluginUninstall.ts";
+import { DEFAULT_MODEL_PROFILE_ID, normalizeModelProfile } from "../../../../shared/presets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import PluginSettings from "./PluginSettings.svelte";
 
@@ -296,3 +298,126 @@ it.each([
         expect(deleteStorage).not.toHaveBeenCalled();
     }
 });
+
+it.each([
+    {
+        title: "keeps a plugin as every profile's provider while another row has its name",
+        rows: 2,
+        provider: "Provider plugin",
+    },
+    { title: "clears a plugin from every profile that uses it when its last row is removed", rows: 1, provider: "" },
+])("$title", async ({ rows, provider }) => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    const name = "Provider plugin";
+    installFlatDatabase({
+        plugins: Array.from({ length: rows }, (_, index) => pluginFixture(name, { script: `// row ${index}` })),
+        modelProfiles: [
+            normalizeModelProfile({ currentPluginProvider: name }, { id: DEFAULT_MODEL_PROFILE_ID }),
+            normalizeModelProfile({ currentPluginProvider: name }, { id: "same-provider" }),
+            normalizeModelProfile({ currentPluginProvider: "Other plugin" }, { id: "other-provider" }),
+        ],
+    });
+    expect(activeMainProfile.currentPluginProvider).toBe(name);
+    vi.mocked(alertConfirmWithCheckbox).mockResolvedValue({ confirmed: true, checked: false });
+    vi.spyOn(resourceSync, "uninstallPluginWithStorage").mockResolvedValue(false);
+
+    const target = document.body.appendChild(document.createElement("div"));
+    const instance = mount(PluginSettings, { target });
+    onTestFinished(async () => {
+        await unmount(instance);
+        target.remove();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+    flushSync();
+    target.querySelector<HTMLButtonElement>(`button[aria-label="${language.pluginRemove}"]`)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(settings.plugins).toHaveLength(rows - 1);
+    expect(activeMainProfile.currentPluginProvider).toBe(provider);
+    expect(settings.modelProfiles.map(({ id, currentPluginProvider }) => [id, currentPluginProvider])).toEqual([
+        [DEFAULT_MODEL_PROFILE_ID, provider],
+        ["same-provider", provider],
+        ["other-provider", "Other plugin"],
+    ]);
+});
+
+it.each(["custom link", "update button", "power button"] as const)(
+    "toggles the parameter drawer from the row header but not from its %s",
+    async (control) => {
+        vi.clearAllMocks();
+        vi.useFakeTimers();
+        const link = "https://example.com/plugin";
+        installFlatDatabase({
+            plugins: [
+                pluginFixture(`Header with ${control}`, {
+                    customLink: [{ link, hoverText: "Homepage" }],
+                    updateURL: "https://example.com/plugin.js",
+                    versionOfPlugin: "1.0.0",
+                }),
+            ],
+        });
+        vi.mocked(globalFetch).mockResolvedValueOnce({
+            ok: true,
+            data: new TextEncoder().encode("//@version 2.0.0"),
+            headers: {},
+            status: 200,
+        });
+        // happy-dom would fetch the page of a followed link; without an address it follows none.
+        vi.spyOn(HTMLAnchorElement.prototype, "href", "get").mockReturnValue("");
+        let linkFollowed = false;
+
+        const target = document.body.appendChild(document.createElement("div"));
+        const instance = mount(PluginSettings, { target });
+        onTestFinished(async () => {
+            await unmount(instance);
+            target.remove();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        const header = target.querySelector<HTMLElement>('[role="button"][aria-expanded]')!;
+        // The update button appears once the check finds a newer version, ahead of the power button.
+        const [update, power] = header.querySelectorAll("button");
+        const clickControl = async () => {
+            if (control === "custom link") {
+                // A browser follows the link unless a handler prevents the click's default action.
+                linkFollowed = header
+                    .querySelector("a")!
+                    .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+            } else {
+                (control === "update button" ? update : power).click();
+            }
+            await vi.advanceTimersByTimeAsync(0);
+            flushSync();
+        };
+        const expectAction = (clicks: number) => {
+            if (control === "custom link") {
+                expect(header.querySelector("a")!.getAttribute("href")).toBe(link);
+                expect(linkFollowed).toBe(true);
+            } else if (control === "update button") {
+                expect(alertConfirm).toHaveBeenCalledTimes(clicks);
+                expect(alertConfirm).toHaveBeenLastCalledWith(language.pluginUpdateFoundInstallIt);
+            } else {
+                expect(settings.plugins[0].enabled).toBe(clicks % 2 === 0);
+            }
+        };
+
+        await clickControl();
+        expectAction(1);
+        expect(header.getAttribute("aria-expanded")).toBe("false");
+
+        header.click();
+        flushSync();
+        expect(header.getAttribute("aria-expanded")).toBe("true");
+        await clickControl();
+        expectAction(2);
+        expect(header.getAttribute("aria-expanded")).toBe("true");
+
+        header.click();
+        flushSync();
+        expect(header.getAttribute("aria-expanded")).toBe("false");
+    },
+);

@@ -42,7 +42,11 @@
     onclick={async () => {
         const json = JSON.stringify(buildSettingsReport(), null, 2);
         await downloadFile("risuai-settings-report.json", new TextEncoder().encode(json));
-        await navigator.clipboard.writeText(json);
+        try {
+            await navigator.clipboard.writeText(json);
+        } catch {
+            // The clipboard is missing on a non-HTTPS origin and can refuse a write; the file is already saved.
+        }
         alertNormal(language.settingsExported);
     }}
 >

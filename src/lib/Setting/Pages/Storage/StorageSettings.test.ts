@@ -430,6 +430,11 @@ describe("StorageSettings", () => {
             `${language.storagePage.cleanup.kinds.video} (2)`,
             `${language.storagePage.cleanup.kinds.other} (2)`,
         ]);
+        const selectedPills = () =>
+            [...filters[0].querySelectorAll("button")]
+                .filter((item) => item.classList.contains("bg-selected"))
+                .map((item) => item.textContent?.trim());
+        expect(selectedPills()).toEqual([`${language.storagePage.cleanup.kinds.all} (8)`]);
         expect(cleanupValues(cleanupList("assets"))).toEqual([
             "assets/document.html",
             "assets/sound.mp3",
@@ -468,6 +473,7 @@ describe("StorageSettings", () => {
             ["other", "assets/document.html", "missing-inlay"],
         ] as const) {
             await click(`${language.storagePage.cleanup.kinds[kind]} (2)`);
+            expect(selectedPills()).toEqual([`${language.storagePage.cleanup.kinds[kind]} (2)`]);
             expect(cleanupValues(cleanupList("assets"))).toEqual([asset]);
             expect(cleanupValues(cleanupList("inlays"))).toEqual([inlay]);
         }

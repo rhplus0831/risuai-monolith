@@ -122,7 +122,7 @@
                     <button
                         type="button"
                         class="rounded-full border border-darkborderc px-3 py-1 text-textcolor hover:bg-selected focus-visible:outline-2 focus-visible:outline-selected"
-                        class:bg-bg-selected={filter === kind}
+                        class:bg-selected={filter === kind}
                         class:bg-darkbutton={filter !== kind}
                         aria-pressed={filter === kind}
                         onclick={() => (filter = kind)}

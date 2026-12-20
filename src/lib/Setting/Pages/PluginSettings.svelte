@@ -1,6 +1,5 @@
 <script lang="ts">
-    // This page shows what the open chat runs with, so it reads the active family on purpose.
-    import { activeMainProfile, settings } from "src/ts/storage/settingsViews.svelte";
+    import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
         PlusIcon,
         TrashIcon,
@@ -497,6 +496,7 @@
                                 rel="nofollow noopener noreferrer"
                                 class="text-textcolor2 hover:text-textcolor cursor-pointer"
                                 title={link.hoverText}
+                                onclick={(event) => event.stopPropagation()}
                             >
                                 <LinkIcon></LinkIcon>
                             </a>
@@ -509,7 +509,8 @@
                         {#if updateInfo}
                             <button
                                 class="text-green-400 hover:gray-200 cursor-pointer"
-                                onclick={async () => {
+                                onclick={async (event) => {
+                                    event.stopPropagation();
                                     const { name, script, updateURL } = plugin;
                                     if (!(await alertConfirm(language.pluginUpdateFoundInstallIt))) return;
                                     if (resolvePlugin(target))
@@ -524,13 +525,14 @@
 
                 <button
                     class="textcolor2 hover:gray-200 cursor-pointer"
-                    onclick={async (e) => {
+                    onclick={async (event) => {
+                        event.stopPropagation();
                         const current = resolvePlugin(target);
                         if (current) {
                             current.enabled = !current.enabled;
                             loadPlugins();
                         }
-                        e.preventDefault();
+                        event.preventDefault();
                     }}
                 >
                     {#if plugin.enabled}
@@ -664,9 +666,11 @@
                             if (unowned) {
                                 dropItemFromFolders("pluginFolders", name);
                                 dropFromDeviceList = pluginOffHere(name);
-                            }
-                            if (activeMainProfile.currentPluginProvider === name) {
-                                activeMainProfile.currentPluginProvider = "";
+                                for (const profile of settings.modelProfiles ?? []) {
+                                    if (profile.currentPluginProvider === name) {
+                                        profile.currentPluginProvider = "";
+                                    }
+                                }
                             }
                             notePluginArgumentsChanged();
                             // Start revocation first so it can capture the loaded script before unload.

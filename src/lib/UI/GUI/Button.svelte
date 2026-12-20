@@ -34,7 +34,7 @@
     {disabled}
     {title}
     class="{styled === 'primary'
-        ? (selected ? 'bg-bg-selected' : 'bg-darkbutton') + ' hover:bg-selected focus:ring-selected border-darkborderc'
+        ? (selected ? 'bg-selected' : 'bg-darkbutton') + ' hover:bg-selected focus:ring-selected border-darkborderc'
         : styled === 'outlined'
           ? 'bg-transparent hover:bg-darkbg focus:ring-selected border-darkborderc text-textcolor2'
           : (selected ? 'bg-red-800' : 'bg-red-700') +

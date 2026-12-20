@@ -33,6 +33,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 );
 
 import { language } from "src/lang";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import TrafficPanel from "./TrafficPanel.svelte";
 
 const settle = async () => {
@@ -186,6 +187,50 @@ describe("TrafficPanel", () => {
         expect(deps.clearTraffic).toHaveBeenCalledOnce();
         expect(view.rows()).toEqual([]);
         expect(view.text()).toContain(language.trafficEmpty);
+    });
+
+    it.each(["while the clear runs", "after the clear"])(
+        "keeps rows read before Clear off the panel when that read settles %s",
+        async (moment) => {
+            const slowRead = deferred<unknown[]>();
+            const clearing = deferred();
+            deps.readTraffic.mockReturnValueOnce(slowRead.promise).mockResolvedValue([]);
+            deps.clearTraffic.mockReturnValueOnce(clearing.promise);
+            const view = await open();
+            view.button(language.trafficClear).click();
+            await settle();
+            if (moment === "while the clear runs") {
+                slowRead.resolve(ROWS);
+                await settle();
+                expect(view.rows()).toEqual([]);
+            }
+            clearing.resolve();
+            await settle();
+            slowRead.resolve(ROWS);
+            await settle();
+            expect(view.rows()).toEqual([]);
+            expect(view.text()).toContain(language.trafficEmpty);
+        },
+    );
+
+    it.each([
+        { outcome: "returns older rows", settleSlowRead: () => ROWS },
+        { outcome: "fails", settleSlowRead: () => Promise.reject<unknown[]>(new Error("SecurityError")) },
+    ])("keeps a newer refresh's rows when an earlier read $outcome late", async ({ settleSlowRead }) => {
+        const slowRead = deferred<unknown[]>();
+        deps.readTraffic
+            .mockReturnValueOnce(slowRead.promise)
+            .mockResolvedValue([row("2026-11-28", "http|/proxy2|", 2048, 1024)]);
+        const view = await open();
+        view.button(language.trafficRefresh).click();
+        await settle();
+        const newerRows = [["/proxy2", language.trafficGroupOther, "2.0 KiB", "1.0 KiB", "1", "0"]];
+        expect(view.rows()).toEqual(newerRows);
+
+        slowRead.resolve(settleSlowRead());
+        await settle();
+        expect(view.rows()).toEqual(newerRows);
+        expect(view.text()).not.toContain(language.trafficUnavailable);
     });
 
     it("says the counts cannot be read, not that nothing was counted, when the store fails", async () => {

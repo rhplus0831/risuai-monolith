@@ -220,7 +220,7 @@ describe("GUI rendering without a browser session", () => {
 
         expect(primaryButton.textContent?.trim()).toBe("Save");
         expect(primaryButton.classList.contains("px-6")).toBe(true);
-        expect(primaryButton.classList.contains("bg-bg-selected")).toBe(true);
+        expect(primaryButton.classList.contains("bg-selected")).toBe(true);
 
         expect(disabledButton.textContent?.trim()).toBe("Delete");
         expect(disabledButton.disabled).toBe(true);
@@ -475,6 +475,27 @@ describe("GUI rendering without a browser session", () => {
 
         expect(booleanButtons[0].classList.contains("text-textcolor2")).toBe(false);
         expect(booleanButtons[1].classList.contains("text-textcolor2")).toBe(true);
+    });
+
+    it.each([true, false])("sets an optional boolean of %s to the value of the clicked button", async (initial) => {
+        const record = reactiveProps({ value: initial });
+        const view = renderGui(OptionalInput, {
+            get value() {
+                return record.value;
+            },
+            set value(next: boolean) {
+                record.value = next;
+            },
+            boolMode: true,
+        });
+        const [trueButton, falseButton] = view.target.querySelectorAll<HTMLButtonElement>("button");
+        // The first click is on the value already set; later clicks change it and repeat it.
+        const order = initial ? [true, false, false, true] : [false, true, true, false];
+        for (const value of order) {
+            (value ? trueButton : falseButton).click();
+            await tick();
+            expect(record.value).toBe(value);
+        }
     });
 
     it("leaves an absent select field unset until the user chooses even the first option", async () => {
