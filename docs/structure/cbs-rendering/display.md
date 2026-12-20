@@ -115,6 +115,9 @@ edits.
   `TextEditExpectation`. The [by-ID write](../chat-store.md#by-id-ops) is optimistic. The server rejects a changed base
   or candidate, including after Continue. Translated selections use `savePartialTranslation` for either
   [translation path](../translation.md#stored-display-and-edits).
+- All mounted controllers share one `document` listener per event type through `register` in the component's module
+  script, which passes an event only to the row owning its target and the rows showing a button. Add pointer, scroll or
+  selection handling there, since a listener per row repeats its work for every row near the viewport.
 - `Chat.svelte` keys the controller by reply and source text and hides it during a lock or stored bilingual display.
 
 ## State
@@ -152,6 +155,11 @@ edits.
   classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with
   CBS, put the condition around the element. Ordinary CBS keeps raw values. HTML chat exports and rich copy escape
   scalar names. Export bodies pass through `sanitizeExportHtml` after transformations.
+- `{{codeblock::lang::code}}` must evaluate to readable text, because a send stores evaluated messages and prompts carry
+  them. `shared/cbs/registry.ts` therefore writes the code entity-escaped inside a `pre-hljs-placeholder` tag.
+  `renderHighlightableMarkdown` takes that body out of the source before Markdown can rewrite it (`renderCarryingCode`),
+  decodes it (`decodeCodeBody`) and escapes it once for display. Change the registry's escapes and `decodeCodeBody`
+  together, and keep text stored earlier decodable.
 - An aborted render still meets `ChatBody`'s run guards and the `isCurrent` fences.
 - A new setting or input that changes rendered HTML must join `ChatBody`'s `streamContext`, and Markdown syntax that
   reaches across blocks must make `stableStreamingPrefix` return `null`; otherwise a streaming row keeps stale settled

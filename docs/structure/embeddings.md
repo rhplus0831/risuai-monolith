@@ -21,8 +21,10 @@ See [memory](memory.md) for algorithms and tasks, [auxiliary credentials](networ
   `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing`: both copies and the settings options read
   them.
 - `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runVITS`, `runTransformers`).
-  Each embedding has its own buffer for individual IndexedDB writes. Text generation reuses one idle pipeline for the
-  same model and device for up to five minutes. Overlapping calls use separate generators.
+  Each embedding has its own buffer for individual IndexedDB writes. Embedding and VITS each share one reference-counted
+  pipeline (`createPipelineHolder`). A call for another model or embedding device replaces it. An idle old pipeline is
+  disposed before the new one loads, and one in use after its last call ends. Text generation reuses one idle pipeline
+  for the same model and device for up to five minutes. Overlapping calls use separate generators.
 - `server/src/prompt/embeddings.ts` binds an `EmbeddingEnv` to each run through `createEmbeddings` and `forJob`. Both
   server processors use the job's stored memory key for OpenAI. See the header for provider and redaction rules and
   `shareEmbeddingElements` for [in-flight sharing](#embedding-flights).

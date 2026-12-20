@@ -122,9 +122,12 @@ wrappers.
 - `requeueChatWork` with `lost: true` replays the exact group with `retry`, also after failed pagehide requests
   (`settleUnloadWork`). Even an empty newer sequence gets its own id. A definitely unapplied group merged ahead of newer
   work keeps its id. Rollback preserves resend status until a named conflict clears doubt.
-- An exact conflict-read match can confirm a lost create unless expired. Membership alone proves nothing. Reorders wait
-  behind uncertain creates and deletes for the acknowledged order revision or a successful `listRefresh`, including
-  after a confirmed-absent delete. See [expiry](#limitations).
+- An exact conflict-read match can confirm a lost create unless expired. A conflict read also confirms a lost create of
+  a trashed character when the record differs only in the server-stamped `trashTime` (`isRestampedTrashCreate`). That
+  create settles like an answered one: the sent text stays the saved base and `characterTrashReadbacks` reads the
+  server's mark back. Membership alone proves nothing. Reorders wait behind uncertain creates and deletes for the
+  acknowledged order revision or a successful `listRefresh`, including after a confirmed-absent delete. See
+  [expiry](#limitations).
 - `noteInDoubt`, `resendInDoubt` and `adoptInDoubt` replay records before newer edits. See `inDoubt` for advancing the
   saved base without replacing the local mirror. Eligible record deletes retry while persisted and locally absent.
 

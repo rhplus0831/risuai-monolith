@@ -86,12 +86,14 @@ Both use `checkAuth` and the authenticated limiter.
   keep both records. Both formats retain `characterVersions` snapshots and `Chat.characterVersionId`.
 - Omitted or false `partial` exports all stored asset keys plus references found by `exportScrub/worker.ts`.
   `collectAssetReferences` includes snapshot `card` fields. The worker also scans `chatMetadata.meta`, `messages.data`
-  and any `chatRerollAttempts.payload`. Unavailable files go in `manifest.missing`.
+  and any `chatRerollAttempts.payload`, and decodes JSON inside strings at most twice (`decodeNestedAssetJson`).
+  Unavailable files go in `manifest.missing`.
 - With `partial: true` the [client](backup-sync-hub.md#flows) requests the categories in `selectPartialBackupAssets`
   (`shared/backups.ts`), including image generation references. The database copy stays complete.
 - A non-boolean `partial` or more than 100,000 partial keys (`MAX_PARTIAL_ASSETS`) returns 400. The partial cap runs
   before the general 413 check at `MAX_ARCHIVE_RECORDS - 2` keys, reserving two records for the manifest and database.
-  Either mode returns 413 for a database larger than `MAX_ARCHIVE_RECORD_BYTES`.
+  Either mode returns 413 for a database that is larger than `MAX_ARCHIVE_RECORD_BYTES` or exhausts the scrub worker's
+  heap (`HEAP_MB` in `exportScrub/runner.ts`).
 - A disconnect or shutdown stops the scrub worker and awaits its exit. During a native download `iteratorStream` errors
   the response so the client aborts the partial file. Finalization waits for pending reads even when the client stops
   pulling without cancelling.
@@ -182,8 +184,13 @@ for cancellation checks and staging cleanup.
 - `serveFileImport` spools module, CharX and Realm input and checks the plan before NDJSON starts. File imports publish
   assets under storage admission. The tab writes the records separately. A failure after publication can leave files for
   the [asset mark](assets.md#asset-mark).
-- `registerCharxImportRoutes` checks declared upload space before spooling. `charxLines` decodes entries as it publishes
-  assets, charging decoded bytes and tracking allocated blocks between disk probes.
+- The module, CharX and Realm routes call `ensureFreeSpace` for a declared length before spooling and answer 507
+  `Disk is full` with nothing published. Realm uses its download's `content-length`, and only when the answer has no
+  content encoding. A missing or invalid length skips the check, and spooling itself has none.
+- `charxLines`, the module route's lines and `pngLines` (its trimmed image included) check space again before each write
+  through `createImportDiskGuard` in `importCharx.ts`, which charges decoded bytes in whole disk blocks between probes.
+  The answer is already streaming, so a shortage there ends it with a `Disk is full` error line instead of a 507. Assets
+  published earlier stay, and a Realm commit has consumed its staged file.
 - Realm prepare returns a JSON card directly. For CharX or PNG it returns a token before publishing assets.
   `serveStagedImport` takes the file for commit only after slot and maintenance checks.
 - `registerModuleImportRoutes` renews asset leases before sending the result. With `x-risu-module-result: asset-keys`
@@ -307,8 +314,8 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   install's time grows with the store and the longest chat
   ([measured](../reports/measurements/server/server-measurements-2026-11-01.md)). Decision: Server Byte Budgets D5,
   archive.
-- See `validateRunner.ts`, `importRunner.ts` and `exportRunner.ts` for the scope of the restore and upstream worker heap
-  limits. One row far larger than the limit can abort the whole process
+- See `validateRunner.ts`, `importRunner.ts`, `exportRunner.ts` and `exportScrub/runner.ts` for the scope of each
+  worker's heap limit. One row far larger than the limit can abort the whole process
   ([observed](../reports/measurements/server/server-measurements-2026-11-01.md)): the store and epoch stay as they were,
   and the next start empties staging. A native archive upload can exceed the ordinary JSON body cap. Decision: a ceiling
   against a runaway file, not process isolation (`server/src/data/restore/validateRunner.ts` header; V8-only scope,

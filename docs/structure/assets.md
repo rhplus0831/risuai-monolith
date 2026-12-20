@@ -143,6 +143,11 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   decoding comes from `decodeNestedAssetJson` in `server/src/data/upstream/assetReferences.ts`. Bump
   `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens, so the lifecycle clears the stored snapshot indexes at open
   and re-indexes the retained snapshots.
+- A targeted re-mark reads live rows through `readAssetReferenceText` in `server/src/data/resourceStore.ts`. If every
+  lowercase needle starts with `/api/asset/` or `/sw/img/`, it tries those needles only on rows holding one of the
+  prefixes as written, because `recognize` matches the prefixes case-sensitively and only the hex after them in either
+  case. Accepting another spelling in `recognize` requires changing this filter, or the sweep can delete a referenced
+  file.
 
 ### Asset sweep
 
@@ -227,7 +232,8 @@ leave claims alone. The tab renews every half lease while a composer, send, or j
   preserve its security headers, range, conditional-request, and thumbnail behavior.
 - Asset publication and reuse follow the `claimAssetKey` contract in `server/src/routes/storage.ts`, including its
   restore/import exception. See the storage module header for verification and lease renewal on `/api/assets/missing`,
-  and `claimInlayId` in `server/src/http/assetLeases.ts` for the inlay handout rule.
+  and `claimInlayId` in `server/src/http/assetLeases.ts` for the inlay handout rule. `GET /api/remove` and the sweep
+  delete a file under the same key lock (`withAssetLocks`). Any new deletion needs it too.
 - Cleanup previews never serve or wrap active markup: `GET /api/assets/preview/*` returns `404` for SVG
   (`image/svg+xml`), `src/lib/Setting/Pages/Storage/StorageAssetPreview.svelte` skips preview fetches for SVG rows, and
   `loadAssetPreview` rejects `image/svg+xml`, `text/html`, `application/xhtml+xml`, and `+xml` MIME types from response

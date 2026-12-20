@@ -301,8 +301,9 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 
 - A branch or confirmed tail deletion that rewinds a converted character's legacy `relationships` section restores the
   earlier standings as structured rows. `rewindPageHeadings` matches targets using live titles and aliases, preserves
-  matching IDs and controls, and respects surviving per-target edits and deletions. Restore rejects a page with both the
-  prose section and the structured list.
+  matching IDs and controls, and respects surviving per-target edits and deletions. A relationship the cut does not
+  touch keeps its target. A restored one is dropped with its history if another row holds its target or adding it would
+  exceed `relationshipsPerPage`. Restore rejects a page with both the prose section and the structured list.
 
 - Entry history uses `entryId`/`entryBefore` independently of prose and relationships. Branch and confirmed-tail rewinds
   restore entry content, and retraction flags entry evidence just like section evidence. Inherited entries and their

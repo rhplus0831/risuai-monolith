@@ -125,8 +125,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
   nonempty name without U+0000, `uninstallPluginWithStorage` removes the row and optionally its data
   [atomically](resource-sync.md#plugin-uninstall). A throw stops removal.
 - Other names and a `false` result (no held `plugins` record) use a local splice after rechecking `recordValueIdentity`.
-  Either path drops an unowned name from `pluginFolders` and the device list, calls `notePluginArgumentsChanged` and
-  starts permission reset before reload (`setPluginOffHere` or `loadPlugins`). Failures report separately.
+  Either path drops an unowned name from `pluginFolders`, the device list and every model profile's
+  `currentPluginProvider`, calls `notePluginArgumentsChanged` and starts permission reset before reload
+  (`setPluginOffHere` or `loadPlugins`). Failures report separately.
 - The local path calls `deleteOwnedPluginStorage` only if the user requested deletion and no row owns the name
   immediately after removal or after successful reload. U+0000 names cannot own storage.
 
@@ -385,8 +386,6 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 ### Limitations
 
-- Removal clears the provider setting only on `activeMainProfile` (the open chat's model preset binding when resolved).
-  See [archive](../archived-plan/README.md) at `a8f624aff`.
 - Each [device list](#off-on-this-device) write replaces the whole list. Concurrent same-origin edits are
   last-write-wins. See `devicePlugins.ts:writeList`.
 - Timers alone can read as quiet. An opted-in plugin's work in another chat can delay Web Push until quiet or timeout.

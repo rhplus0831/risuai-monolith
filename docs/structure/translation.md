@@ -172,43 +172,44 @@ language see [settings-i18n](settings-i18n.md).
 
 1. `requestStoredTranslation` in `src/ts/translator/storedTranslation.svelte.ts` shares one request per message in the
    tab. `runRequest` checks [withheld plugins](plugin-sandbox.md#off-on-this-device) through `auxRequestRefusal` at
-   entry and just before dispatch, including on follows. This gates the tab's POST. The detached server run can continue
-   and its result remains readable.
+   entry and just before dispatch, including on follows. This gates the tab's POST. The detached server run can
+   continue, with a readable result.
 2. A manual request captures `chatDisplayIds` and the source hash. An unforced request for a hand-edited translation
    (`edited: true`) whose source changed asks `translationReplaceEdited` and continues as forced only on consent.
-3. It then saves all pending changes through [`flushResources`](resource-sync.md#flushresources). The POST needs this
-   tab's committed text. `waitForResourceFlush` bounds the wait to 30 seconds. A timeout stops the request while the
-   shared save continues. Generation locks (`GenerationBlockedError`), discarded chat work and refused chat or
-   chat-order drafts also stop the request.
-4. Manual requests after saving and tab follows share a FIFO queue. Each tab admits two stored exchanges at a time to
-   leave room for other HTTP/1.1 traffic. The 21-minute deadline includes queueing, authentication and the response
-   body. Expired requests leave the queue. Reading the answer releases the slot before confirmation or chat refresh.
+3. It then saves all pending changes through [`flushResources`](resource-sync.md#flushresources), as the POST needs
+   committed text. After 30 seconds `waitForResourceFlush` stops the request, not the shared save. Generation locks
+   (`GenerationBlockedError`), discarded chat work and refused chat or chat-order drafts also stop the request.
+4. Manual requests after saving and tab follows share a FIFO queue. Each tab admits two at a time to leave room for
+   other HTTP/1.1 traffic. The 21-minute deadline covers queueing, authentication and the response body. Expired
+   requests leave the queue. Reading the answer releases the slot before confirmation or chat refresh.
 5. On admission, a manual request reports `translationSourceChanged` for changed text, `chatBinding.mismatch` for new
    display ids and `translationEditPreserved` if a forced replacement would overwrite an intervening hand edit. The
    epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
-   `server/src/translation/runner.ts` with the contract in `shared/translation/route.ts`. The server run is detached
-   from the tab. See `requestStoredTranslation` for epoch-mismatch handling.
+   `server/src/translation/runner.ts` (contract: `shared/translation/route.ts`). See `requestStoredTranslation` for
+   epoch mismatches.
 6. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
    retrying admission after an older source's run. An unforced request for a stale hand-edited translation gets 409
-   `staleEditedTranslation`; the tab confirms and retries forced, and a follow reports `translationEditStale`.
+   `staleEditedTranslation`; a follow reports `translationEditStale`, and the tab asks, then retries forced. The retry
+   keeps a hand edit of the current text that arrived meanwhile. It replaces an arriving edit of an older text only if
+   the tab held no hand edit when it asked: the user agreed to replace that edit.
 7. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
    changed source found there ends the run as `ignored` with no further provider call; a newer-source request ends the
-   old run at once and then enters admission. A chat trashed during the run ends it with 409 `chatTrashed`, and the chat
-   store refuses a `setTranslation` op for a trashed chat. See [chat trash](chat-checkpoints.md#chat-trash).
+   old run at once, then enters admission. A chat trashed during the run ends it with 409 `chatTrashed`, and the chat
+   store refuses a trashed chat's `setTranslation` op. See [chat trash](chat-checkpoints.md#chat-trash).
 8. A successful `setTranslation` publishes a `chats` resource event. The row displays the held record.
    `isTranslateMessageAnswer` validates the HTTP answer. Only `applied` can play completion audio. For `applied` and
    `fresh`, `heldCatchesUp` waits up to 15 seconds for the held translation, source change or removal.
 
-The write carries the translation the run started from (`expectTranslation`). A changed source hash or changed stored
-translation yields `ignored`, preserving a hand edit saved during the run. The runner maps the pipeline's
-`EmptyTranslationError` to 502. A source emptied by Exclude Chain-of-Thought can store an empty translation.
+The write carries the run's starting translation (`expectTranslation`). A changed source hash or stored translation
+yields `ignored`, preserving a hand edit saved meanwhile. The runner maps the pipeline's `EmptyTranslationError` to 502.
+A source emptied by Exclude Chain-of-Thought can store an empty translation.
 
 This tab's request is `waiting` through the save and the slot queue, then `running` from the POST's `beforeDispatch`
-until the request settles, `heldCatchesUp` included. A follow runs from its start, and a repeated follow (`followAgain`)
-keeps that start. The `translationFailed` paths (a failed save, transport, deadline, a non-OK answer, a malformed
-answer) keep a failure for manual requests and follows: its force, the source hash and the held `translatedAt`. Refusals
-and cancels keep none. `storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first,
-else this tab's request, else the failure while the message is not pending and both values still match. A new request or
+until it settles, `heldCatchesUp` included. A follow runs from its start, which a repeated follow (`followAgain`) keeps.
+The `translationFailed` paths (failed save or transport, deadline, non-OK or malformed answer) keep a failure for manual
+requests and follows: its force, the source hash and the held `translatedAt`. Refusals and cancels keep none.
+`storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first, else this tab's
+request, else the failure while the message is not pending and both values still match. A new request or
 `dismissStoredTranslationFailure` clears the failure.
 
 ### Send hand-off

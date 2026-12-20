@@ -50,7 +50,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML and Playgroun
   top-level parse. Server defaults are 5 s per template and 60 s cumulative per send, command run or transform request.
   See `shared/cbs/limits.ts` for the cooperative checks.
 - After the host's scope checks and the call depth check, `parseText` returns plain text (`isCbsPlainText`) unchanged.
-  It charges work in batches up to each clock check, including when a nested parse shares the caller's budget.
+  It charges work in batches up to each clock check, including when a nested parse shares the caller's budget. Frames
+  nested in one text have no depth limit of their own: `setStackType` grows the stack, and only the work and time limits
+  stop deep text.
 - `risuChatParserForDisplay` localizes only `CbsLimitError` for the row, streaming copy,
   `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`.
 - `risuChatParser` with a `chatRef` resolves [display IDs](../chat-metadata.md#chat-binding) via `chatDisplayIds`. With

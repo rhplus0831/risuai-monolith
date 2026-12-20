@@ -254,9 +254,11 @@ and `data-memory-fact-unaware-stage` from `sceneParticipants`). A secret row has
 (`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the edit form.
 
 When contents lists a scene, `FactsTab` requests `sceneParticipants` with the fact bodies at that revision. The
-read-only `MemoryFactMatrix.svelte` (`data-memory-fact-matrix`) uses the filtered facts. Its Relevant scope
-(`data-memory-fact-matrix-scope`) puts on-stage characters first, then other referenced characters, falling back to all
-characters when neither group has members. Selecting a fact returns to List.
+read-only `MemoryFactMatrix.svelte` (`data-memory-fact-matrix`) uses the filtered facts and shows `MATRIX_ROWS_AT_ONCE`
+rows before Show more. `FactsTab` passes every filter in `resetKey`. A changed filter or matrix scope starts the count
+over, while a data refresh keeps it. The matrix's Relevant scope (`data-memory-fact-matrix-scope`) puts on-stage
+characters first, then other referenced characters, falling back to all characters when neither group has members.
+Selecting a fact returns to List.
 
 The evidence review status button opens the list with the Missing evidence filter selected. It clears the person and
 search filters so the list covers the same facts as the chat-wide count, even from the matrix.

@@ -33,6 +33,14 @@ logging and the traffic meter. Choose the data source by what you need.
 - When total `record.bytes` reaches `REQUEST_HISTORY_STREAM_BYTES` and the row has exchanges, `detailResponse` streams
   one exchange per turn from one SQLite snapshot. UTF-8 bodies and responses are decoded as each exchange drains. A
   large prompt alone still uses `compressedJson`.
+- `server/src/data/promptSnapshots.ts` `createPromptSnapshots` keeps the redacted wire body, usage and cost of chat
+  sends for `src/lib/Others/PromptCacheInspectorModal.svelte`, even with history content capture off. See its header for
+  limits. Store whole character and chat ids, since the per-chat list, delete and prune match them exactly.
+  `orderChatSnapshotItems` in `server/src/routes/promptSnapshots.ts` lists replies in transcript order and places
+  detached snapshots among them by time.
+- `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's cached prefix breaks. It reports
+  `context_trimmed` only if the segments at the first difference are both turns. If a model, tools or system segment
+  differs first, that is the cause even when turns were dropped too.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

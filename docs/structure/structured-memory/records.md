@@ -76,7 +76,7 @@ body reads, serving the first row even over `RouteLimits.memoryPackageRoundBytes
   `readStructuredMemoryRelationships` collects at one revision and sorts by descending position, unknown last and
   reverse storage order on ties. `readStructuredMemoryRelationshipStandings` collects `/relationship-standings` from
   live character pages in storage order, skipping suppressed entries. Page links, name-only targets and read-only legacy
-  `relationships` lines can all appear.
+  `relationships` lines can all appear. Legacy lines name live pages by title or alias.
 - `/find` takes text or a page ID. See `findPageHits`, `findEventHits`, `findFactHits` and `pageMention`.
   `findStructuredMemory` restarts on revision change. Text search stops at its hit cap. Page lookup uses `view=recent`
   to scan one kind past the cap within a round's byte budget. Server and tab use `recentMemoryPageHits` to cap events by

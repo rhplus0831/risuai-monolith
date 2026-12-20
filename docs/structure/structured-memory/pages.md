@@ -93,8 +93,8 @@ original references.
 A merge matches each source section against the first original target section with that heading. Entries match by slot
 and label. Relationships match by target. Both join the first matching row, including rows moved earlier. If either
 character already uses structured relationships, `convertLegacyRelationshipsSection` converts the other's legacy
-standings first. An addition past `sectionsPerPage`, `entriesPerPage` or `relationshipsPerPage` stops the merge before
-the write.
+standings first, and a `merge` history entry keeps the target's old section text. An addition past `sectionsPerPage`,
+`entriesPerPage` or `relationshipsPerPage` stops the merge before the write.
 
 Entry merges preserve evidence and marks and leave `entryId`/`entryBefore` history. Page links to the source remap on
 every live page. Self-links on the target clear. The merge also updates `entryBefore.targetPageId` snapshots on the
@@ -139,7 +139,8 @@ the memory fence.
 2. `parseMemoryPackage` owns the grammar and checks each record through `parseRestoredRecords` in `restore.ts`. Pages
    import live with empty history. The reader accepts `facts.md` (`MEMORY_PACKAGE_VERSION` 3) and older v1/v2 packages
    without it. If `threads.md` is absent or unreadable, a readable timeline drops thread closes and transitions and
-   reports `missingThreads`.
+   reports `missingThreads`. Only the first file at each of `timeline.md`, `threads.md` and `facts.md` is read. A later
+   one is refused as `unreadable`.
 3. Parsing, epoch, fence, maintenance and empty-target checks, and the write share one synchronous step. `holdsRows`
    checks pages, trash, events, threads, runs and facts. A nonempty target, a pending `chatAdoptionHold` or an empty set
    of admitted records returns `imported: false`. Otherwise the route writes the admitted records together at the tab's
@@ -181,7 +182,7 @@ the memory fence.
 - The route commits the merge's page, event, thread, and fact remapping together. `mergedPages` defines which references
   and logs it leaves as written, including what happens when the source is restored, and refuses merges in either
   direction with `MemoryPageToolRefusal("invalid")` when a locked legacy section collides with a slot holding structured
-  entries.
+  entries, or when a locked legacy `relationships` section would be converted.
 - Purge, merge and split capture the chat before confirmation and carry it through `runTool` and `sendChange`. Merge and
   split also capture the source page and revision before the prompt.
 

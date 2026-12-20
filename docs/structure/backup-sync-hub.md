@@ -230,7 +230,9 @@
   through `hubURL`. Staged card downloads use [the Realm import route](server-backups.md#file-import-routes).
 - Asset GC in `server/src/data/assetLifecycle.ts` imports `decodeNestedAssetJson` for its recognizer, so a change to it
   changes what the sweep keeps: follow [asset mark](assets.md#asset-mark) and its `SNAPSHOT_RECOGNIZER_VERSION` rule.
-  Its `collectUpstreamAssetReferences` call only attributes the scan report's per-owner bytes.
+  Its `collectUpstreamAssetReferences` call only attributes the scan report's per-owner bytes. The export scrub worker
+  (`server/src/data/exportScrub/worker.ts`) decodes with it too, to find the references of a
+  [full export](server-backups.md#archive-export-and-import).
 
 ## Invariants
 

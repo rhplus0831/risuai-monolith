@@ -154,7 +154,7 @@
       "part": "cachedDetachedChatsForRead checks and caches the separate projection record"
     },
     {
-      "match": "src/ts/plugins/apiV3/{getDatabaseDetached,hostApiChats,pluginReadBaselines,v3RecordWrites,v3SavedWrites,v3SetDatabase,v3SetPersonas}.test.ts",
+      "match": "src/ts/plugins/apiV3/{detachedChatCache,getDatabaseDetached,hostApiChats,pluginReadBaselines,v3RecordWrites,v3SavedWrites,v3SetDatabase,v3SetPersonas}.test.ts",
       "guide": "plugin-data-access"
     },
     {
@@ -268,7 +268,7 @@
       "guide": "chat-pipeline"
     },
     {
-      "match": "server/src/tests/{{diagnostics{,.?*},diagnosticsCrash,logEvent,push,requestCapture,requestHistory,requestHistoryJobs,requestHistoryRoutes,requestShare}.test,diagnosticsHarness,requestHistoryFixture}.ts",
+      "match": "server/src/tests/{{diagnostics{,.?*},diagnosticsCrash,logEvent,promptSnapshots,push,requestCapture,requestHistory,requestHistoryJobs,requestHistoryRoutes,requestShare}.test,diagnosticsHarness,requestHistoryFixture}.ts",
       "guide": "diagnostics"
     },
     {
@@ -343,7 +343,7 @@
     { "match": "shared/tests/assetBatch.test.ts", "guide": "assets" },
     { "match": "shared/tests/backups.test.ts", "guide": "backup-sync-hub" },
     { "match": "shared/tests/{moduleImport,personaModules,rpack}.test.ts", "guide": "characters-modules" },
-    { "match": "shared/tests/{diagnostics,diagnosticsReport}.test.ts", "guide": "diagnostics" },
+    { "match": "shared/tests/{diagnostics,diagnosticsReport,promptCacheDiff}.test.ts", "guide": "diagnostics" },
     {
       "match": "shared/tests/{chatTranslationSettings,messageTranslation,translateRoute,translatorHistorySlots,translatorPipeline,translatorPresets}.test.ts",
       "guide": "translation"
@@ -805,6 +805,10 @@
     { "match": "src/ts/network/requestHistory.ts", "guide": "diagnostics" },
     { "match": "src/lib/Others/RequestLogs/**", "guide": "diagnostics" },
     {
+      "match": "{shared/{promptSnapshots,promptCacheDiff}.ts,server/src/{data,routes}/promptSnapshots.ts,src/ts/network/promptSnapshots.ts}",
+      "guide": "diagnostics"
+    },
+    {
       "match": "src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel,TrafficPanel}.svelte",
       "guide": "diagnostics"
     },
@@ -846,7 +850,7 @@
     { "match": "server/src/mcp/**", "guide": "mcp" },
     { "match": "shared/mcp/**", "guide": "mcp" },
     { "match": "src/ts/process/dynamicutils/pdf{,.test}.ts", "guide": "mcp" },
-    { "match": "src/lib/Playground/PlaygroundMCP.svelte", "guide": "mcp" },
+    { "match": "src/lib/Playground/PlaygroundMCP.{svelte,test.ts}", "guide": "mcp" },
     { "match": "src/ts/process/{processzip,modules}.ts", "guide": "characters-modules" },
     { "match": "shared/{charxImport,moduleImport,rpack}.ts", "guide": "characters-modules" },
     {
@@ -888,7 +892,7 @@
     { "match": "src/ts/{realmBlocking,realmTerms}.ts", "guide": "backup-sync-hub" },
     { "match": "src/ts/storage/realmImportClient.ts", "guide": "backup-sync-hub" },
     { "match": "src/lib/UI/Realm/**", "guide": "backup-sync-hub" },
-    { "match": "src/lib/Setting/Pages/Advanced/SettingsExportButtons.svelte", "guide": "backup-sync-hub" },
+    { "match": "src/lib/Setting/Pages/Advanced/SettingsExportButtons.{svelte,test.ts}", "guide": "backup-sync-hub" },
     { "match": "server/src/data/upstream/{export,import}{Runner,Stage,Worker}.ts", "guide": "server-backups" },
     { "match": "server/src/data/upstream/**", "guide": "backup-sync-hub" },
     { "match": "shared/{upstreamBackup,upstreamExportReport}.ts", "guide": "backup-sync-hub" },

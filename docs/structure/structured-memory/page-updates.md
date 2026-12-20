@@ -99,7 +99,9 @@ oversized standing refuses only that patch. Duplicate, invalid or unseen targets
 `note` allows any prose heading, including slot names. Typed `currentState` and entries omit `(was: ...)` lines. Each
 `upsert` or `delete` names a `heading` and `entryLabel` keyed by `pageEntryKey(slot, label)`. `targetPageId` links to
 another live non-scene page. The prompt requests a listed `targetThreadId`. Admission checks all stored threads at
-commit. Omitted fields keep existing links.
+commit. Omitted fields keep existing links. On a `userCorrected` entry, an upsert that changes a link replaces the
+correction even if the text is the same, clearing the mark and highlighting the change. A disputed join keeps the
+entry's own links.
 
 `showTargets` prioritizes `condition`, then relevant entries, then other unlocked entries. Locked entries and
 `entriesNotShown` stay unseen for admission. `seenEntries` checks text and existence again at commit. Writer rows omit

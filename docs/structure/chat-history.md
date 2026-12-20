@@ -199,6 +199,8 @@
 - Capture reuse, reads and imports share `parseHistoryMemoryManifest`. Early v1 manifests may omit `facts`. The parser
   supplies an empty list in memory and keeps the original page hash. `pages`, `events` and `threads` are required. All
   lists must contain only chunk hashes.
+- `validateChatHistoryFile` and `openCapture` both refuse a capture whose `fields` name `message`, since its messages
+  are its pages. Keep the two checks alike, or an import can install a capture that never opens.
 - Installation preserves pins, rotates the generation, clears lineage keys and keeps this server's `lastPass` and
   `overCap`. The next enabled pass examines every chat. Retention applies at the next cleanup.
 

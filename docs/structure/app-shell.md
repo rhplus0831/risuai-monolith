@@ -146,9 +146,10 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
   without a chat being created. It calls `selectChat` before `selectCharacter` and sets `chatOpen` last. On refusal,
   `chatEntry` distinguishes a missing chat (keep the selection) from trash (show the closed chat or playground menu).
 - The screen renders settings ahead of the grid. `normalize` closes the grid under settings and uses the same 700 px
-  split as the list and page layout in `Settings.svelte`. The router selects the model page from that width even though
-  the component's own initial selection starts at 900 px. `applyEntry` restores the saved base first so the settings
-  page sees the right selected character.
+  split as the list and page layout in `Settings.svelte`. From that width both select the model page when none is open:
+  `normalize` after a store change, and the component after a window resize, which changes no store. Keep the two widths
+  equal. The component's own initial selection starts at 900 px. `applyEntry` restores the saved base first so the
+  settings page sees the right selected character.
 - [Push notifications](network-jobs.md#push-delivery) use `openRoute` after router startup. It accepts only base routes,
   closes settings or the grid and applies the base through the stores. For a `chat` route it also sets
   `ShowLatestMessageStore` so `DefaultChatScreen` goes to the newest message even in an already open chat.

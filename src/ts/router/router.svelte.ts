@@ -248,8 +248,9 @@ export function layerRouteOfState(): Route | null {
 /**
  * These store corrections keep the route and take no history step. With no selection, playground
  * value 2 shows the menu its URL names. The settings list on a wide screen shows the model page
- * (`Settings.svelte` picks it itself only from 900 px, at mount). Open settings closes the grid
- * under it so closing settings and going back both show the base route.
+ * (`Settings.svelte` picks it itself at mount from 900 px, and after a window resize, which changes no
+ * store and so does not run this). Open settings closes the grid under it so closing settings and
+ * going back both show the base route.
  */
 function normalize() {
     if (selection.characterId === null && playground.current === 2) {
