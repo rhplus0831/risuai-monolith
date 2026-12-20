@@ -2212,6 +2212,8 @@ async function runSpeaker(arg: {
 
         /** The client's `result`: the reply's text as the later stages read it (see each path). */
         let result = "";
+        /** Whether `result` also holds the text of the rounds before this one. */
+        let resultHoldsEarlierText = false;
         let emoChanged = false;
         /** The output trigger asked for another send (`sendAIprompt`). */
         let resend = false;
@@ -2497,6 +2499,7 @@ async function runSpeaker(arg: {
                 result2.data = trimUntilPunctuation(result2.data);
             }
             result = result2.data;
+            resultHoldsEarlierText = arg.continueSend;
             const inlayResult = runInlayScreen(currentChar, result);
             result = inlayResult.text;
             emoChanged = result2.emoChanged;
@@ -2587,7 +2590,7 @@ async function runSpeaker(arg: {
         let needsAutoContinue = false;
         let resultTokens: number | null = null;
         try {
-            resultTokens = (await services.tokenize(result)) + arg.usedContinueTokens;
+            resultTokens = (await services.tokenize(result)) + (resultHoldsEarlierText ? 0 : arg.usedContinueTokens);
         } catch (error) {
             if (!isTokenizerTextRefusal(error)) throw error;
         }

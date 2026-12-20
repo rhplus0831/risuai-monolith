@@ -6,7 +6,8 @@ import path from "node:path";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type ContextReport, historyDigest } from "../../../shared/contextReport.ts";
-import type { Chat } from "../../../shared/database.ts";
+import { normalizeCharacter } from "../../../shared/characters.ts";
+import type { character, Chat } from "../../../shared/database.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { LLMFormat } from "../../../shared/llm/types.ts";
@@ -1209,6 +1210,117 @@ describe("the context report", () => {
         // The latest user turn starts its own entry; the reply after it merges into a copy of that entry.
         const range = ["assistant: Hi!", "user: hello\n\nassistant: yo"];
         expect(texts).toEqual([...range, "--", ...range]);
+    });
+
+    it.each([
+        { name: "skips an empty chatML card", text: "", card: [] },
+        { name: "skips a plain-text chatML card", text: "Be brief.", card: [] },
+        {
+            name: "sends a valid chatML card",
+            text: "<|im_start|>system<|im_sep|>Be brief.<|im_end|>",
+            card: ["Be brief."],
+        },
+    ])("$name", async ({ text, card }) => {
+        const { run } = contextAssembly({
+            messages: [{ chatId: "u1", data: "hello" }],
+            template: [{ type: "chatML", text }, CHAT_CARD],
+        });
+        const { texts, report } = await run();
+        expect(texts).toEqual([...card, "Hi!", "hello"]);
+        // "Hi!" and "hello" are 6 + 8 tokens; "Be brief." is 9 + 3.
+        expect(report.input).toBe(14 + card.length * 12);
+        expect(report.adjustment).toBe(0);
+    });
+
+    it.each([
+        {
+            role: "char" as const,
+            data: "The cat left a note. {{inlayeddata::cat}}{{inlay::dog}}{{inlayed::cow}}{{inlayeddata::note}}",
+            reads: ["cat", "note"],
+            content: "The cat left a note. [a note]",
+            media: ["image of cat"],
+        },
+        {
+            role: "user" as const,
+            data: "The cat left a note. {{inlayeddata::cat}}{{inlay::dog}}{{inlayed::cow}}{{inlay::note}}",
+            reads: ["cat", "dog", "cow", "note"],
+            content: "The cat left a note. [a note]",
+            media: ["image of cat", "image of dog", "image of cow"],
+        },
+    ])("strips the inlay markers of a $role message and keeps text equal to an inlay id", async (row) => {
+        const readInlay = vi.fn<AssemblyHost["readInlay"]>(async (id) =>
+            id === "note"
+                ? { type: "caption", data: "a note" }
+                : { type: "image", data: `image of ${id}`, width: 512, height: 512 },
+        );
+        const { run } = contextAssembly({
+            messages: [{ chatId: "m", data: row.data, role: row.role }],
+            maxContext: 4000,
+            readInlay,
+        });
+        const { formated } = await run();
+        const message = formated.find((entry) => entry.memo === "m")!;
+        expect(message.content).toBe(row.content);
+        expect(message.multimodals?.map(({ base64 }) => base64)).toEqual(row.media);
+        expect(readInlay.mock.calls.map(([id]) => id)).toEqual(row.reads);
+    });
+
+    describe("the view screen instruction of a character in the inlay view", () => {
+        const emotionImages = [
+            ["happy", "happy.png"],
+            ["sad", "sad.png"],
+        ];
+        /** What a normalized character without its own instructions holds for `viewScreen`. */
+        const defaults = (viewScreen: string) =>
+            normalizeCharacter({ viewScreen, inlayViewScreen: true } as Partial<character> as character).newGenData!;
+        const emotionDefault = defaults("emotion").emotionInstructions.replace("{{slot}}", "happy, sad");
+        const imageDefault = defaults("imggen").instructions;
+
+        it.each([
+            {
+                name: "emotion, no newGenData",
+                fields: { viewScreen: "emotion", emotionImages },
+                sent: [emotionDefault],
+            },
+            {
+                name: "emotion, an empty newGenData",
+                fields: { viewScreen: "emotion", emotionImages, newGenData: {} },
+                sent: [emotionDefault],
+            },
+            {
+                name: "emotion, no emotionImages",
+                fields: {
+                    viewScreen: "emotion",
+                    emotionImages: undefined,
+                    newGenData: { emotionInstructions: "Pick one of [{{slot}}]." },
+                },
+                sent: ["Pick one of []."],
+            },
+            {
+                name: "emotion, a blank instruction",
+                fields: { viewScreen: "emotion", emotionImages, newGenData: { emotionInstructions: "" } },
+                sent: [],
+            },
+            { name: "imggen, no newGenData", fields: { viewScreen: "imggen" }, sent: [imageDefault] },
+            {
+                name: "imggen, an empty newGenData",
+                fields: { viewScreen: "imggen", newGenData: {} },
+                sent: [imageDefault],
+            },
+            {
+                name: "imggen, a blank instruction",
+                fields: { viewScreen: "imggen", newGenData: { instructions: "" } },
+                sent: [],
+            },
+        ])("$name", async ({ fields, sent }) => {
+            const { run } = contextAssembly({
+                messages: [{ chatId: "u1", data: "hello" }],
+                template: [CHAT_CARD, { type: "postEverything" }],
+                maxContext: 4000,
+                character: { inlayViewScreen: true, newGenData: undefined, ...fields },
+            });
+            expect((await run()).texts).toEqual(["Hi!", "hello", ...sent]);
+        });
     });
 
     it("reads each repeated asset path once per message and keeps module lookup behind character assets", async () => {

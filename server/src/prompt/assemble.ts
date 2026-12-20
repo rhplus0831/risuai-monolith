@@ -1,7 +1,7 @@
 import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemorySettings } from "../../../shared/chatMemory.ts";
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
+import { inlayScreenGenData } from "../../../shared/characters.ts";
 import {
     CONTEXT_MEMORY_PLACEMENT_REASONS,
     type ContextLoreCacheReason,
@@ -1683,11 +1683,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         // anyway those slots are dropped, and no CBS time is spent on them. A CBS error ends the send
         // as one in an active entry does.
         const renderedRetained = new Map<string, OpenAIChat>();
-        if (!reasons.has("initial") && !reasons.has("expired")) {
+        if (reasons.size === 0) {
             for (const slot of retained) {
-                if (reasons.has("entryChanged")) {
-                    break;
-                }
                 const chat: OpenAIChat = {
                     role: "system",
                     content: parse(resolvePosition(inactive.get(slot.entry)!.text), {
@@ -1699,6 +1696,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     renderedRetained.set(slot.entry, chat);
                 } else {
                     reasons.add("entryChanged");
+                    break;
                 }
             }
         }
@@ -1742,17 +1740,22 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
 
     if (currentChar.inlayViewScreen) {
+        // A pinned character version can lack these fields.
+        const defaults = inlayScreenGenData(currentChar.viewScreen, currentChar.inlayViewScreen);
         if (currentChar.viewScreen === "emotion") {
             unformated.postEverything.push({
                 role: "system",
-                content: currentChar.newGenData!.emotionInstructions.replaceAll(
+                content: (currentChar.newGenData?.emotionInstructions ?? defaults.emotionInstructions).replaceAll(
                     "{{slot}}",
-                    currentChar.emotionImages.map((v) => v[0]).join(", "),
+                    (currentChar.emotionImages ?? []).map((v) => v[0]).join(", "),
                 ),
             });
         }
         if (currentChar.viewScreen === "imggen") {
-            unformated.postEverything.push({ role: "system", content: currentChar.newGenData!.instructions });
+            unformated.postEverything.push({
+                role: "system",
+                content: currentChar.newGenData?.instructions ?? defaults.instructions,
+            });
         }
     }
 
@@ -2033,7 +2036,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 case "chatML": {
                     const prompts = parseChatML(card.text, (text) => parse(text));
-                    addSection("chatML", await tokenizeChatArray(prompts!));
+                    if (prompts) {
+                        addSection("chatML", await tokenizeChatArray(prompts));
+                    }
                     break;
                 }
                 case "chat": {
@@ -2171,35 +2176,21 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         ).data;
         host.fence();
         const inlays: string[] = [];
-        if (msg.role === "char") {
-            formatedChat = formatedChat.replace(
-                /{{(inlay|inlayed|inlayeddata)::(.+?)}}/g,
-                (match: string, p1: string, p2: string) => {
-                    if (p2 && p1 === "inlayeddata") {
-                        inlays.push(p2);
-                    }
-                    return "";
-                },
-            );
-        } else {
-            const inlayMatch = formatedChat.match(/{{(inlay|inlayed|inlayeddata)::(.+?)}}/g);
-            if (inlayMatch) {
-                for (const inlay of inlayMatch) {
-                    inlays.push(inlay);
+        formatedChat = formatedChat.replace(
+            /{{(inlay|inlayed|inlayeddata)::(.+?)}}/g,
+            (match: string, p1: string, p2: string) => {
+                if (msg.role !== "char" || p1 === "inlayeddata") {
+                    inlays.push(p2);
                 }
-            }
-        }
+                return "";
+            },
+        );
 
         const multimodal: MultiModal[] = [];
         if (inlays.length > 0) {
             for (const inlay of inlays) {
-                const inlayName = inlay
-                    .replace("{{inlayed::", "")
-                    .replace("{{inlay::", "")
-                    .replace("}}", "")
-                    .replace("{{inlayeddata::", "");
                 const inlayData = await host.readInlay(
-                    inlayName,
+                    inlay,
                     modelinfo.flags.includes(LLMFlags.hasImageInput) ? undefined : host.captionImage,
                 );
                 host.fence();
@@ -2222,7 +2213,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 if (inlayData?.type === "signature") {
                     multimodal.push({ type: "signature", base64: inlayData.data });
                 }
-                formatedChat = formatedChat.replace(inlay, "");
             }
         }
 
@@ -2756,7 +2746,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             }
             case "chatML": {
                 const prompts = parseChatML(card.text, (text) => parse(text));
-                pushPrompts(prompts!);
+                if (prompts) {
+                    pushPrompts(prompts);
+                }
                 break;
             }
             case "dynamic": {
@@ -3451,10 +3443,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         formated.splice(dynamicAt, 0, memoryVolatile);
     }
 
-    // With protected entries, an entry `editRequest` returns stays removable only when it is one the
-    // prompt marked removable (the same role, text, and media, never shared with an entry that was not
-    // removable): a changed, new, or ambiguous entry is not.
-    const removableBefore = protectedEntries.size > 0 ? removableEntryCounts(formated) : null;
     const beforeEdit = formated.map((chat) => {
         const provenance = provenanceOf(chat);
         return {
@@ -3471,6 +3459,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             bufferedCovered: bufferedCoveredEntries.has(chat),
         };
     });
+    // With protected entries, an entry `editRequest` returns stays removable only when it is one the
+    // prompt marked removable (the same role, text, and media, never shared with an entry that was not
+    // removable): a changed, new, or ambiguous entry is not. Hooks can write to the entries, so this
+    // reads them first.
+    const removableBefore = protectedEntries.size > 0 ? removableEntries(beforeEdit) : null;
     formated = await host.runEditRequest(formated);
     host.fence();
     // An unchanged list keeps its sources. Otherwise trace identities and message ids before
@@ -3504,14 +3497,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
     if (removableBefore) {
         for (const chat of formated) {
-            if (!chat?.removable) {
-                continue;
-            }
-            const key = removableEntryKey(chat);
-            const left = removableBefore.get(key) ?? 0;
-            if (left > 0) {
-                removableBefore.set(key, left - 1);
-            } else {
+            if (chat?.removable && !removableBefore.take(removableIdentity(entrySignature(chat)))) {
                 delete chat.removable;
             }
         }
@@ -4036,7 +4022,8 @@ function signatureBuckets<T>() {
             signature.role,
             signature.content,
             signature.name ?? null,
-            signature.multimodals?.map(({ type, base64, width, height }) => [type, base64.length, width, height]) ??
+            // An `editRequest` hook can return media without its payload, which then matches nothing.
+            signature.multimodals?.map(({ type, base64, width, height }) => [type, base64?.length, width, height]) ??
                 null,
         ]);
     return {
@@ -4053,6 +4040,9 @@ function signatureBuckets<T>() {
                 matches.push(bucket);
             }
             bucket.entries.push(entry);
+        },
+        has(signature: EntrySignature): boolean {
+            return !!buckets.get(keyOf(signature))?.some(({ signature: held }) => sameEntrySignature(held, signature));
         },
         take(signature: EntrySignature): T | undefined {
             const bucket = buckets
@@ -4841,29 +4831,27 @@ function markerRecheckTokens(arg: Parameters<typeof buildContextReport>[0], sour
     return undefined;
 }
 
-/** The identity of a prompt entry across `editRequest`: a digest of its role, text, and media. */
-function removableEntryKey(chat: OpenAIChat): string {
-    return createHash("sha256")
-        .update(JSON.stringify([chat.role, chat.content, chat.multimodals ?? null]))
-        .digest("base64url");
+/** What identifies a removable prompt entry across `editRequest`: its role, text, and media. */
+function removableIdentity(signature: EntrySignature): EntrySignature {
+    return { ...signature, name: undefined };
 }
 
-/** How many removable entries of each identity `formated` holds; none for an identity an unremovable entry shares. */
-function removableEntryCounts(formated: readonly OpenAIChat[]): Map<string, number> {
-    const counts = new Map<string, number>();
-    const kept = new Set<string>();
-    for (const chat of formated) {
-        const key = removableEntryKey(chat);
-        if (chat.removable) {
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-        } else {
-            kept.add(key);
+/** The removable entries of `entries` by identity; none for an identity an unremovable entry shares. */
+function removableEntries(entries: readonly { chat: OpenAIChat; signature: EntrySignature }[]) {
+    const kept = signatureBuckets<OpenAIChat>();
+    const removable = signatureBuckets<OpenAIChat>();
+    for (const { chat, signature } of entries) {
+        if (!chat.removable) {
+            kept.add(removableIdentity(signature), chat);
         }
     }
-    for (const key of kept) {
-        counts.delete(key);
+    for (const { chat, signature } of entries) {
+        const identity = removableIdentity(signature);
+        if (chat.removable && !kept.has(identity)) {
+            removable.add(identity, chat);
+        }
     }
-    return counts;
+    return removable;
 }
 
 /**

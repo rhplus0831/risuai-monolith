@@ -584,7 +584,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                     }
                     case "position": {
                         if (
-                            arg[0].startsWith("pt_") ||
+                            arg[0]?.startsWith("pt_") ||
                             ["after_desc", "before_desc", "personality", "scenario"].includes(arg[0])
                         ) {
                             pos = arg[0];

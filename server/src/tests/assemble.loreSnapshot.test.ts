@@ -188,6 +188,20 @@ describe("lorebook snapshot assembly", () => {
         expect(trimmed.cache).not.toHaveProperty("reason");
     });
 
+    it("parses a slot whose entry is off only while the card can be kept", async () => {
+        const { host, send } = conversation([mist, cloud], {}, 8);
+        const parse = vi.spyOn(host, "parse");
+        const slotParses = () => parse.mock.calls.filter(([text]) => text === "Mist").length;
+        await send("fog");
+        parse.mockClear();
+        expect((await send("clear")).cache).not.toHaveProperty("reason");
+        expect(slotParses()).toBe(1);
+        parse.mockClear();
+        // Cloud and the kept Mist do not fit in 8 tokens, so the card is rebuilt without Mist.
+        expect((await send("rain")).cache?.reason).toBe("overBudget");
+        expect(slotParses()).toBe(0);
+    });
+
     it("lets each changing CBS slot break the card once and promotes only settled text on expiry", async () => {
         const { chat, send } = conversation(
             ["a", "b", "c"].map((key, insertorder) =>

@@ -451,6 +451,34 @@ describe("rounds", () => {
         SLOW,
     );
 
+    it.each([
+        { name: "a streaming", useStreaming: true },
+        { name: "a non-streaming", useStreaming: false },
+    ])(
+        "autoContinueMinTokens counts each token of the reply once with $name model",
+        async ({ useStreaming }) => {
+            const chaId = await seedCharacter({ name: "Ann" });
+            await withSettings({ useStreaming, autoContinueMinTokens: 8 }, async () => {
+                // Every word is one token: the reply holds 3, 6, then 9 tokens, so the third round is the last.
+                providerState.answers = [
+                    { chunks: ["one two three"] },
+                    { chunks: [" four five six"] },
+                    { chunks: [" seven eight nine"] },
+                ];
+                const before = bodies.length;
+                const { terminal } = await job("send", chaId);
+                providerState.answers = [];
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(bodies.length).toBe(before + 3);
+                expect(texts(await readChat(chaId))).toEqual([
+                    "user:q",
+                    "char:one two three four five six seven eight nine",
+                ]);
+            });
+        },
+        SLOW,
+    );
+
     it(
         "a continue round whose request fails ends the job as that request's failure (the round's own request stage and id), with the first round's text stored",
         async () => {

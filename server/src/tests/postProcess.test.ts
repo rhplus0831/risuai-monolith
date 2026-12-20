@@ -189,6 +189,14 @@ describe("runEmotionMode, the submodel mode", () => {
         expect(h.history).toEqual(["calm", "calm", "calm", "calm", "calm"]);
     });
 
+    it("leaves a recent emotion the character no longer has out of the bias", async () => {
+        // "removed" has the token 99, which no current emotion has.
+        const h = host({ history: ["removed", "happy"], answer: { type: "success", result: "calm" } });
+        await runEmotionMode(h.host, char(), "r");
+        // The newest of the history takes 20 off its +10.
+        expect(h.requests[0].bias).toEqual({ 1: -10, 2: 10, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10 });
+    });
+
     it("shows a contained match, else neutral, else nothing; every outcome trims the history first", async () => {
         const contained = host({
             history: ["a", "b", "c", "d", "e"],

@@ -784,6 +784,14 @@ describe("the decorators", () => {
         ]);
     });
 
+    it.each([
+        { name: "and the entry activates", content: "@@position\nbody", pos: "" },
+        { name: "and its fallback applies", content: "@@position\n@@@position after_desc\nbody", pos: "after_desc" },
+    ])("a @@position without an argument is ignored $name", async ({ content, pos }) => {
+        const result = await run([lore("bare", "x", content)], [user("x")]);
+        expect(result.actives).toMatchObject([{ source: "bare", prompt: "body", pos }]);
+    });
+
     it("activate_only_after, activate_only_every, and is_greeting gate on the chat length and the greeting", async () => {
         const entries = [
             lore("after3", "x", "@@activate_only_after 3\na"),

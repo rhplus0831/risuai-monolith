@@ -188,6 +188,10 @@ export async function runEmotionMode(host: EmotionHost, currentChar: character, 
         const modifier = 20 - (tempEmotion.length - (i + 1)) * (20 / 4);
 
         for (const token of Array.from(tokens)) {
+            // The history can name an emotion the character no longer has.
+            if (!Object.hasOwn(emobias, token)) {
+                continue;
+            }
             emobias[token] -= modifier;
             if (emobias[token] < -100) {
                 emobias[token] = -100;

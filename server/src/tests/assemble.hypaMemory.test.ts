@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { displacement } from "../../../shared/contextReport.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import type { OpenAIChat } from "../../../shared/openai.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { type RequestDb, tokenScopeFor } from "../llm/settings.ts";
@@ -429,6 +430,74 @@ describe("the context report", () => {
         const sources = input.sources();
         expect(sources[1]).toMatchObject({ id: "m1", textHash: hypaV3.hypaV3SourceHash(fiveMessages[0].data) });
         expect(input.sources()).toBe(sources);
+    });
+
+    describe("removable entries across editRequest", () => {
+        const image = "A".repeat(400);
+        /** `m1` has an image and can be removed; select-only memory protects the latest history. */
+        const withHook = (editRequest: Options["editRequest"]) =>
+            contextAssembly({
+                hypaV3: true,
+                memoryJob: selectOnlyJob,
+                maxContext: 4000,
+                messages: fiveMessages.map((message) =>
+                    message.chatId === "m1" ? { ...message, data: `${message.data}{{inlay::pic}}` } : message,
+                ),
+                readInlay: async () => ({ type: "image", data: image, width: 64, height: 64 }),
+                editRequest,
+            });
+        const removable = (entries: OpenAIChat[]) => entries.map((entry) => entry.removable === true);
+
+        it.each<{ name: string; change: Partial<OpenAIChat>; kept: boolean }>([
+            { name: "keeps the flag of an equal copy", change: {}, kept: true },
+            { name: "clears it when the text differs", change: { content: "b".repeat(20) }, kept: false },
+            { name: "clears it when the role differs", change: { role: "assistant" }, kept: false },
+            {
+                name: "clears it when an image of the same size differs",
+                change: { multimodals: [{ type: "image", base64: "B".repeat(400), width: 64, height: 64 }] },
+                kept: false,
+            },
+        ])("$name", async ({ change, kept }) => {
+            let sent: OpenAIChat | undefined;
+            const { formated } = await withHook((entries) =>
+                entries.map((entry) => {
+                    if (entry.memo !== "m1") return entry;
+                    sent = entry;
+                    return { ...structuredClone(entry), ...change };
+                }),
+            ).run();
+            expect(sent).toMatchObject({ role: "user", content: "a".repeat(20), removable: true });
+            expect(sent!.multimodals).toHaveLength(1);
+            expect(formated.find((entry) => entry.memo === "m1")!.removable === true).toBe(kept);
+        });
+
+        it("clears the flag a hook sets in place on a protected entry", async () => {
+            let marked: boolean[] = [];
+            const { formated } = await withHook((entries) => {
+                marked = removable(entries);
+                for (const entry of entries) entry.removable = true;
+                return entries;
+            }).run();
+            expect(marked).toContain(true);
+            expect(marked.at(-1)).toBe(false);
+            expect(removable(formated)).toEqual(marked);
+        });
+
+        it("never serializes the image payload", async () => {
+            const { host } = withHook((entries) => entries);
+            const stringify = vi.spyOn(JSON, "stringify");
+            const result = await assemblePrompt(host, {
+                chatAdditonalTokens: 3,
+                continue: false,
+                generationId: "counting",
+                stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+            });
+            const serialized = stringify.mock.results.filter(({ value }) => String(value).includes(image)).length;
+            stringify.mockRestore();
+            if (result.type !== "prompt") throw new Error(result.type);
+            expect(result.formated.find((entry) => entry.memo === "m1")!.multimodals?.[0].base64).toBe(image);
+            expect(serialized).toBe(0);
+        });
     });
 
     it.each([true, false, undefined])(
