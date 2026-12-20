@@ -4730,6 +4730,7 @@ export const languageEnglish = {
     insertAssetPrompt: "Insert Asset Prompt",
     newImageHandlingBeta: "New Image Handling (Beta)",
     settingsExported: "Settings for bug report exported and copied to clipboard.",
+    settingsExportedNotCopied: "Settings for bug report saved as a file, but could not be copied to the clipboard.",
     bookmarks: "Bookmarks",
     noBookmarks: "No Bookmarks",
     bookmarkAskNameOrDefault: "Enter a bookmark name (leave blank to auto-name).",

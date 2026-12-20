@@ -1211,6 +1211,8 @@ export const languageGerman = {
     insertAssetPrompt: "Asset-Anweisung einfügen",
     newImageHandlingBeta: "Neue Bildverarbeitung (Beta)",
     settingsExported: "Einstellungen für Fehlerbericht exportiert und in die Zwischenablage kopiert.",
+    settingsExportedNotCopied:
+        "Einstellungen für Fehlerbericht als Datei gespeichert, konnten aber nicht in die Zwischenablage kopiert werden.",
     bookmarks: "Lesezeichen",
     noBookmarks: "Keine Lesezeichen",
     bookmarkAskNameOrDefault: "Lesezeichennamen eingeben. Wenn nichts eingegeben wird, wird er automatisch zugewiesen.",

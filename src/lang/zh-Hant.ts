@@ -1237,6 +1237,7 @@ export const languageChineseTraditional = {
     insertAssetPrompt: "插入資源提示詞",
     newImageHandlingBeta: "新版圖片處理（Beta）",
     settingsExported: "Bug 回報用設定已匯出並複製至剪貼簿",
+    settingsExportedNotCopied: "Bug 回報用設定已儲存為檔案，但無法複製至剪貼簿",
     bookmarks: "書籤",
     noBookmarks: "沒有書籤",
     bookmarkAskNameOrDefault: "輸入書籤名稱。若留空，系統會自動命名",

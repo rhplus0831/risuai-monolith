@@ -4586,6 +4586,7 @@ export const languageKorean = {
     insertAssetPrompt: "에셋 안내 프롬프트 자동 삽입",
     newImageHandlingBeta: "신규 이미지 처리 방식 (베타)",
     settingsExported: "버그 제보용 설정 데이터가 클립보드에 복사되었습니다.",
+    settingsExportedNotCopied: "버그 제보용 설정 데이터를 파일로 저장했지만 클립보드에는 복사하지 못했습니다.",
     bookmarks: "북마크",
     noBookmarks: "등록된 북마크가 없습니다",
     bookmarkAskNameOrDefault: "북마크 이름을 입력해 주세요(비워 두면 자동으로 지정됩니다).",

@@ -1203,6 +1203,8 @@ export const languageSpanish = {
     insertAssetPrompt: "Insertar Prompt de Activo",
     newImageHandlingBeta: "Nuevo Manejo de Imágenes (Beta)",
     settingsExported: "Configuración para informe de errores exportada y copiada al portapapeles.",
+    settingsExportedNotCopied:
+        "La configuración para informe de errores se guardó como archivo, pero no se pudo copiar al portapapeles.",
     bookmarks: "Marcadores",
     noBookmarks: "Sin Marcadores",
     bookmarkAskNameOrDefault: "Ingresa el nombre del marcador. Si no se ingresa, se asignará automáticamente.",

@@ -46,6 +46,8 @@
             await navigator.clipboard.writeText(json);
         } catch {
             // The clipboard is missing on a non-HTTPS origin and can refuse a write; the file is already saved.
+            alertNormal(language.settingsExportedNotCopied);
+            return;
         }
         alertNormal(language.settingsExported);
     }}
