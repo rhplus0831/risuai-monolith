@@ -242,9 +242,9 @@ async function runRebuildCommand(
  * Start over in a chat with no turn to record: the command cannot run there, because a run needs a window,
  * so the records would stay behind messages that are gone. With any record held it asks, then clears them
  * through `clearStructuredMemory` with no model call; with none it shows the nothing-to-record toast. A
- * refusal shows its notice, `epoch` excepted, which raised its own.
+ * refusal shows its notice, `epoch` excepted, which raised its own. `beforeSend` is asked after the question.
  */
-async function pressMemoryClear(chatRef: ChatRef) {
+async function pressMemoryClear(chatRef: ChatRef, beforeSend: () => boolean = () => true) {
     const text = language.structuredMemory.rebuild;
     const contents = await readStructuredMemoryContents(chatRef);
     if (contents.outcome !== "ok") {
@@ -258,7 +258,7 @@ async function pressMemoryClear(chatRef: ChatRef) {
         alertToast(text.nothing);
         return;
     }
-    if (!(await alertConfirm(text.confirmFreshEmpty))) {
+    if (!(await alertConfirm(text.confirmFreshEmpty)) || !beforeSend()) {
         return;
     }
     const result = await clearStructuredMemory(chatRef, revision);
@@ -276,8 +276,13 @@ async function pressMemoryClear(chatRef: ChatRef) {
  * records the chat still holds (`pressMemoryClear`); folds alone ask without a model cost, and folds
  * alongside calls add their upper bound to the backfill cost. An unreadable preview asks with an unknown cost.
  * Recent windows hold one turn under the `everyTurn` cadence and two under any other; older turns may group.
+ * The panel rechecks its state through `beforeSend` after the confirmation, right before the request.
  */
-export async function pressMemoryRebuild(chatRef: ChatRef, mode: StructuredMemoryRebuildMode) {
+export async function pressMemoryRebuild(
+    chatRef: ChatRef,
+    mode: StructuredMemoryRebuildMode,
+    beforeSend: () => boolean = () => true,
+) {
     const text = language.structuredMemory.rebuild;
     const s = writerSettings(chatRef);
     const turns = s.cadence === "everyTurn" ? 1 : 2;
@@ -285,7 +290,7 @@ export async function pressMemoryRebuild(chatRef: ChatRef, mode: StructuredMemor
     const folds = cost.outcome === "ok" ? (cost.value.folds ?? 0) : 0;
     if (cost.outcome === "ok" && cost.value.calls === 0 && folds === 0) {
         if (mode === "fresh") {
-            await pressMemoryClear(chatRef);
+            await pressMemoryClear(chatRef, beforeSend);
             return "clear" as const;
         }
         alertToast(text.nothing);
@@ -306,7 +311,7 @@ export async function pressMemoryRebuild(chatRef: ChatRef, mode: StructuredMemor
               : cost.outcome === "ok" && cost.value.calls === 0 && folds > 0
                 ? text.confirmBackfillFolds(folds)
                 : text.confirmBackfill(costText);
-    if (await alertConfirm(question)) {
+    if ((await alertConfirm(question)) && beforeSend()) {
         await runRebuildCommand(chatRef, { type: "memoryRebuild", mode, turns }, text.started[mode]);
     }
 }

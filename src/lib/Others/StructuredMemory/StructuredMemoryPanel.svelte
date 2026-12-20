@@ -125,7 +125,9 @@
      * Tabs share contents to keep the evidence, unresolved, and held counts current.
      * Adoption, reset, rebuild, and recorded language come from server/src/routes/structuredMemory.ts's
      * contents answer, never the tab's HypaV3 mirror. Decline and reset ask first; adoption sends directly.
-     * The server rechecks every choice.
+     * A confirmed choice is dropped when the panel closed or the chat changed meanwhile; decline, reset and
+     * the rebuild offer are also dropped once the panel is read-only or a memory task is live. Abandon is
+     * not, since the run it ends is itself what holds read-only. The server rechecks every choice.
      *
      * Status rows rank as: transcript then contents failures; adoption then a paused writer; a rebuild
      * run then the read-only/task/sync wrapper; pending page updates; then transcript loading, an ordinary
@@ -582,6 +584,11 @@
         return rankMemoryStatusRows(applying, { keepBusy: taskLive && !rebuild });
     });
 
+    /** Whether the panel is still open on the chat a press started in, asked after its waits. */
+    const stillIn = (identity: string | null) => mounted && identity === chatIdentity;
+    /** Whether a write other than ending the run can start, as the controls for it say. */
+    const writable = () => !readOnly && !taskLive;
+
     async function pressWriter() {
         const ref = chatRef;
         if (!ref || !findCharacter(ref.chaId) || pressing || !transcript.complete) {
@@ -598,26 +605,30 @@
     /**
      * One press of the adoption choice or the reset: asks `question` first when it has one, because those
      * cannot be taken back, then sends, shows what came of it, and reads the contents again. An `epoch`
-     * refusal already raised its own notice, so it adds none, as in Timeline's repairs.
+     * refusal already raised its own notice, so it adds none, as in Timeline's repairs. A confirmed press
+     * goes on only in the chat it was made in and while `allowed` holds, and an answer for a chat the
+     * panel has left rereads nothing.
      */
     async function pressChoice<T>(
         send: (ref: ChatRef) => Promise<StructuredMemoryResult<T>>,
         answered: (value: T, ref: ChatRef) => void | Promise<void>,
         question?: string,
+        allowed: () => boolean = () => true,
     ) {
         const ref = chatRef;
         if (!ref || pressing) {
             return;
         }
+        const identity = chatIdentity;
         pressing = true;
         try {
-            if (question !== undefined && !(await alertConfirm(question))) {
+            if (question !== undefined && (!(await alertConfirm(question)) || !stillIn(identity) || !allowed())) {
                 return;
             }
             const result = await send(ref);
             if (result.outcome === "ok") {
                 await answered(result.value, ref);
-                refresh += 1;
+                if (stillIn(identity)) refresh += 1;
             } else if (result.outcome === "failed" || result.reason !== "epoch") {
                 alertError(memoryReadFailureText(result));
             }
@@ -639,6 +650,7 @@
                 alertToast(declined ? adoptText.declined : adoptText.declineNothing);
             },
             adoptText.declineConfirm,
+            writable,
         );
     }
 
@@ -666,6 +678,7 @@
                 await readResetChat(ref);
             },
             adoptText.resetConfirm,
+            writable,
         );
     }
 
@@ -675,13 +688,17 @@
         if (!ref || !findCharacter(ref.chaId) || pressing) {
             return;
         }
+        const identity = chatIdentity;
         pressing = true;
         const before = lastJobRefresh;
         try {
             const action = await run(ref);
             // A followed job normally triggers its own refresh before the command resolves. A direct
             // clear can still write after a different job ended while confirmation was open.
-            if (action === "clear" || lastJobRefresh === before || lastJobRefresh?.chatKey !== chatStatusKey(ref)) {
+            if (
+                stillIn(identity) &&
+                (action === "clear" || lastJobRefresh === before || lastJobRefresh?.chatKey !== chatStatusKey(ref))
+            ) {
                 refresh += 1;
             }
         } finally {
@@ -690,7 +707,8 @@
     }
 
     function pressRebuild(mode: StructuredMemoryRebuildMode) {
-        return pressRun((ref) => pressMemoryRebuild(ref, mode));
+        const identity = chatIdentity;
+        return pressRun((ref) => pressMemoryRebuild(ref, mode, () => stillIn(identity) && writable()));
     }
 
     /** Ends a non-rebuild queued or running background memory task for this chat. */
@@ -724,17 +742,21 @@
         }
     }
 
-    /** The question and the toast name the run by its mode, as the progress line does. */
+    /**
+     * The question and the toast name the run by its mode, as the progress line does. Read-only does not
+     * stop it: the run it ends is what holds read-only.
+     */
     function pressAbandon() {
         const run = rebuild;
         if (!run) {
             return;
         }
         const { mode, runId } = run;
+        const identity = chatIdentity;
         return pressChoice(
             async (ref) => {
                 const result = await abandonStructuredMemoryRebuild(ref, runId);
-                if (result.outcome === "refused" && result.reason === "changed") refresh += 1;
+                if (result.outcome === "refused" && result.reason === "changed" && stillIn(identity)) refresh += 1;
                 return result;
             },
             ({ abandoned }) => {

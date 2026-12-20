@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm } from "src/ts/alert";
     import { useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
@@ -62,6 +62,8 @@
     let busy = $state(false);
     let preserve = $state(true);
     let container = $state<HTMLElement>();
+    let mounted = true;
+    onDestroy(() => (mounted = false));
     const visible = $derived(entries.filter((entry) => entry.slot === slot && (!onlyUnsupported || entry.unsupported)));
     const unavailable = $derived(disabled || busy);
     const valid = $derived(
@@ -137,9 +139,12 @@
             busy = false;
         }
     }
-    async function remove(entry: MemoryPageEntry) {
-        if (unavailable || !(await alertConfirm(copy.entryDeleteConfirm))) return;
-        if (!unavailable) await onEdit({ kind: "entryDelete", pageId, entryId: entry.id });
+    /** Deletes only from the page the question was asked on: props are live and can name another page by the answer. */
+    async function remove({ id: entryId }: MemoryPageEntry) {
+        if (unavailable) return;
+        const targetPageId = pageId;
+        if (!(await alertConfirm(copy.entryDeleteConfirm)) || !mounted || unavailable) return;
+        await onEdit({ kind: "entryDelete", pageId: targetPageId, entryId });
     }
     $effect(() => {
         if (!highlightEntryId || !container) return;

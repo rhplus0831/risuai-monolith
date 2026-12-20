@@ -5,7 +5,7 @@ import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte
 import { language } from "src/lang";
 import { patchMessage } from "src/ts/storage/chatStore.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
-import { alertConfirm, alertSelect } from "src/ts/alert";
+import { alertConfirm, alertError, alertSelect } from "src/ts/alert";
 import {
     requestMemoryPanelTarget,
     memoryPagesFoldedPreference,
@@ -1718,4 +1718,134 @@ it("still requires userCorrected confirmation even after a normal section was ac
     expect(alertConfirm).toHaveBeenCalledTimes(2);
     expect(alertConfirm).toHaveBeenLastCalledWith(language.structuredMemory.pages.compact.confirm);
     expect(io.runServerJob).toHaveBeenCalledTimes(1);
+});
+
+it.each(["Pages closes", "another page is loading", "another page has loaded"] as const)(
+    "drops an entry deletion confirmed after %s",
+    async (change) => {
+        const state = servePageTools();
+        state.pages[0].entries = [
+            {
+                id: "entry",
+                slot: "features",
+                label: "Portcullis",
+                text: "Rusted shut",
+                locked: false,
+                provenance: [],
+                sources: [],
+                updatedAt: 1,
+            },
+        ];
+        const harbor = { revision: state.revision, data: state.pages[1] };
+        const record = deferred<Response>();
+        releases.push(() => record.resolve(Response.json(harbor)));
+        serveResponseAt("/api/memory/structured/c/k/records/pages/target", () => record.promise);
+        await open();
+        click('[data-memory-page="p"]');
+        await settle();
+        await choosePageView("manage");
+        const answer = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
+        press('[data-memory-entry-id="entry"] [data-memory-entry-delete]');
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.entryDeleteConfirm);
+
+        if (change === "Pages closes") {
+            await chooseTab("timeline");
+        } else {
+            click('[data-memory-page="target"]');
+            await settle();
+            expect(query('[data-memory-page="target"]')?.getAttribute("aria-current")).toBe("true");
+            if (change === "another page has loaded") record.resolve(Response.json(harbor));
+            await settle();
+            expect(query("[data-memory-page-detail] h2")?.textContent).toBe(
+                change === "another page has loaded" ? "The harbor" : undefined,
+            );
+        }
+        expect(query('[data-memory-entry-id="entry"]')).toBeNull();
+
+        const rejected = vi.fn();
+        process.on("unhandledRejection", rejected);
+        try {
+            answer.resolve(true);
+            // settle passes through a real task, where Node reports a rejection nobody handled.
+            await settle();
+            await settle();
+        } finally {
+            process.off("unhandledRejection", rejected);
+        }
+        expect(rejected).not.toHaveBeenCalled();
+        expect(sentEdits()).toEqual([]);
+        expect(alertError).not.toHaveBeenCalled();
+    },
+);
+
+it.each(["Pages closes", "the page turns out to be in the trash"] as const)(
+    "keeps a section's corrected mark when its release is confirmed after %s",
+    async (change) => {
+        const state = servePageTools();
+        state.pages[0].sections[0].userCorrected = true;
+        await open();
+        click('[data-memory-page="p"]');
+        await settle();
+        await choosePageView("manage");
+        const answer = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
+        press('[data-memory-flag="userCorrected"]');
+        const { releaseConfirm, headings } = language.structuredMemory.pages;
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(releaseConfirm(headings.Facts ?? "Facts"));
+
+        if (change === "Pages closes") {
+            await chooseTab("timeline");
+            expect(query("[data-memory-page-detail]")).toBeNull();
+        } else {
+            state.trash = [{ ...state.pages.shift()!, trashedAt: 1 }];
+            state.revision = "trashed";
+            click("[data-memory-panel-refresh]");
+            await settle();
+            expect(query("[data-memory-page-detail] h2")?.textContent).toBe("The gate");
+            expect(query("[data-memory-trashed]")).not.toBeNull();
+        }
+        answer.resolve(true);
+        await settle();
+        expect(sentEdits()).toEqual([]);
+        expect(alertError).not.toHaveBeenCalled();
+    },
+);
+
+it("opens the next over-budget page in contents order when the open one clears, then starts from the first", async () => {
+    const state = serveUnsupported();
+    const page = (id: string, type: MemoryPage["type"], heading: string, chars: number): MemoryPage => ({
+        ...state.pages[1],
+        id,
+        title: id,
+        type,
+        sections: [{ ...state.pages[1].sections[0], heading, body: "x".repeat(chars) }],
+    });
+    // The list puts characters above locations, so its order differs from the contents order.
+    state.pages = [
+        page("first", "location", "overview", 1500),
+        page("second", "location", "overview", 1500),
+        page("clean", "location", "overview", 10),
+        page("third", "character", "identity", 1500),
+    ];
+    state.trash = [];
+    const current = () => query('[data-memory-page][aria-current="true"]')?.dataset.memoryPage;
+    const clear = async (index: number) => {
+        state.pages[index].sections[0].body = "Short";
+        state.revision = `cleared-${index}`;
+        click("[data-memory-panel-refresh]");
+        await settle();
+    };
+    requestMemoryPanelTarget(ref, { tab: "pages", filter: "overBudget" });
+    await open();
+    expect(visiblePageIds()).toEqual(["third", "first", "second"]);
+    expect(current()).toBe("first");
+    click('[data-memory-page="second"]');
+    await settle();
+    await clear(1);
+    expect(visiblePageIds()).toEqual(["third", "first"]);
+    expect(current()).toBe("third");
+    await clear(3);
+    expect(visiblePageIds()).toEqual(["first"]);
+    expect(current()).toBe("first");
 });

@@ -1485,12 +1485,13 @@
         }
         const pages = contents.pages;
         const filtered = listedPages;
+        const filteredIds = new Set(filtered.map(({ id }) => id));
         const selected = selectedId;
-        if (filtered.some(({ id }) => id === selected)) {
+        if (selected !== null && filteredIds.has(selected)) {
             return;
         }
         const position = pages.findIndex(({ id }) => id === selected);
-        const next = pages.slice(position + 1).find(({ id }) => filtered.some((row) => row.id === id)) ?? filtered[0];
+        const next = pages.slice(position + 1).find(({ id }) => filteredIds.has(id)) ?? filtered[0];
         untrack(() => {
             if (next) {
                 void select(next.id, { guard: false, reveal: false });
@@ -1588,8 +1589,15 @@
         return accepted;
     }
 
-    /** Sends `edit` with `applied` as the copy meanwhile. A section's own success closes its editor. */
-    function send(edit: StructuredMemoryEdit, applied: MemoryPage) {
+    /**
+     * Sends `edit` with `applied` as the copy meanwhile. A section's own success closes its editor. An edit
+     * whose page is no longer the held copy, or whose tab is gone, is dropped without a notice. Page tools
+     * call `sendChange` directly: a confirmed one still goes to the chat it was confirmed in.
+     */
+    async function send(edit: StructuredMemoryEdit, applied: MemoryPage) {
+        if (!mounted || copy === null || ("pageId" in edit && copy.data.id !== edit.pageId)) {
+            return false;
+        }
         const slot =
             edit.kind === "section"
                 ? sectionDraft
@@ -2417,8 +2425,11 @@
         const pageId = copy.data.id;
         if (
             !(await alertConfirm(text.releaseConfirm(codeText(text.headings, heading)))) ||
+            !mounted ||
             !sameChat(ref) ||
-            copy?.data.id !== pageId
+            copy?.data.id !== pageId ||
+            actionsOff ||
+            inTrash
         ) {
             return;
         }

@@ -105,6 +105,8 @@
      * Repairs name the coverage revision and reread whether accepted or refused: a record answer alone
      * cannot replace a status derived from held messages. Keep sends the held anchor state; an unsaved
      * local edit can therefore be refused `changed`. Retract asks first because no control reverses it.
+     * A confirmed retract, release or removal is dropped once the tab is gone, the chat changed or the
+     * panel turned read-only.
      * Re-record marks before pressing through `memoryRerecordTarget`; an existing mark goes straight to
      * the press, so a failed press remains retryable.
      * Edits and repairs refresh coverage and chapters, with fresh stories when Read is open.
@@ -152,6 +154,8 @@
     let storyRevision = $state<string | null>(null);
     let storyController: AbortController | undefined;
     let requestedStories = new Set<string>();
+    /** Set once a `changed` story answer has reread coverage, so a second one in a row shows its failure. */
+    let storyRetried = false;
     let readingStory = $state(false);
     let chapterAnswer = $state.raw<StructuredMemoryChaptersAnswer | null>(null);
     let chapterFailure = $state<string | null>(null);
@@ -427,7 +431,8 @@
         readingStory = false;
     }
 
-    async function read() {
+    async function read(storyRetry = false) {
+        storyRetried = storyRetry;
         resetCoverage();
         coverageRead = readCoverage(0);
         await Promise.all([coverageRead, readChapters()]);
@@ -465,7 +470,10 @@
         }
     }
 
-    /** Request the summaries that have entered the window since the last successful story read. */
+    /**
+     * Request the summaries that have entered the window since the last successful story read. A revision that
+     * moved after the coverage read is refused `changed`, which reads coverage and then the stories again, once.
+     */
     async function readStory() {
         if (coverageRevision === undefined || !facts || storyController) return;
         const ref = chatRef;
@@ -488,7 +496,10 @@
             stories = new Map([...stories, ...result.value.events.map((event) => [event.id, event] as const)]);
             storyRevision = result.value.revision;
             storyFailure = null;
+            storyRetried = false;
             if (view === "read" && facts?.events.some(({ id }) => !requestedStories.has(id))) void readStory();
+        } else if (result.outcome === "refused" && result.reason === "changed" && !storyRetried) {
+            void read(true);
         } else {
             storyRevision = null;
             storyFailure = memoryReadFailureText(result);
@@ -652,10 +663,11 @@
     /**
      * Sends a repair, made on the copy read at `facts.revision`, and shows the notice for a refusal. Either
      * way the facts are read again: the status a row shows comes from the held messages joined with
-     * them, so the answer's record alone says nothing, and the next repair needs their revision.
+     * them, so the answer's record alone says nothing, and the next repair needs their revision. Nothing
+     * is sent while the panel is read-only, which a repair's question can outlast.
      */
     async function sendRepair(edit: Extract<StructuredMemoryEdit, { kind: "event" }>, ref = chatRef): Promise<boolean> {
-        if (!facts) {
+        if (!facts || readOnly) {
             return false;
         }
         const result = await editStructuredMemory(ref, facts.revision, edit);
@@ -723,7 +735,13 @@
         const id = openId;
         const title = openEvent.title;
         return repairing(async () => {
-            if ((await alertConfirm(text.releaseConfirm(title))) && sameChat(ref) && openId === id && !readOnly) {
+            if (
+                (await alertConfirm(text.releaseConfirm(title))) &&
+                mounted &&
+                sameChat(ref) &&
+                openId === id &&
+                !readOnly
+            ) {
                 await sendTextEdit({ kind: "eventRelease", eventId: id });
             }
         });
@@ -752,7 +770,7 @@
     function retract({ id }: StructuredMemoryCoverageEvent) {
         const ref = chatRef;
         return repairing(async () => {
-            if (await alertConfirm(repairText.retractConfirm)) {
+            if ((await alertConfirm(repairText.retractConfirm)) && mounted && sameChat(ref) && !readOnly) {
                 await sendRepair({ kind: "event", eventId: id, repair: "retract" }, ref);
             }
         });
@@ -799,7 +817,7 @@
         const ref = chatRef;
         const question = citesHeld(event) ? repairText.removeConfirmSources : repairText.removeConfirm;
         return repairing(async () => {
-            if ((await alertConfirm(question)) && sameChat(ref) && !readOnly) {
+            if ((await alertConfirm(question)) && mounted && sameChat(ref) && !readOnly) {
                 await sendRemove([event.id], ref);
             }
         });

@@ -52,7 +52,6 @@ import {
     settle,
     setupStructuredMemoryPanel,
     target,
-    timelineCoverageRoute,
     typePageField,
     typeSection,
 } from "./tests/panelHarness";
@@ -696,17 +695,33 @@ it("imports only into an empty Pages tab and displays every refused file", async
     );
 });
 
-it.each(["retract", "purge", "merge", "split"] as const)(
+it("drops a retract confirmed after the panel switches chats, sending nothing to either chat", async () => {
+    serveAnchoredEvent();
+    setMessageText(ref, "a0", "Edited after recording");
+    await open();
+    await chooseTab("timeline");
+    await chooseTimelineView("manage");
+    click('[data-memory-event="e"] > button');
+    await settle();
+    const answer = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
+    press('[data-memory-repair="retract"]');
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.timeline.repairs.retractConfirm);
+    selectChat("c", "other");
+    await settle();
+    answer.resolve(true);
+    await settle();
+    expect(io.authFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
+    expect(alertError).not.toHaveBeenCalled();
+    expect(currentChatRef()).toEqual({ ...ref, chatId: "other" });
+});
+
+it.each(["purge", "merge", "split"] as const)(
     "keeps a pending %s request on the confirmed chat after the panel switches chats",
     async (action) => {
-        if (action === "retract") {
-            serveAnchoredEvent();
-            setMessageText(ref, "a0", "Edited after recording");
-        } else {
-            const state = servePageTools();
-            state.trash = [{ ...editablePage(), id: "trashed", trashedAt: 1 }];
-            state.pages[0].sections.push({ ...state.pages[0].sections[0], heading: "Access", body: "By boat" });
-        }
+        const state = servePageTools();
+        state.trash = [{ ...editablePage(), id: "trashed", trashedAt: 1 }];
+        state.pages[0].sections.push({ ...state.pages[0].sections[0], heading: "Access", body: "By boat" });
         const fetch = io.authFetch.getMockImplementation()!;
         io.authFetch.mockImplementation(async (url, init, options) => {
             if (init?.method === "POST")
@@ -723,15 +738,8 @@ it.each(["retract", "purge", "merge", "split"] as const)(
             return fetch(url, init, options);
         });
         await open();
-        if (action === "retract") {
-            await chooseTab("timeline");
-            expect(reads().map(([url]) => url)).toEqual([timelineCoverageRoute]);
-            await chooseTimelineView("manage");
-            click('[data-memory-event="e"] > button');
-        } else {
-            await chooseTab("pages");
-            click(action === "purge" ? '[data-memory-trash-page="trashed"]' : '[data-memory-page="p"]');
-        }
+        await chooseTab("pages");
+        click(action === "purge" ? '[data-memory-trash-page="trashed"]' : '[data-memory-page="p"]');
         await settle();
         if (action === "merge" || action === "split") await choosePageView("manage");
         if (action === "merge") chooseMergeTarget("target");
@@ -742,7 +750,7 @@ it.each(["retract", "purge", "merge", "split"] as const)(
         }
         const answer = deferred<boolean>();
         vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
-        press(action === "retract" ? '[data-memory-repair="retract"]' : `[data-memory-${action}]`);
+        press(`[data-memory-${action}]`);
         expect(alertConfirm).toHaveBeenCalled();
         expect(io.authFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
         const other = { ...ref, chatId: "other" };
@@ -752,18 +760,13 @@ it.each(["retract", "purge", "merge", "split"] as const)(
         answer.resolve(true);
         await settle();
         const writes = io.authFetch.mock.calls.filter(([, init]) => init?.method === "POST");
-        expect(writes.map(([url]) => url)).toEqual([
-            `/api/memory/structured/c/k/${action === "retract" ? "edits" : "page-tools"}`,
-        ]);
-        const body = JSON.parse(writes[0][1]!.body as string);
-        expect(action === "retract" ? body.edit : body.tool).toEqual(
-            action === "retract"
-                ? { kind: "event", eventId: "e", repair: "retract" }
-                : action === "purge"
-                  ? { kind: "purge", pageId: "trashed" }
-                  : action === "merge"
-                    ? { kind: "merge", sourceId: "p", targetId: "target" }
-                    : { kind: "split", pageId: "p", headings: ["Access"], aliases: [], title: "New note" },
+        expect(writes.map(([url]) => url)).toEqual(["/api/memory/structured/c/k/page-tools"]);
+        expect(JSON.parse(writes[0][1]!.body as string).tool).toEqual(
+            action === "purge"
+                ? { kind: "purge", pageId: "trashed" }
+                : action === "merge"
+                  ? { kind: "merge", sourceId: "p", targetId: "target" }
+                  : { kind: "split", pageId: "p", headings: ["Access"], aliases: [], title: "New note" },
         );
         expect(findChat(other)).toEqual(before);
         expect(currentChatRef()).toEqual(other);

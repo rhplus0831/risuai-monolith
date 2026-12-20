@@ -28,7 +28,7 @@ import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, noteMemoryTaskHello, startMemoryTask } from "src/ts/process/memoryTasks.svelte";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertError, alertToast } from "src/ts/alert";
 import { pendingMessageJump } from "src/ts/messageSearch.svelte";
 import { requestMemoryPanelTarget, memoryGreetingHash } from "src/ts/process/structuredMemory.svelte";
 import {
@@ -1671,3 +1671,164 @@ it("counts only asymmetric facts on the Facts tab badge and remembers Story/Tool
     await settle();
     expect(query('[data-memory-panel="log"]')).not.toBeNull();
 });
+
+const otherContentsRoute = "/api/memory/structured/c/other";
+/** Contents of the open chat and of the chat a test switches to, which has nothing to choose. */
+function serveChoiceContents() {
+    const contents = serveAdoptionContents();
+    const other = { ...contents, adoption: { adoptable: 0, declined: false, resettable: false } };
+    serveResponseAt(otherContentsRoute, () => Response.json(other));
+    return contents;
+}
+/** What reached the server: every write request and every job. */
+const sentWrites = () => [
+    ...io.authFetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url),
+    ...io.runServerJob.mock.calls.map(([chat]) => chat),
+];
+async function showOtherChat() {
+    selectChat("c", "other");
+    await settle();
+    expect(io.authFetch.mock.calls.filter(([url]) => url === otherContentsRoute)).not.toHaveLength(0);
+}
+
+const rebuildText = language.structuredMemory.rebuild;
+/** Rebuild stands for every priced offer: start over and fill gaps ask and send through the same step. */
+const askedChoices = {
+    "Decline adoption": {
+        button: "[data-memory-decline-action]",
+        question: language.structuredMemory.adopt.declineConfirm,
+    },
+    Reset: { button: "[data-memory-reset-action]", question: language.structuredMemory.adopt.resetConfirm },
+    Rebuild: {
+        button: '[data-memory-rebuild-action="rebuild"]',
+        question: rebuildText.confirmRebuild(rebuildText.cost(1, 1700)),
+    },
+    "Start over with no turn to record": {
+        button: '[data-memory-rebuild-action="fresh"]',
+        question: rebuildText.confirmFreshEmpty,
+    },
+};
+const changesWhileAsked = {
+    "the chat switches": showOtherChat,
+    "the panel closes": async () => {
+        await unmountPanel();
+        expect(query("[data-memory-panel-refresh]")).toBeNull();
+    },
+    "a send makes the panel read-only": async () => {
+        releases.push(beginLocalSend(ref)!);
+        await settle();
+        await expandStatusRows();
+        expect(query("[data-memory-panel-read-only]")).not.toBeNull();
+    },
+};
+type AskedChoice = keyof typeof askedChoices;
+type ChangeWhileAsked = keyof typeof changesWhileAsked;
+
+it.each(
+    (Object.keys(askedChoices) as AskedChoice[]).flatMap((choice) =>
+        (Object.keys(changesWhileAsked) as ChangeWhileAsked[]).map((change) => ({ choice, change })),
+    ),
+)("$choice sends nothing when confirmed after $change", async ({ choice, change }) => {
+    const contents = serveChoiceContents();
+    contents.events = [{ id: "e", title: "Left behind", status: "active" }];
+    contents.adoption = {
+        adoptable: choice === "Decline adoption" ? 1 : 0,
+        declined: false,
+        resettable: choice === "Reset",
+    };
+    if (choice === "Start over with no turn to record") {
+        const fetch = io.authFetch.getMockImplementation()!;
+        io.authFetch.mockImplementation(async (url, init, options) =>
+            url.includes("/cost?")
+                ? Response.json({ calls: 0, messages: 0, estimatedTokens: 0 })
+                : fetch(url, init, options),
+        );
+    }
+    io.runServerJob.mockResolvedValue(previewAnswer({}));
+    await open();
+    const { button, question } = askedChoices[choice];
+    if (button.includes("rebuild-action")) await chooseTab("settings");
+    else await expandStatusRows();
+    const answer = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
+    press(button);
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(question);
+
+    await changesWhileAsked[change]();
+    answer.resolve(true);
+    await settle();
+    expect(sentWrites()).toEqual([]);
+    expect(alertToast).not.toHaveBeenCalled();
+    expect(alertError).not.toHaveBeenCalled();
+});
+
+const abandonRoute = "/api/memory/structured/c/k/rebuild/abandon";
+const heldRebuild = { runId: "run", mode: "rebuild" as const, done: 1, total: 3, resumable: true };
+
+it.each([
+    { change: "the run still holds the panel read-only", outcome: "ends the run", sent: [abandonRoute] },
+    { change: "the chat switches", outcome: "sends nothing", sent: [] },
+    { change: "the panel closes", outcome: "sends nothing", sent: [] },
+] as const)("Abandon $outcome when, at the answer, $change", async ({ change, sent }) => {
+    const contents = serveChoiceContents();
+    contents.adoption.adoptable = 0;
+    contents.rebuild = heldRebuild;
+    serveResponseAt(abandonRoute, () => Response.json({ revision: revision(1), abandoned: true }));
+    await open();
+    await expandStatusRows();
+    const answer = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
+    press("[data-memory-rebuild-abandon]");
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(rebuildText.abandonConfirm.rebuild);
+
+    if (change === "the run still holds the panel read-only") {
+        expect(query("[data-memory-panel-read-only]")?.textContent?.trim()).toBe(rebuildText.readOnly.rebuild);
+    } else {
+        await changesWhileAsked[change]();
+    }
+    answer.resolve(true);
+    await settle();
+    expect(sentWrites()).toEqual(sent);
+    expect(alertError).not.toHaveBeenCalled();
+});
+
+it.each(["an adoption", "a started rebuild", "a refused Abandon"] as const)(
+    "does not read the new chat's contents again when the answer to %s arrives after the chat switches",
+    async (request) => {
+        const contents = serveChoiceContents();
+        contents.adoption.adoptable = request === "an adoption" ? 1 : 0;
+        if (request === "a refused Abandon") contents.rebuild = heldRebuild;
+        const answer = deferred<Response>();
+        const job = deferred<Awaited<ReturnType<typeof io.runServerJob>>>();
+        serveResponseAt("/api/memory/structured/c/k/adopt", () => answer.promise);
+        serveResponseAt(abandonRoute, () => answer.promise);
+        io.runServerJob.mockReturnValue(job.promise);
+        vi.mocked(alertConfirm).mockResolvedValue(true);
+        await open();
+        if (request === "a started rebuild") await chooseTab("settings");
+        else await expandStatusRows();
+        press(
+            {
+                "an adoption": "[data-memory-adopt-action]",
+                "a started rebuild": '[data-memory-rebuild-action="rebuild"]',
+                "a refused Abandon": "[data-memory-rebuild-abandon]",
+            }[request],
+        );
+        await settle();
+        expect(sentWrites()).toHaveLength(1);
+
+        await showOtherChat();
+        const otherReads = () => io.authFetch.mock.calls.filter(([url]) => url === otherContentsRoute).length;
+        const before = otherReads();
+        job.resolve(previewAnswer({}));
+        answer.resolve(
+            request === "a refused Abandon"
+                ? Response.json({ reason: "changed" }, { status: 409 })
+                : Response.json({ revision: revision(2), adopted: 1, stale: 0 }),
+        );
+        await settle();
+        expect(vi.mocked(request === "a refused Abandon" ? alertError : alertToast)).toHaveBeenCalledOnce();
+        expect(otherReads()).toBe(before);
+    },
+);

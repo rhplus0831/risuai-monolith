@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 // Open in Manage opens the row as a press does: it reads the record again even when Read had it open.
 import { flushSync, mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { alertConfirm, alertError } from "src/ts/alert";
 import { memoryMessageHash, memoryRunView, memoryTimelineRows } from "src/ts/process/structuredMemory.svelte";
 import { applyServerGeneration, endServerJob, heldMessageById, setMessageText } from "src/ts/storage/chatStore.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
@@ -112,19 +114,28 @@ function setupEmptyTimeline() {
     });
 }
 
+/** Mounts the tab; the returned stores change the panel state it is given. */
 function mountTimeline() {
+    const readOnly = writable(false);
+    const refresh = writable(0);
+    const held = { readOnly: fromStore(readOnly), refresh: fromStore(refresh) };
     mounted = mount(TimelineTab, {
         target,
         props: {
             chatRef: ref,
             transcriptComplete: true,
-            readOnly: false,
-            refresh: 0,
+            get readOnly() {
+                return held.readOnly.current;
+            },
+            get refresh() {
+                return held.refresh.current;
+            },
             focus: null,
             open: vi.fn(),
             jump: vi.fn(),
         },
     });
+    return { readOnly, refresh };
 }
 
 async function showSingleEvent(summary: string | null | undefined, failFirstRead = false) {
@@ -530,4 +541,109 @@ it("rescans Timeline for turn eligibility and cited edits while a growing uncite
     await settle();
     expect(scans).toHaveBeenCalled();
     expect(row().dataset.memoryEventStatus).toBe("stale");
+});
+
+it.each(["the tab closes", "the panel turns read-only"] as const)(
+    "sends no retract confirmed after %s",
+    async (change) => {
+        setupEmptyTimeline();
+        const event = { id: "e", title: "Event", status: "stale", staleReason: "changed", messageIds: [], sources: [] };
+        authFetch.mockImplementation(async (url) => {
+            if (url.includes("/coverage?"))
+                return Response.json({ revision: "r1", events: [event], runs: [], next: null });
+            if (url.includes("/story?")) return Response.json({ revision: "r1", events: [], next: null });
+            if (url === route + "/chapters") return Response.json({ revision: "r1", chapters: [] });
+            if (url === route) return Response.json({ revision: "r1", pages: [], events: [], threads: [], runs: [] });
+            if (url === route + "/records/events/e")
+                return Response.json({ revision: "r1", data: { ...event, participants: [], keyLines: [] } });
+            throw new Error(`Unexpected request: ${url}`);
+        });
+        const { readOnly } = mountTimeline();
+        await settle();
+        const text = language.structuredMemory.timeline;
+        [...target.querySelectorAll("button")]
+            .find((button) => button.textContent?.trim() === text.views.manage)!
+            .click();
+        await settle();
+        target.querySelector<HTMLButtonElement>('[data-memory-event="e"] > button')!.click();
+        await settle();
+        const answer = deferred<boolean>();
+        vi.mocked(alertConfirm).mockClear().mockReturnValueOnce(answer.promise);
+        vi.mocked(alertError).mockClear();
+        const repair = (name: string) =>
+            target.querySelector(`[data-memory-repair="${name}"]`)?.closest("button") ?? null;
+        repair("retract")!.click();
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(text.repairs.retractConfirm);
+
+        if (change === "the tab closes") {
+            await unmount(mounted!);
+            mounted = undefined;
+            expect(repair("retract")).toBeNull();
+        } else {
+            readOnly.set(true);
+        }
+        answer.resolve(true);
+        await settle();
+        // The question is over, so read-only alone keeps the button off.
+        if (change === "the panel turns read-only") expect(repair("retract")!.disabled).toBe(true);
+        expect(authFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
+        expect(alertError).not.toHaveBeenCalled();
+    },
+);
+
+/** Every coverage read finds a newer revision; `answers` scripts the story requests in order. */
+async function openStory(answers: ("changed" | "ok")[]) {
+    setupEmptyTimeline();
+    let revision = 0;
+    const storyRevisions: (string | null)[] = [];
+    authFetch.mockImplementation(async (url) => {
+        if (url.includes("/coverage?"))
+            return Response.json({
+                revision: `r${++revision}`,
+                events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
+                runs: [],
+                next: null,
+            });
+        if (url.includes("/story?")) {
+            const asked = new URL(url, "http://localhost").searchParams.get("revision");
+            storyRevisions.push(asked);
+            const answer = answers.shift();
+            if (answer === "changed") return Response.json({ reason: "changed" }, { status: 409 });
+            if (answer === "ok")
+                return Response.json({
+                    revision: asked,
+                    events: [{ id: "e", summary: "The gate opened", storyTime: { text: "" }, participants: [] }],
+                    next: null,
+                });
+        }
+        if (url === route + "/chapters") return Response.json({ revision: `r${revision}`, chapters: [] });
+        throw new Error(`Unexpected request: ${url}`);
+    });
+    const { refresh } = mountTimeline();
+    await settle();
+    return {
+        refresh,
+        storyRevisions,
+        failure: () => target.querySelector("[role=alert]")?.textContent?.trim() ?? null,
+    };
+}
+
+it("reads coverage again and shows the summaries when the memory revision moves before the stories are read", async () => {
+    const { storyRevisions, failure } = await openStory(["changed", "ok"]);
+    expect(storyRevisions).toEqual(["r1", "r2"]);
+    expect(target.textContent).toContain("The gate opened");
+    expect(failure()).toBeNull();
+});
+
+it("shows the failure and stops when the stories are refused twice in a row, and a later refresh can retry again", async () => {
+    const { refresh, storyRevisions, failure } = await openStory(["changed", "changed", "changed", "ok"]);
+    expect(storyRevisions).toEqual(["r1", "r2"]);
+    expect(failure()).toBe(language.structuredMemory.panel.readRefused.changed);
+    expect(target.textContent).not.toContain("The gate opened");
+
+    refresh.set(1);
+    await settle();
+    expect(storyRevisions).toEqual(["r1", "r2", "r3", "r4"]);
+    expect(target.textContent).toContain("The gate opened");
+    expect(failure()).toBeNull();
 });
