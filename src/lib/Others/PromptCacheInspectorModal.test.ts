@@ -1,13 +1,21 @@
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { language } from "src/lang";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
+import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
+import { alertConfirm } from "src/ts/alert";
+import type { PromptInspectorRequest } from "src/ts/promptInspector.svelte";
 import { LLMTokenizer } from "../../../shared/llm.ts";
-import type { ChatPromptSnapshotsResponse, PromptSnapshotRecord } from "../../../shared/promptSnapshots.ts";
+import type {
+    ChatPromptSnapshotsResponse,
+    PromptSnapshotRecord,
+    PromptSnapshotSummary,
+} from "../../../shared/promptSnapshots.ts";
 import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
 
-const mockList = vi.hoisted(() => vi.fn<() => Promise<ChatPromptSnapshotsResponse>>());
+const mockList = vi.hoisted(() => vi.fn<(chaId: string, chatId: string) => Promise<ChatPromptSnapshotsResponse>>());
 const mockRead = vi.hoisted(() => vi.fn<(id: string) => Promise<PromptSnapshotRecord | null>>());
-const mockClear = vi.hoisted(() => vi.fn<() => Promise<void>>());
+const mockClear = vi.hoisted(() => vi.fn<(chaId: string, chatId: string) => Promise<void>>());
 const defaultTokenScope: TabTokenScope = {
     aiModel: "gpt-4o",
     currentPluginProvider: "",
@@ -743,5 +751,143 @@ describe("PromptCacheInspectorModal", () => {
         const legacyTargetStrip = target.querySelector<HTMLElement>('[data-inspector-preservation="target"]');
         expect(legacyTargetStrip?.dataset.preservationState).toBe("unavailable");
         expect(legacyTargetStrip?.textContent).toContain("Unavailable");
+    });
+});
+
+describe("PromptCacheInspectorModal's snapshot list", () => {
+    /** The server's snapshots by chat, one per chat until cleared. */
+    let stored: Map<string, PromptSnapshotSummary[]>;
+
+    const snapshot = (chatId: string): PromptSnapshotSummary => ({
+        id: `req-${chatId}`,
+        requestId: `req-${chatId}`,
+        jobId: "job",
+        chaId: "char-1",
+        chatId,
+        messageId: "m-1",
+        messageIndex: 1,
+        replyPreview: `Reply in ${chatId}`,
+        modelId: "gpt-4o",
+        provider: "OpenAI",
+        endpoint: "https://api.openai.com/v1/chat/completions",
+        createdAt: 10_000,
+        usage: null,
+        cost: null,
+        hasWireBody: false,
+        wireBodyBytes: 0,
+        truncated: false,
+    });
+    /** A list answer as the server holds the chat now. */
+    const answer = (chaId: string, chatId: string): ChatPromptSnapshotsResponse => {
+        const items = stored.get(chatId) ?? [];
+        return {
+            chaId,
+            chatId,
+            items,
+            totals: {
+                turns: items.length,
+                turnsWithUsage: 0,
+                turnsWithSnapshot: items.length,
+                inputTokens: 0,
+                uncachedInputTokens: 0,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                outputTokens: 0,
+                reasoningTokens: 0,
+                totalTokens: 0,
+                totalUsd: 0,
+                savedUsd: 0,
+                avgCacheHitRate: null,
+            },
+        };
+    };
+
+    beforeEach(() => {
+        stored = new Map(["chat-1", "chat-2"].map((chatId) => [chatId, [snapshot(chatId)]]));
+        mockList.mockImplementation(async (chaId, chatId) => answer(chaId, chatId));
+        mockClear.mockImplementation(async (_chaId, chatId) => void stored.delete(chatId));
+    });
+
+    async function openInspector() {
+        const request = (chatId: string): PromptInspectorRequest => ({
+            chatRef: { chaId: "char-1", chatId },
+            tab: "overview",
+        });
+        const props = reactiveProps({ request: request("chat-1") });
+        const target = document.createElement("div");
+        document.body.appendChild(target);
+        const inspector = mount(PromptCacheInspectorModal, { target, props });
+        mounted.push(inspector);
+        await flushAsync();
+        expect(target.textContent).toContain("Reply in chat-1");
+        return {
+            target,
+            press: (label: string) =>
+                [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click(),
+            show: async (chatId: string) => {
+                props.request = request(chatId);
+                await flushAsync();
+            },
+            close: async () => {
+                mounted.splice(mounted.indexOf(inspector), 1);
+                await unmount(inspector);
+            },
+        };
+    }
+
+    /** Presses Clear and leaves the question open; the returned function confirms it. */
+    function askToClear(inspector: Awaited<ReturnType<typeof openInspector>>) {
+        let confirm!: (confirmed: boolean) => void;
+        vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (confirm = resolve)));
+        inspector.press(language.promptInspector.clearSnapshots);
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.promptInspector.clearConfirm);
+        return async () => {
+            confirm(true);
+            await flushAsync();
+        };
+    }
+
+    /** Presses Refresh with an answer read now that arrives only when the returned function is called. */
+    function refreshSlowly(inspector: Awaited<ReturnType<typeof openInspector>>) {
+        let arrive!: () => void;
+        mockList.mockImplementationOnce((chaId, chatId) => {
+            const read = answer(chaId, chatId);
+            return new Promise((resolve) => (arrive = () => resolve(read)));
+        });
+        inspector.press(language.promptInspector.refresh);
+        return async () => {
+            arrive();
+            await flushAsync();
+        };
+    }
+
+    it.each(["shows another chat", "was closed"])(
+        "clears nothing when the inspector %s before the question is confirmed",
+        async (change) => {
+            const inspector = await openInspector();
+            const confirm = askToClear(inspector);
+            await (change === "was closed" ? inspector.close() : inspector.show("chat-2"));
+            await confirm();
+            expect(mockClear).not.toHaveBeenCalled();
+        },
+    );
+
+    it("keeps cleared snapshots away when a Refresh from before the clear answers last", async () => {
+        const inspector = await openInspector();
+        const arrive = refreshSlowly(inspector);
+        await askToClear(inspector)();
+        expect(mockClear).toHaveBeenCalledExactlyOnceWith("char-1", "chat-1");
+        expect(inspector.target.textContent).not.toContain("Reply in chat-1");
+        await arrive();
+        expect(inspector.target.textContent).not.toContain("Reply in chat-1");
+    });
+
+    it("keeps the new chat's list when the previous chat's Refresh answers last", async () => {
+        const inspector = await openInspector();
+        const arrive = refreshSlowly(inspector);
+        await inspector.show("chat-2");
+        await arrive();
+        expect(inspector.target.textContent).toContain("Reply in chat-2");
+        expect(inspector.target.textContent).not.toContain("Reply in chat-1");
     });
 });

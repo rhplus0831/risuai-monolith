@@ -161,10 +161,12 @@ function open(ref: ChatRef) {
         target,
         /** The first summary's text editor. */
         textarea: () => target.querySelector<HTMLTextAreaElement>("textarea")!,
+        /** Types into the first summary and leaves the field, which saves the text without the typing delay. */
         type: (text: string) => {
             const input = target.querySelector<HTMLTextAreaElement>("textarea")!;
             input.value = text;
             input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
             flushSync();
         },
         convertButton: () =>
@@ -446,6 +448,9 @@ it.each(["switching", "collapsing"] as const)(
                     filterSelected: false,
                     categories: [],
                     onDeleteSummaries: () => {},
+                    textFlushes: new Set<() => void>(),
+                    onBeginTextEdit: () => null,
+                    onCommitText: () => {},
                 },
             }),
         );
@@ -1140,6 +1145,180 @@ describe("HypaV3Modal's write fence", () => {
     });
 });
 
+describe("HypaV3Modal's typed summary text", () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        releases.push(() => vi.useRealTimers());
+    });
+
+    /** Types one keystroke's text into the first summary; the field keeps the focus. */
+    const keystroke = (modal: ReturnType<typeof open>, text: string) => {
+        modal.textarea().value = text;
+        modal.textarea().dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+    };
+    /** The events of a field the user leaves after editing it. */
+    const leaveField = (modal: ReturnType<typeof open>) => {
+        modal.textarea().dispatchEvent(new Event("change", { bubbles: true }));
+        modal.textarea().dispatchEvent(new FocusEvent("blur"));
+    };
+    const passTypingDelay = () => {
+        vi.advanceTimersByTime(300);
+        flushSync();
+    };
+    /** Counts the serializations of the chat's whole list, by a text only its last summary holds. */
+    function countListSerializations() {
+        const spy = vi.spyOn(JSON, "stringify");
+        releases.push(() => spy.mockRestore());
+        return () =>
+            spy.mock.results.filter(({ value }) => typeof value === "string" && value.includes('"text":"two"')).length;
+    }
+
+    it.each(["300 ms after the last keystroke", "as soon as the field is left"])(
+        "writes a burst of typing once, %s",
+        (moment) => {
+            const modal = open(withData);
+            chatWork.mockClear();
+            const serializations = countListSerializations();
+            for (const text of ["one,", "one, t", "one, typed"]) {
+                vi.advanceTimersByTime(299);
+                keystroke(modal, text);
+            }
+            vi.advanceTimersByTime(299);
+            flushSync();
+            expect(modal.textarea().value).toBe("one, typed");
+            expect(storedSummaries(withData)).toEqual(["one", "two"]);
+            expect(chatWork).not.toHaveBeenCalled();
+            expect(serializations()).toBe(0);
+
+            if (moment === "as soon as the field is left") leaveField(modal);
+            else vi.advanceTimersByTime(1);
+            expect(storedSummaries(withData)).toEqual(["one, typed", "two"]);
+            const written = serializations();
+            passTypingDelay();
+            // Comparing the edit copy may serialize it once more; reading the chat back would add another.
+            expect(serializations() - written).toBeLessThanOrEqual(1);
+            expect(chatWork).toHaveBeenCalledOnce();
+            expect(modal.textarea().value).toBe("one, typed");
+        },
+    );
+
+    it("serializes the list no more often for a long burst than for one keystroke", () => {
+        const modal = open(withData);
+        const serializations = countListSerializations();
+        const costOf = (texts: string[]) => {
+            const before = serializations();
+            for (const text of texts) keystroke(modal, text);
+            passTypingDelay();
+            expect(storedSummaries(withData)).toEqual([texts.at(-1), "two"]);
+            return serializations() - before;
+        };
+        const single = costOf(["a"]);
+        expect(costOf(Array.from({ length: 12 }, (_, i) => "b".repeat(i + 1)))).toBe(single);
+    });
+
+    it.each(["the modal closes", "the page is left", "the page is about to unload", "another chat is selected"])(
+        "saves waiting text to the chat it was typed in when %s",
+        async (event) => {
+            setChatMeta(withoutData, { hypaV3Data: { summaries: summaries(), categories: [] } });
+            // The save loop listens from boot, before the modal opens, and sends what is queued by then.
+            let queuedForSaveLoop: unknown;
+            const saveLoop = () => (queuedForSaveLoop = storedSummaries(withData));
+            for (const type of ["pagehide", "beforeunload"]) {
+                window.addEventListener(type, saveLoop);
+                releases.push(() => window.removeEventListener(type, saveLoop));
+            }
+            const modal = open(withData);
+            keystroke(modal, "one, typed");
+            if (event === "the modal closes") await unmount(mounted.pop()!);
+            else if (event === "another chat is selected") {
+                selectChat(withoutData.chaId, withoutData.chatId);
+                flushSync();
+                expect(modal.textarea().value).toBe("one");
+            } else {
+                window.dispatchEvent(new Event(event === "the page is left" ? "pagehide" : "beforeunload"));
+                expect(queuedForSaveLoop).toEqual(["one, typed", "two"]);
+            }
+            await tick();
+            expect(storedSummaries(withData)).toEqual(["one, typed", "two"]);
+            passTypingDelay();
+            expect(storedSummaries(withData)).toEqual(["one, typed", "two"]);
+            expect(storedSummaries(withoutData)).toEqual(["one", "two"]);
+        },
+    );
+
+    it("refuses a keystroke at once while fenced, and waiting text when its delay ends behind a fence", () => {
+        const modal = open(withData);
+        chatWork.mockClear();
+        keystroke(modal, "one, waiting");
+        let release = send(withData);
+        expect(mocks.alertError).not.toHaveBeenCalled();
+        passTypingDelay();
+        expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(language.chatGenerating);
+        expect(modal.textarea().value).toBe("one");
+
+        keystroke(modal, "one, refused");
+        expect(mocks.alertError).toHaveBeenCalledTimes(2);
+        expect(modal.textarea().value).toBe("one");
+        release();
+
+        // A refused keystroke also drops the text that waited when the fence arrived.
+        keystroke(modal, "one, waiting again");
+        release = send(withData);
+        keystroke(modal, "one, waiting again!");
+        expect(mocks.alertError).toHaveBeenCalledTimes(3);
+        expect(modal.textarea().value).toBe("one");
+        release();
+        passTypingDelay();
+        leaveField(modal);
+        expect(storedSummaries(withData)).toEqual(["one", "two"]);
+        expect(chatWork).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing to a chat that went to the trash while text was waiting", () => {
+        const revision = (n: number) => `0f3d4b9a-0000-4000-8000-000000000001:1:${n}`;
+        seedChats([{ characterId: "c", id: "k", revision: revision(1) }], []);
+        // The modal shows this chat next; with memory data it needs no initialization write.
+        setChatMeta(withoutData, { hypaV3Data: { summaries: summaries(), categories: [] } });
+        const modal = open(withData);
+        keystroke(modal, "one, typed");
+        chatStore.installChatTrashState(withData, revision(2), 1);
+        chatWork.mockClear();
+        flushSync();
+        passTypingDelay();
+        expect(chatStore.isActiveChat(withData)).toBe(false);
+        expect(storedSummaries(withData)).toEqual(["one", "two"]);
+        expect(chatWork).not.toHaveBeenCalled();
+    });
+
+    it("adds typed text to another writer's change that arrives while it waits", () => {
+        const modal = open(withData);
+        keystroke(modal, "one, typed");
+        const remote = [
+            summaries()[0],
+            { ...summaries()[1], text: "two, remote" },
+            { text: "three", chatMemos: ["m2"], isImportant: false },
+        ];
+        setChatMeta(withData, { hypaV3Data: { summaries: remote, categories: [] } });
+        flushSync();
+        passTypingDelay();
+        expect(storedSummaries(withData)).toEqual(["one, typed", "two, remote", "three"]);
+        expect(modal.textarea().value).toBe("one, typed");
+    });
+
+    it("keeps another writer's change when the modal closes in the same update", async () => {
+        const modal = open(withData);
+        keystroke(modal, "one, typed");
+        setChatMeta(withData, {
+            hypaV3Data: { summaries: [summaries()[0], { ...summaries()[1], text: "two, remote" }], categories: [] },
+        });
+        await unmount(mounted.pop()!);
+        await tick();
+        passTypingDelay();
+        expect(storedSummaries(withData)?.[1]).toBe("two, remote");
+    });
+});
+
 // A bulk resummary resolves its selection by summary identity (`summaryKey`) in the copy at Retry and
 // Apply, so a change of the chat that replaces the copy during the summarization await merges the
 // selected summaries or is refused, never others.
@@ -1167,7 +1346,10 @@ describe("HypaV3Modal's bulk resummary", () => {
         flushSync();
 
         let finish!: (text: string) => void;
-        vi.mocked(summarize).mockImplementation(() => new Promise<string>((resolve) => (finish = resolve)));
+        let fail!: (error: Error) => void;
+        vi.mocked(summarize).mockImplementation(
+            () => new Promise<string>((resolve, reject) => ([finish, fail] = [resolve, reject])),
+        );
         button((b) => b.textContent?.trim() === language.hypaV3Modal.reSummarize).click();
         flushSync();
         expect(vi.mocked(summarize).mock.calls[0][0].map((m: any) => m.content)).toEqual(["one", "three"]);
@@ -1179,6 +1361,7 @@ describe("HypaV3Modal's bulk resummary", () => {
                 await Promise.resolve();
                 flushSync();
             },
+            fail: (error: Error) => fail(error),
             apply: () => {
                 button((b) => b.title === language.apply).click();
                 flushSync();
@@ -1249,6 +1432,37 @@ describe("HypaV3Modal's bulk resummary", () => {
         expect([...target.querySelectorAll("textarea")].map((textarea) => textarea.value)).not.toContain(
             "late summary",
         );
+    });
+
+    it.each(["summary", "failure"])(
+        "ends a running bulk resummary when another chat is selected, before its %s arrives",
+        async (answer) => {
+            vi.spyOn(console, "error").mockImplementation(() => {});
+            releases.push(() => vi.mocked(console.error).mockRestore());
+            setChatMeta(withoutData, { hypaV3Data: { summaries: summaries(), categories: [] } });
+            const run = await resummarizeFirstAndLast();
+            const { target } = run.modal;
+            selectChat(withoutData.chaId, withoutData.chatId);
+            flushSync();
+            expect(target.textContent).not.toContain(language.hypaV3Modal.reSummarizeResult);
+            expect(vi.mocked(summarize).mock.calls[0][2]?.signal?.aborted).toBe(true);
+            if (answer === "failure") run.fail(new Error("late failure"));
+            else await run.finish("late summary");
+            for (let i = 0; i < 6; i++) await tick();
+            expect(target.textContent).not.toContain(language.hypaV3Modal.reSummarizeResult);
+            expect([...target.querySelectorAll("textarea")].map((field) => field.value)).not.toContain("late summary");
+            expect(mocks.alertNormalWait).not.toHaveBeenCalled();
+        },
+    );
+
+    it("removes a shown bulk result when another chat is selected", async () => {
+        setChatMeta(withoutData, { hypaV3Data: { summaries: summaries(), categories: [] } });
+        const run = await resummarizeFirstAndLast();
+        await run.finish("merged");
+        expect(run.modal.target.textContent).toContain(language.hypaV3Modal.reSummarizeResult);
+        selectChat(withoutData.chaId, withoutData.chatId);
+        flushSync();
+        expect(run.modal.target.textContent).not.toContain(language.hypaV3Modal.reSummarizeResult);
     });
 
     it("clears the bulk-edit selection when another writer replaces the memory data", () => {

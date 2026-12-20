@@ -23,7 +23,7 @@
     import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
     import { translateHTML } from "src/ts/translator/translator";
     import { alertConfirm } from "src/ts/alert";
-    import { currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
+    import { type ChatRef, currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
     import { capturePluginContext } from "src/ts/plugins/apiV3/pluginContext";
     import type {
         SummaryItemState,
@@ -44,9 +44,13 @@
 
     /**
      * One summary: its text, importance, category and tags, covered messages, translation, and reroll.
-     * It edits that summary in the modal's copy (text, importance, an applied reroll); deletion and
-     * the tag manager go through the modal's callbacks (`onDeleteSummaries`, `onOpenTagManager`). A
+     * It edits that summary's importance and applies a reroll in the modal's copy; deletion and the
+     * tag manager go through the modal's callbacks (`onDeleteSummaries`, `onOpenTagManager`). A
      * reroll of an orphaned summary (a covered message gone) does not start.
+     *
+     * Typed text stays in the row and reaches the copy through `onCommitText` once: 300 ms after the
+     * last keystroke, when the field is left, or when the modal flushes `textFlushes`. A keystroke the
+     * modal refuses (`onBeginTextEdit`) drops the typed text.
      */
 
     interface Props {
@@ -65,6 +69,12 @@
         onOpenTagManager?: (index: number) => void;
         onToggleCollapse?: (index: number) => void;
         onDeleteSummaries: (target: SerializableSummary, after: boolean) => void;
+        /** The modal's pending text commits. This row's is listed while typed text waits to be written. */
+        textFlushes: Set<() => void>;
+        /** The selected chat when its memory may be edited; else null, after the modal showed why. */
+        onBeginTextEdit: () => ChatRef | null;
+        /** Writes typed text to `summary` of the chat it was typed in, unless either was replaced. */
+        onCommitText: (ref: ChatRef, summary: SerializableSummary, text: string) => void;
     }
 
     let {
@@ -83,6 +93,9 @@
         onOpenTagManager,
         onToggleCollapse,
         onDeleteSummaries,
+        textFlushes,
+        onBeginTextEdit,
+        onCommitText,
     }: Props = $props();
 
     const summary = $derived(hypaV3Data.summaries[summaryIndex]);
@@ -105,9 +118,53 @@
         translation?: string;
     } | null>(null);
 
+    // The text being typed, shown in place of `summary.text` until it is committed.
+    let draftText = $state<string | null>(null);
+    // Plain values, so the timer and the modal can commit while the row is being destroyed. The row
+    // does not commit when it is destroyed: `$state` read in a teardown is from before the update
+    // that destroys it, and the commit could write a list that was just replaced.
+    let pendingText: {
+        ref: ChatRef;
+        summary: SerializableSummary;
+        text: string;
+        timer: ReturnType<typeof setTimeout>;
+    } | null = null;
+
+    function takePendingText() {
+        const edit = pendingText;
+        if (edit) {
+            clearTimeout(edit.timer);
+            pendingText = null;
+            textFlushes.delete(flushText);
+            draftText = null;
+        }
+        return edit;
+    }
+
+    function flushText() {
+        const edit = takePendingText();
+        if (edit) onCommitText(edit.ref, edit.summary, edit.text);
+    }
+
+    function editText(text: string) {
+        const ref = onBeginTextEdit();
+        if (!ref) {
+            takePendingText();
+            // The binding reads the value again only after a tick.
+            if (summaryItemState.originalRef) summaryItemState.originalRef.value = summary.text;
+            return;
+        }
+        clearTimeout(pendingText?.timer);
+        pendingText = { ref, summary, text, timer: setTimeout(flushText, 300) };
+        textFlushes.add(flushText);
+        draftText = text;
+    }
+
     $effect.pre(() => {
         const current = summary;
         summaryItemStateMap.set(current, summaryItemState);
+        // A replacement of the copy that keeps this row keeps its typed text, for the new summary object.
+        if (pendingText) pendingText.summary = current;
         return () => {
             summaryItemStateMap.delete(current);
         };
@@ -541,7 +598,9 @@
             class="w-full p-2 transition-colors border rounded-sm sm:p-4 min-h-40 sm:min-h-56 resize-vertical border-zinc-700 focus:outline-hidden focus:ring-2 focus:ring-zinc-500 text-zinc-200 bg-zinc-900"
             bind:this={summaryItemState.originalRef}
             readonly={readOnly}
-            bind:value={summary.text}
+            bind:value={() => draftText ?? summary.text, editText}
+            onblur={flushText}
+            onchange={flushText}
             onfocus={() => {
                 if (searchState && !searchState.isNavigating) {
                     searchState.requestedSearchFromIndex = summaryIndex;

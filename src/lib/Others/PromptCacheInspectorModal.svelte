@@ -12,7 +12,7 @@
         Trash2Icon,
         XIcon,
     } from "@lucide/svelte";
-    import { tick, untrack } from "svelte";
+    import { onDestroy, tick, untrack } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
     import {
@@ -246,19 +246,24 @@
         targetUnmatched = false;
     }
 
-    async function loadList(signal?: AbortSignal) {
+    // The current list request. A later load aborts it, so an aborted request is a stale one.
+    let listRequest: AbortController | undefined;
+
+    async function loadList() {
+        listRequest?.abort();
+        const { signal } = (listRequest = new AbortController());
         loadingList = true;
         listError = null;
         try {
             const res = await listChatPromptSnapshots(request.chatRef.chaId, request.chatRef.chatId, { signal });
-            if (signal?.aborted) return;
+            if (signal.aborted) return;
             chatData = res;
             applyInitialSelection(res.items);
         } catch (error) {
-            if (signal?.aborted) return;
+            if (signal.aborted) return;
             listError = error instanceof Error ? error.message : language.promptInspector.loadFailed;
         } finally {
-            if (!signal?.aborted) loadingList = false;
+            if (!signal.aborted) loadingList = false;
         }
     }
 
@@ -276,11 +281,10 @@
 
     // Load chat snapshot list whenever the active request changes.
     $effect(() => {
-        const controller = new AbortController();
         tab = request.tab;
         recordCache.clear();
-        void loadList(controller.signal);
-        return () => controller.abort();
+        void loadList();
+        return () => listRequest?.abort();
     });
 
     // Load wire records whenever diff tab is active and baseline/target ids change.
@@ -437,11 +441,20 @@
         void scrollToRow(index);
     }
 
+    let destroyed = false;
+    onDestroy(() => {
+        destroyed = true;
+    });
+
     async function handleClearSnapshots() {
+        // The chat shown when the question is asked. By ids: reopening the inspector replaces the request.
+        const { chaId, chatId } = request.chatRef;
+        const shown = () => !destroyed && request.chatRef.chaId === chaId && request.chatRef.chatId === chatId;
         const ok = await alertConfirm(language.promptInspector.clearConfirm);
-        if (!ok) return;
+        if (!ok || !shown()) return;
         try {
-            await clearChatPromptSnapshots(request.chatRef.chaId, request.chatRef.chatId);
+            await clearChatPromptSnapshots(chaId, chatId);
+            if (!shown()) return;
             recordCache.clear();
             targetRecord = null;
             baselineRecord = null;

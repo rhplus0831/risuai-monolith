@@ -28,7 +28,9 @@
         loadChatMessageRows,
         pinChat,
         findChat,
+        isActiveChat,
         isStreamingMessage,
+        mergeChatMeta,
         selectedChat,
         setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
@@ -127,24 +129,26 @@
         const ref = currentChatRef();
         const chat = ref ? findChat(ref) : undefined;
         const newName = await alertInput(language.bookmarkAskNameOrCancel, [], chat?.bookmarkNames?.[chatId] || "");
+        if (!ref || !newName || newName.trim() === "" || !isActiveChat(ref)) return;
         // Loaded again: the dialog may have outlasted the chat's stay in memory (another chat selected).
-        const current = ref ? await ensureChatWindowLoaded(ref) : undefined;
-        if (ref && current && newName && newName.trim() !== "") {
-            setChatMeta(ref, { bookmarkNames: { ...(current.bookmarkNames ?? {}), [chatId]: newName } });
-        }
+        const current = await ensureChatWindowLoaded(ref);
+        // The chat can have gone to the trash, or the bookmark been removed, while the dialog was open.
+        if (!current || !isActiveChat(ref) || !current.bookmarks?.includes(chatId)) return;
+        // Only this name is sent, so names another tab changed meanwhile stay.
+        mergeChatMeta(ref, "bookmarkNames", { [chatId]: newName });
     }
 
     function removeBookmark(chatId: string) {
         const ref = currentChatRef();
         const chat = ref ? findChat(ref) : undefined;
-        if (!ref || !chat) {
+        if (!ref || !chat || !isActiveChat(ref)) {
             return;
         }
         const index = (chat.bookmarks ?? []).indexOf(chatId);
         if (index > -1) {
-            const bookmarkNames = { ...(chat.bookmarkNames ?? {}) };
-            delete bookmarkNames[chatId];
-            setChatMeta(ref, { bookmarks: chat.bookmarks.filter((id) => id !== chatId), bookmarkNames });
+            setChatMeta(ref, { bookmarks: chat.bookmarks.filter((id) => id !== chatId) });
+            // Only this name is removed, so names another tab changed meanwhile stay.
+            mergeChatMeta(ref, "bookmarkNames", {}, [chatId]);
         }
     }
 

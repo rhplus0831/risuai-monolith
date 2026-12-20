@@ -37,7 +37,14 @@
     import { shouldShowSummary, isGuidLike, parseSelectionInput, summaryMemos } from "./HypaV3Modal/utils";
     import type { OpenAIChat } from "src/ts/process/index.svelte";
 
-    import { type ChatRef, currentChatRef, setChatMeta, selectedChat } from "src/ts/storage/chatStore.svelte";
+    import {
+        type ChatRef,
+        currentChatRef,
+        findChat,
+        isActiveChat,
+        setChatMeta,
+        selectedChat,
+    } from "src/ts/storage/chatStore.svelte";
     import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
     import {
         cancelMemoryTask,
@@ -63,15 +70,19 @@
      * reroll, reset, and the V2→V3 conversion. A send's memory data is written by the job and by the
      * background memory task, never here; while either can write, edits are refused (`memoryWriteFence`).
      *
+     * - A change of the copy is saved by the saving effect. Text typed in a summary is the exception:
+     *   its row holds it and `commitSummaryText` writes it once per burst, to the chat it was typed in.
      * - The saving effect never writes the empty default of a chat without memory data; the immediate
      *   initialization write is quietly refused while fenced. A refused conversion reports no success.
      * - A replacement of the copy by another writer, or a fenced edit's undo, clears the bulk-edit
-     *   selection and closes the tag manager; a bulk resummary's Apply closes it too.
+     *   selection and closes the tag manager; a bulk resummary's Apply closes it too. A fenced text
+     *   edit is dropped in its row and leaves the copy, the selection and the tag manager as they are.
      * - Resummarize and reroll capture the open chat (`currentChatRef`) and its plugin context
      *   (`capturePluginContext`) when the action begins and pass them to `summarize`, so the request
      *   is that chat's whatever is selected when it runs.
-     * - Closing, cancelling or replacing a bulk resummary aborts its request. The same signal
-     *   guards against late summary and translation results, including failures.
+     * - Closing, cancelling or replacing a bulk resummary aborts its request, and so does selecting
+     *   another chat, which also removes its result. The same signal guards against late summary and
+     *   translation results, including failures.
      * - Tag handlers and rendering ignore a missing summary, and a delete confirmation resolves the
      *   summary it captured by object identity before removing anything (`deleteSummaries`).
      * - Under the header: the chat's memory task status (`memoryTaskStatusLine`: queued, running
@@ -98,9 +109,9 @@
         return Array.isArray(data.summaries) ? data : { ...data, summaries: [] };
     });
 
-    // The modal and its children edit a copy of the memory data; every change of the copy is written
-    // to the chat through the chat module, and a change of the chat's copy from elsewhere (a
-    // summary made by a send) replaces the copy.
+    // The modal and its children edit a copy of the memory data; a change of the copy is written to
+    // the chat through the chat module (typed summary text once per burst, `commitSummaryText`), and
+    // a change of the chat's copy from elsewhere (a summary made by a send) replaces the copy.
     //
     // While a send of this tab or a job this tab knows of runs in the chat, nothing is written: the
     // job writes the memory data from the chat as stored then (`mergeHypaV3Write`), and a whole value
@@ -165,12 +176,41 @@
         ),
     );
     let syncedHypaV3Text = untrack(() => JSON.stringify($state.snapshot(chatHypaV3Data)));
+    // The `chatHypaV3Data` object the copy was last synced with. The chat store replaces the object
+    // on every change, so the same object needs no comparison by text.
+    let lastSource: unknown = untrack(() => chatHypaV3Data);
     const chatKey = $derived(taskRef && chatStatusKey(taskRef));
     let syncedChatKey = untrack(() => chatKey);
+
+    // The rows' commits of typed text that still waits for its delay (`modal-summary-item.svelte`).
+    const textFlushes = new Set<() => void>();
+    function flushSummaryTexts() {
+        for (const flush of [...textFlushes]) flush();
+    }
+    // A microtask later: `$state` read in a teardown is from before the update that closes the modal,
+    // which would hide a change of the chat made in that update.
+    onDestroy(() => queueMicrotask(flushSummaryTexts));
+    // In the capture phase, so the save loop's own listeners find the text already queued.
+    $effect(() => {
+        window.addEventListener("beforeunload", flushSummaryTexts, true);
+        window.addEventListener("pagehide", flushSummaryTexts, true);
+        return () => {
+            window.removeEventListener("beforeunload", flushSummaryTexts, true);
+            window.removeEventListener("pagehide", flushSummaryTexts, true);
+        };
+    });
+
     $effect.pre(() => {
         const key = chatKey;
-        const text = JSON.stringify($state.snapshot(chatHypaV3Data));
+        const source = chatHypaV3Data;
         untrack(() => {
+            if (source === lastSource && key === syncedChatKey) return;
+            if (key !== syncedChatKey) {
+                // Typed text goes to the chat it was typed in, and that chat's bulk resummary ends.
+                flushSummaryTexts();
+                cancelBulkResummary();
+            }
+            const text = JSON.stringify($state.snapshot(source));
             if (text !== syncedHypaV3Text || key !== syncedChatKey) {
                 const previous = hypaV3Data.summaries;
                 syncedHypaV3Text = text;
@@ -180,10 +220,23 @@
                 bulkEditState.selectedSummaries = new Set();
                 closeTagManager();
             }
+            lastSource = source;
         });
     });
+
+    /**
+     * Writes the copy (`snapshot`, with `text` as its JSON) to `ref` and notes the object the chat
+     * holds afterwards (a clone), so the write is not read back and compared.
+     */
+    function saveCopy(ref: ChatRef, snapshot: SerializableHypaV3Data, text: string) {
+        syncedHypaV3Text = text;
+        setChatMeta(ref, { hypaV3Data: snapshot });
+        lastSource = findChat(ref)?.hypaV3Data;
+    }
+
     $effect(() => {
-        const text = JSON.stringify($state.snapshot(hypaV3Data));
+        const snapshot = $state.snapshot(hypaV3Data);
+        const text = JSON.stringify(snapshot);
         const ref = currentChatRef();
         const fence = ref === null ? null : memoryWriteFence(ref);
         untrack(() => {
@@ -202,10 +255,47 @@
                 closeTagManager();
                 return;
             }
-            syncedHypaV3Text = text;
-            setChatMeta(ref, { hypaV3Data: JSON.parse(text) });
+            saveCopy(ref, snapshot, text);
         });
     });
+
+    /** The selected chat when its memory may be edited now; else null, with the fence's notice. */
+    function beginSummaryTextEdit(): ChatRef | null {
+        const ref = currentChatRef();
+        const fence = ref && memoryWriteFence(ref);
+        if (fence) {
+            alertError(fence);
+            return null;
+        }
+        return ref;
+    }
+
+    /**
+     * Sets a summary's typed text in the copy and writes the copy to `ref`, the chat it was typed in.
+     * Nothing happens when the copy is another chat's, the chat is in the trash, the chat's memory
+     * data is not what the copy was synced with (another writer's change has not reached the copy,
+     * and the whole list written from it would undo that change), or the copy no longer holds
+     * `summary`. While fenced, the notice is shown and nothing changes.
+     */
+    function commitSummaryText(ref: ChatRef, summary: SerializableSummary, text: string) {
+        if (
+            chatStatusKey(ref) !== syncedChatKey ||
+            !isActiveChat(ref) ||
+            findChat(ref)?.hypaV3Data !== lastSource ||
+            !hypaV3Data.summaries.includes(summary) ||
+            text === summary.text
+        ) {
+            return;
+        }
+        const fence = memoryWriteFence(ref);
+        if (fence !== null) {
+            alertError(fence);
+            return;
+        }
+        summary.text = text;
+        const snapshot = $state.snapshot(hypaV3Data);
+        saveCopy(ref, snapshot, JSON.stringify(snapshot));
+    }
 
     /**
      * Writes new memory data to the supplied chat, or the selected chat (the copy follows). False when nothing was written:
@@ -309,6 +399,19 @@
         bulkResummaryRequest = new AbortController();
         const chatRef = currentChatRef();
         return { chatRef, pluginContext: capturePluginContext(chatRef), signal: bulkResummaryRequest.signal };
+    }
+
+    /**
+     * Whether a bulk request's answer no longer applies: it was aborted, or another chat is selected
+     * (the effect that ends the request on a chat switch may not have run yet).
+     */
+    function bulkResummaryEnded(context: ReturnType<typeof beginBulkResummary>) {
+        const current = currentChatRef();
+        return (
+            context.signal.aborted ||
+            current?.chaId !== context.chatRef?.chaId ||
+            current?.chatId !== context.chatRef?.chatId
+        );
     }
 
     let categoryManagerState = $state<CategoryManagerState>({
@@ -500,7 +603,7 @@
      * a summary is gone or ambiguous: the copy can be replaced during the summarization await (a job's
      * memory write, a change from another tab), and the indices captured before it would name other
      * summaries. Apply and Retry refuse a null with `hypaV3Modal.bulkResummaryTargetsGone` and change
-     * nothing; the result stays shown until Cancel.
+     * nothing; the result stays shown until Cancel or until another chat is selected.
      */
     function resolveBulkTargets(state: BulkResummaryState): BulkResummaryTarget[] | null {
         const ref = currentChatRef();
@@ -573,7 +676,7 @@
             const uniqueChatMemos = [...new Set(mergedChatMemos)];
 
             const resummary = await summarize(oaiMessages, true, summarizeContext);
-            if (summarizeContext.signal.aborted) return;
+            if (bulkResummaryEnded(summarizeContext)) return;
 
             bulkResummaryState = {
                 isProcessing: false,
@@ -585,7 +688,7 @@
                 translation: null,
             };
         } catch (error) {
-            if (summarizeContext.signal.aborted) return;
+            if (bulkResummaryEnded(summarizeContext)) return;
             console.error("Re-summarize Failed:", error);
             bulkResummaryState = null;
             await alertNormalWait(`Re-summarize Failed: ${error.message || error}`);
@@ -655,7 +758,7 @@
             }));
 
             const resummary = await summarize(oaiMessages, true, summarizeContext);
-            if (summarizeContext.signal.aborted) return;
+            if (bulkResummaryEnded(summarizeContext)) return;
 
             bulkResummaryState = {
                 ...bulkResummaryState,
@@ -665,7 +768,7 @@
                 translation: null,
             };
         } catch (error) {
-            if (summarizeContext.signal.aborted) return;
+            if (bulkResummaryEnded(summarizeContext)) return;
             console.error("Re-summarize Retry Failed:", error);
             bulkResummaryState = null;
             await alertNormalWait(`Re-summarize Retry Failed: ${error.message || error}`);
@@ -1012,6 +1115,7 @@
             class="flex flex-col w-full max-w-3xl p-3 rounded-lg sm:p-6 bg-zinc-900 {hypaV3Data.summaries.length === 0
                 ? 'h-fit'
                 : 'h-full'}"
+            onclickcapture={flushSummaryTexts}
             onclick={(e) => {
                 e.stopPropagation();
                 uiState.dropdownOpen = false;
@@ -1206,6 +1310,9 @@
                             onOpenTagManager={handleOpenTagManager}
                             onToggleCollapse={handleToggleCollapse}
                             onDeleteSummaries={deleteSummaries}
+                            {textFlushes}
+                            onBeginTextEdit={beginSummaryTextEdit}
+                            onCommitText={commitSummaryText}
                         />
                     {/if}
                 {/each}
