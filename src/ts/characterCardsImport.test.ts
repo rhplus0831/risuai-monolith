@@ -1,5 +1,6 @@
 import { captureCardAssets } from "./tests/importMocks";
 import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { zipSync } from "fflate";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { cardV2, cardV3, characterBook, charx, nested, pngWithText } from "./storage/tests/importFixtures";
@@ -454,6 +455,119 @@ describe("importCharacterProcess creates the character through addCharacter", ()
         expect(order()).not.toContain((char as any).chaId);
         expect(imports()).toBe(1);
     });
+
+    it.each([
+        { name: "Card.PNG", dropped: true, data: () => pngWithText({ chara: cardV2("Upper") }), count: 1 },
+        { name: "Card.JSON", dropped: true, data: () => encode(cardV2("Upper")), count: 0 },
+        { name: "Card.CHARX", dropped: false, data: () => charx(cardV3("Upper")), count: 1 },
+        { name: "Card.JPG", dropped: false, data: () => charx(cardV3("Upper")), count: 1 },
+    ])("imports $name (dropped: $dropped) although its extension is upper case", async (file) => {
+        const { cards, ids, added, imports } = await boot();
+        const before = ids();
+        const data = file.data();
+        if (file.dropped) {
+            await cards.importDroppedFile(new File([data as BlobPart], file.name));
+        } else {
+            await cards.importCharacterProcess({ name: file.name, data });
+        }
+        expect(alerts.error).not.toHaveBeenCalled();
+        const { record } = await added(before);
+        expect(record).toMatchObject({ name: "Upper", firstMessage: "hello from Upper" });
+        expect(imports()).toBe(file.count);
+    });
+});
+
+describe("the assets of a V3 card", () => {
+    /** Stores each saved asset under a key of its own and returns the bytes by key. */
+    async function storeAssets() {
+        const globalApi = await import("./globalApi.svelte");
+        const stored = new Map<string, string>();
+        vi.mocked(globalApi.saveAsset).mockResolvedValue("assets/portrait.png");
+        vi.spyOn(globalApi, "assetKey").mockImplementation(async (bytes) => `assets/${Buffer.from(bytes)}.bin`);
+        vi.spyOn(globalApi, "saveAssetBatch").mockImplementation(async (items) => {
+            for (const { key, bytes } of items) stored.set(key, Buffer.from(bytes).toString());
+        });
+        return { globalApi, stored };
+    }
+    const dataUri = (text: string) => `data:application/octet-stream;base64,${Buffer.from(text).toString("base64")}`;
+
+    it("skips a data URI without a comma and keeps every later asset's own name, type, and content", async () => {
+        const { cards, ids, added } = await boot();
+        const { stored } = await storeAssets();
+        const before = ids();
+        const card = cardV3("Assets", {
+            assets: [
+                { type: "emotion", name: "happy", uri: dataUri("smile"), ext: "png" },
+                { type: "x-risu-asset", name: "broken", uri: "data:image/png;base64", ext: "png" },
+                { type: "x-risu-asset", name: "theme", uri: dataUri("song"), ext: "mp3" },
+                { type: "background", name: "room", uri: dataUri("wall"), ext: "webp" },
+            ],
+        });
+        await cards.importCharacterProcess({ name: "card.json", data: encode(card) });
+        const { record } = await added(before);
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(record).toMatchObject({
+            name: "Assets",
+            emotionImages: [["happy", "assets/smile.bin"]],
+            additionalAssets: [["theme", "assets/song.bin", "mp3"]],
+            ccAssets: [{ type: "background", name: "room", uri: "assets/wall.bin", ext: "webp" }],
+        });
+        expect([...stored.values()]).toEqual(["smile", "song", "wall"]);
+    });
+
+    const portraitEntries = [
+        { type: "icon", name: "alternate", uri: "ccdefault:", ext: "png" },
+        { type: "emotion", name: "neutral", uri: "ccdefault:", ext: "png" },
+        { type: "x-risu-asset", name: "cover", uri: "ccdefault:", ext: "png" },
+    ];
+
+    it("stores nothing for ccdefault: without a portrait, so the character exports as V3 again", async () => {
+        const { cards, ids, added } = await boot();
+        const { globalApi } = await storeAssets();
+        const before = ids();
+        const card = cardV3("Faceless", { assets: portraitEntries });
+        await cards.importCharacterProcess({ name: "card.json", data: encode(card) });
+        const { record } = await added(before);
+        expect.soft(record.emotionImages ?? []).toEqual([]);
+        expect.soft(record.additionalAssets ?? []).toEqual([]);
+        expect.soft(record.ccAssets ?? []).toEqual([]);
+
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response("fallback portrait")),
+        );
+        const download = vi.spyOn(globalApi, "downloadFile").mockResolvedValue(undefined);
+        await cards.exportCharacterCard(record, "json", { spec: "v3" });
+        expect(alerts.error).not.toHaveBeenCalled();
+        const exported = JSON.parse(Buffer.from(download.mock.calls[0][1] as Uint8Array).toString());
+        expect(exported).toMatchObject({ spec: "chara_card_v3", data: { name: "Faceless" } });
+    });
+
+    it.each([
+        ["the PNG's own image", "card.png", [], "assets/portrait.png"],
+        [
+            "an earlier icon/main entry",
+            "card.json",
+            [{ type: "icon", name: "main", uri: dataUri("face"), ext: "png" }],
+            "assets/face.bin",
+        ],
+    ])("resolves ccdefault: to %s", async (_source, name, earlier, portrait) => {
+        const { cards, ids, added } = await boot();
+        await storeAssets();
+        const before = ids();
+        const card = cardV3("Portrait", { assets: [...earlier, ...portraitEntries] });
+        await cards.importCharacterProcess({
+            name,
+            data: name.endsWith("png") ? pngWithText({ ccv3: card }) : encode(card),
+        });
+        const { record } = await added(before);
+        expect(record).toMatchObject({
+            image: portrait,
+            emotionImages: [["neutral", portrait]],
+            additionalAssets: [["cover", portrait, "png"]],
+            ccAssets: [{ type: "icon", name: "alternate", uri: portrait, ext: "png" }],
+        });
+    });
 });
 
 describe("character import save confirmation", () => {
@@ -626,6 +740,19 @@ describe("a refused or rejected card", () => {
         await sync.flushResources();
         expect(serverText()).toBe(before);
         expect(fake.batchCount()).toBe(batches);
+    });
+
+    it.each([
+        ["an unsupported file", "notes.txt", 0],
+        // Counted before it is parsed, like the PNG below.
+        ["a CharX without a card", "empty.charx", 1],
+    ])("%s reports noData, adds nothing, and leaves the stamp right", async (_kind, name, count) => {
+        const { cards, ids, imports } = await boot();
+        const before = ids();
+        await cards.importCharacterProcess({ name, data: zipSync({ "notes.txt": new Uint8Array([1]) }) });
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.errors.noData);
+        expect(ids()).toEqual(before);
+        expect(imports()).toBe(count);
     });
 
     it("a PNG without a card chunk reports noData; only the stamp moved", async () => {

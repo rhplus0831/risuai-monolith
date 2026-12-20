@@ -32,7 +32,8 @@ export async function processZip(dataArray: Uint8Array): Promise<string> {
     const imageFile = Object.keys(unzipped).find((fileName) => /\.(jpg|jpeg|png)$/i.test(fileName));
     if (imageFile) {
         const imageData = unzipped[imageFile];
-        const blob = new Blob([asBuffer(imageData)], { type: "image/png" });
+        const type = /\.jpe?g$/i.test(imageFile) ? "image/jpeg" : "image/png";
+        const blob = new Blob([asBuffer(imageData)], { type });
         const base64 = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => {
@@ -100,9 +101,12 @@ export class CharXWriter {
         canvas.width = imgElement.width;
         canvas.height = imgElement.height;
         ctx.drawImage(imgElement, 0, 0);
-        const blob = await new Promise((res: BlobCallback, rej) => {
+        const blob = await new Promise<Blob | null>((res) => {
             canvas.toBlob(res, "image/jpeg");
         });
+        if (!blob) {
+            throw new Error("Failed to encode JPEG image");
+        }
         const buf = await blob.arrayBuffer();
         this.apb.append(new Uint8Array(buf));
     }

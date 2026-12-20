@@ -511,6 +511,40 @@ describe("SaveLocalBackup", () => {
         );
     });
 
+    // The first record is `manifest.json`: its name length is at bytes 0-3, its data length at 17-20.
+    it.each([
+        ["one byte at a time", (size: number) => Array.from({ length: size }, (_, i) => i)],
+        ["split inside both lengths, with empty chunks between", () => [0, 0, 2, 2, 19, 19, 40]],
+        ["whole, with the records after it in the same chunk", () => [0]],
+    ])("reads the manifest when it arrives %s", async (_split, starts) => {
+        const bytes = archive({ missing: ["assets/module.png"] });
+        const cuts = [...starts(bytes.length), bytes.length];
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (let i = 1; i < cuts.length; i++) controller.enqueue(bytes.slice(cuts[i - 1], cuts[i]));
+                controller.close();
+            },
+        });
+        exportResponse.current = () => new Response(body);
+        await SaveLocalBackup();
+        expect(alerts.alertError).not.toHaveBeenCalled();
+        expect(alerts.alertMd).toHaveBeenCalledWith(expect.stringContaining("*File: assets/module.png*"));
+        expect(written()).toEqual(bytes);
+    });
+
+    it("copies a long manifest a few times at most while it arrives in many chunks", async () => {
+        const assets = Array.from({ length: 4000 }, (_, i) => `assets/${i}.png`);
+        const bytes = archive({ assets, missing: ["assets/module.png"] }, []);
+        // About 150 chunks: joining everything received again at each one copies the manifest some 75 times over.
+        exportResponse.current = streamed(bytes, 512).response;
+        const set = vi.spyOn(Uint8Array.prototype, "set");
+        await SaveLocalBackup();
+        const copied = set.mock.calls.reduce((sum, [source]) => sum + source.length, 0);
+        set.mockRestore();
+        expect(alerts.alertMd).toHaveBeenCalledWith(expect.stringContaining("*File: assets/module.png*"));
+        expect(copied).toBeLessThan(8 * bytes.length);
+    });
+
     it("says so in the success alert when the pre-backup flush discarded a change (its `discarded` list)", async () => {
         flush.mockResolvedValueOnce({ discarded: ["characters/alice", "chats/alice/k"], refused: [] });
         exportResponse.current = streamed(

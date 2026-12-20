@@ -235,34 +235,39 @@ export async function exportModuleLegacy(
 /**
  * The in-tab `.risum` reader: the CharX-embedded `module.risum` (small) and tests. A `.risum` file
  * goes through `importModuleFile` instead, which never holds the file. Removes `mcp` silently,
- * without tracking a notice for the embedded module.
+ * without tracking a notice for the embedded module. A file that is not a module file, or is cut
+ * short, is alerted (`noData`) and returns undefined before any asset is saved.
  */
 export async function readModule(buf: Buffer): Promise<RisuModule> {
     let pos = 0;
 
-    const readLength = () => {
-        const len = buf.readUInt32LE(pos);
-        pos += 4;
-        return len;
-    };
-    const readByte = () => {
-        const byte = buf.readUInt8(pos);
-        pos += 1;
-        return byte;
-    };
     const readData = (len: number) => {
+        if (pos + len > buf.length) throw new ModuleFileError("The module file is truncated");
         const data = buf.subarray(pos, pos + len);
         pos += len;
         return data;
     };
+    const readLength = () => readData(4).readUInt32LE();
+    const readByte = () => readData(1).readUInt8();
 
     let module: RisuModule;
+    const assetRecords: Uint8Array[] = [];
     try {
         const { mainLength } = readModuleFileHeader(buf);
         pos = MODULE_FILE_HEADER_BYTES;
-        if (pos + mainLength > buf.length) throw new ModuleFileError("The module file is truncated");
         // The shared decoder writes in place. Keep the caller's CharX buffer unchanged.
         module = decodeModuleMain(new Uint8Array(readData(mainLength)));
+        while (true) {
+            const mark = readByte();
+            if (mark === 0) {
+                break;
+            }
+            if (mark !== 1) throw new ModuleFileError("The module file holds an unknown record");
+            if (assetRecords.length >= (module.assets?.length ?? 0)) {
+                throw new ModuleFileError("The module file holds more records than assets");
+            }
+            assetRecords.push(readData(readLength()));
+        }
     } catch (error) {
         if (!(error instanceof ModuleFileError)) throw error;
         alertError(language.errors.noData);
@@ -273,20 +278,6 @@ export async function readModule(buf: Buffer): Promise<RisuModule> {
     // Each asset record is decoded inside its queue item's `load()`, so no more than the queue's
     // concurrency decoded copies exist at once; the asset client retries a refused write itself.
     const totalAssets = module.assets?.length ?? 0;
-    const assetRecords: Uint8Array[] = [];
-    while (true) {
-        const mark = readByte();
-        if (mark === 0) {
-            break;
-        }
-        if (mark !== 1 || assetRecords.length >= totalAssets) {
-            alertError(language.errors.noData);
-            return;
-        }
-        const len = readLength();
-        assetRecords.push(readData(len));
-    }
-
     try {
         const keys = await saveAssets(
             assetRecords.map((record) => ({ load: () => decodeRPack(record) })),

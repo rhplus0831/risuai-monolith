@@ -97,8 +97,8 @@ import {
  * (`characterURLImport`). `src/App.svelte` passes dropped files to `importDroppedFile` for dispatch.
  *
  * `statics.imports` (`incrementStatic("imports")`) counts a card file before it is parsed. `importCharacterProcess`
- * counts every file whose name does not end in `json` (PNG, JPG, CharX, and a name it then refuses), so a card refused
- * or declined later still counts, and a JSON card never does. `downloadRisuHub` counts once the server answered a
+ * counts a PNG, JPG or CharX by its name, so a card refused or declined later still counts; a JSON card and a file of
+ * an unsupported format never do. `downloadRisuHub` counts once the server answered a
  * staged CharX or PNG card (`prepareRealmImport`): a failed download or a file the server refused does not count, a
  * card declined afterwards does, and a Realm JSON card does not.
  *
@@ -259,7 +259,8 @@ async function countPngAssetChunks(input: Blob | Uint8Array): Promise<number> {
 }
 
 /**
- * Imports one card file, dispatched by its name (`.json`, `.charx`/`.jpg`/`.jpeg`, `.png`). A CharX
+ * Imports one card file, dispatched by its name in any case (`.json`, `.charx`/`.jpg`/`.jpeg`, `.png`); any other
+ * name is refused with `noData` and not counted in `statics.imports`. A CharX
  * (or a `charxJpeg`) given as a `File` or `Blob` is uploaded as it is to the server's CharX import
  * (`importCharxOverServer`), so the tab never holds the file; one given as bytes or a stream is
  * read by the in-tab `CharXImporter`. Every input is told apart without `instanceof Blob`: a
@@ -291,7 +292,8 @@ export async function importCharacterProcess<T extends boolean = false>(f: {
     data: Uint8Array | Blob | ReadableStream<Uint8Array>;
     returnCharacter?: T; //note That this option only works with v3 charx
 }): Promise<T extends true ? character | string | null : string | null> {
-    if (f.name.endsWith("json")) {
+    const name = f.name.toLowerCase();
+    if (name.endsWith("json")) {
         if (f.data instanceof ReadableStream) {
             return null;
         }
@@ -313,9 +315,9 @@ export async function importCharacterProcess<T extends boolean = false>(f: {
             return;
         }
     }
-    incrementStatic("imports");
 
-    if (f.name.endsWith("charx") || f.name.endsWith("jpg") || f.name.endsWith("jpeg")) {
+    if (name.endsWith("charx") || name.endsWith("jpg") || name.endsWith("jpeg")) {
+        incrementStatic("imports");
         // The in-tab reader for bytes and streams (tests); a `File`/`Blob` goes to the server.
         let importer: CharXImporter | null = null;
         let cardData: string | null | undefined;
@@ -364,10 +366,11 @@ export async function importCharacterProcess<T extends boolean = false>(f: {
         return (await importCharxCard(card, moduleData, readAssets, f.returnCharacter)) as any;
     }
 
-    if (!f.name.endsWith("png")) {
+    if (!name.endsWith("png")) {
         alertError(language.errors.noData);
         return;
     }
+    incrementStatic("imports");
     alertStore.set({
         type: "wait",
         msg: "Loading... (Reading)",
@@ -1185,8 +1188,9 @@ function cardVersionText(version: unknown): string {
  * alerted). The JSON caller ends the import for both; only false permits its off-spec fallback.
  *
  * V3 asset URIs: `__asset:<id>` and `embeded://<path>` resolve through `assetDict` (a key it lacks throws),
- * `ccdefault:` is the portrait as it is at that entry, and a `data:` URI is saved (one whose base64 text is
- * `50 * 1024 * 1024` characters or more is alerted and skipped); any other URI is skipped. `overrideLorebook` (a
+ * `ccdefault:` is the portrait as it is at that entry (skipped when there is none), and a `data:` URI is saved (one
+ * whose base64 text is `50 * 1024 * 1024` characters or more is alerted and skipped); any other URI, a `data:` one
+ * without a comma included, is skipped. `overrideLorebook` (a
  * CharX's module lore) replaces the `character_book` entries.
  *
  * Not transactional: a card `addCharacter` refuses throws after the portrait and the assets were saved, and nothing
@@ -1299,7 +1303,9 @@ async function importCharacterCardSpec<T extends boolean = false>(
         if (data.assets) {
             // First pass: resolve the referenced keys and queue the `data:` URIs; the second pass
             // (after the saves) builds the records in card order, `ccdefault:` reading `im` as it is
-            // at that entry (a preceding `icon`/`main` entry replaces it).
+            // at that entry (a preceding `icon`/`main` entry replaces it). A `ccdefault:` entry met while
+            // there is no portrait is skipped: it has no key to store. `sources` keeps one element per
+            // `data.assets` entry, null for a skipped one.
             type Source = { kind: "key"; path: string } | { kind: "ccdefault" } | { kind: "saved"; item: number };
             const sources: (Source | null)[] = [];
             const items: AssetSaveItem[] = [];
@@ -1318,7 +1324,12 @@ async function importCharacterCardSpec<T extends boolean = false>(
                     sources.push({ kind: "ccdefault" });
                 } else if (uri.startsWith("data:")) {
                     //data uri
-                    const b64 = uri.split(",")[1];
+                    const comma = uri.indexOf(",");
+                    if (comma === -1) {
+                        sources.push(null);
+                        continue;
+                    }
+                    const b64 = uri.slice(comma + 1);
                     if (b64.length < CARD_DATA_URI_BASE64_LIMIT) {
                         sources.push({ kind: "saved", item: items.length });
                         items.push({ load: () => Buffer.from(b64, "base64") });
@@ -1355,6 +1366,9 @@ async function importCharacterCardSpec<T extends boolean = false>(
                 }
                 const imgp =
                     source.kind === "key" ? source.path : source.kind === "ccdefault" ? im : saved[source.item];
+                if (!imgp) {
+                    continue;
+                }
                 resolvedAssets.set(data.assets[i].uri, imgp);
                 if (data.assets[i].type === "x-risu-vits") {
                     // Restored from the extension mapping below, never duplicated as a generic card asset.
@@ -2473,6 +2487,7 @@ export async function downloadRisuHub(
         const data: CharacterCardV3 = result.card;
         const img: string = result.img;
 
+        data.data.extensions ??= {};
         data.data.extensions.risuRealmImportId = id;
 
         const imported = await importCharacterCardSpec(data, await getHubResources(img), "hub");

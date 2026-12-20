@@ -244,7 +244,7 @@ export function promptConvertion(files: { name: string; content: string; type: s
                 break;
             }
             case "PARAMETERS": {
-                samplers = data.samplers;
+                samplers = Array.isArray(data.samplers) ? data.samplers : [];
                 getParam("temperature", "temp", { multiplier: 100 });
                 getParam("top_p");
                 getParam("top_k");

@@ -115,16 +115,45 @@ function partialAssets(db: BackupInventory): Map<string, AssetInfo> {
     return assetMap;
 }
 
-/** Reads the manifest (the first record) from the head of the archive stream. */
-function tryReadManifest(head: Uint8Array): BackupArchiveManifest | null {
-    if (head.length < 4) return null;
-    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-    const nameLength = view.getUint32(0, true);
-    if (head.length < 8 + nameLength) return null;
-    const dataLength = view.getUint32(4 + nameLength, true);
-    if (head.length < 8 + nameLength + dataLength) return null;
-    const bytes = head.subarray(8 + nameLength, 8 + nameLength + dataLength);
-    return JSON.parse(new TextDecoder().decode(bytes)) as BackupArchiveManifest;
+/** The chunks received so far, and how many bytes must arrive before reading them gets any further. */
+type ArchiveHead = { chunks: Uint8Array[]; bytes: number; needed: number };
+
+/** The first `length` bytes of `chunks`, which hold at least that many. */
+function joinHead(chunks: Uint8Array[], length: number): Uint8Array<ArrayBuffer> {
+    const joined = new Uint8Array(length);
+    let filled = 0;
+    for (const chunk of chunks) {
+        if (filled === length) break;
+        const part = chunk.subarray(0, length - filled);
+        joined.set(part, filled);
+        filled += part.length;
+    }
+    return joined;
+}
+
+/**
+ * Reads the manifest (the first record: name length, name, data length, data) from the head of the
+ * archive stream; undefined until all of it has arrived. Each length read raises `needed`, and the
+ * chunks are joined only once that many bytes are there: at most three times in all (the shortest
+ * record, then through the data length, then the whole record), however the stream is split.
+ */
+function tryReadManifest(head: ArchiveHead): BackupArchiveManifest | undefined {
+    while (head.bytes >= head.needed) {
+        const record = joinHead(head.chunks, head.needed);
+        const view = new DataView(record.buffer);
+        const dataStart = 8 + view.getUint32(0, true);
+        if (record.length < dataStart) {
+            head.needed = dataStart;
+            continue;
+        }
+        const dataEnd = dataStart + view.getUint32(dataStart - 4, true);
+        if (record.length < dataEnd) {
+            head.needed = dataEnd;
+            continue;
+        }
+        return JSON.parse(new TextDecoder().decode(record.subarray(dataStart, dataEnd))) as BackupArchiveManifest;
+    }
+    return undefined;
 }
 
 /**
@@ -146,22 +175,16 @@ async function downloadArchive(
         return null;
     }
     const response = await exportBackup(partial);
-    // Read from the stream head (written by the chunk callback).
-    const read: { head: Uint8Array; manifest: BackupArchiveManifest | null } = {
-        head: new Uint8Array(0),
-        manifest: null,
+    // Read from the stream head (written by the chunk callback), which is dropped once the manifest is read.
+    const read: { head: ArchiveHead | null; manifest?: BackupArchiveManifest } = {
+        head: { chunks: [], bytes: 0, needed: 8 },
     };
     const saved = await streamToFile(response, label, "Binary", (value) => {
-        if (!read.manifest) {
-            const next = new Uint8Array(read.head.length + value.length);
-            next.set(read.head);
-            next.set(value, read.head.length);
-            read.head = next;
-            read.manifest = tryReadManifest(read.head);
-            if (read.manifest) {
-                read.head = new Uint8Array(0);
-            }
-        }
+        if (!read.head) return;
+        read.head.chunks.push(value);
+        read.head.bytes += value.length;
+        read.manifest = tryReadManifest(read.head);
+        if (read.manifest !== undefined) read.head = null;
     });
     return saved && read.manifest ? { manifest: read.manifest, discarded, refused } : null;
 }

@@ -685,6 +685,21 @@ describe("the Realm import through the server (downloadRisuHub)", () => {
         expect(plain(b.character(b.ids().at(-1)!))).toMatchObject({ name: "Legacy", image: keyOf(portrait) });
     });
 
+    it("imports a legacy JSON card without extensions and records the Realm id on the character", async () => {
+        const b = await boot();
+        b.globalFetch.mockImplementation(async () => new Response(new Uint8Array([1, 2, 3, 4])));
+        const card = cardV3("Bare", { extensions: undefined });
+        b.answer(line({ kind: "json", body: JSON.stringify({ card, img: "portrait-id" }) }));
+        const before = b.ids();
+        await b.cards.downloadRisuHub("bare-id");
+        expect(alerts.error).not.toHaveBeenCalled();
+        expect(b.ids()).toHaveLength(before.length + 1);
+        expect(plain(b.character(b.ids().at(-1)!))).toMatchObject({
+            name: "Bare",
+            extentions: { risuRealmImportId: "bare-id" },
+        });
+    });
+
     it("shows the download and commit alerts only without forceRedirect and the progress lines as they arrive", async () => {
         const b = await boot();
         let controller!: ReadableStreamDefaultController<Uint8Array>;

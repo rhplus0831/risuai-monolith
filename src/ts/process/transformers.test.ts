@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { deferred } from "../storage/tests/fakeResourceServer";
 
 const pipeline = vi.hoisted(() => vi.fn());
 vi.mock("@huggingface/transformers", async (importOriginal) => ({
@@ -177,3 +178,168 @@ it.each(["second", { id: "second", files: { "config.json": "config" } }])(
         expect(pipeline).toHaveBeenCalledTimes(3);
     },
 );
+
+/** Both kinds of pipeline read their own fields of this output. */
+const output = { data: Float32Array.of(1), sampling_rate: 8000, audio: Float32Array.of(0) };
+
+/** A loaded pipeline for either kind, whose calls answer at once. */
+function readyPipeline() {
+    return Object.assign(
+        vi.fn(async (_input: unknown, _options: unknown) => output),
+        { dispose: vi.fn(async () => {}) },
+    );
+}
+
+/** A loaded pipeline whose calls each wait for `finish(index)`. */
+function heldPipeline() {
+    const calls: ReturnType<typeof deferred<typeof output>>[] = [];
+    const pipeline = readyPipeline();
+    pipeline.mockImplementation(() => {
+        calls.push(deferred<typeof output>());
+        return calls.at(-1)!.promise;
+    });
+    return Object.assign(pipeline, { finish: (index: number) => calls[index].resolve(output) });
+}
+
+type Transformers = typeof import("./transformers");
+const bge = "Xenova/bge-small-en-v1.5";
+/** One call on the first pipeline and one that needs another, per reason for a switch. */
+const switches = [
+    {
+        what: "embedding model",
+        first: (t: Transformers) => t.runEmbedding(["a"], mini, "wasm"),
+        second: (t: Transformers) => t.runEmbedding(["b"], bge, "wasm"),
+    },
+    {
+        what: "embedding device",
+        first: (t: Transformers) => t.runEmbedding(["a"], mini, "wasm"),
+        second: (t: Transformers) => t.runEmbedding(["b"], mini, "webgpu"),
+    },
+    {
+        what: "VITS model",
+        first: (t: Transformers) => t.runVITS("a", "first"),
+        second: (t: Transformers) => t.runVITS("b", "second"),
+    },
+];
+
+it.each(switches)("disposes the replaced pipeline once its last call finishes ($what)", async ({ first, second }) => {
+    const transformers = await import("./transformers");
+    const old = heldPipeline();
+    const next = readyPipeline();
+    pipeline.mockResolvedValueOnce(old).mockResolvedValueOnce(next);
+    const one = first(transformers);
+    await vi.waitFor(() => expect(old).toHaveBeenCalledTimes(1));
+    const two = first(transformers);
+    await vi.waitFor(() => expect(old).toHaveBeenCalledTimes(2));
+
+    await second(transformers);
+    expect(old.dispose).not.toHaveBeenCalled();
+    old.finish(1);
+    await two;
+    expect(old.dispose).not.toHaveBeenCalled();
+    old.finish(0);
+    await one;
+    expect(old.dispose).toHaveBeenCalledOnce();
+
+    await second(transformers);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(next.dispose).not.toHaveBeenCalled();
+    expect(old.dispose).toHaveBeenCalledOnce();
+    expect(pipeline).toHaveBeenCalledTimes(2);
+});
+
+it.each(switches)(
+    "disposes a pipeline superseded while it loaded after its own call, keeping the newer one ($what)",
+    async ({ first, second }) => {
+        const transformers = await import("./transformers");
+        const load = deferred<unknown>();
+        const superseded = heldPipeline();
+        const latest = readyPipeline();
+        pipeline.mockReturnValueOnce(load.promise).mockResolvedValueOnce(latest);
+        const slow = first(transformers);
+        await vi.waitFor(() => expect(pipeline).toHaveBeenCalledTimes(1));
+        await second(transformers);
+
+        load.resolve(superseded);
+        await vi.waitFor(() => expect(superseded).toHaveBeenCalledOnce());
+        expect(superseded.dispose).not.toHaveBeenCalled();
+        superseded.finish(0);
+        await slow;
+        expect(superseded.dispose).toHaveBeenCalledOnce();
+
+        await second(transformers);
+        expect(latest).toHaveBeenCalledTimes(2);
+        expect(latest.dispose).not.toHaveBeenCalled();
+        expect(pipeline).toHaveBeenCalledTimes(2);
+    },
+);
+
+it.each([switches[0], switches[2]])("shares one load between calls for the same $what", async ({ first }) => {
+    const transformers = await import("./transformers");
+    // Load the modules both calls import, so the second is waiting for the pipeline once its imports settle.
+    await Promise.all([import("@huggingface/transformers"), import("wavefile")]);
+    const load = deferred<unknown>();
+    const shared = readyPipeline();
+    pipeline.mockReturnValue(load.promise);
+    const one = first(transformers);
+    await vi.waitFor(() => expect(pipeline).toHaveBeenCalledTimes(1));
+    const two = first(transformers);
+    await vi.dynamicImportSettled();
+    load.resolve(shared);
+    await Promise.all([one, two]);
+    expect(pipeline).toHaveBeenCalledTimes(1);
+    expect(shared).toHaveBeenCalledTimes(2);
+    expect(shared.dispose).not.toHaveBeenCalled();
+});
+
+it("serves an imported voice's files while any pipeline of it is held, and no longer", async () => {
+    vi.stubGlobal("caches", undefined);
+    const { runVITS } = await import("./transformers");
+    const { env } = await import("@huggingface/transformers");
+    const { loadAsset } = await import("src/ts/globalApi.svelte");
+    vi.mocked(loadAsset).mockImplementation(async (id) => new TextEncoder().encode(`bytes of ${id}`));
+    const voice = { name: "Voice", id: "voice", files: { "config.json": "assets/config.bin" } };
+    const served = async () => {
+        const response = await env.customCache!.match(`${env.localModelPath}voice/config.json`);
+        return (response as Response | undefined)?.text();
+    };
+    const old = heldPipeline();
+    const reload = deferred<unknown>();
+    const reloaded = readyPipeline();
+    pipeline
+        .mockResolvedValueOnce(old)
+        .mockResolvedValueOnce(readyPipeline())
+        .mockReturnValueOnce(reload.promise)
+        .mockResolvedValueOnce(readyPipeline());
+
+    const speaking = runVITS("one", voice);
+    await vi.waitFor(() => expect(old).toHaveBeenCalledOnce());
+    expect(await served()).toBe("bytes of assets/config.bin");
+    await runVITS("two", "other");
+    const again = runVITS("three", voice);
+    await vi.waitFor(() => expect(pipeline).toHaveBeenCalledTimes(3));
+
+    // The old pipeline goes while the same voice is still reading its files for the new one.
+    old.finish(0);
+    await speaking;
+    await vi.waitFor(() => expect(old.dispose).toHaveBeenCalledOnce());
+    expect(await served()).toBe("bytes of assets/config.bin");
+    reload.resolve(reloaded);
+    await again;
+
+    await runVITS("four", "other");
+    expect(reloaded.dispose).toHaveBeenCalledOnce();
+    expect(await served()).toBeUndefined();
+});
+
+it("speaks with the next voice although the previous one fails to release", async () => {
+    const { runVITS } = await import("./transformers");
+    const broken = readyPipeline();
+    broken.dispose.mockRejectedValueOnce(new Error("session release failed"));
+    const next = readyPipeline();
+    pipeline.mockResolvedValueOnce(broken).mockResolvedValueOnce(next);
+    await runVITS("one", "first");
+    await expect(runVITS("two", "second")).resolves.toBeInstanceOf(ArrayBuffer);
+    expect(broken.dispose).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledExactlyOnceWith("two", {});
+});

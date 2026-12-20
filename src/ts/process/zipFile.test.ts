@@ -1,6 +1,7 @@
 import { strToU8, Zip, ZipDeflate, ZipPassThrough, zipSync } from "fflate";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CharxFileError } from "../../../shared/charxImport.ts";
+import { CharXWriter, processZip } from "./processzip";
 import { readZipEntry, readZipIndex } from "./zipFile";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -9,7 +10,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
         assetKey: vi.fn(async (data: Uint8Array) => `assets/${data.length}-${data[0]}.png`),
     }),
 );
-vi.mock("src/ts/util", () => ({ selectSingleFileHandle: vi.fn(), asBuffer: vi.fn() }));
+vi.mock("src/ts/util", () => ({ selectSingleFileHandle: vi.fn(), asBuffer: (bytes: Uint8Array) => bytes }));
 
 afterEach(() => {
     vi.clearAllMocks();
@@ -89,6 +90,25 @@ describe("readZipIndex / readZipEntry", () => {
         const renamed = { ...index.entries[0], record: { ...index.entries[0].record, name: strToU8("x.onnx") } };
         await expect(readZipEntry(file, index, renamed)).rejects.toBeInstanceOf(CharxFileError);
     });
+});
+
+it.each([
+    ["photo.JPG", "image/jpeg"],
+    ["photo.jpeg", "image/jpeg"],
+    ["art.PNG", "image/png"],
+])("processZip returns %s as an %s data URL", async (name, type) => {
+    const image = trapBytes(400);
+    const zipped = zipSync({ "notes.txt": strToU8("not an image"), [name]: image });
+    expect(await processZip(zipped)).toBe(`data:${type};base64,${Buffer.from(image).toString("base64")}`);
+});
+
+it("a CharX-JPEG export says so when the browser cannot encode the JPEG", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as any);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(null));
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+    onTestFinished(() => void vi.restoreAllMocks());
+    const writer = new CharXWriter({ write: vi.fn(), close: vi.fn() } as any);
+    await expect(writer.writeJpeg(trapBytes(400))).rejects.toThrow("Failed to encode JPEG image");
 });
 
 describe("registerOnnxModel", () => {

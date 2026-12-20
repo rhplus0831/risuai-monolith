@@ -1364,6 +1364,46 @@ describe("server module file imports", () => {
         expect(read.id).toMatch(UUID_V4);
     });
 
+    // Each file holds one whole asset record before the damage, which must not be stored either.
+    it.each([
+        ["cut before the end marker", (file: Buffer) => file.subarray(0, -1)],
+        [
+            "cut inside a record's length",
+            (file: Buffer) => Buffer.concat([file.subarray(0, -1), Buffer.from([1, 4, 0])]),
+        ],
+        [
+            "with a record length past the end of the file",
+            (file: Buffer) => Buffer.concat([file.subarray(0, -1), Buffer.from([1, 99, 0, 0, 0, 7, 7, 0])]),
+        ],
+    ])("readModule reports noData for a module file %s and saves no asset", async (_damage, damage) => {
+        const { modules } = await boot();
+        const { encodeRPack } = await import("../rpack/rpack_js");
+        const assets = [
+            ["First", "", "png"],
+            ["Second", "", "png"],
+        ];
+        const main = await packedMain(
+            JSON.stringify({ type: "risuModule", module: { name: "Cut", id: "file-id", lorebook: [], assets } }),
+        );
+        const record = await encodeRPack(new Uint8Array([137, 80, 78, 71]));
+        const whole = Buffer.concat([
+            main.subarray(0, -1),
+            Buffer.from([1, record.length, 0, 0, 0]),
+            record,
+            Buffer.of(0),
+        ]);
+        const globalApi = await import("../globalApi.svelte");
+        const save = vi.spyOn(globalApi, "saveAssetBatch").mockResolvedValue(undefined);
+
+        expect(await modules.readModule(damage(whole))).toBeUndefined();
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.errors.noData);
+        expect(save).not.toHaveBeenCalled();
+        expect(globalApi.saveAsset).not.toHaveBeenCalled();
+        // The undamaged file is a valid module, so the damage alone is what was refused.
+        expect(await modules.readModule(whole)).toMatchObject({ name: "Cut" });
+        expect(save).toHaveBeenCalledOnce();
+    });
+
     it("requests stored keys and preserves unfilled metadata-only tuples", async () => {
         const { modules } = await boot();
         const source = {

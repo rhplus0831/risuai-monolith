@@ -16,15 +16,20 @@ import type { OnnxModelFiles } from "../../../shared/settings.ts";
 
 /**
  * The tab's Transformers.js wrappers. Model files come from the mirror at `env.localModelPath` and are
- * kept in Cache Storage (`tfCache`) when available; an imported VITS model's
- * files are served from the tab's assets (`tfMap`, filled by `runVITS`). The server runs its own copy
- * of the models in a child process (`server/src/prompt/transformers.ts`) and shares no files with this.
+ * kept in Cache Storage (`tfCache`) when available; an imported VITS model's files are served from the
+ * tab's assets while `runVITS` holds that model (`tfMap`). Embedding and VITS each keep one shared
+ * pipeline (`createPipelineHolder`). The server runs its own copy of the models in a child process
+ * (`server/src/prompt/transformers.ts`) and shares no files with this.
  */
 
 /** The generation options of the text-generation pipeline; the package stopped exporting the type by name. */
 type TextGenerationConfig = NonNullable<Parameters<TextGenerationPipeline["_call"]>[1]>;
 let tfLoaded = false;
-let tfMap: { [key: string]: string } = {};
+/**
+ * Model URL -> asset id, one map per held imported VITS pipeline: two pipelines of the same model can
+ * be held at once, and releasing one must leave the other's entries.
+ */
+const tfMap = new Set<Map<string, string>>();
 export async function initTransformers() {
     if (tfLoaded) {
         return;
@@ -48,9 +53,9 @@ export async function initTransformers() {
         },
         match: async (url: URL | string) => {
             if (typeof url === "string") {
-                if (Object.keys(tfMap).includes(url)) {
-                    const assetId = tfMap[url];
-                    return new Response(asBuffer(await loadAsset(assetId)));
+                for (const files of tfMap) {
+                    const assetId = files.get(url);
+                    if (assetId !== undefined) return new Response(asBuffer(await loadAsset(assetId)));
                 }
             }
             return await tfCache?.match(url);
@@ -113,6 +118,55 @@ export const runTransformers = async (
     }
 };
 
+/** `users` counts the calls from picking the slot, so also while it loads, until their run settles. */
+type PipelineSlot<T> = { key: string; users: number; loading?: Promise<T>; loaded?: T };
+
+/**
+ * Shares one loaded pipeline between the calls with its key and returns the function that runs a call
+ * on it. A call with another key replaces the slot at once: an idle old pipeline is disposed before the
+ * new one loads, so two idle models are never held, and one in use is disposed by its last call, which
+ * does not wait for it. A rejected idle disposal or load rejects the calls waiting on the new slot and
+ * clears it, so the next call loads again.
+ */
+function createPipelineHolder<T extends { dispose(): Promise<void> }>() {
+    let current: PipelineSlot<T> | undefined;
+
+    async function load(slot: PipelineSlot<T>, previous: PipelineSlot<T> | undefined, loader: () => Promise<T>) {
+        try {
+            if (previous?.users === 0) await previous.loaded?.dispose();
+            slot.loaded = await loader();
+            return slot.loaded;
+        } catch (error) {
+            if (current === slot) current = undefined;
+            throw error;
+        }
+    }
+
+    async function release(slot: PipelineSlot<T>) {
+        try {
+            await slot.loaded?.dispose();
+        } catch (error) {
+            debugLog("Could not dispose replaced pipeline", error);
+        }
+    }
+
+    return async <R>(key: string, loader: () => Promise<T>, run: (pipeline: T) => Promise<R>): Promise<R> => {
+        let slot = current;
+        if (slot?.key !== key) {
+            const previous = current;
+            slot = current = { key, users: 0 };
+            slot.loading = load(slot, previous, loader);
+        }
+        slot.users++;
+        try {
+            return await run(await slot.loading);
+        } finally {
+            slot.users--;
+            if (slot.users === 0 && slot !== current) void release(slot);
+        }
+    };
+}
+
 type EmbeddingModel =
     | "Xenova/all-MiniLM-L6-v2"
     | "nomic-ai/nomic-embed-text-v1.5"
@@ -121,13 +175,13 @@ type EmbeddingModel =
     | "Xenova/paraphrase-multilingual-MiniLM-L12-v2"
     | "HyperBlaze/BGE-m3-ko";
 type EmbeddingDevice = "webgpu" | "wasm";
-let cachedExtractor: { model: EmbeddingModel; device: EmbeddingDevice; pipeline: FeatureExtractionPipeline } | null =
-    null;
+const withExtractor = createPipelineHolder<FeatureExtractionPipeline>();
 
 /**
  * One normalized, mean-pooled vector per text, with 8-bit weights on `device`. Callers cache the
- * vectors (`hypaVector`). A model or device switch evicts the extractor before disposal so a failed
- * disposal or load leaves the next call free to reload either model.
+ * vectors (`hypaVector`). Calls with the same model and device share one extractor. A switch disposes
+ * the old one first when it is idle, and rejects if that fails; otherwise its last call disposes it.
+ * A failed disposal or load leaves the next call free to reload either model.
  */
 export const runEmbedding = async (
     texts: string[],
@@ -136,22 +190,22 @@ export const runEmbedding = async (
 ): Promise<Float32Array[]> => {
     await initTransformers();
     const { pipeline } = await import("@huggingface/transformers");
-    if (!cachedExtractor || cachedExtractor.model !== model || cachedExtractor.device !== device) {
-        const previous = cachedExtractor;
-        cachedExtractor = null;
-        if (previous) await previous.pipeline.dispose();
-        const extractor = await pipeline<"feature-extraction">("feature-extraction", model, {
-            // Default dtype for webgpu is fp32, so we can use q8, which is the default dtype in wasm.
-            dtype: "q8",
-            device,
-            progress_callback: (progress) => {
-                debugLog(progress);
-            },
-        });
-        cachedExtractor = { model, device, pipeline: extractor };
-        debugLog("extractor loaded");
-    }
-    const result = await cachedExtractor.pipeline(texts, { pooling: "mean", normalize: true });
+    const result = await withExtractor(
+        `${device}:${model}`,
+        async () => {
+            const extractor = await pipeline<"feature-extraction">("feature-extraction", model, {
+                // Default dtype for webgpu is fp32, so we can use q8, which is the default dtype in wasm.
+                dtype: "q8",
+                device,
+                progress_callback: (progress) => {
+                    debugLog(progress);
+                },
+            });
+            debugLog("extractor loaded");
+            return extractor;
+        },
+        (extractor) => extractor(texts, { pooling: "mean", normalize: true }),
+    );
     const data = result.data as Float32Array;
     const lenPerText = data.length / texts.length;
     const vectors: Float32Array[] = [];
@@ -162,13 +216,48 @@ export const runEmbedding = async (
     return vectors;
 };
 
-let synthesizer: { id: string; speak: TextToAudioPipeline } | undefined;
+const withSynthesizer = createPipelineHolder<{ speak: TextToAudioPipeline; dispose(): Promise<void> }>();
+
+/** Loads a voice, with an imported model's files in `tfMap` until it is disposed or fails to load. */
+async function loadSynthesizer(modelData: string | OnnxModelFiles) {
+    const { pipeline, env } = await import("@huggingface/transformers");
+    const id = typeof modelData === "string" ? modelData : modelData.id;
+    const files = new Map<string, string>();
+    if (typeof modelData !== "string") {
+        for (const [key, asset] of Object.entries(modelData.files)) {
+            const fileURL = env.localModelPath + id + "/" + key;
+            files.set(fileURL, asset);
+            files.set(location.origin + fileURL, asset);
+        }
+    }
+    tfMap.add(files);
+    try {
+        const speak = await pipeline<"text-to-speech">("text-to-speech", id);
+        return {
+            speak,
+            // A voice that fails to release must not stop the next one from speaking.
+            dispose: async () => {
+                try {
+                    await speak.dispose();
+                } catch (error) {
+                    debugLog("Could not dispose speech synthesizer", error);
+                } finally {
+                    tfMap.delete(files);
+                }
+            },
+        };
+    } catch (error) {
+        tfMap.delete(files);
+        throw error;
+    }
+}
 
 export type { OnnxModelFiles } from "../../../shared/settings.ts";
 
 /**
- * Synthesizes `text` and returns the WAV bytes, or undefined without a model. Playback belongs to
- * `tts.ts`, whose registry `stopTTS` stops.
+ * Synthesizes `text` and returns the WAV bytes, or undefined without a model. Calls with the same model
+ * id share one synthesizer; after a switch the old one is disposed once no call uses it, and a failed
+ * disposal is only logged. Playback belongs to `tts.ts`, whose registry `stopTTS` stops.
  */
 export const runVITS = async (
     text: string,
@@ -176,23 +265,14 @@ export const runVITS = async (
 ): Promise<ArrayBuffer | undefined> => {
     await initTransformers();
     const { WaveFile } = await import("wavefile");
-    const { pipeline, env } = await import("@huggingface/transformers");
     if (modelData === null) {
         return;
     }
-    const id = typeof modelData === "string" ? modelData : modelData.id;
-    if (synthesizer?.id !== id) {
-        if (typeof modelData !== "string") {
-            for (const [key, asset] of Object.entries(modelData.files)) {
-                const fileURL = env.localModelPath + id + "/" + key;
-                tfMap[fileURL] = asset;
-                tfMap[location.origin + fileURL] = asset;
-            }
-        }
-        const speak = await pipeline<"text-to-speech">("text-to-speech", id);
-        synthesizer = { id, speak };
-    }
-    const out = await synthesizer.speak(text, {});
+    const out = await withSynthesizer(
+        typeof modelData === "string" ? modelData : modelData.id,
+        () => loadSynthesizer(modelData),
+        ({ speak }) => speak(text, {}),
+    );
     const wav = new WaveFile();
     wav.fromScratch(1, out.sampling_rate, "32f", out.audio);
     return asBuffer(wav.toBuffer().buffer);
