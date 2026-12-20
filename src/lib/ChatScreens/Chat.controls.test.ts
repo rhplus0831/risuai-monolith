@@ -21,14 +21,22 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 
 import { language } from "src/lang";
-import { alertError, alertNormal } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import * as parser from "src/ts/parser/parser.svelte";
 import * as globalApi from "src/ts/globalApi.svelte";
 import { addCharacter, characterList, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { acceptRemoteChat, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { alertStore, createSimpleCharacter, ReloadGUIPointer, ReloadChatPointer } from "src/ts/stores.svelte";
+import {
+    alertStore,
+    createSimpleCharacter,
+    popupStore,
+    ReloadGUIPointer,
+    ReloadChatPointer,
+} from "src/ts/stores.svelte";
+import * as storedTranslation from "src/ts/translator/storedTranslation.svelte";
+import PopupList from "../UI/PopupList.svelte";
 import Chat from "./Chat.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 
@@ -1113,4 +1121,111 @@ it("reports a timeout before the raw stream has supplied any text", async () => 
     expect(copied.plain).toBeUndefined();
     expect(write).toHaveBeenCalledOnce();
     expect(fallback).not.toHaveBeenCalled();
+});
+
+// Chat rows also show chats that are not selected, so each row reads the chat in its `chatRef`.
+it("shows its own chat's message id, bookmark, message time and CBS role while another chat is selected", async () => {
+    const other = { chaId: ref.chaId, chatId: "other" };
+    const clock = (seconds: number) => Date.UTC(2024, 0, 2, 3, 4, seconds);
+    chatStore.patchMessage(ref, "message", { time: clock(11) });
+    chatStore.createChat(ref.chaId, {
+        ...findChat(ref)!,
+        id: other.chatId,
+        bookmarks: ["other-message"],
+        message: [{ role: "user", chatId: "other-message", data: "{{role}}", time: clock(56) }],
+    });
+    selectChat(ref.chaId, ref.chatId);
+    settings.ui.enableBookmark = true;
+    await render("off", { chatRef: other, messageId: "other-message", message: "{{role}}", role: undefined });
+    expect(chatStore.currentChatRef()).toEqual(ref);
+
+    expect(target.querySelector<HTMLElement>(".risu-chat")!.dataset.chatId).toBe("other-message");
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("user");
+    // The bookmark button is in the row's menu.
+    target.querySelector<HTMLButtonElement>(".button-icon-menu")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const menu = mount(PopupList, { target });
+    onTestFinished(async () => {
+        await unmount(menu);
+        popupStore.children = null;
+        popupStore.openId = 0;
+    });
+    flushSync();
+    const bookmarked = () => target.querySelector(".button-icon-bookmark")!.classList.contains("text-yellow-400");
+    expect(bookmarked()).toBe(true);
+    setChatMeta(other, { bookmarks: [] });
+    setChatMeta(ref, { bookmarks: ["other-message"] });
+    flushSync();
+    expect(bookmarked()).toBe(false);
+
+    settings.ui.theme = "mobilechat";
+    await finishDisplay();
+    // The seconds do not depend on the time zone.
+    expect(target.querySelector("p + span")?.textContent?.trim()).toMatch(/\b56$/);
+});
+
+it("labels a playground chat's row by its own message's role while another character's chat is selected", async () => {
+    const playground = { chaId: "§playground", chatId: "playground" };
+    addCharacter({
+        chaId: playground.chaId,
+        name: "Playground",
+        chats: [
+            {
+                id: playground.chatId,
+                name: "Playground",
+                note: "",
+                localLore: [],
+                message: [{ role: "user", chatId: "asked", data: "Question" }],
+            },
+        ],
+    });
+    selectChat(ref.chaId, ref.chatId);
+    selectCharacter(ref.chaId);
+    await render("off", { chatRef: playground, messageId: "asked", message: "Question", name: "Sender" });
+    expect(chatStore.currentChatRef()).toEqual(ref);
+    const badge = () => target.querySelector(".flexium.items-center.chat-width > .chat-width")?.textContent?.trim();
+    expect(badge()).toBe("User");
+    chatStore.patchMessage(playground, "asked", { role: "char" });
+    flushSync();
+    expect(badge()).toBe("Assistant");
+});
+
+it("has an empty message id without a chat of its own, even while a chat is selected", async () => {
+    await render("off", { chatRef: null });
+    expect(chatStore.currentChatRef()).toEqual(ref);
+    expect(target.querySelector<HTMLElement>(".risu-chat")!.dataset.chatId).toBe("");
+});
+
+it.each([
+    { outcome: "requests nothing", during: "the character is replaced under the same id" },
+    { outcome: "requests nothing", during: "the row is destroyed" },
+    { outcome: "requests the translation", during: "nothing changes" },
+])("a confirmed retranslation $outcome when $during during the dialog", async ({ outcome, during }) => {
+    setChatMeta(ref, { autoTranslate: true });
+    const request = vi.spyOn(storedTranslation, "requestStoredTranslation").mockResolvedValue(true);
+    const answer = deferred<boolean>();
+    vi.mocked(alertConfirm).mockClear().mockReturnValueOnce(answer.promise);
+    await render();
+    [...target.querySelectorAll("button")]
+        .find((button) => button.textContent?.includes(language.retranslate))!
+        .click();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.retranslateConfirm);
+
+    if (during.startsWith("the character")) {
+        const data = JSON.parse(JSON.stringify(findChat(ref)!));
+        chatStore.forgetCharacter(ref.chaId, { discard: true });
+        chatStore.assembleChats(
+            characterList(),
+            [{ characterId: ref.chaId, id: ref.chatId, revision: "r1", trashedAt: null, data }],
+            [{ characterId: ref.chaId, revision: "o1", ids: [ref.chatId] }],
+        );
+        selectChat(ref.chaId, ref.chatId);
+        flushSync();
+    } else if (during.startsWith("the row")) {
+        await unmount(instance);
+        rowMounted = false;
+    }
+    answer.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls).toEqual(outcome === "requests nothing" ? [] : [[ref, "message", { force: true }]]);
 });

@@ -740,6 +740,88 @@ it("shows folders in a key cycle once and counts the other folder's off state", 
     expect(pressed("M")).toBe(strings.overridden);
 });
 
+const folder = (comment: string, key: string, parent?: string) =>
+    entry(comment, { id: comment, mode: "folder", key, ...(parent === undefined ? {} : { folder: parent }) });
+const member = (comment: string, parent: string) => entry(comment, { id: comment, folder: parent });
+
+// `order` lists the folders as they are shown, parents first. Each holds an entry that is not off, so each offers
+// to turn its entries off; `offersAfter` names those that still do once `turnOffIn` has done it.
+it.each([
+    {
+        layout: "a folder key under two parents counts its members once in their common ancestor",
+        lore: [
+            folder("Root", "root"),
+            folder("Left", "left", "root"),
+            folder("Right", "right", "root"),
+            folder("Shared in Left", "shared", "left"),
+            folder("Shared in Right", "shared", "right"),
+            member("A", "shared"),
+            member("B", "shared"),
+            member("C", "right"),
+        ],
+        order: ["Root", "Left", "Shared in Left", "Right", "Shared in Right"],
+        overridden: ["A"],
+        off: ["B", "Shared in Right"],
+        // Root holds A, B and the off folder. Only Right holds that folder besides A and B.
+        changed: { Root: 3, Left: 2, "Shared in Left": 2, Right: 3, "Shared in Right": 2 },
+        turnOffIn: "Left",
+        // C is in Right only, so Right and Root still hold an entry that is not off.
+        offersAfter: ["Root", "Right"],
+    },
+    {
+        layout: "two folders sharing one key hold the same members, and the one inside that key never counts itself",
+        lore: [folder("Twin", "twin"), folder("Twin inside", "twin", "twin"), member("A", "twin"), member("B", "twin")],
+        order: ["Twin", "Twin inside"],
+        overridden: ["A"],
+        off: ["B", "Twin inside"],
+        changed: { Twin: 3, "Twin inside": 2 },
+        turnOffIn: "Twin inside",
+        offersAfter: [],
+    },
+    {
+        layout: "a cycle of three folders counts the other two in each, and all three in a folder that leads into it",
+        lore: [
+            folder("Outer", "outer"),
+            folder("Entrance", "x", "outer"),
+            folder("X", "x", "z"),
+            folder("Y", "y", "x"),
+            folder("Z", "z", "y"),
+            member("A", "y"),
+        ],
+        order: ["Outer", "Entrance", "Y", "Z", "X"],
+        overridden: ["A"],
+        off: ["X", "Y", "Z"],
+        changed: { Outer: 4, Entrance: 4, Y: 3, Z: 3, X: 3 },
+        turnOffIn: "X",
+        offersAfter: [],
+    },
+])("$layout", ({ lore, order, overridden, off, changed, turnOffIn, offersAfter }) => {
+    install({
+        globalLore: lore,
+        overrides: lore
+            .filter(({ comment }) => [...overridden, ...off].includes(comment))
+            .map((book) => ({ entry: book, off: off.includes(book.comment) })),
+    });
+    render();
+    for (const name of order) click(button(name));
+    const counts = () =>
+        Object.fromEntries(order.map((name) => [name, Number(/^(\d+) /.exec(indicator(name) ?? "0 ")![1])]));
+    /** The folders whose own body, not a nested folder's, has the turn-off-all button. */
+    const offering = () =>
+        order.filter((name) =>
+            turnOffAllButtons().some((element) => element.parentElement!.parentElement!.parentElement === row(name)),
+        );
+    expect(counts()).toEqual(changed);
+    expect(offering()).toEqual(order);
+
+    // An entry that had an override still counts once when it is off.
+    click(
+        turnOffAllButtons().find((element) => element.parentElement!.parentElement!.parentElement === row(turnOffIn))!,
+    );
+    expect(counts()).toEqual(changed);
+    expect(offering()).toEqual(offersAfter);
+});
+
 it("bulk release confirms with the count and releases the overrides inside the folder, not its own state", async () => {
     const root = entry("Folder", { id: "root", mode: "folder", key: "root" });
     const inner = entry("Nested", { id: "inner", mode: "folder", key: "inner", folder: "root" });

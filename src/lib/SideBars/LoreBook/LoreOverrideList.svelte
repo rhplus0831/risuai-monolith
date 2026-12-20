@@ -200,20 +200,74 @@
                 .map((book) => book.key),
         ),
     );
-    /** The overrides a folder's indicator counts: its entries' overrides and its nested folders that are off. */
+    /** A folder member's override when the indicator counts it: an entry's, or a nested folder's that is off. */
+    function countedOverride(book: loreBook): ChatLoreOverride | undefined {
+        const override = overrideFor(book);
+        return override && (book.mode !== "folder" || override.off) ? override : undefined;
+    }
+    /** Whether a folder member is an entry that is not off in this chat. */
+    const isEntryOn = (book: loreBook) => book.mode !== "folder" && overrideFor(book)?.off !== true;
+    /** The ids of the overrides a folder's indicator counts (`countedOverride`), never the folder's own. */
     function changedIds(folder: loreBook): string[] {
         if (!holdsOriginal(folder)) return [];
         const own = overrideFor(folder)?.entry.id;
         const ids = new Set<string>();
         for (const book of membersOf([folder.key])) {
             if (book === folder) continue;
-            const override = overrideFor(book);
-            if (override && override.entry.id !== own && (book.mode !== "folder" || override.off)) {
-                ids.add(override.entry.id);
-            }
+            const override = countedOverride(book);
+            if (override && override.entry.id !== own) ids.add(override.entry.id);
         }
         return [...ids];
     }
+    type FolderCounts = { changed: number; on: number };
+    const NO_COUNTS: FolderCounts = { changed: 0, on: 0 };
+    /**
+     * The lengths of `changedIds` and `entriesOn` for every owner folder, so a row reads its two without
+     * walking its members. An entry has one `folder` key, so the members of different keys never overlap:
+     * a folder's count is the sum over the distinct keys reachable from its own, which counts a key with
+     * two parents once and ends cycles. An override matches only the owner's first entry with its id, so
+     * counted members and counted ids are the same number.
+     */
+    const folderCounts = $derived.by(() => {
+        const direct = new Map<string, FolderCounts & { nested: Set<string> }>();
+        for (const [key, members] of ownerIndex.byFolder) {
+            const own = { changed: 0, on: 0, nested: new Set<string>() };
+            for (const book of new Set(members)) {
+                if (countedOverride(book)) own.changed += 1;
+                if (isEntryOn(book)) own.on += 1;
+                if (book.mode === "folder" && isGroupKey(book.key)) own.nested.add(book.key);
+            }
+            direct.set(key, own);
+        }
+        const totals = new Map<string, FolderCounts & { keys: Set<string> }>();
+        function totalOf(key: string) {
+            const known = totals.get(key);
+            if (known) return known;
+            const total = { changed: 0, on: 0, keys: new Set([key]) };
+            // The iteration also visits the keys added during it.
+            for (const reached of total.keys) {
+                const own = direct.get(reached);
+                if (!own) continue;
+                total.changed += own.changed;
+                total.on += own.on;
+                for (const nested of own.nested) total.keys.add(nested);
+            }
+            totals.set(key, total);
+            return total;
+        }
+        const counts = new Map<loreBook, FolderCounts>();
+        for (const book of ownerIndex.positions.keys()) {
+            if (book.mode !== "folder" || !isGroupKey(book.key)) continue;
+            const { changed, on, keys } = totalOf(book.key);
+            // A cycle can put the folder inside itself. It never counts itself.
+            const countsItself = isGroupKey(book.folder) && keys.has(book.folder) && !!countedOverride(book);
+            counts.set(book, { changed: countsItself ? changed - 1 : changed, on });
+        }
+        return counts;
+    });
+    /** A folder row's counts, zero once its book is no longer one of the mounted owner's entries. */
+    const countsOf = (folder: loreBook) =>
+        holdsOriginal(folder) ? (folderCounts.get(folder) ?? NO_COUNTS) : NO_COUNTS;
     const orphans = $derived(
         ownerSettled ? mergeOwnerLore(ownerLore(), selectedChat()?.loreOverrides ?? []).orphans : [],
     );
@@ -299,7 +353,7 @@
     /** The entries inside a folder, nested folders' included, that are not off in this chat. */
     function entriesOn(folder: loreBook): loreBook[] {
         if (!holdsOriginal(folder)) return [];
-        return [...membersOf([folder.key])].filter((book) => book.mode !== "folder" && overrideFor(book)?.off !== true);
+        return [...membersOf([folder.key])].filter(isEntryOn);
     }
     /** Turns each entry inside the folder off on its own; folder states, the folder's own included, stay. */
     function turnOffAll(folder: loreBook) {
@@ -472,6 +526,7 @@
         {@const book = node.book}
         {@const folder = liveOriginal(book).mode === "folder"}
         {@const override = overrideFor(book)}
+        {@const counts = folder ? countsOf(book) : NO_COUNTS}
         <LoreOverrideRow
             original={() => liveOriginal(book)}
             {override}
@@ -479,8 +534,8 @@
             {replaceEntry}
             rowState={folder ? folderState(override) : entryState(override)}
             setRowState={(next) => setRowState(book, next)}
-            changed={folder ? changedIds(book).length : 0}
-            entriesOn={folder ? entriesOn(book).length : 0}
+            changed={counts.changed}
+            entriesOn={counts.on}
             notApplied={folder && (override?.off === true || offMembers.has(book))}
             inOffFolder={offMembers.has(book)}
             offNotice={hasOffLink(override)}

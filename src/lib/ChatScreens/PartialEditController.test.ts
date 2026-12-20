@@ -2,6 +2,7 @@
 
 import { textHash } from "../../../shared/textHash.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The partial editor's translation writes: with a `saveTranslation` callback the controller awaits the
@@ -67,13 +68,20 @@ function render(props: {
     hovered?: (bodyRoot: HTMLElement) => HTMLElement;
     dragEditEnabled?: boolean;
     chatRef?: { chaId: string; chatId: string };
+    /** A body another controller already has (default a new one built from `html`). */
+    body?: HTMLElement;
 }) {
     const source = props.source ?? SOURCE;
     const target = document.createElement("div");
     document.body.appendChild(target);
-    const bodyRoot = document.createElement("div");
-    bodyRoot.innerHTML = props.html ?? `<p>${source}</p>`;
-    target.appendChild(bodyRoot);
+    const bodyRoot = props.body ?? document.createElement("div");
+    if (!props.body) {
+        bodyRoot.innerHTML = props.html ?? `<p>${source}</p>`;
+        target.appendChild(bodyRoot);
+    }
+    // Props the test can change while the controller is mounted.
+    const modes = writable({ block: true, drag: props.dragEditEnabled ?? false });
+    const currentModes = fromStore(modes);
     const block = props.hovered?.(bodyRoot) ?? bodyRoot.querySelector("p")!;
     // The hover detection asks the document what is under the pointer.
     vi.spyOn(document, "elementFromPoint").mockReturnValue(block);
@@ -85,8 +93,12 @@ function render(props: {
             messageId: props.chatRef ? "reply" : undefined,
             messageData: source,
             bodyRoot,
-            blockEditEnabled: true,
-            dragEditEnabled: props.dragEditEnabled ?? false,
+            get blockEditEnabled() {
+                return currentModes.current.block;
+            },
+            get dragEditEnabled() {
+                return currentModes.current.drag;
+            },
             translatedView: props.translatedView ?? false,
             getTranslationEditContext: props.context,
             saveTranslation: props.saveTranslation,
@@ -130,11 +142,8 @@ function render(props: {
         query<HTMLButtonElement>(`.partial-edit-btn-${action}`)!.click();
         await opened({ settle });
     };
-    /**
-     * Selects `text` inside the rendered body (the first text node holding it) as a drag would, lets
-     * the controller's debounce see it, and clicks the drag edit (or delete) button, then `opened`.
-     */
-    const dragStart = async (text: string, action: "edit" | "delete") => {
+    /** Selects `text` inside the rendered body (the first text node holding it) as a drag would. */
+    const select = (text: string) => {
         const walker = document.createTreeWalker(bodyRoot, NodeFilter.SHOW_TEXT);
         let node: Node | null;
         while ((node = walker.nextNode())) {
@@ -151,6 +160,13 @@ function render(props: {
         }
         expect(window.getSelection()!.toString()).toBe(text);
         document.dispatchEvent(new Event("selectionchange"));
+    };
+    /**
+     * Selects `text`, lets the controller's debounce see it, and clicks the drag edit (or delete)
+     * button, then `opened`.
+     */
+    const dragStart = async (text: string, action: "edit" | "delete") => {
+        select(text);
         await vi.advanceTimersToNextTimerAsync();
         expect(query<HTMLElement>(".partial-edit-drag-btn-wrapper")?.style.display).toBe("flex");
         query<HTMLButtonElement>(`.partial-edit-drag-btn-wrapper .partial-edit-btn-${action}`)!.click();
@@ -186,6 +202,10 @@ function render(props: {
         query<HTMLButtonElement>(".partial-edit-modal .partial-edit-cancel-btn")!.click();
         flushSync();
     };
+    const setModes = (next: { block: boolean; drag: boolean }) => {
+        modes.set(next);
+        flushSync();
+    };
     const remove = async () => {
         await unmount(instance);
         mounted.splice(mounted.indexOf(instance), 1);
@@ -194,7 +214,9 @@ function render(props: {
     return {
         saved,
         start,
+        select,
         dragStart,
+        setModes,
         choices,
         choose,
         confirmDelete,
@@ -204,6 +226,7 @@ function render(props: {
         cancel,
         query,
         block,
+        bodyRoot,
         remove,
     };
 }
@@ -670,5 +693,198 @@ describe("the hover buttons over a dialog", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(ui.query(".partial-match-failed-modal")).not.toBeNull();
         expect(wrapper()!.style.display).toBe("none");
+    });
+});
+
+// The rows near the viewport share one set of document listeners. happy-dom has no layout, so each row
+// gets a rectangle of its own, and a shown button is told apart by the left edge of the row it is for.
+describe("the edit buttons of several rows", () => {
+    type Row = ReturnType<typeof render>;
+    const TEXTS = ["First row text", "Second row text", "Third row text"];
+    const LEFTS = [100, 200, 300];
+    let rows: Row[];
+
+    const rectOf = (element: Element) => element.getBoundingClientRect();
+
+    /** Mounts a row in both modes at place `index`; with `body`, a second controller for that body. */
+    function addRow(index: number, body?: HTMLElement) {
+        const row = render({ source: TEXTS[index], dragEditEnabled: true, body });
+        // 72px wide: the drag button is centered under the selection and is as wide.
+        row.block.getBoundingClientRect = () => new DOMRect(LEFTS[index], 100 + index * 200, 72, 40);
+        rows.push(row);
+        vi.mocked(document.elementFromPoint).mockImplementation(
+            (x, y) =>
+                rows
+                    .map(({ block }) => block)
+                    .find((block) => {
+                        const rect = rectOf(block);
+                        return (
+                            block.isConnected && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+                        );
+                    }) ?? null,
+        );
+        return row;
+    }
+
+    const movePointerTo = (row: Row) => {
+        const rect = rectOf(row.block);
+        document.dispatchEvent(
+            new MouseEvent("mousemove", { clientX: rect.left + 20, clientY: rect.top + 20, bubbles: true }),
+        );
+    };
+    const selectIn = (row: Row) => row.select(row.block.textContent!);
+    const settleFrame = () => void vi.advanceTimersToNextFrame();
+    const settleSelection = () => void vi.advanceTimersByTime(150);
+
+    /** The left edges of the rows whose block (or drag) button shows. */
+    const shown = (mode: "block" | "drag") =>
+        [...document.querySelectorAll<HTMLElement>(".partial-edit-btn-wrapper")]
+            .filter((button) => button.classList.contains("partial-edit-drag-btn-wrapper") === (mode === "drag"))
+            .filter((button) => button.style.display === "flex")
+            .map((button) => parseFloat(button.style.left));
+
+    /** Shows both buttons of the first row. Hovering shows nothing while text is selected, so the selection goes first. */
+    const showBoth = (row: Row) => {
+        selectIn(row);
+        settleSelection();
+        window.getSelection()!.removeAllRanges();
+        movePointerTo(row);
+        settleFrame();
+        expect([shown("block"), shown("drag")]).toEqual([[LEFTS[0]], [LEFTS[0]]]);
+    };
+
+    beforeEach(() => {
+        rows = [];
+        vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
+            return rectOf(this.startContainer.parentElement!);
+        });
+    });
+
+    it.each(["block", "drag"] as const)("turning %s mode off hides its button and leaves the other mode's", (off) => {
+        const row = addRow(0);
+        showBoth(row);
+        row.setModes({ block: off !== "block", drag: off !== "drag" });
+        expect(shown(off)).toEqual([]);
+        expect(shown(off === "block" ? "drag" : "block")).toEqual([100]);
+    });
+
+    it("listens once on the document per event type however many rows are mounted, and not at all after the last leaves", async () => {
+        const types = ["mousemove", "scroll", "selectionchange", "mousedown"] as const;
+        const live = Object.fromEntries(types.map((type) => [type, new Set<string>()]));
+        const ids = new Map<unknown, number>();
+        // The DOM tells listeners of a type apart by function and capture.
+        const identity = (listener: unknown, options: unknown) => {
+            if (!ids.has(listener)) ids.set(listener, ids.size);
+            const capture = typeof options === "object" ? !!(options as { capture?: boolean })?.capture : !!options;
+            return `${ids.get(listener)}:${capture}`;
+        };
+        const { addEventListener, removeEventListener } = document;
+        vi.spyOn(document, "addEventListener").mockImplementation((type: string, listener: any, options?: any) => {
+            live[type]?.add(identity(listener, options));
+            addEventListener.call(document, type, listener, options);
+        });
+        vi.spyOn(document, "removeEventListener").mockImplementation((type: string, listener: any, options?: any) => {
+            live[type]?.delete(identity(listener, options));
+            removeEventListener.call(document, type, listener, options);
+        });
+        const counts = () => types.map((type) => live[type].size);
+
+        const [first, second, third] = [addRow(0), addRow(1), addRow(2)];
+        expect(counts()).toEqual([1, 1, 1, 1]);
+        await second.remove();
+        await first.remove();
+        expect(counts()).toEqual([1, 1, 1, 1]);
+        await third.remove();
+        expect(counts()).toEqual([0, 0, 0, 0]);
+    });
+
+    it("looks under the pointer once per frame and shows the button on the row found there only", () => {
+        const [first, , third] = [addRow(0), addRow(1), addRow(2)];
+        const lookups = vi.mocked(document.elementFromPoint);
+        lookups.mockClear();
+
+        movePointerTo(third);
+        movePointerTo(first);
+        settleFrame();
+        expect(lookups).toHaveBeenCalledTimes(1);
+        expect(shown("block")).toEqual([100]);
+
+        movePointerTo(third);
+        settleFrame();
+        expect(lookups).toHaveBeenCalledTimes(2);
+        expect(shown("block")).toEqual([300]);
+    });
+
+    it("shows the drag button on the row holding the selection only and moves it with the selection", () => {
+        const [first, , third] = [addRow(0), addRow(1), addRow(2)];
+        selectIn(first);
+        settleSelection();
+        expect(shown("drag")).toEqual([100]);
+        selectIn(third);
+        settleSelection();
+        expect(shown("drag")).toEqual([300]);
+    });
+
+    it("hides both buttons when a container around the row scrolls, whose scroll event does not bubble", () => {
+        const row = addRow(0);
+        showBoth(row);
+        row.bodyRoot.parentElement!.dispatchEvent(new Event("scroll", { bubbles: false }));
+        expect([shown("block"), shown("drag")]).toEqual([[], []]);
+    });
+
+    it("hides the drag button on a mousedown outside it and keeps it on its own, so the click edits the selection", async () => {
+        const row = addRow(0);
+        const press = (element: Element) => element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        selectIn(row);
+        settleSelection();
+        expect(shown("drag")).toEqual([100]);
+        press(row.block);
+        expect(shown("drag")).toEqual([]);
+
+        selectIn(row);
+        settleSelection();
+        const edit = row.query<HTMLButtonElement>(".partial-edit-drag-btn-wrapper .partial-edit-btn-edit")!;
+        press(edit);
+        expect(shown("drag")).toEqual([100]);
+        edit.click();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(row.textarea()?.value).toBe(TEXTS[0]);
+    });
+
+    it.each([
+        { pending: "pointer frame", mode: "block", act: movePointerTo, settle: settleFrame },
+        { pending: "selection debounce", mode: "drag", act: selectIn, settle: settleSelection },
+    ] as const)(
+        "a row leaving during a pending $pending stops neither the rows left nor one mounted after the last",
+        async ({ mode, act, settle }) => {
+            const [first, second] = [addRow(0), addRow(1)];
+            act(second);
+            await first.remove();
+            settle();
+            expect(shown(mode)).toEqual([200]);
+
+            act(second);
+            await second.remove();
+            expect(shown(mode)).toEqual([]);
+            const next = addRow(2);
+            act(next);
+            settle();
+            expect(shown(mode)).toEqual([300]);
+        },
+    );
+
+    it("a new controller for the same body keeps working when the old one is destroyed after it mounted", async () => {
+        const old = addRow(0);
+        const replacement = addRow(0, old.bodyRoot);
+        // The body outlives the old controller's own container.
+        document.body.appendChild(old.bodyRoot);
+        await old.remove();
+
+        movePointerTo(replacement);
+        settleFrame();
+        expect(shown("block")).toEqual([100]);
+        selectIn(replacement);
+        settleSelection();
+        expect(shown("drag")).toEqual([100]);
     });
 });

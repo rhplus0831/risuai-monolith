@@ -365,6 +365,27 @@ describe("suggestions when this device withholds a plugin", () => {
         await answer(0);
     });
 
+    it("shows the same list again after a refused reroll once the plugin is loaded", async () => {
+        setChatMeta(chatK, { suggestMessages: ["Cross the bridge"] });
+        await withholdNotes();
+        open();
+        await tick();
+        expect(suggestionText()).toBe("Cross the bridge");
+
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        target.querySelector<HTMLButtonElement>("button")!.click();
+        await tick();
+        await tick();
+        expect(suggestionText()).toBe(refusal());
+
+        await loadPluginForNow(pluginName);
+        await tick();
+        await tick();
+        expect(suggestionText()).toBe("Cross the bridge");
+        expect(stored(chatK)).toEqual(["Cross the bridge"]);
+        expect(requestChatData).not.toHaveBeenCalled();
+    });
+
     it("makes an ordinary request with an empty device list and leaves its failure silent", async () => {
         settings.plugins = [pluginFixture(pluginName, { displayName, neededForAuxRequests: true })];
         vi.mocked(requestChatData).mockResolvedValueOnce({ type: "fail", result: "The provider was unavailable." });
@@ -974,6 +995,8 @@ describe("suggestions across reservations with complete chat bindings", () => {
 describe("the reroll confirmation", () => {
     // With no translator the refresh button is the first control.
     const refresh = () => target.querySelector<HTMLButtonElement>("button")!;
+    const labels = () =>
+        [...target.querySelectorAll("button")].map((button) => button.textContent?.trim()).filter(Boolean);
     async function settle() {
         for (let i = 0; i < 5; i++) {
             await Promise.resolve();
@@ -1006,6 +1029,61 @@ describe("the reroll confirmation", () => {
         refresh().click();
         await settle();
         expect(requested()).toEqual(["k", "n"]);
+    });
+
+    it("requests nothing and keeps the list when the character was replaced under the same ids during the dialog", async () => {
+        setChatMeta(chatK, { suggestMessages: ["one", "two"] });
+        open();
+        let decide!: (confirmed: boolean) => void;
+        vi.mocked(alertConfirm).mockReturnValueOnce(new Promise<boolean>((resolve) => (decide = resolve)));
+        refresh().click();
+
+        const data = JSON.parse(JSON.stringify(findChat(chatK)));
+        const owner = chatStore.chatOwnerToken("c");
+        chatStore.forgetCharacterChats("c");
+        chatStore.assembleChats(
+            [{ chaId: "c" }],
+            [{ characterId: "c", id: "k", revision: "r1", trashedAt: null, data }],
+            [{ characterId: "c", revision: "o1", ids: ["k"] }],
+        );
+        select(chatK);
+        expect(chatStore.chatOwnerToken("c")).not.toBe(owner);
+        decide(true);
+        await settle();
+        expect(requested()).toEqual([]);
+        expect(stored(chatK)).toEqual(["one", "two"]);
+        expect(labels()).toEqual(["one", "two"]);
+    });
+
+    it("keeps the list through rerolls that a running generation refuses, and an accepted one clears it", async () => {
+        setChatMeta(chatK, { suggestMessages: ["one", "two"] });
+        open();
+        replaceGenerations([
+            { jobId: "j", characterId: "c", chatId: "k", clientId: "other", kind: "send", startedAt: 1, at: 2 },
+        ]);
+        flushSync();
+        // The second one finds the chat already waiting for the generation's end.
+        for (let i = 0; i < 2; i++) {
+            vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+            refresh().click();
+            await settle();
+            expect(requested()).toEqual([]);
+            expect(labels()).toEqual(["one", "two"]);
+        }
+        replaceGenerations([]);
+        flushSync();
+        await settle();
+        expect(requested()).toEqual([]);
+        expect(labels()).toEqual(["one", "two"]);
+
+        // A failed answer brings no new list, so what is shown after it is what the reroll left.
+        vi.mocked(requestChatData).mockClear().mockResolvedValueOnce({ type: "fail", result: "Unavailable." });
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        refresh().click();
+        await settle();
+        expect(requestChatData).toHaveBeenCalledOnce();
+        expect(creating()).toBe(false);
+        expect(labels()).toEqual([]);
     });
 });
 

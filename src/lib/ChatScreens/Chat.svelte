@@ -10,7 +10,6 @@
         const character = selectedCharacter();
         return character?.type === "character" ? character : undefined;
     });
-    const currentChat = $derived(selectedChat());
     /**
      * The server manual trigger whose id `CurrentTriggerIdStore` holds: only the invocation that set
      * it clears it, so a refused click or an older timer leaves a newer one alone.
@@ -180,7 +179,6 @@
         removeMessages,
         setChatMeta,
         setMessageText,
-        selectedChat,
     } from "../../ts/storage/chatStore.svelte";
     import { HideIconStore, ReloadGUIPointer, SafeModeStore } from "../../ts/stores.svelte";
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte";
@@ -465,6 +463,11 @@
     let translationViewControlsDisabled = $derived(editMode || editTranslationMode || loadingTranslationEdit);
     /** The chat this message is shown in (a branched or copied chat shares its source's message ids). */
     let displayedChat = $derived(chatRef);
+    /**
+     * The held message at this row's index in its own chat, which need not be the selected one. By
+     * index, because a bookmark preview has no `messageId`. Undefined without a chat or a message.
+     */
+    const rowMessage = $derived(displayedChat ? findChat(displayedChat)?.message?.[idx] : undefined);
     /**
      * The memory limit line (`showMemoryLimit`, a `memoryLimitThickness` top border): on the row whose message is
      * its chat's stored `lastMemory`. The no-memory trim in `server/src/prompt/assemble.ts` sets it to the first
@@ -1244,11 +1247,14 @@
             retranslate = true;
             return;
         }
-        // The message as the click found it (the selected chat can change during the dialog).
+        // The message and its chat's owner as the click found them. During the dialog the row can move to
+        // another chat or be destroyed, and the character can be recreated under the same id.
         const ref = displayedChat ? { ...displayedChat } : null;
         const id = messageId;
         if (!ref || !id || isStoredTranslationPending(ref, id)) return;
+        const owner = chatOwnerToken(ref.chaId);
         if (!(await alertConfirm(language.retranslateConfirm))) return;
+        if (popupEditorsDestroyed || chatOwnerToken(ref.chaId) !== owner) return;
         if (!heldMessage(ref, id)) return;
         if (isMessageLocked(ref, id)) {
             alertError(language.chatGenerating);
@@ -1369,8 +1375,8 @@
     }
 
     function getCbsCondition(): CbsConditions {
-        // Chats remounts on role changes. Paging can replace the selected message array without changing this row.
-        return { firstmsg: firstMessage ?? false, chatRole: role ?? currentChat?.message?.[idx]?.role ?? null };
+        // Chats remounts on role changes. Paging can replace the chat's message array without changing this row.
+        return { firstmsg: firstMessage ?? false, chatRole: role ?? rowMessage?.role ?? null };
     }
 
     /**
@@ -1945,7 +1951,11 @@
         }
     }
 
-    let isBookmarked = $derived(messageId !== undefined && (currentChat?.bookmarks?.includes(messageId) ?? false));
+    let isBookmarked = $derived(
+        messageId !== undefined &&
+            !!displayedChat &&
+            (findChat(displayedChat)?.bookmarks?.includes(messageId) ?? false),
+    );
 
     async function toggleBookmark() {
         const target = messageTarget();
@@ -2148,15 +2158,8 @@
                 class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center"
                 onclick={() => {
-                    const liveMessage = displayedChat
-                        ? messageId !== undefined
-                            ? heldMessage(displayedChat, messageId)
-                            : idx >= 0
-                              ? findChat(displayedChat)?.message[idx]
-                              : undefined
-                        : idx >= 0
-                          ? currentChat?.message[idx]
-                          : undefined;
+                    const liveMessage =
+                        displayedChat && messageId !== undefined ? heldMessage(displayedChat, messageId) : rowMessage;
                     const currentGenerationInfo = liveMessage?.generationInfo ?? messageGenerationInfo;
 
                     // The dialog keeps its own copy of the message: it may wait behind another dialog.
@@ -2995,7 +2998,7 @@
     class:flex-col={firstMessage && !!onToggleFirstMessageDisabled}
     class:chat-row-held={holdLayout}
     data-chat-index={idx}
-    data-chat-id={currentChat?.message?.[idx]?.chatId ?? ""}
+    data-chat-id={rowMessage?.chatId ?? ""}
     data-screenshot-selected={screenshotSelection?.has(messageId ? `id:${messageId}` : `#${idx}`) || undefined}
     style={memoryBoundary ? `border-top:${settings.ui.memoryLimitThickness}px solid rgba(98, 114, 164, 0.7);` : ""}
     onclickcapture={handleButtonTriggerWithin}
@@ -3015,7 +3018,7 @@
                     class:rounded-tr-none={role === "user"}
                 >
                     <p class="text-gray-800">{@render textBox()}</p>
-                    {#if currentChat?.message?.[idx]?.time}
+                    {#if rowMessage?.time}
                         <span class="text-xs text-textcolor2 mt-1 block">
                             {new Intl.DateTimeFormat(undefined, {
                                 hour: "2-digit",
@@ -3024,7 +3027,7 @@
                                 month: "2-digit",
                                 day: "2-digit",
                                 hour12: false,
-                            }).format(currentChat.message[idx].time)}
+                            }).format(rowMessage.time)}
                         </span>
                     {/if}
                     {@render memoryReceipt()}
@@ -3074,9 +3077,9 @@
             {@render senderIcon({ rounded: settings.ui.roundIcons })}
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">
                 <div class="flexium items-center chat-width">
-                    {#if currentCharacter?.chaId === "§playground" && !blankMessage && currentChat?.message?.[idx]}
+                    {#if displayedChat?.chaId === "§playground" && !blankMessage && rowMessage}
                         <span class="chat-width text-xl border-darkborderc flex items-center text-textcolor">
-                            <span>{currentChat.message[idx].role === "char" ? "Assistant" : "User"}</span>
+                            <span>{rowMessage.role === "char" ? "Assistant" : "User"}</span>
                             <button
                                 class="ml-2 text-textcolor2 hover:text-textcolor"
                                 class:opacity-50={locked}

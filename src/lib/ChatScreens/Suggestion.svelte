@@ -237,11 +237,15 @@
         controller?.abort();
     };
 
-    const requestSuggestions = async () => {
+    /**
+     * Requests suggestions for the selected chat, only when none are shown. A `reroll` replaces the
+     * shown ones: they are cleared once nothing refuses or defers the request, else they stay.
+     */
+    const requestSuggestions = async (reroll = false) => {
         if (
             sendingSelectedChat ||
             currentCharacter === undefined ||
-            (suggestMessages && suggestMessages.length > 0) ||
+            (!reroll && suggestMessages && suggestMessages.length > 0) ||
             progress
         ) {
             return;
@@ -261,6 +265,7 @@
             refusedChatRef = requestChatRef;
             return;
         }
+        if (reroll) suggestMessages = [];
         const owner = chatOwnerToken(requestChatRef.chaId);
         const requestId = ++suggestionRequestId;
         const requestController = new AbortController();
@@ -687,11 +692,12 @@
                 onclick={() => {
                     const ref = currentChatRef();
                     if (!ref) return;
+                    const owner = chatOwnerToken(ref.chaId);
                     alertConfirm(language.askReRollAutoSuggestions).then((result) => {
-                        if (result && isSelectedChat(ref)) {
-                            suggestMessages = [];
+                        // The character can be recreated under the same ids during the dialog.
+                        if (result && isSelectedChat(ref) && chatOwnerToken(ref.chaId) === owner) {
                             cancelSuggestionRequest();
-                            requestSuggestions();
+                            requestSuggestions(true);
                         }
                     });
                 }}

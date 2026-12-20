@@ -1,3 +1,182 @@
+<script module lang="ts">
+    import { EDITABLE_BLOCK_SELECTORS } from "src/ts/parser/partialEdit";
+
+    /*
+     * The document listeners every mounted controller shares, so one pointer move, scroll or selection
+     * costs the same however many rows are near the viewport. A controller registers its body for each
+     * active mode. An event reaches the row that owns its target, found by walking up to a registered
+     * body, and the rows that show a button. Plain collections: nothing renders from them.
+     */
+
+    /** A controller in block (hover) mode. */
+    type BlockRow = {
+        isEditing: () => boolean;
+        hideButton: () => void;
+        /** The pointer rests at this point, over `block` when it is an editable block inside this row's body. */
+        pointerAt: (x: number, y: number, block: HTMLElement | null) => void;
+    };
+    /** A controller in drag-selection mode. */
+    type DragRow = {
+        isEditing: () => boolean;
+        /** Editing, confirming a delete, or choosing a match. */
+        isBusy: () => boolean;
+        hideButton: () => void;
+        ownsButton: (target: Node) => boolean;
+        showButton: (text: string, rect: DOMRect) => void;
+    };
+
+    const BLOCK_SELECTOR = EDITABLE_BLOCK_SELECTORS.join(", ");
+    // Min drag selection length
+    const MIN_DRAG_SELECTION_LENGTH = 5;
+    const SELECTION_SETTLE_MS = 150;
+
+    const blockRows = new Map<Element, BlockRow>();
+    const dragRows = new Map<Element, DragRow>();
+    const shownBlockRows = new Set<BlockRow>();
+    const shownDragRows = new Set<DragRow>();
+
+    let pointerX = 0;
+    let pointerY = 0;
+    let pointerFrame: number | null = null;
+    let selectionTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** The row whose registered body is `element` or its nearest registered ancestor. */
+    function rowAt<Row>(rows: Map<Element, Row>, element: Element | null): Row | undefined {
+        for (let el = element; el; el = el.parentElement) {
+            const row = rows.get(el);
+            if (row) return row;
+        }
+        return undefined;
+    }
+
+    function handlePointerMove(e: MouseEvent) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed) {
+            for (const row of shownBlockRows) {
+                if (!row.isEditing()) row.hideButton();
+            }
+            return;
+        }
+        pointerX = e.clientX;
+        pointerY = e.clientY;
+        pointerFrame ??= requestAnimationFrame(dispatchPointer);
+    }
+
+    function dispatchPointer() {
+        pointerFrame = null;
+        // elementFromPoint for precise detection
+        const block = document.elementFromPoint(pointerX, pointerY)?.closest<HTMLElement>(BLOCK_SELECTOR) ?? null;
+        // From the parent: a block that is a row's body itself belongs to no row.
+        const owner = block ? rowAt(blockRows, block.parentElement) : undefined;
+        const targets = new Set(shownBlockRows);
+        if (owner) targets.add(owner);
+        for (const row of targets) {
+            if (!row.isEditing()) row.pointerAt(pointerX, pointerY, row === owner ? block : null);
+        }
+    }
+
+    function handleScroll() {
+        for (const row of shownBlockRows) {
+            if (!row.isEditing()) row.hideButton();
+        }
+        for (const row of shownDragRows) {
+            if (!row.isEditing()) row.hideButton();
+        }
+    }
+
+    function handleMouseDown(e: MouseEvent) {
+        for (const row of shownDragRows) {
+            if (!row.isBusy() && !row.ownsButton(e.target as Node)) row.hideButton();
+        }
+    }
+
+    // Debounce: wait for selection to stabilize
+    function handleSelectionChange() {
+        if (selectionTimer !== null) clearTimeout(selectionTimer);
+        selectionTimer = setTimeout(dispatchSelection, SELECTION_SETTLE_MS);
+    }
+
+    function dispatchSelection() {
+        selectionTimer = null;
+        const selected = editableSelection();
+        for (const row of shownDragRows) {
+            if (row !== selected?.row && !row.isBusy()) row.hideButton();
+        }
+        selected?.row.showButton(selected.text, selected.rect);
+    }
+
+    /** The selection when it can be edited: long enough, visible, and inside the body of a row that is not busy. */
+    function editableSelection(): { row: DragRow; text: string; rect: DOMRect } | null {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) return null;
+        const text = sel.toString();
+        if (!text.trim() || text.length < MIN_DRAG_SELECTION_LENGTH) return null;
+
+        const range = sel.getRangeAt(0);
+        const ancestor = range.commonAncestorContainer;
+        const row = rowAt(
+            dragRows,
+            ancestor.nodeType === Node.ELEMENT_NODE ? (ancestor as Element) : ancestor.parentElement,
+        );
+        if (!row || row.isBusy()) return null;
+
+        const rect = range.getBoundingClientRect();
+        return rect.width === 0 && rect.height === 0 ? null : { row, text, rect };
+    }
+
+    const listening = new Set<string>();
+
+    /** Adds or removes the one document listener of an event type, as `wanted` says. */
+    function setListening<Type extends keyof DocumentEventMap>(
+        type: Type,
+        handler: (e: DocumentEventMap[Type]) => void,
+        wanted: boolean,
+        capture = false,
+    ) {
+        if (wanted === listening.has(type)) return;
+        if (wanted) {
+            listening.add(type);
+            document.addEventListener(type, handler, capture);
+        } else {
+            listening.delete(type);
+            document.removeEventListener(type, handler, capture);
+        }
+    }
+
+    function syncListeners() {
+        const block = blockRows.size > 0;
+        const drag = dragRows.size > 0;
+        // Listen at document level to include button area
+        setListening("mousemove", handlePointerMove, block);
+        setListening("selectionchange", handleSelectionChange, drag);
+        setListening("mousedown", handleMouseDown, drag);
+        setListening("scroll", handleScroll, block || drag, true);
+        // A pending id left behind would block every later frame.
+        if (!block && pointerFrame !== null) {
+            cancelAnimationFrame(pointerFrame);
+            pointerFrame = null;
+        }
+        if (!drag && selectionTimer !== null) {
+            clearTimeout(selectionTimer);
+            selectionTimer = null;
+        }
+    }
+
+    /**
+     * Registers a row for its body until the returned cleanup. A remounted controller can register the
+     * same body before the old one leaves, so the cleanup removes only its own registration.
+     */
+    function register<Row extends BlockRow | DragRow>(rows: Map<Element, Row>, root: Element, row: Row): () => void {
+        rows.set(root, row);
+        syncListeners();
+        return () => {
+            if (rows.get(root) === row) rows.delete(root);
+            syncListeners();
+            row.hideButton();
+        };
+    }
+</script>
+
 <script lang="ts">
     import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -14,7 +193,6 @@
         findAllOriginalRangesFromHtml,
         findAllOriginalRangesFromText,
         replaceRange,
-        EDITABLE_BLOCK_SELECTORS,
         type MatchingMode,
         type RangeResult,
         type RangeResultWithContext,
@@ -33,7 +211,10 @@
      *   write is refused (a delete's confirmation closes either way).
      * - Escape cancels and Ctrl/Meta+Enter saves in the editor, neither while an IME composes
      *   (`src/ts/ime.ts` `isImeComposing`).
-     * - The edit buttons live on `document.body` and hide before any dialog opens.
+     * - The edit buttons live on `document.body` and hide before any dialog opens. A mode's button also hides
+     *   when that mode turns off, the row leaves the viewport, or the component unmounts.
+     * - Pointer, scroll and selection listeners are on `document`, one per event type shared by every mounted
+     *   controller (the module script). Only `mouseleave` is per row.
      */
 
     interface Props {
@@ -72,9 +253,6 @@
             textExpectation?: TextEditExpectation;
         };
     }>();
-
-    // Min drag selection length
-    const MIN_DRAG_SELECTION_LENGTH = 5;
 
     const emptyDraft = { text: "", base: "", open: false };
     let editDraft = $state<MessageEditorDraft>(emptyDraft);
@@ -119,8 +297,6 @@
 
     let showMatchFailedModal = $state(false);
 
-    const SELECTOR = EDITABLE_BLOCK_SELECTORS.join(", ");
-
     // Block edit state
     let blockButtonWrapper: HTMLDivElement | null = null;
     let currentHoveredBlock: HTMLElement | null = null;
@@ -130,6 +306,8 @@
     let currentDragSelectedText: string = "";
 
     let isInViewport = $state(false);
+    // One value for both modes: turning one off keeps the observer, and so the other mode's button.
+    let isAnyModeEnabled = $derived(blockEditEnabled || dragEditEnabled);
     let isBlockActive = $derived(blockEditEnabled && isInViewport);
     let isDragActive = $derived(dragEditEnabled && isInViewport);
 
@@ -233,6 +411,7 @@
         blockButtonWrapper.style.display = "flex";
         blockButtonWrapper.style.gap = "4px";
         blockButtonWrapper.style.zIndex = "1000";
+        shownBlockRows.add(blockRow);
     }
 
     function hideBlockButton() {
@@ -240,6 +419,7 @@
             blockButtonWrapper.style.display = "none";
         }
         currentHoveredBlock = null;
+        shownBlockRows.delete(blockRow);
     }
 
     // Show/hide drag edit button
@@ -263,6 +443,7 @@
         dragButtonWrapper.style.display = "flex";
         dragButtonWrapper.style.gap = "4px";
         dragButtonWrapper.style.zIndex = "1000";
+        shownDragRows.add(dragRow);
     }
 
     function hideDragButton() {
@@ -270,6 +451,7 @@
             dragButtonWrapper.style.display = "none";
         }
         currentDragSelectedText = "";
+        shownDragRows.delete(dragRow);
     }
 
     async function getTranslationContextIfNeeded() {
@@ -580,7 +762,7 @@
 
     // Viewport detection (enable block/drag edit when in view)
     $effect(() => {
-        if (!bodyRoot || (!blockEditEnabled && !dragEditEnabled)) return;
+        if (!bodyRoot || !isAnyModeEnabled) return;
 
         const observer = new IntersectionObserver(
             ([entry]) => {
@@ -604,63 +786,37 @@
         };
     });
 
-    // Block hover detection (using elementFromPoint for precise detection)
+    const blockRow: BlockRow = {
+        isEditing: () => isEditing,
+        hideButton: hideBlockButton,
+        pointerAt(x, y, block) {
+            if (isMouseOnBlockButton(x, y)) return;
+            const editable = block && hasTextContent(block) ? block : null;
+            if (currentHoveredBlock && editable !== currentHoveredBlock) {
+                if (isMouseInButtonZone(x, y, currentHoveredBlock)) return;
+            }
+            // Measures nothing while the same block stays hovered.
+            if (editable) showBlockButton(editable);
+            else hideBlockButton();
+        },
+    };
+
+    const dragRow: DragRow = {
+        isEditing: () => isEditing,
+        isBusy: () => isEditing || isConfirmingDelete || matchingState.mode !== null,
+        hideButton: hideDragButton,
+        ownsButton: (target) => !!dragButtonWrapper?.contains(target),
+        showButton(text, rect) {
+            currentDragSelectedText = text;
+            showDragButton(rect);
+        },
+    };
+
+    // Block hover detection
     $effect(() => {
         if (!bodyRoot || !isBlockActive) return;
 
-        let lastMouseX = 0;
-        let lastMouseY = 0;
-        let rafId: number | null = null;
-
-        const handleMove = (e: MouseEvent) => {
-            if (isEditing) return;
-
-            const sel = window.getSelection();
-            if (sel && !sel.isCollapsed) {
-                hideBlockButton();
-                return;
-            }
-
-            lastMouseX = e.clientX;
-            lastMouseY = e.clientY;
-
-            if (rafId !== null) return;
-            rafId = requestAnimationFrame(() => {
-                rafId = null;
-
-                if (isMouseOnBlockButton(lastMouseX, lastMouseY)) {
-                    return;
-                }
-
-                const elementAtPoint = document.elementFromPoint(lastMouseX, lastMouseY);
-                const block = elementAtPoint ? (elementAtPoint.closest(SELECTOR) as HTMLElement | null) : null;
-                if (
-                    block &&
-                    block === currentHoveredBlock &&
-                    block !== bodyRoot &&
-                    bodyRoot.contains(block) &&
-                    blockButtonWrapper?.style.display === "flex" &&
-                    hasTextContent(block)
-                ) {
-                    return;
-                }
-
-                if (currentHoveredBlock) {
-                    if (isMouseInButtonZone(lastMouseX, lastMouseY, currentHoveredBlock)) {
-                        return;
-                    }
-                }
-
-                if (block && block !== bodyRoot && bodyRoot.contains(block) && hasTextContent(block)) {
-                    showBlockButton(block);
-                    return;
-                }
-
-                hideBlockButton();
-            });
-        };
-
-        // mouseleave handler
+        const root = bodyRoot;
         const handleLeave = (e: MouseEvent) => {
             if (isEditing) return;
 
@@ -673,23 +829,12 @@
             hideBlockButton();
         };
 
-        const handleScroll = () => {
-            if (isEditing) return;
-            hideBlockButton();
-        };
-
-        // Listen at document level to include button area
-        document.addEventListener("mousemove", handleMove);
-        bodyRoot.addEventListener("mouseleave", handleLeave);
-        document.addEventListener("scroll", handleScroll, true);
+        root.addEventListener("mouseleave", handleLeave);
+        const unregister = register(blockRows, root, blockRow);
 
         return () => {
-            document.removeEventListener("mousemove", handleMove);
-            bodyRoot.removeEventListener("mouseleave", handleLeave);
-            document.removeEventListener("scroll", handleScroll, true);
-            if (rafId !== null) {
-                cancelAnimationFrame(rafId);
-            }
+            root.removeEventListener("mouseleave", handleLeave);
+            unregister();
         };
     });
 
@@ -697,72 +842,7 @@
     $effect(() => {
         if (!bodyRoot || !isDragActive) return;
 
-        let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-        const handleSelectionChange = () => {
-            if (isEditing || isConfirmingDelete || matchingState.mode) return;
-
-            // Debounce: wait for selection to stabilize
-            if (debounceTimer) clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(() => {
-                const sel = window.getSelection();
-                if (!sel || sel.isCollapsed || !sel.toString().trim()) {
-                    hideDragButton();
-                    return;
-                }
-
-                // Check if selection is within bodyRoot
-                const range = sel.getRangeAt(0);
-                const ancestor = range.commonAncestorContainer;
-                const ancestorEl =
-                    ancestor.nodeType === Node.ELEMENT_NODE ? (ancestor as HTMLElement) : ancestor.parentElement;
-
-                if (!ancestorEl || !bodyRoot.contains(ancestorEl)) {
-                    hideDragButton();
-                    return;
-                }
-
-                // Position button based on selection bounds
-                const rect = range.getBoundingClientRect();
-                if (rect.width === 0 && rect.height === 0) {
-                    hideDragButton();
-                    return;
-                }
-
-                // Check selection text length
-                const selectedText = sel.toString();
-                if (selectedText.length < MIN_DRAG_SELECTION_LENGTH) {
-                    hideDragButton();
-                    return;
-                }
-
-                // Save selected text and show button
-                currentDragSelectedText = selectedText;
-                showDragButton(rect);
-            }, 150);
-        };
-
-        const handleDragScroll = () => {
-            if (isEditing) return;
-            hideDragButton();
-        };
-
-        const handleMouseDown = (e: MouseEvent) => {
-            if (isEditing || isConfirmingDelete || matchingState.mode) return;
-            if (dragButtonWrapper && dragButtonWrapper.contains(e.target as Node)) return;
-            hideDragButton();
-        };
-
-        document.addEventListener("selectionchange", handleSelectionChange);
-        document.addEventListener("scroll", handleDragScroll, true);
-        document.addEventListener("mousedown", handleMouseDown);
-
-        return () => {
-            document.removeEventListener("selectionchange", handleSelectionChange);
-            document.removeEventListener("scroll", handleDragScroll, true);
-            document.removeEventListener("mousedown", handleMouseDown);
-            if (debounceTimer) clearTimeout(debounceTimer);
-        };
+        return register(dragRows, bodyRoot, dragRow);
     });
 
     // Cleanup on component unmount
