@@ -60,7 +60,7 @@ function switchTo(label: string) {
     flushSync();
 }
 
-it("hides groups in the mobile list, grid and list and keeps restore and permanent delete in trash", () => {
+it("hides groups in the mobile list, grid and list and offers only restore and permanent delete in trash", () => {
     installFlatDatabase({
         characters: [
             { chaId: "solo", type: "character", name: "Solo actor" },
@@ -86,6 +86,13 @@ it("hides groups in the mobile list, grid and list and keeps restore and permane
     expect(headings()).toEqual(["Solo actor"]);
     switchTo(language.trash);
     expect(headings()).toEqual(["Trashed cast", "Trashed actor"]);
+    const trashedPictures = target.querySelectorAll<HTMLElement>(".ico");
+    expect(trashedPictures).toHaveLength(2);
+    vi.mocked(changeChar).mockClear();
+    for (const picture of trashedPictures) picture.click();
+    expect(changeChar).not.toHaveBeenCalled();
+    expect(restoreChar).not.toHaveBeenCalled();
+    expect(removeChar).not.toHaveBeenCalled();
     for (const action of target.querySelector("h4")!.parentElement!.querySelectorAll("button")) action.click();
     expect(restoreChar).toHaveBeenCalledWith("trash");
     expect(removeChar).toHaveBeenCalledWith("trash", "Trashed cast", "permanent");

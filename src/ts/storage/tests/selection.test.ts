@@ -1,22 +1,28 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The per-client selection store (`selection.svelte.ts`). It is browser state, never sent to the
 // server: `sessionStorage` holds this tab's choice (read first), `localStorage` the browser's last
 // choice (the start of a new tab). Storage that is missing, throws, or holds junk must never break
 // the app: the selection then starts empty and is resolved against the collections
 // (`reconcileSelection`). The stored shape holds the prompt preset, the model preset, the persona,
-// and the lorebook page.
+// and the lorebook page. The last block checks the tab's selected character against the trash.
+
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import {
+    canSelectCharacter,
     loadSelection,
     persistSelection,
+    selectCharacter,
     selection,
     selectLoreBookPage,
     selectModelPreset,
     selectPersona,
     selectPreset,
+    setChatOpen,
 } from "../selection.svelte";
 
 const KEY = "risu-selection";
@@ -282,5 +288,64 @@ describe("persistSelection", () => {
                 persistSelection({ presetId: "imported", modelPresetId: "imported-m", personaId: "imported-p" }),
             ).not.toThrow();
         });
+    });
+});
+
+describe("a character in the trash", () => {
+    const active = { chaId: "active", type: "character", name: "Active" };
+    const restored = { chaId: "binned", type: "character", name: "Binned" };
+    const trashed = { ...restored, trashTime: 1_700_000_000_000 };
+
+    let characters: typeof import("../../characters");
+    let chats: typeof import("../chatStore.svelte");
+    let records: typeof import("../records.svelte");
+    let fixture: typeof import("./installFlatDatabase");
+
+    // Loaded here so that the tests above run without the character and chat modules.
+    beforeAll(async () => {
+        characters = await import("../../characters");
+        chats = await import("../chatStore.svelte");
+        records = await import("../records.svelte");
+        fixture = await import("./installFlatDatabase");
+    }, 60_000);
+
+    beforeEach(() => {
+        fixture.installFlatDatabaseWithChats({ characters: [{ ...active }, { ...trashed }] });
+        selectCharacter("active");
+    });
+
+    afterEach(() => {
+        selectCharacter(null);
+        records.resetRecords();
+    });
+
+    it("cannot be selected until it is restored", () => {
+        expect(selection.characterId).toBe("active");
+        expect(canSelectCharacter("binned")).toBe(false);
+        selectCharacter("binned");
+        expect(selection.characterId).toBeNull();
+
+        records.applyRawCharacter("binned", { ...restored });
+        expect(canSelectCharacter("binned")).toBe(true);
+        selectCharacter("binned");
+        expect(selection.characterId).toBe("binned");
+    });
+
+    it("stops being the selected character when its record arrives trashed", () => {
+        setChatOpen(true);
+        records.applyRawCharacter("active", { ...active, trashTime: trashed.trashTime });
+        expect(selection).toMatchObject({ characterId: null, chatOpen: false });
+    });
+
+    it("is not opened and gets no chat until it is restored", async () => {
+        setChatOpen(true);
+        await characters.changeChar("binned");
+        expect(selection).toMatchObject({ characterId: "active", chatOpen: true });
+        expect(chats.chatList("binned")).toEqual([]);
+
+        records.applyRawCharacter("binned", { ...restored });
+        await characters.changeChar("binned");
+        expect(selection.characterId).toBe("binned");
+        expect(chats.chatList("binned").map((chat) => chat.name)).toEqual(["Chat 1"]);
     });
 });

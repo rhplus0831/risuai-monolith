@@ -1,5 +1,6 @@
 import { untrack } from "svelte";
 import { writable } from "svelte/store";
+import { isValidCharacterTrashTime } from "../../../shared/characters.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import { characterData, characterIndex, setCharacterMembershipHook } from "./records.svelte";
 
@@ -9,7 +10,9 @@ import { characterData, characterIndex, setCharacterMembershipHook } from "./rec
  * storage failures are ignored. `src/ts/storage/settingsViews.svelte.ts` resolves ids against the
  * current records, and `src/ts/router/router.svelte.ts` handles character/chat URLs. Membership
  * notifications from `src/ts/storage/records.svelte.ts` return to home when the selected character
- * disappears or becomes an archived group, without dispatching the explicit selection listeners.
+ * can no longer be opened (`canSelectCharacter`), without dispatching the explicit selection listeners.
+ * They follow list membership changes, whole-record installs, and `type` changes, not a write of
+ * `trashTime` alone: the trash action deselects the character itself (`removeChar`).
  */
 
 /**
@@ -32,8 +35,8 @@ export interface Selection {
     loreBookPage: number;
     /**
      * The selected character's `chaId`, `null` for home. Per tab and never stored here: the URL holds it,
-     * so a reload restores it (the router, `router/router.svelte.ts`). It always names a character in
-     * the list that the tab can open.
+     * so a reload restores it (the router, `router/router.svelte.ts`). It is only ever set to a character
+     * in the list that the tab can open (`canSelectCharacter`).
      */
     characterId: string | null;
     /**
@@ -159,13 +162,15 @@ export function onCharacterSelectionChanged(listener: () => void): () => void {
     };
 }
 
-/** Whether this id names a stored character the tab can open. */
+/** Whether this id names a stored character the tab can open: not an archived group and not in the trash. */
 export function canSelectCharacter(chaId: string): boolean {
     const index = characterIndex(chaId);
-    return index !== -1 && !isArchivedGroup(characterData()[index]);
+    if (index === -1) return false;
+    const character = characterData()[index];
+    return !isArchivedGroup(character) && !isValidCharacterTrashTime(character?.trashTime);
 }
 
-/** Selects the character with `chaId`; a missing or archived character selects home. */
+/** Selects the character with `chaId`; a missing, archived or trashed character selects home. */
 export function selectCharacter(chaId: string | null) {
     untrack(() => {
         const id = chaId !== null && canSelectCharacter(chaId) ? chaId : null;

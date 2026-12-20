@@ -15,6 +15,7 @@ const deps = vi.hoisted(() => ({
     getInlayAssetBlob: vi.fn<Inlays["getInlayAssetBlob"]>(),
     removeInlayAsset: vi.fn<Inlays["removeInlayAsset"]>(),
     alertConfirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
+    alertError: vi.fn<typeof import("src/ts/alert").alertError>(),
 }));
 
 vi.mock("src/ts/process/files/inlays", async () =>
@@ -29,7 +30,10 @@ vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({ holdFileSrc: deps.holdFileSrc }),
 );
 vi.mock("src/ts/alert", async () =>
-    (await import("src/ts/tests/alertMock")).createAlertMock({ alertConfirm: deps.alertConfirm }),
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertConfirm: deps.alertConfirm,
+        alertError: deps.alertError,
+    }),
 );
 
 import PlaygroundInlayExplorer from "./PlaygroundInlayExplorer.svelte";
@@ -272,6 +276,98 @@ describe("inlay card media previews", () => {
         flushSync();
         expect(target.querySelector("audio")).toBeNull();
         expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:preview-1");
+    });
+});
+
+describe("inlay deletion", () => {
+    const sounds = ["one", "two", "three"];
+
+    /** Runs the pending promise steps of a deletion whose mocks have all been answered. */
+    async function settle() {
+        for (let i = 0; i < 10; i++) await tick();
+        flushSync();
+    }
+
+    beforeEach(async () => {
+        deps.listInlayAssets.mockResolvedValue(
+            sounds.map((name): [string, InlayResource] => [name, { ...audio, name }]),
+        );
+        await openExplorer();
+    });
+
+    const listed = () => [...target.querySelectorAll("p[title]")].map((name) => name.textContent);
+    const card = (name: string) => target.querySelector(`p[title="${name}"]`)!.closest<HTMLElement>(".border")!;
+    const checkbox = (name: string) => card(name).querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const checkboxes = () => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    const deletedIds = () => deps.removeInlayAsset.mock.calls.map(([assetId]) => assetId);
+    const headerButtons = () => [...target.querySelectorAll<HTMLButtonElement>("header button")];
+
+    function click(element: HTMLElement) {
+        element.click();
+        flushSync();
+    }
+    const clickIn = (name: string, label: string) =>
+        click([...card(name).querySelectorAll("button")].find((button) => button.textContent.trim() === label)!);
+    const clickDeleteSelected = () => click(buttons(language.playground.inlayDeleteSelected)[0]);
+
+    it("deletes the inlays selected when the confirmation opened and locks the selection meanwhile", async () => {
+        const confirmation = deferred<boolean>();
+        deps.alertConfirm.mockReturnValue(confirmation.promise);
+        const deletions = { one: deferred<void>(), two: deferred<void>() };
+        deps.removeInlayAsset.mockImplementation((assetId) => deletions[assetId as keyof typeof deletions].promise);
+        click(checkbox("one"));
+        click(checkbox("two"));
+        clickDeleteSelected();
+
+        click(checkbox("two"));
+        click(checkbox("three"));
+        expect(sounds.map((name) => checkbox(name).checked)).toEqual([true, false, true]);
+        confirmation.resolve(true);
+        await settle();
+
+        expect(headerButtons()).toHaveLength(2);
+        expect([...headerButtons(), ...checkboxes()].map((control) => control.disabled)).toEqual(Array(5).fill(true));
+        click(checkbox("three"));
+        deletions.one.resolve();
+        await settle();
+        expect(listed()).toEqual(["two", "three"]);
+        deletions.two.resolve();
+        await settle();
+
+        expect(deletedIds()).toEqual(["one", "two"]);
+        expect(listed()).toEqual(["three"]);
+        expect([...headerButtons(), ...checkboxes()].map((control) => control.disabled)).toEqual(Array(3).fill(false));
+    });
+
+    it("reports a failed deletion in a batch, keeps that inlay and its preview, and deletes the rest", async () => {
+        const failure = new Error("two is locked");
+        deps.removeInlayAsset.mockImplementation(async (assetId) => {
+            if (assetId === "two") throw failure;
+        });
+        clickIn("two", language.preview);
+        click(buttons(language.playground.inlaySelectAll)[0]);
+        clickDeleteSelected();
+        await settle();
+
+        expect(deps.alertError).toHaveBeenCalledExactlyOnceWith(failure);
+        expect(deletedIds()).toEqual(sounds);
+        expect(listed()).toEqual(["two"]);
+        await resolvePreview();
+        expect(card("two").querySelector("audio")?.getAttribute("src")).toBe("blob:preview-1");
+        expect(revokeObjectURL).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed single deletion and still loads the preview of the kept inlay", async () => {
+        const failure = new Error("two is locked");
+        deps.removeInlayAsset.mockRejectedValue(failure);
+        clickIn("two", language.playground.inlayDelete);
+        await settle();
+
+        expect(deps.alertError).toHaveBeenCalledExactlyOnceWith(failure);
+        expect(listed()).toEqual(sounds);
+        clickIn("two", language.preview);
+        await resolvePreview();
+        expect(card("two").querySelector("audio")?.getAttribute("src")).toBe("blob:preview-1");
     });
 });
 

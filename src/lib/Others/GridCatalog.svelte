@@ -41,8 +41,8 @@
 
     /**
      * The character catalog: the simple (mobile) list, the grid, the list, and the trash, searched by name. Trashed
-     * characters show only in the trash view, which restores them (`restoreChar`) or deletes them for good; the list
-     * view's delete is the soft one (`removeChar`, `trashTime`).
+     * characters show only in the trash view, which restores them (`restoreChar`) or deletes them for good but does not
+     * open them; the list view's delete is the soft one (`removeChar`, `trashTime`).
      */
 
     interface Props {
@@ -333,12 +333,7 @@
                 <div class="flex p-2 border border-darkborderc rounded-md mb-2">
                     <LazyCharImage path={char.image} type="css" thumb={256} class="shrink-0">
                         {#snippet children(image)}
-                            <BarIcon
-                                onClick={() => {
-                                    changeChar(char.chaId);
-                                }}
-                                additionalStyle={image}
-                            ></BarIcon>
+                            <BarIcon additionalStyle={image}></BarIcon>
                         {/snippet}
                     </LazyCharImage>
                     <div class="flex-1 flex flex-col ml-2">

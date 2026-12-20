@@ -5,6 +5,7 @@ import { writable } from "svelte/store";
 import escapeRegExp from "lodash/escapeRegExp";
 import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
 import { plainClone } from "../../shared/presets.ts";
+import { isValidCharacterTrashTime } from "../../shared/characters.ts";
 import { normalizeIdList } from "../../shared/ids.ts";
 import { withoutCandidateCheckpoints } from "../../shared/rerollCandidates.ts";
 import { expandLegacyHypa } from "../../shared/legacyHypa.ts";
@@ -1182,7 +1183,8 @@ export async function addCharacter(
 }
 
 /**
- * Selects `chaId`, first making sure it has a chat (`ensureChat`). An archived group cannot be opened.
+ * Selects `chaId`, first making sure it has a chat (`ensureChat`). An archived group or a trashed
+ * character cannot be opened: the call does nothing. An unknown id selects home.
  */
 export async function changeChar(
     chaId: string,
@@ -1191,7 +1193,7 @@ export async function changeChar(
     } = {},
 ) {
     const character = characterRecord(chaId);
-    if (isArchivedGroup(character)) return;
+    if (isArchivedGroup(character) || isValidCharacterTrashTime(character?.trashTime)) return;
     arg.reseter?.();
     // A selection only makes sure the character has a chat and shows it. Last-chatted time comes
     // from the chats; defaults come from creation and the server.

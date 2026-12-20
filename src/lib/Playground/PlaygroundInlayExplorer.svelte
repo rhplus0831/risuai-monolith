@@ -3,7 +3,7 @@
     import { SvelteSet } from "svelte/reactivity";
 
     import { language } from "src/lang";
-    import { alertConfirm } from "src/ts/alert";
+    import { alertConfirm, alertError } from "src/ts/alert";
     import { getInlayAssetBlob, getInlayMedia, listInlayAssets, removeInlayAsset } from "src/ts/process/files/inlays";
     import type { InlayResource } from "../../../shared/resources.ts";
     import Button from "../UI/GUI/Button.svelte";
@@ -14,8 +14,11 @@
      * Browses and deletes inlays through `src/ts/process/files/inlays.ts`.
      * `listInlayAssets` reads server metadata without media bytes. Image cards use
      * the current asset key from `getInlayMedia` and hold a lazy thumbnail near the viewport.
-     * Audio and video load only on Preview. Deletion and destruction revoke their
-     * object URLs and keep pending loads from creating a new one.
+     * Audio and video load only on Preview. A successful deletion and destruction revoke
+     * their object URLs and keep pending loads from creating a new one.
+     * Batch deletion takes the ids selected when the confirmation opens, and selection
+     * controls are disabled while it runs. A failed deletion shows an error and leaves
+     * its inlay listed, selected and previewable.
      * Sizes use metadata `size`, falling back to text length and then zero.
      * Mounted by `src/lib/Playground/PlaygroundMenu.svelte` for `PlaygroundStore` id 14.
      */
@@ -29,10 +32,13 @@
     // For revoking
     let previewURLs = $state<Map<string, string>>(new Map());
     let destroyed = false;
+    // Ids whose deletion succeeded.
     const removedIds = new Set<string>();
     let selection = $state<Set<string>>(new SvelteSet());
     // Audio and video cards whose Preview was clicked; their blobs are read only then.
     const loadedMediaIds = new SvelteSet<string>();
+    // A confirmed batch deletion is running.
+    let deleting = $state(false);
 
     const displayedAssets = $derived(allAssets.slice(0, displayCount));
     const hasMore = $derived(displayCount < allAssets.length);
@@ -67,12 +73,15 @@
         selection.clear();
     };
 
-    const deleteAsset = async (id: string, name: string) => {
-        if (!(await alertConfirm(language.playground.inlayDeleteConfirm.replace("{name}", name)))) {
+    /** Deletes one inlay and drops its card; a failure shows an error and changes nothing else. */
+    const removeAsset = async (id: string) => {
+        try {
+            await removeInlayAsset(id);
+        } catch (error) {
+            alertError(error instanceof Error ? error : String(error));
             return;
         }
         removedIds.add(id);
-        await removeInlayAsset(id);
         if (previewURLs.has(id)) {
             URL.revokeObjectURL(previewURLs.get(id)!);
             previewURLs.delete(id);
@@ -82,26 +91,31 @@
         allAssets = allAssets.filter(([assetId]) => assetId !== id);
     };
 
+    const deleteAsset = async (id: string, name: string) => {
+        if (!(await alertConfirm(language.playground.inlayDeleteConfirm.replace("{name}", name)))) {
+            return;
+        }
+        await removeAsset(id);
+    };
+
     const deleteSelected = async () => {
-        if (selection.size === 0) return;
+        if (deleting || selection.size === 0) return;
+        const targets = [...selection];
         if (
             !(await alertConfirm(
-                language.playground.inlayDeleteMultipleConfirm.replace("{count}", selection.size.toString()),
+                language.playground.inlayDeleteMultipleConfirm.replace("{count}", targets.length.toString()),
             ))
         ) {
             return;
         }
-        for (const id of selection) {
-            removedIds.add(id);
-            await removeInlayAsset(id);
-            if (previewURLs.has(id)) {
-                URL.revokeObjectURL(previewURLs.get(id)!);
-                previewURLs.delete(id);
+        deleting = true;
+        try {
+            for (const id of targets) {
+                await removeAsset(id);
             }
-            loadedMediaIds.delete(id);
+        } finally {
+            deleting = false;
         }
-        allAssets = allAssets.filter(([assetId]) => !selection.has(assetId));
-        selection.clear();
     };
 
     const formatSize = (bytes: number) => {
@@ -177,14 +191,16 @@
     {#if allAssets.length > 0}
         <div class="flex gap-2 ml-auto">
             {#if hasSelection}
-                <Button onclick={deleteSelected} styled="danger" size="sm"
+                <Button onclick={deleteSelected} disabled={deleting} styled="danger" size="sm"
                     >{language.playground.inlayDeleteSelected}</Button
                 >
-                <Button onclick={deselectAll} styled="primary" size="sm"
+                <Button onclick={deselectAll} disabled={deleting} styled="primary" size="sm"
                     >{language.playground.inlayDeselectAll} ({selection.size})</Button
                 >
             {:else}
-                <Button onclick={selectAll} styled="primary" size="sm">{language.playground.inlaySelectAll}</Button>
+                <Button onclick={selectAll} disabled={deleting} styled="primary" size="sm"
+                    >{language.playground.inlaySelectAll}</Button
+                >
             {/if}
         </div>
     {/if}
@@ -200,7 +216,13 @@
         {#each displayedAssets as [id, asset] (id)}
             <div class="border border-darkborderc rounded-lg p-4 bg-darkbg">
                 <div class="flex items-center gap-2 mb-3">
-                    <CheckInput check={selection.has(id)} hiddenName margin={false} onChange={() => toggleSelect(id)} />
+                    <CheckInput
+                        check={selection.has(id)}
+                        disabled={deleting}
+                        hiddenName
+                        margin={false}
+                        onChange={() => toggleSelect(id)}
+                    />
                     <span class="px-2 py-1 text-xs rounded bg-darkbutton text-textcolor2">
                         {asset.type}
                     </span>
