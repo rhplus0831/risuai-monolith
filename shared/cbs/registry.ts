@@ -2345,14 +2345,18 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "codeblock",
         callback: (str, matcherArg, args, vars) => {
-            let code = args[args.length - 1]
-                .replace(/\"/g, "&quot;")
-                .replace(/\'/g, "&#39;")
-                .replace(/</g, "&lt;")
-                .replace(/>/g, "&gt;");
+            let code = args[args.length - 1];
+            if (args.length > 1) {
+                // The display decodes this body back to the code. An `&` that already spells one of the four
+                // entities written below is escaped first, so literal entity text survives the round trip.
+                code = code.replace(/&(?=(?:amp;)*(?:lt|gt|quot|#39);)/g, "&amp;");
+            }
+            code = code.replace(/\"/g, "&quot;").replace(/\'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
             if (args.length > 1) {
-                return `<pre-hljs-placeholder lang="${args[0]}">` + code + "</pre-hljs-placeholder>";
+                // A language that would end the attribute or change under Markdown (quotes, `$$`) is no language.
+                const lang = args[0] === "" || /["<>“”‘’$\r\n]/.test(args[0]) ? "none" : args[0];
+                return `<pre-hljs-placeholder lang="${lang}">` + code + "</pre-hljs-placeholder>";
             }
 
             return `<pre><code>${code}</code></pre>`;

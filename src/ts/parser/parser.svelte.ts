@@ -318,6 +318,8 @@ function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderM
 /**
  * `renderMarkdown` with fenced code highlighted by highlight.js, each language loaded on first use; an unknown
  * language is escaped plain code, `risuerror` an error box, and a block that fails to highlight stays a placeholder.
+ * The body of a `{{codeblock::lang::code}}` placeholder skips Markdown (`renderCarryingCode`) and shows its code
+ * escaped once, as plain code when highlighting fails.
  * Checks the render signal before each fence and after each language import; cancellation propagates to the caller.
  */
 const fenceHighlights = new Map<string, string>();
@@ -345,20 +347,111 @@ function* markedBodies(text: string, opening: RegExp, closing: string, minBodyLe
     }
 }
 
+const HLJS_CLOSING = "</pre-hljs-placeholder>";
+const hljsOpening = () => /<pre-hljs-placeholder lang="([^"\r\n]+)">/g;
+const CARRIED_RENDER_ATTEMPTS = 3;
+
+/** A `{{codeblock::lang::code}}` placeholder of the Markdown source, `body` as the registry escaped the code. */
+type CarriedCode = { id: string; from: number; to: number; lang: string; body: string };
+
+const codeBodyEntities: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'" };
+/**
+ * The code of a `codeblock` body: the registry's escapes undone in one pass, so entity text in the code stays text,
+ * then the private-use escapes. U+E9BC and U+E9BD become `<` and `>` here, where `risuUnescape` would make entities
+ * that the block escapes again.
+ */
+function decodeCodeBody(body: string) {
+    const code = body
+        .replace(
+            /&(?:(amp;)(?=(?:amp;)*(?:lt|gt|quot|#39);)|(lt|gt|quot|#39);)/g,
+            (_, amp: string | undefined, entity: string) => (amp ? "&" : codeBodyEntities[entity]),
+        )
+        .replace(/[\uE9bc\uE9bd]/g, (escaped) => (escaped === "\uE9bc" ? "<" : ">"));
+    return risuUnescape(code);
+}
+
+/** The opener nearest a closing tag owns it: an earlier one is literal text, such as a tag named in inline code. */
+function findCodePlaceholders(data: string, prefix: string) {
+    const found: CarriedCode[] = [];
+    const nested = hljsOpening();
+    for (const { match, body, end } of markedBodies(data, hljsOpening(), HLJS_CLOSING)) {
+        const bodyAt = end - HLJS_CLOSING.length - body.length;
+        let lang = match[1];
+        let from = match.index;
+        let bodyFrom = 0;
+        nested.lastIndex = 0;
+        for (let inner; (inner = nested.exec(body));) {
+            lang = inner[1];
+            from = bodyAt + inner.index;
+            bodyFrom = nested.lastIndex;
+        }
+        found.push({ id: prefix + found.length, from, to: end, lang, body: body.slice(bodyFrom) });
+    }
+    return found;
+}
+
+/**
+ * `renderMarkdown` for highlighting, with each `{{codeblock::lang::code}}` body, evaluated now or stored earlier,
+ * kept out of Markdown: KaTeX, quote conversion, `breaks`, emphasis and block parsing would rewrite the code. The
+ * source carries an empty placeholder whose `lang` is an id absent from the text, and `carried` maps the id to the
+ * block. A carried placeholder that does not come out as an element of its own was literal text (inside a fence,
+ * inline code or a formula): the source is rendered again with it as written, a bounded number of times, then with
+ * nothing carried. So no id reaches the output.
+ */
+function renderCarryingCode(data: string, metadata?: MarkdownRenderMetadata) {
+    const carried = new Map<string, CarriedCode>();
+    if (!data.includes(HLJS_CLOSING)) return { rendered: renderMarkdown(mdHighlight, data, metadata), carried };
+    let prefix: string;
+    do {
+        prefix = `c${Math.random().toString(36).slice(2)}-`;
+    } while (data.includes(prefix));
+    let keep = findCodePlaceholders(data, prefix);
+    for (let attempt = 0; keep.length > 0 && attempt < CARRIED_RENDER_ATTEMPTS; attempt++) {
+        let source = "";
+        let from = 0;
+        for (const block of keep) {
+            source += data.slice(from, block.from) + `<pre-hljs-placeholder lang="${block.id}">` + HLJS_CLOSING;
+            from = block.to;
+        }
+        const rendered = renderMarkdown(mdHighlight, source + data.slice(from), metadata);
+        const ids = new Set(keep.map((block) => block.id));
+        const live = new Set<string>();
+        let shown = 0;
+        for (const { match, body } of markedBodies(rendered, hljsOpening(), HLJS_CLOSING)) {
+            if (body === "" && ids.has(match[1])) {
+                live.add(match[1]);
+                shown++;
+            }
+        }
+        let traces = 0;
+        for (let at = rendered.indexOf(prefix); at !== -1; at = rendered.indexOf(prefix, at + prefix.length)) traces++;
+        if (live.size === keep.length && shown === traces) {
+            for (const block of keep) carried.set(block.id, block);
+            return { rendered, carried };
+        }
+        keep = live.size === keep.length ? [] : keep.filter((block) => live.has(block.id));
+    }
+    return { rendered: renderMarkdown(mdHighlight, data, metadata), carried };
+}
+
 async function renderHighlightableMarkdown(data: string, signal?: AbortSignal, metadata?: MarkdownRenderMetadata) {
     const math = loadMath(data);
     if (math) await math;
     if (metadata && data.includes("$$") && !katex) metadata.reusable = false;
     signal?.throwIfAborted();
-    const rendered = renderMarkdown(mdHighlight, data, metadata);
-    const opening = /<pre-hljs-placeholder lang="([^"\r\n]+)">/g;
+    const { rendered, carried } = renderCarryingCode(data, metadata);
+    const opening = hljsOpening();
     const replacements = new Map<string, string>();
     let output = "";
     let from = 0;
-    for (const { match, body: code, end } of markedBodies(rendered, opening, "</pre-hljs-placeholder>")) {
+    for (const { match, body, end } of markedBodies(rendered, opening, HLJS_CLOSING)) {
         output += rendered.slice(from, match.index);
         from = end;
-        const placeholder = rendered.slice(match.index, end);
+        const block = carried.get(match[1]);
+        // A carried block is keyed by its language and body, never by its id; no placeholder text starts with NUL.
+        const placeholder = block
+            ? `\0${block.lang.length}\0${block.lang}${block.body}`
+            : rendered.slice(match.index, end);
         const key = language.error + "\0" + placeholder;
         const cached = replacements.get(placeholder) ?? fenceHighlights.get(key);
         if (cached !== undefined) {
@@ -366,10 +459,11 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal, m
             continue;
         }
         signal?.throwIfAborted();
+        const code = block ? decodeCodeBody(block.body) : body;
         try {
             const hljs = await loadHighlight();
             signal?.throwIfAborted();
-            let lang = match[1];
+            let lang = block ? block.lang : match[1];
             //import language if not already loaded
             //we do not refactor this to a function because we want to keep vite to only import the languages that are needed
             let languageModule: typeof import("highlight.js/lib/languages/*") | null = null;
@@ -559,7 +653,8 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal, m
         } catch (error) {
             if (signal?.aborted) throw error;
             if (metadata) metadata.reusable = false;
-            replacements.set(placeholder, placeholder);
+            // The sanitizer would empty a carried placeholder, so it falls back to its plain code.
+            replacements.set(placeholder, block ? `<pre><code>${md.utils.escapeHtml(code)}</code></pre>` : placeholder);
         }
         output += replacements.get(placeholder)!;
     }

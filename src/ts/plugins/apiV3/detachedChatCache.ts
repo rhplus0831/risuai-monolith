@@ -47,6 +47,7 @@ export type DetachedChatReadHit = DetachedChatCacheHit & { data: Chat; projectio
 
 const MAX_BYTES = 67_108_864;
 const IDLE_MS = 5 * 60_000;
+const PROJECTION_READ_CONCURRENCY = 4;
 const entries = new Map<string, Entry>();
 let bytes = 0;
 let epoch: string | undefined;
@@ -209,6 +210,7 @@ function replaceProjection(ref: ChatRef, hit: DetachedChatReadHit, value: Sealed
 /**
  * Read-path lookup, separate from setter matching. Every reuse of a structured non-HypaV3 body
  * checks batched memory revisions, with no loaded-chat window or shared held-chat refresh state.
+ * Changed projections are read at most four at once, all under the one deadline.
  * Refusals, deadlines and failed fences miss, leaving the caller to read the whole chat again.
  */
 export async function cachedDetachedChatsForRead(
@@ -238,37 +240,52 @@ export async function cachedDetachedChatsForRead(
                     signal,
                 );
                 if (signal.aborted || answer.outcome !== "ok") continue;
-                for (const [index, { ref, hit }] of asked.entries()) {
-                    if (signal.aborted) break;
-                    if (!detachedChatReadHitCurrent(ref, hit) || entries.get(keyOf(ref)) !== hit.entry) continue;
-                    const revision = answer.value.revisions[index];
-                    const held = sealedHypaV3DataRevision(hit.projection.value);
-                    if (revision === null) {
-                        if (!hit.entry.underlyingKnown) continue;
-                        if (hit.projection.value && !replaceProjection(ref, hit, null)) continue;
-                    } else if (revision !== held) {
-                        const projection = await readStructuredMemoryProjection(ref, signal);
-                        if (signal.aborted || projection.outcome !== "ok") continue;
-                        const value = projection.value.hypaV3Data;
-                        const token = parseRevisionToken(sealedHypaV3DataRevision(value));
-                        const chat = parseRevisionToken(hit.entry.revision);
-                        const heldToken = parseRevisionToken(held);
-                        if (
-                            !sealedHypaV3DataIntact(value) ||
-                            !token ||
-                            !chat ||
-                            token.epoch !== chat.epoch ||
-                            token.seq !== chat.seq ||
-                            (heldToken?.epoch === token.epoch &&
-                                heldToken.seq === token.seq &&
-                                token.revision <= heldToken.revision) ||
-                            chatMemoryAlgorithm(chatEntry(ref)) !== STRUCTURED_MEMORY_ALGORITHM ||
-                            !replaceProjection(ref, hit, value)
-                        )
-                            continue;
+                const { revisions } = answer.value;
+                // Each worker takes the next chat in order. A thrown read stops the others from taking more.
+                let next = 0;
+                let failed = false;
+                const refresh = async () => {
+                    try {
+                        while (!failed && next < asked.length) {
+                            if (signal.aborted) break;
+                            const index = next++;
+                            const { ref, hit } = asked[index];
+                            if (!detachedChatReadHitCurrent(ref, hit) || entries.get(keyOf(ref)) !== hit.entry)
+                                continue;
+                            const revision = revisions[index];
+                            const held = sealedHypaV3DataRevision(hit.projection.value);
+                            if (revision === null) {
+                                if (!hit.entry.underlyingKnown) continue;
+                                if (hit.projection.value && !replaceProjection(ref, hit, null)) continue;
+                            } else if (revision !== held) {
+                                const projection = await readStructuredMemoryProjection(ref, signal);
+                                if (signal.aborted || failed || projection.outcome !== "ok") continue;
+                                const value = projection.value.hypaV3Data;
+                                const token = parseRevisionToken(sealedHypaV3DataRevision(value));
+                                const chat = parseRevisionToken(hit.entry.revision);
+                                const heldToken = parseRevisionToken(held);
+                                if (
+                                    !sealedHypaV3DataIntact(value) ||
+                                    !token ||
+                                    !chat ||
+                                    token.epoch !== chat.epoch ||
+                                    token.seq !== chat.seq ||
+                                    (heldToken?.epoch === token.epoch &&
+                                        heldToken.seq === token.seq &&
+                                        token.revision <= heldToken.revision) ||
+                                    chatMemoryAlgorithm(chatEntry(ref)) !== STRUCTURED_MEMORY_ALGORITHM ||
+                                    !replaceProjection(ref, hit, value)
+                                )
+                                    continue;
+                            }
+                            checked.set(ref, readHit(hit));
+                        }
+                    } catch (error) {
+                        failed = true;
+                        throw error;
                     }
-                    checked.set(ref, readHit(hit));
-                }
+                };
+                await Promise.all(Array.from({ length: PROJECTION_READ_CONCURRENCY }, refresh));
             }
             return checked;
         });

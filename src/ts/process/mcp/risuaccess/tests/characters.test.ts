@@ -88,6 +88,19 @@ describe("write tools on a character that is not selected", () => {
         expect(character(other).desc).toBe("other");
     });
 
+    it("the consent prompt shows replacement patterns in the tool and action names as written", async () => {
+        const { call, characterStore } = await boot();
+        const name = "Cash $& $' $$ $1";
+        characterStore.updateCharacter("c", { name });
+        await call("risu-set-character-info", { id: "c", data: { description: "d" } });
+        const { tabRisuAccessHostFor } = await import("../host");
+        await tabRisuAccessHostFor(null).confirm("tool $& $' $$", "act $& $' $$");
+        expect(writer.confirm.mock.calls.map(([message]) => message)).toEqual([
+            `risu-set-character-info wants to "modify character (${name}) information". Allow this?`,
+            `tool $& $' $$ wants to "act $& $' $$". Allow this?`,
+        ]);
+    });
+
     it("the lorebook tools add to an empty globalLore, update one entry, and delete it, each saved by the next cycle", async () => {
         const { call, sync, saved, character } = await boot();
         expect(character("c").globalLore).toEqual([]);

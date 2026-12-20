@@ -122,7 +122,13 @@ export const LLMCacheStorage = localforage.createInstance({
     name: "LLMTranslateCache",
 });
 
-let waitTrans = 0;
+/**
+ * DeepLX requests are sent 3 s apart: the slot of the last request that went on to send, and the slots of the
+ * requests waiting for theirs, in order. A request cancelled before it sends gives its slot back.
+ */
+const DEEPLX_SPACING_MS = 3000;
+let deeplxLastSent = -Infinity;
+const deeplxWaiting: number[] = [];
 
 const MAX_TRANSLATION_WORKERS = 10;
 const acquireTranslationSlot = createTranslationSlots(MAX_TRANSLATION_WORKERS);
@@ -427,6 +433,16 @@ async function translateUnbatchedLines(
 
 const TRANSLATION_PROVIDER_DEADLINE_MS = 60_000;
 
+/** A provider's error payload or unexpected answer as text: a string as it is, anything else as JSON. */
+function providerPayloadText(data: unknown): string {
+    if (typeof data === "string") return data;
+    try {
+        return JSON.stringify(data) ?? String(data);
+    } catch {
+        return "";
+    }
+}
+
 /** Rejects on timeout or caller abort even if the transport returns a failure or keeps waiting after abort. */
 async function fetchTranslationProvider(
     url: string,
@@ -544,27 +560,31 @@ async function translateMain(
         );
 
         if (!f.ok) {
-            return "ERR::DeepL API Error" + (await f.data);
+            return "ERR::DeepL API Error" + providerPayloadText(await f.data);
         }
-        return f.data.translations[0].text;
+        const translated = f.data?.translations?.[0]?.text;
+        if (typeof translated !== "string") {
+            return "ERR::DeepL API Error" + providerPayloadText(f.data);
+        }
+        return translated;
     }
     if (provider.translatorType === "deeplX") {
         arg.signal?.throwIfAborted();
         if (!provider.noWaitForTranslate) {
             // Each request takes the next free slot, 3 s after the one before it.
             const now = Date.now();
-            const slot = Math.max(now, waitTrans);
-            waitTrans = slot + 3000;
+            const lastWaiting = deeplxWaiting[deeplxWaiting.length - 1] ?? -Infinity;
+            const slot = Math.max(now, Math.max(deeplxLastSent, lastWaiting) + DEEPLX_SPACING_MS);
             if (slot > now) {
+                deeplxWaiting.push(slot);
                 try {
                     await sleepAbortable(slot - now, arg.signal);
-                } catch (error) {
-                    if (waitTrans === slot + 3000) {
-                        waitTrans = slot;
-                    }
-                    throw error;
+                    arg.signal?.throwIfAborted();
+                } finally {
+                    deeplxWaiting.splice(deeplxWaiting.indexOf(slot), 1);
                 }
             }
+            deeplxLastSent = slot;
         }
         arg.signal?.throwIfAborted();
 
@@ -585,7 +605,10 @@ async function translateMain(
         );
 
         if (!f.ok) {
-            return "ERR::DeepLX API Error" + (await f.data);
+            return "ERR::DeepLX API Error" + providerPayloadText(await f.data);
+        }
+        if (typeof f.data?.data !== "string") {
+            return "ERR::DeepLX API Error" + providerPayloadText(f.data);
         }
 
         return f.data.data;

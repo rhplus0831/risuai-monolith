@@ -348,3 +348,28 @@ describe("evaluators", () => {
         expect(evaluator.risuChatParser("a {{screenwidth}} b {{char}}")).toBe("a {{screenwidth}} b Sel");
     });
 });
+
+describe("number and code block macros", () => {
+    const parse = (text: string) => createNodeCbsEvaluator(parity.database, { selectedCharID: 0 }).risuChatParser(text);
+
+    it.each(["0.0", "-0", "00", ".0", "0e5"])("a calculation reads %s as zero", (zero) => {
+        expect(parse(`{{? ${zero}+5}} {{? ${zero}=0}} {{calc::7-${zero}}} {{calc::5*${zero}}}`)).toBe("5 1 7 0");
+    });
+
+    it.each([
+        ["ordinary code", "js", "js"],
+        ["a language with a sign in its name", "c#", "c#"],
+        ["an empty language", "", "none"],
+        ["a language holding a straight quote", 'j"s', "none"],
+        ["a language holding an opening angle bracket", "j<s", "none"],
+        ["a language holding a closing angle bracket", "j>s", "none"],
+        ["a language holding a curly double quote", "j“s", "none"],
+        ["a language holding a curly single quote", "j’s", "none"],
+        ["a language holding a dollar sign", "j$s", "none"],
+        ["a language holding a line break", "j\ns", "none"],
+    ])("codeblock answers readable escaped text for %s", (_title, written, lang) => {
+        expect(parse(`{{codeblock::${written}::a < b && "c"}}`)).toBe(
+            `<pre-hljs-placeholder lang="${lang}">a &lt; b && &quot;c&quot;</pre-hljs-placeholder>`,
+        );
+    });
+});

@@ -7,6 +7,11 @@ export type CalcVariables = {
     getGlobalChatVar: (key: string) => string;
 };
 
+/** A token `parseFloat` reads a number from, zero in any spelling (`0.0`, `-0`, `.0`, `0e5`) included. */
+function isNumericToken(token: string) {
+    return !Number.isNaN(parseFloat(token));
+}
+
 function toRPN(expression: string) {
     let outputQueue = "";
     let operatorStack: string[] = [];
@@ -58,7 +63,7 @@ function toRPN(expression: string) {
     }
 
     expression2.forEach((token) => {
-        if (parseFloat(token) || token === "0") {
+        if (isNumericToken(token)) {
             outputQueue += token + " ";
         } else if (operatorsKeys.includes(token)) {
             while (
@@ -86,7 +91,7 @@ function calculateRPN(expression: string) {
     let stack: number[] = [];
 
     expression.split(" ").forEach((token) => {
-        if (parseFloat(token) || token === "0") {
+        if (isNumericToken(token)) {
             stack.push(parseFloat(token));
         } else {
             let [b, a] = [stack.pop()!, stack.pop()!];

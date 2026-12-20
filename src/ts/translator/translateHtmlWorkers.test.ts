@@ -12,6 +12,7 @@ vi.mock("src/ts/process/request/request", async () =>
 );
 
 import { isTransient } from "src/ts/parser/renderErrors";
+import { alertError } from "src/ts/alert";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { auxFetchJson } from "src/ts/network/auxFetch";
 import { globalFetchFromResponse } from "src/ts/tests/globalApiMock";
@@ -587,5 +588,96 @@ describe("rendered provider worker limit", () => {
             { text: "first-line", elapsed: 0 },
             { text: "third-line", elapsed: 3000 },
         ]);
+    });
+});
+
+describe("DeepLX request spacing", () => {
+    /** Records when each text is sent; the dates keep these tests clear of slots other tests reserved. */
+    function recordSends(now: string) {
+        vi.setSystemTime(new Date(now));
+        installTranslationSettings({
+            translatorType: "deeplX",
+            noWaitForTranslate: false,
+            deeplXOptions: { url: "https://deeplx.example", token: "" },
+        });
+        const start = Date.now();
+        const sent: { text: string; at: number }[] = [];
+        vi.mocked(globalFetch).mockImplementation(async (_url, arg) => {
+            const { text } = arg!.body as { text: string };
+            sent.push({ text, at: Date.now() - start });
+            return { ok: true, data: { data: `DX:${text}` }, headers: {}, status: 200 };
+        });
+        return sent;
+    }
+
+    it("gives back every slot of requests cancelled together, so the next one waits only for the last sent", async () => {
+        const sent = recordSends("2031-06-01T00:00:00Z");
+        await observeSent("sent");
+        const cancel = new AbortController();
+        const waiting = ["a", "b", "c"].map((text) => observe(translate(text, false, cancel.signal)));
+        await vi.advanceTimersByTimeAsync(500);
+        cancel.abort(new DOMException("Cancelled", "AbortError"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(waiting.map(({ error }) => error)).toEqual(Array(3).fill(cancel.signal.reason));
+
+        const next = observe(translate("next", false));
+        await vi.advanceTimersByTimeAsync(2_500);
+        expect(next).toEqual({ value: "DX:next" });
+        expect(sent).toEqual([
+            { text: "sent", at: 0 },
+            { text: "next", at: 3_000 },
+        ]);
+    });
+
+    it("keeps sent requests three seconds apart when a request between them is cancelled", async () => {
+        const sent = recordSends("2032-06-01T00:00:00Z");
+        await observeSent("first");
+        const cancel = new AbortController();
+        const cancelled = observe(translate("cancelled", false, cancel.signal));
+        const kept = ["second", "third"].map((text) => observe(translate(text, false)));
+        await vi.advanceTimersByTimeAsync(500);
+        cancel.abort(new DOMException("Cancelled", "AbortError"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(cancelled.error).toBe(cancel.signal.reason);
+        kept.push(observe(translate("fourth", false)));
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(kept).toEqual(["second", "third", "fourth"].map((text) => ({ value: `DX:${text}` })));
+        expect(sent.map(({ text }) => text)).toEqual(["first", "second", "third", "fourth"]);
+        const gaps = sent.slice(1).map(({ at }, index) => at - sent[index].at);
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(3_000);
+    });
+
+    async function observeSent(text: string) {
+        const view = observe(translate(text, false));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(view).toEqual({ value: `DX:${text}` });
+    }
+});
+
+describe("DeepL and DeepLX failures", () => {
+    const failed = { message: "Quota exceeded", code: 456 };
+    it.each([
+        { name: "DeepL", translatorType: "deepl", title: "an object payload", ok: false, data: failed },
+        { name: "DeepLX", translatorType: "deeplX", title: "an object payload", ok: false, data: failed },
+        { name: "DeepL", translatorType: "deepl", title: "no translation", ok: true, data: { translations: [] } },
+        { name: "DeepL", translatorType: "deepl", title: "another shape", ok: true, data: { detail: "maintenance" } },
+        { name: "DeepLX", translatorType: "deeplX", title: "a null translation", ok: true, data: { data: null } },
+        { name: "DeepLX", translatorType: "deeplX", title: "an empty answer", ok: true, data: null },
+    ])("alerts $name's answer as JSON and keeps the source for $title (ok $ok)", async ({ ok, data, ...provider }) => {
+        installTranslationSettings({
+            translatorType: provider.translatorType,
+            noWaitForTranslate: true,
+            deeplOptions: { key: "", freeApi: true },
+            deeplXOptions: { url: "https://deeplx.example", token: "" },
+        });
+        vi.mocked(alertError).mockClear();
+        vi.mocked(globalFetch).mockResolvedValue({ ok, data, headers: {}, status: ok ? 200 : 456 });
+        const source = `Source for ${provider.name} with ${provider.title}`;
+        await expect(translate(source, false)).resolves.toBe(source);
+        expect(alertError).toHaveBeenCalledOnce();
+        const message = String(vi.mocked(alertError).mock.calls[0][0]);
+        expect(message).toMatch(/^ERR::/);
+        expect(message).toContain(JSON.stringify(data));
     });
 });

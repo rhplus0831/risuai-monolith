@@ -411,6 +411,8 @@ async function runRequest(
     force: boolean,
     follow: StoredTranslationFollow | null,
     attempt: StoredTranslationAttempt,
+    /** The forced request after the user agreed to replace a stale edit: the hand edit held when they were asked. */
+    confirmed?: { handEdit: MessageTranslation | undefined },
 ): Promise<boolean> {
     const report = follow ? (message: string) => follow.report(message) : alertError;
     const auxRefusal = auxRequestRefusal();
@@ -466,7 +468,9 @@ async function runRequest(
             return false;
         }
         sourceHash = translationSourceHash(message.data);
-        if (message.translation?.edited) handEdit = { ...message.translation };
+        // An edit that arrived while the question was open is not the one the user answered about.
+        if (confirmed) handEdit = confirmed.handEdit;
+        else if (message.translation?.edited) handEdit = { ...message.translation };
         if (!force && handEdit && handEdit.sourceHash !== sourceHash) {
             const replace = await alertConfirm(language.translationReplaceEdited);
             if (attempt.withdrawn || !replace) return false;
@@ -528,8 +532,13 @@ async function runRequest(
                 return false;
             }
             if (force && saved.translation?.edited && !isEqual(saved.translation, handEdit)) {
-                alertError(language.translationEditPreserved);
-                return false;
+                // The server refuses for an edit of an older text, which this tab may not have held when it
+                // asked. Such an edit arriving since is the one the user agreed to replace.
+                const answered = confirmed && handEdit === undefined && saved.translation.sourceHash !== sourceHash;
+                if (!answered) {
+                    alertError(language.translationEditPreserved);
+                    return false;
+                }
             }
             if (!sameIds(ids, chatDisplayIds(ref))) {
                 alertError(language.chatBinding.mismatch);
@@ -620,7 +629,7 @@ async function runRequest(
                 });
                 const replace = await alertConfirm(language.translationReplaceEdited);
                 if (attempt.withdrawn) return false;
-                if (replace) return runRequest(ref, messageId, true, null, attempt);
+                if (replace) return runRequest(ref, messageId, true, null, attempt, { handEdit });
             }
             if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {

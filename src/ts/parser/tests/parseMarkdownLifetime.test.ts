@@ -10,13 +10,14 @@ vi.mock("src/ts/parser/transformClient", async (importOriginal) => ({
     serverProcessScript: vi.fn(async (_char: unknown, data: string) => ({ data, emoChanged: false })),
 }));
 
+import { language } from "src/lang";
 import { getFileSrc } from "src/ts/globalApi.svelte";
 import * as inlays from "src/ts/process/files/inlays";
 import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import { patchRawCharacter } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { invalidateFileSrcCache, ParseMarkdown } from "../parser.svelte";
+import { invalidateFileSrcCache, ParseMarkdown, risuChatParser, risuChatParserForDisplay } from "../parser.svelte";
 import { isTransient } from "../renderErrors";
 import { serverProcessScript, type CapturedTransform } from "../transformClient";
 
@@ -288,5 +289,97 @@ describe("message tag scans", () => {
         const html = await render(fence + tool + fence + "done");
         const code = "<pre><code>line 1\nline 2\n</code></pre>";
         expect(html.split(code)).toEqual(["", expect.stringContaining("Harbor"), expect.stringContaining("done")]);
+    });
+});
+
+describe("codeblock macro display", () => {
+    /** The rendered message, its text evaluated for display first, as a chat row does. */
+    const show = async (text: string) => {
+        const output = document.createElement("div");
+        output.innerHTML = await ParseMarkdown(risuChatParserForDisplay(text), null, "normal", -1, {}, null);
+        return output;
+    };
+    const blocks = (output: HTMLElement) => [...output.querySelectorAll("pre code")].map((block) => block.textContent);
+
+    it.each<[title: string, lang: string, written: string, shown?: string]>([
+        ["quotes and comparisons", "js", `if (a < b && c > 'd') say("it's", \`e\`);`],
+        ["curly quotes", "none", "“double” ‘single’"],
+        ["line breaks, blank lines and indentation", "js", "  a();\n\n\tb();\n    c();"],
+        ["Markdown syntax", "none", "# a\n- *b* __c__ `d` [e](f)\n> g -- (c) ..."],
+        ["formulas", "none", "$$x^2$$ and $$\n\\frac{1}{2}\n$$"],
+        ["markup that closes the block", "html", "</code></pre></pre-hljs-placeholder><b>x</b>"],
+        ["entity text", "none", "&lt; &amp;lt; &amp; &amp;amp; &gt; &quot; &#39; &copy;"],
+        ["entity text in a highlighted language", "html", "<b>&lt;i&gt; &amp;lt;</b>"],
+        ["a language without highlighting", "c#", 'var a = "b";'],
+        ["an empty language", "", 'a < "b"'],
+        ["an empty body", "js", ""],
+        ["unpaired surrogates", "js", "a\ud800<\udc00 b"],
+        ["a language that would end the tag", 'j"s', 'a < "b"'],
+        ["text escaped by a block", "none", "{{#escape}}{a}(b){{/escape}}", "{a}(b)"],
+        [
+            "text escaped by character macros",
+            "none",
+            '{{displayescapedanglebracketopen}}b{{displayescapedanglebracketclose}} "{{displayescapedcolon}}"',
+            '<b> ":"',
+        ],
+    ])("shows the code as written, evaluated now or stored earlier: %s", async (_title, lang, written, shown) => {
+        const macro = `Before\n\n{{codeblock::${lang}::${written}}}\n\nafter`;
+        for (const text of [macro, risuChatParser(macro)]) {
+            const output = await show(text);
+            expect(blocks(output)).toEqual([shown ?? written]);
+            output.querySelector("pre")!.remove();
+            expect(output.textContent!.trim().split(/\s+/)).toEqual(["Before", "after"]);
+        }
+    });
+
+    it.each([
+        ["inline code", (tag: string) => `Type \`${tag}\` here.`],
+        ["a fence", (tag: string) => `\`\`\`\n${tag}\n\`\`\``],
+    ])("keeps a placeholder tag typed in %s as text, alone and beside a code block", async (_title, quote) => {
+        const tag = '<pre-hljs-placeholder lang="js">a "b" $$c$$</pre-hljs-placeholder>';
+        const codes = (output: HTMLElement) =>
+            [...output.querySelectorAll("code")].map((code) => code.textContent!.trim());
+        expect(codes(await show(quote(tag)))).toEqual([tag]);
+
+        const block = '{{codeblock::js::d < "e"}}';
+        expect(codes(await show(`${quote(tag)}\n\n${block}`))).toEqual([tag, 'd < "e"']);
+        expect(codes(await show(`${block}\n\n${quote(tag)}`))).toEqual(['d < "e"', tag]);
+    });
+
+    it("shows risuerror code as written in an error box, evaluated now or stored earlier", async () => {
+        const code = 'a < b && "c" &lt;';
+        const macro = `{{codeblock::risuerror::${code}}}`;
+        for (const text of [macro, risuChatParser(macro)]) {
+            const output = await show(text);
+            expect(blocks(output)).toEqual([]);
+            // The sanitizer prefixes the class.
+            const boxes = [...output.querySelectorAll(".x-risu-risu-error")];
+            expect(boxes.map((box) => box.textContent)).toEqual([language.error + code]);
+            expect(boxes[0].querySelector("h1")?.textContent).toBe(language.error);
+        }
+    });
+
+    it("shows the plain code when highlight.js cannot be loaded", async () => {
+        vi.doMock("highlight.js/lib/core", () => {
+            throw new Error("Highlighter unavailable");
+        });
+        vi.resetModules();
+        try {
+            const parser = await import("../parser.svelte");
+            (await import("src/ts/storage/tests/installFlatDatabase")).installFlatDatabase({ characters: [] });
+            const output = document.createElement("div");
+            output.innerHTML = await parser.ParseMarkdown(
+                parser.risuChatParser('{{codeblock::js::if (a < b) say("*c*");\n&lt;}}'),
+                null,
+                "normal",
+                -1,
+                {},
+                null,
+            );
+            expect(blocks(output)).toEqual(['if (a < b) say("*c*");\n&lt;']);
+        } finally {
+            vi.doUnmock("highlight.js/lib/core");
+            vi.resetModules();
+        }
     });
 });

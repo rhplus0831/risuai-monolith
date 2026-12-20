@@ -29,6 +29,8 @@ type FakeNode = { kind: "file"; content: FakeContent } | { kind: "dir"; children
 interface FakeFsOptions {
     caseInsensitive?: boolean;
     withIsSameEntry?: boolean;
+    /** Replaces methods of every writable the files create. */
+    writable?: Partial<Record<"write" | "close" | "abort", () => Promise<void>>>;
 }
 
 function makeNotFoundError(message: string) {
@@ -95,6 +97,7 @@ function createFakeFileHandle(
                 async close() {
                     node.content = next;
                 },
+                ...options.writable,
             } as unknown as FileSystemWritableFileStream;
         },
     };
@@ -651,6 +654,27 @@ describe("filesystem destructive operation confirmation", () => {
         expect((result[0] as { text: string }).text).toContain("Error:");
         expect(confirm).not.toHaveBeenCalled();
         expect(fs.hasDir("folder")).toBe(true);
+    });
+});
+
+describe("filesystem write failures", () => {
+    it.each([
+        { tool: "fs_write_file", stage: "write", args: { path: "new.txt", content: "data" } },
+        { tool: "fs_write_file", stage: "close", args: { path: "new.txt", content: "data" } },
+        { tool: "fs_copy_file", stage: "write", args: { source: "src.txt", destination: "new.txt" } },
+        { tool: "fs_copy_file", stage: "close", args: { source: "src.txt", destination: "new.txt" } },
+    ])("$tool aborts the writable and reports the original error when $stage fails", async ({ tool, stage, args }) => {
+        const abort = vi.fn(async () => {
+            throw new Error("Abort failed too");
+        });
+        const fail = async () => {
+            throw new Error("Disk full");
+        };
+        const { client } = await openClient({ "src.txt": "source" }, undefined, {
+            writable: { [stage]: fail, abort },
+        });
+        expect(await client.callTool(tool, args)).toEqual([{ type: "text", text: "Error: Disk full" }]);
+        expect(abort).toHaveBeenCalledOnce();
     });
 });
 

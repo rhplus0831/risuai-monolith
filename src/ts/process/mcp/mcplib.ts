@@ -480,6 +480,7 @@ export class MCPClient {
             }
 
             if (!contentType.includes("application/json")) {
+                void response.body?.cancel().catch(() => {});
                 return {
                     rpc: {
                         jsonrpc: "2.0",
@@ -709,9 +710,10 @@ export class MCPClient {
      * Refresh is tried only for a stored non-empty string refresh token: only HTTP 200 with a
      * non-empty string `access_token` completes refresh; a non-empty new `refresh_token` replaces
      * the stored one through `registerRefreshToken`. Other statuses or unusable bodies proceed to
-     * full login; a rejected refresh fetch rejects login instead. Full login stores a refresh token
-     * only when the server issued a non-empty string. The server's authorization endpoint must use
-     * `http:` or `https:` before `openURL` may open it.
+     * full login; a rejected refresh fetch rejects login instead. Full login fails without the same
+     * usable `access_token`, storing nothing, and stores a refresh token only when the server issued
+     * a non-empty string. The server's authorization endpoint must use `http:` or `https:` before
+     * `openURL` may open it.
      */
     private async runOAuthLogin(attempt: AbortSignal) {
         const assertAttempt = () => {
@@ -737,7 +739,10 @@ export class MCPClient {
                         request.signal.throwIfAborted();
                     }
                     const { status } = response;
-                    if (readStatus !== undefined && status !== readStatus) return { status };
+                    if (readStatus !== undefined && status !== readStatus) {
+                        void response.body?.cancel().catch(() => {});
+                        return { status };
+                    }
                     const body = response.json();
                     return { status, data: await (ignoreInvalidJson ? body.catch(() => null) : body) };
                 });
@@ -891,10 +896,14 @@ export class MCPClient {
             },
             { readStatus: 200 },
         );
-        if (tokenResponse.status !== 200) {
+        const tokenData = tokenResponse.data;
+        if (
+            tokenResponse.status !== 200 ||
+            typeof tokenData?.access_token !== "string" ||
+            tokenData.access_token === ""
+        ) {
             throw new Error("Failed to exchange authorization code for access token");
         }
-        const tokenData = tokenResponse.data;
 
         assertAttempt();
         if (

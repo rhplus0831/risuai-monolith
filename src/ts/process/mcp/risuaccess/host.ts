@@ -162,7 +162,7 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal
             return result;
         },
         confirm: (tool, action) => {
-            const prompt = language.mcpAccessPrompt.replace("{{tool}}", tool).replace("{{action}}", action);
+            const prompt = language.mcpAccessPrompt.replace("{{tool}}", () => tool).replace("{{action}}", () => action);
             if (!signal) return alertConfirm(prompt);
             signal.throwIfAborted();
             const { value, dialog } = openAlertDialog(() => alertConfirm(prompt));

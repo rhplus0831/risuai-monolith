@@ -139,6 +139,14 @@ describe("MCPClient event streams", () => {
     });
 });
 
+it("cancels the body of an answer with an unexpected Content-Type", async () => {
+    const client = await newClient();
+    const { stream, state } = streamOf(["<!doctype html>"], { open: true });
+    server.handle = () => reply({ stream, headers: { "Content-Type": "text/html" } });
+    await expect(client.getToolList()).rejects.toThrow();
+    expect(state.cancelled).toBe(1);
+});
+
 describe("MCPClient refresh rotation", () => {
     type Stored = { clientId: string; clientSecret: string; refreshToken: string; tokenUrl: string };
     const first: Stored = { clientId: "c1", clientSecret: "s1", refreshToken: "r1", tokenUrl: "http://mcp.test/token" };
@@ -954,6 +962,40 @@ describe("remote MCP OAuth", () => {
         } finally {
             client.destroy();
         }
+    });
+
+    it.each([
+        ["a missing", {}],
+        ["an empty", { access_token: "" }],
+        ["a non-string", { access_token: 7 }],
+    ])("fails the login and stores no refresh token for %s access token", async (_title, token) => {
+        const client = await newClient();
+        const register = vi.fn();
+        client.registerRefreshToken = register;
+        server.handle = (call) =>
+            call.url === refreshToken.tokenUrl
+                ? reply({ json: { ...token, refresh_token: "issued" } })
+                : oauthResponse(call);
+        await expect(client.oauthLogin()).rejects.toThrow();
+        expect(calls.at(-1)?.url).toBe(refreshToken.tokenUrl);
+        expect(register).not.toHaveBeenCalled();
+        expect(client.accessToken).toBeNull();
+    });
+
+    it.each([
+        { stage: "discovery", url: discoveryUrl, completes: true },
+        { stage: "client registration", url: registrationUrl, completes: false },
+        { stage: "token exchange", url: refreshToken.tokenUrl, completes: false },
+    ])("cancels the body of a $stage answer with an unexpected status", async ({ url, completes }) => {
+        const client = await newClient();
+        const { stream, state } = streamOf(["refused"], { open: true });
+        server.handle = (call) => (call.url === url ? reply({ status: 503, stream }) : oauthResponse(call));
+        const login = client.oauthLogin().then(
+            () => true,
+            () => false,
+        );
+        expect(await login).toBe(completes);
+        expect(state.cancelled).toBe(1);
     });
 
     it("submits a PKCE verifier whose SHA-256 digest matches the opened S256 challenge", async () => {

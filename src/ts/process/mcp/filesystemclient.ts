@@ -589,8 +589,7 @@ export class FileSystemClient extends MCPClientLike {
 
         const fileHandle = await this.getFileHandle(path, true);
         const writable = await fileHandle.createWritable();
-        await writable.write(content);
-        await writable.close();
+        await this.writeAndClose(writable, content);
 
         return [
             {
@@ -810,6 +809,19 @@ export class FileSystemClient extends MCPClientLike {
         return false;
     }
 
+    /** A failed write or close aborts the writable, which drops its swap file and lock at once, then rethrows. */
+    private async writeAndClose(writable: FileSystemWritableFileStream, data: string | Blob): Promise<void> {
+        try {
+            await writable.write(data);
+            await writable.close();
+        } catch (error) {
+            try {
+                await writable.abort();
+            } catch {}
+            throw error;
+        }
+    }
+
     private async copyFileUnconfirmed(source: string, destination: string): Promise<void> {
         const sourceHandle = await this.getFileHandle(source);
         const file = await sourceHandle.getFile();
@@ -817,8 +829,7 @@ export class FileSystemClient extends MCPClientLike {
         const destHandle = await this.getFileHandle(destination, true);
         const writable = await destHandle.createWritable();
         // File is a Blob. Let the browser copy it without a full JavaScript buffer.
-        await writable.write(file);
-        await writable.close();
+        await this.writeAndClose(writable, file);
     }
 
     private async copyFile(source: string, destination: string): Promise<RPCToolCallContent[]> {

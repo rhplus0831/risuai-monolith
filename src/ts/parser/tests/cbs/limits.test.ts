@@ -108,3 +108,14 @@ describe("the call depth on the client host", () => {
         );
     });
 });
+
+describe("deep nesting on the client host", () => {
+    test.each([510, 520, 1100])(
+        "a false block inside %i open brackets stays hidden and the text after it evaluates",
+        (depth) => {
+            stopClock();
+            const open = "{{".repeat(depth);
+            expect(risuChatParser(open + "{{#if 0}}hidden{{/if}} then {{? 1+1}}")).toBe(open + " then 2");
+        },
+    );
+});

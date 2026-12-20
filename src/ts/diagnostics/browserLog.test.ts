@@ -143,6 +143,25 @@ describe("switch", () => {
         log.setBrowserLogEnabled(false);
         expect(console.info).toBe(later);
     });
+
+    it("records each line once after another script wrapped the console and the log was turned off and on again", async () => {
+        const original = console.log;
+        log.startBrowserLog({ factory, storage });
+        log.setBrowserLogEnabled(true);
+        const recorder = console.log;
+        console.log = (...args: unknown[]) => recorder(...args);
+        for (const round of ["first", "second"]) {
+            log.setBrowserLogEnabled(false);
+            console.log(`off before the ${round} return`);
+            log.setBrowserLogEnabled(true);
+            console.log(`on after the ${round} return`);
+        }
+        expect((await log.readBrowserLog()).map((entry) => entry.text)).toEqual([
+            "on after the first return",
+            "on after the second return",
+        ]);
+        expect(original).toHaveBeenCalledTimes(4);
+    });
 });
 
 describe("store", () => {

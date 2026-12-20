@@ -1503,6 +1503,43 @@ describe("manual translation ownership", () => {
             }
         },
     );
+
+    it.each([
+        { arrival: "keeps a hand edit of the current text", edit: tr("My edit", "A", { edited: true }), kept: true },
+        {
+            arrival: "replaces the edit of an older text it asked about",
+            edit: tr("Old edit", "Old source", { edited: true }),
+            kept: false,
+        },
+    ])("$arrival that arrives while the question is open", async ({ edit, kept }) => {
+        vi.useFakeTimers();
+        const { stored, held, hydrate } = await boot();
+        const decision = deferred<boolean>();
+        hoisted.alerts.confirm.mockReturnValue(decision.promise);
+        const replacement = tr("Replacement", "A");
+        answerWith(async (_call, index) => {
+            if (index === 0) return json(409, { error: "staleEditedTranslation" });
+            hydrate("a", replacement, 3);
+            return json(200, { outcome: "applied", translation: replacement });
+        });
+        const request = stored.requestStoredTranslation(ref, "a", { force: false });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(hoisted.alerts.confirm).toHaveBeenCalledExactlyOnceWith(language.translationReplaceEdited);
+            hydrate("a", edit);
+            expect(held()!.translation).toEqual(edit);
+            decision.resolve(true);
+            expect(await request).toBe(!kept);
+        } finally {
+            decision.resolve(false);
+            await request;
+        }
+        expect(fetchCalls.map((call) => JSON.parse(call.init.body as string).force)).toEqual(
+            kept ? [false] : [false, true],
+        );
+        expect(hoisted.alerts.error.mock.calls).toEqual(kept ? [[language.translationEditPreserved]] : []);
+        expect(held()!.translation).toEqual(kept ? edit : replacement);
+    });
 });
 
 it("shows the deleted-version message for a translation 409 and clears pending without writing a translation", async () => {

@@ -801,7 +801,16 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
 
     let pointer = 0;
     const nested: string[] = [""];
-    const stackType = new Uint8Array(512);
+    // The kind of each open frame, indexed by `nested.length` after its push. A read past the capacity is no kind.
+    let stackType = new Uint8Array(512);
+    const setStackType = (type: number) => {
+        if (nested.length >= stackType.length) {
+            const grown = new Uint8Array(stackType.length * 2);
+            grown.set(stackType);
+            stackType = grown;
+        }
+        stackType[nested.length] = type;
+    };
     let pureModeNest: Map<number, boolean> = new Map();
     let blockNestType: Map<
         number,
@@ -864,7 +873,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                 }
                 pointer++;
                 nested.unshift("");
-                stackType[nested.length] = 1;
+                setStackType(1);
                 if (budget) {
                     // `unshift` moves the whole stack.
                     spendCbsWork(budget, nested.length >> 8);
@@ -899,7 +908,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                         nested[0] += `{{${dat}}}`;
                         if (dat !== ":else") {
                             nested.unshift("");
-                            stackType[nested.length] = 6;
+                            setStackType(6);
                         }
                         break;
                     }
@@ -909,7 +918,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                         break;
                     } else {
                         nested.unshift("");
-                        stackType[nested.length] = 5;
+                        setStackType(5);
                         blockNestType.set(nested.length, matchResult);
                         if (
                             matchResult.type === "ignore" ||

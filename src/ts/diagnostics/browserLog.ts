@@ -69,6 +69,8 @@ let recording = false;
 let listening = false;
 let database: Promise<IDBDatabase> | null = null;
 const wrapped = new Map<BrowserLogLevel, { original: (...args: unknown[]) => void; wrapper: () => void }>();
+/** Advances when capture ends: a wrapper another console wrapper still calls must not record under a later capture. */
+let wrapGeneration = 0;
 
 function newSessionId(): string {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -137,11 +139,14 @@ function beginCapture(): void {
             if (typeof original !== "function" || wrapped.has(level)) {
                 continue;
             }
+            const generation = wrapGeneration;
             const wrapper = function (...args: unknown[]) {
                 try {
                     original.apply(console, args);
                 } finally {
-                    recordBrowserLog("console", level, args);
+                    if (generation === wrapGeneration) {
+                        recordBrowserLog("console", level, args);
+                    }
                 }
             };
             wrapped.set(level, { original, wrapper });
@@ -169,6 +174,7 @@ function beginCapture(): void {
 
 function endCapture(): void {
     capturing = false;
+    wrapGeneration++;
     for (const [level, { original, wrapper }] of wrapped) {
         try {
             // Another wrapper installed after ours keeps working; ours then stays inert.

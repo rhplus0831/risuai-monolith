@@ -370,7 +370,9 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
                 {
                     kind: "alertConfirm",
                     payload: {
-                        message: messages.mcpAccessPrompt.replace("{{tool}}", tool).replace("{{action}}", action),
+                        message: messages.mcpAccessPrompt
+                            .replace("{{tool}}", () => tool)
+                            .replace("{{action}}", () => action),
                     },
                 },
                 ctx,

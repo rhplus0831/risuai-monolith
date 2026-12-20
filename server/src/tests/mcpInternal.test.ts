@@ -733,6 +733,21 @@ describe("internal:risuai on the server: consent and writes", () => {
         expect(s.bindings.fatal()).toBeNull();
     });
 
+    it("shows replacement patterns in a character's name as written in the question", async () => {
+        const s = setup();
+        const name = "Cash $& $' $$ $1";
+        s.put(RESOURCE_KIND.characters, "o", { ...s.stored("o"), name });
+        await s.tool("risu-set-character-info", { id: "o", data: { description: "x" } });
+        expect(s.log.questions).toEqual([
+            {
+                kind: "alertConfirm",
+                payload: {
+                    message: `risu-set-character-info is trying to "modify character (${name}) information". Do you want to allow this?`,
+                },
+            },
+        ]);
+    });
+
     it("changes nothing when the user denies, and answers what the record is after the prompt: deleted, now a group, or replaced", async () => {
         const s = setup();
         s.hooks.ask = async () => ({ outcome: "answered", value: false });
