@@ -975,6 +975,52 @@ describe("loading", () => {
     });
 });
 
+describe("omitted metadata of a windowed chat", () => {
+    const memos = { memo: { text: "Kept note", createdAt: 1, updatedAt: 1 } };
+    /** Boots with `k0` loaded as a window, which leaves its memos out. */
+    async function bootWindow() {
+        const h = await boot();
+        h.remoteMeta("c", "k0", { memos });
+        expect(await h.chat.ensureChatWindowLoaded(kRef(0))).toBeDefined();
+        expect(h.chat.chatWindow(kRef(0))?.omittedMeta).toContain("memos");
+        h.server.requests.length = 0;
+        return h;
+    }
+    const memoRead = readRequest({ rows: ["c/k0:memos"] });
+
+    it("fails after one read when the server moved on and the chat is quarantined", async () => {
+        const { chat, take, remoteMeta, reads } = await bootWindow();
+        chat.setMessageText(kRef(0), "b", "refused text");
+        chat.quarantineChat(take().groups[0]);
+        remoteMeta("c", "k0", { note: "from another tab" });
+        await expect(chat.ensureChatMetaLoaded(kRef(0), ["memos"])).rejects.toThrow(/metadata changed/);
+        expect(reads()).toEqual([memoRead]);
+        expect(chat.chatWindow(kRef(0))?.omittedMeta).toContain("memos");
+        expect(texts(chat.findChat(kRef(0)))).toEqual(["A", "refused text", "C"]);
+    });
+
+    it("reads again with the revision an acknowledgement brought while the first read was out", async () => {
+        const { server, chat, take, apply, ack, reads } = await bootWindow();
+        chat.setMessageText(kRef(0), "b", "saved text");
+        const work = take();
+        const result = apply(work);
+        gate.hold = (_path, body) => !!body?.chatRows?.length;
+        const loading = chat.ensureChatMetaLoaded(kRef(0), ["memos"]);
+        await settleMicrotasks();
+        expect(reads()).toEqual([memoRead]);
+        // The save lands here, and a newer edit still keeps the chat from taking the server's copy.
+        ack(work, result);
+        chat.setMessageText(kRef(0), "c", "unsent text");
+        gate.hold = null;
+        gate.releases.shift()!();
+        await loading;
+        expect(reads()).toEqual([memoRead, memoRead]);
+        expect(server.requests.at(-1)!.body.chatRows[0].revision).toBe(result.chats[0].revision);
+        expect(chat.findChat(kRef(0))!.memos).toEqual(memos);
+        expect(texts(chat.findChat(kRef(0)))).toEqual(["A", "saved text", "unsent text"]);
+    });
+});
+
 describe("a chat not in the list", () => {
     it("loadChat of a chat the list lacks reads the character's summary list, then loads it if it is listed now; ensureChatLoaded reads nothing for it", async () => {
         const { server, chat, reads } = await boot();

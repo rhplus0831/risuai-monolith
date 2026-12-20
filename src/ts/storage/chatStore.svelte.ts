@@ -6480,7 +6480,10 @@ export function retryRefusedChat(key: string): boolean {
     return true;
 }
 
-/** Applies a server copy only while this exact refusal and owner still survive the read. */
+/**
+ * Applies a server copy only while this exact refusal and owner still survive the read. A refused
+ * chat the server never held has no copy to take: it leaves the list (`discardUncommitted`).
+ */
 export async function discardRefusedChat(key: string, canApply: () => boolean): Promise<boolean> {
     const item = refusedChatItems().find((item) => item.key === key);
     if (!item) return false;
@@ -6495,7 +6498,7 @@ export async function discardRefusedChat(key: string, canApply: () => boolean): 
         if (!canApply() || chatOwnerToken(item.chaId) !== owner || quarantined.get(chatKey) !== refused) return false;
         const server = read.chats?.find((chat) => chat.characterId === item.chaId && chat.id === item.chatId);
         if (!server) return false;
-        acceptRemoteChat({ ...server, readStamp } as RemoteChat, 0, { capture: false });
+        acceptRemoteChat({ ...server, readStamp } as RemoteChat, 0, { capture: false, discardUncommitted: true });
         clearChatRefusal(chatKey);
     } else {
         const refused = quarantinedOrders.get(item.chaId);
@@ -8123,16 +8126,19 @@ function discardChatWork(key: string, seq: number) {
 /**
  * Discard local work and apply the server copy. If the server removed the character's only
  * remaining chat, the mirror keeps it marked absent until a refreshed list supplies its replacement.
+ * With `discardUncommitted` (the user discarded a refused chat), a chat the server has no copy of and
+ * this client holds no revision of is removed as well (`removeRemoteChat`); without it such a chat
+ * stays, since its create may still be sent.
  */
 export function acceptRemoteChat(
     server: RemoteChat,
     seq = 0,
-    options: { group?: SentChatGroup; capture?: boolean } = {},
+    options: { group?: SentChatGroup; capture?: boolean; discardUncommitted?: boolean } = {},
 ) {
     const key = keyOf(server.characterId, server.id);
     if (options.capture !== false) captureChatConflict(key, { group: options.group, gone: server.revision === null });
     discardChatWork(key, seq);
-    applyRemoteChat(server, true);
+    applyRemoteChat(server, true, options.discardUncommitted);
 }
 
 /**
@@ -8142,14 +8148,16 @@ export function acceptRemoteChat(
  * window's activity, never its last held row's. The copy is an authoritative read, so unlike a job's it
  * speaks for `hypaV3Data` too: without a projection of its own, one held is gone (the records are, or
  * another algorithm is selected). Feed locks reconcile from its stamped snapshot, with the
- * revision-based fallback only when the snapshot or stamp is absent.
+ * revision-based fallback only when the snapshot or stamp is absent. A copy the server no longer has
+ * removes a member this client holds a revision of, and with `discardUncommitted` one it holds none
+ * of (`removeRemoteChat`); a chat that stays a member afterwards asks for its character's chat list.
  */
-function applyRemoteChat(server: RemoteChat, preserveTail = false) {
+function applyRemoteChat(server: RemoteChat, preserveTail = false, discardUncommitted = false) {
     const key = keyOf(server.characterId, server.id);
     if (server.revision !== null && retiredChat(key, server.revision)) return;
     const ref = { chaId: server.characterId, chatId: server.id };
     if (server.revision === null || !server.data) {
-        if (isMember(ref)) removeRemoteChat(ref.chaId, ref.chatId);
+        if (isMember(ref)) removeRemoteChat(ref.chaId, ref.chatId, discardUncommitted);
         else dropChatRevision(key);
         if (isMember(ref)) requestChatListRefresh(ref.chaId);
         return;
@@ -8713,18 +8721,27 @@ export function settleDeletedChat(ref: ChatRef, revision: string) {
 /**
  * Removes a chat another writer deleted, found by an idle read: no replacement chat is created and
  * nothing is queued. The character's only chat stays (its writer created another one, which its chat
- * list brings, and the list then drops this one).
+ * list brings, and the list then drops this one). A member this client holds no revision of stays:
+ * the server never had it, and its create may still be sent.
+ *
+ * With `discardUncommitted` (the user discarded a refused chat) such a never-saved member is removed,
+ * whatever the number of chats. No writer deleted it, so there is no incarnation to record, and no
+ * list will bring a replacement: a character left without chats gets its first chat in the same step
+ * (`ensureChat`, which queues that chat's create and selects it). The removal then asks for the
+ * character's chat list, because creates wait until a list read supplies the order revision of a
+ * character none of whose chats was saved (`isCharacterKnown`).
  */
-function removeRemoteChat(chaId: string, chatId: string) {
+function removeRemoteChat(chaId: string, chatId: string, discardUncommitted = false) {
     const key = keyOf(chaId, chatId);
     staleChats.delete(key);
     dropFeedLocksOf(key, null);
     const ids = findCharacter(chaId) ? memberIds(chaId) : [];
     const index = ids.indexOf(chatId);
     const revision = latestChatRevision(key);
-    if (index === -1 || !revision || !recordRemoval({ chaId, chatId }, revision)) return false;
+    if (index === -1) return false;
+    if (revision ? !recordRemoval({ chaId, chatId }, revision) : !discardUncommitted) return false;
     noticedChats.delete(key);
-    if (ids.length === 1) {
+    if (revision && ids.length === 1) {
         absentChats.add(key);
         trashMarks[key] = "absent";
         membershipVersions.set(chaId, ++membershipVersionCounter);
@@ -8732,10 +8749,12 @@ function removeRemoteChat(chaId: string, chatId: string) {
         removeChat(chaId, chatId);
         dropChatRevision(key);
         changed(key);
+        if (!revision) ensureChat(chaId);
     }
     syncSelection(chaId);
     notifyRemoval({ chaId, chatId });
     remoteListener?.({ chaId, chatId });
+    if (!revision) requestChatListRefresh(chaId);
     return true;
 }
 
@@ -9842,7 +9861,12 @@ async function readFullChat(ref: ChatRef): Promise<DeepReadonly<Chat> | undefine
     }
 }
 
-/** Named metadata hydration is revision-, lifetime-, and local-write-fenced. */
+/**
+ * Named metadata hydration is revision-, lifetime-, and local-write-fenced. An answer that fails a
+ * fence is read again, after `loadChat` when the chat may take the server's copy. A `moved` answer
+ * for a chat that may not, on a held revision that did not change, would only repeat: the load
+ * fails at once.
+ */
 export async function ensureChatMetaLoaded(ref: ChatRef, fields: readonly ("memos" | "oocLog")[]): Promise<void> {
     const release = pinChat(ref);
     const owner = lifetimeOf(ref.chaId);
@@ -9870,6 +9894,11 @@ export async function ensureChatMetaLoaded(ref: ChatRef, fields: readonly ("memo
                 workSeq(keyOf(ref.chaId, ref.chatId)) !== seq
             ) {
                 if (canRefreshChat(ref)) await loadChat(ref);
+                else if (answer && "moved" in answer && chatReadRevision(ref) === revision) {
+                    // The server moved past the held revision and this chat cannot take its copy now,
+                    // so the same read would get the same answer.
+                    break;
+                }
                 continue;
             }
             for (const field of missing) {

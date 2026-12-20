@@ -5,6 +5,7 @@ import {
     createDraftJournal,
     composerKey,
     JOURNAL_DB_NAME,
+    MAX_JOURNAL_TOTAL_BYTES,
     type ComposerEntry,
     type DraftJournal,
 } from "../storage/draftJournal";
@@ -133,12 +134,31 @@ async function drive<T>(promise: Promise<T>): Promise<T> {
     return result;
 }
 
-async function row(factory: IDBFactory, key: string): Promise<ComposerEntry | undefined> {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+function openJournal(factory: IDBFactory): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
         const open = factory.open(JOURNAL_DB_NAME);
         open.onsuccess = () => resolve(open.result);
         open.onerror = () => reject(open.error);
     });
+}
+
+/** Uses up the journal's size budget with one small row it cannot evict, so later writes are skipped. */
+async function fillJournal(factory: IDBFactory): Promise<void> {
+    const db = await openJournal(factory);
+    try {
+        await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction("entries", "readwrite");
+            tx.objectStore("entries").put({ format: 99, size: MAX_JOURNAL_TOTAL_BYTES }, "opaque");
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
+}
+
+async function row(factory: IDBFactory, key: string): Promise<ComposerEntry | undefined> {
+    const db = await openJournal(factory);
     try {
         return await new Promise((resolve, reject) => {
             const request = db.transaction("entries").objectStore("entries").get(composerKey(key));
@@ -395,6 +415,33 @@ describe("durable composers", () => {
             translate: "",
             files: ["queued later"],
         });
+    });
+
+    it("brings back a failed send's text and attachment after each reopening while the journal skips every write", async () => {
+        await drive(fillJournal(factory));
+        const saved = { input: "original", translate: "", files: ["attachment"] };
+        const first = composer();
+        first.switchTo(a);
+        Object.assign(first, saved);
+        first.beginSend(a, { snapshot: { ...saved, draft: "" }, userMessageId: "failed-message" });
+        Object.assign(first, { input: "", files: [] });
+        await drive(first.flush());
+        first.settleSend(a, "failed-message", false);
+        expect(first.placeSend(a, { input: composerSendText(saved), userMessageId: "failed-message" })).toBe(true);
+        await drive(first.flush());
+        first.destroy();
+        // The first reopening follows the placed text, the second the restored one.
+        for (let reopening = 1; reopening <= 2; reopening++) {
+            const claims = await drive(journal.listComposerValues());
+            expect(claims!.map(({ files }) => files)).toEqual([["attachment"]]);
+            const reopened = composer();
+            reopened.switchTo(a);
+            await drive(reopened.restore(a, checks));
+            expect(snapshot(reopened)).toEqual(saved);
+            await drive(reopened.flush());
+            reopened.destroy();
+        }
+        expect(await drive(row(factory, a))).toBeUndefined();
     });
 
     it("drops a landed draft hand-off and lets later draft-only typing win over a failed hand-off", async () => {

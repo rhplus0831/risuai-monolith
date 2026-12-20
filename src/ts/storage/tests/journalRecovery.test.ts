@@ -12,7 +12,7 @@ import {
     decideRecordRecovery,
     replayedHypaV3Data,
 } from "../journalRecovery";
-import type { JournalChatOp, RecordLayerValues, StoredLayers } from "../draftJournal";
+import type { JournalChatOp, LayerWrites, RecordLayerValues, StoredLayers } from "../draftJournal";
 
 const A = JSON.stringify({ name: "sent" });
 const B = JSON.stringify({ name: "newer" });
@@ -443,6 +443,48 @@ describe("boot recovery from held summaries", () => {
             ops,
         });
         expect(chats.findChat(ref)).toBeUndefined();
+    });
+
+    it("skips only the chat whose newer work cannot move to a draft, as a write failure", async () => {
+        const row = (owner: string, layers: LayerWrites<"chat">) => ({
+            epoch,
+            scope: "chat" as const,
+            target: `${owner}\0chat`,
+            version: journal.nextVersion(),
+            layers,
+        });
+        const resend = (groupId: string) => ({ baseRevision: revision, groupId, ops: [append], seq: 7, inDoubt: true });
+        const pending = {
+            baseRevision: revision,
+            groupId: "newer-work",
+            ops: [{ op: { op: "meta" as const, set: { note: "newer" } } }],
+        };
+        expect(
+            await writeEntries(journal, [
+                row("c", { resend: resend("blocked"), pending }),
+                row("other", { resend: resend("recovered") }),
+            ]),
+        ).toEqual(["written", "written"]);
+        const blocked = (await journal.readOwn()).find(({ target }) => target === "c\0chat");
+        expect(Object.keys(blocked!.layers).sort()).toEqual(["pending", "resend"]);
+        const move = vi.spyOn(journal, "moveToDrafts").mockResolvedValueOnce([null]);
+        const { recoverJournal } = await import("../journalRecovery");
+        await recoverJournal({ journal, now: () => now });
+        expect(move).toHaveBeenCalledExactlyOnceWith([
+            expect.objectContaining({ target: "c\0chat", layers: ["pending"] }),
+        ]);
+
+        const { clientDiagnosticEvents } = await import("../../diagnostics/collector");
+        const events = clientDiagnosticEvents().filter(({ kind }) => kind === "sync");
+        expect(events.filter(({ phase }) => phase === "journalFailed")).toEqual([
+            expect.objectContaining({ reason: "write", entries: 1 }),
+        ]);
+        expect(events.filter(({ phase }) => phase === "journalSkipped")).toEqual([]);
+        expect((await journal.readOwn()).find(({ target }) => target === "c\0chat")).toEqual(blocked);
+        const chats = await import("../chatStore.svelte");
+        expect(chats.takeChatWork(new Set()).groups).toEqual([
+            expect.objectContaining({ characterId: "other", chatId: "chat", groupId: "recovered", ops: [append] }),
+        ]);
     });
 
     it("files distinct summary values by chat with one deduplication read and one final read", async () => {

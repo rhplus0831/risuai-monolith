@@ -512,10 +512,13 @@ export interface DraftJournal {
      * Uncloneable layers (including state proxies or functions) fail with `journalFailed` `uncloneable`
      * and lose their older stored values, so recovery cannot replay replaced intent. Other items continue.
      *
-     * Conflict drafts commit with cleanup, returning `{ committed, writes, drafts }`. Capture-minted
-     * ids keep retries and restore snapshots on the same draft key. Source creation times are read
-     * before cleanup, including reserved sources without modifying them; an earlier draft keeps its time.
-     * Ineligible captures return `ineligible`; `tooLarge` or `budget` skips still commit cleanup.
+     * Conflict drafts commit with cleanup, returning `{ committed, writes, drafts }`; `drafts` answers
+     * each input draft at its own index. Capture-minted ids keep retries and restore snapshots on the
+     * same draft key. Source creation times are read before cleanup, including reserved sources
+     * without modifying them; an earlier draft keeps its time. Ineligible captures return
+     * `ineligible`; `tooLarge` or `budget` skips still commit cleanup. An uncloneable draft is reported
+     * as `journalFailed` `uncloneable`, answers `failed`, and stays out of the transaction: the cleanup,
+     * the writes and the other drafts still commit.
      */
     write(items: JournalWrite[], removals: JournalRemoval[], drafts: ConflictDraft[]): Promise<JournalWriteResult>;
     /** This tab's unexpired mutations; recovery can also reserve rows added since startup. */
@@ -560,7 +563,10 @@ export interface DraftJournal {
     readComposerSend(chatKey: string): Promise<ComposerSend | null>;
     /**
      * Writes the chat's draft. With `takeOver`, a written draft also deletes the hand-off still carrying
-     * that message id in the same transaction: the draft now holds the send's text.
+     * that message id in the same transaction: the draft now holds the send's text. This page's own
+     * copies of that hand-off (one the journal could not write, a displaced one kept on the page) go
+     * only after the draft was written, so a write that failed, was skipped or was stale leaves them as
+     * the send's remaining copy. Without a journal only the hand-off the call found is dropped.
      */
     putComposer(chatKey: string, value: ComposerValue, takeOver?: string): Promise<WriteOutcome>;
     /** The consumed draft, displaced hand-off and new hand-off change in one transaction. */
@@ -1189,9 +1195,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         if (!enabled || closed) {
             return Promise.resolve(outcome("off"));
         }
-        let preparedDrafts: { row: ResourceDraft; eligible: boolean }[];
-        try {
-            preparedDrafts = drafts.map((input) => {
+        // Each draft is copied on its own: one that cannot be cloned fails alone (null here), so the
+        // cleanup and the other drafts of the batch are not held back by it.
+        const preparedDrafts = drafts.map((input): { row: ResourceDraft; eligible: boolean } | null => {
+            try {
                 const layers = Object.fromEntries(
                     Object.entries(input.layers)
                         .filter(([, value]) => value != null)
@@ -1208,11 +1215,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 );
                 if (!layersEligible(row)) return { row, eligible: false };
                 return { row: structuredClone(row), eligible: true };
-            });
-        } catch (error) {
-            reportFailure(error, "uncloneable");
-            return Promise.resolve(outcome("failed"));
-        }
+            } catch (error) {
+                reportFailure(error, "uncloneable");
+                return null;
+            }
+        });
         // Copy at the call (the caller's objects may change while the database opens) and decide
         // eligibility and fences now, in call order.
         const prepared = items.map((item) => {
@@ -1291,6 +1298,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     // Read provenance before cleanup, including when the row is removed in full.
                     const captures = [];
                     for (const draft of preparedDrafts) {
+                        if (!draft) {
+                            captures.push(null);
+                            continue;
+                        }
                         const row = draft.row;
                         const sourceKey = mutationKey(row.epoch, tabId!, row.scope, row.target);
                         const source = checkJournalRow(await requestValue(store.get(sourceKey)));
@@ -1320,10 +1331,15 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     let total: number | undefined;
                     const answers: WriteOutcome[] = new Array(items.length);
                     const draftAnswers: WriteOutcome[] = [];
-                    const protectedDrafts = new Set(captures.map(({ key }) => key));
+                    const protectedDrafts = new Set(captures.flatMap((capture) => (capture ? [capture.key] : [])));
                     // This batch only writes mutations and protected drafts, so no new candidates can appear.
                     let reclaim: Awaited<ReturnType<typeof prepareEviction>> | undefined;
-                    for (const { row, key, previous, eligible, blocked } of captures) {
+                    for (const capture of captures) {
+                        if (!capture) {
+                            draftAnswers.push("failed");
+                            continue;
+                        }
+                        const { row, key, previous, eligible, blocked } = capture;
                         if (blocked || !eligible) {
                             draftAnswers.push(blocked ? "skipped" : "ineligible");
                             continue;
@@ -2108,11 +2124,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     function putComposer(chatKey: string, value: ComposerValue, takeOver?: string): Promise<WriteOutcome> {
         const copy = copyComposer(value);
         if (!copy) return Promise.resolve("failed");
-        if (takeOver !== undefined) {
-            if (handoffs.get(chatKey)?.value.userMessageId === takeOver) handoffs.delete(chatKey);
-            memoryDrafts.delete(composerRecoveryId(chatKey, takeOver));
-        }
-        return composerTransaction<WriteOutcome>("off", "failed", async (store, skip) => {
+        // The entry held at the call: a retry can reuse the message id, and `putComposerSend` registers
+        // its new entry under the same chat while this transaction is pending.
+        const held = handoffs.get(chatKey);
+        const handoff = takeOver !== undefined && held?.value.userMessageId === takeOver ? held : undefined;
+        const written = composerTransaction<WriteOutcome>("off", "failed", async (store, skip) => {
             let sourceKey = composerSendKey(chatKey);
             let replaced: ComposerEntry | null = null;
             if (takeOver !== undefined) {
@@ -2140,6 +2156,17 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 sourceKey,
             );
             if (outcome === "written" && replaced) store.delete(sourceKey);
+            return outcome;
+        });
+        if (takeOver === undefined) return written;
+        const recovered = composerRecoveryId(chatKey, takeOver);
+        return written.then((outcome) => {
+            // Until the draft is durable these copies are all that is left of the send's text. Without
+            // a journal the draft is never stored, so the displaced copy stays for the page to offer.
+            if (outcome === "written" || outcome === "off") {
+                if (handoff && handoffs.get(chatKey) === handoff) handoffs.delete(chatKey);
+                if (outcome === "written") memoryDrafts.delete(recovered);
+            }
             return outcome;
         });
     }
@@ -2229,13 +2256,14 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         const handoff = handoffs.get(chatKey)?.value;
         const recoveredKey = composerRecoveryId(chatKey, userMessageId);
         const pending = handoff?.userMessageId === userMessageId ? handoff : memoryDrafts.get(recoveredKey)?.value;
-        if (
-            pending?.userMessageId === userMessageId &&
-            (pending.requestId === undefined || pending.requestId === requestId)
-        ) {
-            delete pending.requestId;
-            delete pending.requestEpoch;
-            Object.assign(pending, identity);
+        // The page's copy follows the stored rows' rule below: a stored id and epoch are never replaced.
+        if (pending?.userMessageId === userMessageId) {
+            if (identity) {
+                if (pending.requestId === undefined) Object.assign(pending, identity);
+            } else if (pending.requestId !== undefined && pending.requestId === requestId) {
+                delete pending.requestId;
+                delete pending.requestEpoch;
+            }
         }
         const update: ComposerUpdate = (row, time) => {
             if (!row || isExpired(row.createdAt, time) || row.value.userMessageId !== userMessageId) return;

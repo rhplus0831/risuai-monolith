@@ -3,6 +3,8 @@ import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
+import { settleFlush } from "./flushRetry";
+import { setupResourceSyncChatsTests, warnsOnUnload } from "./resourceSyncChatsHarness";
 import { setupChatStoreTests, boot, clone, ids, m, texts, type ServerHolder } from "./chatStoreHarness";
 
 // The chat mutation module (`chatStore.svelte.ts`) on a fresh module graph per test, against the real
@@ -307,6 +309,114 @@ describe("conflict recovery", () => {
         expect(character().chats.map((entry: any) => entry.id)).toEqual(["k", "local"]);
         expectNoChatWork(chat);
     });
+});
+
+describe("discarding a new chat the server refused", () => {
+    const bootSync = setupResourceSyncChatsTests(serverHolder);
+    const refusals = ["413", "409"] as const;
+    const draft = { id: "refused", name: "Refused", message: [m("u", "never saved")] } as any;
+
+    /**
+     * Boots the save loop with `refused` refused by the server: in `c`, beside the saved chats `k` and
+     * `j`, or as the only chat of the new character `n`, which is itself saved.
+     */
+    async function refuseCreate(chaId: "c" | "n", refusal: (typeof refusals)[number]) {
+        const h = await bootSync();
+        const { fake, sync, chat } = h;
+        const pass = fake.fetch.bind(fake);
+        // Only a batch with the refused create is answered here, and nothing of it is applied. The store
+        // answers the rest, so the read after the conflict finds that the chat does not exist.
+        vi.spyOn(fake, "fetch").mockImplementation(async (path: string, init?: RequestInit) => {
+            const body = path === "/api/resources/batch" ? JSON.parse(String(init!.body)) : null;
+            if (!body?.chats?.some((group: { chatId: string }) => group.chatId === draft.id)) return pass(path, init);
+            if (refusal === "413") return new Response("<html>Request too large</html>", { status: 413 });
+            const conflict = { kind: "chat", characterId: chaId, id: draft.id, revision: null };
+            return Response.json({ error: "conflict", conflicts: [conflict] }, { status: 409 });
+        });
+        if (chaId === "c") chat.createChat("c", draft);
+        else (await import("../characterStore.svelte")).addCharacter({ chaId, name: "N", chats: [clone(draft)] });
+        await settleFlush(sync.flushResources());
+        const list = () => chat.chatList(chaId).map(({ id }) => id);
+        expect(list()).toEqual(chaId === "c" ? ["k", "j", draft.id] : [draft.id]);
+        expect(sync.refusedItems()).toEqual([expect.objectContaining({ kind: "chat", chaId, chatId: draft.id })]);
+        expect(fake.record("characters", chaId)).not.toBeNull();
+        expect(fake.chat(chaId, draft.id)).toBeNull();
+        expect(warnsOnUnload()).toBe(true);
+        const ref = { chaId, chatId: draft.id };
+        const hook = chat.captureChatBaseline(ref);
+        return {
+            ...h,
+            list,
+            discard: () => sync.discardRefused(sync.refusedItems()[0].key),
+            /** A hook that started on the refused chat applies its result only now, and a writer still names it. */
+            editLate() {
+                chat.applyChatResult(hook, { ...hook.chat, note: "late note" });
+                try {
+                    chat.setMessageText(ref, "u", "late text");
+                } catch {
+                    // Refusing a write to a chat that is gone is fine; leaving unsendable work is not.
+                }
+            },
+            async expectSettled() {
+                await expect(settleFlush(sync.flushResources())).resolves.toMatchObject({ refused: [] });
+                expect(sync.refusedItems()).toEqual([]);
+                expect(warnsOnUnload()).toBe(false);
+                expect(fake.chat(chaId, draft.id)).toBeNull();
+            },
+        };
+    }
+
+    it.each(refusals)(
+        "removes it from the list, keeps the other chats, and saves a waiting one (%s)",
+        async (refusal) => {
+            const { fake, chat, list, discard, editLate, expectSettled } = await refuseCreate("c", refusal);
+            chat.createChat("c", { id: "waiting", name: "Waiting", message: [m("w", "to be sent")] } as any);
+            await discard();
+            expect(list()).toEqual(["k", "j", "waiting"]);
+            editLate();
+            await expectSettled();
+            expect(list()).toEqual(["k", "j", "waiting"]);
+            expect(fake.order("c")!.ids).toEqual(["k", "j", "waiting"]);
+            expect(fake.texts("c", "waiting")).toEqual(["to be sent"]);
+            expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
+        },
+    );
+
+    it.each(refusals)(
+        "replaces a character's only chat with a selected empty Chat 1 and saves it and later chats (%s)",
+        async (refusal) => {
+            const { fake, chat, list, discard, editLate, expectSettled } = await refuseCreate("n", refusal);
+            await discard();
+            expect(chat.chatList("n")).toEqual([expect.objectContaining({ name: "Chat 1" })]);
+            const [first] = list();
+            expect(first).not.toBe(draft.id);
+            expect(chat.selectedChatId("n")).toBe(first);
+            expect(chat.findChat({ chaId: "n", chatId: first })!.message).toEqual([]);
+            editLate();
+            await expectSettled();
+            expect(fake.chat("n", first)!.data).toMatchObject({ name: "Chat 1", message: [] });
+
+            chat.createChat("n", { id: "later", name: "Later", message: [m("l", "created later")] } as any);
+            await expectSettled();
+            expect(fake.texts("n", "later")).toEqual(["created later"]);
+            expect(list()).toEqual([first, "later"]);
+            expect(fake.order("n")!.ids).toEqual([first, "later"]);
+        },
+    );
+
+    it.each(refusals)(
+        "saves the chat that waited beside a new character's refused first chat (%s)",
+        async (refusal) => {
+            const { fake, chat, list, discard, expectSettled } = await refuseCreate("n", refusal);
+            chat.createChat("n", { id: "waiting", name: "Waiting", message: [m("w", "to be sent")] } as any);
+            await discard();
+            expect(list()).toEqual(["waiting"]);
+            expect(chat.selectedChatId("n")).toBe("waiting");
+            await expectSettled();
+            expect(fake.texts("n", "waiting")).toEqual(["to be sent"]);
+            expect(fake.order("n")!.ids).toEqual(["waiting"]);
+        },
+    );
 });
 
 describe("applyChatResult", () => {

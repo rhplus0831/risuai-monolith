@@ -6,6 +6,8 @@ import {
     MAX_JOURNAL_ENTRY_BYTES,
     MAX_JOURNAL_TOTAL_BYTES,
     type ComposerMatch,
+    type ComposerSend,
+    type ConflictDraft,
     type DraftJournal,
     type JournalWrite,
 } from "../draftJournal";
@@ -158,6 +160,136 @@ describe("composer ownership", () => {
         await journal.putComposer(chatKey, editable);
         expect(await journal.putComposer(chatKey, { ...editable, input: "stale", writerVersion })).toBe("stale");
         expect(await journal.readComposer(chatKey)).toEqual(editable);
+    });
+});
+
+describe("sends held only in this page", () => {
+    const displaced = { ...send, input: "displaced text", files: ["displaced-file"], userMessageId: "displaced" };
+    const handoff = { ...send, input: "hand-off text", files: ["handoff-file"], userMessageId: "handoff" };
+    const failWrites = (matches: (row: { value?: { state?: string } }) => boolean) => {
+        const put = IDBObjectStore.prototype.put;
+        vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (...args) {
+            if (matches(args[0])) throw new DOMException("No space left", "QuotaExceededError");
+            return put.apply(this, args);
+        });
+    };
+    /** Hands off the sends in order while the journal is full, so each stays on the page. */
+    async function holdOnPage(journal: DraftJournal, ...sends: ComposerSend[]) {
+        await occupyBudget(MAX_JOURNAL_TOTAL_BYTES);
+        for (const value of sends) expect(await journal.putComposerSend(chatKey, value)).toBe("skipped");
+    }
+
+    it.each(["skipped", "failed", "stale", "written"] as const)(
+        "gives up a send's page copies only for a written draft: %s",
+        async (outcome) => {
+            const journal = await start();
+            await holdOnPage(journal, displaced, handoff);
+            if (outcome !== "skipped") await occupyBudget(0);
+            if (outcome === "stale") expect(await journal.putComposer(chatKey, editable)).toBe("written");
+            if (outcome === "failed") failWrites(() => true);
+            const draft = { ...editable, input: handoff.input, files: handoff.files };
+            const last = {
+                ...editable,
+                input: displaced.input,
+                files: displaced.files,
+                writerVersion: outcome === "stale" ? editable.writerVersion : editable.writerVersion + 1,
+            };
+            expect(await journal.putComposer(chatKey, draft, handoff.userMessageId)).toBe(outcome);
+            expect(await journal.putComposer(chatKey, last, displaced.userMessageId)).toBe(outcome);
+
+            const values = await journal.listComposerValues();
+            const recovered = (await journal.listDrafts()).flatMap((entry) =>
+                entry.scope === "composer" ? [entry.value] : [],
+            );
+            if (outcome === "written") {
+                expect(values).toEqual([last]);
+                expect(recovered).toEqual([]);
+                expect(await journal.readComposerSend(chatKey)).toBeNull();
+            } else {
+                expect(values).toEqual(expect.arrayContaining([handoff, displaced]));
+                expect(recovered).toEqual([displaced]);
+                expect(await journal.readComposerSend(chatKey)).toEqual(handoff);
+            }
+        },
+    );
+
+    it("without a journal drops the hand-off the composer took over and keeps a displaced send", async () => {
+        const journal = createDraftJournal({ indexedDB: null, locks, storage: () => sessionStorage, report: () => {} });
+        journals.push(journal);
+        expect(await journal.start()).toBe(false);
+        for (const value of [displaced, handoff]) expect(await journal.putComposerSend(chatKey, value)).toBe("off");
+        expect(await journal.listComposerValues()).toEqual(expect.arrayContaining([displaced, handoff]));
+        for (const { userMessageId } of [handoff, displaced])
+            expect(await journal.putComposer(chatKey, editable, userMessageId)).toBe("off");
+        expect(await journal.listComposerValues()).toEqual([displaced]);
+    });
+
+    it("keeps a newer hand-off that reuses the message id while the draft is being written", async () => {
+        const journal = await start();
+        failWrites((row) => row.value?.state === "sending");
+        expect(await journal.putComposerSend(chatKey, handoff)).toBe("failed");
+        const taking = journal.putComposer(chatKey, editable, handoff.userMessageId);
+        const retry = { ...handoff, input: "retried text", files: ["retry-file"] };
+        const retrying = journal.putComposerSend(chatKey, retry);
+        expect(await taking).toBe("written");
+        expect(await retrying).toBe("failed");
+        expect(await journal.readComposerSend(chatKey)).toEqual(retry);
+        expect(await journal.listComposerValues()).toEqual([editable, retry]);
+    });
+
+    it.each([
+        ["hand-off", [handoff]],
+        ["displaced send", [handoff, displaced]],
+    ] as const)("adds, keeps and clears the request identity of an unwritten %s", async (_name, sends) => {
+        const journal = await start();
+        await holdOnPage(journal, ...sends);
+        const { userMessageId } = handoff;
+        const held = async () =>
+            (await journal.listComposerValues())!.filter((value) => value.userMessageId === userMessageId);
+        const identity = { requestId: "request", requestEpoch: "epoch" };
+        await journal.updateComposerRequest(chatKey, { userMessageId }, identity);
+        expect(await held()).toEqual([{ ...handoff, ...identity }]);
+        await journal.updateComposerRequest(
+            chatKey,
+            { userMessageId, requestId: "request" },
+            { ...identity, requestEpoch: "newer epoch" },
+        );
+        expect(await held()).toEqual([{ ...handoff, ...identity }]);
+        await journal.updateComposerRequest(chatKey, { userMessageId, requestId: "another request" });
+        expect(await held()).toEqual([{ ...handoff, ...identity }]);
+        await journal.updateComposerRequest(chatKey, { userMessageId, requestId: "request" });
+        expect(await held()).toEqual([handoff]);
+    });
+});
+
+describe("conflict drafts", () => {
+    it("fails a draft that cannot be cloned at its own index and commits the rest of the call", async () => {
+        const journal = await start();
+        const settled = { ...record, target: "characters\0settled", version: journal.nextVersion() };
+        expect(await writeEntries(journal, [{ ...settled, layers: { latest: latest("settled") } }])).toEqual([
+            "written",
+        ]);
+        const draft = (id: string, value = latest(id)): ConflictDraft => ({ ...record, id, layers: { latest: value } });
+        const uncloneable = { ...latest("broken"), callback: () => {} };
+        expect(
+            await journal.write(
+                [{ ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } }],
+                [settled],
+                [draft("before"), draft("broken", uncloneable), draft("after")],
+            ),
+        ).toEqual({ committed: true, writes: ["written"], drafts: ["written", "failed", "written"] });
+        const rows = await journal.readOwn();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ target: record.target, layers: { latest: { value: latest("newer") } } });
+        const drafts = await journal.listDrafts();
+        expect(drafts).toHaveLength(2);
+        expect(drafts).toEqual(
+            expect.arrayContaining(
+                ["before", "after"].map((id) =>
+                    expect.objectContaining({ id, layers: { latest: { version: 0, value: latest(id) } } }),
+                ),
+            ),
+        );
     });
 });
 

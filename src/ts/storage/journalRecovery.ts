@@ -1771,8 +1771,13 @@ export async function recoverJournal(
             try {
                 if (failedParents.has(ref.chaId) || !findCharacter(ref.chaId))
                     throw new Error("Recovered parent was not installed");
-                if (splitIndex !== undefined && !moved[splitIndex])
-                    throw new Error("Dependent chat work was not drafted");
+                if (splitIndex !== undefined && !moved[splitIndex]) {
+                    // The newer work could not move to its draft, so the resend may not be installed
+                    // ahead of it. That is a storage failure of this chat alone: its row stays
+                    // reserved for another boot and the other chats and orders are still recovered.
+                    recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write", entries: 1 });
+                    continue;
+                }
                 if (decision.action === "create")
                     installRecoveredChat(
                         ref,
