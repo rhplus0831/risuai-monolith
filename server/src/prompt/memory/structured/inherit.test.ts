@@ -1,11 +1,12 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import {
     normalizeStructuredMemorySettings,
     reconcileMemoryEvents,
     type MemoryEvent,
     type MemoryPage,
+    type MemoryPageHistoryEntry,
     type MemoryRelationship,
     type MemorySource,
     type MemoryThread,
@@ -868,4 +869,101 @@ it("drops post-branch holder acquisitions unless protected or re-granted by cros
             unsupported: true,
         },
     ]);
+});
+
+describe("a branch that rewinds relationships onto targets other rows hold", () => {
+    const sourceMessages = ["m0", "m1"].map((id) => message(id, id));
+    const [kept, behind] = sourceMessages.map((m, i) => event(m.chatId!, [anchor(m, i)]));
+    const standing = (name: string, text: string, marks: Partial<MemoryRelationship> = {}) => ({
+        target: { kind: "name" as const, name },
+        standing: text,
+        provenance: [],
+        sources: [],
+        ...marks,
+    });
+    const row = (id: string, name: string, text: string, marks?: Partial<MemoryRelationship>): MemoryRelationship => ({
+        ...standing(name, text, marks),
+        id,
+        locked: false,
+        updatedAt: 1,
+    });
+    let at = 0;
+    const entry = (
+        relationshipId: string,
+        kind: MemoryPageHistoryEntry["kind"],
+        relationshipBefore: MemoryPageHistoryEntry["relationshipBefore"],
+        by?: MemoryEvent,
+    ): MemoryPageHistoryEntry => ({
+        id: `${relationshipId}-${kind}`,
+        heading: "relationships",
+        before: null,
+        relationshipId,
+        relationshipBefore,
+        kind,
+        highlighted: false,
+        ...(by ? { eventId: by.id } : {}),
+        at: ++at,
+    });
+    const branch = (relationships: MemoryRelationship[], history: MemoryPageHistoryEntry[]) =>
+        inheritedRecords({
+            pages: [{ ...page("ada"), type: "character", relationships, history }],
+            events: [kept, behind],
+            threads: [],
+            sourceMessages,
+            messages: sourceMessages.slice(0, 1),
+            hashOf,
+        }).pages![0];
+    const corrected = { userCorrected: true };
+
+    it.each([
+        {
+            name: "a deleted relationship whose target a person added again",
+            rows: [row("added", "Ben", "Rival", corrected)],
+            history: [
+                entry("old", "create", null, kept),
+                entry("old", "delete", standing("Ben", "Friend", corrected), behind),
+                entry("added", "create", null),
+            ],
+        },
+        {
+            name: "a corrected relationship that had moved off a target a person then added",
+            rows: [row("moved", "Cora", "Partner", corrected), row("added", "Ben", "Rival")],
+            history: [
+                entry("moved", "create", null, kept),
+                entry("moved", "change", standing("Ben", "Friend"), behind),
+                entry("moved", "edit", standing("Cora", "Ally")),
+                entry("added", "create", null),
+            ],
+        },
+        {
+            name: "a deleted relationship on a page a person filled to 64",
+            rows: ["added", ...Array.from({ length: 63 }, (_, i) => `other-${i}`)].map((id) => row(id, id, "Known")),
+            history: [
+                entry("old", "create", null, kept),
+                entry("old", "delete", standing("Ben", "Friend", corrected), behind),
+                entry("added", "create", null),
+            ],
+        },
+    ])("drops $name, with its history, and keeps every untouched row", ({ rows, history }) => {
+        const branched = branch(rows, history);
+        const untouched = rows.filter(({ id }) => id !== "moved");
+        expect(branched.relationships).toEqual(untouched);
+        expect(branched.history.map(({ id }) => id)).toEqual(["added-create"]);
+    });
+
+    it("keeps one of two rewound relationships for the same target, and only that one's history", () => {
+        const branched = branch(
+            [row("second", "Ben", "Enemy")],
+            [
+                entry("first", "create", null, kept),
+                entry("first", "delete", standing("Ben", "Friend"), behind),
+                entry("second", "create", null),
+                entry("second", "change", standing("Ben", "Rival"), behind),
+            ],
+        );
+        expect(branched.relationships).toHaveLength(1);
+        const [{ id, target }] = branched.relationships!;
+        expect(target).toEqual({ kind: "name", name: "Ben" });
+        expect(branched.history.map(({ relationshipId }) => relationshipId)).toEqual([id]);
+    });
 });

@@ -59,7 +59,9 @@ import type { EditStamp } from "./edits.ts";
  *   are independent facts, so a lock skips one section and not the rest.
  * - A writer may replace a `userCorrected` section, because the lock is the only hard guarantee. A change
  *   that really replaces the text clears the mark, the words being no longer a person's, and is always
- *   highlighted. An identical upsert and a disputed join, which keeps those words, leave the mark.
+ *   highlighted. An identical upsert and a disputed join, which keeps those words, leave the mark. A
+ *   corrected entry's page and thread links are the person's as well: an upsert that changes one replaces
+ *   the correction even with the same text, and a disputed join keeps the entry's own links.
  * - Highlighting comes from a change's kind and the rule the commit stamps, never from a model's word. It
  *   is a writer's: a person's `edit` and `revert` entries are never highlighted, and neither is an entry
  *   that leaves the text as it was, which gives a person nothing to look at or undo.
@@ -1065,7 +1067,13 @@ export function changeEntry(
         (entry) => pageEntryKey(entry.slot, entry.label) === pageEntryKey(edit.target.slot, edit.target.label),
     );
     const sameText = edit.text === before?.text;
-    const replacesCorrection = !!before?.userCorrected && !edit.disputed && !sameText;
+    // A corrected entry owns its links: a disputed join keeps them, absent ones included, and any
+    // other write that changes one replaces the correction. A key the edit omits changes nothing.
+    const { slot, label } = edit.target;
+    const target: typeof edit.target = before?.userCorrected && edit.disputed ? { slot, label } : edit.target;
+    const linked: Pick<MemoryPageEntry, "targetPageId" | "targetThreadId"> = { ...before, ...target };
+    const sameLinks = linked.targetPageId === before?.targetPageId && linked.targetThreadId === before?.targetThreadId;
+    const replacesCorrection = !!before?.userCorrected && !edit.disputed && !(sameText && sameLinks);
     const entryId = before?.id ?? stamp.newId();
     const entry: MemoryPageHistoryEntry = {
         id: stamp.newId(),
@@ -1086,7 +1094,7 @@ export function changeEntry(
             locked: false,
             ...before,
             id: entryId,
-            ...edit.target,
+            ...target,
             text: edit.text,
             provenance: newestEvidence(kept?.provenance ?? [], stamp.provenance ?? [stamp.eventId], (id) => id),
             sources: newestEvidence(kept?.sources ?? [], stamp.sources, ({ messageId }) => messageId),
@@ -2045,6 +2053,17 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     const structuredRelationships =
         PAGE_SLOT_SCHEMAS[source.type].hasRelationships &&
         (source.relationships !== undefined || target.relationships !== undefined);
+    const lockedRelationships = (section: MemorySection) => section.locked && section.heading === "relationships";
+    if (
+        structuredRelationships &&
+        (target.sections.some(lockedRelationships) || source.sections.some(lockedRelationships))
+    ) {
+        throw new MemoryPageToolRefusal("invalid", "The legacy relationships section is locked");
+    }
+    // The target's legacy sections as stored: the rows replace them, and the history keeps their text.
+    const legacyRelationships = structuredRelationships
+        ? target.sections.filter(({ heading }) => heading === "relationships")
+        : [];
     if (structuredRelationships) {
         const livePages = records.pages();
         source = convertLegacyRelationshipsSection(source, livePages, stamp.newId);
@@ -2154,6 +2173,9 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
             if (entrySlots.has(section.heading))
                 entries.push(toolEntry(stamp, section.heading, sectionSnapshot(section), "merge"));
         }
+    }
+    for (const section of legacyRelationships) {
+        entries.push(toolEntry(stamp, "relationships", sectionSnapshot(section), "merge"));
     }
     target = {
         ...target,

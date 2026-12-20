@@ -388,6 +388,55 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         return template.replaceAll(slot, () => text);
     }
 
+    /**
+     * Checks the length of `text.replace(search, replacement)` (every occurrence when `all`) before
+     * it is built, when it is longer than `text`. A search without captures leaves a replacement
+     * string four patterns: `$$`, `$&`, `` $` `` and `$'`.
+     */
+    function checkReplaced(text: string, search: string, replacement: string, all: boolean) {
+        let at = text.indexOf(search);
+        if (at === -1) return;
+        let fixed = replacement.length;
+        let matched = 0;
+        let before = 0;
+        let after = 0;
+        for (let i = replacement.indexOf("$"); i !== -1; i = replacement.indexOf("$", i + 1)) {
+            const pattern = replacement[i + 1];
+            if (pattern === "$") fixed -= 1;
+            else if (pattern === "&") matched++;
+            else if (pattern === "`") before++;
+            else if (pattern === "'") after++;
+            else continue;
+            i++;
+        }
+        fixed -= 2 * (matched + before + after);
+        let length = text.length;
+        for (; at !== -1; at = all ? text.indexOf(search, at + search.length) : -1) {
+            const rest = text.length - at - search.length;
+            length += fixed + matched * search.length + before * at + after * rest - search.length;
+        }
+        if (length > text.length) checkText(length);
+    }
+
+    /**
+     * `template` with `$N` filled from `groups` (0 is the whole match), then `$&` with the whole match
+     * and `$$` with `$`. The match replaces `$&` as a replacement string, so its own dollar patterns
+     * expand, and the later passes read a `$&` or `$$` that a group brought in. A pass that grows
+     * the text is checked before it builds it.
+     */
+    function expandGroups(template: string, groups: readonly (string | number | undefined)[]): string {
+        const group = (placeholder: string) => String(groups[Number(placeholder.slice(1))] || "");
+        let length = template.length;
+        for (const [placeholder] of template.matchAll(/\$[0-9]+/g)) {
+            length += group(placeholder).length - placeholder.length;
+        }
+        if (length > template.length) checkText(length);
+        const filled = template.replace(/\$[0-9]+/g, group);
+        const whole = String(groups[0] || "");
+        checkReplaced(filled, "$&", whole, true);
+        return filled.replace(/\$&/g, whole).replace(/\$\$/g, "$");
+    }
+
     // Nested runs share these prompt objects; every contributor to a slot must permit remote counting.
     const promptAccess = new WeakMap<AdditionalSysPrompt, Record<keyof AdditionalSysPrompt, boolean>>();
     const now = host.now ?? (() => performance.now());
@@ -1183,24 +1232,9 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                             flags: flagsValue,
                             input: value,
                         });
-                        const regexResult = found ? [found.match, ...found.groups] : null;
                         const resultValue = operand(effect.resultType, effect.result);
-
-                        let result = "";
-                        if (regexResult !== null) {
-                            result = resultValue
-                                .replace(/\$[0-9]+/g, (match) => {
-                                    const at = Number(match.slice(1));
-                                    return regexResult[at] || "";
-                                })
-                                .replace(/\$&/g, regexResult[0] || "")
-                                .replace(/\$\$/g, "$");
-                        } else {
-                            result = resultValue
-                                .replace(/\$[0-9]+/g, "")
-                                .replace(/\$&/g, "")
-                                .replace(/\$\$/g, "$");
-                        }
+                        // Without a match every placeholder is empty.
+                        const result = expandGroups(resultValue, found ? [found.match, ...found.groups] : []);
 
                         setVar(parse(effect.outputVar), result);
                         break;
@@ -1774,8 +1808,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                             break;
                         }
                         let pass = false;
-                        const da = chat.message
-                            .slice(0 - depth)
+                        // `slice` truncates its start, so a depth short of one message would take the whole chat.
+                        const da = (Math.trunc(depth) > 0 ? chat.message.slice(0 - depth) : [])
                             .map((v) => v.data)
                             .join(" ");
                         if (condition === "strict") {
@@ -2142,23 +2176,22 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                                         } else {
                                             const targetGroup = groups[targetIndex - 1];
                                             if (targetGroup) {
+                                                checkReplaced(match, String(targetGroup), replacement, false);
                                                 return match.replace(targetGroup as string, replacement);
                                             }
                                         }
                                     }
 
-                                    return resultFormat
-                                        .replace(/\$[0-9]+/g, (placeholder) => {
-                                            const at = Number(placeholder.slice(1));
-                                            return at === 0 ? match : String(groups[at - 1] || "");
-                                        })
-                                        .replace(/\$&/g, match)
-                                        .replace(/\$\$/g, "$");
+                                    return expandGroups(resultFormat, [match, ...groups]);
                                 })();
-                                result += source.slice(last, found.index) + replaced;
+                                const unmatched = source.slice(last, found.index);
+                                checkText(result.length + unmatched.length + replaced.length);
+                                result += unmatched + replaced;
                                 last = found.index + match.length;
                             }
-                            result += source.slice(last);
+                            const rest = source.slice(last);
+                            checkText(result.length + rest.length);
+                            result += rest;
                             setVar(parse(effect.outputVar), result);
                         } catch (error) {
                             rethrowFatal(error);

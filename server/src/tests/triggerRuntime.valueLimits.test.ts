@@ -14,6 +14,24 @@ const editRow = (index: number, value = "X") =>
 const append = out("v2ConcatString", "x", { source1: "x", source1Type: "var", source2: "!", source2Type: "value" });
 const split = (source: string, delimiter: string) =>
     out("v2SplitString", "parts", { source, sourceType: "value", delimiter, delimiterType: "value" });
+const regexFields = (regex: string, result: string) => ({
+    regex,
+    regexType: "value",
+    flags: "g",
+    flagsType: "value",
+    result,
+    resultType: "value",
+});
+const extract = (value: string, regex: string, result: string) =>
+    out("v2ExtractRegex", "x", { ...v(value), ...regexFields(regex, result) });
+const replace = (source: string, regex: string, result: string, replacement = "") =>
+    out("v2ReplaceString", "x", {
+        source,
+        sourceType: "value",
+        ...regexFields(regex, result),
+        replacement,
+        replacementType: "value",
+    });
 const lore = (content: string) => ({
     name: "Book",
     nameType: "value",
@@ -181,6 +199,43 @@ describe("trigger value limits", () => {
         const h = harness({ limits, triggers: [trig([split(text, delimiter)], { type: "display" })] });
         await expect(h.run("display", { displayMode: true, tempVars })).rejects.toThrow(TriggerEffectLimitError);
         expect(tempVars.parts).toBe("original");
+    });
+
+    describe.each([
+        {
+            name: "groups in an extraction template",
+            effect: extract("abcdef", "(bcd)(ef)", "$1$2$1"),
+            output: "bcdefbcd",
+        },
+        { name: "whole matches in an extraction template", effect: extract("abcd", "b.+", "$&$0"), output: "bcdbcd" },
+        {
+            name: "replacement patterns inside the extracted match",
+            effect: extract("x$`y$'z$$", ".+", "<$&>"),
+            output: "<x<y>z$>",
+        },
+        { name: "a `$&` that a group brings in", effect: extract("k$&", "k(.+)", "[$1]"), output: "[k$&]" },
+        { name: "many short matches", effect: replace("a-a-a", "a", "$0", "bcd"), output: "bcd-bcd-bcd" },
+        { name: "the text after the last match", effect: replace("a-end", "a", "$0", "bc"), output: "bc-end" },
+        { name: "one match's template", effect: replace("-abcd-", "a(bcd)", "$1$&"), output: "-bcdabcd-" },
+        {
+            name: "replacement patterns around a target group",
+            effect: replace("abcde", "a(bc)de", "$1", "[$$|$&|$`|$']"),
+            output: "a[$|bc|a|de]de",
+        },
+    ])("a regex output grown by $name", ({ effect, output }) => {
+        it("is stored at exactly the limit", async () => {
+            const h = harness({ limits: { ...limits, valueChars: output.length }, triggers: [trig([effect])] });
+            await h.run();
+            expect(h.varWrites).toEqual([["x", output]]);
+        });
+
+        it("is refused one character past the limit, before the effect turns to its output variable", async () => {
+            const h = harness({ limits: { ...limits, valueChars: output.length - 1 }, triggers: [trig([effect])] });
+            await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
+            expect(h.varWrites).toEqual([]);
+            // The variable write has a check of its own, after the whole output exists and its name is parsed.
+            expect(h.trace).not.toContain("parse:x");
+        });
     });
 
     it.each<{

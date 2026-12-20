@@ -133,6 +133,30 @@ it("validates and stores linked page and thread targets on entryAdd", async () =
     expect((await answer(response)).data.entries[0]).toMatchObject({ targetPageId: "place", targetThreadId: "quest" });
 });
 
+it("resolves legacy relationship names by live pages' aliases, past pages whose stored aliases are malformed", async () => {
+    const s = await server();
+    const body = "- Skipper: Trusted\n- Ghost: Feared\n- Stranger: Unknown";
+    s.write({
+        pages: [
+            {
+                ...page("ada"),
+                type: "character",
+                sections: [{ ...page("ada").sections[0], heading: "relationships", body }],
+            },
+            { ...page("text-aliases"), aliases: "Stranger" as never },
+            { ...page("no-aliases"), aliases: undefined as never },
+            { ...page("ben"), type: "character", sections: [], aliases: [null, "Skipper"] as never },
+            { ...page("trashed"), aliases: ["Ghost"], trashedAt: 1 },
+        ],
+    });
+    const { standings } = await answer(await s.request(`${base}/relationship-standings`));
+    expect(standings).toMatchObject([
+        { from: "ada", standing: "Trusted", target: { kind: "page", pageId: "ben" } },
+        { from: "ada", standing: "Feared", target: { kind: "name", name: "Ghost" } },
+        { from: "ada", standing: "Unknown", target: { kind: "name", name: "Stranger" } },
+    ]);
+});
+
 it("pages descending story windows by storage cursor and respects their limit", async () => {
     const s = await server();
     const revision = s.write({ events: [event("a"), event("b"), event("c")] });

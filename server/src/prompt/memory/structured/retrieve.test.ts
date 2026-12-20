@@ -23,7 +23,18 @@ import {
 } from "./retrieve.ts";
 import { readEntries, selectMemory, type MemorySelectionInput } from "./step.ts";
 import { recordedMessages } from "./window.ts";
-import { entry, event, harness, input, items, page, section, settings, spentCard } from "./tests/retrieveHarness.ts";
+import {
+    entry,
+    event,
+    harness,
+    input,
+    items,
+    page,
+    pageSettings,
+    section,
+    settings,
+    spentCard,
+} from "./tests/retrieveHarness.ts";
 
 it("places events by valid sources and ignores non-object sources when deciding retrieval eligibility", async () => {
     const old = event("recorded", ["old"]);
@@ -1421,6 +1432,31 @@ describe("structured memory retrieval", () => {
         );
         expect(counted).toHaveLength(RETRIEVAL_LIMITS.eventCandidates + RETRIEVAL_LIMITS.threadCandidates);
         expect(counted.join("\n")).not.toMatch(/\b(?:event|thread)[01]\b/);
+    });
+
+    it("offers the first 24 pages with something to show, passing over a better match with nothing", async () => {
+        const ids = Array.from({ length: 25 }, (_, i) => `place${i}`);
+        const { host } = harness();
+        const result = await retrieveLanes(
+            host,
+            input({
+                events: [],
+                // A page on stage ranks over the pages the text only names, which go by their last change.
+                stage: ["hollow"],
+                pages: [
+                    page("hollow", { sections: [] }),
+                    ...ids.map((id, i) => page(id, { sections: [section("currentState", "Open", 100 - i)] })),
+                ],
+                entries: [entry("query", ids.join(", "), "user")],
+                window: { start: 0, dropped: new Set() },
+                settings: pageSettings(),
+            }),
+        );
+        expect(items(result, "pages").map(({ id }) => id)).toEqual(ids.slice(0, 24));
+        expect(result.excluded).toEqual([
+            { id: "hollow", kind: "page", lane: "pages", reason: "not-relevant" },
+            { id: "place24", kind: "page", lane: "pages", reason: "budget" },
+        ]);
     });
 
     it("returns a redacted failed similarity result when the embedding provider fails", async () => {

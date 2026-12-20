@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import type { StructuredMemoryFileRecords } from "../../../../../shared/structuredMemory.ts";
-import { memoryRecords } from "../../../tests/memoryFixtures.ts";
+import { memoryFact, memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { parseMemoryPackage } from "./importPackage.ts";
 
 vi.mock("../../../../../src/ts/storage/serverAuth", async () => {
@@ -107,6 +107,26 @@ const {
 }: {
     packedMemory: (records: Partial<StructuredMemoryFileRecords>, revision?: string) => Promise<Record<string, string>>;
 } = await import(clientFixture);
+
+it.each(["timeline.md", "threads.md", "facts.md"])("imports only the first %s of a package", async (path) => {
+    const records = (id: string) => {
+        const { events, threads } = memoryRecords([id]);
+        return { events, threads, facts: [memoryFact(id)] };
+    };
+    const packed = (id: string) => {
+        const { events, threads, facts } = records(id);
+        return packedMemory({ events: events.map((event) => ({ ...event, createdRevision: 1 })), threads, facts });
+    };
+    const first = await packed("first");
+    const later = await packed("later");
+    const parsed = parseMemoryPackage([
+        ...["timeline.md", "threads.md", "facts.md"].map((name) => ({ path: name, text: first[name] })),
+        { path, text: later[path] },
+        { path, text: "unreadable" },
+    ]);
+    const refusal = { file: path, reason: "unreadable", detail: "duplicate file" };
+    expect(parsed).toStrictEqual({ pages: [], ...records("first"), refusals: [refusal, refusal] });
+});
 
 it("round trips a story date and pending page patches through the Markdown timeline renderer and package import", async () => {
     const event = {

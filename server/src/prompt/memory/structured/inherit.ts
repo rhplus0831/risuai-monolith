@@ -239,10 +239,29 @@ export function rewindPageHeadings(
             sections.push(restoredSection(heading, before, at));
         }
     }
+    // A row without a cut is a person's, or one the caller declined to rewind, so it keeps its target:
+    // a rewound row for that target, or for an earlier rewound row's, is dropped with its history.
+    const discardedRelationshipIds = new Set<string>();
+    const heldTargets = new Set(
+        (page.relationships ?? []).flatMap((rel) =>
+            cuts.get(`rel:${rel.id}`) ? [] : [relationshipTargetKey(rel.target)],
+        ),
+    );
+    const retainRewound = (rel: MemoryRelationship, room = true): MemoryRelationship[] => {
+        const key = relationshipTargetKey(rel.target);
+        if (!room || heldTargets.has(key)) {
+            discardedRelationshipIds.add(rel.id);
+            return [];
+        }
+        heldTargets.add(key);
+        return [rel];
+    };
     let relationships = (page.relationships ?? []).flatMap((rel) => {
         const cut = cuts.get(`rel:${rel.id}`);
         if (!cut) return [rel];
-        return cut.relationshipBefore ? [revertedRelationship(rel.id, cut.relationshipBefore, rel, cut.at)] : [];
+        return cut.relationshipBefore
+            ? retainRewound(revertedRelationship(rel.id, cut.relationshipBefore, rel, cut.at))
+            : [];
     });
     for (const { relationshipId, relationshipBefore, at } of cuts.values()) {
         if (
@@ -250,7 +269,12 @@ export function rewindPageHeadings(
             relationshipBefore &&
             !page.relationships?.some(({ id }) => id === relationshipId)
         ) {
-            relationships.push(revertedRelationship(relationshipId, relationshipBefore, undefined, at));
+            relationships.push(
+                ...retainRewound(
+                    revertedRelationship(relationshipId, relationshipBefore, undefined, at),
+                    relationships.length < LIMITS.relationshipsPerPage,
+                ),
+            );
         }
     }
     if (convertedCut) {
@@ -302,7 +326,11 @@ export function rewindPageHeadings(
     return {
         ...page,
         sections: sections.filter(({ heading }) => !entrySlots.has(heading)),
-        history: history.filter(({ entryId }) => entryId === undefined || !discardedEntryIds.has(entryId)),
+        history: history.filter(
+            ({ entryId, relationshipId }) =>
+                (entryId === undefined || !discardedEntryIds.has(entryId)) &&
+                (relationshipId === undefined || !discardedRelationshipIds.has(relationshipId)),
+        ),
         ...(page.relationships !== undefined || relationships.length > 0 ? { relationships } : {}),
         ...(page.entries !== undefined || entries.length > 0 ? { entries } : {}),
     };

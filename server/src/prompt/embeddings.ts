@@ -1158,6 +1158,9 @@ export class HypaProcessorV2<TMetadata> {
         }
 
         const resultMap: Map<string, EmbeddingResult<TMetadata>> = new Map();
+        // The arrays a task read from the cache after its wait. They are stored already, so only a
+        // vector this call computed is saved; a cache read answers a fresh array per hit.
+        const warmedVectors = new WeakSet<VectorArray>();
         // Stored texts are documents; the texts of a search (not kept) are its queries.
         const inputType = saveToMemory ? "document" : "query";
 
@@ -1206,6 +1209,7 @@ export class HypaProcessorV2<TMetadata> {
                     const warmed = this.env.cache.getMany(
                         batch.flatMap((group) => group.map((item) => cacheKeys.get(item.id)!)),
                     );
+                    for (const vector of warmed) if (vector) warmedVectors.add(vector);
                     let offset = 0;
                     const cached = batch.map((group) => group.map(() => warmed[offset++]));
                     const missing = batch.filter((_group, index) => !cached[index].every(Boolean));
@@ -1246,7 +1250,7 @@ export class HypaProcessorV2<TMetadata> {
                     batches[batchIndex].forEach((group, i) => {
                         group.forEach((item, j) => {
                             const embedding = result.data![i][j];
-                            saveVector(this.env, cacheKeys.get(item.id)!, embedding);
+                            if (!warmedVectors.has(embedding)) saveVector(this.env, cacheKeys.get(item.id)!, embedding);
                             resultMap.set(item.id, { ...item, embedding });
                         });
                     });
@@ -1308,7 +1312,7 @@ export class HypaProcessorV2<TMetadata> {
         const storeResults = (keys: string[], embeddings: EmbeddingVector[]) => {
             embeddings.forEach((embedding, index) => {
                 const key = keys[index];
-                saveVector(this.env, key, embedding);
+                if (!warmedVectors.has(embedding)) saveVector(this.env, key, embedding);
                 for (const item of misses.get(key)!) {
                     resultMap.set(item.id, { id: item.id, content: item.content, metadata: item.metadata, embedding });
                 }
@@ -1331,6 +1335,7 @@ export class HypaProcessorV2<TMetadata> {
                 const embeddingTasks = chunks.map((chunk) => async () => {
                     checkAborted(this.env);
                     const cached = this.env.cache.getMany(chunk);
+                    for (const vector of cached) if (vector) warmedVectors.add(vector);
                     const missing = chunk.filter((_key, index) => !cached[index]);
                     const embedded = missing.length > 0 ? await this.getAPIEmbeds(contentsOf(missing), inputType) : [];
                     let index = 0;

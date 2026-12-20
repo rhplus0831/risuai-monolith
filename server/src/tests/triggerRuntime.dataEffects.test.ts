@@ -342,6 +342,36 @@ describe("the regex sites", () => {
         await expect(bad.run()).rejects.toThrow();
     });
 
+    it("v2QuickSearchChat searches no message for a depth below one, and the whole chat for an infinite one", async () => {
+        const search = (depth: string, outputVar: string) =>
+            out("v2QuickSearchChat", outputVar, { ...v("e"), depth, depthType: "value", condition: "loose" });
+        const h = harness({
+            triggers: [
+                trig([
+                    search("0", "zero"),
+                    search("-1", "negative"),
+                    search("", "blank"),
+                    search("0.5", "fraction"),
+                    search("Infinity", "infinite"),
+                ]),
+            ],
+            chat: {
+                message: [
+                    { role: "char", data: "e" },
+                    { role: "user", data: "e" },
+                    { role: "char", data: "last" },
+                ],
+            },
+        });
+        expect((await h.run())?.chat.scriptstate).toEqual({
+            $zero: "0",
+            $negative: "0",
+            $blank: "0",
+            $fraction: "0",
+            $infinite: "1",
+        });
+    });
+
     it("v2GetLorebookByName matches comments case-insensitively and compiles the pattern even with no entry, so an invalid one throws", async () => {
         const lore = (comment: string) => ({
             key: "",

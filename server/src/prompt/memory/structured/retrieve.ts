@@ -297,8 +297,19 @@ type ShownPage = {
     slots?: MemoryManifestItem["slots"];
     fragments?: readonly LaneFragmentCandidate[];
 };
-/** A page the pages lane found, with what ranks it. */
-type RankedPage = ShownPage & { page: MemoryPage; match: PageMatch; updatedAt: number; similarity: number };
+/** What a page's line is rendered from, as selected for one send. */
+type LineParts = {
+    present: readonly string[];
+    sections: readonly MemorySection[];
+    relationships: PageLineRelationship[];
+    renderedRelationships: MemoryRelationship[];
+    entries: PageLineEntry[];
+    renderedEntries: readonly MemoryPageEntry[];
+    knowledge: PageKnowledge[];
+    unaware: string[];
+};
+/** A page the pages lane found, with what ranks it and what its line holds. */
+type RankedPage = { page: MemoryPage; match: PageMatch; updatedAt: number; similarity: number; parts: LineParts };
 
 /** A lane's candidates and the records it passes over. */
 type LaneOffer = { items: LaneCandidate[]; excluded: ExcludedItem[] };
@@ -795,6 +806,16 @@ function threadItems(
     return { items: items.slice(0, RETRIEVAL_LIMITS.threadCandidates), excluded };
 }
 
+/** `score` asked at most once per item: a sort's comparator asks for the same item many times. */
+function scoredOnce<T extends object>(score: (item: T) => number): (item: T) => number {
+    const scores = new Map<T, number>();
+    return (item) => {
+        let known = scores.get(item);
+        if (known === undefined) scores.set(item, (known = score(item)));
+        return known;
+    };
+}
+
 /** Common subject facts and on-stage holders' knowledge; unassigned common facts belong to the scene. */
 function pageKnowledge(
     page: MemoryPage,
@@ -802,7 +823,7 @@ function pageKnowledge(
     onStage: boolean,
     best: ReadonlyMap<string, number> | null,
 ): PageKnowledge[] {
-    const similarity = (fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0;
+    const similarity = scoredOnce((fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0);
     const onStageHolder = (fact: MemoryFact) =>
         onStage ? fact.holders.find(({ pageId }) => pageId === page.id) : undefined;
     return reading.facts
@@ -846,7 +867,7 @@ function pageKnowledge(
 
 /** Only secrets with a visible holder can describe what an on-stage character does not know. */
 function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<string, number> | null): string[] {
-    const similarity = (fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0;
+    const similarity = scoredOnce((fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0);
     const onStage = (fact: MemoryFact) =>
         Number(fact.holders.some(({ pageId }) => reading.titles.has(pageId) && reading.stage.has(pageId)));
     return reading.facts
@@ -981,7 +1002,9 @@ function relatedEntries(
     const allowed = allowedEntrySlots(page.type);
     if (allowed.length === 0) return [];
     const entries = shownEntries(page);
-    const similarity = (entry: MemoryPageEntry) => best?.get(entryVectorText(page, entry, reading.titles)) ?? 0;
+    const similarity = scoredOnce(
+        (entry: MemoryPageEntry) => best?.get(entryVectorText(page, entry, reading.titles)) ?? 0,
+    );
     const others = entries
         .filter((entry) => entry.slot !== "condition" && entryMatches(page, entry, reading, best))
         .sort(
@@ -1197,15 +1220,15 @@ function characterFragments(
     return fragments;
 }
 
-/** The page line and its stored slots, with separate on-stage knowledge; null when it would say nothing. */
-function shownLine(
+/** What a page's line is rendered from; null when it would say nothing. */
+function lineParts(
     reading: PageReading,
     page: MemoryPage,
     sections: readonly MemorySection[],
     present: readonly string[] = [],
     best: ReadonlyMap<string, number> | null = null,
     renderedEntries: readonly MemoryPageEntry[] = shownEntries(page),
-): ShownPage | null {
+): LineParts | null {
     if (!isFreeHeadingPageType(page.type) && page.type !== "scene")
         sections = sections.filter(
             ({ heading }) =>
@@ -1241,6 +1264,18 @@ function shownLine(
     ) {
         return null;
     }
+    return { present, sections, relationships, renderedRelationships, entries, renderedEntries, knowledge, unaware };
+}
+
+/** The page line and its stored slots, with separate on-stage knowledge. */
+function renderedPage(
+    reading: PageReading,
+    page: MemoryPage,
+    parts: LineParts,
+    best: ReadonlyMap<string, number> | null,
+): ShownPage {
+    const { present, sections, relationships, renderedRelationships, entries, renderedEntries, knowledge, unaware } =
+        parts;
     const fragments =
         reading.splitCharacterTiers && page.type === "character"
             ? characterFragments(page, sections, relationships, entries, renderedEntries, knowledge, unaware)
@@ -1261,7 +1296,8 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
     const excluded: ExcludedItem[] = [];
     const offer = (page: MemoryPage, reason: "scene" | "always", present?: readonly string[]) => {
         const { id } = page;
-        const shown = shownLine(reading, page, shownSections(page), present, best);
+        const parts = lineParts(reading, page, shownSections(page), present, best);
+        const shown = parts && renderedPage(reading, page, parts, best);
         if (shown === null) {
             excluded.push({ id, kind: "page", lane: "required", reason: "not-relevant" });
         } else {
@@ -1371,17 +1407,18 @@ async function relatedPages(
             ...entries.map((entry) => best?.get(entryVectorText(page, entry, reading.titles)) ?? 0),
         );
         const match = found.get(page.id) ?? (similarity >= RETRIEVAL_LIMITS.pageSimilarity ? "similarity" : null);
-        const rendered =
+        // A page with nothing to say takes no candidate's place; the pages that stay are rendered below.
+        const parts =
             match &&
-            shownLine(reading, page, relatedSections(page, best, match), [], best, relatedEntries(page, reading, best));
-        if (match && rendered) {
+            lineParts(reading, page, relatedSections(page, best, match), [], best, relatedEntries(page, reading, best));
+        if (match && parts) {
             const updatedAt = Math.max(
                 0,
                 ...shown.map((section) => section.updatedAt),
                 ...shownRels.map((rel) => rel.updatedAt),
                 ...entries.map((entry) => entry.updatedAt),
             );
-            ranked.push({ page, match, updatedAt, similarity, ...rendered });
+            ranked.push({ page, match, updatedAt, similarity, parts });
         } else {
             excluded.push(leaveOut(page, "not-relevant"));
         }
@@ -1398,18 +1435,21 @@ async function relatedPages(
     }
     const items = ranked
         .slice(0, RETRIEVAL_LIMITS.pageCandidates)
-        .map(({ page: { id }, match, similarity, line, slots, fragments }, order): LaneCandidate => ({
-            id,
-            kind: "page",
-            lane: "pages",
-            reason: match,
-            tier: "dynamic",
-            score: match === "similarity" ? PAGE_MATCH_SCORES.linked * similarity : PAGE_MATCH_SCORES[match],
-            order,
-            line,
-            ...(slots ? { slots } : {}),
-            ...(fragments ? { fragments } : {}),
-        }));
+        .map(({ page, match, similarity, parts }, order): LaneCandidate => {
+            const { line, slots, fragments } = renderedPage(reading, page, parts, best);
+            return {
+                id: page.id,
+                kind: "page",
+                lane: "pages",
+                reason: match,
+                tier: "dynamic",
+                score: match === "similarity" ? PAGE_MATCH_SCORES.linked * similarity : PAGE_MATCH_SCORES[match],
+                order,
+                line,
+                ...(slots ? { slots } : {}),
+                ...(fragments ? { fragments } : {}),
+            };
+        });
     return { items, excluded };
 }
 

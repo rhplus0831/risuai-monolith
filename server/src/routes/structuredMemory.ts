@@ -881,8 +881,10 @@ type RoundRead = {
  *   and package round byte budget as `/find`.
  * - `GET /api/memory/structured/:characterId/:chatId/relationship-standings?cursor=N&revision=R`
  *   returns current standings from live character pages in storage order, skipping suppressed entries.
- *   Pages without structured relationships supply visible legacy relationship lines. The package round's
- *   byte budget and cursor apply to character pages, including those yielding no standings.
+ *   Pages without structured relationships supply visible legacy relationship lines, whose names match
+ *   live pages by title or stored alias: a round with such a page reads every live page's aliases once.
+ *   The package round's byte budget and cursor apply to character pages, including those yielding no
+ *   standings.
  * - `GET /api/memory/structured/:characterId/:chatId/find?cursor=N&revision=R`: exactly one of `q` (trimmed,
  *   1..MEMORY_FIND_QUERY_CHARS characters) and `page` (a resource id), otherwise 400. Text search walks
  *   live pages, events, then facts. Page lookup walks events, threads, then facts. Both use contents
@@ -1590,7 +1592,18 @@ export function registerStructuredMemoryRoutes(
                 packageRoundBytes,
             );
             const standings: StructuredMemoryRelationshipStanding[] = [];
-            const livePages = contents.pages.map(({ id, title }) => ({ id, title, aliases: [] }));
+            // A legacy line can name any live page by alias, and the contents list holds none: the
+            // records are read when the round first has such a line, and what a record holds is unchecked.
+            let livePages: Pick<MemoryPage, "id" | "title" | "aliases">[] | undefined;
+            const aliased = () =>
+                (livePages ??= contents.pages.map(({ id, title }) => {
+                    const aliases: unknown = read("pages", id).aliases;
+                    return {
+                        id,
+                        title,
+                        aliases: Array.isArray(aliases) ? aliases.filter((alias) => typeof alias === "string") : [],
+                    };
+                }));
             const marks = (
                 entry: Pick<MemoryPage["sections"][number], "locked" | "userCorrected" | "disputed" | "unsupported">,
             ) => ({
@@ -1632,7 +1645,7 @@ export function registerStructuredMemoryRoutes(
                             section.body.trim() !== "",
                     );
                     if (!section) continue;
-                    parseLegacyRelationshipLines(section.body, livePages, id).forEach(({ target, standing }, index) => {
+                    parseLegacyRelationshipLines(section.body, aliased(), id).forEach(({ target, standing }, index) => {
                         standings.push({
                             from: id,
                             id: `legacy:${id}:${index}`,

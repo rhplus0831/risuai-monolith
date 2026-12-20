@@ -1975,7 +1975,7 @@ describe("service-wide cold embedding flights", () => {
     });
 
     it.each(["openai3small", "voyageContext3"] as const)(
-        "rechecks queued %s tasks after another job warms part of their batch",
+        "rechecks queued %s tasks after another job warms part of their batch, and stores only the vectors they compute",
         async (model) => {
             const h = flights();
             const limiter = new TaskRateLimiter({ tasksPerMinute: 1, maxConcurrentTasks: 1 });
@@ -1995,6 +1995,7 @@ describe("service-wide cold embedding flights", () => {
             const warming = h.run(warmer.addTexts(items.slice(0, 2)));
             h.reply(0);
             await warming;
+            const writes = vi.spyOn(h.shared, "set");
             // The warmer has finished: an in-flight join cannot hide a missing cache re-read.
             await vi.advanceTimersByTimeAsync(60_100);
             expect(h.calls).toHaveLength(2);
@@ -2008,6 +2009,26 @@ describe("service-wide cold embedding flights", () => {
             expect([...queued.vectors.values()].map(({ content, embedding }) => ({ content, embedding }))).toEqual(
                 items.map(({ content }) => ({ content, embedding: vector(content) })),
             );
+            expect(writes.mock.calls.map(([key]) => key.split("|")[0])).toEqual(["c"]);
         },
     );
+
+    it("embeds and stores a contextual group whole when only part of it is cached during the wait", async () => {
+        const h = flights();
+        const limiter = new TaskRateLimiter({ tasksPerMinute: 1, maxConcurrentTasks: 1 });
+        await limiter.executeTask(async () => undefined); // Spend the current minute's quota.
+        const db = { hypaModel: "voyageContext3", voyageApiKey: VOYAGE_KEY } as EmbeddingEnv["db"];
+        const queued = new HypaProcessorV2(h.job({ db }), { rateLimiter: limiter });
+        const [keyA, keyB] = ["a", "b"].map(
+            (text, index) =>
+                `${text}|voyageContext3|voyageContext3|ctx:${contextHash(["a", "b"])}|chunk-cache-v2|index:${index}`,
+        );
+        const pending = h.run(queued.addTexts(["a", "b"].map((text) => ({ id: text, content: text }))));
+        h.shared.set(keyA, [9, 9, 9], h.shared.generation());
+        await vi.advanceTimersByTimeAsync(60_100);
+        expect(h.calls.map(({ body }) => body.inputs)).toEqual([[["a", "b"]]]);
+        h.reply(0);
+        await pending;
+        expect([keyA, keyB].map((key) => h.shared.get(key))).toEqual([vector("a"), vector("b")]);
+    });
 });

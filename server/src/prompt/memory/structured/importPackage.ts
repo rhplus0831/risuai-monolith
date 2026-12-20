@@ -305,6 +305,8 @@ function admitted(
 /**
  * Reads page files and the three versioned files `timeline.md`, `threads.md` and `facts.md` from a
  * package zip. Other paths get `unknownFile`. A grammar error gets `unreadable` with its location.
+ * Only the first file at a versioned path is read, readable or not: a later one gets `unreadable` with
+ * `duplicate file`, so it cannot replace what the first one held.
  * A versioned file ahead of this reader gets `newerVersion`. A timeline event that fails on its own
  * is refused as `timeline.md#<id>` and the rest of the file goes on.
  * Without a readable, supported `threads.md`, a readable timeline keeps its events but loses their
@@ -339,7 +341,15 @@ export function parseMemoryPackage(files: readonly StructuredMemoryImportFile[])
     let timeline: ReturnType<typeof readTimeline> | undefined;
     let threads: ReturnType<typeof readThreads> | undefined;
     let facts: ReturnType<typeof readThreads> | undefined;
+    const versioned = new Set<string>();
     for (const { path, text } of files) {
+        if (path === TIMELINE || path === THREADS || path === FACTS) {
+            if (versioned.has(path)) {
+                refuse(path, { reason: "unreadable", detail: "duplicate file" });
+                continue;
+            }
+            versioned.add(path);
+        }
         if (path === TIMELINE) {
             timeline = read(path, () => readTimeline(text));
         } else if (path === THREADS) {

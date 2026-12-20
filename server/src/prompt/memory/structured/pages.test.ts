@@ -8,6 +8,8 @@ import {
     type MemoryEvent,
     type MemoryPage,
     type MemoryPageCandidate,
+    type MemoryPageEntry,
+    type MemoryPatch,
     type MemoryRelationship,
     type MemoryThread,
     type StructuredMemoryPageTool,
@@ -36,6 +38,7 @@ import {
     updateHeldCandidates,
     type PageToolRecords,
 } from "./pages.ts";
+import { applyPatches, showTargets } from "./patches.ts";
 import { analysisSlots } from "./prompts.ts";
 import { prepareRetrieval } from "./retrieve.ts";
 import { writerRequestDb } from "./writer.ts";
@@ -1587,6 +1590,159 @@ it("merges structured and legacy character relationships, resolves collisions, r
             { now: 200, newId: () => "unused" },
         ),
     ).toThrow(expect.objectContaining({ reason: "invalid" }));
+});
+
+const legacyPage = (id: string, body: string, locked: boolean): MemoryPage =>
+    page(id, {
+        type: "character",
+        title: id,
+        sections: [{ heading: "relationships", body, provenance: ["e1"], sources: [], locked, updatedAt: 1 }],
+    });
+const structuredPage = (id: string, name: string, standing: string): MemoryPage =>
+    page(id, {
+        type: "character",
+        title: id,
+        sections: [],
+        relationships: [
+            {
+                id: `${id}-rel`,
+                target: { kind: "name", name },
+                standing,
+                locked: false,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    });
+const mergeInto = (target: MemoryPage, source: MemoryPage): MemoryPage => {
+    let seq = 0;
+    return applyPageTool(
+        toolRecords([source, target]),
+        { kind: "merge", sourceId: source.id, targetId: target.id },
+        { now: 100, newId: () => `merge-${++seq}` },
+    ).shown!;
+};
+
+it.each([
+    ["target", legacyPage("Ada", "- Ben: Friend", true), structuredPage("Twin", "Cora", "Rival")],
+    ["source", structuredPage("Ada", "Cora", "Rival"), legacyPage("Twin", "- Ben: Friend", true)],
+])("refuses to merge structured relationships while the %s's legacy section is locked", (_side, target, source) => {
+    const stored = structuredClone([target, source]);
+    expect(() => mergeInto(target, source)).toThrow(MemoryPageToolRefusal);
+    expect([target, source]).toEqual(stored);
+});
+
+it("keeps the text of the target's legacy relationships in the history when a merge turns them into rows", () => {
+    const merged = mergeInto(legacyPage("Ada", "- Ben: Friend", false), structuredPage("Twin", "Cora", "Rival"));
+    expect(merged.sections).toEqual([]);
+    expect(merged.relationships).toMatchObject([
+        { target: { kind: "name", name: "Ben" }, standing: "Friend" },
+        { target: { kind: "name", name: "Cora" }, standing: "Rival" },
+    ]);
+    expect(merged.history.filter(({ heading, before }) => heading === "relationships" && before)).toMatchObject([
+        { kind: "merge", before: { body: "- Ben: Friend", provenance: ["e1"] } },
+    ]);
+});
+
+it("joins two legacy relationship sections as prose, a locked one included", () => {
+    const merged = mergeInto(legacyPage("Ada", "- Ben: Friend", true), legacyPage("Twin", "- Cora: Rival", false));
+    expect(merged.relationships).toBeUndefined();
+    expect(merged.sections).toMatchObject([
+        { heading: "relationships", body: "- Ben: Friend\n\n- Cora: Rival", locked: true },
+    ]);
+});
+
+const ownLinks = { targetPageId: "Ben", targetThreadId: "t1" };
+const corrected = { userCorrected: true } as const;
+const disputes = { conflict: "contradiction", confidence: 0 } as const;
+
+it.each<{
+    name: string;
+    stored: Partial<MemoryPageEntry>;
+    patch: Partial<MemoryPatch>;
+    mode?: "all" | "none";
+    expected: Partial<MemoryPageEntry>;
+    highlighted: boolean;
+}>([
+    {
+        name: "replaces a correction when the same text links another page",
+        stored: { ...ownLinks, ...corrected },
+        patch: { targetPageId: "Cora" },
+        expected: { text: "Brass", ...ownLinks, targetPageId: "Cora" },
+        highlighted: true,
+    },
+    {
+        name: "replaces a correction when the same text links another thread",
+        stored: { ...ownLinks, ...corrected },
+        patch: { targetThreadId: "t2" },
+        expected: { text: "Brass", ...ownLinks, targetThreadId: "t2" },
+        highlighted: true,
+    },
+    {
+        name: "keeps a correction when the text and the links are the same",
+        stored: { ...ownLinks, ...corrected },
+        patch: ownLinks,
+        expected: { text: "Brass", ...ownLinks, ...corrected },
+        highlighted: false,
+    },
+    {
+        name: "keeps a correction when the same text leaves the links out",
+        stored: { ...ownLinks, ...corrected },
+        patch: {},
+        expected: { text: "Brass", ...ownLinks, ...corrected },
+        highlighted: false,
+    },
+    {
+        name: "keeps a correction's links under a disputed join that names others",
+        stored: { ...ownLinks, ...corrected },
+        patch: { body: "Iron", ...disputes, targetPageId: "Cora", targetThreadId: "t2" },
+        expected: { text: "Brass\n[disputed] Iron", disputed: true, ...ownLinks, ...corrected },
+        highlighted: false,
+    },
+    {
+        name: "adds no link to a correction without one under a disputed join",
+        stored: corrected,
+        patch: { body: "Iron", ...disputes, targetPageId: "Cora", targetThreadId: "t2" },
+        expected: { text: "Brass\n[disputed] Iron", disputed: true, ...corrected },
+        highlighted: false,
+    },
+    {
+        name: "does not highlight another link alone on an entry no person corrected",
+        stored: ownLinks,
+        patch: { targetPageId: "Cora" },
+        mode: "all",
+        expected: { text: "Brass", ...ownLinks, targetPageId: "Cora" },
+        highlighted: false,
+    },
+])("a writer's entry upsert $name", ({ stored, patch, mode = "none", expected, highlighted }) => {
+    const item = { id: "key", slot: "inventory", label: "Key" } as const;
+    const base = { locked: false, updatedAt: 1, provenance: [], sources: [] };
+    const ada = page("Ada", { type: "character", entries: [{ ...item, ...base, text: "Brass", ...stored }] });
+    const pages = new Map([ada, page("Ben"), page("Cora")].map((each) => [each.id, each]));
+    const { seen, seenEntries } = showTargets([
+        { page: ada, candidate: { targetId: "Ada", confidence: 1, reason: "Named" } },
+    ]);
+    const changes: PageChanges = new Map();
+    let seq = 0;
+    applyPatches({
+        changes,
+        pages,
+        patches: [{ pageId: "Ada", heading: "inventory", op: "upsert", entryLabel: "Key", body: "Brass", ...patch }],
+        seen,
+        seenEntries,
+        threads: [{ id: "t1" }, { id: "t2" }],
+        stamp: {
+            eventId: "e2",
+            sources: [],
+            at: 2,
+            newId: () => `history-${++seq}`,
+            highlight: { mode, kinds: [], changeGrade: 6 },
+        },
+    });
+    const saved = changes.get("Ada")!.page;
+    expect(saved.entries).toEqual([{ ...item, ...base, updatedAt: 2, provenance: ["e2"], ...expected }]);
+    expect(saved.history).toMatchObject([{ entryId: "key", highlighted }]);
 });
 
 it("protects per-target history entries and reshape blockers when pruning", () => {

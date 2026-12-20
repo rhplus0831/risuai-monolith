@@ -1527,6 +1527,21 @@ function summaryTokenCounter(tokenizer: MemoryTokenizer) {
     };
 }
 
+/** `summaries` without the selected ones, in their order. */
+function unselectedSummaries(summaries: readonly Summary[], selected: readonly Summary[]): Summary[] {
+    const taken = new Set(selected);
+    return summaries.filter((summary) => !taken.has(summary));
+}
+
+/** A summary's first position in `stored`, or -1: `indexOf` without a scan per lookup. */
+function summaryIndexes(stored: readonly Summary[]): (summary: Summary) => number {
+    const indexes = new Map<Summary, number>();
+    stored.forEach((summary, index) => {
+        if (!indexes.has(summary)) indexes.set(summary, index);
+    });
+    return (summary) => indexes.get(summary) ?? -1;
+}
+
 /**
  * Only summaries with a nonblank chunk can rank. If all fit, their order cannot affect the
  * chronological card or the modal's Similar chips. If none fits first, the entire allocation
@@ -1648,7 +1663,7 @@ async function selectStandard(
 
     if (settings.recentMemoryRatio > 0) {
         // Target only summaries that haven't been selected yet
-        const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e));
+        const unusedSummaries = unselectedSummaries(summaries, selectedSummaries);
 
         // Add one by one from the end
         for (let i = unusedSummaries.length - 1; i >= 0; i--) {
@@ -1680,7 +1695,7 @@ async function selectStandard(
         }
 
         // Target only summaries that haven't been selected yet
-        const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e));
+        const unusedSummaries = unselectedSummaries(summaries, selectedSummaries);
 
         // Dynamically generate summary chunks
         const summaryChunks: SummaryChunk[] = [];
@@ -1815,7 +1830,7 @@ async function selectStandard(
         reservedRandomMemoryTokens += unusedRecentTokens + unusedSimilarTokens;
 
         // Target only summaries that haven't been selected yet
-        const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e)).sort(() => host.random() - 0.5); // Random shuffle
+        const unusedSummaries = unselectedSummaries(summaries, selectedSummaries).sort(() => host.random() - 0.5); // Random shuffle
 
         for (const summary of unusedSummaries) {
             const summaryTokens = await summaryTokensFor(summary);
@@ -1833,7 +1848,8 @@ async function selectStandard(
     }
 
     // Sort selected summaries chronologically (by index)
-    selectedSummaries.sort((a, b) => data.summaries.indexOf(a) - data.summaries.indexOf(b));
+    const storedIndex = summaryIndexes(data.summaries);
+    selectedSummaries.sort((a, b) => storedIndex(a) - storedIndex(b));
 
     // Generate final memory prompt
     const memory = wrapWithXml(memoryPromptTag, selectedSummaries.map((e) => e.text).join(summarySeparator));
@@ -1863,18 +1879,10 @@ async function selectStandard(
 
     // Save last selected summaries
     data.metrics = {
-        lastImportantSummaries: selectedImportantSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
-        lastRecentSummaries: selectedRecentSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
-        lastSimilarSummaries: selectedSimilarSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
-        lastRandomSummaries: selectedRandomSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
+        lastImportantSummaries: selectedImportantSummaries.map(storedIndex),
+        lastRecentSummaries: selectedRecentSummaries.map(storedIndex),
+        lastSimilarSummaries: selectedSimilarSummaries.map(storedIndex),
+        lastRandomSummaries: selectedRandomSummaries.map(storedIndex),
         ...deferred,
     };
 
@@ -1981,7 +1989,7 @@ async function selectExperimental(
 
     if (settings.recentMemoryRatio > 0) {
         // Target only summaries that haven't been selected yet
-        const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e));
+        const unusedSummaries = unselectedSummaries(summaries, selectedSummaries);
 
         // Add one by one from the end
         for (let i = unusedSummaries.length - 1; i >= 0; i--) {
@@ -2013,7 +2021,7 @@ async function selectExperimental(
         }
 
         // Target only summaries that haven't been selected yet
-        const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e));
+        const unusedSummaries = unselectedSummaries(summaries, selectedSummaries);
 
         // Dynamically generate embedding texts
         const ebdTexts: EmbeddingText<Summary>[] = [];
@@ -2170,7 +2178,7 @@ async function selectExperimental(
         reservedRandomMemoryTokens += unusedRecentTokens + unusedSimilarTokens;
 
         // Target only summaries that haven't been selected yet
-        const unusedSummaries = summaries.filter((e) => !selectedSummaries.includes(e)).sort(() => host.random() - 0.5); // Random shuffle
+        const unusedSummaries = unselectedSummaries(summaries, selectedSummaries).sort(() => host.random() - 0.5); // Random shuffle
 
         for (const summary of unusedSummaries) {
             const summaryTokens = await summaryTokensFor(summary);
@@ -2188,7 +2196,8 @@ async function selectExperimental(
     }
 
     // Sort selected summaries chronologically (by index)
-    selectedSummaries.sort((a, b) => data.summaries.indexOf(a) - data.summaries.indexOf(b));
+    const storedIndex = summaryIndexes(data.summaries);
+    selectedSummaries.sort((a, b) => storedIndex(a) - storedIndex(b));
 
     // Generate final memory prompt
     const memory = wrapWithXml(memoryPromptTag, selectedSummaries.map((e) => e.text).join(summarySeparator));
@@ -2220,18 +2229,10 @@ async function selectExperimental(
 
     // Save last selected summaries
     data.metrics = {
-        lastImportantSummaries: selectedImportantSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
-        lastRecentSummaries: selectedRecentSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
-        lastSimilarSummaries: selectedSimilarSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
-        lastRandomSummaries: selectedRandomSummaries.map((selected) =>
-            data.summaries.findIndex((sum) => sum === selected),
-        ),
+        lastImportantSummaries: selectedImportantSummaries.map(storedIndex),
+        lastRecentSummaries: selectedRecentSummaries.map(storedIndex),
+        lastSimilarSummaries: selectedSimilarSummaries.map(storedIndex),
+        lastRandomSummaries: selectedRandomSummaries.map(storedIndex),
         ...deferred,
     };
 

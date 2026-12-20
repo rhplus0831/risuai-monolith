@@ -311,6 +311,36 @@ describe("stored summary selection", () => {
         return selection;
     }
 
+    it.each([
+        ["standard", {}],
+        ["experimental", EXPERIMENTAL_HOOKED],
+    ] as const)(
+        "%s: selects each stored summary once across the four groups, in stored order, when two share their text",
+        async (_name, preset) => {
+            const selection = await selectStored(
+                [
+                    { text: "Twin", tokens: 10, isImportant: true },
+                    { text: "Similar", tokens: 10 },
+                    { text: "Leftover", tokens: 5 },
+                    { text: "Twin", tokens: 10 },
+                ],
+                // 40 tokens for summaries; 30 after the important one, so one summary fits in each other group.
+                { ...preset, memoryTokensRatio: 0.5, recentMemoryRatio: 0.4, similarMemoryRatio: 0.4 },
+                { matching: ["Similar", "Latest turn"] },
+            );
+
+            expect(selection.memory?.metrics).toEqual({
+                lastImportantSummaries: [0],
+                lastRecentSummaries: [3],
+                lastSimilarSummaries: [1],
+                lastRandomSummaries: [2],
+            });
+            expect(selection.chats[0].content).toBe(
+                "<Past Events Summary>\nTwin\n\nSimilar\n\nLeftover\n\nTwin\n</Past Events Summary>",
+            );
+        },
+    );
+
     it("standard: gives the unused 15 recent tokens to similarity when there is no random budget", async () => {
         const selection = await selectStored(
             [
