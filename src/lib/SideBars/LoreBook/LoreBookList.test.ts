@@ -253,6 +253,56 @@ it("marks an entry added inside a folder as current lore", () => {
     expect(globalLore("alpha")[1]).toMatchObject({ mode: "normal", bookVersion: 2, folder: "fkey" });
 });
 
+describe.each([
+    ["no key", undefined],
+    ["an empty key", ""],
+])("a folder with %s", (_, key) => {
+    /** The folder beside the two kinds of root entry its missing key could be mistaken for. */
+    const keylessLibrary = () => [
+        entry("Folder", { mode: "folder", key }),
+        entry("root"),
+        entry("blank folder", { folder: "" }),
+    ];
+
+    it("changes only its own flag when its active button is clicked", () => {
+        install({ alpha: keylessLibrary() });
+        selectCharacter("alpha");
+        render({ submenu: 0 });
+        const toggle = () => {
+            rows()[0].querySelectorAll<HTMLButtonElement>(":scope > div > button")[1].click();
+            flushSync();
+            return globalLore("alpha").map((book) => [book.comment, book.alwaysActive]);
+        };
+        const others = [
+            ["root", false],
+            ["blank folder", false],
+        ];
+        expect(toggle()).toEqual([["Folder", true], ...others]);
+        expect(toggle()).toEqual([["Folder", false], ...others]);
+    });
+
+    it("nests no root entries when opened, and gets its own key with the first entry added inside", () => {
+        install({ alpha: keylessLibrary() });
+        selectCharacter("alpha");
+        render({ submenu: 0 });
+        const folderRow = rows()[0];
+        const body = open(folderRow);
+        expect(labels(body)).toEqual([]);
+        expect(labels()).toEqual(["Folder", "root", "blank folder"]);
+
+        body.querySelector<HTMLButtonElement>("button:has(.lucide-plus)")!.click();
+        flushSync();
+        const [owner, root, blank, added, ...rest] = globalLore("alpha");
+        // Activation skips a folder row by this prefix.
+        expect(owner.key).toMatch(/^\uf000folder:.+/);
+        expect(added).toMatchObject({ mode: "normal", folder: owner.key });
+        expect([root, blank]).toEqual([entry("root"), entry("blank folder", { folder: "" })]);
+        expect(rest).toEqual([]);
+        expect(nestedRows(folderRow)).toHaveLength(1);
+        expect(labels(body)).toEqual(["Unnamed Lore"]);
+    });
+});
+
 describe("LoreBookList token counts", () => {
     beforeEach(() => {
         vi.useFakeTimers();

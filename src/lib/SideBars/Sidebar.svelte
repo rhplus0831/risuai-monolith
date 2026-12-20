@@ -48,7 +48,6 @@
     import { addCharacter, changeChar } from "../../ts/characters";
     import { isArchivedGroup } from "src/ts/storage/archivedGroup";
     import { language } from "../../lang";
-    import isEqual from "lodash/isEqual";
     import SidebarAvatar from "./SidebarAvatar.svelte";
     import LazyCharImage from "../UI/GUI/LazyCharImage.svelte";
     import BaseRoundedButton from "../UI/BaseRoundedButton.svelte";
@@ -159,8 +158,7 @@
               img?: string;
               orderIndex: number;
           };
-    let charImages: sortType[] = $state([]);
-    let IconRounded = $state(false);
+    const IconRounded = $derived(settings.ui.roundIcons);
     let openFolders: string[] = $state([]);
     let currentDrag: DragData | null = $state(null);
     interface Props {
@@ -172,8 +170,31 @@
 
     sideBarClosing.set(false);
 
-    $effect(() => {
-        let newCharImages: sortType[] = [];
+    /**
+     * A character's rail row. `name` and `img` read the record where the template shows them, so an edit of one
+     * updates that row alone.
+     */
+    function characterRow(cha: ReturnType<typeof characterList>[number], orderIndex: number): sortTypeNormal {
+        return {
+            type: "normal",
+            chaId: cha.chaId,
+            orderIndex,
+            get name() {
+                return cha.name;
+            },
+            get img() {
+                return cha.image ?? "";
+            },
+        };
+    }
+
+    /**
+     * The rail's rows, rebuilt when the order, the character list, or a listed character's trash state or type
+     * changes. A removed record's fields throw when read: `name`, `img` and `color` are getters for the template,
+     * which takes the new rows before it reads them. Other code reads only the plain fields.
+     */
+    const charImages = $derived.by(() => {
+        const rows: sortType[] = [];
         const idObject = getCharacterIndexObject();
         // Keep persisted positions: hidden ids still occupy root and folder slots.
         for (const [orderIndex, id] of settings.characterOrder.entries()) {
@@ -182,13 +203,7 @@
                 if (index !== -1) {
                     const cha = characterList()[index];
                     if (cha.trashTime || isArchivedGroup(cha)) continue;
-                    newCharImages.push({
-                        img: cha.image ?? "",
-                        chaId: cha.chaId,
-                        type: "normal",
-                        name: cha.name,
-                        orderIndex,
-                    });
+                    rows.push(characterRow(cha, orderIndex));
                 }
             } else {
                 const folder = id;
@@ -198,32 +213,27 @@
                     if (index !== -1) {
                         const cha = characterList()[index];
                         if (cha.trashTime || isArchivedGroup(cha)) continue;
-                        folderCharImages.push({
-                            img: cha.image ?? "",
-                            chaId: cha.chaId,
-                            type: "normal",
-                            name: cha.name,
-                            orderIndex,
-                        });
+                        folderCharImages.push(characterRow(cha, orderIndex));
                     }
                 }
-                newCharImages.push({
+                rows.push({
                     folder: folderCharImages,
                     type: "folder",
                     id: folder.id,
-                    name: folder.name,
-                    color: folder.color,
-                    img: folder.imgFile,
+                    get name() {
+                        return folder.name;
+                    },
+                    get color() {
+                        return folder.color;
+                    },
+                    get img() {
+                        return folder.imgFile;
+                    },
                     orderIndex,
                 });
             }
         }
-        if (!isEqual(charImages, newCharImages)) {
-            charImages = newCharImages;
-        }
-        if (IconRounded !== settings.ui.roundIcons) {
-            IconRounded = settings.ui.roundIcons;
-        }
+        return rows;
     });
 
     const inserter = (mainIndex: DragData, targetIndex: DragData) => {
@@ -233,6 +243,16 @@
         const order = settings.characterOrder;
         let mainFolderIndex = mainIndex.folder ? getFolderIndex(mainIndex.folder) : null;
         let targetFolderIndex = targetIndex.folder ? getFolderIndex(targetIndex.folder) : null;
+        // Another tab can change the order during a drag. `order` is the live record, so both ends are checked
+        // before the first write. The target is an insertion slot: the one after the last entry is valid.
+        if (mainFolderIndex === -1 || targetFolderIndex === -1) {
+            return;
+        }
+        const mainList = mainIndex.folder ? (order[mainFolderIndex] as folder).data : order;
+        const targetList = targetIndex.folder ? (order[targetFolderIndex] as folder).data : order;
+        if (mainIndex.index >= mainList.length || targetIndex.index > targetList.length) {
+            return;
+        }
         let mainFolderId = mainIndex.folder ? (order[mainFolderIndex] as folder).id : "";
         let movingFolder: folder | false = false;
         let mainId = "";
@@ -315,7 +335,10 @@
         return -1;
     }
 
+    let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+
     function scrollToActiveCharacter() {
+        clearTimeout(scrollTimer);
         const characterId = selectedCharacter()?.chaId;
         if (!characterId) return;
 
@@ -336,8 +359,8 @@
             openFolders = openFolders;
         }
 
-        setTimeout(() => {
-            const activeElement = document.querySelector(`[data-char-id="${characterId}"]`);
+        scrollTimer = setTimeout(() => {
+            const activeElement = document.querySelector(`[data-char-id="${CSS.escape(characterId)}"]`);
             if (activeElement) {
                 activeElement.scrollIntoView({
                     behavior: "smooth",
@@ -358,6 +381,7 @@
 
         return () => {
             window.removeEventListener("scrollToActiveCharacter", handler);
+            clearTimeout(scrollTimer);
         };
     });
 
@@ -367,13 +391,14 @@
         }
         const order = settings.characterOrder;
         let mainFolderIndex = mainIndex.folder ? getFolderIndex(mainIndex.folder) : null;
-        let mainFolder = order[mainFolderIndex] as folder;
-        if (targetIndex.folder) {
+        if (targetIndex.folder || mainFolderIndex === -1) {
             return;
         }
+        let mainFolder = order[mainFolderIndex] as folder;
         const main = mainIndex.folder ? mainFolder.data[mainIndex.index] : order[mainIndex.index];
         const target = order[targetIndex.index];
-        if (typeof main !== "string") {
+        // Another tab can change the order during a drag: either position can be past its end now.
+        if (typeof main !== "string" || target === undefined) {
             return;
         }
         if (typeof target === "string") {
@@ -700,6 +725,8 @@
                 {@const statusHealth = status === "health" ? groupHealthState(healthStates, statusChaIds) : null}
                 {@const statusLabel = status ? chatStatusLabel(status, char.name, statusCount, statusHealth) : ""}
                 {@const name = status ? `${char.name} · ${statusLabel}` : char.name}
+                <!-- Its own value, so rebuilt rows showing the same image do not load it again. -->
+                {@const img = char.img ?? ""}
                 <div
                     class="group relative flex items-center px-2"
                     role="listitem"
@@ -736,10 +763,10 @@
                         }}
                     >
                         {#if char.type === "normal"}
-                            <LazyCharImage path={char.img ?? ""} type="plain" thumb={256}>
+                            <LazyCharImage path={img} type="plain" thumb={256}>
                                 {#snippet children(image)}
                                     <SidebarAvatar
-                                        src={char.img ? image : "/none.webp"}
+                                        src={img ? image : "/none.webp"}
                                         size="56"
                                         rounded={IconRounded}
                                         {name}
@@ -748,7 +775,7 @@
                                 {/snippet}
                             </LazyCharImage>
                         {:else if char.type === "folder"}
-                            <LazyCharImage path={char.img ?? ""} type="plain" thumb={256}>
+                            <LazyCharImage path={img} type="plain" thumb={256}>
                                 {#snippet children(image)}
                                     {#key char.color}
                                         {#key char.name}
@@ -759,7 +786,7 @@
                                                 bordered
                                                 {name}
                                                 color={char.color}
-                                                backgroundimg={char.img ? image : ""}
+                                                backgroundimg={img ? image : ""}
                                                 oncontextmenu={async (e) => {
                                                     e.preventDefault();
                                                     // The folder this menu was opened for (the row can move during the dialogs).
@@ -797,12 +824,13 @@
                                                             "pink",
                                                             "default",
                                                         ];
-                                                        const sel = parseInt(await alertSelect(colors));
+                                                        // Dismissing the dialog answers "".
+                                                        const color = colors[parseInt(await alertSelect(colors))];
                                                         const oder = folderById(folderId);
-                                                        if (!oder) {
+                                                        if (!color || !oder) {
                                                             return;
                                                         }
-                                                        oder.color = colors[sel].toLocaleLowerCase();
+                                                        oder.color = color;
                                                     } else if (sel === 2) {
                                                         const sel = parseInt(
                                                             await alertSelect([
@@ -941,6 +969,7 @@
                                 {@const memberStatusLabel = memberStatus
                                     ? chatStatusLabel(memberStatus, char2.name, memberCount, memberHealth)
                                     : ""}
+                                {@const memberImg = char2.img ?? ""}
                                 {@const memberName = memberStatus ? `${char2.name} · ${memberStatusLabel}` : char2.name}
                                 <div
                                     class="group relative flex items-center px-2 z-10"
@@ -981,10 +1010,10 @@
                                             }
                                         }}
                                     >
-                                        <LazyCharImage path={char2.img ?? ""} type="plain" thumb={256}>
+                                        <LazyCharImage path={memberImg} type="plain" thumb={256}>
                                             {#snippet children(image)}
                                                 <SidebarAvatar
-                                                    src={char2.img ? image : "/none.webp"}
+                                                    src={memberImg ? image : "/none.webp"}
                                                     size="56"
                                                     rounded={IconRounded}
                                                     name={memberName}

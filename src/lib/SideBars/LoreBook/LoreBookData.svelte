@@ -23,7 +23,7 @@
     import Check from "../../UI/GUI/CheckInput.svelte";
     import TextInput from "../../UI/GUI/TextInput.svelte";
     import LoreEntryFields from "./LoreEntryFields.svelte";
-    import LoreBookList, { LORE_SELECTION, type LoreSelection, useLoreLinks } from "./LoreBookList.svelte";
+    import LoreBookList, { folderKey, LORE_SELECTION, type LoreSelection, useLoreLinks } from "./LoreBookList.svelte";
 
     /**
      * One lorebook row (an entry, a folder with its nested list, or a chat's `child` link) and its open body.
@@ -40,8 +40,11 @@
      * `locked` (the row belongs to a chat's lore under that fence) disables every write control of the row and its
      * folder list, and opening the row writes nothing.
      *
+     * A folder without a key (`folderKey`) owns no entries: it shows no nested list, and its `+` button gives
+     * it a key before adding the first entry.
+     *
      * Delete captures the entry's identity (`recordValueIdentity`) and primitives, a folder's member
-     * ids (`folder === key`), whether it is in the selected character's `globalLore`, the chat ref,
+     * ids (`folder` equal to its key), whether it is in the selected character's `globalLore`, the chat ref,
      * and the owner token before either dialog. A character entry whose ids the captured chat links
      * (`child`) while the chat follows its head (`chatFollowsHead`) is not removed while that chat is
      * fenced: the click is refused before the dialogs when the selected chat shows such a link, and
@@ -282,10 +285,9 @@
                     const expectedIdentity = captureIdentity(value);
                     if (expectedIdentity === null) return;
                     // Keep only the entry's primitives and the chat address across the dialogs.
+                    const key = folderKey(value);
                     const members =
-                        value.mode === "folder"
-                            ? (externalLoreBooks ?? []).filter((entry) => entry.folder === value.key)
-                            : [];
+                        key !== null ? (externalLoreBooks ?? []).filter((entry) => entry.folder === key) : [];
                     const removedIds = new Set(
                         [value, ...members].map((entry) => entry.id).filter((id): id is string => !!id),
                     );
@@ -392,19 +394,21 @@
                 <span class="text-textcolor mt-6 mb-2">{language.folderName}</span>
                 <TextInput size="sm" disabled={locked} bind:value={value.comment} />
 
-                <div class="mt-4">
-                    <LoreBookList
-                        {externalLoreBooks}
-                        {locked}
-                        ancestorHidden={ancestorHidden || hidden}
-                        showFolder={value.key}
-                        onMemberOpen={() => {
-                            if (open) return;
-                            open = true;
-                            onOpen(false);
-                        }}
-                    />
-                </div>
+                {#if folderKey(value) !== null}
+                    <div class="mt-4">
+                        <LoreBookList
+                            {externalLoreBooks}
+                            {locked}
+                            ancestorHidden={ancestorHidden || hidden}
+                            showFolder={value.key}
+                            onMemberOpen={() => {
+                                if (open) return;
+                                open = true;
+                                onOpen(false);
+                            }}
+                        />
+                    </div>
+                {/if}
 
                 <div class="mt-2 flex gap-1">
                     <button
@@ -412,6 +416,12 @@
                         disabled={locked}
                         onclick={() => {
                             if (locked) return;
+                            let key = folderKey(value);
+                            if (key === null) {
+                                // The prefix of `addLorebookFolder`: activation skips a folder row by it.
+                                key = "\uf000folder:" + v4();
+                                value.key = key;
+                            }
                             externalLoreBooks.push({
                                 key: "",
                                 comment: "",
@@ -422,7 +432,7 @@
                                 alwaysActive: true,
                                 secondkey: "",
                                 selective: false,
-                                folder: value.key,
+                                folder: key,
                             });
                         }}
                     >

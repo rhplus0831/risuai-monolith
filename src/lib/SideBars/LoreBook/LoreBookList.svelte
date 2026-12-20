@@ -29,6 +29,14 @@
     }
 
     /**
+     * The key a folder's entries name in `folder`, or null when `book` is not a folder or has no key
+     * (imports and old data): such a folder owns no entries, and its empty key never means the root.
+     */
+    export function folderKey(book: loreBook): string | null {
+        return book.mode === "folder" && typeof book.key === "string" && book.key !== "" ? book.key : null;
+    }
+
+    /**
      * The one filter of a recursive list: the outermost `LoreBookList` owns the query and the
      * matches; each nested (folder) list reads them and adds its folder to `chain`.
      */
@@ -122,8 +130,9 @@
     /**
      * A lorebook list: the selected character's (`submenu` 0), the selected chat's local draft (1), or
      * `externalLoreBooks` (a module's); a folder's entries are a nested list (`showFolder`, mounted by
-     * `LoreBookData.svelte`). `removeEntry` deletes by identity (a folder with its entries), returning whether it
-     * removed the entry, and does nothing when the shown list no longer holds it.
+     * `LoreBookData.svelte` for a folder that has a key, `folderKey`). `removeEntry` deletes by identity (a folder
+     * with its entries), returning whether it removed the entry, and does nothing when the shown list no longer
+     * holds it.
      *
      * Open details count only `mode !== "folder"` rows, and drag is off while any is open; a nested list owns its
      * members' open state. A membership change (an owner switch or a chat draft resync included) prunes stale open
@@ -246,6 +255,8 @@
                   },
               },
     );
+    /** Whether `book` is a direct entry of this list: at the root, or in the shown folder. */
+    const inThisList = (book: loreBook) => (!showFolder && !book.folder) || showFolder === book.folder;
     const filtering = () => (parentFilter ? parentFilter.query : preparedQuery) !== null;
     let selectionSession = $state.raw<{ owner: string } | null>(null);
     let selectedRefs = $state(new Map<loreBook, symbol>());
@@ -274,14 +285,14 @@
     const filteredOut = (book: loreBook) => !!matches && !matches.has(book);
     /**
      * A shown folder is expanded while filtering, without writing `openedRefs`. A folder whose key
-     * this list or one above it already shows is not (an imported list can repeat a key).
+     * this list or one above it already shows is not (an imported list can repeat a key), nor is one
+     * without a key.
      */
-    const filterOpens = (book: loreBook, index: number) =>
-        !!matches &&
-        matches.has(book) &&
-        !!listHolding(book, index) &&
-        book.mode === "folder" &&
-        !folderChain.includes(book.key);
+    const filterOpens = (book: loreBook, index: number) => {
+        if (!matches?.has(book) || !listHolding(book, index)) return false;
+        const key = folderKey(book);
+        return key !== null && !folderChain.includes(key);
+    };
 
     // DOM stabilization waiting function
     const waitForDOMReady = async () => {
@@ -305,17 +316,11 @@
         // 4. Calculate expected number of child elements
         let expectedElements = 0;
         if (externalLoreBooks) {
-            expectedElements = externalLoreBooks.filter(
-                (item) => (!showFolder && !item.folder) || showFolder === item.folder,
-            ).length;
+            expectedElements = externalLoreBooks.filter(inThisList).length;
         } else if (submenu === 1) {
-            expectedElements = localLore.value.filter(
-                (item) => (!showFolder && !item.folder) || showFolder === item.folder,
-            ).length;
+            expectedElements = localLore.value.filter(inThisList).length;
         } else {
-            expectedElements = currentCharacter.globalLore.filter(
-                (item) => (!showFolder && !item.folder) || showFolder === item.folder,
-            ).length;
+            expectedElements = currentCharacter.globalLore.filter(inThisList).length;
         }
 
         // 5. Wait until all child elements are rendered (max 200ms)
@@ -575,9 +580,7 @@
         const visibleEntries = () =>
             ancestorHidden
                 ? []
-                : readBooks().filter(
-                      (book) => book.mode !== "folder" && (book.folder || "") === showFolder && !filteredOut(book),
-                  );
+                : readBooks().filter((book) => book.mode !== "folder" && inThisList(book) && !filteredOut(book));
         selection.visibleLists.add(visibleEntries);
         return () => selection.visibleLists.delete(visibleEntries);
     });
@@ -794,9 +797,10 @@
     };
     const setFolderActive = (book: loreBook, active: boolean) => {
         const list = listHolding(book);
-        if (!list) return;
+        const key = list && folderKey(book);
+        if (!key) return;
         for (const item of list) {
-            if (item.folder === book.key && item.mode !== "child") item.alwaysActive = active;
+            if (item.folder === key && item.mode !== "child") item.alwaysActive = active;
         }
     };
     /** Removes `book` (a folder with its entries) from the shown list when `expectedIdentity` matches; reports whether it was held and matched. */
@@ -813,11 +817,12 @@
         if (openedRefs.has(book)) {
             onClose(book.mode !== "folder", book);
         }
-        if (book.mode === "folder") {
+        const key = folderKey(book);
+        if (key !== null) {
             // Filter out the folder and all items belonging to it, in place (one write of the list)
             replaceRecordList(
                 lore,
-                lore.filter((item) => item !== book && item.folder !== book.key),
+                lore.filter((item) => item !== book && item.folder !== key),
             );
         } else {
             const index = lore.indexOf(book);
@@ -967,9 +972,7 @@
         data-show-folder={showFolder || ""}
     >
         {#if externalLoreBooks}
-            {@const visibleItems = externalLoreBooks.filter(
-                (book) => ((!showFolder && !book.folder) || showFolder === book.folder) && !filteredOut(book),
-            )}
+            {@const visibleItems = externalLoreBooks.filter((book) => inThisList(book) && !filteredOut(book))}
             {@const lastVisibleItem = visibleItems[visibleItems.length - 1]}
             {#if externalLoreBooks.length === 0}
                 <span class="text-textcolor2">No Lorebook</span>
@@ -978,7 +981,7 @@
                     <span class="text-textcolor2">{language.noMatchingLorebooks}</span>
                 {/if}
                 {#each externalLoreBooks as book, i (book)}
-                    {#if (!showFolder && !book.folder) || showFolder === book.folder}
+                    {#if inThisList(book)}
                         <LoreBookData
                             {idgroup}
                             bind:value={() => liveEntry(book, i), (next) => replaceEntry(book, next)}
@@ -1003,9 +1006,7 @@
                 {/each}
             {/if}
         {:else if submenu === 0}
-            {@const visibleItems = currentCharacter.globalLore.filter(
-                (book) => ((!showFolder && !book.folder) || showFolder === book.folder) && !filteredOut(book),
-            )}
+            {@const visibleItems = currentCharacter.globalLore.filter((book) => inThisList(book) && !filteredOut(book))}
             {@const lastVisibleItem = visibleItems[visibleItems.length - 1]}
             {#if currentCharacter.globalLore.length === 0}
                 <span class="text-textcolor2">No Lorebook</span>
@@ -1014,7 +1015,7 @@
                     <span class="text-textcolor2">{language.noMatchingLorebooks}</span>
                 {/if}
                 {#each currentCharacter.globalLore as book, i (book)}
-                    {#if (!showFolder && !book.folder) || showFolder === book.folder}
+                    {#if inThisList(book)}
                         <LoreBookData
                             {idgroup}
                             bind:value={() => liveEntry(book, i), (next) => replaceEntry(book, next)}
@@ -1039,9 +1040,7 @@
                 {/each}
             {/if}
         {:else if submenu === 1}
-            {@const visibleItems = localLore.value.filter(
-                (book) => ((!showFolder && !book.folder) || showFolder === book.folder) && !filteredOut(book),
-            )}
+            {@const visibleItems = localLore.value.filter((book) => inThisList(book) && !filteredOut(book))}
             {@const lastVisibleItem = visibleItems[visibleItems.length - 1]}
             {#if localLore.value.length === 0}
                 <span class="text-textcolor2">No Lorebook</span>
@@ -1050,7 +1049,7 @@
                     <span class="text-textcolor2">{language.noMatchingLorebooks}</span>
                 {/if}
                 {#each localLore.value as book, i (book)}
-                    {#if (!showFolder && !book.folder) || showFolder === book.folder}
+                    {#if inThisList(book)}
                         <LoreBookData
                             {idgroup}
                             bind:value={() => liveEntry(book, i), (next) => replaceEntry(book, next)}

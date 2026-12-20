@@ -21,7 +21,7 @@
         requestAllowList,
         type triggerV2IfAdvanced,
     } from "../../../../shared/triggers.ts";
-    import { onDestroy, onMount } from "svelte";
+    import { onDestroy, onMount, untrack } from "svelte";
     import { RISU_EFFECT_DRAG_TYPE, RISU_TRIGGER_DRAG_TYPE } from "src/ts/dragTypes";
     import {
         effectDisplayIndent,
@@ -240,6 +240,8 @@
     }
     const opensBlock = (type: string) => ["v2If", "v2IfAdvanced", "v2Loop", "v2LoopNTimes", "v2Else"].includes(type);
     const isIf = (type: string) => type === "v2If" || type === "v2IfAdvanced";
+    /** Rows a swap with a neighbor must not move: block openers, v2Else, closing rows and the header. */
+    const isStructural = (type: string) => opensBlock(type) || type === "v2EndIndent" || type === "v2Header";
 
     /** Inclusive end of the affected block, including an if's paired else. Malformed pairs refuse edits. */
     function affectedBlockEnd(effects: triggerEffect[], start: number): number | null {
@@ -394,11 +396,12 @@
     let guideLineKey = $state(0);
     let selectedCategory = $state("Control");
     let isMobileScreen = $state(false);
-    let previousMenuMode = $state(0);
+    let previousMenuMode = 0;
     let menu0Container = $state<HTMLDivElement | null>(null);
     let triggerScrollRef = $state<HTMLDivElement | null>(null);
 
     let isRestoringMode = $state(false);
+    let restoreTimer: ReturnType<typeof setTimeout> | undefined;
     let previousSelectedTriggerIndex = $state(-1);
 
     // Only the list view mounts these panes. Capture both before Svelte detaches their nodes,
@@ -491,7 +494,7 @@
         }
     });
 
-    $effect(() => {
+    function followMenuMode() {
         if (previousMenuMode !== menuMode) {
             if (menuMode === 0 && previousMenuMode !== 0) {
                 addElse = false;
@@ -500,7 +503,7 @@
                 if (menu0Container) menu0Container.scrollTop = listScroll.effects;
 
                 if (selectedTriggerIndex > 0) {
-                    setTimeout(() => {
+                    restoreTimer = setTimeout(() => {
                         try {
                             if (value && value.length > selectedTriggerIndex) {
                                 selectedIndex = selectedTriggerIndex;
@@ -521,12 +524,12 @@
                         } catch (e) {
                             console.warn("Failed to restore trigger selection:", e);
                         }
-                        setTimeout(() => {
+                        restoreTimer = setTimeout(() => {
                             isRestoringMode = false;
                         }, 10);
                     }, 15);
                 } else {
-                    setTimeout(() => {
+                    restoreTimer = setTimeout(() => {
                         isRestoringMode = false;
                     }, 25);
                 }
@@ -540,6 +543,16 @@
 
             previousMenuMode = menuMode;
         }
+    }
+
+    // Only a mode switch reruns this, so the cleanup cancels a pending restore on the next switch or on unmount.
+    $effect(() => {
+        void menuMode;
+        untrack(followMenuMode);
+        return () => {
+            clearTimeout(restoreTimer);
+            isRestoringMode = false;
+        };
     });
 
     $effect(() => {
@@ -1680,18 +1693,21 @@
         if (opensBlock(removed?.type)) {
             let pointer = selectedEffectIndex;
             const indent = (removed as triggerEffectV2).indent;
+            // An If owns at most one Else: the row right after its closing row, at its own indent.
+            let mayOwnElse = isIf(removed.type);
             while (pointer < effects.length) {
                 if (
                     effects[pointer]?.type === "v2EndIndent" &&
                     (effects[pointer] as triggerEffectV2).indent === indent + 1
                 ) {
                     effects.splice(pointer, 1);
-                    if (effects[pointer]?.type === "v2Else") {
+                    const next = effects[pointer] as triggerEffectV2;
+                    if (mayOwnElse && next?.type === "v2Else" && next.indent === indent) {
                         effects.splice(pointer, 1);
+                        mayOwnElse = false;
                         continue;
-                    } else {
-                        break;
                     }
+                    break;
                 }
                 if (hasEffectType(effects[pointer])) (effects[pointer] as triggerEffectV2).indent -= 1;
                 pointer += 1;
@@ -2221,14 +2237,23 @@
         moveEffect(sourceIndex, targetIndex);
     };
 
+    /** Whether the key belongs to a control that edits with it. The target can be `window`. */
+    const isEditableTarget = (target: EventTarget | null) => {
+        if (!(target instanceof Element)) return false;
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return true;
+        const host = target.closest("[contenteditable]");
+        return host !== null && host.getAttribute("contenteditable") !== "false";
+    };
+
     const handleKeydown = (e: KeyboardEvent) => {
+        const inEditable = isEditableTarget(e.target);
         if (e.key === "Escape") {
             if (contextMenu) {
                 contextMenu = false;
                 return;
             }
             if (menuMode === 0) {
-                close();
+                if (!inEditable) close();
             } else {
                 if (selectedIndex > 0) {
                     selectedTriggerIndex = selectedIndex;
@@ -2237,6 +2262,7 @@
                 leaveEffectForm(0);
             }
         }
+        if (inEditable) return;
         if (selectedIndex > 0 && selectedEffectIndex !== -1 && menuMode === 0 && selectMode === 1) {
             if (e.key === "ArrowUp") {
                 if (selectedEffectIndex > 0) {
@@ -2245,19 +2271,7 @@
                     if (e.altKey && canMoveRows) {
                         const before = value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2;
                         const after = value[selectedIndex].effect[selectedEffectIndex + 1] as triggerEffectV2;
-                        if (
-                            before.type !== "v2EndIndent" &&
-                            after.type !== "v2EndIndent" &&
-                            before.type !== "v2If" &&
-                            after.type !== "v2If" &&
-                            before.type !== "v2IfAdvanced" &&
-                            after.type !== "v2IfAdvanced" &&
-                            before.type !== "v2Loop" &&
-                            after.type !== "v2Loop" &&
-                            before.type !== "v2LoopNTimes" &&
-                            after.type !== "v2LoopNTimes" &&
-                            before.indent === after.indent
-                        ) {
+                        if (!isStructural(before.type) && !isStructural(after.type) && before.indent === after.indent) {
                             value[selectedIndex].effect[selectedEffectIndex] = after;
                             value[selectedIndex].effect[selectedEffectIndex + 1] = before;
                         }
@@ -2272,19 +2286,7 @@
                     if (e.altKey && canMoveRows) {
                         const before = value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2;
                         const after = value[selectedIndex].effect[selectedEffectIndex - 1] as triggerEffectV2;
-                        if (
-                            before.type !== "v2EndIndent" &&
-                            after.type !== "v2EndIndent" &&
-                            before.type !== "v2If" &&
-                            after.type !== "v2If" &&
-                            before.type !== "v2IfAdvanced" &&
-                            after.type !== "v2IfAdvanced" &&
-                            before.type !== "v2Loop" &&
-                            after.type !== "v2Loop" &&
-                            before.type !== "v2LoopNTimes" &&
-                            after.type !== "v2LoopNTimes" &&
-                            before.indent === after.indent
-                        ) {
+                        if (!isStructural(before.type) && !isStructural(after.type) && before.indent === after.indent) {
                             value[selectedIndex].effect[selectedEffectIndex] = after;
                             value[selectedIndex].effect[selectedEffectIndex - 1] = before;
                         }
@@ -3453,7 +3455,7 @@
                             <TextInput bind:value={editTrigger.target} />
                             <span class="block text-textcolor">{language.triggerInputLabels.outputVar}</span>
                             <TextInput bind:value={editTrigger.outputVar} />
-                        {:else if editTrigger.type === "v2GetLorebookCountNew"}
+                        {:else if editTrigger.type === "v2GetLorebookCount" || editTrigger.type === "v2GetLorebookCountNew"}
                             <span class="block text-textcolor">{language.triggerInputLabels.outputVar}</span>
                             <TextInput bind:value={editTrigger.outputVar} />
                         {:else if editTrigger.type === "v2GetLorebookEntry"}

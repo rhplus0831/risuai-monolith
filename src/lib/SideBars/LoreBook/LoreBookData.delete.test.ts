@@ -10,6 +10,7 @@ vi.mock("src/ts/process/serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock(),
 );
 
+import { language } from "src/lang";
 import { alertConfirm, alertError } from "src/ts/alert";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { characterList } from "src/ts/storage/characterStore.svelte";
@@ -113,6 +114,42 @@ it.each([true, false])(
         expect(writes.mock.results[0].value).toEqual(kept);
     },
 );
+
+it.each([
+    ["no key", undefined],
+    ["an empty key", ""],
+])("deleting a folder with %s asks once and removes only its own row", async (_, key) => {
+    const folder = entry("folder-id", { mode: "folder", key });
+    const root = entry("root-id");
+    const blank = entry("blank-id", { folder: "" });
+    const links = ["root-id", "blank-id"].map((id) => entry(id, { mode: "child", alwaysActive: true }));
+    installFlatDatabaseWithChats({
+        characters: [
+            {
+                chaId: ref.chaId,
+                type: "character",
+                name: "Owner",
+                globalLore: [root, folder, blank],
+                chats: [{ id: ref.chatId, name: ref.chatId, note: "", message: [], localLore: links }],
+            },
+        ],
+    });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    instance = mount(LoreBookList, { target, props: { submenu: 0 } });
+    flushSync();
+
+    const row = [...target.querySelectorAll<HTMLElement>("[data-risu-idgroup]")].find((element) =>
+        element.querySelector("button")?.textContent?.includes("folder-id"),
+    )!;
+    [...row.querySelector(":scope > div")!.querySelectorAll("button")].at(-1)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+
+    expect(vi.mocked(alertConfirm).mock.calls).toEqual([[`${language.removeConfirm}folder-id`]]);
+    expect(characterList()[0].globalLore).toEqual([root, blank]);
+    expect(findChat(ref)!.localLore).toEqual(links);
+});
 
 it("preserves pinned chat child links on single and folder head deletes even when fenced", async () => {
     const single = entry("single-id");

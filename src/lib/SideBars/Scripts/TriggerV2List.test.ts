@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 
@@ -14,10 +14,11 @@ import type { triggerscript } from "../../../../shared/triggers.ts";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import TriggerV2List from "./TriggerV2List.svelte";
 
-let instance: ReturnType<typeof mount>;
+let instance: ReturnType<typeof mount> | null = null;
 let target: HTMLDivElement;
 afterEach(async () => {
-    await unmount(instance);
+    if (instance) await unmount(instance);
+    instance = null;
     target.remove();
     for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
     vi.restoreAllMocks();
@@ -47,6 +48,23 @@ function openTriggerEditor(...triggers: triggerscript[]) {
     click(button(language.edit)!);
     return props;
 }
+
+const effectRows = () => [...document.querySelectorAll<HTMLButtonElement>("button.text-purple-500")];
+const note = (value: string, indent = 0) => ({ type: "v2Comment", value, indent }) as const;
+const noteTrigger = (comment: string, ...effect: triggerscript["effect"]): triggerscript => ({
+    comment,
+    type: "manual",
+    conditions: [],
+    effect,
+});
+function press(on: EventTarget, key: string, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    on.dispatchEvent(event);
+    flushSync();
+    return event;
+}
+const inputWith = (value: string) =>
+    [...document.querySelectorAll<HTMLInputElement>("input")].find((node) => node.value === value)!;
 
 function editFirstEffect() {
     const row = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
@@ -604,4 +622,175 @@ it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndInd
         pressKey("c", { ctrlKey: true });
         pressKey("Delete");
     }).not.toThrow();
+});
+
+it.each(["trigger", "effect"])(
+    "leaves keys in the Name input to the input and keeps them as shortcuts outside it, in the %s list",
+    (selected) => {
+        const [a, b, c] = [note("A"), note("B"), note("C")];
+        const triggers = [noteTrigger("First"), noteTrigger("Second", a, b, c), noteTrigger("Third")];
+        const props = openTriggerEditor(...triggers);
+        click(button("Second")!);
+        if (selected === "effect") click(effectRows()[1]);
+
+        for (const [key, init] of [
+            ["c", { ctrlKey: true }],
+            ["v", { ctrlKey: true }],
+            ["Delete", {}],
+            ["ArrowUp", {}],
+            ["ArrowDown", {}],
+            ["ArrowUp", { altKey: true }],
+            ["ArrowDown", { altKey: true }],
+        ] as const) {
+            const event = press(inputWith("Second"), key, init);
+            expect(event.defaultPrevented, key).toBe(false);
+            expect(props.value.slice(1), key).toEqual(triggers);
+        }
+
+        // The moved row is the one selected before: the keys in the input did not move the selection.
+        expect(press(document.body, "ArrowUp", { altKey: true }).defaultPrevented).toBe(true);
+        expect(props.value.slice(1)).toEqual(
+            selected === "effect"
+                ? [triggers[0], noteTrigger("Second", b, a, c), triggers[2]]
+                : [triggers[1], triggers[0], triggers[2]],
+        );
+        press(document.body, "c", { ctrlKey: true });
+        press(document.body, "v", { ctrlKey: true });
+        expect(selected === "effect" ? props.value[2].effect : props.value.slice(1)).toHaveLength(4);
+    },
+);
+
+it("keeps the list open on Escape from the Name input, and leaves the effect form on Escape from its input", () => {
+    openTriggerEditor(noteTrigger("First", { type: "v2GetLorebookCountNew", outputVar: "count", indent: 0 }));
+    press(inputWith("First"), "Escape");
+    expect(button("First")).toBeDefined();
+
+    editFirstEffect();
+    expect(button("First")).toBeUndefined();
+    press(inputWith("count"), "Escape");
+    expect(button("First")).toBeDefined();
+
+    press(document.body, "Escape");
+    expect(button("First")).toBeUndefined();
+});
+
+it("edits the output variable of the deprecated lorebook count effect", () => {
+    const props = openTriggerEditor(noteTrigger("Count", { type: "v2GetLorebookCount", outputVar: "old", indent: 0 }));
+    editFirstEffect();
+    const field = inputWith("old");
+    expect(field).toBeDefined();
+    field.value = "renamed";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    click(button("Save")!);
+    expect(props.value[1].effect).toEqual([{ type: "v2GetLorebookCount", outputVar: "renamed", indent: 0 }]);
+});
+
+it.each([
+    ["v2Else", "ArrowUp"],
+    ["v2Else", "ArrowDown"],
+    ["v2Header", "ArrowUp"],
+    ["v2Header", "ArrowDown"],
+] as const)("does not swap a %s row with its same-indent neighbor on Alt+%s", (type, key) => {
+    const structural: triggerscript["effect"][number] =
+        type === "v2Else" ? { type, indent: 0 } : { type, code: "", indent: 0 };
+    const effects = [note("Above"), structural, note("Below")];
+    const props = openTriggerEditor(noteTrigger("Damaged", ...effects));
+    // The neighbor moves toward the row, then the row itself moves.
+    for (const index of [key === "ArrowUp" ? 2 : 0, 1]) {
+        click(effectRows()[index]);
+        press(document.body, key, { altKey: true });
+        expect(props.value[1].effect).toEqual(effects);
+    }
+});
+
+const ifRow = { type: "v2If", condition: "=", targetType: "value", target: "1", source: "x", indent: 0 } as const;
+const loopRow = { type: "v2Loop", indent: 0 } as const;
+const elseRow = (indent: number) => ({ type: "v2Else", indent }) as const;
+const closeRow = (indent: number) => ({ type: "v2EndIndent", indent }) as const;
+it.each<[string, triggerscript["effect"], triggerscript["effect"]]>([
+    [
+        "an If with its paired Else, outdenting both bodies",
+        [ifRow, note("then", 1), closeRow(1), elseRow(0), note("else", 1), closeRow(1), note("after")],
+        [note("then"), note("else"), note("after")],
+    ],
+    [
+        "a Loop but not the Else after it",
+        [loopRow, note("body", 1), closeRow(1), elseRow(0), note("else", 1), closeRow(1), note("after")],
+        [note("body"), elseRow(0), note("else", 1), closeRow(1), note("after")],
+    ],
+    [
+        "an If but not an Else of another indent after it",
+        [ifRow, note("then", 1), closeRow(1), elseRow(1), note("else", 2), closeRow(2), note("after")],
+        [note("then"), elseRow(1), note("else", 2), closeRow(2), note("after")],
+    ],
+])("deletes %s", (_, effects, remaining) => {
+    const props = openTriggerEditor(noteTrigger("Branch", ...effects));
+    click(effectRows()[0]);
+    press(document.body, "Delete");
+    expect(props.value[1].effect).toEqual(remaining);
+});
+
+describe("returning to the trigger list", () => {
+    /** Opens the palette from effect "B" of "Second", then goes back, leaving the delayed restore pending. */
+    function returnFromPalette() {
+        const props = reactiveProps({
+            value: [noteTrigger("Header"), noteTrigger("First"), noteTrigger("Second", note("A"), note("B"))],
+        });
+        // The restore checks its saved positions against the list, so a restore that runs reads the prop.
+        const read = vi.fn(() => props.value);
+        vi.useFakeTimers();
+        installFlatDatabase({ characters: [] });
+        target = document.createElement("div");
+        document.body.append(target);
+        instance = mount(TriggerV2List, {
+            target,
+            props: {
+                get value() {
+                    return read();
+                },
+                set value(next) {
+                    props.value = next;
+                },
+            },
+        });
+        flushSync();
+        click(button(language.edit)!);
+        click(button("Second")!);
+        openPalette();
+        // Past the double-click window, so the next click on the row only selects it.
+        vi.advanceTimersByTime(1000);
+        click(document.querySelector<HTMLButtonElement>("button:has(.lucide-arrow-left)")!);
+        return { props, read };
+    }
+    function openPalette() {
+        click(effectRows()[1]);
+        click(effectRows()[1]);
+        expect(button("Second")).toBeUndefined();
+    }
+
+    it("keeps the trigger and the effect selected once the restore ran", () => {
+        const { props, read } = returnFromPalette();
+        read.mockClear();
+        vi.advanceTimersByTime(1000);
+        flushSync();
+        expect(read).toHaveBeenCalled();
+        expect(inputWith("Second")).toBeDefined();
+        press(document.body, "Delete");
+        expect(props.value[2].effect).toEqual([note("A")]);
+    });
+
+    it.each(["a newer switch to the palette", "unmount"])("runs no restore after %s", async (end) => {
+        const { read } = returnFromPalette();
+        if (end === "unmount") {
+            await unmount(instance!);
+            instance = null;
+        } else {
+            openPalette();
+        }
+        read.mockClear();
+        vi.advanceTimersByTime(1000);
+        flushSync();
+        expect(read).not.toHaveBeenCalled();
+    });
 });
