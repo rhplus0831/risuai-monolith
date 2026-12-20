@@ -302,6 +302,37 @@ const pluginEventListeners: WeakRef<TrackedEventListener>[] = [];
 // Re-querying the same target must retain the IDs returned by earlier wrappers.
 const pluginEventIds = new WeakMap<EventTarget, Map<string, TrackedEventListener>>();
 
+// Key events reach a plugin after a random delay. A listener's waiting deliveries are kept under its
+// id, which outlives the tracked registration: a `once` listener is forgotten before its delivery waits.
+const pendingKeyDeliveries = new Map<string, Set<ReturnType<typeof setTimeout>>>();
+// Raised while `loadV3Plugins` unloads the instances and until it has removed their DOM listeners.
+// The listeners stay attached for the unload wait, and no key listener schedules a delivery meanwhile,
+// whenever it was added.
+let pluginUnloadsRunning = 0;
+
+function cancelKeyDeliveries(id: string) {
+    for (const timer of pendingKeyDeliveries.get(id) ?? []) clearTimeout(timer);
+    pendingKeyDeliveries.delete(id);
+}
+
+function cancelAllKeyDeliveries() {
+    for (const id of [...pendingKeyDeliveries.keys()]) cancelKeyDeliveries(id);
+}
+
+/**
+ * Calls a guest callback whose result the host does not use. A synchronous throw reaches the caller;
+ * a rejection (the callback failed in the guest) is logged here, as nothing else would handle it.
+ * Termination rejects the callbacks still pending with this exact message, which is expected.
+ */
+function callGuestCallback(callback: Function, ...args: unknown[]) {
+    const result = callback(...args);
+    if (!(result instanceof Promise)) return;
+    result.catch((error) => {
+        if (error instanceof Error && error.message === "The plugin was unloaded") return;
+        console.error("[Plugin] A guest callback failed:", error);
+    });
+}
+
 function prunePluginEventListeners(removed?: TrackedEventListener) {
     for (let i = pluginEventListeners.length - 1; i >= 0; i--) {
         const tracked = pluginEventListeners[i].deref();
@@ -580,22 +611,29 @@ class SafeElement {
         let modifiedListener: EventListener;
         if (allowedDocumentEventListeners.includes(type)) {
             modifiedListener = (event: any) => {
-                listener(trimEvent(event));
+                callGuestCallback(listener, trimEvent(event));
             };
         } else if (allowedDelayedEventListeners.includes(type)) {
             modifiedListener = (event: any) => {
                 // No key typed while the terminal notice is up reaches a plugin: the notice stops
                 // only bubbling, and capture listeners on the document or the notice's ancestors run first.
-                if (terminalNoticeShown() || isSecretKeyEvent(event)) {
+                if (pluginUnloadsRunning > 0 || terminalNoticeShown() || isSecretKeyEvent(event)) {
                     return;
                 }
                 let delay = 0;
                 try {
                     delay = (crypto.getRandomValues(new Uint32Array(1))[0] / 100) % 100; //0-99 ms
                 } catch (error) {}
-                setTimeout(() => {
-                    listener(trimEvent(event));
+                const waiting = pendingKeyDeliveries.get(id) ?? new Set<ReturnType<typeof setTimeout>>();
+                pendingKeyDeliveries.set(id, waiting);
+                const timer = setTimeout(() => {
+                    waiting.delete(timer);
+                    if (waiting.size === 0) pendingKeyDeliveries.delete(id);
+                    // The notice may have come up while the key waited.
+                    if (terminalNoticeShown()) return;
+                    callGuestCallback(listener, trimEvent(event));
                 }, delay);
+                waiting.add(timer);
             };
         } else {
             throw new Error(`Event listener of type '${type}' is not allowed for security reasons.`);
@@ -606,7 +644,7 @@ class SafeElement {
             type,
             listener: realOptions.once
                 ? (event) => {
-                      this.removeEventListener(type, id);
+                      this.#forgetEventListener(id);
                       modifiedListener(event);
                   }
                 : modifiedListener,
@@ -619,8 +657,14 @@ class SafeElement {
         return id;
     }
 
+    /** Also cancels the listener's key events that still wait, even for a `once` listener already forgotten. */
     public removeEventListener(type: string, id: string, options?: boolean | EventListenerOptions) {
-        // Keep type/options for API compatibility, but replay the stored registration:
+        cancelKeyDeliveries(id);
+        this.#forgetEventListener(id);
+    }
+
+    #forgetEventListener(id: string) {
+        // Replay the stored registration instead of the caller's type and options:
         // DOM removal silently does nothing when type/capture differ from the registration.
         const tracked = this.#eventIdMap.get(id);
         if (tracked) {
@@ -846,11 +890,16 @@ export function runInstanceUnloadCallbacks(instance: PluginInstanceRecord): Prom
     ]);
 }
 
-const makeMenuUnloadCallback = (menuId: string, menuStore: MenuDef[]) => {
+/**
+ * Removes the entry stored at `index` now, and leaves a later registration under the same id in place.
+ * The entry is read back from the store because Svelte wraps inserted entries.
+ */
+const makeMenuUnloadCallback = (index: number, menuStore: MenuDef[]) => {
+    const registered = menuStore[index];
     return () => {
-        const index = menuStore.findIndex((item) => item.id === menuId);
-        if (index !== -1) {
-            menuStore.splice(index, 1);
+        const current = menuStore.findIndex((item) => item === registered);
+        if (current !== -1) {
+            menuStore.splice(current, 1);
         }
     };
 };
@@ -3422,6 +3471,11 @@ export const makeRisuaiAPIV3 = (
         console.warn(`[RisuAI Plugin: ${identity.name}] Refused ${api} after unload began`);
         return true;
     };
+    /** Throws once a request must no longer be sent: its sandbox was terminated, or the instance began unloading. */
+    const assertFetchMayStart = (callSignal: AbortSignal | undefined) => {
+        callSignal?.throwIfAborted();
+        if (unloading) throw new DOMException("The plugin is unloading", "AbortError");
+    };
     const cleanupRegistrations = new Map<string, Map<unknown, { forget: () => void; dispose: () => unknown }>>();
     const forgetCleanup = (kind: string, key: unknown) => {
         const group = cleanupRegistrations.get(kind);
@@ -3723,11 +3777,14 @@ export const makeRisuaiAPIV3 = (
     return {
         //Older API names, kept for compatibility
         risuFetch: async (url, options) => {
+            const callSignal = hostCallSignal();
             console.error(
                 `[DEPRECATION WARNING] risuFetch is deprecated and will be removed in future versions. Please use nativeFetch instead.`,
             );
+            assertFetchMayStart(callSignal);
             assertPluginUrlAllowed(url);
             await ensurePluginFetchAllowed(identity, url, chat !== undefined);
+            assertFetchMayStart(callSignal);
 
             //scan headers
             const headers = options?.headers || {};
@@ -3738,12 +3795,15 @@ export const makeRisuaiAPIV3 = (
                     );
                 }
             }
-            return globalFetch(url, { ...options, pluginFetch: true });
+            // Termination aborts the call's signal and every signal the guest passed.
+            return globalFetch(url, { ...options, pluginFetch: true, abortSignal: options?.abortSignal ?? callSignal });
         },
         nativeFetch: async (url: string, options: RequestInit = {}) => {
             const callSignal = hostCallSignal();
+            assertFetchMayStart(callSignal);
             assertPluginUrlAllowed(url);
             await ensurePluginFetchAllowed(identity, url, chat !== undefined);
+            assertFetchMayStart(callSignal);
 
             // Normalize both sandbox-supported forms before scanning or logging their names.
             const normalizedHeaders = new Headers(options.headers ?? {});
@@ -3769,6 +3829,7 @@ export const makeRisuaiAPIV3 = (
                 body = new Uint8Array(options.body.buffer, options.body.byteOffset, options.body.byteLength);
             } else if (options.body instanceof Blob) {
                 body = new Uint8Array(await options.body.arrayBuffer());
+                assertFetchMayStart(callSignal);
                 if (options.body.type && !normalizedHeaders.has("Content-Type")) {
                     normalizedHeaders.set("Content-Type", options.body.type);
                 }
@@ -4241,69 +4302,76 @@ export const makeRisuaiAPIV3 = (
                 contextMember(context);
             }
             const ref = context ? context.chatRef : currentChatRef();
-            if (ref) {
-                // The same chat after the load: deleted or replaced meanwhile (even under the same
-                // ids) refuses the call.
-                const owner = chatOwnerToken(ref.chaId);
-                checkPluginChat(ref, owner);
-                const loaded = await ensureChatLoaded(ref);
-                checkPluginChat(ref, owner, !!loaded);
-            }
-            const target = context ? contextTarget(context) : undefined;
-            const char = target?.character ?? pluginCharacter(ref?.chaId ?? selection.characterId);
-            if (!char) {
-                throw new Error("No character selected");
-            }
-            const chat = target ? target.chat : ref ? findChat(ref) : undefined;
-            if (!chat) {
-                throw new Error("No active chat found");
-            }
-            const chatID = options?.messageIndex ?? -1;
-            if (!Number.isInteger(chatID) || chatID < -1 || chatID >= chat.message.length) {
-                throw new Error(`Invalid messageIndex: ${chatID}`);
-            }
-            const role = options?.role;
-            const cbsConditions: CbsConditions = {
-                ...(role ? { chatRole: role } : {}),
-                ...(options?.cbsConditions ?? {}),
-            };
-            // The captured chat throughout (the hook's, else the one selected when the call came), so a
-            // selection change during the load does not redirect the parse.
-            const chatRef = context ? context.chatRef : { chaId: char.chaId, chatId: chat.id };
-            const parseArg = {
-                chara: char,
-                chatRef,
-                chatID,
-                role,
-                runVar: readOnly ? false : options?.runVar,
-                rmVar: options?.rmVar,
-                tokenizeAccurate: options?.tokenizeAccurate,
-                cbsConditions,
-            };
-            // Inside a hook, the hook's preset and persona, not the tab's selection.
-            const parsed = context
-                ? risuChatParserScoped(text ?? "", parseArg, {
-                      presetId: context.presetId,
-                      modelPresetId: context.modelPresetId,
-                      personaId: context.personaId,
-                  })
-                : risuChatParser(text ?? "", parseArg);
+            // Held until the parse and its regex stage are done with the chat.
+            const release = ref ? pinChat(ref) : undefined;
+            try {
+                if (ref) {
+                    // The same chat after the load: deleted or replaced meanwhile (even under the same
+                    // ids) refuses the call.
+                    const owner = chatOwnerToken(ref.chaId);
+                    checkPluginChat(ref, owner);
+                    const loaded = await ensureChatLoaded(ref);
+                    checkPluginChat(ref, owner, !!loaded);
+                }
+                const target = context ? contextTarget(context) : undefined;
+                const char = target?.character ?? pluginCharacter(ref?.chaId ?? selection.characterId);
+                if (!char) {
+                    throw new Error("No character selected");
+                }
+                const chat = target ? target.chat : ref ? findChat(ref) : undefined;
+                if (!chat) {
+                    throw new Error("No active chat found");
+                }
+                const chatID = options?.messageIndex ?? -1;
+                if (!Number.isInteger(chatID) || chatID < -1 || chatID >= chat.message.length) {
+                    throw new Error(`Invalid messageIndex: ${chatID}`);
+                }
+                const role = options?.role;
+                const cbsConditions: CbsConditions = {
+                    ...(role ? { chatRole: role } : {}),
+                    ...(options?.cbsConditions ?? {}),
+                };
+                // The captured chat throughout (the hook's, else the one selected when the call came), so a
+                // selection change during the load does not redirect the parse.
+                const chatRef = context ? context.chatRef : { chaId: char.chaId, chatId: chat.id };
+                const parseArg = {
+                    chara: char,
+                    chatRef,
+                    chatID,
+                    role,
+                    runVar: readOnly ? false : options?.runVar,
+                    rmVar: options?.rmVar,
+                    tokenizeAccurate: options?.tokenizeAccurate,
+                    cbsConditions,
+                };
+                // Inside a hook, the hook's preset and persona, not the tab's selection.
+                const parsed = context
+                    ? risuChatParserScoped(text ?? "", parseArg, {
+                          presetId: context.presetId,
+                          modelPresetId: context.modelPresetId,
+                          personaId: context.personaId,
+                      })
+                    : risuChatParser(text ?? "", parseArg);
 
-            if (!options?.processRegex) {
-                return parsed;
-            }
+                if (!options?.processRegex) {
+                    return parsed;
+                }
 
-            // The server transform, for the hook's chat, preset, and persona when inside one. Without a
-            // context (no chat, a chat not saved on the server yet) the regex stage is skipped.
-            const transform = captureTransform(chatID, {
-                chatRef,
-                pluginContext: context,
-            });
-            if (!transform) {
-                return parsed;
+                // The server transform, for the hook's chat, preset, and persona when inside one. Without a
+                // context (no chat, a chat not saved on the server yet) the regex stage is skipped.
+                const transform = captureTransform(chatID, {
+                    chatRef,
+                    pluginContext: context,
+                });
+                if (!transform) {
+                    return parsed;
+                }
+                return (
+                    await serverProcessScript(char, parsed, "editprocess", chatID, cbsConditions, transform, "message")
+                ).data;
+            } finally {
+                release?.();
             }
-            return (await serverProcessScript(char, parsed, "editprocess", chatID, cbsConditions, transform, "message"))
-                .data;
         },
         /**
          * Captures the indexed chat and owner before dbWrite consent and loading. Invalid indexes and
@@ -4504,11 +4572,11 @@ export const makeRisuaiAPIV3 = (
             const existingIndex = additionalSettingsMenu.findIndex((item) => item.id === menuId);
             if (existingIndex !== -1) {
                 additionalSettingsMenu[existingIndex] = menuDef;
-                retainCleanup("menu", menuId, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
+                retainCleanup("menu", menuId, makeMenuUnloadCallback(existingIndex, additionalSettingsMenu));
                 return { id: menuId };
             }
-            additionalSettingsMenu.push(menuDef);
-            retainCleanup("menu", menuId, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
+            const index = additionalSettingsMenu.push(menuDef) - 1;
+            retainCleanup("menu", menuId, makeMenuUnloadCallback(index, additionalSettingsMenu));
             return { id: menuId };
         },
         registerBodyIntercepter: async (callback: (body: any, type: string) => any) => {
@@ -4579,29 +4647,26 @@ export const makeRisuaiAPIV3 = (
                 const existingIndex = store.findIndex((item) => item.id === id);
                 if (existingIndex !== -1) {
                     store[existingIndex] = menuDef;
-                    retainCleanup("menu", id, makeMenuUnloadCallback(id, store));
+                    retainCleanup("menu", id, makeMenuUnloadCallback(existingIndex, store));
                     return { id };
                 }
             }
 
+            const add = (store: MenuDef[]) => {
+                const index = store.push(menuDef) - 1;
+                retainCleanup("menu", menuDef.id, makeMenuUnloadCallback(index, store));
+            };
             switch (location) {
                 case "action": {
-                    additionalFloatingActionButtons.push(menuDef);
-                    retainCleanup(
-                        "menu",
-                        menuDef.id,
-                        makeMenuUnloadCallback(menuDef.id, additionalFloatingActionButtons),
-                    );
+                    add(additionalFloatingActionButtons);
                     break;
                 }
                 case "hamburger": {
-                    additionalHamburgerMenu.push(menuDef);
-                    retainCleanup("menu", menuDef.id, makeMenuUnloadCallback(menuDef.id, additionalHamburgerMenu));
+                    add(additionalHamburgerMenu);
                     break;
                 }
                 case "chat": {
-                    additionalChatMenu.push(menuDef);
-                    retainCleanup("menu", menuDef.id, makeMenuUnloadCallback(menuDef.id, additionalChatMenu));
+                    add(additionalChatMenu);
                     break;
                 }
                 default: {
@@ -5089,7 +5154,7 @@ export const makeRisuaiAPIV3 = (
 
             const callback = pluginChannels.get(pluginName)?.get(channelName);
             if (callback) {
-                callback(message, {
+                callGuestCallback(callback, message, {
                     sender: currentPluginName,
                     channel: channelName,
                 });
@@ -5639,24 +5704,32 @@ export async function loadV3Plugins(plugins: RisuPlugin[]) {
     pluginLoadsRunning++;
     try {
         const fingerprints = new Map<string, ScriptFingerprint>();
-        await Promise.all(
-            [...v3PluginInstances].map(async ({ name, script, scriptLanguage, scriptDigest }) => {
-                fingerprints.set(name, { script, scriptLanguage, scriptDigest });
-                await unloadV3Plugin(name);
-            }),
-        );
+        // Every main instance unloads here, and only they have DOM listeners: the keys still waiting
+        // are dropped, and none is scheduled until the listeners are removed.
+        pluginUnloadsRunning++;
+        cancelAllKeyDeliveries();
+        try {
+            await Promise.all(
+                [...v3PluginInstances].map(async ({ name, script, scriptLanguage, scriptDigest }) => {
+                    fingerprints.set(name, { script, scriptLanguage, scriptDigest });
+                    await unloadV3Plugin(name);
+                }),
+            );
 
-        // Keep the final reset as a backstop; unloading instances refuse all new registrations.
-        clearPluginProviders();
-        customV3ProviderMetaStore.length = 0;
+            // Keep the final reset as a backstop; unloading instances refuse all new registrations.
+            clearPluginProviders();
+            customV3ProviderMetaStore.length = 0;
 
-        for (const registration of pluginEventListeners) {
-            const entry = registration.deref();
-            if (!entry) continue;
-            entry.eventTarget.removeEventListener(entry.type, entry.listener, entry.options);
-            pluginEventIds.get(entry.eventTarget)?.clear();
+            for (const registration of pluginEventListeners) {
+                const entry = registration.deref();
+                if (!entry) continue;
+                entry.eventTarget.removeEventListener(entry.type, entry.listener, entry.options);
+                pluginEventIds.get(entry.eventTarget)?.clear();
+            }
+            pluginEventListeners.length = 0;
+        } finally {
+            pluginUnloadsRunning--;
         }
-        pluginEventListeners.length = 0;
 
         const loadPromises = plugins.map((plugin) => executePluginV3(plugin, fingerprints.get(plugin.name)));
         await Promise.all(loadPromises);

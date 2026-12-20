@@ -8,8 +8,15 @@ import { sleep } from "src/ts/util";
  * and counts only, once after two quiet seconds and again only for newly observed accesses.
  */
 export function databaseAccessRecorderScript(pluginName: string): string {
+    // A plugin's name is free text. Escaped like the sandbox's own inline strings, it cannot end a
+    // script element or start an HTML comment wherever this script is written.
+    const nameLiteral = JSON.stringify(pluginName)
+        .replace(/</g, "\\u003c")
+        .replace(/>/g, "\\u003e")
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
     return `(() => {
-    const pluginName = ${JSON.stringify(pluginName)};
+    const pluginName = ${nameLiteral};
     let serializing = 0;
     let callNumber = 0;
     const wrappers = new WeakMap();

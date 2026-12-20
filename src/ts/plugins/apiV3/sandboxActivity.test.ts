@@ -1,9 +1,10 @@
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 import { MessageChannel as NodeMessageChannel, MessagePort as NodeMessagePort } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxHost } from "./factory";
 import { PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
 import { controlCollection } from "./tests/controlledCollection";
+import { createGuestDocument, srcdocScripts } from "./tests/guestDocument";
 
 // `SandboxHost` activity (`plugin-sandbox.md`): `isIdle()` once the guest's
 // script settled while no guest-to-host call, host-to-guest callback, or bridged stream is open, or
@@ -150,8 +151,11 @@ it("round-trips a database storage observation through the sandbox without enume
     vi.spyOn(guestWindow!, "postMessage").mockImplementation((message) => {
         receive({ source: parent, data: structuredClone(message) });
     });
-    const script = new DOMParser().parseFromString(guestHtml, "text/html").scripts[0].text;
-    await runInNewContext(script, { window: guest, document, console, MessagePort, ImageBitmap });
+    const context = createContext({ window: guest, console, MessagePort, ImageBitmap });
+    createGuestDocument((code, document) => {
+        Object.assign(context, { document });
+        runInContext(code, context);
+    }).runParsed(srcdocScripts(guestHtml)[0]);
     expect(await host.startup).toBe("ready");
     const rpc = (guest as typeof guest & { risuai: typeof api }).risuai;
     const observed = (await rpc.getDatabase()) as typeof data;
@@ -347,6 +351,113 @@ describe("SandboxHost callback lifetime", () => {
         finalize();
         expect(posted).toEqual([]);
     });
+});
+
+describe("the abort signals of a SandboxHost callback", () => {
+    /** Runs a guest callback with two signals, counting the abort listeners each one holds. */
+    async function invoke() {
+        settledScript();
+        const wrapper = await callbackFromGuest();
+        const controllers = [new AbortController(), new AbortController()];
+        const held = controllers.map(({ signal }) => {
+            const listeners = new Set<unknown>();
+            const { addEventListener, removeEventListener } = signal;
+            signal.addEventListener = (...args: Parameters<typeof addEventListener>) => {
+                listeners.add(args[1]);
+                addEventListener.apply(signal, args);
+            };
+            signal.removeEventListener = (...args: Parameters<typeof removeEventListener>) => {
+                listeners.delete(args[1]);
+                removeEventListener.apply(signal, args);
+            };
+            return listeners;
+        });
+        const running = wrapper(...controllers.map(({ signal }) => signal));
+        const invocation = posted.find(({ data }) => data.type === "INVOKE_CALLBACK")?.data;
+        return {
+            running,
+            controllers,
+            reqId: invocation?.reqId as string,
+            abortIds: (invocation?.args ?? []).map((ref: { abortId: string }) => ref.abortId) as string[],
+            listeners: () => held.map((listeners) => listeners.size),
+            aborts: () => posted.filter(({ data }) => data.type === "ABORT_SIGNAL").map(({ data }) => data),
+        };
+    }
+
+    it.each([
+        { outcome: "an answer without streams", answer: { result: { text: "done" } } },
+        { outcome: "an empty answer", answer: {} },
+        { outcome: "an error answer", answer: { error: "refused" } },
+        {
+            outcome: "an answer whose stream port is missing",
+            answer: { result: { body: { __type: "STREAM_PORT", portIndex: 0 } } },
+        },
+        { outcome: "termination before an answer", answer: null },
+    ])("lose their listeners at $outcome", async ({ answer }) => {
+        const { running, controllers, reqId, listeners, aborts } = await invoke();
+        const settled = running.catch(() => {});
+        expect(listeners()).toEqual([1, 1]);
+        if (answer) send({ type: "CALLBACK_RETURN", reqId, ...answer });
+        else host.terminate();
+        await settled;
+        expect(listeners()).toEqual([0, 0]);
+        for (const controller of controllers) controller.abort();
+        expect(aborts()).toEqual([]);
+    });
+
+    it("lose their listeners when the callback cannot be posted", async () => {
+        const deliver = guestWindow!.postMessage;
+        guestWindow!.postMessage = (data, origin, ports) => {
+            if (data.type === "INVOKE_CALLBACK") throw new DOMException("not cloneable", "DataCloneError");
+            deliver(data, origin, ports);
+        };
+        const { running, listeners } = await invoke();
+        await expect(running).rejects.toMatchObject({ name: "DataCloneError" });
+        expect(listeners()).toEqual([0, 0]);
+    });
+
+    it.each(["done", "error", "cancel", "termination"] as const)(
+        "are forwarded while a stream of the answer is open and lose their listeners after its %s",
+        async (ending) => {
+            const { running, controllers, reqId, abortIds, listeners, aborts } = await invoke();
+            const channels = [guestChannel(), guestChannel()];
+            send(
+                {
+                    type: "CALLBACK_RETURN",
+                    reqId,
+                    result: {
+                        first: { __type: "STREAM_PORT", portIndex: 0 },
+                        last: { __type: "STREAM_PORT", portIndex: 1 },
+                    },
+                },
+                channels.map(({ port2 }) => port2 as unknown as MessagePort),
+            );
+            const streams = (await running) as Record<"first" | "last", ReadableStream>;
+            channels[0].port1.postMessage({ done: true });
+            await streams.first.getReader().read();
+
+            // One stream is still open, so both signals still serve the callback.
+            expect(listeners()).toEqual([1, 1]);
+            controllers[1].abort();
+            expect(aborts()).toEqual([{ type: "ABORT_SIGNAL", abortId: abortIds[1] }]);
+
+            if (ending === "cancel") {
+                await streams.last.cancel();
+            } else {
+                const read = streams.last.getReader().read();
+                if (ending === "termination") host.terminate();
+                else {
+                    const error = ending === "error" ? { error: "provider failed" } : {};
+                    channels[1].port1.postMessage({ done: true, ...error });
+                }
+                if (ending === "done") await expect(read).resolves.toMatchObject({ done: true });
+                else await expect(read).rejects.toThrow(ending === "error" ? "provider failed" : "Sandbox terminated");
+            }
+            expect(listeners()).toEqual([0, 0]);
+            controllers[0].abort();
+            expect(aborts()).toHaveLength(1);
+        },
+    );
 });
 
 describe("SandboxHost remote instance lifetime", () => {

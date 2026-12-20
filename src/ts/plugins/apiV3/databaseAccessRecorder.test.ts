@@ -6,6 +6,7 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { databaseAccessRecorderScript } from "./developMode";
 import { SandboxHost } from "./factory";
+import { createGuestDocument, srcdocScripts } from "./tests/guestDocument";
 import { executePluginV3, loadV3Plugins } from "./v3.svelte";
 import type { RisuPlugin } from "../../../../shared/plugins.ts";
 
@@ -117,16 +118,14 @@ async function startGuest(html: string) {
         },
         postMessage() {},
     };
-    const main = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)][0]?.[1];
+    const [main] = srcdocScripts(html);
     if (!main) throw new Error("Sandbox srcdoc has no guest script");
     // Bare `risuai` in alias initialization resolves to the guest window in a browser.
     const globalApi = new Proxy({}, { get: (_target, key) => guestWindow.risuai[key] });
-    new Function("window", "document", "console", "risuai", main)(
-        guestWindow,
-        { querySelector: () => null },
-        { log, error: vi.fn() },
-        globalApi,
-    );
+    const guestConsole = { log, error: vi.fn() };
+    createGuestDocument((code, document) => {
+        new Function("window", "document", "console", "risuai", code)(guestWindow, document, guestConsole, globalApi);
+    }).runParsed(main);
     expect((await settled).failed).not.toBe(true);
     return {
         api: guestWindow.risuai as GuestApi,
@@ -306,6 +305,21 @@ describe("guest database access diagnostics", () => {
         ]);
     });
 
+    it("records under a plugin name, and runs any other prelude, with HTML script syntax and line separators in it", async () => {
+        const text = "</script><!--<script>\u2028\u2029";
+        const name = `Reader ${text}`;
+        const guestPrelude = `${databaseAccessRecorderScript(name)}\nwindow.prelude = \`${text}\`; // </script>`;
+        const userCode = "window.seen = window.prelude; void (await window.risuai.getDatabase()).username;";
+        const html = sandboxHtml(userCode, { guestPrelude });
+        const guest = await startGuest(html);
+        expect(guest.window.seen).toBe(text);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(guest.logs()).toEqual([expect.stringContaining(`[RisuAI Plugin: ${name}] getDatabase #1:`)]);
+
+        const markup = (source: string) => source.match(/<\/?script|<!--/gi);
+        expect(markup(html)).toEqual(markup(sandboxHtml()));
+    });
+
     it("selects the recorder only when Enable Dev Tools is true at plugin load", async () => {
         installFlatDatabase({ characters: [], plugins: [], enableDevTools: false });
         vi.spyOn(console, "log").mockImplementation(() => {});
@@ -320,7 +334,10 @@ describe("guest database access diagnostics", () => {
         };
         await executePluginV3(plugin);
         const disabledHtml = srcdocs.at(-1)!;
-        const recorder = databaseAccessRecorderScript(pluginName);
+        // The srcdoc holds the prelude as a string literal that cannot end its script element.
+        const recorder = JSON.stringify(databaseAccessRecorderScript(pluginName))
+            .replaceAll("<", "\\u003c")
+            .replaceAll(">", "\\u003e");
         expect(disabledHtml).not.toContain(recorder);
         expect(disabledHtml).not.toContain("[RisuAI Plugin:");
         await loadV3Plugins([]);

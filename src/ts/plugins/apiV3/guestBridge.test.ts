@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
 import path from "node:path";
+import { createContext, runInContext } from "node:vm";
 import ts from "typescript";
 import { SandboxHost } from "./factory";
 import { controlCollection } from "./tests/controlledCollection";
+import { createGuestDocument, srcdocScripts } from "./tests/guestDocument";
 
 // Close the fixture's endpoints even when a read or the callback under test never settles.
 const fixturePorts: MessagePort[] = [];
@@ -29,9 +32,10 @@ function restoreGuestGlobals(names: string[]) {
 
 // The guest half of the sandbox RPC (`GUEST_BRIDGE_SCRIPT`) as the iframe runs it: taken from the
 // srcdoc `SandboxHost.run` writes, then evaluated over a fake window. Node's own `ReadableStream`,
-// `Response`, and `MessageChannel` stand in for the iframe's. The srcdoc carries two scripts: the
-// main one (the bridge, then the plugin's code, reporting `SCRIPT_SETTLED` once both settled) and a
-// fallback that reports it when the main one never ran (a syntax error).
+// `Response`, and `MessageChannel` stand in for the iframe's, and `createGuestDocument` for its
+// document. The srcdoc carries two scripts: the main one (the bridge, which then runs the plugin's
+// code as a script element of its own, reporting `SCRIPT_SETTLED` once both settled) and a fallback
+// that reports it when the main one never ran.
 
 class FakeIframe {
     style = {};
@@ -42,7 +46,9 @@ class FakeIframe {
     remove() {}
 }
 
-function guestScripts(userCode = ""): { main: string; fallback: string } {
+type SrcdocScript = ReturnType<typeof srcdocScripts>[number];
+
+function guestHtml(userCode = ""): string {
     const iframe = new FakeIframe();
     vi.stubGlobal("HTMLIFrameElement", FakeIframe);
     vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
@@ -53,7 +59,11 @@ function guestScripts(userCode = ""): { main: string; fallback: string } {
     } finally {
         restoreGuestGlobals(["HTMLIFrameElement", "window"]);
     }
-    const scripts = [...iframe.srcdoc.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+    return iframe.srcdoc;
+}
+
+function guestScripts(userCode = ""): { main: SrcdocScript; fallback: SrcdocScript } {
+    const scripts = srcdocScripts(guestHtml(userCode));
     if (scripts.length !== 2) throw new Error(`expected two guest scripts in the srcdoc, found ${scripts.length}`);
     return { main: scripts[0], fallback: scripts[1] };
 }
@@ -82,8 +92,12 @@ function deferred<T>() {
  * otherwise report it as an unhandled rejection. The script's own `.then` runs synchronously at
  * evaluation, so the patch is in place only for that call.
  */
-function evaluateMain(main: string, guestWindow: Record<string, any>, throws: boolean) {
-    const run = () => new Function("window", "document", main)(guestWindow, { querySelector: () => null });
+function evaluateMain(main: SrcdocScript, evaluate: (code: string, document: object) => void, throws: boolean) {
+    const guest = createGuestDocument(evaluate);
+    const run = () => {
+        guest.runParsed(main);
+        return guest;
+    };
     if (!throws) return run();
     const originalThen = Promise.prototype.then;
     Promise.prototype.then = function (this: Promise<unknown>, onFulfilled?: any, onRejected?: any) {
@@ -92,13 +106,17 @@ function evaluateMain(main: string, guestWindow: Record<string, any>, throws: bo
         return chained;
     } as typeof originalThen;
     try {
-        run();
+        return run();
     } finally {
         Promise.prototype.then = originalThen;
     }
 }
 
-async function startGuest(userCode = "", options: { throws?: boolean } = {}) {
+/**
+ * With `sharedGlobal`, every script of the srcdoc runs in one VM context whose global object is the
+ * guest window, as a browser runs them: they then share their top-level declarations too.
+ */
+async function startGuest(userCode = "", options: { throws?: boolean; sharedGlobal?: boolean } = {}) {
     const listeners: ((event: { data: unknown; ports: MessagePort[]; source: unknown }) => Promise<void>)[] = [];
     const calls: HostMessage[] = [];
     const posts: { message: HostMessage; ports: MessagePort[] }[] = [];
@@ -130,12 +148,25 @@ async function startGuest(userCode = "", options: { throws?: boolean } = {}) {
         postMessage() {},
     };
     vi.spyOn(console, "log").mockImplementation(() => {});
-    const { main } = guestScripts(userCode);
+    const { main, fallback } = guestScripts(userCode);
     // Node has no ImageBitmap; the bridge's transferable scan checks for it.
     vi.stubGlobal("ImageBitmap", class {});
-    evaluateMain(main, guestWindow, options.throws ?? false);
+    let evaluate = (code: string, document: object) => {
+        new Function("window", "document", code)(guestWindow, document);
+    };
+    if (options.sharedGlobal) {
+        Object.assign(guestWindow, { window: guestWindow, console, MessagePort, ImageBitmap });
+        createContext(guestWindow);
+        evaluate = (code, document) => {
+            guestWindow.document = document;
+            runInContext(code, guestWindow);
+        };
+    }
+    const { scripts, errors, runParsed } = evaluateMain(main, evaluate, options.throws ?? false);
+    if (options.sharedGlobal) runParsed(fallback);
     await initialized.promise;
-    return { risuai: guestWindow.risuai, calls, posts, deliver, window: guestWindow };
+    const { nonce } = main;
+    return { risuai: guestWindow.risuai, calls, posts, deliver, window: guestWindow, scripts, errors, nonce };
 }
 
 /** Connects both real RPC halves over in-memory windows, including structured cloning. */
@@ -151,13 +182,19 @@ function connectHost(guest: Awaited<ReturnType<typeof startGuest>>, api: Record<
     vi.stubGlobal("HTMLIFrameElement", FakeIframe);
     const iframe = new FakeIframe();
     iframe.contentWindow = guest.window as unknown as Window;
-    // Simulate the two window endpoints, including postMessage's structured clone.
-    guest.window.postMessage = (message: unknown, _origin: string, ports: MessagePort[] = []) =>
-        guest.deliver(structuredClone(message), ports);
+    // Simulate the two window endpoints, including postMessage's structured clone and its transfer of
+    // buffers, which refuses a buffer listed twice. Ports are handed over as they are.
+    const clone = (message: unknown, transferables: Transferable[]) =>
+        structuredClone(message, { transfer: transferables.filter((value) => value instanceof ArrayBuffer) });
+    const portsOf = (transferables: Transferable[]) =>
+        transferables.filter((value): value is MessagePort => value instanceof MessagePort);
+    guest.window.postMessage = (message: unknown, _origin: string, transferables: Transferable[] = []) =>
+        guest.deliver(clone(message, transferables), portsOf(transferables));
     const postToHost = guest.window.parent.postMessage;
-    guest.window.parent.postMessage = (message: unknown, origin: string, ports: MessagePort[] = []) => {
-        postToHost(message, origin, ports);
-        receiveOnHost({ data: structuredClone(message), ports, source: guest.window } as unknown as MessageEvent);
+    guest.window.parent.postMessage = (message: unknown, origin: string, transferables: Transferable[] = []) => {
+        postToHost(message, origin, transferables);
+        const data = clone(message, transferables);
+        receiveOnHost({ data, ports: portsOf(transferables), source: guest.window } as unknown as MessageEvent);
     };
     host.run(iframe as unknown as HTMLIFrameElement, "");
     return host;
@@ -541,6 +578,78 @@ describe("the guest bridge's data copies", () => {
     });
 });
 
+describe("the guest bridge's message contents", () => {
+    it("carries circular values and views sharing one buffer through calls, callbacks, and both their answers", async () => {
+        type Shared = { name: string; self?: Shared; list?: Shared[]; head: Uint8Array; tail: Uint8Array };
+        const shared = (name: string) => {
+            const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
+            const value: Shared = { name, head: new Uint8Array(buffer, 0, 2), tail: new Uint8Array(buffer, 2, 2) };
+            value.self = value;
+            value.list = [value];
+            return value;
+        };
+        const received: Record<string, Shared> = {};
+        const guest = await startGuest();
+        const host = connectHost(guest, {
+            async exchange(argument: Shared, callback: (value: Shared) => Promise<Shared>) {
+                received.argument = argument;
+                received.callbackResult = await callback(shared("callbackArgument"));
+                return shared("result");
+            },
+        });
+        try {
+            received.result = await guest.risuai.exchange(shared("argument"), (value: Shared) => {
+                received.callbackArgument = value;
+                return shared("callbackResult");
+            });
+        } finally {
+            host.terminate();
+        }
+        expect(Object.keys(received).sort()).toEqual(["argument", "callbackArgument", "callbackResult", "result"]);
+        for (const [name, value] of Object.entries(received)) {
+            expect.soft([...value.head, ...value.tail], name).toEqual([1, 2, 3, 4]);
+            expect.soft(value.head.buffer, name).toBe(value.tail.buffer);
+            // The receiver may rebuild the outermost object, so follow the cycle from the next one.
+            const inner = value.self!;
+            expect.soft([inner.name, inner.self === inner, inner.list![0] === inner], name).toEqual([name, true, true]);
+        }
+    });
+
+    it("rejects a request that cannot be cloned and keeps neither its entry nor its abort listener", async () => {
+        // What the bridge still holds for a request shows nowhere else, so watch the maps it creates.
+        const OriginalMap = globalThis.Map;
+        const maps: Map<unknown, unknown>[] = [];
+        globalThis.Map = class<K, V> extends OriginalMap<K, V> {
+            constructor(entries?: Iterable<readonly [K, V]> | null) {
+                super(entries);
+                maps.push(this);
+            }
+        } as MapConstructor;
+        let guest: Awaited<ReturnType<typeof startGuest>>;
+        try {
+            guest = await startGuest();
+        } finally {
+            globalThis.Map = OriginalMap;
+        }
+        const lastRequest = () => guest.calls.findLast((call) => call.method === "store")!;
+        const isPending = () => maps.some((map) => map.has(lastRequest().reqId));
+        const host = connectHost(guest, { store: () => "stored" });
+        try {
+            const { signal } = new AbortController();
+            const refused = guest.risuai.store({ signal, nested: { callback: () => {} } });
+            await expect(refused).rejects.toMatchObject({ name: "DataCloneError" });
+            expect(isPending()).toBe(false);
+            expect(getEventListeners(signal, "abort")).toEqual([]);
+
+            const accepted = guest.risuai.store({ nested: {} });
+            expect(isPending()).toBe(true);
+            await expect(accepted).resolves.toBe("stored");
+        } finally {
+            host.terminate();
+        }
+    });
+});
+
 describe("the guest bridge's message sources", () => {
     it("ignores an RPC response and its stream port from another window until the parent responds", async () => {
         const guest = await startGuest();
@@ -695,6 +804,79 @@ describe("the guest bridge's reconstructed streams", () => {
     });
 });
 
+describe("the abort signals of a guest request", () => {
+    /** Sends a request that carries two signals, and returns the ids the host knows them by. */
+    async function request() {
+        const guest = await startGuest();
+        const controllers = [new AbortController(), new AbortController()];
+        const [signal, other] = controllers.map((controller) => controller.signal);
+        const answer: Promise<any> = guest.risuai.request({ signal, other });
+        const call = guest.calls.at(-1)!;
+        const refs = call.args![0] as Record<"signal" | "other", { abortId: string }>;
+        const aborts = () => guest.calls.filter((message) => message.type === "ABORT_SIGNAL");
+        const listeners = () => [signal, other].map((each) => getEventListeners(each, "abort").length);
+        expect(listeners()).toEqual([1, 1]);
+        const respond = (response: object, ports: MessagePort[] = []) =>
+            guest.deliver({ type: "RESPONSE", reqId: call.reqId, ...response }, ports);
+        return { answer, respond, controllers, refs, aborts, listeners };
+    }
+
+    it.each([
+        { outcome: "an answer without streams", response: { result: { text: "done" } } },
+        { outcome: "an empty answer", response: {} },
+        { outcome: "an error answer", response: { error: "refused" } },
+        {
+            outcome: "an answer whose stream port is missing",
+            response: { result: { body: { __type: "STREAM_PORT", portIndex: 0 } } },
+        },
+    ])("lose their listeners at $outcome", async ({ response }) => {
+        const { answer, respond, controllers, aborts, listeners } = await request();
+        const settled = answer.catch(() => {});
+        await respond(response);
+        await settled;
+        expect(listeners()).toEqual([0, 0]);
+        for (const controller of controllers) controller.abort();
+        expect(aborts()).toEqual([]);
+    });
+
+    it.each(["done", "error", "cancel"] as const)(
+        "are forwarded while a stream of the answer is open and lose their listeners after the last one's %s",
+        async (ending) => {
+            const { answer, respond, controllers, refs, aborts, listeners } = await request();
+            const [first, last] = [testChannel(), testChannel()];
+            await respond(
+                {
+                    result: {
+                        first: { __type: "STREAM_PORT", portIndex: 0 },
+                        last: { __type: "STREAM_PORT", portIndex: 1 },
+                    },
+                },
+                [first.port2, last.port2],
+            );
+            const streams = (await answer) as Record<"first" | "last", ReadableStream>;
+            first.port1.postMessage({ done: true });
+            await streams.first.getReader().read();
+
+            // One stream is still open, so both signals still serve the request.
+            expect(listeners()).toEqual([1, 1]);
+            controllers[1].abort();
+            expect(aborts()).toEqual([{ type: "ABORT_SIGNAL", abortId: refs.other.abortId }]);
+
+            if (ending === "cancel") {
+                await streams.last.cancel();
+            } else {
+                last.port1.postMessage({ done: true, ...(ending === "error" ? { error: "upstream failed" } : {}) });
+                const read = streams.last.getReader().read();
+                if (ending === "error") await expect(read).rejects.toThrow("upstream failed");
+                else await expect(read).resolves.toMatchObject({ done: true });
+            }
+            expect(listeners()).toEqual([0, 0]);
+            controllers[0].abort();
+            expect(aborts()).toHaveLength(1);
+        },
+    );
+});
+
 describe("the guest callback's abort signals", () => {
     it("forwards a host abort after the callback returned its still-open stream", async () => {
         const guest = await startGuest();
@@ -790,6 +972,67 @@ describe("the guest callback's abort signals", () => {
     });
 });
 
+describe("the plugin's code in the srcdoc", () => {
+    const htmlSyntax = "</script><!--<script>\u2028\u2029";
+
+    it("runs as written with script tags, comment openers, and line separators in it, none of them as HTML", async () => {
+        const code = [
+            `const written = () => { /* ${htmlSyntax} */ return \`${htmlSyntax}\`; };`,
+            "window.ran = [written(), written.toString(), (function () { return this !== undefined; })()];",
+            "window.awaited = await Promise.resolve('awaited');",
+            "if (window.awaited) return;",
+            "window.ran = 'went on after the return'; // </script>",
+        ].join("\n");
+        const guest = await startGuest(code);
+        await vi.waitFor(() => expect(settledReports(guest.calls)).toHaveLength(1));
+        expect(settledReports(guest.calls)).toEqual([{ type: "SCRIPT_SETTLED" }]);
+        expect(guest.window.awaited).toBe("awaited");
+        expect(guest.window.ran).toEqual([htmlSyntax, `() => { /* ${htmlSyntax} */ return \`${htmlSyntax}\`; }`, true]);
+
+        const markup = (html: string) => html.match(/<\/?script|<!--/gi);
+        expect(markup(guestHtml(code))).toEqual(markup(guestHtml()));
+    });
+
+    it("runs under a policy of the nonce alone, without 'unsafe-eval'", () => {
+        const html = guestHtml("window.ran = true;");
+        const [{ nonce }] = srcdocScripts(html);
+        const sources = [...html.matchAll(/script-src ([^;"]*)/g)].map(([, list]) => list.trim().split(/\s+/));
+        expect(sources).toEqual([[`'nonce-${nonce}'`, "'wasm-unsafe-eval'"]]);
+    });
+
+    it("finds the nonce on no script element, even from code that closes the function around it", async () => {
+        const guest = await startGuest(`};
+            window.probe = [document.currentScript, ...document.querySelectorAll("script")].map((script) =>
+                script && [script.nonce, script.getAttribute("nonce"), script.textContent]);
+            window.rest = async () => {`);
+        await vi.waitFor(() => expect(settledReports(guest.calls)).toHaveLength(1));
+        // The probe ran while its own element was the current script.
+        expect(guest.window.probe[0]).toEqual(["", null, expect.stringContaining("window.probe")]);
+        expect(guest.nonce).not.toBe("");
+        expect(JSON.stringify(guest.window.probe)).not.toContain(guest.nonce);
+    });
+
+    it("shares the global scope with the srcdoc's scripts without seeing or clashing with their variables", async () => {
+        const guest = await startGuest("window.pluginRan = true;", { sharedGlobal: true });
+        await vi.waitFor(() => expect(settledReports(guest.calls)).toHaveLength(1));
+        expect(settledReports(guest.calls)).toEqual([{ type: "SCRIPT_SETTLED" }]);
+        expect(guest.errors).toEqual([]);
+        expect(guest.window.pluginRan).toBe(true);
+
+        const declared = new Set(
+            guest.scripts.flatMap(({ textContent }) =>
+                [...textContent.matchAll(/^\s*(?:async )?(?:const|let|var|function|class) ([\w$]+)/gm)].map(
+                    ([, n]) => n,
+                ),
+            ),
+        );
+        expect(declared.size).toBeGreaterThan(0);
+        expect([...declared].filter((name) => runInContext(`typeof ${name}`, guest.window) !== "undefined")).toEqual(
+            [],
+        );
+    });
+});
+
 describe("the guest's start-up report", () => {
     it("posts SCRIPT_SETTLED once the bridge started and the plugin's top-level code settled", async () => {
         const guest = await startGuest("");
@@ -810,16 +1053,22 @@ describe("the guest's start-up report", () => {
         expect(settledReports(guest.calls)).toEqual([]);
     });
 
-    it("has the fallback script report a main script that never ran (a syntax error), and stay quiet otherwise", () => {
-        const { main, fallback } = guestScripts("this is not javascript");
-        expect(() => new Function("window", "document", main)).toThrow(SyntaxError);
+    it("posts SCRIPT_SETTLED with failed when the plugin's code does not parse", async () => {
+        const guest = await startGuest("this is not javascript", { throws: true });
+        await vi.waitFor(() => expect(settledReports(guest.calls)).toHaveLength(1));
+        expect(settledReports(guest.calls)).toEqual([{ type: "SCRIPT_SETTLED", failed: true }]);
+        // The browser shows the parse error itself, with its position, in the iframe's console.
+        expect(guest.errors).toEqual([expect.any(SyntaxError)]);
+    });
 
+    it("has the fallback script report a main script that never ran, and stay quiet otherwise", () => {
+        const { fallback } = guestScripts();
         const reports: HostMessage[] = [];
         const parent = { postMessage: (message: HostMessage) => reports.push(message) };
-        new Function("window", fallback)({ parent });
+        new Function("window", fallback.code)({ parent });
         expect(reports).toEqual([{ type: "SCRIPT_SETTLED", failed: true }]);
 
-        new Function("window", fallback)({ parent, __risuGuestStarted: true });
+        new Function("window", fallback.code)({ parent, __risuGuestStarted: true });
         expect(reports).toHaveLength(1);
     });
 });

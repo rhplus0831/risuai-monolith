@@ -93,6 +93,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 
 import { initializeRecords } from "src/ts/storage/records.svelte";
 import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
+import { risuChatParser } from "src/ts/parser/parser.svelte";
 import { selectCharacter, selectModelPreset, selectPreset } from "src/ts/storage/selection.svelte";
 import { reconcileSelection, settings } from "src/ts/storage/settingsViews.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
@@ -1082,6 +1083,35 @@ describe("lazy loading", () => {
         expect(chatStore.hasChatPin(refK)).toBe(false);
         expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
+
+    it.each(["returns", "throws in the parser", "finds its chat gone"] as const)(
+        "parseRisuChat pins its chat from before the load until the parse used it, and releases it when it %s",
+        async (outcome) => {
+            installDatabase({ characters: liveCharacters(), pluginCustomStorage: undefined }, ["c"]);
+            chatStore.initializeChats();
+            selectCharacter("c");
+            const api = await makeApi();
+            const { started, release } = holdReads();
+            let pinnedInParse: boolean | undefined;
+            onTestFinished(() => void vi.mocked(risuChatParser).mockReset());
+            vi.mocked(risuChatParser).mockImplementationOnce((text) => {
+                pinnedInParse = chatStore.hasChatPin(refK);
+                if (outcome === "throws in the parser") throw new Error("parse failed");
+                return text;
+            });
+            expect(chatStore.hasChatPin(refK)).toBe(false);
+            const parsing: Promise<string> = api.parseRisuChat("text");
+            expect(chatStore.hasChatPin(refK)).toBe(true);
+            await started;
+            // The server no longer has the chat by the time it answers the load.
+            if (outcome === "finds its chat gone") reads.chats.delete("c/k");
+            release();
+            if (outcome === "returns") await expect(parsing).resolves.toBe("text");
+            else await expect(parsing).rejects.toThrow(outcome === "finds its chat gone" ? /chat/ : "parse failed");
+            expect(pinnedInParse).toBe(outcome === "finds its chat gone" ? undefined : true);
+            expect(chatStore.hasChatPin(refK)).toBe(false);
+        },
+    );
 
     it("setChar after an eviction: the plugin's change to the evicted chat is applied as a change, not a create; a chat left out of the list stays in its slot", async () => {
         installDatabase({ characters: manyCharacters(), pluginCustomStorage: undefined });

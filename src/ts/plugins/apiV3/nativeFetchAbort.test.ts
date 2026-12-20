@@ -1,5 +1,8 @@
 import { MessageChannel as NodeMessageChannel, MessagePort as NodeMessagePort } from "node:worker_threads";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const grants = vi.hoisted(() => ({ held: true }));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () =>
@@ -16,15 +19,23 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 vi.mock("src/ts/process/modules", () => ({ moduleUpdate: vi.fn(), getModules: () => [], getModuleMcps: () => [] }));
 vi.mock("./permissionStore", async () =>
     (await import("./tests/permissionStoreMock")).createPermissionStoreMock({
-        hasPermissionGrant: () => true,
+        hasPermissionGrant: () => grants.held,
         getLastGrantTime: () => Date.now(),
         recordPermissionGrants: vi.fn(),
     }),
 );
 
-import { fetchNative } from "src/ts/globalApi.svelte";
+import { alertConfirm } from "src/ts/alert";
+import { fetchNative, globalFetch } from "src/ts/globalApi.svelte";
+import { hasher } from "src/ts/parser/parser.svelte";
 import { PLUGIN_STREAM_READ_TIMEOUT_MS, SandboxHost, UNREAD_PLUGIN_STREAM_TIMEOUT_MS } from "./factory";
-import { executePluginV3, loadV3Plugins } from "./v3.svelte";
+import {
+    disposeChatInstance,
+    executePluginV3,
+    getV3PluginInstance,
+    loadV3Plugins,
+    startChatInstance,
+} from "./v3.svelte";
 
 type Reply = {
     data: {
@@ -44,6 +55,10 @@ type Reply = {
 const url = "https://example.test/plugin-stream";
 let guest: Window;
 let host: SandboxHost;
+let iframe: HTMLIFrameElement;
+/** A new name for each test: the page remembers a plugin's permission answers by its name. */
+let pluginName = "";
+let pluginCount = 0;
 let replyToGuest: (reply: Reply) => void;
 const guestPorts = new Set<MessagePort>();
 const send = (data: object) => window.dispatchEvent(new MessageEvent("message", { source: guest, data }));
@@ -83,6 +98,8 @@ const hostSignal = () => vi.mocked(fetchNative).mock.calls.at(-1)![1]!.signal!;
 
 beforeEach(async () => {
     vi.mocked(fetchNative).mockReset();
+    vi.mocked(globalFetch).mockReset();
+    grants.held = true;
     // Use real MessagePorts; only the iframe's guest endpoint is simulated.
     vi.stubGlobal("MessageChannel", NodeMessageChannel);
     vi.stubGlobal("MessagePort", NodeMessagePort);
@@ -99,9 +116,11 @@ beforeEach(async () => {
     const run = SandboxHost.prototype.run;
     vi.spyOn(SandboxHost.prototype, "run").mockImplementation(function (this: SandboxHost, ...args) {
         host = this;
+        iframe = args[0] as HTMLIFrameElement;
         return run.apply(this, args);
     });
-    await executePluginV3({ name: "native-fetch-abort", version: "3.0", script: "" } as never);
+    pluginName = `native-fetch-abort-${++pluginCount}`;
+    await executePluginV3({ name: pluginName, version: "3.0", script: "" } as never);
     send({ type: "SCRIPT_SETTLED" });
 });
 
@@ -345,5 +364,134 @@ describe("terminate ends host calls", () => {
         await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));
         expect(channels).toBe(0);
         expect(replies.filter((reply) => reply.data.reqId === "late")).toEqual([]);
+    });
+});
+
+describe("requests of a plugin that ends", () => {
+    const sentRequests = () => [...vi.mocked(fetchNative).mock.calls, ...vi.mocked(globalFetch).mock.calls];
+    // Nothing here waits for I/O: a request still on its way is sent before the next event-loop turn.
+    const settle = () => setImmediate();
+
+    function latch<T = void>() {
+        let resolve!: (value: T) => void;
+        const promise = new Promise<T>((done) => (resolve = done));
+        return { promise, resolve };
+    }
+    /** Stands in for one awaited step: `reached` resolves once the request waits there, until `release`. */
+    function heldStep<T>(value: T) {
+        const reached = latch();
+        const held = latch<T>();
+        const step = () => {
+            reached.resolve();
+            return held.promise;
+        };
+        return { step, reached: reached.promise, release: () => held.resolve(value) };
+    }
+    const call = (reqId: string, method: string, args: unknown[]) => {
+        const reply = new Promise<Reply>((resolve) => {
+            replyToGuest = (message) => {
+                if (message.data.type === "RESPONSE" && message.data.reqId === reqId) resolve(message);
+            };
+        });
+        send({ type: "CALL_ROOT", reqId, method, args });
+        return reply;
+    };
+    /** Begins unloading with an `onUnload` callback that keeps the sandbox alive until `finish`. */
+    async function beginUnload() {
+        await call("register", "onUnload", [{ __type: "CALLBACK_REF", id: "cleanup", sendCount: 1 }]);
+        return () => {
+            const invoked = latch<string>();
+            replyToGuest = ({ data }) => {
+                if (data.type === "INVOKE_CALLBACK") invoked.resolve(data.reqId);
+            };
+            const unloading = loadV3Plugins([]);
+            return async () => {
+                send({ type: "CALLBACK_RETURN", reqId: await invoked.promise });
+                await unloading;
+            };
+        };
+    }
+
+    describe.each(["nativeFetch", "risuFetch"])("%s", (method) => {
+        it.each(["permission hash", "consent prompt"])("is not sent once terminated during its %s", async (stage) => {
+            const hash = heldStep("hash");
+            const consent = heldStep(true);
+            const waiting = stage === "permission hash" ? hash : consent;
+            if (waiting === hash) vi.mocked(hasher).mockImplementationOnce(hash.step);
+            else {
+                grants.held = false;
+                vi.mocked(alertConfirm).mockImplementationOnce(consent.step);
+            }
+            void call("held", method, [url]);
+            await waiting.reached;
+            host.terminate();
+            waiting.release();
+            await settle();
+            expect(sentRequests()).toEqual([]);
+        });
+
+        it("is refused while the plugin's onUnload callback is awaited", async () => {
+            const unload = await beginUnload();
+            const finish = unload();
+            const reply = await call("during-unload", method, [url]);
+            await finish();
+            expect(reply.data.error).toEqual(expect.any(String));
+            expect(sentRequests()).toEqual([]);
+        });
+
+        it("is not sent by a chat instance disposed during its permission hash", async () => {
+            const [mainFrame, mainGuest] = [iframe, guest];
+            // A window of its own, so that its calls reach only its own sandbox.
+            guest = { postMessage: mainGuest.postMessage } as unknown as Window;
+            vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockImplementation(function (
+                this: HTMLIFrameElement,
+            ) {
+                return this === mainFrame ? mainGuest : guest;
+            });
+            const main = getV3PluginInstance(pluginName)!;
+            const chat = startChatInstance(main, { chaId: "character", chatId: "chat" });
+            const hash = heldStep("hash");
+            vi.mocked(hasher).mockImplementationOnce(hash.step);
+            void call("held", method, [url]);
+            await hash.reached;
+            await disposeChatInstance(chat);
+            hash.release();
+            await settle();
+            expect(sentRequests()).toEqual([]);
+        });
+    });
+
+    it.each(["unloading", "termination"])(
+        "a nativeFetch is not sent when %s begins while its Blob is read",
+        async (end) => {
+            const unload = await beginUnload();
+            const body = heldStep(new ArrayBuffer(4));
+            vi.spyOn(Blob.prototype, "arrayBuffer").mockImplementationOnce(body.step);
+            void call("blob", "nativeFetch", [url, { method: "POST", body: new Blob(["body"]) }]);
+            await body.reached;
+            const finish = end === "unloading" ? unload() : undefined;
+            if (!finish) host.terminate();
+            body.release();
+            await settle();
+            const sent = sentRequests();
+            await finish?.();
+            expect(sent).toEqual([]);
+        },
+    );
+
+    it.each([
+        { signals: "no signal", options: undefined },
+        { signals: "a signal of the guest", options: { abortSignal: signalRef("running").signal } },
+    ])("a running risuFetch with $signals is aborted by termination", async ({ options }) => {
+        const started = latch<AbortSignal | undefined>();
+        vi.mocked(globalFetch).mockImplementationOnce((_url, request) => {
+            started.resolve(request?.abortSignal);
+            return new Promise(() => {});
+        });
+        void call("running", "risuFetch", [url, options]);
+        const signal = await started.promise;
+        expect(signal?.aborted).toBe(false);
+        await loadV3Plugins([]);
+        expect(signal?.aborted).toBe(true);
     });
 });

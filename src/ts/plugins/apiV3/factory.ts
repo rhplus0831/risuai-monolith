@@ -11,6 +11,13 @@
  * guest only its parent. Never log RPC payloads or answers: fetch headers and bodies can contain secrets.
  * Abort controllers outlive a returned stream until every stream finishes or is cleaned up;
  * termination must close bridges in both directions so neither reader waits on a removed iframe.
+ * The abort listener put on a caller's `AbortSignal` to forward it is removed when the request or
+ * callback it serves is over: on a failed send, an error answer, or a result without streams, and
+ * otherwise once every stream of the result finished, failed, or was cancelled. The host removes
+ * the ones still attached on termination.
+ * Messages are scanned for transferables once per object, so cycles and views sharing a buffer cross.
+ * Plugin code and the guest prelude travel in the srcdoc as string literals and run from script
+ * elements the bootstrap creates, so none of their text is parsed as HTML (see `SandboxHost.run`).
  */
 
 import { PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
@@ -123,7 +130,8 @@ await (async function() {
     });
     const abortControllers = new Map();
 
-    function serializeArg(arg) {
+    // Each abort listener added here leaves its removal in abortListeners, for the request that sends arg.
+    function serializeArg(arg, abortListeners) {
         if (typeof arg === 'function') {
             let registration = callbackIdByFunction.get(arg);
             if (!registration) {
@@ -147,9 +155,11 @@ await (async function() {
                         const abortId = 'abort_' + Math.random().toString(36).substring(2);
 
                         if (!val.aborted) {
-                            val.addEventListener('abort', () => {
+                            const forward = () => {
                                 send({ type: 'ABORT_SIGNAL', abortId });
-                            }, { once: true });
+                            };
+                            val.addEventListener('abort', forward, { once: true });
+                            abortListeners.push(() => val.removeEventListener('abort', forward));
                         }
 
                         out[key] = { __type: 'ABORT_SIGNAL_REF', abortId, aborted: val.aborted };
@@ -196,8 +206,11 @@ await (async function() {
         return val;
     }
 
-    function collectTransferables(obj, transferables = []) {
-        if (!obj || typeof obj !== 'object') return transferables;
+    // seen holds every object visited for one message: a cycle ends there and a buffer is listed once.
+    // Ports already in transferables keep their places, which the receiver indexes.
+    function collectTransferables(obj, transferables = [], seen = new WeakSet(transferables)) {
+        if (!obj || typeof obj !== 'object' || seen.has(obj)) return transferables;
+        seen.add(obj);
 
         if (obj instanceof ArrayBuffer ||
             obj instanceof MessagePort ||
@@ -206,13 +219,13 @@ await (async function() {
             transferables.push(obj);
         }
         else if (ArrayBuffer.isView(obj) && obj.buffer instanceof ArrayBuffer) {
-            transferables.push(obj.buffer);
+            collectTransferables(obj.buffer, transferables, seen);
         }
         else if (Array.isArray(obj)) {
-            obj.forEach(item => collectTransferables(item, transferables));
+            obj.forEach(item => collectTransferables(item, transferables, seen));
         }
         else if (obj.constructor === Object) {
-            Object.values(obj).forEach(value => collectTransferables(value, transferables));
+            Object.values(obj).forEach(value => collectTransferables(value, transferables, seen));
         }
 
         return transferables;
@@ -309,14 +322,26 @@ await (async function() {
         return { result: obj, ports, cleanups };
     }
 
-    function reconstructStreamsFromPorts(obj, ports) {
-        if (!obj || typeof obj !== 'object') return obj;
+    // onStreamsFinished runs once every stream built here finished, failed, or was cancelled, and at
+    // once when none was built. It does not run when the reconstruction throws.
+    function reconstructStreamsFromPorts(obj, ports, onStreamsFinished) {
+        let openStreams = 0;
 
         function reconstruct(val) {
             if (!val || val.__type !== 'STREAM_PORT' || typeof val.portIndex !== 'number') return val;
 
             const port = ports[val.portIndex];
             if (!port) throw new Error('Stream port at index ' + val.portIndex + ' not received');
+
+            openStreams++;
+            let finished = false;
+            function finish() {
+                port.onmessage = null;
+                port.close();
+                if (finished) return;
+                finished = true;
+                if (--openStreams === 0) onStreamsFinished?.();
+            }
 
             // A zero high-water mark pulls only for a pending read, so a pull tells the host the plugin reads
             // (the host cancels a body nobody pulled from).
@@ -326,8 +351,7 @@ await (async function() {
                         if (e.data.done) {
                             if (e.data.error) controller.error(new Error(e.data.error));
                             else controller.close();
-                            port.onmessage = null;
-                            port.close();
+                            finish();
                         } else {
                             controller.enqueue(e.data.value);
                         }
@@ -338,22 +362,23 @@ await (async function() {
                 },
                 cancel() {
                     port.postMessage({ cancel: true });
-                    port.onmessage = null;
-                    port.close();
+                    finish();
                 }
             }, { highWaterMark: 0 });
         }
 
-        if (obj.__type === 'STREAM_PORT') return reconstruct(obj);
-        if (obj.constructor === Object) {
-            const out = {};
-            for (const k of Object.keys(obj)) {
-                Object.defineProperty(out, k, { value: reconstruct(obj[k]), enumerable: true, writable: true, configurable: true });
+        let result = obj;
+        if (obj && typeof obj === 'object') {
+            if (obj.__type === 'STREAM_PORT') result = reconstruct(obj);
+            else if (obj.constructor === Object) {
+                result = {};
+                for (const k of Object.keys(obj)) {
+                    Object.defineProperty(result, k, { value: reconstruct(obj[k]), enumerable: true, writable: true, configurable: true });
+                }
             }
-            return out;
         }
-
-        return obj;
+        if (openStreams === 0) onStreamsFinished?.();
+        return result;
     }
 
     function send(payload, transferables = []) {
@@ -363,25 +388,36 @@ await (async function() {
     function sendRequest(type, payload) {
         return new Promise((resolve, reject) => {
             const reqId = Math.random().toString(36).substring(7);
-            pendingRequests.set(reqId, { resolve, reject });
+            const abortListeners = [];
+            // Run when the request is over: at its answer, or once the streams of its result have ended.
+            const removeAbortListeners = () => {
+                for (const remove of abortListeners.splice(0)) remove();
+            };
+            pendingRequests.set(reqId, { resolve, reject, removeAbortListeners });
 
-
-            const revision = type === 'CALL_ROOT' &&
-                (payload.method === 'setDatabase' || payload.method === 'setDatabaseLite') &&
-                payload.args?.[0]?.[storageRevisionKey];
-            // postMessage cannot clone the legacy nested callback. Token counting uses the tokenizer name.
-            const provider = type === 'CALL_ROOT' && payload.method === 'addProvider' && payload.args?.[2];
-            if (provider && Object.hasOwn(provider, 'tokenizerFunc')) {
-                const { tokenizerFunc, ...options } = provider;
-                payload.args[2] = options;
+            try {
+                const revision = type === 'CALL_ROOT' &&
+                    (payload.method === 'setDatabase' || payload.method === 'setDatabaseLite') &&
+                    payload.args?.[0]?.[storageRevisionKey];
+                // postMessage cannot clone the legacy nested callback. Token counting uses the tokenizer name.
+                const provider = type === 'CALL_ROOT' && payload.method === 'addProvider' && payload.args?.[2];
+                if (provider && Object.hasOwn(provider, 'tokenizerFunc')) {
+                    const { tokenizerFunc, ...options } = provider;
+                    payload.args[2] = options;
+                }
+                if (payload.args) {
+                    payload.args = payload.args.map(arg => serializeArg(arg, abortListeners));
+                }
+                const message = { type: type, reqId: reqId, ...payload };
+                if (typeof revision === 'number') message.storageRevision = revision;
+                const transferables = collectTransferables(message);
+                send(message, transferables);
+            } catch (error) {
+                // Never sent: no answer will come to settle it.
+                pendingRequests.delete(reqId);
+                removeAbortListeners();
+                reject(error);
             }
-            if (payload.args) {
-                payload.args = payload.args.map(serializeArg);
-            }
-            const message = { type: type, reqId: reqId, ...payload };
-            if (typeof revision === 'number') message.storageRevision = revision;
-            const transferables = collectTransferables(message);
-            send(message, transferables);
         });
     }
 
@@ -398,15 +434,20 @@ await (async function() {
         if (data.type === 'RESPONSE' && data.reqId) {
             const req = pendingRequests.get(data.reqId);
             if (req) {
-                if (data.error) req.reject(new Error(data.error));
+                if (data.error) {
+                    req.removeAbortListeners();
+                    req.reject(new Error(data.error));
+                }
                 else {
                     try {
-                        const result = deserializeResult(reconstructStreamsFromPorts(data.result, event.ports));
+                        // A streamed result keeps the request's signals forwarded until its streams end.
+                        const result = deserializeResult(reconstructStreamsFromPorts(data.result, event.ports, req.removeAbortListeners));
                         if (typeof data.storageRevision === 'number' && result && typeof result === 'object') {
                             Object.defineProperty(result, storageRevisionKey, { value: data.storageRevision });
                         }
                         req.resolve(result);
                     } catch (e) {
+                        req.removeAbortListeners();
                         req.reject(e);
                     }
                 }
@@ -548,6 +589,18 @@ await (async function() {
 `;
 
 /**
+ * A JavaScript string literal for `text` that is safe inside an inline script: no `<` or `>` is left
+ * for the HTML parser to read as `</script>` or `<!--`, and the two line separators are escaped too.
+ */
+function inlineScriptString(text: string): string {
+    return JSON.stringify(text)
+        .replace(/</g, "\\u003c")
+        .replace(/>/g, "\\u003e")
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
+}
+
+/**
  * A host stream left without a guest pull for 60 s (initially or between pulls after a partial read)
  * errors with `Unread plugin response expired` and cancels its reader, ending the fetch and `/proxy`
  * upstream. The guest reconstructs with `highWaterMark: 0`, so only a pending read grants credit;
@@ -583,7 +636,12 @@ export class SandboxHost {
         }
     });
 
-    private pendingCallbacks = new Map<string, { resolve: Function; reject: Function }>();
+    private pendingCallbacks = new Map<
+        string,
+        { resolve: Function; reject: Function; removeAbortListeners: () => void }
+    >();
+    // One per callback that still forwards a host `AbortSignal` to the guest; each removes its own listeners.
+    private abortListenerRemovals = new Set<() => void>();
 
     // Teardown hooks for streams bridged over MessagePort. MessagePort has no
     // 'close' event in stable browsers, so without these the other side of an
@@ -632,8 +690,18 @@ export class SandboxHost {
         }
     }
 
-    private collectTransferables(obj: any, transferables: Transferable[] = []): Transferable[] {
-        if (!obj || typeof obj !== "object") return transferables;
+    /**
+     * `seen` holds every object visited for one message, so a cycle ends there and a buffer shared by
+     * several views is listed once. Ports already in `transferables` keep their places, which the
+     * receiver indexes.
+     */
+    private collectTransferables(
+        obj: any,
+        transferables: Transferable[] = [],
+        seen = new WeakSet<object>(transferables),
+    ): Transferable[] {
+        if (!obj || typeof obj !== "object" || seen.has(obj)) return transferables;
+        seen.add(obj);
 
         if (
             obj instanceof ArrayBuffer ||
@@ -645,11 +713,11 @@ export class SandboxHost {
         ) {
             transferables.push(obj);
         } else if (ArrayBuffer.isView(obj) && obj.buffer instanceof ArrayBuffer) {
-            transferables.push(obj.buffer);
+            this.collectTransferables(obj.buffer, transferables, seen);
         } else if (Array.isArray(obj)) {
-            obj.forEach((item) => this.collectTransferables(item, transferables));
+            obj.forEach((item) => this.collectTransferables(item, transferables, seen));
         } else if (obj.constructor === Object) {
-            Object.values(obj).forEach((value) => this.collectTransferables(value, transferables));
+            Object.values(obj).forEach((value) => this.collectTransferables(value, transferables, seen));
         }
 
         return transferables;
@@ -693,6 +761,9 @@ export class SandboxHost {
      * Callback wrappers must remove pending entries if preparation or posting fails, including a
      * missing guest window: no reply can arrive to release them or make the sandbox idle.
      * Refs allocated for an undelivered callback are rolled back; earlier refs remain registered.
+     * The abort listeners a callback adds to its `AbortSignal` arguments are removed when it fails to
+     * post, when its answer is an error or carries no stream, once the streams of its answer have all
+     * ended, or on termination.
      */
     private deserializeArgs(args: any[], usedAbortIds?: string[]) {
         return args.map((arg) => {
@@ -713,7 +784,12 @@ export class SandboxHost {
                             return;
                         }
                         const reqId = "cb_req_" + Math.random().toString(36).substring(2);
-                        this.pendingCallbacks.set(reqId, { resolve, reject });
+                        const abortListeners: (() => void)[] = [];
+                        const removeAbortListeners = () => {
+                            this.abortListenerRemovals.delete(removeAbortListeners);
+                            for (const remove of abortListeners.splice(0)) remove();
+                        };
+                        this.pendingCallbacks.set(reqId, { resolve, reject, removeAbortListeners });
                         const allocatedRefs: string[] = [];
 
                         try {
@@ -733,23 +809,22 @@ export class SandboxHost {
                                         aborted: arg.aborted,
                                     };
                                     if (!arg.aborted) {
-                                        arg.addEventListener(
-                                            "abort",
-                                            () => {
-                                                try {
-                                                    this.iframe.contentWindow?.postMessage(
-                                                        {
-                                                            type: "ABORT_SIGNAL",
-                                                            abortId,
-                                                        } as RpcMessage,
-                                                        "*",
-                                                    );
-                                                } catch (_) {
-                                                    /* iframe already removed */
-                                                }
-                                            },
-                                            { once: true },
-                                        );
+                                        const forward = () => {
+                                            try {
+                                                this.iframe.contentWindow?.postMessage(
+                                                    {
+                                                        type: "ABORT_SIGNAL",
+                                                        abortId,
+                                                    } as RpcMessage,
+                                                    "*",
+                                                );
+                                            } catch (_) {
+                                                /* iframe already removed */
+                                            }
+                                        };
+                                        arg.addEventListener("abort", forward, { once: true });
+                                        abortListeners.push(() => arg.removeEventListener("abort", forward));
+                                        this.abortListenerRemovals.add(removeAbortListeners);
                                     }
                                     return ref;
                                 }
@@ -763,11 +838,13 @@ export class SandboxHost {
                                 args: sanitizedArgs,
                             };
                             const transferables: Transferable[] = [];
+                            const seen = new WeakSet<object>();
                             for (const arg of sanitizedArgs) {
-                                if (!chatOutputArguments.has(arg)) this.collectTransferables(arg, transferables);
+                                if (!chatOutputArguments.has(arg)) this.collectTransferables(arg, transferables, seen);
                             }
                             receiver.postMessage(message, "*", transferables);
                         } catch (error) {
+                            removeAbortListeners();
                             for (const id of allocatedRefs) this.instanceRegistry.delete(id);
                             // Never delivered: no answer will come, so it is not pending.
                             this.pendingCallbacks.delete(reqId);
@@ -928,10 +1005,16 @@ export class SandboxHost {
     /**
      * A failed reconstruction cancels every guest stream already built. `CALLBACK_RETURN` resolves a
      * result or rejects an error and removes the pending entry in both cases.
+     * `onStreamsFinished` runs once every stream built here finished, failed, or was cancelled, and at
+     * once when none was built. Termination ends the streams without it.
      */
-    private reconstructStreamsFromPorts(obj: any, ports: readonly MessagePort[]): any {
-        if (!obj || typeof obj !== "object") return obj;
+    private reconstructStreamsFromPorts(obj: any, ports: readonly MessagePort[], onStreamsFinished?: () => void): any {
+        if (!obj || typeof obj !== "object") {
+            onStreamsFinished?.();
+            return obj;
+        }
 
+        let openStreams = 0;
         // The streams built so far, ended if a later one fails (the result is never delivered).
         const rollbacks: (() => void)[] = [];
         const reconstruct = (val: any): any => {
@@ -947,6 +1030,7 @@ export class SandboxHost {
                 if (cleanup) {
                     cleanups.delete(cleanup);
                     cleanup = null;
+                    if (--openStreams === 0) onStreamsFinished?.();
                     activityChanged();
                 }
             };
@@ -979,6 +1063,7 @@ export class SandboxHost {
                         port.close();
                     };
                     cleanups.add(cleanup);
+                    openStreams++;
                 },
                 pull() {
                     port.postMessage({ pull: true });
@@ -992,19 +1077,19 @@ export class SandboxHost {
             });
         };
 
+        let result = obj;
         try {
-            if (obj.__type === "STREAM_PORT") return reconstruct(obj);
-            if (obj.constructor === Object) {
-                const out: any = {};
+            if (obj.__type === "STREAM_PORT") result = reconstruct(obj);
+            else if (obj.constructor === Object) {
+                result = {};
                 for (const k of Object.keys(obj)) {
-                    Object.defineProperty(out, k, {
+                    Object.defineProperty(result, k, {
                         value: reconstruct(obj[k]),
                         enumerable: true,
                         writable: true,
                         configurable: true,
                     });
                 }
-                return out;
             }
         } catch (error) {
             for (const rollback of rollbacks) {
@@ -1015,7 +1100,8 @@ export class SandboxHost {
             throw error;
         }
 
-        return obj;
+        if (openStreams === 0) onStreamsFinished?.();
+        return result;
     }
 
     private disposeUndeliveredResult(result: any) {
@@ -1042,7 +1128,16 @@ export class SandboxHost {
     }
 
     /**
-     * The optional guest prelude runs after bridge initialization, before the plugin's code.
+     * The optional guest prelude runs to completion after bridge initialization, before the plugin's code.
+     * Both are written into the srcdoc as string literals and run from script elements the bootstrap
+     * creates, so their text is never parsed as HTML and the policy needs no `'unsafe-eval'`. Such an
+     * element only defines a runner around the code, which keeps its top-level `await` and `return`,
+     * sloppy mode, and the window as `this`.
+     * The bootstrap reads the nonce from its own script element instead of its text, and every script
+     * element gives up its nonce and leaves the document as it starts. The function that appends an
+     * element and calls its runner is strict, which keeps the frames below plugin code out of
+     * `arguments.callee.caller` and V8 call sites, and it forgets the nonce before the plugin's
+     * element is appended.
      * `modals: false` leaves `allow-modals` out of the sandbox: the guest's native `alert`, `confirm`,
      * `prompt` and `print` then open nothing.
      */
@@ -1078,11 +1173,17 @@ export class SandboxHost {
             if (data.type === "CALLBACK_RETURN") {
                 const req = this.pendingCallbacks.get(data.reqId!);
                 if (req) {
-                    if (data.error) req.reject(new Error(data.error));
-                    else {
+                    if (data.error) {
+                        req.removeAbortListeners();
+                        req.reject(new Error(data.error));
+                    } else {
                         try {
-                            req.resolve(this.reconstructStreamsFromPorts(data.result, event.ports));
+                            // A streamed result keeps the callback's signals forwarded until its streams end.
+                            req.resolve(
+                                this.reconstructStreamsFromPorts(data.result, event.ports, req.removeAbortListeners),
+                            );
                         } catch (e) {
+                            req.removeAbortListeners();
                             req.reject(e);
                         }
                     }
@@ -1252,14 +1353,57 @@ export class SandboxHost {
             }
         </style>
         <script nonce="${this.nonce}">
+        (() => {
             window.__risuGuestStarted = true;
-            document.querySelector('meta#csp-meta')?.remove();
+            // The policy is applied by now. Its element and this one leave the document, and the
+            // nonce stays only in this closure until the plugin's script element has it.
+            let nonce = "";
+            if (typeof document !== "undefined") {
+                document.querySelector('meta#csp-meta')?.remove();
+                const own = document.currentScript;
+                if (own) {
+                    nonce = own.nonce;
+                    own.nonce = "";
+                    own.removeAttribute("nonce");
+                    own.remove();
+                }
+            }
+
+            // Strict, and the runner is called from here: code in the element cannot reach this
+            // function or its callers through the stack.
+            async function runGuestCode(code, last) {
+                "use strict";
+                const script = document.createElement("script");
+                // Some engines read the attribute; the property is set last and holds the nonce at append.
+                script.setAttribute("nonce", nonce);
+                script.nonce = nonce;
+                if (last) nonce = "";
+                // The first statement runs before any token of the code: code that closes the runner
+                // early still finds its element out of the document and without the nonce.
+                script.textContent =
+                    '{ const own = document.currentScript; if (own) { own.nonce = ""; own.removeAttribute("nonce"); own.remove(); } }\\n' +
+                    'window.__risuGuestRunner = async () => {\\n' + code + '\\n};';
+                try {
+                    document.body.appendChild(script);
+                } finally {
+                    script.nonce = "";
+                    script.removeAttribute("nonce");
+                    script.remove();
+                }
+                const runner = window.__risuGuestRunner;
+                delete window.__risuGuestRunner;
+                // A browser reports a script it cannot parse to the console and throws nothing here.
+                if (typeof runner !== "function") throw new SyntaxError("The plugin script could not be parsed");
+                await runner();
+            }
+
             (async () => {
-                ${GUEST_BRIDGE_SCRIPT}${options?.guestPrelude ? "\n" + options.guestPrelude : ""}
-                    
-                await (async () => {
-                    ${userCode}
-                })();
+                ${GUEST_BRIDGE_SCRIPT}${
+                    options?.guestPrelude
+                        ? `\n                await runGuestCode(${inlineScriptString(options.guestPrelude)}, false);`
+                        : ""
+                }
+                await runGuestCode(${inlineScriptString(userCode)}, true);
             })().then(
                 () => {
                     // The top-level script settled: the host counts this guest as started.
@@ -1271,12 +1415,21 @@ export class SandboxHost {
                     throw error;
                 },
             );
+        })();
         </script>
         <script nonce="${this.nonce}">
-            // The script above did not run at all (a syntax error): nothing will settle, so report it now.
+        (() => {
+            const own = typeof document !== "undefined" ? document.currentScript : null;
+            if (own) {
+                own.nonce = "";
+                own.removeAttribute("nonce");
+                own.remove();
+            }
+            // The script above did not run at all: nothing will settle, so report it now.
             if (!window.__risuGuestStarted) {
                 try { window.parent.postMessage({ type: "SCRIPT_SETTLED", failed: true }, "*"); } catch (_) {}
             }
+        })();
         </script>
       </body>
       </html>
@@ -1291,8 +1444,9 @@ export class SandboxHost {
 
     /**
      * Aborts retained host-call and guest-signal controllers before closing streams and rejecting
-     * callbacks. A call resolving after termination posts nothing, creates no bridge, and cancels
-     * its undelivered response streams.
+     * callbacks, then removes the abort listeners its callbacks still have on host signals. A call
+     * resolving after termination posts nothing, creates no bridge, and cancels its undelivered
+     * response streams.
      */
     public terminate() {
         this.terminated = true;
@@ -1315,6 +1469,7 @@ export class SandboxHost {
             pending.reject(new Error("The plugin was unloaded"));
         }
         this.pendingCallbacks.clear();
+        for (const remove of [...this.abortListenerRemovals]) remove();
         this.abortControllers.clear();
         this.hostCallControllers.clear();
         this.callbackWrapperCache.clear();
