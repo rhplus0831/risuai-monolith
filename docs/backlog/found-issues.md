@@ -30,34 +30,34 @@ Words the entries use:
 ## Contents
 
 - [Assets](#assets): 1
-- [CBS rendering](#cbs-rendering): 3
-- [Characters and modules](#characters-and-modules): 6
+- [CBS rendering](#cbs-rendering): 5
+- [Characters and modules](#characters-and-modules): 9
 - [Chat pipeline](#chat-pipeline): 1
-- [Chat screen](#chat-screen): 8
+- [Chat screen](#chat-screen): 10
 - [Client chat store](#client-chat-store): 2
 - [Client job channel](#client-job-channel): 1
-- [Diagnostics](#diagnostics): 1
-- [Draft recovery](#draft-recovery): 2
+- [Diagnostics](#diagnostics): 3
+- [Draft recovery](#draft-recovery): 3
 - [Embeddings](#embeddings): 2
 - [Guides and backlog docs](#guides-and-backlog-docs): 7
 - [LLM credentials](#llm-credentials): 1
 - [LLM requests](#llm-requests): 1
 - [Lorebook editor](#lorebook-editor): 1
-- [Media and playgrounds](#media-and-playgrounds): 2
+- [Media and playgrounds](#media-and-playgrounds): 4
 - [Memory](#memory): 1
 - [OOC session](#ooc-session): 1
 - [Persistence](#persistence): 1
 - [Plugin data access](#plugin-data-access): 2
-- [Plugin sandbox](#plugin-sandbox): 3
+- [Plugin sandbox](#plugin-sandbox): 4
 - [Plugin storage](#plugin-storage): 1
 - [Scripts and triggers](#scripts-and-triggers): 3
 - [Self-host server](#self-host-server): 1
-- [Server backups](#server-backups): 1
+- [Server backups](#server-backups): 2
 - [Server generation](#server-generation): 6
 - [Server resources](#server-resources): 1
-- [Settings and i18n](#settings-and-i18n): 3
-- [Structured Memory](#structured-memory): 11
-- [UI and theming](#ui-and-theming): 5
+- [Settings and i18n](#settings-and-i18n): 4
+- [Structured Memory](#structured-memory): 12
+- [UI and theming](#ui-and-theming): 6
 
 ## Assets
 
@@ -110,6 +110,31 @@ the server transform does too. The request uses the chat's display IDs. Plugin h
 **Why it matters:** a job's `presetChain` selection can differ from the chat's display preset.
 
 **Suggested handling:** correct the comment to distinguish the scoped parse, server request and plugin handlers.
+
+### The codeblock macro drops code before a double colon
+
+The matcher splits the whole macro body on `::`, and the `codeblock` callback (`shared/cbs/registry.ts:2346`)
+keeps only the last argument. `{{codeblock::cpp::std::cout << 1}}` gives the code `cout << 1`, and
+`{{codeblock::Foo::bar()}}` gives the language `Foo` with the code `bar()`. Reproduced with the evaluator.
+
+**Why it matters:** C++, Rust, Perl and PHP code loses text. A send stores the evaluated message
+(`server/src/prompt/runner.ts:1527`), so the lost part cannot be recovered.
+
+**Suggested handling:** join the arguments after the language with `::`. The form without a language stays
+ambiguous. Compare with upstream first, since the behavior is old.
+
+### A literal placeholder closing tag cuts the code of a fence with a language
+
+The `highlight` option of `mdHighlight` (`src/ts/parser/parser.svelte.ts:120`) wraps raw fence code in a
+`pre-hljs-placeholder` element without escaping it. In a fence that names a language, code containing
+`</pre-hljs-placeholder>` ends the element early, and the rest of the code falls outside the block. Fences
+without a language and inline code are correct. Reproduced in a test.
+
+**Why it matters:** the rest of the code is rendered as the message's markup. The sanitizer still runs, and
+only text that spells this internal tag is affected.
+
+**Suggested handling:** carry the fence code the way `renderCarryingCode` carries the macro's code, or escape
+the closing tag.
 
 ## Characters and modules
 
@@ -181,6 +206,43 @@ refuses writes.
 
 **Suggested handling:** run the hook for `trashTime` in both places. Check that `removeChar` still notifies the
 selection listeners, since `adoptCharacterTrashRecord` also goes through `patchRawCharacter`.
+
+### A Realm link that ends in a slash is sent whole as the character id
+
+The “Import Character from URL or ID” handler (`src/lib/UI/Realm/RealmMain.svelte:261-279`) takes the id from
+`input.split("/").at(-1)`. For a link ending in `/` that is empty, so the handler falls through and passes the
+whole URL to `downloadRisuHub`. A path link with an unrelated query keeps `?foo=1` in the id, and leading
+whitespace skips the URL branch. Read from code.
+
+**Why it matters:** a link copied from the address bar fails with a download error that does not say the link
+was misread.
+
+**Suggested handling:** trim the input and take the last non-empty segment of the parsed URL's path.
+
+### Stored null asset keys still break the V3 export
+
+A character imported from a V3 card without a portrait before the `ccdefault:` fix keeps `null` keys in
+`emotionImages`, `additionalAssets` or `ccAssets`. `createBaseV3` copies them into the card's assets, and
+`exportCharacterCard` calls `isKnownUri(null)` (`src/ts/characterCards.ts:1948,1964`), which throws.
+`normalizeCharacter` (`shared/characters.ts`) does not drop such entries. The same error was seen in a test of
+the old import.
+
+**Why it matters:** the character cannot be exported as a V3 card in any format, and the alert does not name
+the asset.
+
+**Suggested handling:** skip entries without a key in `createBaseV3`, or drop them in `normalizeCharacter`.
+
+### Uppercase file extensions are refused or ignored by three imports
+
+The file picker lowercases extensions (`selectFileByDom`, `src/ts/util.ts`), but three entry points test the
+original name: `importModule` (`src/ts/process/modules.ts:606,638`), where `X.RISUM` ends as `noData`; the
+chat import (`src/ts/characters.ts:707,748,806`), where no branch matches; and `importFile` inside
+`characterURLImport` (`src/ts/characterCards.ts:942`), which ignores the file without a message. Card imports
+accept any case. Read from code.
+
+**Why it matters:** some programs write uppercase extensions, and the user sees “no data” or nothing at all.
+
+**Suggested handling:** lowercase the name once at each dispatch, and alert when no branch matches.
 
 ## Chat pipeline
 
@@ -303,6 +365,28 @@ refuses. Read from code.
 `mergeChatMeta`; after the dialog, stop unless the chat is active. `BookmarkList.svelte`'s `removeBookmark` and
 `editName` are the model.
 
+### A message row picks the playground sender icon from the selected character
+
+The `senderIcon` snippet (`src/lib/ChatScreens/Chat.svelte:2801`) tests `currentCharacter`, the selected
+character, while the other per-row reads use the row's `displayedChat`. A row of another character's chat
+would show the wrong icon. Read from code. Latent: no current screen mounts such a row.
+
+**Why it matters:** a new screen that shows rows of an unselected chat gets the wrong icon.
+
+**Suggested handling:** test `displayedChat?.chaId` with the next change to that snippet.
+
+### A confirmed suggestion reroll is dropped while the chat is behind the server
+
+`requestSuggestions` (`src/lib/ChatScreens/Suggestion.svelte:244-261`) queues the chat in `pendingChatOwners`
+while `isChatBehind` is true, without recording that the request was a reroll. Once the chat catches up,
+`requestForSelectedChat` calls it without the flag, and it returns because the stored suggestions are not
+empty. Read from code.
+
+**Why it matters:** the user confirms a reroll and gets neither new suggestions nor a message.
+
+**Suggested handling:** keep the reroll flag in the queue entry. Test a reroll confirmed while the chat is
+behind, followed by a refresh that leaves the stored list unchanged.
+
 ## Client chat store
 
 ### A full chat load can return with metadata still missing
@@ -361,6 +445,32 @@ masked. No caller that logs such an object was looked for.
 
 **Suggested handling:** mask a nested string before `JSON.stringify` escapes it.
 
+### The cache diff lists the break segment twice when the request is a prefix of the last one
+
+When every target segment matches and the baseline is longer, `analyzePromptCacheDiff` emits
+`baselineSegments[prefixCount]` as `first_break` and again as `trimmed`, because the last loop
+(`shared/promptCacheDiff.ts:825`) starts at `restPair`, which equals `prefixCount`. A send repeated after
+later messages were deleted does this. Reproduced with a script.
+
+**Why it matters:** the inspector shows the segment twice, and `extractBaselinePrefixSplit` counts its text
+twice as invalidated.
+
+**Suggested handling:** start that loop at `Math.max(restPair, prefixCount + 1)` and test that each baseline
+index appears in one row.
+
+### Prompt snapshots cut message ids at 256 bytes
+
+`begin` stores `message_id` through `boundShort(entry.messageId, 256)`
+(`server/src/data/promptSnapshots.ts:315`), while a valid id has up to 512 UTF-16 code units.
+`server/src/routes/promptSnapshots.ts:96,182` match the stored value with full message ids, so a snapshot of a
+message with a longer id is listed as detached. Read from code.
+
+**Why it matters:** only imported chats with very long message ids are affected, since generated ids are
+short.
+
+**Suggested handling:** store the id unchanged when `isValidResourceId` accepts it, else null, as the
+character and chat ids are.
+
 ## Draft recovery
 
 ### Composer scans miss valid IDs starting with U+FFFF
@@ -388,6 +498,19 @@ draft already says so (`recoveryDrafts.chatTrashed`).
 
 **Suggested handling:** give the composer branch the same reason for a trashed chat and a new one for a trashed
 character, and update “Apply” in `docs/structure/draft-recovery.md`.
+
+### Boot recovery drafts a trashed character whose create landed
+
+`decideRecordRecovery` (`src/ts/storage/journalRecovery.ts:170,177`) compares the journaled create with the
+server record through `sameJson`. The server stamps a trashed create with its own clock
+(`ownCharacterTrashTime`, `server/src/data/resourceStore.ts:1844`), so the two never match. A create with a
+valid `trashTime` whose answer is lost before a page reload should therefore become a recovery draft. Read
+from code.
+
+**Why it matters:** the user sees a draft of a character they already have. No stored data is lost.
+
+**Suggested handling:** share the comparison of the live path, `isRestampedTrashCreate` in
+`src/ts/storage/resourceSync.svelte.ts`.
 
 ## Embeddings
 
@@ -572,6 +695,28 @@ In `src/ts/process/stableDiff.ts`, DALL-E (`:588`) and Imagen (`:902`) call `aux
 **Suggested handling:** use `fetchAuxiliaryImageJson` for both keyed providers and parse the addresses inside
 the `try`. `imageDelivery.test.ts:159` uses Imagen's rejection and then needs another rejecting source.
 
+### The MCP playground mixes tools that share a name
+
+`src/lib/Playground/PlaygroundMCP.svelte` lists every server's tools but keys their inputs by name (`:17,61`)
+and runs `callMCPTool(name)` (`:39`), which calls the first server that has the name
+(`src/ts/process/mcp/mcp.ts:374-383`). With two servers exposing `search`, the second row runs the first
+server's tool, and both rows share one input. Read from code.
+
+**Why it matters:** the page exists to try a server's tools, and it shows another server's result.
+
+**Suggested handling:** key the inputs by `mcpURL` and name, and let the call name its server.
+
+### The SRT download keeps timing forms that only WebVTT allows
+
+`webVttToSrt` (`src/lib/Playground/PlaygroundSubtitle.svelte:539-551`) only replaces the first `.` of each
+timestamp. Timestamps without hours and cue settings after the end time pass through, for example `00:01,000
+--> 00:02,000 align:start`. Whisper mode shows the translating model's WebVTT as written, so both forms can
+occur. Read from code.
+
+**Why it matters:** strict SRT players reject or misread the file.
+
+**Suggested handling:** parse both timestamps, pad the hours and drop what follows the end time.
+
 ## Memory
 
 ### HypaV3 can name a disabled message as its next summary target
@@ -676,6 +821,18 @@ Chromium with an iframe of the same policy, not with a loaded plugin.
 **Suggested handling:** decide whether to accept it as a limitation. Real secrecy needs hash sources or a policy
 without a reusable nonce, and `e2e/pluginSandbox.spec.ts` pins the policy text.
 
+### Removing a plugin keeps a provider it registered under another name
+
+Removal clears `currentPluginProvider` only where it equals the plugin's name
+(`src/lib/Setting/Pages/PluginSettings.svelte:670`), but the field holds a provider name, and `addProvider`
+(`src/ts/plugins/apiV3/v3.svelte.ts:3862`) accepts any name. A plugin “My Plugin” that registers “my-provider”
+leaves that provider in every model profile. Read from code.
+
+**Why it matters:** the profile points at a provider that no longer exists.
+
+**Suggested handling:** record which plugin registered each provider first. `pluginHooks.providers` is keyed
+by provider name only.
+
 ## Plugin storage
 
 ### Device storage hides an empty key during indexed enumeration
@@ -751,6 +908,19 @@ The 100,002 records fit under the 200,000 limit. No files were restored.
 **Why it matters:** a large library with long asset keys can download a backup the same server refuses.
 
 **Suggested handling:** check serialized bytes before streaming, explain the refusal and test round trips at the limit.
+
+### A file import that fills the disk reports a general failure
+
+The disk checks of the module, CharX and Realm imports need a declared size. `serveFileImport` calls `spool`
+without a space check (`server/src/http/fileImport.ts:202`), so an upload of unknown length is written until
+the disk is full and answers 500. An `ENOSPC` while assets are written ends as “Import failed”. The chat
+history import maps `ENOSPC` to 507 (`server/src/routes/chatHistory.ts:272`). Read from code.
+
+**Why it matters:** the user cannot tell that freeing space would help.
+
+**Suggested handling:** decide for all file imports together: map `ENOSPC` beside `InsufficientStorageError`,
+or pass a space check to `spool` when the length is unknown. A test in `server/src/tests/backups.test.ts`
+expects 500 for the archive import.
 
 ## Server generation
 
@@ -872,6 +1042,17 @@ it from the row selector. Read the separate expectations in `PromptSettings.test
 
 **Suggested handling:** decide whether both selectors should gate creation alike. Test adding and reopening
 the row with the switch off.
+
+### Five locales omit most slots from the translation prompt help
+
+`help.translatorPrompt` in `src/lang/{cn,de,es,vi,zh-Hant}.ts` names only `{{slot}}`, `{{slot::content}}` and
+`{{slot::tnote}}`. The English (`src/lang/en.ts:475`) and Korean texts also document the `from`, `prev`,
+`out`, `history` and `historytrans` slots, that CBS is not evaluated, and the ChatML rule. Compared token by
+token.
+
+**Why it matters:** users of those languages cannot learn that the history and multi-step slots exist.
+
+**Suggested handling:** translate the current English text in the five files.
 
 ## Structured Memory
 
@@ -1012,6 +1193,18 @@ removal. `retract`, `releaseText` and `removeRetracted` check it after theirs. R
 **Suggested handling:** add `mounted` to the condition after the question, with a test beside the other Timeline
 confirmation tests.
 
+### Adding a relationship by hand converts a locked legacy section
+
+`relationshipAdd` (`server/src/prompt/memory/structured/edits.ts:882-884`) calls
+`convertLegacyRelationshipsSection` without checking the section's lock, which the writer and a page merge
+both respect. The conversion drops `(was: ...)` lines and targets past 64, and the edit records no history of
+the removed text. Read from code.
+
+**Why it matters:** an ordinary panel edit can lose lines of text a person locked, and it cannot be reverted.
+
+**Suggested handling:** refuse the edit while the section is locked, or record the section's text as the
+history row's `before`.
+
 ## UI and theming
 
 ### Greeting nodes in the branch tree have blank previews
@@ -1070,3 +1263,15 @@ edited there.
 
 **Suggested handling:** ignore a value that is not a finite number, which `NumberInput.svelte` supports, and
 test clearing and retyping in `DevTool.test.ts`.
+
+### Three copy actions fail silently without the clipboard API
+
+Copying the version (`src/lib/UI/MainMenu.svelte:65`), the HTML chat export to the clipboard
+(`src/ts/characters.ts:544`) and the Realm copy-link button (`src/lib/UI/Realm/RealmPopUp.svelte:144`) call
+`navigator.clipboard` without handling a failure. The API is missing on a plain HTTP origin, which self-hosted
+servers often use, and it rejects when permission is denied. Read from code.
+
+**Why it matters:** nothing is copied and the user sees no message.
+
+**Suggested handling:** use the copy helper in `src/lib/Others/RequestLogs/requestLogView.ts` for text, and
+alert on failure in all three.
