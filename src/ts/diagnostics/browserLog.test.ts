@@ -367,6 +367,54 @@ describe("masking and length", () => {
         expect(log.maskSecrets("a plain sentence about keys")).toBe("a plain sentence about keys");
     });
 
+    it("masks sign-in, ticket and Google key names in URLs and JSON text", () => {
+        for (const name of ["risu-auth", "ticket", "x-goog-api-key"]) {
+            expect(log.maskSecrets(`GET /v1?${name}=fake-value&alt=sse`), name).toBe(
+                `GET /v1?${name}=[redacted]&alt=sse`,
+            );
+            expect(log.maskSecrets(`{"${name}": "fake-value", "model": "x"}`), name).toBe(
+                `{"${name}": "[redacted]", "model": "x"}`,
+            );
+        }
+    });
+
+    it("masks secret names in plain objects and Maps without changing the caller's Map", () => {
+        expect(
+            log.formatArgs([{ "Risu-Auth": "fake-1", ticket: "fake-2", "x-goog-api-key": "fake-3", tickets: 2 }]),
+        ).toBe("{Risu-Auth: [redacted], ticket: [redacted], x-goog-api-key: [redacted], tickets: 2}");
+
+        const entries: [unknown, unknown][] = [
+            ["Authorization", "fake-1"],
+            ["api_key", "fake-2"],
+            ["x-api-key", "fake-3"],
+            ["risu-auth", "fake-4"],
+            ["ticket", { value: "fake-5" }],
+            ["model", "x"],
+            [7, "seven"],
+        ];
+        const map = new Map(entries);
+        expect(log.formatArgs([map])).toBe(
+            'Map(7) {"Authorization" => [redacted], "api_key" => [redacted], "x-api-key" => [redacted], ' +
+                '"risu-auth" => [redacted], "ticket" => [redacted], "model" => "x", 7 => "seven"}',
+        );
+        expect([...map]).toEqual(entries);
+    });
+
+    it("stores sign-in, ticket and Google key values masked", async () => {
+        log.startBrowserLog({ factory, storage });
+        log.setBrowserLogEnabled(true);
+        log.recordBrowserLog("error", "error", [
+            "Failed https://service.invalid/ws?ticket=fake-1&mode=1",
+            '{"x-goog-api-key":"fake-2"}',
+            { "risu-auth": "fake-3" },
+            new Map([["ticket", "fake-4"]]),
+        ]);
+        expect((await log.readBrowserLog()).map((entry) => entry.text)).toEqual([
+            "Failed https://service.invalid/ws?ticket=[redacted]&mode=1 " +
+                '{"x-goog-api-key":"[redacted]"} {risu-auth: [redacted]} Map(1) {"ticket" => [redacted]}',
+        ]);
+    });
+
     it("masks before cutting an entry to MAX_TEXT_CHARS", async () => {
         log.startBrowserLog({ factory, storage });
         log.setBrowserLogEnabled(true);

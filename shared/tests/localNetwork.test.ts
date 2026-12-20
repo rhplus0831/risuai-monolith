@@ -168,13 +168,17 @@ describe("isLocalNetworkHost", () => {
             "fe80::1234",
             "model-server.local",
             "litellm",
+            // A trailing dot names the DNS root and does not change the host.
+            "localhost.",
+            "LOCALHOST.",
+            "ollama.local.",
         ]) {
             expect(isLocalNetworkHost(host), host).toBe(true);
         }
     });
 
     it("rejects public hosts", () => {
-        for (const host of ["8.8.8.8", "1.1.1.1", "api.openai.com", "2001:4860:4860::8888"]) {
+        for (const host of ["8.8.8.8", "1.1.1.1", "api.openai.com", "api.openai.com.", "2001:4860:4860::8888"]) {
             expect(isLocalNetworkHost(host), host).toBe(false);
         }
     });
@@ -188,10 +192,18 @@ describe("isLocalNetworkUrl", () => {
             "http://[fd00::1]:4000/v1",
             "http://my-box.local/v1/chat/completions",
             "http://litellm:4000/v1/chat/completions",
+            "http://localhost./v1",
+            "http://ollama.local./v1",
         ]) {
             expect(isLocalNetworkUrl(url), url).toBe(true);
         }
-        for (const url of ["https://api.openai.com/v1/chat/completions", "https://example.com", "", "not-a-url"]) {
+        for (const url of [
+            "https://api.openai.com/v1/chat/completions",
+            "https://api.openai.com./v1",
+            "https://example.com",
+            "",
+            "not-a-url",
+        ]) {
             expect(isLocalNetworkUrl(url), url).toBe(false);
         }
     });

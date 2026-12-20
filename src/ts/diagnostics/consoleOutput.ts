@@ -45,12 +45,22 @@ const SECRET_PATTERNS: readonly [RegExp, string][] = [
     [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
     [/\bsk-[A-Za-z0-9_-]{16,}/g, REDACTED],
     [/\bAIza[0-9A-Za-z_-]{30,}/g, REDACTED],
-    [/([?&](?:key|api[_-]?key|x-api-key|token|access_token|auth_token)=)[^&\s"'#]+/gi, `$1${REDACTED}`],
     [
-        /("(?:api[_-]?key|x-api-key|x-goog-api-key|authorization|access_token|refresh_token|id_token|client_secret|password|secret|token)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
+        /([?&](?:key|api[_-]?key|x-api-key|x-goog-api-key|risu-auth|ticket|token|access_token|auth_token)=)[^&\s"'#]+/gi,
+        `$1${REDACTED}`,
+    ],
+    [
+        /("(?:api[_-]?key|x-api-key|x-goog-api-key|risu-auth|ticket|authorization|access_token|refresh_token|id_token|client_secret|password|secret|token)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
         `$1${REDACTED}"`,
     ],
 ];
+
+function isSecretKey(key: string): boolean {
+    return (
+        SECRET_HEADERS.has(key.toLowerCase()) ||
+        /^(?:api_?key|(?:access_|refresh_|id_)?token|client_secret|password|secret|ticket)$/i.test(key)
+    );
+}
 
 /** Masks bearer/basic credentials, common API key shapes, key query parameters, and named JSON secrets. */
 export function maskSecrets(text: string): string {
@@ -164,7 +174,9 @@ function describeValue(value: unknown, depth: number, seen: WeakSet<object>, bud
                 if (items.length >= DESCRIBE_ITEMS) {
                     break;
                 }
-                items.push(`${describe(key, depth + 1, seen, budget)} => ${describe(item, depth + 1, seen, budget)}`);
+                const name = describe(key, depth + 1, seen, budget);
+                const secret = typeof key === "string" && isSecretKey(key);
+                items.push(`${name} => ${secret ? REDACTED : describe(item, depth + 1, seen, budget)}`);
             }
             return `Map(${value.size}) {${[...items, ...more(value.size)].join(", ")}}`;
         }
@@ -180,10 +192,7 @@ function describeValue(value: unknown, depth: number, seen: WeakSet<object>, bud
         const keys = Object.keys(value);
         for (const key of keys.slice(0, DESCRIBE_ITEMS)) {
             // Object keys are printed without JSON quotes, so mask sensitive fields before reading.
-            if (
-                SECRET_HEADERS.has(key.toLowerCase()) ||
-                /^(?:api_?key|(?:access_|refresh_|id_)?token|client_secret|password|secret)$/i.test(key)
-            ) {
+            if (isSecretKey(key)) {
                 items.push(`${key}: ${REDACTED}`);
                 continue;
             }

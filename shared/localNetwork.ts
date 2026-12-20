@@ -8,7 +8,8 @@ function normalizeHost(hostname: string): string {
         .trim()
         .toLowerCase()
         .replace(/^\[|\]$/g, "")
-        .split("%")[0];
+        .split("%")[0]
+        .replace(/\.+$/, "");
 }
 
 function isIPv4(host: string): boolean {
@@ -83,7 +84,8 @@ function isLocalIPv6(host: string): boolean {
 /**
  * Recognizes private/link-local IPv4, unique-local/link-local IPv6, `.local` and bare single-label
  * hosts, plus `localhost`, `127.0.0.1`, `0.0.0.0`, and `::1`. Other IPv4 loopback addresses are not
- * included. Host case, surrounding whitespace, IPv6 brackets and zone suffixes are normalized.
+ * included. Host case, surrounding whitespace, IPv6 brackets, zone suffixes and trailing DNS root dots
+ * are normalized.
  */
 export function isLocalNetworkHost(hostname: string): boolean {
     const host = normalizeHost(hostname);
@@ -276,7 +278,7 @@ function isRestrictedIPv6(host: string): boolean {
  * hostnames fail closed.
  */
 export function isRestrictedNetworkHost(hostname: string): boolean {
-    const normalized = normalizeHost(hostname).replace(/\.+$/, "");
+    const normalized = normalizeHost(hostname);
     if (!normalized) {
         return true;
     }

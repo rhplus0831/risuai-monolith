@@ -10,6 +10,7 @@ export const SECRET_HEADERS: ReadonlySet<string> = new Set([
     "api-key",
     "apikey",
     "xi-api-key",
+    "risu-auth",
     "mcp-session-id",
     "cookie",
     "set-cookie",
@@ -19,7 +20,12 @@ export const SECRET_HEADERS: ReadonlySet<string> = new Set([
 export const SECRET_QUERY_FIELDS: ReadonlySet<string> = new Set([
     "key",
     "api_key",
+    "api-key",
     "apikey",
+    "x-api-key",
+    "x-goog-api-key",
+    "risu-auth",
+    "ticket",
     "token",
     "access_token",
     "auth",
@@ -95,12 +101,17 @@ const SECRET_BODY_FIELDS = new Set([
 ]);
 
 function redactFormText(body: string): string {
+    if (!body.includes("=")) {
+        return body;
+    }
+    let isCodeGrant: boolean | undefined;
     return body.replace(/(^|&)([^=&]+)=([^&]*)/g, (field, prefix: string, name: string) => {
         try {
             const decodedName = decodeURIComponent(name.replace(/\+/g, " ")).toLowerCase();
             if (
                 SECRET_BODY_FIELDS.has(decodedName) ||
-                (decodedName === "code" && new URLSearchParams(body).get("grant_type") === "authorization_code")
+                (decodedName === "code" &&
+                    (isCodeGrant ??= new URLSearchParams(body).get("grant_type") === "authorization_code"))
             ) {
                 return `${prefix}${name}=${encodeURIComponent(REDACTED)}`;
             }
@@ -111,10 +122,16 @@ function redactFormText(body: string): string {
     });
 }
 
+/** Other text is not parsed: throwing and catching a `SyntaxError` for each plain string is slow. */
+const PARSEABLE_JSON_START = /^\s*[{["]/;
+
 /** Masks OAuth credentials in serialized JSON or form bodies, preserving other log text. */
 export function redactBodyText(body: string): string {
     if (typeof body !== "string" || body === "") {
         return body;
+    }
+    if (!PARSEABLE_JSON_START.test(body)) {
+        return redactFormText(body);
     }
     try {
         let changed = false;
