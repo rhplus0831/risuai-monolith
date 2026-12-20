@@ -7,10 +7,14 @@ import { boundedDistance } from "./assetSearch";
  *   reads as `A(B)`; CR and CRLF become LF; typographic quotes and dashes, NBSP, and the ideographic space become
  *   ASCII; U+200B to U+200D and U+FEFF go; runs of spaces and tabs collapse; leading and trailing spaces are
  *   trimmed (newlines stay). A typographic ellipsis becomes three dots that all map to the ellipsis, so a range
- *   ending in one includes it.
+ *   ending in one includes it. A source or selection that normalizes to nothing has no match.
  * - The stages run in order (exact, anchor, fuzzy, bigram), and the first that finds a range answers. Each stage
  *   caps its results at ten. Exact matching skips occurrences overlapping an earlier one, and the fuzzy and
  *   bigram stages drop a candidate starting near one already taken.
+ * - Anchor matching scores the spans between occurrences of the selection's first and last characters. It scores
+ *   every span that fits, unless that exceeds a fixed number of spans or of source characters in them, as on a
+ *   repetitive message. Then the spans closest in length to the selection are scored, earlier ones first among
+ *   equals. The limits count work, not time, so the answer is the same on every run.
  * - Fuzzy matching accepts selections of up to 500 normalized UTF-16 units and bigram matching up to 2,000.
  *   Deleting a fuzzy or bigram match extends the range to include nearby line boundaries.
  * - The answer is sorted by confidence, then position. The final deduplication removes identical source ranges
@@ -43,6 +47,8 @@ const MIN_CONFIDENCE = 0.3;
 const CONTEXT_LINES = 1;
 const CONTEXT_MAX_CHARS = 200;
 const ANCH = 12;
+const ANCHOR_MAX_SPANS = 4000;
+const ANCHOR_MAX_SPAN_CHARS = 1_000_000;
 const FUZZY_MAX = 500;
 const CUTOFF = 20;
 const EXTEND_MAX = 5000;
@@ -535,10 +541,18 @@ export function findAllOriginalRangesFromText(
 
     const { norm: mdN, map: mdMap } = normalizeWithMap(originalMd);
     const { norm: plN } = normalizeWithMap(plainText);
+    if (!mdN || !plN) return [];
 
-    function mapBack(nStart: number, nEnd: number, method: RangeResult["method"], confidence: number): RangeResult {
+    /** The source range of a normalized one, or null when it is not a finite, nonempty range. */
+    function mapBack(
+        nStart: number,
+        nEnd: number,
+        method: RangeResult["method"],
+        confidence: number,
+    ): RangeResult | null {
         const start = mdMap[nStart];
         const end = nEnd - 1 < mdMap.length ? mdMap[nEnd - 1] + 1 : originalMd.length;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
         return { start, end, method, confidence };
     }
 
@@ -584,7 +598,7 @@ export function findAllOriginalRangesFromText(
         const idx = mdN.indexOf(plN, searchPos);
         if (idx < 0) break;
         const range = mapBack(idx, idx + plN.length, "exact", 1.0);
-        results.push(addContext(range));
+        if (range) results.push(addContext(range));
         searchPos = idx + plN.length;
     }
 
@@ -628,6 +642,56 @@ export function findAllOriginalRangesFromText(
             const plProfile = buildBigramProfile(plClean);
             const allowBlankLine = plN.includes("\n");
 
+            interface AnchorSpan {
+                headPos: number;
+                tailPos: number;
+                lenDelta: number;
+            }
+
+            let spans: AnchorSpan[] = [];
+            let spanChars = 0;
+            let tailStartIdx = 0;
+            // The first blank line at or after the head: a selection without a line break does not cross it.
+            const blankLine = /\n[ \t]*\n/g;
+            let blankStart = allowBlankLine ? Infinity : -1;
+            let blankEnd = Infinity;
+
+            for (const headPos of headPositions) {
+                const minTailPos = headPos + N;
+                const maxTailPos = headPos + maxSpanLen - N;
+                while (tailStartIdx < tailPositions.length && tailPositions[tailStartIdx] < minTailPos) {
+                    tailStartIdx++;
+                }
+                if (blankStart < headPos) {
+                    blankLine.lastIndex = headPos;
+                    const blank = blankLine.exec(mdN);
+                    blankStart = blank ? blank.index : Infinity;
+                    blankEnd = blank ? blankLine.lastIndex : Infinity;
+                }
+
+                for (let j = tailStartIdx; j < tailPositions.length; j++) {
+                    const tailPos = tailPositions[j];
+                    if (tailPos > maxTailPos || tailPos + N >= blankEnd) break;
+
+                    const spanLen = tailPos + N - headPos;
+                    spans.push({ headPos, tailPos, lenDelta: Math.abs(spanLen - plN.length) });
+                    spanChars += spanLen;
+                }
+            }
+
+            if (spans.length > ANCHOR_MAX_SPANS || spanChars > ANCHOR_MAX_SPAN_CHARS) {
+                spans.sort((a, b) => a.lenDelta - b.lenDelta || a.headPos - b.headPos);
+                let count = 0;
+                let chars = 0;
+                while (count < spans.length && count < ANCHOR_MAX_SPANS) {
+                    chars += spans[count].tailPos + N - spans[count].headPos;
+                    // One span is scored however long it is.
+                    if (count > 0 && chars > ANCHOR_MAX_SPAN_CHARS) break;
+                    count++;
+                }
+                spans = spans.slice(0, count);
+            }
+
             interface AnchorCandidate {
                 headPos: number;
                 tailEnd: number;
@@ -636,65 +700,48 @@ export function findAllOriginalRangesFromText(
             }
 
             const candidates: AnchorCandidate[] = [];
-            let tailStartIdx = 0;
 
-            for (const headPos of headPositions) {
-                const minTailPos = headPos + N;
-                const maxTailPos = headPos + maxSpanLen - N;
-                while (tailStartIdx < tailPositions.length && tailPositions[tailStartIdx] < minTailPos) {
-                    tailStartIdx++;
+            for (const { headPos, tailPos, lenDelta } of spans) {
+                const mdMiddle = mdN.slice(headPos + N, tailPos);
+                const mdClean = stripInlineMarkup(mdMiddle);
+                const middleDice = plProfile.total ? diceFromProfiles(buildBigramProfile(mdClean), plProfile) : 0;
+                const sim = bigramSimilarity(mdClean, plClean, middleDice);
+
+                let accepted = false;
+                let effectiveSim = sim;
+
+                if (plMiddle.length < 2) {
+                    if (sim >= 0.7) {
+                        accepted = true;
+                    } else {
+                        const cbs = computeCbsPrecision(mdClean, plProfile, plClean);
+                        if (cbs.hasCbs && cbs.precision >= 0.8) {
+                            accepted = true;
+                            effectiveSim = Math.max(sim, cbs.precision * 0.9);
+                        }
+                    }
+                } else {
+                    if (sim >= 0.65 && middleDice >= 0.5) {
+                        accepted = true;
+                    } else {
+                        const cbs = computeCbsPrecision(mdClean, plProfile, plClean);
+                        if (cbs.hasCbs && cbs.precision >= 0.8) {
+                            accepted = true;
+                            effectiveSim = Math.max(sim, cbs.precision * 0.9);
+                        }
+                    }
                 }
 
-                for (let j = tailStartIdx; j < tailPositions.length; j++) {
-                    const tailPos = tailPositions[j];
-                    if (tailPos > maxTailPos) break;
+                if (!accepted) continue;
 
-                    const tailEnd = tailPos + N;
-                    if (!allowBlankLine && /\n[ \t]*\n/.test(mdN.slice(headPos, tailEnd))) {
-                        continue;
-                    }
-
-                    const mdMiddle = mdN.slice(headPos + N, tailPos);
-                    const mdClean = stripInlineMarkup(mdMiddle);
-                    const middleDice = plProfile.total ? diceFromProfiles(buildBigramProfile(mdClean), plProfile) : 0;
-                    const sim = bigramSimilarity(mdClean, plClean, middleDice);
-
-                    let accepted = false;
-                    let effectiveSim = sim;
-
-                    if (plMiddle.length < 2) {
-                        if (sim >= 0.7) {
-                            accepted = true;
-                        } else {
-                            const cbs = computeCbsPrecision(mdClean, plProfile, plClean);
-                            if (cbs.hasCbs && cbs.precision >= 0.8) {
-                                accepted = true;
-                                effectiveSim = Math.max(sim, cbs.precision * 0.9);
-                            }
-                        }
-                    } else {
-                        if (sim >= 0.65 && middleDice >= 0.5) {
-                            accepted = true;
-                        } else {
-                            const cbs = computeCbsPrecision(mdClean, plProfile, plClean);
-                            if (cbs.hasCbs && cbs.precision >= 0.8) {
-                                accepted = true;
-                                effectiveSim = Math.max(sim, cbs.precision * 0.9);
-                            }
-                        }
-                    }
-
-                    if (!accepted) continue;
-
-                    const confidence = Math.min(0.94, Math.max(0.7, 0.7 + effectiveSim * 0.24));
-                    if (confidence >= MIN_CONFIDENCE) {
-                        candidates.push({
-                            headPos,
-                            tailEnd,
-                            confidence,
-                            lenDelta: Math.abs(tailEnd - headPos - plN.length),
-                        });
-                    }
+                const confidence = Math.min(0.94, Math.max(0.7, 0.7 + effectiveSim * 0.24));
+                if (confidence >= MIN_CONFIDENCE) {
+                    candidates.push({
+                        headPos,
+                        tailEnd: tailPos + N,
+                        confidence,
+                        lenDelta,
+                    });
                 }
             }
 
@@ -713,8 +760,9 @@ export function findAllOriginalRangesFromText(
                 if (results.length >= MAX_RESULTS) break;
                 const overlaps = acceptedSpans.some((s) => cand.headPos < s.end && s.start < cand.tailEnd);
                 if (overlaps) continue;
-                acceptedSpans.push({ start: cand.headPos, end: cand.tailEnd });
                 const range = mapBack(cand.headPos, cand.tailEnd, "anchor", cand.confidence);
+                if (!range) continue;
+                acceptedSpans.push({ start: cand.headPos, end: cand.tailEnd });
                 results.push(addContext(range));
             }
         }
@@ -749,6 +797,7 @@ export function findAllOriginalRangesFromText(
 
         const label = method === "fuzzy" && mode === "delete" ? "fuzzy+eol+snap" : method;
         const range = mapBack(start, end, label, confidence);
+        if (!range) return;
         const hasOverlap = results.some((existing) => Math.abs(existing.start - range.start) < plN.length * 0.3);
         if (!hasOverlap) results.push(addContext(range));
     }
@@ -897,8 +946,13 @@ export function findAllOriginalRangesFromHtml(
     return findAllOriginalRangesFromText(originalMd, plain, mode);
 }
 
+/** Replaces `range` of `original`; an empty range inserts. Bounds outside the text leave it unchanged. */
 export function replaceRange(original: string, range: RangeResult, newText: string): string {
-    return original.slice(0, range.start) + newText + original.slice(range.end);
+    const { start, end } = range;
+    const valid =
+        Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && end <= original.length;
+    if (!valid) return original;
+    return original.slice(0, start) + newText + original.slice(end);
 }
 
 function calculateLineNumber(text: string, position: number): number {

@@ -241,3 +241,86 @@ describe("partial edit fallback bounds", () => {
         ]);
     });
 });
+
+describe("ranges that do not exist in the source", () => {
+    const zeroWidth = "\u200b\u200c\u200d";
+
+    it.each([
+        ["a zero-width selection", "Hello there", zeroWidth],
+        ["a selection of zero-width characters and spaces", "Hello there", ` \u200b \u200d `],
+        ["a zero-width source and selection", zeroWidth, "\u200b"],
+    ])("answers no match for %s", (_, original, selection) => {
+        const block = document.createElement("p");
+        block.textContent = selection;
+        for (const mode of ["edit", "delete"] as const) {
+            expect(findAllOriginalRangesFromText(original, selection, mode)).toEqual([]);
+            expect(findAllOriginalRangesFromHtml(original, block, mode)).toEqual([]);
+        }
+    });
+
+    it.each([
+        ["a NaN end", 0, NaN],
+        ["a NaN start", NaN, 3],
+        ["an infinite end", 0, Infinity],
+        ["a negative start", -2, 3],
+        ["an end before its start", 4, 2],
+        ["an end past the text", 2, 6],
+    ])("replaceRange returns the text unchanged for %s", (_, start, end) => {
+        expect(replaceRange("Hello", { start, end, method: "exact", confidence: 1 }, "EDIT")).toBe("Hello");
+    });
+
+    it.each([
+        ["inserts at the end", 5, 5, "HelloEDIT"],
+        ["replaces the whole text", 0, 5, "EDIT"],
+    ])("replaceRange %s", (_, start, end, edited) => {
+        expect(replaceRange("Hello", { start, end, method: "exact", confidence: 1 }, "EDIT")).toBe(edited);
+    });
+});
+
+describe("anchor matching on a repetitive message", () => {
+    // Every decoy repeats the selection's first and last 12 characters, so each of its openings pairs
+    // with each ending in reach (2.5 times the selection, or 300 characters more than it).
+    const head = "The old bell";
+    const tail = "at midnight.";
+    const decoy = `${head} ${tail} `;
+    const digits = "0123456789 ";
+    it.each([
+        // About 4,700 spans, which hold about 850,000 characters.
+        {
+            limit: "4,000 spans",
+            decoys: decoy.repeat(370),
+            middle: "rang twice over the harbor",
+            markup: 290,
+        },
+        // About 1,000 spans, which hold over 1,500,000 characters.
+        {
+            limit: "1,000,000 source characters",
+            decoys: (decoy + digits.repeat(25)).repeat(110),
+            middle: "sailors slept below deck while waves rolled past the pier ".repeat(20).trim(),
+            markup: 1700,
+        },
+    ])(
+        "past $limit, scores the spans closest in length to the selection, wherever they are",
+        ({ decoys, middle, markup }) => {
+            const selection = `${head} ${middle} ${tail}`;
+            const firstWord = middle.split(" ")[0];
+            const rest = middle.slice(firstWord.length);
+
+            // Behind every decoy, and two characters longer than the selection.
+            const close = `${head} *${firstWord}*${rest} ${tail}`;
+            const closeSource = `${decoys}\n\n${close}`;
+            const closeMatches = findAllOriginalRangesFromText(closeSource, selection);
+            expect(spans(closeSource, closeMatches)).toEqual([[decoys.length + 2, closeSource.length, close]]);
+            expect(closeMatches[0].method).toBe("anchor");
+
+            // Markup makes this passage longer than the decoys' spans: it matches alone, and is past the
+            // limit behind them.
+            const distant = `${head} [${firstWord}](https://example.com/${"z".repeat(markup - 24)})${rest} ${tail}`;
+            expect(findAllOriginalRangesFromText(distant, selection)).toMatchObject([
+                { start: 0, end: distant.length, method: "anchor" },
+            ]);
+            const crowded = findAllOriginalRangesFromText(`${decoys}\n\n${distant}`, selection);
+            expect(crowded.filter((match) => match.method === "anchor")).toEqual([]);
+        },
+    );
+});

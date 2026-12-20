@@ -61,6 +61,7 @@ import { settings } from "../storage/settingsViews.svelte";
 import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
 import * as assetClient from "../storage/assetClient";
 import * as resourceSync from "../storage/resourceSync.svelte";
+import { ResourceEpochMismatchError } from "../storage/resourceClient";
 import { llmSecretState, setMaskedSecrets } from "../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { hostMode } from "../network/remoteHost";
@@ -157,13 +158,10 @@ afterEach(() => {
 describe("generated image delivery", () => {
     it("returns the Playground Generate button to idle after generation rejects and allows another run", async () => {
         const { default: PlaygroundImageGen } = await import("src/lib/Playground/PlaygroundImageGen.svelte");
-        settings.memoryTranslateMedia.sdProvider = "stability";
-        const pending = deferred<Response>();
+        const pending = deferred<typeof imagen>();
         const error = new Error("Image provider unavailable");
-        // The stored Stability key sends both runs through the server's auxiliary operation.
-        deps.auxFetch
-            .mockReturnValueOnce(pending.promise)
-            .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3])));
+        // Imagen passes on a rejection of its request, such as a body that breaks off.
+        deps.auxFetchJson.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(imagen);
         deps.clickResult.mockImplementation((result: Promise<void>) => result.catch(() => {}));
         const target = document.createElement("div");
         document.body.appendChild(target);
@@ -184,8 +182,7 @@ describe("generated image delivery", () => {
             button.click();
             await deps.clickResult.mock.lastCall![0];
             flushSync();
-            expect(deps.auxFetch).toHaveBeenCalledTimes(2);
-            expect(deps.auxFetch.mock.calls.map(([op]) => op)).toEqual(["stability-image", "stability-image"]);
+            expect(deps.auxFetchJson.mock.calls.map(([op]) => op)).toEqual(["google-imagen", "google-imagen"]);
             expect(deps.fetchNative).not.toHaveBeenCalled();
             expect(target.querySelector("img")?.getAttribute("src")).toBe(uri);
         } finally {
@@ -737,6 +734,95 @@ describe("cancellable image generation", () => {
             expect(deps.alert).toHaveBeenCalledOnce();
             expect(get(CharEmotion)).toBe(before);
         }
+    });
+
+    it.each(["comfyui", "comfy"])("%s delivers the image of a later node than one with only text", async (provider) => {
+        settings.memoryTranslateMedia.sdProvider = provider;
+        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
+        const image = { filename: "image.png", subfolder: "", type: "output" };
+        deps.fetchNative
+            .mockResolvedValueOnce(
+                Response.json({ generated: { outputs: { "3": { text: ["ok"] }, "9": { images: [image] } } } }),
+            )
+            .mockResolvedValueOnce(bytes());
+
+        await expect(generateAIImage("garden", char, "blurry", "inlay")).resolves.toBe(uri);
+        const view = new URL(deps.fetchNative.mock.lastCall![0]);
+        expect(view.pathname).toBe("/view");
+        expect(Object.fromEntries(view.searchParams)).toEqual(image);
+        expect(deps.alert).not.toHaveBeenCalled();
+    });
+
+    it.each(["comfyui", "comfy"])(
+        "%s alerts once and requests no view when a run ends without an image",
+        async (provider) => {
+            settings.memoryTranslateMedia.sdProvider = provider;
+            deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
+            const before = get(CharEmotion);
+            for (const outputs of [{}, { "3": { text: ["ok"] } }, { "9": { images: [] } }]) {
+                deps.alert.mockClear();
+                deps.fetchNative.mockClear();
+                deps.fetchNative.mockResolvedValueOnce(Response.json({ generated: { outputs } }));
+
+                await expect(generateAIImage("garden", char, "blurry", "")).resolves.toBe(false);
+                expect(deps.alert).toHaveBeenCalledOnce();
+                expect(deps.fetchNative.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+                    "/history/generated",
+                ]);
+                expect(get(CharEmotion)).toBe(before);
+            }
+        },
+    );
+
+    describe("Stability transport failures", () => {
+        const brokenBody = () =>
+            new Response(
+                new ReadableStream({
+                    start(controller) {
+                        controller.error(new TypeError("Connection lost"));
+                    },
+                }),
+            );
+        const answers: [string, () => Promise<Response>][] = [
+            ["a network error", () => Promise.reject(new TypeError("Failed to fetch"))],
+            [
+                "a server answer for another resource epoch",
+                () => Promise.reject(new ResourceEpochMismatchError("restored")),
+            ],
+            ["a body that breaks off", () => Promise.resolve(brokenBody())],
+        ];
+
+        beforeEach(() => {
+            settings.memoryTranslateMedia.sdProvider = "stability";
+        });
+
+        it.each(answers)("alerts once and delivers no image for %s", async (_, answer) => {
+            for (const delivery of ["", "inlay"]) {
+                deps.alert.mockClear();
+                deps.auxFetch.mockImplementationOnce(answer);
+                const before = get(CharEmotion);
+
+                await expect(generateAIImage("garden", char, "blurry", delivery)).resolves.toBe(false);
+                expect(deps.alert).toHaveBeenCalledOnce();
+                expect(get(CharEmotion)).toBe(before);
+            }
+        });
+
+        it.each(answers)("rejects with the abort reason and no alert when cancelled before %s", async (_, answer) => {
+            const controller = new AbortController();
+            const reason = { message: "Image cancelled by caller" };
+            deps.auxFetch.mockImplementationOnce(async () => {
+                controller.abort(reason);
+                return answer();
+            });
+            const before = get(CharEmotion);
+
+            await expect(generateAIImage("garden", char, "blurry", "", { signal: controller.signal })).rejects.toBe(
+                reason,
+            );
+            expect(deps.alert).not.toHaveBeenCalled();
+            expect(get(CharEmotion)).toBe(before);
+        });
     });
 
     it("alerts on a Stability JSON response without delivering the JSON as an image", async () => {

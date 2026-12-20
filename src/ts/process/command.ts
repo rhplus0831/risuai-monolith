@@ -9,6 +9,7 @@ import {
     currentChatRef,
     ensureChatLoaded,
     findChat,
+    isActiveChat,
     pinChat,
     removeMessagesUnasked,
     setMessageText,
@@ -25,14 +26,16 @@ import { runServerManualTrigger } from "./serverCommands";
  * Executes slash-command pipelines typed in the composer against a captured, pinned chat. `processMultiCommand` loads
  * the chat only for recognized commands and passes its ref to chat operations and CBS parsing. Calculator variable lookup follows
  * `src/ts/process/infunctions.ts`. An unknown command returns false after any earlier effects, allowing the caller to
- * treat the line as text. Manual triggers delegate to `src/ts/process/serverCommands.ts`.
+ * treat the line as text. A chat deleted or moved to trash while a command waits consumes that command without effect.
+ * Manual triggers delegate to `src/ts/process/serverCommands.ts`.
  */
 
 /**
  * Runs a command line typed in the chat input. Every command writes to and reads (CBS arguments,
  * lore) `ref`: by default the chat selected when the line started. `/trigger` runs on the server (a
  * server trigger's `v2Command` runs on the server too). The chat is pinned (kept loaded) for the
- * whole line, and loaded only after recognizing a command that needs argument evaluation.
+ * whole line, and loaded only after recognizing a command that needs argument evaluation. Without a
+ * chat (`ref` null), the commands in `chatCommands` are consumed with no effect.
  *
  * `|` outside double quotes pipes commands until `/send`, `/sendas`, or `/comment` takes the rest of the
  * input as text, trimming only its edges. The retired `/multisend` consumes the rest of the line and shows
@@ -71,8 +74,8 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
     }
     splited.push(command.slice(lastIndex));
     for (let i = 0; i < splited.length; i++) {
-        if (i > 0 && ref && !findChat(ref)) {
-            // The chat went away while an earlier command waited: the line is consumed, not sent.
+        if (i > 0 && ref && (!findChat(ref) || !isActiveChat(ref))) {
+            // The chat was deleted or trashed while an earlier command waited: the line is consumed, not sent.
             return "";
         }
         // A terminal /trigger returns undefined. A following command always receives text.
@@ -86,7 +89,10 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
     return pipe;
 }
 
-/** Add commands to this switch, commandNames and the shared `/?` help. */
+/**
+ * Add commands to this switch, `commandNames` and the shared `/?` help, and to `chatCommands` when they
+ * read or write the chat.
+ */
 async function processCommand(command: string, pipe: string, ref: ChatRef | null): Promise<false | string | undefined> {
     const retired = isRetiredMultisend(command);
     let { commandName, arg, namedArg } = commandParser(command, pipe);
@@ -105,6 +111,11 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
     }
     // The chat as it is now; chat writes go through the chat module, addressed by `ref`.
     const currentChat = ref ? findChat(ref) : undefined;
+    if (ref ? !currentChat || !isActiveChat(ref) : chatCommands.has(commandName)) {
+        // Consume the command when its chat was deleted or trashed during the waits above, or when it
+        // needs a chat and there is none.
+        return "";
+    }
 
     if (!arg) {
         arg = pipe;
@@ -270,6 +281,19 @@ const commandNames = new Set([
     "test_lorebook",
     "trigger",
     "?",
+]);
+
+/** The commands that use `ref` or `currentChat` without a null check of their own. */
+const chatCommands = new Set([
+    "send",
+    "sendas",
+    "comment",
+    "cut",
+    "del",
+    "setvar",
+    "addvar",
+    "getvar",
+    "test_lorebook",
 ]);
 
 function matchTextCommand(command: string) {

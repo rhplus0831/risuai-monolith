@@ -1316,6 +1316,27 @@ describe("server writers publish record patches", () => {
         ]);
     });
 
+    it("MCP updateCharacter refuses a field of the wrong type, writing and publishing nothing, valid fields included", async () => {
+        const s = setup();
+        const state = () => ({ character: s.stored("c"), revision: s.store.revisionOf(kind("characters"), "c") });
+        for (const data of [
+            { name: 123 },
+            { greeting: null },
+            { name: "Renamed", description: { text: "x" } },
+            { replaceGlobalNote: false, description: "new" },
+            { backgroundEmbedding: ["x"] },
+            { alternateGreetings: "hello" },
+            { alternateGreetings: ["hello", 5] },
+        ]) {
+            const before = state();
+            s.events.length = 0;
+            const answer = s.text(await s.tool("risu-set-character-info", { id: "c", data }));
+            expect
+                .soft({ answer, ...state(), events: s.events }, JSON.stringify(data))
+                .toEqual({ answer: expect.stringMatching(/^Error: /), ...before, events: [] });
+        }
+    });
+
     it.each([false, true])(
         "MCP updateModule patches unique ids and edits only the first duplicate (duplicates: %s), keeping enabledModules whole",
         async (duplicates) => {

@@ -623,6 +623,15 @@ export class CharacterHandler extends MCPToolHandler {
     }
 
     async setCharacterInfo(id: string, data: any): Promise<RPCToolCallContent[]> {
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+            return [
+                {
+                    type: "text",
+                    text: "Error: data must be an object.",
+                },
+            ];
+        }
+
         return await this.writeConfirmed(
             id,
             "risu-set-character-info",
@@ -641,9 +650,7 @@ export class CharacterHandler extends MCPToolHandler {
                 // map's own keys count (not `constructor`, `toString`, or a parsed `__proto__`).
                 const patch: Record<string, unknown> = {};
                 for (const [field, value] of Object.entries(data)) {
-                    if (Object.hasOwn(fieldRemap, field)) {
-                        patch[fieldRemap[field as keyof typeof fieldRemap]] = value;
-                    } else {
+                    if (!Object.hasOwn(fieldRemap, field)) {
                         return [
                             {
                                 type: "text",
@@ -651,6 +658,22 @@ export class CharacterHandler extends MCPToolHandler {
                             },
                         ];
                     }
+
+                    // The tool schema's types: nothing before this call checks the arguments against it. `undefined`
+                    // passes because the shared writers remove a field patched with it.
+                    const isList = field === "alternateGreetings";
+                    const valid = isList
+                        ? Array.isArray(value) && value.every((greeting) => typeof greeting === "string")
+                        : typeof value === "string";
+                    if (value !== undefined && !valid) {
+                        return [
+                            {
+                                type: "text",
+                                text: `Error: Field ${field} must be ${isList ? "an array of strings" : "a string"}.`,
+                            },
+                        ];
+                    }
+                    patch[fieldRemap[field as keyof typeof fieldRemap]] = value;
                 }
 
                 const name = typeof patch.name === "string" ? patch.name : char.name;

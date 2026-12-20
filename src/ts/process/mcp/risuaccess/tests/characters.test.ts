@@ -252,13 +252,46 @@ describe("nothing is written", () => {
         expect(answers).toEqual(expected);
     });
 
-    it("when the mutation refuses the patch (a non-data value) or the id names a group", async () => {
+    it.each([
+        ["is missing", undefined],
+        ["is null", null],
+        ["is a number", 5],
+        ["is an empty array", []],
+    ])("when set-character-info's data %s", async (_, data) => {
+        const { call, unchanged } = await boot();
+        expect(await unchanged(() => call("risu-set-character-info", { id: "c", data }))).toMatch(/^Error: /);
+    });
+
+    it.each([
+        ["name", [null, 5, { text: "x" }]],
+        ["greeting", [null, 5, ["x"]]],
+        ["description", [null, false, { text: "x" }]],
+        ["replaceGlobalNote", [null, 0, ["x"]]],
+        ["backgroundEmbedding", [null, true, { text: "x" }]],
+        ["alternateGreetings", [null, "hello", { 0: "hello" }, ["hello", 5], [null]]],
+    ] as [string, unknown[]][])(
+        "when set-character-info's %s has the wrong type, before or after a valid field",
+        async (field, values) => {
+            const { call, unchangedEach } = await boot();
+            const valid = field === "description" ? { name: "Changed" } : { description: "changed" };
+            const patches = values.flatMap((value) => [
+                { ...valid, [field]: value },
+                { [field]: value, ...valid },
+            ]);
+            const answers = await unchangedEach(
+                patches.map((data) => () => call("risu-set-character-info", { id: "c", data })),
+            );
+            expect(answers).toEqual(patches.map(() => expect.stringMatching(/^Error: /)));
+        },
+    );
+
+    it("when a value is not JSON data (refused by the field check or the mutation) or the id names a group", async () => {
         const { call, unchanged, characterStore, sync } = await boot();
         expect(
             await unchanged(() =>
                 call("risu-set-character-info", { id: "c", data: { name: "ok", description: () => 1 } }),
             ),
-        ).toMatch(/^Error: desc: the value is not JSON data/);
+        ).toBe("Error: Field description must be a string.");
         expect(
             await unchanged(() => call("risu-set-character-lorebook", { id: "c", name: "L", content: 1n as any })),
         ).toMatch(/^Error: globalLore: the value is not JSON data/);

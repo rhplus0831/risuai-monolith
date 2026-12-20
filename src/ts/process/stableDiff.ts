@@ -650,12 +650,19 @@ async function generateAIImageForProvider(
             },
             method: "POST" as const,
         };
-        const da = auxSecretSet("stabilityKey")
-            ? await auxFetch("stability-image", url, request)
-            : await fetchNative(url, request);
-        signal?.throwIfAborted();
-
-        const res = await da.arrayBuffer();
+        let da: Response;
+        let res: ArrayBuffer;
+        try {
+            da = auxSecretSet("stabilityKey")
+                ? await auxFetch("stability-image", url, request)
+                : await fetchNative(url, request);
+            signal?.throwIfAborted();
+            res = await da.arrayBuffer();
+        } catch (error) {
+            signal?.throwIfAborted();
+            alertError(error);
+            return false;
+        }
         signal?.throwIfAborted();
         if (!da.ok) {
             alertError(Buffer.from(res).toString());
@@ -775,7 +782,14 @@ async function generateAIImageForProvider(
                 await pollingDelay(1000, signal);
                 signal?.throwIfAborted();
             } // Check history until the generation is complete.
-            const genImgInfo = Object.values(item.outputs).flatMap((output: any) => output.images)[0];
+            // Nodes without images (a text output, for example) also report outputs.
+            const genImgInfo = Object.values(item.outputs ?? {})
+                .flatMap((output: any) => (Array.isArray(output?.images) ? output.images : []))
+                .find((image) => typeof image?.filename === "string");
+            if (!genImgInfo) {
+                alertError(language.noImages);
+                return false;
+            }
 
             const imgResponse = await fetchNative(
                 createUrl("/view", {

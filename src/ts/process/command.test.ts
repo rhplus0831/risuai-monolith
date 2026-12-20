@@ -56,7 +56,7 @@ vi.mock("./serverCommands", async () =>
 );
 
 import { processMultiCommand } from "./command";
-import { alertConfirm, alertMd, alertNormal, alertSelect } from "../alert";
+import { alertConfirm, alertError, alertMd, alertNormal, alertSelect } from "../alert";
 import { isDebugLogEnabled, setDebugLogEnabled } from "../diagnostics/debugLog";
 import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
@@ -541,6 +541,100 @@ describe("the chat a line started in", () => {
             patchRawCharacter(ref.chaId, [["type", "character"]]);
             selectCharacter(ref.chaId);
         }
+    });
+
+    describe.each([
+        [
+            "deleted for good",
+            (ref: chat.ChatRef) => {
+                server.deleteChatForever(ref.chaId, ref.chatId);
+                chat.acceptRemoteCollection(
+                    server.store.readRefs([], { chatCollections: [ref.chaId] }).chatCollections[0],
+                );
+            },
+        ],
+        [
+            "moved to trash",
+            (ref: chat.ChatRef) => {
+                const answer = server.store.changeChatTrash(
+                    "trash",
+                    { characterId: ref.chaId, chatId: ref.chatId, revision: server.chat("c", ref.chatId)!.revision },
+                    server.store.epoch(),
+                    server.chatHeld,
+                );
+                if ("error" in answer) throw new Error(answer.error);
+                chat.noteRemoteChat(ref, answer.revision, undefined, { trashedAt: answer.trashedAt });
+            },
+        ],
+    ])("a chat %s by another tab while its character version loads", (_, vanish) => {
+        it.each([
+            "/send late",
+            "/comment late",
+            "/cut 1",
+            "/setvar key=late 1",
+            "/echo late",
+            "/pass x | /send late",
+            // `false` would make the composer send the whole line as a message.
+            "/pass x | /nosuchcommand",
+        ])("consumes %s without effect", async (line) => {
+            const ref = freshChat();
+            // The selected chat's character is read for display: a chat pinned while selected would have
+            // its version loaded before the command asks for it.
+            chat.selectChat("c", "first");
+            const versionId = `version-${ref.chatId}`;
+            server.set("characterVersions", versionId, {
+                id: versionId,
+                characterId: "c",
+                label: "Archive",
+                createdAt: 1,
+                card: { name: "Archived C" },
+            });
+            patchRawCharacter("c", [
+                ["versions", [{ id: versionId, label: "Archive", characterVersion: "1", createdAt: 1 }]],
+            ]);
+            chat.setChatMeta(ref, { characterVersionId: versionId });
+            commit();
+            const auth = await import("../storage/serverAuth");
+            let versionReads = 0;
+            vi.spyOn(auth, "authFetch").mockImplementation(async (path, init) => {
+                const answer = await server.fetch(path, init);
+                if (String(init?.body).includes(versionId)) {
+                    versionReads += 1;
+                    vanish(ref);
+                }
+                return answer;
+            });
+            vi.mocked(alertError).mockClear();
+            vi.mocked(alertNormal).mockClear();
+
+            expect(await processMultiCommand(line, ref)).toBe("");
+            expect(versionReads).toBe(1);
+            expect(chat.isActiveChat(ref)).toBe(false);
+            expect(alertError).not.toHaveBeenCalled();
+            expect(alertNormal).not.toHaveBeenCalled();
+            expect(chat.takeChatWork(new Set())).toEqual({ groups: [], orders: [] });
+        });
+    });
+
+    it.each([
+        "/send x",
+        "/sendas x",
+        "/comment x",
+        "/cut 1-3",
+        "/cut 1",
+        "/cut c",
+        "/del 1",
+        "/setvar key=x 1",
+        "/addvar key=x 1",
+        "/getvar key=x",
+        "/test_lorebook",
+    ])("consumes %s without effect when there is no chat", async (line) => {
+        const selected = freshChat();
+        vi.mocked(alertNormal).mockClear();
+        expect(await processMultiCommand(line, null)).toBe("");
+        expect(alertNormal).not.toHaveBeenCalled();
+        expect(texts(selected)).toEqual(["A", "B", "C", "D"]);
+        expect(chat.takeChatWork(new Set())).toEqual({ groups: [], orders: [] });
     });
 
     it("/trigger runs the manual trigger on the server for the line's chat and writes nothing in the tab", async () => {
