@@ -27,6 +27,7 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 ## iOS Safari and the Home Screen app
 
 - **Whole-source static audit (2026-12-10)** (`SHELL`). Check whether iOS Safari or the Home Screen app fires `touchcancel` when a native drag lifts, to determine whether the drag polyfill can drop twice.
+- **Static Audit Remediation Phase 1 (2026-12-20)** (`S8`). Type in a HypaV3 summary and press a button of the dialog at once: the typed text is saved. Also on Android Chrome.
 
 ## Firefox, Safari, and other browsers than headless Chrome
 
@@ -35,6 +36,8 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Whole-source static audit (2026-12-10)** (`SHELL`). Check what an installed Firefox app does when the unbounded `navigator.storage.persist()` call at standalone boot (`bootstrap.ts:133-142`) has its prompt dismissed.
 - **Whole-source static audit (2026-12-10)** (`MEDIA`). Check on Safari / WebKit whether an `AudioContext` created outside a user gesture starts suspended (which would silence automatic speech).
 - **Whole-source static audit (2026-12-10)** (`MEDIA`). Check in Firefox and Safari whether the Whisper-mode preview labelled `data:audio/wav` (`PlaygroundSubtitle.svelte:404`) plays.
+- **Static Audit Remediation Phase 1 (2026-12-20)** (`S6`). In Firefox and Safari, load a v3 plugin with its own settings screen: it starts, its screen works, and a plugin whose code contains `</script>` loads too. `e2e/pluginSandbox.spec.ts` covers Chromium only.
+- **Static Audit Remediation Phase 1 (2026-12-20)** (`S10`). In Chrome, Firefox and Safari, type in a toggle's text field in the sidebar and switch chats with a keyboard shortcut without leaving the field: the value is saved in the first chat and does not appear in the second.
 
 ## A real desktop browser, by hand
 

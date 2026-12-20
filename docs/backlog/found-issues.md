@@ -31,32 +31,33 @@ Words the entries use:
 
 - [Assets](#assets): 1
 - [CBS rendering](#cbs-rendering): 3
-- [Characters and modules](#characters-and-modules): 5
+- [Characters and modules](#characters-and-modules): 6
 - [Chat pipeline](#chat-pipeline): 1
-- [Chat screen](#chat-screen): 4
-- [Client chat store](#client-chat-store): 1
+- [Chat screen](#chat-screen): 8
+- [Client chat store](#client-chat-store): 2
 - [Client job channel](#client-job-channel): 1
-- [Draft recovery](#draft-recovery): 1
+- [Diagnostics](#diagnostics): 1
+- [Draft recovery](#draft-recovery): 2
 - [Embeddings](#embeddings): 2
 - [Guides and backlog docs](#guides-and-backlog-docs): 7
 - [LLM credentials](#llm-credentials): 1
 - [LLM requests](#llm-requests): 1
 - [Lorebook editor](#lorebook-editor): 1
-- [Media and playgrounds](#media-and-playgrounds): 1
+- [Media and playgrounds](#media-and-playgrounds): 2
 - [Memory](#memory): 1
 - [OOC session](#ooc-session): 1
 - [Persistence](#persistence): 1
 - [Plugin data access](#plugin-data-access): 2
-- [Plugin sandbox](#plugin-sandbox): 1
+- [Plugin sandbox](#plugin-sandbox): 3
 - [Plugin storage](#plugin-storage): 1
-- [Scripts and triggers](#scripts-and-triggers): 1
+- [Scripts and triggers](#scripts-and-triggers): 3
 - [Self-host server](#self-host-server): 1
 - [Server backups](#server-backups): 1
-- [Server generation](#server-generation): 2
+- [Server generation](#server-generation): 6
 - [Server resources](#server-resources): 1
 - [Settings and i18n](#settings-and-i18n): 3
-- [Structured Memory](#structured-memory): 10
-- [UI and theming](#ui-and-theming): 2
+- [Structured Memory](#structured-memory): 11
+- [UI and theming](#ui-and-theming): 5
 
 ## Assets
 
@@ -167,6 +168,20 @@ so the helper consumes that share (`:763–765,887–918`). Read only.
 
 **Suggested handling:** describe the truthy return rule and point to `characterURLImport` for each caller's decision.
 
+### A character trashed in another tab can stay open here
+
+`setCharacterMembershipHook` (`src/ts/storage/selection.svelte.ts:206`) sends the selection home.
+`src/ts/storage/records.svelte.ts` runs it on list changes and whole-record installs, but for a field change
+only when the field is `type` (`:597`, `:3424`). A live update that carries `trashTime` as a field patch
+(`src/ts/storage/resourceSync.svelte.ts:6106`) or a merge (`:4537`) leaves the trashed character selected with
+its chat open until some later membership change. Traced by reading, without a two-tab run.
+
+**Why it matters:** whether the trashed character closes depends on how its update was sent, and the open chat
+refuses writes.
+
+**Suggested handling:** run the hook for `trashTime` in both places. Check that `removeChar` still notifies the
+selection listeners, since `adoptCharacterTrashRecord` also goes through `patchRawCharacter`.
+
 ## Chat pipeline
 
 ### Prompt preset switches under presetChain rebuild the snapshot card
@@ -236,6 +251,58 @@ a mismatched base (`server/src/data/chatStore.ts:3604–3615`). Traced for origi
 **Suggested handling:** test reopening a changed paragraph. Preserve the draft on conflict and require review
 before using a fresh expectation.
 
+### Autopilot accepts a JSON array whose items are not strings
+
+The Autopilot import in `src/lib/SideBars/DevTool.svelte:292–293` takes any parsed array. Run then passes each
+item to `appendMessage` as `data` (`:333`), so `[1, {"text": "hi"}]` puts a number and an object into the chat.
+The server refuses such a message (`server/src/data/chats.ts:126`). JSON that is not an array is ignored without
+a notice. Read from code, not run.
+
+**Why it matters:** the tab shows rows that the server does not save.
+
+**Suggested handling:** accept only an array of strings and show `language.errors.noData` otherwise, as the
+malformed-file path does.
+
+### Partial edit can open on an earlier passage of a repetitive message
+
+The anchor stage of `findAllOriginalRangesFromText` (`src/ts/parser/partialEdit.ts:622–634`) collects only the
+first 500 occurrences of the selection's first and last characters, from the start of the message. A 9.5 KB
+message of “haha ” with a bold word every 30 words and a 2,399-character selection from offset 7,950 returns one
+match, `[0, 2399]` at 0.94. `PartialEditController.svelte:343–345` opens the editor without the chooser when one
+match returns. Reproduced with a Node copy of the parser.
+
+**Why it matters:** saving changes the start of the message instead of the selected passage. It takes a phrase
+repeated hundreds of times and a selection that is not an exact match.
+
+**Suggested handling:** report that the search was cut short, so the controller always shows the chooser.
+`ANCHOR_MAX_SPANS` and `ANCHOR_MAX_SPAN_CHARS` cut the search too and can use the same signal.
+
+### The last partial edit matching stage can block the page for seconds
+
+When the exact, anchor and fuzzy stages find nothing, the bigram stage of `src/ts/parser/partialEdit.ts:872–899`
+scores every position around each candidate and builds a profile per position, inside the click handler.
+Measured with a Node copy: a 1,900-character selection of ordinary prose changed at both ends took 0.34 s at 10
+KB and 2.5 s at 60 KB.
+
+**Why it matters:** a long message and a long selection are enough when the rendered text differs from the
+source near both ends, as CBS output and display regexes make it.
+
+**Suggested handling:** slide the bigram profile by one pair per step instead of rebuilding it, and keep the
+results of fast inputs identical.
+
+### Removing a bookmark from the transcript overwrites other bookmark names
+
+`toggleBookmark` in `src/lib/ChatScreens/Chat.svelte:1964` removes a bookmark by sending the whole
+`bookmarkNames` map, while its add path merges one key (`:2033`). After the name dialog, the add path checks the
+owner token and the message but not `isActiveChat`, so a chat trashed meanwhile still gets a write the server
+refuses. Read from code.
+
+**Why it matters:** a bookmark name that another tab set meanwhile is lost.
+
+**Suggested handling:** on removal, send `bookmarks` with `setChatMeta` and the removed name with
+`mergeChatMeta`; after the dialog, stop unless the chat is active. `BookmarkList.svelte`'s `removeBookmark` and
+`editName` are the model.
+
 ## Client chat store
 
 ### A full chat load can return with metadata still missing
@@ -249,6 +316,21 @@ log (`src/ts/storage/chatStore.svelte.ts:5486–5487`).
 
 **Suggested handling:** recheck `isCompleteChat` after metadata hydration and retry or reject an incomplete result.
 Test a delayed `chatRows` answer overtaken by a window refresh.
+
+### A refused first chat is never sent again in the same session
+
+Add a character whose only chat the server refuses (413): the character is saved and the chat is quarantined.
+Retrying after the server accepts it, or creating a second chat, sends nothing. The character's create answer
+carries no chat order, nothing queues a list read for it (`src/ts/storage/resourceSync.svelte.ts:3678–3680`),
+and `isCharacterKnown` (`src/ts/storage/chatStore.svelte.ts:6957`) then holds every create of that character.
+Reproduced with the `resourceSyncChatsHarness` server, which has no live feed; whether the feed's echo of the
+new character repairs it in the app is unchecked. A reload reads the order.
+
+**Why it matters:** new chats of that character are not saved until a reload, and every action that needs a
+flush fails.
+
+**Suggested handling:** queue a `listRefresh` when a character create is acknowledged without a chat order, and
+test Retry with the feed on and off.
 
 ## Client job channel
 
@@ -265,6 +347,20 @@ that revision (`:5647,6527–6529`). Traced in code only.
 **Suggested handling:** track the revision the owner has accepted. Test receipts for boot, new and updated inlays
 through the callback barrier.
 
+## Diagnostics
+
+### Named secrets in nested JSON text are printed unmasked
+
+`describeValue` prints a string property with `JSON.stringify` (`src/ts/diagnostics/consoleOutput.ts:127`),
+which escapes the inner quotes, so the JSON-name pattern of `SECRET_PATTERNS` (`:53`) no longer matches.
+`logText([{ body: '{"ticket":"fake","api_key":"fake"}' }])` prints both values; the same text at the top level
+is masked. Reproduced. Values with a known shape (`Bearer …`, `sk-…`, `AIza…`) and URL query values are still
+masked. No caller that logs such an object was looked for.
+
+**Why it matters:** STRUCTURE.md S4 forbids printing credentials, and users download the browser log to share it.
+
+**Suggested handling:** mask a nested string before `JSON.stringify` escapes it.
+
 ## Draft recovery
 
 ### Composer scans miss valid IDs starting with U+FFFF
@@ -278,6 +374,20 @@ Attachment loss was not tested.
 
 **Suggested handling:** use the exclusive successor of each NUL-terminated prefix as at `draftJournal.ts:1910–1911`.
 Test listing, expiry and character removal.
+
+### Apply is offered for a composer draft in the trash and always fails
+
+`recoveryDraftDetails` (`src/ts/storage/journalRecovery.ts:840–851`) allows Apply for a composer draft whenever
+its chat row exists and its character is no archived group. It checks neither `character.trashTime` nor
+`chat.trashedAt`. `restoreRecovered` (`src/ts/process/composerDrafts.svelte.ts:640–662`) needs the chat to be
+open and the character to pass `canSelectCharacter`, so the press fails with the generic
+`recoveryDrafts.unavailable`. The draft stays. Read from code, not reproduced.
+
+**Why it matters:** nothing tells the user that a restore would make Apply work before the draft expires. A chat
+draft already says so (`recoveryDrafts.chatTrashed`).
+
+**Suggested handling:** give the composer branch the same reason for a trashed chat and a new one for a trashed
+character, and update “Apply” in `docs/structure/draft-recovery.md`.
 
 ## Embeddings
 
@@ -450,6 +560,18 @@ Clearing the input made the final parse throw with `loading` still true. Unchang
 **Suggested handling:** capture the parsed source, languages and context option per run. Reset `loading` in
 `finally` and test input changes during a pending request.
 
+### Some image provider failures reject instead of alerting
+
+In `src/ts/process/stableDiff.ts`, DALL-E (`:588`) and Imagen (`:902`) call `auxFetchJson` without the
+`fetchAuxiliaryImageJson` wrapper, so a response body that breaks off rejects. WebUI (`:238`) and ComfyUI
+(`:689`) parse the address setting before their `try`, so an empty or malformed address rejects.
+`src/lib/Playground/PlaygroundImageGen.svelte:25–32` has no `catch`. Read from code, not run against a provider.
+
+**Why it matters:** the user gets an unhandled rejection instead of the provider's alert.
+
+**Suggested handling:** use `fetchAuxiliaryImageJson` for both keyed providers and parse the addresses inside
+the `try`. `imageDelivery.test.ts:159` uses Imagen's rejection and then needs another rejecting source.
+
 ## Memory
 
 ### HypaV3 can name a disabled message as its next summary target
@@ -530,6 +652,30 @@ unmarked script directly to the sandbox (`src/ts/plugins/apiV3/v3.svelte.ts:5703
 **Suggested handling:** detect TypeScript updates and use the file import path, or refuse unsupported updates
 before replacement. Test a `.ts` update containing type annotations.
 
+### Rejected plugin menu and observer callbacks show the host's error dialog
+
+`callGuestCallback` (`src/ts/plugins/apiV3/v3.svelte.ts:327`) logs the rejection of a DOM listener or a plugin
+channel. `SafeMutationObserver` (`:809`) and the `registerSetting` and `registerButton` entries still drop the
+promise: `Sidebar.svelte:575,653,1164`, `Settings.svelte:385` and `DefaultChatScreen.svelte:3189,3605`. Each
+rejection reaches the `unhandledrejection` handler in `src/ts/bootstrap.ts:457`. Read from code.
+
+**Why it matters:** a plugin's own bug, or a click while the plugin reloads, opens a raw error dialog.
+
+**Suggested handling:** wrap the callback once where it is registered, with `callGuestCallback`.
+
+### A plugin can read its iframe's script nonce from a violation event
+
+`SandboxHost` allows scripts by nonce (`src/ts/plugins/apiV3/factory.ts:617–618`) and removes the nonce from the
+DOM and from reachable function sources. A plugin that listens for `securitypolicyviolation` and appends a
+script without a nonce receives the whole policy, nonce included, in `event.originalPolicy`. Confirmed in
+Chromium with an iframe of the same policy, not with a loaded plugin.
+
+**Why it matters:** the plugin can then add its own inline and remote scripts. It gains little today: `img-src`,
+`font-src` and `media-src` already let it send data out, and the opaque origin and sandbox tokens still hold.
+
+**Suggested handling:** decide whether to accept it as a limitation. Real secrecy needs hash sources or a policy
+without a reusable nonce, and `e2e/pluginSandbox.spec.ts` pins the policy text.
+
 ## Plugin storage
 
 ### Device storage hides an empty key during indexed enumeration
@@ -556,6 +702,29 @@ passes. The editor tests cover removing a null row (`src/lib/SideBars/Scripts/Tr
 
 **Suggested handling:** keep the row editable and skip or clearly flag malformed effects at runtime. Cover the
 request and display checks at `:329,470` as well as manual execution.
+
+### Deleting an unclosed trigger block changes the indent of every later row
+
+`deleteEffect` in `src/lib/SideBars/Scripts/TriggerV2List.svelte:1689` removes a block's opener and outdents
+rows until the block's closing row. An imported or damaged list can lack that row, and then every later row
+loses a level and rows at 0 become -1. `affectedBlockEnd` (`:247`) returns null for this shape and the edit form
+refuses it. Read from code.
+
+**Why it matters:** indent decides which rows run inside a block, so one deletion can change what the rest of
+the trigger does.
+
+**Suggested handling:** outdent only when `affectedBlockEnd` finds the end, and otherwise remove the row alone.
+
+### A script list changed during a drag can lose or repeat a regex script
+
+`onEnd` in `src/lib/SideBars/Scripts/RegexList.svelte:36–45` rebuilds the list from the row indexes on screen.
+When another tab adds or removes a script during the drag, an index past the end stores `undefined`, a stale
+index repeats a script, and a script without a row is dropped. Read from code.
+
+**Why it matters:** the list is the stored regex of a character, module or preset.
+
+**Suggested handling:** resolve rows by `rowIdentity` and keep scripts that have no row, as the folder drop in
+`SideChatList.svelte` does.
 
 ## Self-host server
 
@@ -608,6 +777,51 @@ Read the code and test only.
 
 **Suggested handling:** narrow the comment to the Structured Memory writer work that the rebuild lock protects.
 Keep the exemption for both preview kinds.
+
+### Continue counts the existing text toward the token target only without streaming
+
+A manual Continue starts with `usedContinueTokens: 0` (`server/src/prompt/runner.ts:641`). Without streaming,
+`result` is the whole message, so its earlier text counts toward `autoContinueMinTokens`; with streaming it is
+only the new text (`:2502,2593`). Read from code.
+
+**Why it matters:** the same Continue on the same message can go on with streaming and stop without it.
+
+**Suggested handling:** let the owner choose whether the target means the reply's length or the tokens this
+press added, then count the same way in both modes.
+
+### Emotion mode throws for a pinned version without emotion images
+
+`runEmotionMode` (`server/src/prompt/postProcess.ts:111`) calls `map` on `emotionImages` without a default.
+`normalizeCharacterVersionRecord` adds none, and `overlayCharacterVersion` deletes card fields that the snapshot
+lacks. Only imported or API-written versions can lack the field. Read from code.
+
+**Why it matters:** the reply is stored, but the send ends with an error and skips the rest of its tail.
+
+**Suggested handling:** default to an empty list, as `server/src/prompt/assemble.ts:1750` does.
+
+### An image command loses its text when the character has no image prompt
+
+`runInlayScreen` (`server/src/prompt/postProcess.ts:44–46`) puts the model's command into the `{{slot}}` of
+`newGenData.prompt`. With that field missing (a pinned version without `newGenData`, or a head with an empty
+object) the result is an empty prompt. Prompt assembly falls back to `inlayScreenGenData` for the same
+characters (`assemble.ts:1744`). Read from code.
+
+**Why it matters:** the prompt tells the model to write image commands, and the provider is then asked with no prompt.
+
+**Suggested handling:** fall back per field to `inlayScreenGenData(char.viewScreen, char.inlayViewScreen)`.
+
+### Two snapshots over 4 MiB in one attach end the job socket
+
+`sendSocket` (`server/src/jobs/generationJobs.ts:1375–1397`) lets one oversized snapshot through on an empty
+queue and counts what follows against 4 MiB until that write completes. An attach sends the job chat and then
+every tracked record (`:3482–3491`), so a second frame over 4 MiB terminates the socket. The tab has already
+received a frame, so it reconnects and the attach repeats until the job ends. Read from code, not reproduced.
+
+**Why it matters:** the tab gets no stream, callback or terminal event while this repeats. It needs a chat over
+4 MiB and another record over 4 MiB in one job.
+
+**Suggested handling:** reproduce it with `recoverySocket` in `generationJobs.handoffs.test.ts`. One option
+holds the next oversized frame until the first write completes.
 
 ## Server resources
 
@@ -684,18 +898,21 @@ clears their warnings, drops retracted provenance and can mark them user-correct
 **Suggested handling:** name entries in both languages, clarify which preserve setting applies and test a page with
 only flagged entries.
 
-### Purge can use a newer page revision than the one confirmed
+### Purge rechecks nothing after its confirmation
 
-`src/lib/Others/StructuredMemory/PagesTab.svelte:2103–2110` captures the chat and page ID before confirmation.
-A refresh can replace the selected copy while the dialog is open (`:1298–1319`), and `runTool` then uses its
-latest revision (`:1494–1499,1786`). A still-trashed page can be removed at that revision
-(`server/src/prompt/memory/structured/pages.ts:2520–2524`). Traced by reading, without a two-tab run.
+`purgePage` in `src/lib/Others/StructuredMemory/PagesTab.svelte:2185–2194` captures the chat and page ID, asks,
+and calls `runTool`. `runTool` takes the copy and the revision held at that moment (`:1852`), so a page reread
+during the question is purged at a revision nobody confirmed. After a page change, page A's purge is applied
+over page B's copy. After an unmount on the same chat it still runs. A still-trashed page can be removed at that
+revision (`server/src/prompt/memory/structured/pages.ts:2520–2524`). `mergePage` and `splitPage` check all of
+this after theirs. Traced by reading, without a two-tab run.
 
-**Why it matters:** a page restored, edited and trashed again elsewhere could be permanently deleted under
-an earlier confirmation.
+**Why it matters:** Delete forever cannot be undone, and a page restored, edited and trashed again elsewhere
+could be deleted under an earlier confirmation.
 
-**Suggested handling:** capture the revision and page before awaiting. Extend the merge and split refresh test at
-`StructuredMemoryPanel.pageTools.test.ts:843` to purge.
+**Suggested handling:** capture the revision and page before the question and use the merge and split condition
+after it. Extend the refresh test at `StructuredMemoryPanel.pageTools.test.ts:836` to purge. A chat switch must
+still send to the confirmed chat, which the test at `:719` pins.
 
 ### Targeted reads split IDs containing commas
 
@@ -784,6 +1001,17 @@ counts reads. The lore replay (`loreReplay.ts`) models both with its opt-in look
 **Suggested handling:** route `runCacheReplay` through `createPromptCachePool` with the Anthropic lookback, and update
 the `cacheDiagnostics.test.ts` expectations and any report that quotes the old figures.
 
+### Removing orphaned events can run after Timeline closed
+
+`removeOrphaned` in `src/lib/Others/StructuredMemory/TimelineTab.svelte:827–847` checks `mounted` before its
+question but not after it. When Timeline unmounts on the same chat meanwhile, a confirmed answer still sends the
+removal. `retract`, `releaseText` and `removeRetracted` check it after theirs. Read from code.
+
+**Why it matters:** the removal cannot be undone, and the tab that asked is gone.
+
+**Suggested handling:** add `mounted` to the condition after the question, with a test beside the other Timeline
+confirmation tests.
+
 ## UI and theming
 
 ### Greeting nodes in the branch tree have blank previews
@@ -808,3 +1036,37 @@ Space did not toggle it. A control using `sr-only` received focus and toggled.
 in `src/lib/Others/MemoPanel.svelte:360` through these checkboxes.
 
 **Suggested handling:** keep the native input focusable, show focus on its visible control and test Tab and Space.
+
+### An avatar drag moves whatever is at its old position
+
+`src/lib/SideBars/Sidebar.svelte` stores an index and a folder at drag start (`:435–439`), and the drop applies
+them to the current `settings.characterOrder` (`:239,388`). When another tab's order arrives during the drag,
+the index can hold another character. Drops whose position is gone are ignored; a shifted one is not detected.
+Read from code.
+
+**Why it matters:** the wrong character moves, or lands in a new folder, without a notice.
+
+**Suggested handling:** carry the dragged character or folder ID and find its position at the drop.
+
+### A chat rename or drag can follow the row to another chat
+
+The two chat lists in `src/lib/SideBars/SideChatList.svelte:646,764` have no key. When another tab creates,
+trashes or reorders a chat above a row, the same element is bound to the neighboring chat. A rename box in use
+then writes that chat's name, and a drop reads its ID from the row. Read from code, not reproduced.
+
+**Why it matters:** the wrong chat is renamed or moved without a notice.
+
+**Suggested handling:** key both lists by `chat.id`, then check drag and drop in a real browser, since
+SortableJS moves the same elements.
+
+### Clearing a number variable in the developer pane destroys it
+
+The number row in `src/lib/SideBars/DevTool.svelte:202–203` writes whatever the box holds. An empty box is
+`null`, the row type comes from `typeof` (`:198`), and so the box turns into the text “Object” while the user is
+typing. Read from code.
+
+**Why it matters:** clearing the box is the usual way to enter a new number, and the variable can no longer be
+edited there.
+
+**Suggested handling:** ignore a value that is not a finite number, which `NumberInput.svelte` supports, and
+test clearing and retyping in `DevTool.test.ts`.
