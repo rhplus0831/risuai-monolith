@@ -89,7 +89,8 @@ JSON).
 
 - `store.memory.appendRun` accepts settled auxiliary runs without prompts outside a rebuild. It counts a snapshot write
   without moving the chat revision, feed or an existing memory revision. When absent, `memory_state` starts at
-  revision 1. Descending run cursors still reach older rows.
+  revision 1. A missing or trashed chat is refused with a conflict before anything is inserted, pruned or counted.
+  Descending run cursors still reach older rows.
 - `pruneRunReceipts` retains `maxRunReceipts` (default 500) **in addition to** protected rows. Those include pending,
   `retryable` or `active` runs, the latest writer retry and recorded writer run, the five latest recorded or failed
   writer runs, and IDs in chat metadata or `pendingPatch.runId`.

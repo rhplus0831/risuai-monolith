@@ -54,6 +54,11 @@ See [embeddings](embeddings.md) for vector caches and local Transformers.js mode
   and translation, and the next summarization target wait for `transcriptComplete` (an expanded connected message shows
   a loading status until then). See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and
   `resolveBulkTargets`.
+- Text typed in a summary waits in its row (`modal-summary-item.svelte`). `commitSummaryText` writes it once, 300 ms
+  after the last keystroke or earlier when the field is left, the modal is clicked or closed, another chat is selected
+  or the page is left. It goes to the chat it was typed in, never to a trashed chat or over another writer's change the
+  copy has not taken. The saving effect writes the copy's other edits.
+- Selecting another chat ends a bulk re-summary. Its request is aborted and its spinner, result and failure alert go.
 - `HypaV3Modal.svelte` still offers `HypaV2 → HypaV3` conversion (`convertHypaV2ToV3`) when stored `hypaV2Data` exists
   and `hypaV3Data.summaries` is empty.
 - The modal shows missing or malformed `summaries` and `chatMemos` lists as empty without saving on open. Search
@@ -294,8 +299,9 @@ future prompts. A missing or invalid answer ends the job. See [the memory toggle
   [projection](structured-memory/projection.md#the-tabs-mirror) refusal returns `skipped`. The job reselects from stored
   memory. A task stops saving and reports `writeSkipped`.
 - The modal's `memoryWriteFence` covers a local send, a followed job, a known lock, and the task mirror. Keep edit
-  controls read-only and preserve pending input during this fence. The copy-save guard undoes a racing edit. See
-  [chat store](chat-store.md#server-memory-writes) for terminal revision and hydration rules.
+  controls read-only and preserve other open inputs, such as a reroll preview, during this fence. Typed summary text
+  committed during the fence is dropped with the notice (`editText`, `commitSummaryText`). The copy-save guard undoes
+  any other racing edit. See [chat store](chat-store.md#server-memory-writes) for terminal revision and hydration rules.
 - Local lore uses `loreWriteFenced` in `src/ts/storage/chatFieldDraft.svelte.ts`. Its job fence includes feed-listed
   previews and has no task fence. See [Structured Memory panel edits](structured-memory/panel.md#panel-edits) and
   [receipts](structured-memory/read.md#receipts) for their separate edit guards.

@@ -182,6 +182,10 @@
   before sending again. Tab callbacks pin the chat that supplied tools.
   [HTML export](translation.md#rendered-translation) captures its own tool and CBS target in `ChatlessRequestIds`. Other
   chatless requests use the selection at tool discovery (`toolChatRef`).
+- OpenAI Chat and Responses answer the model with a tool's own error. They rethrow when the request was aborted or the
+  Lua run ended, so the loop stops (`stopsToolLoop`, `appendResponsesToolOutputs`). OpenAI Chat gives a call without an
+  id a generated one (`normalizeToolCalls`) and answers a malformed call, so every call has its tool message in the
+  follow-up.
 - `shared/llm/validate.ts` `readToolContent` keeps known MCP blocks including `resource_link`, skips new kinds and
   rejects malformed known blocks. `server/src/llm/toolHistory.ts` replays arguments as JSON strings for OpenAI Chat and
   Responses, objects for Gemini and Claude. Empty strings become `{}`. Invalid inputs omit call and result.
@@ -268,9 +272,15 @@
   [job counter](server-generation.md#generation-channels).
 - Both outer loops stop primary retries on `noRetry`, then switch once to an eligible `fallbackProfileId` (resetting
   `requestRetrys` on a clean prompt copy) unless the failure carries `noFallback`, the request is a preview, tools
-  already ran, or it aborted. OpenAI Chat, Responses and Gemini classify permanent failures by HTTP status and
-  structured codes (`providerFailureOptions`). Jobs and direct OOC answers can spend `requestRetrys` on transient
-  connection throws before any tool attempt.
+  already ran, or it aborted. Jobs and direct OOC answers can spend `requestRetrys` on transient connection throws
+  before any tool attempt.
+- OpenAI Chat, Responses, Gemini and Claude classify permanent failures by HTTP status and structured codes
+  (`providerFailureOptions`). Claude does so on every route, including the streaming handshake, batch submission and
+  Bedrock (`claudeFailure`). There HTTP 529 or "overload" in the body sets `failByServerError`. Without `noRetry`, both
+  outer loops then wait a second and, with `antiServerOverloads`, charge half a retry.
+- OpenAI Chat streaming reports usage once per exchange with the last cumulative value, because the request tracker sums
+  reports (`recordUsage`). It reports at the end of the stream or before a provider error event fails it. A stream
+  aborted before its end reports none.
 - `requestClaudeHTTP`, Gemini (`requestGoogleCloudVertex`), and buffered `requestHTTPResponsesAPI` retry tool follow-ups
   inside the adapter with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on permanent failure (`noRetry`),
   abort or exhaustion. `requestClaudeHTTP` and `requestHTTPResponsesAPI` return `noRetry` on follow-up failure, while

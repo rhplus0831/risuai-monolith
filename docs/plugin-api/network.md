@@ -18,6 +18,7 @@ The bridge reconstructs a `Response` with its status, status text, headers, and 
 expires, a later read fails with `Unread plugin response expired`. Starting the first read clears that deadline.
 Call `await response.body?.cancel()` if you are discarding the body. Unloading the instance aborts pending
 `nativeFetch` requests, including calls made without a guest signal, and closes open streams.
+Once the unload begins, new `nativeFetch` and `risuFetch` calls reject, even from your own `onUnload` callbacks.
 
 `saveSecretHeader(key, value)` is a compatibility stub that logs a warning and stores nothing. Set request
 headers directly in `nativeFetch` options.

@@ -32,7 +32,7 @@
 
 - `server/src/llm/redact.ts` defines `collectSecrets` and `createRedactor` and re-exports `REDACTED` and
   `redactHeaderText` from `shared/logRedaction.ts`. Header, query and URL userinfo masking is shared with the
-  [tab log](network-jobs.md#state).
+  [tab log](network-jobs.md#state). See [log masking](diagnostics.md#invariants) before adding a credential name.
 
 ### Key settings pages
 

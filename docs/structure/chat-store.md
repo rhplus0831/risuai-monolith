@@ -384,8 +384,8 @@
 
 ### Limitations
 
-- At boot and during collection reconciliation, `ensureChat` creates an empty `Chat 1` for any chatless owner, including
-  an archived group. The tab cannot open it. Decision: owner, 2026-11-23
+- At boot, during collection reconciliation and after discarding a never-saved only chat, `ensureChat` creates an empty
+  `Chat 1` for any chatless owner, including an archived group. The tab cannot open it. Decision: owner, 2026-11-23
   ([archive boundary](../../STRUCTURE.md#data-and-persistence)).
 - Same-id character recreation keeps omitted chats the server still holds. `installCharacterChats` queues no deletes and
   the collection refresh appends those members after the replacement's chats. An omitted chat whose create this tab has

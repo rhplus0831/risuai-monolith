@@ -283,11 +283,12 @@ captured language and preset instructions. `readChapter` admits title and synops
   group-size changes. `done.result` reports `made`, `failed` and `left`. Stale chapters wait for `remakeChapter` or
   removal. Remakes use placed survivors and return `replaced`, `removed` or `kept`.
 - The command takes no writer lease. Its guard and fresh ordered event ID and mark checks run synchronously with
-  [chapter writes](store.md#chapter-writes). Host throws and guard refusals end the command, preserving earlier writes.
-  A 409 after a successful write returns progress.
+  [chapter writes](store.md#chapter-writes). The automatic follow-up's guard also refuses a trashed chat. Host throws
+  and guard refusals end the command, preserving earlier writes. A 409 after a successful write returns progress.
 - Each attempt appends a settled `chapter` run (`manual` command or `auto` follow-up) with usage, event count, available
-  title and any remake mark. Append failure preserves the outcome. Commands return `usageLogFailures` and `warning` for
-  one alert from `memoryChaptersResultView` in `src/ts/process/structuredMemory.svelte.ts`.
+  title and any remake mark. An attempt whose chat was trashed or deleted meanwhile is cancelled and logs no run,
+  warning or usage-log failure. Append failure preserves the outcome. Commands return `usageLogFailures` and `warning`
+  for one alert from `memoryChaptersResultView` in `src/ts/process/structuredMemory.svelte.ts`.
 
 ## State
 

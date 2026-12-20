@@ -50,9 +50,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
 
 ### Sandbox host
 
-- `src/ts/plugins/apiV3/factory.ts` implements `SandboxHost` RPC. Follow `run`, `GuestStartup`, `startup`, `isIdle`,
-  `onActivityChanged`, `terminate`, `deserializeArgs`, `reconstructStreamsFromPorts`, `UNREAD_PLUGIN_STREAM_TIMEOUT_MS`
-  and `PLUGIN_STREAM_READ_TIMEOUT_MS`.
+- `src/ts/plugins/apiV3/factory.ts` implements `SandboxHost` RPC. Follow `run`, `runGuestCode`, `GuestStartup`,
+  `startup`, `isIdle`, `onActivityChanged`, `terminate`, `deserializeArgs`, `reconstructStreamsFromPorts`,
+  `UNREAD_PLUGIN_STREAM_TIMEOUT_MS` and `PLUGIN_STREAM_READ_TIMEOUT_MS`.
 
 ### Host API
 
@@ -283,6 +283,13 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   and `permissionIdentity.ts`. Module load calls `registerV3Runtime`.
 - Run `pluginLoadsHere` entries in `SandboxHost` iframes. Only a main instance with `mainDom` can access
   `getRootDocument` (`SafeDocument`).
+- Keep plugin code and the guest prelude (the developer-mode recorder) out of the srcdoc's markup. `SandboxHost.run`
+  writes them as escaped string literals (`inlineScriptString`). `runGuestCode` runs them from script elements it
+  creates with the CSP nonce. So `</script>` in the code or in a plugin name cannot end the script, and the policy needs
+  no `'unsafe-eval'`.
+- Every srcdoc script element gives up its nonce and leaves the document as it starts, before any plugin token runs. A
+  browser throws nothing for a script it cannot parse, so `runGuestCode` checks that the runner exists and reports the
+  failed start.
 - See `factory.ts` for RPC boundaries, `RELEASE_INSTANCE`, `RELEASE_CALLBACK` and teardown. Preserve an own `__proto__`
   as data. Capture `hostCallSignal` on synchronous host entry as in `nativeFetch` for call and stream cleanup.
 - `createInlay` returns `null` during read-only transforms, without periodic `inlay` consent (shared with `readInlay`),
@@ -291,6 +298,10 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `risuFetch` and `nativeFetch` require normalized host checks (`assertPluginUrlAllowed`), HTTP(S), per-host consent
   (silent for chat instances) and `allowPluginPrivateNetwork()` for `isRestrictedNetworkUrl` targets. `risuFetch` sets
   `pluginFetch: true` on `globalFetch` for `/proxy2` [proxy checks](self-host-server.md#proxy-routes).
+- `risuFetch` and `nativeFetch` default to the host-call signal, so terminating the sandbox aborts them. Both call
+  `assertFetchMayStart` on entry and after each await. It refuses once the sandbox is terminated or the instance is
+  unloading, its own `onUnload` callbacks included. The guest sees only the error's message, because RPC answers carry
+  no error name.
 - Give new UI and hooks `addPluginUnloadCallback` cleanup. Check `refuseRegistration` at entry and after consent so
   unloaded instances cannot register. Sanitize external HTML and URLs.
 - `setDatabase`, `setDatabaseLite`, `setChar`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex` require
@@ -310,8 +321,12 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `SafeElement` listeners use element propagation. `SafeDocument` uses `document`. Removal by id and `loadV3Plugins`
   teardown use the saved target, type and options. See `SafeElement.addEventListener` for shared ids and `once`.
   `SafeMutationObserver` registers cleanup on observation and drops it on disconnect.
+- Call a guest callback whose result the host ignores (DOM and plugin-channel listeners) through `callGuestCallback`. It
+  logs a rejection that would otherwise open the app's error dialog.
 - While `terminalNoticeShown` is latched, filter plugin key events during capture and bubble through the acknowledgement
-  key release. The notice itself stops only bubbling.
+  key release. The notice itself stops only bubbling. Plugins get key events after a short delay, so delivery checks the
+  notice again. Waiting events (`pendingKeyDeliveries`) are cancelled when their listener is removed and when
+  `loadV3Plugins` unloads the plugins.
 - `sendChat` captures `targetContext()` or selection and owner before consent, pins through load and dispatch, rejects
   archived, deleted or replaced targets and returns a boolean on resolution.
 - Check `isChatBusy` and `channelCallbacksRunning` before and after loading, before append. Either rejects with "A chat
@@ -346,6 +361,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - Most `apiV3/` tests drive the API through a `SandboxHost` stub (`vi.mock` of `./factory`). `v3.declarations.test.ts`
   checks `risuai.d.ts` against guest methods, aliases and remote wrappers.
 - `guestBridge.test.ts` evaluates srcdoc over fake windows with stub logs and can connect both real RPC peers.
+- `src/ts/plugins/apiV3/tests/guestDocument.ts` is the fake iframe document of the `guestBridge`, `sandboxActivity` and
+  `databaseAccessRecorder` tests. An appended script runs there as in a browser under the CSP: only with the srcdoc's
+  nonce, synchronously, and with its errors kept from the caller.
 - `sandboxActivity.test.ts` simulates guest messages to a real `SandboxHost`.
 - `databaseAccessRecorder.test.ts` runs the developer `getDatabase` recorder in the srcdoc guest with fake timers.
 - `plugins.test.ts` covers imports and updates. `pluginDeferredReload.test.ts` and `pluginSafeBoot.test.ts` control

@@ -87,10 +87,13 @@
   turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
   could not save ([Limitations](#limitations)).
-- `removeEntry` verifies click-time `recordValueIdentity` before deleting an entry or a folder and its direct members.
-  Both `LoreBookData` and `deleteSelected` cascade character lore deletions to the captured chat only when
+- `removeEntry` verifies click-time `recordValueIdentity` before deleting an entry or a folder and its direct members. A
+  folder owns members only through a nonempty string key (`folderKey`), so a keyless folder is deleted alone. Both
+  `LoreBookData` and `deleteSelected` cascade character lore deletions to the captured chat only when
   `chatFollowsHead(ref)`. Recheck the owner and fence after confirmation. Refuse deletion if the fenced chat links a
   target. Otherwise remove matching `child` links in one `setChatMeta`.
+- Adding an entry to a keyless folder first gives the folder a `\uf000folder:` key, because activation skips folder rows
+  by that prefix.
 
 ### Links and overrides
 

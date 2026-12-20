@@ -1530,7 +1530,8 @@ export function changeChatTo(IdOrIndex: string | number) {
 
 /**
  * Shared home/rail navigation by `{ chaId, chatId }` (per tab). Selects the chat before its character
- * so only the target chat is loaded. An archived owner or a missing target leaves selection unchanged.
+ * so only the target chat is loaded. An archived or trashed owner or a missing target leaves selection
+ * unchanged.
  */
 export function openPinnedChat(ref: ChatRef, reseter?: () => void) {
     if (!canSelectCharacter(ref.chaId) || !isActiveChat(ref)) {

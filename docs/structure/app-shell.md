@@ -142,9 +142,9 @@ See `routes.ts` for the `Route` kinds and canonical paths. The `router.svelte.ts
 `applyEntry`, and `normalize` cover how the router mirrors the stores into history and applies boot URLs and `popstate`
 back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to add a route.
 
-- `applyBase` checks `canSelectCharacter` before `ensureChat`, so a missing or archived character goes home without a
-  chat being created. It calls `selectChat` before `selectCharacter` and sets `chatOpen` last. On refusal, `chatEntry`
-  distinguishes a missing chat (keep the selection) from trash (show the closed chat or playground menu).
+- `applyBase` checks `canSelectCharacter` before `ensureChat`, so a missing, archived or trashed character goes home
+  without a chat being created. It calls `selectChat` before `selectCharacter` and sets `chatOpen` last. On refusal,
+  `chatEntry` distinguishes a missing chat (keep the selection) from trash (show the closed chat or playground menu).
 - The screen renders settings ahead of the grid. `normalize` closes the grid under settings and uses the same 700 px
   split as the list and page layout in `Settings.svelte`. The router selects the model page from that width even though
   the component's own initial selection starts at 900 px. `applyEntry` restores the saved base first so the settings
@@ -152,8 +152,10 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 - [Push notifications](network-jobs.md#push-delivery) use `openRoute` after router startup. It accepts only base routes,
   closes settings or the grid and applies the base through the stores. For a `chat` route it also sets
   `ShowLatestMessageStore` so `DefaultChatScreen` goes to the newest message even in an already open chat.
-- If a character disappears or becomes archived, selection reconciliation clears it. The router replaces a base entry
-  naming it and rewrites a layer's saved base, keeping the layer open. See `namesMissingCharacter` and `sync`.
+- If the selected character disappears, becomes archived or arrives trashed as a whole record, selection reconciliation
+  clears it. A write of `trashTime` alone does not run it, so `removeChar` deselects the character itself. The router
+  replaces a base entry naming it and rewrites a layer's saved base, keeping the layer open. See `namesMissingCharacter`
+  and `sync`.
 - An import that opens settings before router startup leaves the layer open over the boot URL's base. With no underlying
   entry, `startRouter` marks the layer `rootPending`. `startRootInsertion` inserts the base in window capture before app
   handlers on the first user activation, so the same gesture can close to that base.

@@ -102,8 +102,9 @@ Read the module header or the named entrypoint with its code.
   [`trashCharacter`, `restoreCharacter` and `deleteCharacterForever`](resource-sync.md#character-trash) to the
   [server](server-resources.md#character-trash-store-side) for generation checks, `trashTime` and expiry.
 - Permanent deletion captures epoch, revision and `trashTime` via `captureCharacterTrash` before two confirmations
-  (`permanentForce` skips both). A restore, re-trash or edit invalidates that capture. Trash and delete deselect the
-  character. Only tab-initiated permanent deletion drops its id from `settings.ui.characterFavorites`.
+  (`permanentForce` skips both). A restore, re-trash or edit invalidates it. Only tab-initiated permanent deletion drops
+  the id from `settings.ui.characterFavorites`.
+- Trash and delete deselect the character. A trashed one cannot be opened (`canSelectCharacter`, `changeChar`).
 
 ### Character versions
 
@@ -258,10 +259,10 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
   stay stored without Prompt controls.
 - Use `isArchivedGroup` in `src/ts/storage/archivedGroup.ts` for [D6](../../STRUCTURE.md#data-and-persistence). Trash
   can permanently delete or restore a group. Restoration leaves it archived.
-- The router checks `canSelectCharacter` before `ensureChat` or `selectChat`. Group routes go home, as do group
-  selections via `selectCharacter` or reconciliation in `selection.svelte.ts`. Previous/next hotkeys skip groups.
-  `changeChar`, `openPinnedChat`, [remote sends](network-jobs.md#remote-host-commands) and recovery draft Apply refuse
-  them.
+- The router checks `canSelectCharacter` (also refuses [trashed characters](#character-trash)) before `ensureChat` or
+  `selectChat`. Group routes and group selections via `selectCharacter` or reconciliation in `selection.svelte.ts` go
+  home. Previous/next hotkeys skip groups. `changeChar`, `openPinnedChat`,
+  [remote sends](network-jobs.md#remote-host-commands) and recovery draft Apply refuse them.
 - See `repairCharOrder` and `queueRemoteCharOrderRepair` in `src/ts/storage/characterOrder.ts` for
   [order repair](persistence.md#character-order-repair).
 - `SideChatList.svelte` stops on a missing or archived owner before creation, after the options dialog and after loading

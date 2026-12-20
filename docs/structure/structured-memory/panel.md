@@ -84,7 +84,8 @@ The contents route in `server/src/routes/structuredMemory.ts` is authoritative f
 `recordedLanguage`, `health`, `unsupportedPages` and `heldCandidates`. [Rebuild controls](rebuild.md#a-run) keep the
 read-only fence after task end until contents rereads. Releasing read-only also catches record-now work inside a
 generation job. `activeTabValue` keeps the contents read alive across tab count changes. `pressRun` reuses the refresh
-when a followed job ends. A direct clear still refreshes after confirmation, even if a job ended during the question.
+when a followed job ends. A direct clear still refreshes after confirmation, even if a job ended during the question,
+while the panel is open on the chat the press started in.
 
 `rankMemoryStatusRows` shows the first applicable `MEMORY_STATUS_ROWS` entry, prioritizing failures, the
 [adoption choice](lifecycle.md#the-adoption-choice) and writer pause. An active rebuild always keeps its controls
@@ -158,9 +159,10 @@ and scroll to `entryId`, and history and Log show entry labels.
 
 Timeline requests newest-first coverage windows with `eventsOnly` at one revision. A jump can keep paging until its
 event appears. Read fetches stories by newly loaded event id, keeps titles on failure and preserves valid dates without
-time text. Manage rereads open events and checks the editor base. Timeline and Log share `MemoryEventFacts` and
-`storyTimeText`. Facts localize headings and resolve page/thread references through maps or resolvers. An open callback
-links live records.
+time text. When the revision moved after the coverage read, the story read is refused `changed`. Read then loads
+coverage and stories again once (`storyRetried`) before showing the failure. Manage rereads open events and checks the
+editor base. Timeline and Log share `MemoryEventFacts` and `storyTimeText`. Facts localize headings and resolve
+page/thread references through maps or resolvers. An open callback links live records.
 
 Manage confirms [retracted-event deletions](records.md#the-remove-route) and warns about lost message or greeting
 coverage. The bulk orphan sweep sends `orphans: true` in revision-bound `MEMORY_REMOVE_EVENTS_MAX` batches. The server
@@ -278,6 +280,16 @@ edit was unconfirmed.
 Timeline uses the coverage revision for text changes and repairs. Covered requests have a 30 s bound after sign-in
 through the response body. A timed-out edit rereads before enabling controls because it may have committed.
 [Read route deadlines](records.md#the-read-routes)
+
+A question can outlast the chat selection, the tab or a fence, so a confirmed change rechecks its target:
+
+- Decline, Reset and the rebuild offers need the panel open on the same chat and `writable` (neither read-only nor a
+  live memory task). The rebuild questions take this check as `beforeSend` in `memoryRecordPress.ts`.
+- Abandon checks only the mount and the chat, because the run it ends is what holds read-only.
+- Timeline's Retract, release and removal need the mounted tab, the same chat and a panel that is not read-only.
+- In Pages, record edits go through `send`, which drops an edit whose page is no longer the held copy or whose tab is
+  gone. Releasing a corrected section also rechecks `inTrash` and `actionsOff` (controls off or an editor open). Page
+  tools call `sendChange` directly and [keep the chat they were confirmed in](pages.md#invariants).
 
 Settings writes chat overrides with `setChatMeta` in `src/ts/storage/chatStore.svelte.ts` and owner's
 [writer instructions](writer.md#pages-and-calls) with `updateCharacter` in `src/ts/storage/characterStore.svelte.ts`.

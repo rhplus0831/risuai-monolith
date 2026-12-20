@@ -246,8 +246,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   changed.
 - `TriggerV2List.svelte` blocks delete and copy on `v2EndIndent` and `v2Header`, and copy on `v2Else`. `pasteEffect`
   rejects a structural marker at `clipboard.value[0]` but allows valid pastes onto `v2EndIndent`. Paste and palette
-  insert on `v2Else` insert first in its body to preserve the If pairing. With no effects left, `selectedEffectIndex`
-  resets to `-1`.
+  insert on `v2Else` insert first in its body to preserve the If pairing. Alt+Arrow never swaps a structural row
+  (`isStructural`), `v2Else` and `v2Header` included. Deleting an If deletes a `v2Else` only when it is paired with it.
+  With no effects left, `selectedEffectIndex` resets to `-1`.
 - The editor renders `formatEffectDisplay` with `{@html}`. Preserve escaping of stored values and fallback type names
   and numeric indent coercion. Language description templates supply the trusted markup.
 

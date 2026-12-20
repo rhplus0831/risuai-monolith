@@ -55,6 +55,9 @@
   same transaction, preserving its expiry. The chat and message id identify it. Without storage it stays on the page.
   `settleSend` reaches displaced rows too. Success removes the hand-off and recovery row, while failure updates matching
   request identities and releases ownership even if the request id stays the same.
+- `putComposer` with `takeOver` clears the page's own copies of that hand-off (`handoffs`, a displaced one in
+  `memoryDrafts`) only after the draft was written. A skipped, failed or stale write leaves them as the send's remaining
+  copy. Without a journal (`off`) only the hand-off the call found is dropped.
 - Apply restores the snapshot into the original chat's empty composer. Dropping a deleted attachment removes both ids.
   With no message id, `restoreRecovered` clears the chat's earlier retry. Discard removes the snapshot. The dialog
   checks `composerDraftLanded` to disable Apply when the mirror holds the user message.
@@ -122,6 +125,9 @@
   layers without a `createSnapshot`, as a recovered resend does ([selection](chat-store.md#selection)).
 - `flushJournal` writes conflict drafts in the transaction that removes replaced layers. Read `queueConflictDraft` and
   `flushJournal` for failure and retry behavior, including the stable ids shared with restore snapshots.
+- A draft that cannot be cloned fails alone (`journalFailed` `uncloneable`, answer `failed`). The cleanup, writes and
+  other drafts of its batch still commit, so its replaced layers go without a draft and `flushJournal` does not retry
+  it.
 - Committed captures refresh `recoveryDrafts`, allowing the reload notice to offer Review.
 
 ### Boot recovery
@@ -135,11 +141,13 @@
   conflicts, `adoptInDoubt` recognizes the update during the read, and the next cycle deletes on its revision.
 - Replayed and satisfied rows hand their stored epoch, layers and versions to `adoptRecoveredRecord` or
   `adoptRecoveredChat`. Their comments explain the first flush after sync starts and the effect of an intervening
-  reload. Failed installations report `journalSkipped` `format` and retain the row for another boot.
+  reload. An installation that throws reports `journalSkipped` `format` and retains the row for another boot. A failed
+  move to drafts reports differently, as the next bullet describes.
 - `recoverJournal` adopts orphaned rows, purges expired entries and reserves this tab's rows before classification. If a
   record cannot move to drafts and its source survives, it stays reserved and reports `journalFailed` with reason
-  `write`. A failed whole chat or order move stops installation. On read failure or the shared 5 s deadline, boot
-  continues and a healthy journal stays open for composer writes.
+  `write`. So does a chat whose newer pending work could not move to its draft. The other entries are still recovered. A
+  failed whole chat or order move stops installation. On read failure or the shared 5 s deadline, boot continues and a
+  healthy journal stays open for composer writes.
 - Neither boot nor Apply checks character trash expiry; the server expires trashed characters
   ([purge](server-resources.md#character-trash-store-side)).
 
@@ -177,6 +185,9 @@
 - The dialog calls `applyRecoveryDraft` to apply explicit intent through normal writers in a mutation scope. Its comment
   defines admission, expiry, layer priority and the stable id for a recreated chat. `recoveryDraftDetails` blocks edits
   to [archived groups](characters-modules.md#archived-groups), leaving Export and Discard available.
+- Apply does not check character trash for record, chat and order drafts. A composer snapshot needs a character the tab
+  can open (`canSelectCharacter` in `restoreRecovered`), so a [trashed one](characters-modules.md#character-trash)
+  refuses it and the draft stays.
 - A fresh Apply to a chat in [Trash](chat-checkpoints.md#chat-trash) requires restoration. The dialog shows the block
   and `writeRecoveryDraft` rechecks it after loading. A repeat Apply with an existing confirmation still checks that
   save.
@@ -309,8 +320,8 @@
 - The journal drops oversized changed layers and retains unchanged ones. The large-record throttle adds a nominal 5 s to
   the loss window. See the `draftJournal.ts` header and `flushJournal`'s comment. Decision: Durable Drafts D3, D7, Q4,
   archive.
-- Conflict cleanup can commit without a draft when the journal is off or the draft is ineligible or over budget. See
-  [Conflict capture](#conflict-capture). Decision: Durable Drafts D1, D6, archive.
+- Conflict cleanup can commit without a draft when the journal is off or the draft is ineligible, over budget or
+  uncloneable. See [Conflict capture](#conflict-capture). Decision: Durable Drafts D1, D6, archive.
 - A conflicted Apply keeps its source and can also draft the abandoned edit. A superseded parked resend can become a
   draft even if it landed, because a list cannot verify that. See [By-id ops](chat-store.md#by-id-ops) for edits
   answered `missing`. Decision: Durable Drafts D8, archive.

@@ -190,6 +190,8 @@ presence see [generation channels](server-generation.md#generation-channels).
   `readRecentMessages`. The tab reads held rows or detached windows at one revision. A changed revision or incomplete
   page can require a full load. A caller abort throws before the page status check. Otherwise `gone` and `cancelled`
   return no rows.
+- `readRecentMessages` returns null for a trashed chat. The job's own chat then reads as empty, and a call for another
+  character fails with "no selected chat".
 - A pinned request or job reads its character under the [effective card](server-generation.md#effective-character) after
   id or name lookup. The server checks the chat summary. `RisuAccessClient.callToolForChat` loads the snapshot before
   `tabRisuAccessHostFor` reads `resolvedEffectiveCharacterNow` synchronously. A missing or unloaded snapshot in the tab
@@ -200,6 +202,9 @@ presence see [generation channels](server-generation.md#generation-channels).
   a revision-checked resource batch in `createInternalMcps`. Both return `Error:` for a refused value without writing.
   `ModuleHandler` (`shared/mcp/risuaccess/modules.ts`) shows `lowLevelAccess` in `risu-get-module-info`, excludes it
   from the `risu-set-module-info` schema and rejects an own `lowLevelAccess` property before `writeConfirmed`.
+- `risu-set-character-info` checks each field against the tool schema's type, because nothing before the handler does:
+  strings, and an array of strings for `alternateGreetings`. One wrong type refuses the whole call with `Error:`.
+  `undefined` passes because the shared writers remove a field patched with it.
 - GraphMem keys by exact name. `writeMemory` replaces summary and connections (empty if omitted). Reads use the last
   duplicate in the first occurrence's position without changing storage. The next write saves one entry per name.
   `readMemory` returns up to 20 ranked entries per term across connection depths. A limited result sets

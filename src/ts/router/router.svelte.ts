@@ -351,7 +351,7 @@ function applyEntry(boot: boolean) {
     applyLayer(route);
 }
 
-/** Whether the base route names a missing or archived character. */
+/** Whether the base route names a missing, archived or trashed character. */
 function namesMissingCharacter(route: Route | null): boolean {
     if (route?.kind !== "chat" && route?.kind !== "playgroundChat") {
         return false;

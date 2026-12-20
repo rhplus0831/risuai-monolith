@@ -411,7 +411,9 @@ deferred hydrations replay on release.
   edits do not retry it. `resourceSync.svelte.ts` `retryRefused` and edits keep the saved base; a stale attempt can
   therefore discard the mirror draft with the normal 409 reload notice. Decision: Static Audit Fixes SA3, archive.
 - A refused chat create stays quarantined in the mirror when readback finds it absent. Edit, Retry, recreation or
-  Discard can release it. Its parent's server-side deletion clears it. Decision: as above.
+  Discard can release it. If the server never held the chat, Discard removes it from the list and asks for the
+  character's chat list, because creates wait until a list read supplies the order revision. See `discardRefusedChat`
+  and `removeRemoteChat`. The parent's server-side deletion clears the refusal. Decision: as above.
 - [Isolated](#refusals-and-quarantine) requests are atomic only per request. Decision: `resourceSync.svelte.ts`
   `isolateBatches`.
 - A preset's record and credential are separate requests: a refused credential leaves the entry keyless, and a deleted

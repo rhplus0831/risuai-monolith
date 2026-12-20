@@ -105,8 +105,8 @@ message jumps, navigation, greeting controls and screenshot export.
 - `reroll` rechecks the chat and reply after waiting for the connecting feed's hello. The removal path holds the
   page-close warning until the restore decision. See [Reroll](chat-pipeline.md#reroll) and
   [Unload](resource-sync.md#unload).
-- While only a window of the chat is held, `reroll`, `unReroll`, and `screenShot` first call `ensureFullChatLoaded` and
-  recheck the selected chat after it.
+- While only a window of the chat is held, `reroll`, `unReroll`, and `screenShot` first call `ensureFullChatLoaded`.
+  They then recheck the load result, the chat's owner and the selected chat. Both rerolls also recheck the busy state.
 - Restoring a journaled send checks its user message id through `loadChatMessageRows` and `heldMessageById`. An
   unavailable read keeps the draft and retry id. Attachment previews share the bounded `getInlayObjectUrl` cache and
   leave missing files removable.

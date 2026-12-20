@@ -214,8 +214,12 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - Only the feed carries `output`. `accepted`, entry into `preparing` and `outputReset` (rejected Half Streaming reply)
   clear it. Retry alone keeps it. `publishOutputProgress` coalesces count changes at `GENERATION_PROGRESS_INTERVAL_MS`.
   Other progress publishes immediately. Late results cannot reopen ended jobs.
-- `sendSocket` permits one oversized chat or window snapshot on an empty queue. Subsequent frames use a separate normal
-  allowance during that write. Overflow drops the socket.
+- `sendSocket` permits one snapshot over `MAX_BUFFERED_BYTES` on an empty queue: a chat, a window or another record
+  (`sendResource`). Otherwise the next frame would drop the socket and the tab would reconnect in a loop. Later frames
+  get a separate normal allowance during that write. Its overflow drops the socket. Other events stay ordinary frames.
+- Keep `MAX_JOB_SOCKET_PAYLOAD_BYTES` (100 MiB inbound, the `ws` default) that high. The tab answers `bodyIntercepter`
+  and `replacerbeforeRequest` here with the whole request body or prompt, inline base64 media included. A lower limit
+  would close the socket on such an answer, and the tab sends its cached answer again on every reconnect.
 
 ### Job chat and barriers
 

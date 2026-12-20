@@ -84,10 +84,10 @@ start the send and handle its callbacks.
   userscript or proxy fetch. `fetchNative` streams an unread `Response` via userscript or direct fetch with the caller's
   signal.
 - Both plugin adapters in `src/ts/plugins/apiV3/v3.svelte.ts` check URLs and host consent. `nativeFetch` defaults to GET
-  and forwards only the normalized method, headers, body and signal (defaulting to the host-call signal). `risuFetch`
-  sets `pluginFetch: true` on `globalFetch` for the outer `risu-plugin-fetch: 1` header on `/proxy2`. The client strips
-  this header from forwarded headers. See [plugin sandbox](plugin-sandbox.md#invariants) and
-  [proxy routes](self-host-server.md#proxy-routes).
+  and forwards only the normalized method, headers, body and signal. Both default to the host-call signal and refuse
+  once the instance is unloading. `risuFetch` sets `pluginFetch: true` on `globalFetch` for the outer
+  `risu-plugin-fetch: 1` header on `/proxy2`. The client strips this header from forwarded headers. See
+  [plugin sandbox](plugin-sandbox.md#invariants) and [proxy routes](self-host-server.md#proxy-routes).
 - Body interceptors are opt-in transport hooks. [Request interception](llm-requests.md#request-interception) inserts
   prompt messages.
 
@@ -153,10 +153,10 @@ start the send and handle its callbacks.
 - The feed advertises `hostMode`. A frame wakes `receiveHostCommand`, which reads the body through the
   [authenticated relay](self-host-server.md#remote-command-routes).
 - `runHostCommand` checks `canSelectCharacter`, chat availability and
-  [withheld plugins](plugin-sandbox.md#off-on-this-device) before and after plugin startup. Missing owners, archived
-  groups and missing, trashed or known-absent chats give `chatMissing`. Withholding or safe boot disabling plugins gives
-  `pluginsOff`. A first attempt gets `busy` if the host already has a send in that chat. A recognized pre-send dynamic
-  import failure gives `unsupported`. Refusals after `attempted` report `uncertain`.
+  [withheld plugins](plugin-sandbox.md#off-on-this-device) before and after plugin startup. Missing or trashed owners,
+  archived groups and missing, trashed or known-absent chats give `chatMissing`. Withholding or safe boot disabling
+  plugins gives `pluginsOff`. A first attempt gets `busy` if the host already has a send in that chat. A recognized
+  pre-send dynamic import failure gives `unsupported`. Refusals after `attempted` report `uncertain`.
 - The host holds plugin work through startup and send, pins and selects the chat, then calls `sendChat` with
   `localOnly`, `noHandoffPreference` and the sender's ids, input, `inputOriginal`, lore-stop flag and action fields.
   Host mode suppresses TTS and page notices in `jobChannel.ts`.

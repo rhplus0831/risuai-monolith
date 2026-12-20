@@ -45,7 +45,8 @@ Client re-exports live in `src/ts/storage/database.svelte.ts` (also `appVer`, `s
 - `src/ts/storage/selection.svelte.ts` owns the tab's `selection`. `loadSelection` reads preset and persona ids and the
   global lorebook page from session storage, falling back to local storage. `persistSelection` stages imported ids for
   reload. [URLs](app-shell.md#url-routes) restore the character and open chat. `canSelectCharacter` excludes
-  [archived groups](characters-modules.md#archived-groups).
+  [archived groups](characters-modules.md#archived-groups) and
+  [trashed characters](characters-modules.md#character-trash).
 - `src/ts/storage/settingsViews.svelte.ts`: record views and lookup/write helpers (`settings`, `activePreset`,
   `activeModelPreset`, `activePersona`, `profileForSlot`, `PresetScope`, `writeModelRoot`). The selected chat's binding
   and fallback rules are in [Chat binding](chat-metadata.md#chat-binding).

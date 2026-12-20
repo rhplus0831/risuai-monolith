@@ -16,8 +16,10 @@ await Risuai.onUnload(async () => {
 ```
 
 The host starts unload callbacks in registration order and gives their promises up to one second in total
-before teardown. Registrations made after unload begins are refused. The host removes registered hooks, UI,
-and observers. Remove any main-document elements you inserted yourself.
+before teardown. Registrations made after unload begins are refused. From that moment `nativeFetch` and
+`risuFetch` calls, including those in your own `onUnload` callbacks, reject with the message
+`The plugin is unloading`. The host removes registered hooks, UI, and observers. Remove any main-document
+elements you inserted yourself.
 
 ### Reload All Plugins
 

@@ -124,9 +124,11 @@ Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and
   change still moves the chat revision, so transform results that read the transcript or a clock miss. See
   `importedChatTogglePreset` for link validation on chat file import. Values stay as sent. Upstream import removes empty
   `toggle_` values to preserve legacy fallback.
-- Chat operations in `togglePresets.svelte.ts` require `findChat(ref)`. Overwrite replaces both preset maps to drop
-  stale keys. Apply projects only defined keys (`toggleValuesForChat`), defaults missing or incompatible values, merges
-  changed entries and links the preset. The unsent operations coalesce. Preserve unrelated keys.
+- `setChatToggle` and the chat operations in `togglePresets.svelte.ts` need a loaded chat outside the trash
+  (`isActiveChat(ref)`), since `findChat(ref)` also returns a trashed one. The operations check it before the saved
+  presets change. Overwrite replaces both preset maps to drop stale keys. Apply projects only defined keys
+  (`toggleValuesForChat`), defaults missing or incompatible values, merges changed entries and links the preset. The
+  unsent operations coalesce. Preserve unrelated keys.
 
 ### Messages
 
