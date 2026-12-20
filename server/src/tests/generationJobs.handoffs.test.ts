@@ -881,15 +881,23 @@ describe("generation ownership handoffs", () => {
         expect(write).not.toHaveBeenCalled();
     });
 
-    /** Simulate a large snapshot with a pending write, keeping the real upgrade and job event paths. */
-    async function recoverySocket(h: Awaited<ReturnType<typeof live>>, query: string) {
+    /**
+     * Simulate a large snapshot with a pending write, keeping the real upgrade and job event paths.
+     * Frames matching `oversized` exceed the buffer limit by one byte, and a `limitFrame` event fills it exactly.
+     */
+    async function recoverySocket(
+        h: Awaited<ReturnType<typeof live>>,
+        query: string,
+        limitFrame: GenerationEvent["type"] = "retry",
+        oversized = /"kind":"chats"|"type":"chatWindow"/,
+    ) {
         const limit = 4 * 1024 * 1024;
-        const isSnapshot = (text: string) => text.includes('"kind":"chats"') || text.includes('"type":"chatWindow"');
+        const isSnapshot = (text: string) => oversized.test(text);
         const byteLength = Buffer.byteLength;
         const measured = vi.spyOn(Buffer, "byteLength").mockImplementation((text, encoding) => {
             if (typeof text === "string") {
                 if (isSnapshot(text)) return limit + 1;
-                if (text.includes('"type":"retry"')) return limit;
+                if (text.includes(`"type":"${limitFrame}"`)) return limit;
             }
             return byteLength(text, encoding);
         });
@@ -1001,6 +1009,83 @@ describe("generation ownership handoffs", () => {
             expect(frames).toHaveLength(2);
         },
     );
+
+    const records = (events: GenerationEvent[]) =>
+        events.filter((event) => event.type === "resource" && event.kind === "characters");
+    /** Leaves an oversized character record pending on a job socket. */
+    async function pendingRecord(
+        h: Awaited<ReturnType<typeof live>>,
+        when: "emitted" | "re-sent",
+        limitFrame?: GenerationEvent["type"],
+    ) {
+        const emitRecord = () => h.job.emitRecords({ refs: [{ kind: "characters", id: "c" }] });
+        if (when === "re-sent") emitRecord();
+        const socket = await recoverySocket(h, `&chatRevision=${h.revision()}`, limitFrame, /"kind":"characters"/);
+        if (when === "emitted") emitRecord();
+        expect(records(socket.frames)).toMatchObject([{ id: "c", data: { name: "C" } }]);
+        return socket;
+    }
+
+    it.each(["emitted", "re-sent"] as const)(
+        "delivers the job's progress, reply and end behind an oversized record %s on an empty queue",
+        async (when) => {
+            const h = await live();
+            h.job.write(() => ({ chats: [group(h.revision(), [begin("r", "g1")])] }));
+            h.job.emit({
+                type: "accepted",
+                jobId: h.job.id,
+                messageId: "r",
+                generationId: "g1",
+                text: "",
+                revision: h.revision(),
+            });
+            // No notice is sent, so every frame behind the record is small.
+            const { ws, frames } = await pendingRecord(h, when, "notice");
+            h.job.emit({ type: "stage", stage: "generating" });
+            h.job.emit({ type: "retry" });
+            h.job.emit({ type: "chunk", messageId: "r", generationId: "g1", seq: 1, text: "visible" });
+            expect(ws.readyState).toBe(WsClient.OPEN);
+            h.job.emit({ type: "done", revision: h.revision() });
+            const behind = frames.slice(frames.indexOf(records(frames)[0]) + 1);
+            expect(behind.filter((event) => ["stage", "retry", "chunk", "done"].includes(event.type))).toMatchObject([
+                { type: "stage", stage: "generating" },
+                { type: "retry", retry: 1 },
+                { type: "chunk", text: "visible" },
+                { type: "done" },
+            ]);
+            expect(ws.terminate).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(["emitted", "re-sent"] as const)(
+        "gives the frames behind an oversized record %s on an empty queue only the normal 4 MiB",
+        async (when) => {
+            const h = await live();
+            const { ws, frames } = await pendingRecord(h, when);
+            h.job.emit({ type: "retry" });
+            expect(ws.terminate).not.toHaveBeenCalled();
+            expect(frames.at(-1)).toMatchObject({ type: "retry" });
+            h.job.emit({ type: "stage", stage: "generating" });
+            expect(ws.terminate).toHaveBeenCalledOnce();
+            expect(frames.at(-1)).toMatchObject({ type: "retry" });
+        },
+    );
+
+    it("settles a callback whose answer carries a request body larger than 32 MiB", async () => {
+        const h = await live();
+        const owner = await h.follow(h.job.id);
+        const callback = h.job.channel.callback("bodyIntercepter", { body: {}, type: "openai_basic" });
+        await owner.until((events) => callbacks(events).length === 1);
+        const [request] = callbacks(owner.events);
+        if (request.type !== "callback") throw new Error("expected a callback");
+        // One inlay of 32 MiB is already larger than this once it is base64.
+        const length = 32 * 1024 * 1024 + 1;
+        await answer(owner, request.id, "x".repeat(length));
+        const result = await callback;
+        if (result.outcome !== "answered") throw new Error(`The callback was ${result.outcome}`);
+        expect((result.value as string).length).toBe(length);
+        expect(owner.ws.readyState).toBe(WsClient.OPEN);
+    });
 
     it("admits a frame at exactly 4 MiB and terminates the owner one UTF-8 byte over", async () => {
         const h = await live();

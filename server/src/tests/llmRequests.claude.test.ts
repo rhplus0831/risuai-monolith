@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { ROLL_DICE, SECRETS } from "./llmProviderAdaptersHarness.ts";
+import { json as canned, createAdapterRuns, prompt, ROLL_DICE, SECRETS } from "./llmProviderAdaptersHarness.ts";
 import { body, harness, jobSpec, json, makeRecords, run, terminal } from "./llmRequestsHarness.ts";
 
 const messagesModel = "claude-sonnet-4-5-20250929";
@@ -83,6 +83,55 @@ describe("Claude tool callbacks", () => {
         }
     });
 });
+
+describe.each([
+    { route: "buffered Messages" },
+    { route: "streaming handshake", useStreaming: true },
+    { route: "batch submission", useStreaming: true, claudeBatching: true },
+    { route: "Bedrock", aiModel: bedrockModel, claudeAPIKey: SECRETS.bedrock },
+])(
+    "Claude $route failures",
+    ({
+        useStreaming = false,
+        claudeBatching = false,
+        aiModel = messagesModel,
+        claudeAPIKey = SECRETS.claudeAPIKey,
+    }) => {
+        const { run: runAdapter } = createAdapterRuns({ next: 0 });
+        const request = async (status: number, error: { type?: string; message: string }) => {
+            const { calls, result } = await runAdapter({
+                settings: {
+                    preset: { aiModel },
+                    providers: { useStreaming, claudeBatching },
+                    secrets: { claudeAPIKey },
+                },
+                arg: { ...prompt(), useStreaming },
+                upstream: () => canned({ type: "error", error }, status),
+            });
+            expect(calls).toHaveLength(1);
+            expect(calls[0].url.endsWith("/batches")).toBe(claudeBatching);
+            expect(result).toMatchObject({ type: "fail" });
+            return result as { noRetry?: boolean; failByServerError?: boolean };
+        };
+
+        it.each([400, 401, 403])("does not retry HTTP %i", async (status) => {
+            expect((await request(status, { message: "Rejected" })).noRetry).toBe(true);
+        });
+
+        it.each([
+            { title: "HTTP 529 whose body names no overload", status: 529, error: { message: "Try again later" } },
+            {
+                title: "an overloaded_error body",
+                status: 500,
+                error: { type: "overloaded_error", message: "Try again later" },
+            },
+        ])("reports $title as a retryable server failure", async ({ status, error }) => {
+            const result = await request(status, error);
+            expect(result.failByServerError).toBe(true);
+            expect(result.noRetry).toBeUndefined();
+        });
+    },
+);
 
 describe("Bedrock request preparation", () => {
     it("signs the exact body returned by a single job interceptor call", async () => {

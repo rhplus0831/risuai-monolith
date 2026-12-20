@@ -1,13 +1,29 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
+import { resolveModelInfo } from "../../../shared/llm/models.ts";
+import type { MessageTokenUsage } from "../../../shared/llm/usage.ts";
+import type { RequestContext } from "../llm/context.ts";
+import { collectStreamingText } from "../llm/outer.ts";
+import { requestChatDataMain } from "../llm/request.ts";
+import { createTransport } from "../llm/transport.ts";
+import { LuaRunEndedError } from "../lua/runEnded.ts";
 import { contextAssembly } from "./assembleHarness.ts";
-import { chat, createAdapterRuns, json, prompt, ROLL_DICE, sse } from "./llmProviderAdaptersHarness.ts";
+import {
+    type CannedResponse,
+    chat,
+    createAdapterRuns,
+    json,
+    prompt,
+    ROLL_DICE,
+    sse,
+} from "./llmProviderAdaptersHarness.ts";
+import { jobSpec, makeRecords } from "./llmRequestsHarness.ts";
 
 // Focused OpenAI Chat adapter contract tests: structured permanent vs retryable failure
 // classification across initial and tool-follow-up paths, multi-block tool text serialization,
 // GPT-5 sampling normalization, DeepSeek V4 root reasoning effort, OpenRouter cache_control
-// translation, and streaming usage capture.
+// translation, streaming usage capture, tool-loop cancellation, and tool-call pairing.
 
 const ids = { next: 0 };
 const { run } = createAdapterRuns(ids);
@@ -19,6 +35,68 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
 });
+
+/** The shared run answers every tool call and reports no usage; this one takes the tool and collects the usage. */
+function chatRequest(options: {
+    useStreaming: boolean;
+    upstream: (index: number) => CannedResponse;
+    call?: RequestContext["tools"]["call"];
+    signal?: AbortSignal;
+}) {
+    const { useStreaming, upstream, signal = new AbortController().signal } = options;
+    const { spec, alerts } = jobSpec(makeRecords());
+    const bodies: { messages: any[] }[] = [];
+    const usage: MessageTokenUsage[] = [];
+    const ctx: RequestContext = {
+        db: { ...spec.loaded.db, useStreaming, requestRetrys: 0 },
+        signal,
+        tools: {
+            call: options.call ?? (async () => [{ type: "text", text: "4" }]),
+            encode: async () => "",
+            decode: async () => undefined,
+        },
+        transport: createTransport({
+            signal,
+            log() {},
+            fetchImpl: async (_input, init) => {
+                const body = init?.body;
+                bodies.push(JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body as Uint8Array)));
+                const answer = upstream(bodies.length - 1);
+                return new Response(answer.body, answer);
+            },
+        }),
+        reportUsage: (entry) => usage.push(entry),
+        selectedCharacterName: "Cara",
+        speakerName: null,
+        userName: "Uma",
+        alertError: (message) => spec.alertError(String(message)),
+        redactText: (text) => text,
+        tokenizeNum: async () => [],
+        strongBan: async (_text, bias) => bias,
+        parseCbs: async (text) => text,
+        inlays: spec.inlays,
+        intercept: async (body) => body,
+        supportsInlayImage: () => false,
+        getModelInfo: (id) => resolveModelInfo(id),
+        vertexAccessToken: async () => "",
+        registerClaudeObserver() {},
+    };
+    const finished = (async () => {
+        const response = await requestChatDataMain({ ...prompt(), useStreaming, tools: [ROLL_DICE] }, "model", ctx);
+        if (response.type === "streaming") return collectStreamingText(response.result);
+        expect(response.type).toBe("success");
+        return response.result;
+    })();
+    return { bodies, usage, alerts, finished };
+}
+
+/** One provider answer that asks for `calls`, in the requested transport. */
+const toolRound = (useStreaming: boolean, calls: Record<string, unknown>[]) =>
+    useStreaming
+        ? sse([{ choices: [{ delta: { tool_calls: calls.map((call, index) => ({ index, ...call })) } }] }, "[DONE]"])
+        : chat("", { tool_calls: calls });
+const textRound = (useStreaming: boolean, text: string) =>
+    useStreaming ? sse([{ choices: [{ delta: { content: text } }] }, "[DONE]"]) : chat(text);
 
 describe("OpenAI Chat permanent vs retryable failure classification", () => {
     const cases = [
@@ -200,6 +278,100 @@ describe("OpenAI Chat literal markers and empty arguments", () => {
             expect(records).toMatchObject([{ call: { arg: "{}" } }]);
         },
     );
+});
+
+describe.each([
+    { mode: "buffered", useStreaming: false },
+    { mode: "streaming", useStreaming: true },
+])("OpenAI Chat tool loop ($mode)", ({ useStreaming }) => {
+    const roll = (id: string | undefined, sides: number) => ({
+        ...(id ? { id } : {}),
+        type: "function",
+        function: { name: "rollDice", arguments: JSON.stringify({ sides }) },
+    });
+
+    it.each([
+        { failure: "an aborted request", round: 1 },
+        { failure: "an aborted request", round: 2 },
+        { failure: "an ended Lua run", round: 1 },
+        { failure: "an ended Lua run", round: 2 },
+    ])("stops on $failure in tool round $round", async ({ failure, round }) => {
+        const controller = new AbortController();
+        // A job aborts with its own reason, which need not be named AbortError.
+        const error = failure === "an ended Lua run" ? new LuaRunEndedError() : new Error("The job ended");
+        let runs = 0;
+        const { bodies, alerts, finished } = chatRequest({
+            useStreaming,
+            signal: controller.signal,
+            upstream: (index) =>
+                index < round ? toolRound(useStreaming, [roll(`call-${index}`, 6)]) : textRound(useStreaming, "done"),
+            call: async () => {
+                if (++runs < round) return [{ type: "text", text: "4" }];
+                if (failure === "an aborted request") controller.abort(error);
+                throw error;
+            },
+        });
+        await expect(finished).rejects.toBe(error);
+        expect(runs).toBe(round);
+        expect(bodies).toHaveLength(round);
+        expect(alerts).toEqual([]);
+    });
+
+    it("answers the model with a tool's own error", async () => {
+        const { bodies, finished } = chatRequest({
+            useStreaming,
+            upstream: (index) =>
+                index === 0 ? toolRound(useStreaming, [roll("call-1", 6)]) : textRound(useStreaming, "done"),
+            call: async () => {
+                throw new Error("dice jammed");
+            },
+        });
+        expect(await finished).toContain("done");
+        expect(bodies).toHaveLength(2);
+        expect(bodies[1].messages.at(-1)).toEqual({
+            role: "tool",
+            tool_call_id: "call-1",
+            content: expect.stringContaining("dice jammed"),
+        });
+    });
+
+    it("answers every call under one id, also calls without an id and malformed ones", async () => {
+        const malformed = "Tool call failed: malformed tool call payload";
+        const requested = [
+            { call: roll(undefined, 6), content: "4" },
+            { call: { id: "nameless", type: "function", function: { arguments: "{}" } }, content: malformed },
+            { call: roll("provided", 8), content: "4" },
+            { call: roll(undefined, 20), content: "4" },
+            // A streamed call without arguments is a parameterless call.
+            ...(useStreaming
+                ? []
+                : [{ call: { id: "argless", type: "function", function: { name: "rollDice" } }, content: malformed }]),
+        ];
+        let sends = 0;
+        const { calls, toolCalls } = await run({
+            settings: { providers: { useStreaming } },
+            arg: { ...prompt(), useStreaming },
+            tools: [ROLL_DICE],
+            toolAnswer: [{ type: "text", text: "4" }],
+            upstream: () =>
+                ++sends === 1
+                    ? toolRound(
+                          useStreaming,
+                          requested.map(({ call }) => call),
+                      )
+                    : textRound(useStreaming, "done"),
+        });
+        expect(toolCalls).toEqual([6, 8, 20].map((sides) => ({ name: "rollDice", args: { sides } })));
+        expect(calls).toHaveLength(2);
+        const { messages } = calls[1].body as { messages: any[] };
+        const assistant = messages.findIndex((message) => message.tool_calls);
+        const ids: string[] = messages[assistant].tool_calls.map((call: { id: string }) => call.id);
+        expect(ids).toEqual(requested.map(({ call }) => ("id" in call ? call.id : expect.stringMatching(/./))));
+        expect(new Set(ids).size).toBe(requested.length);
+        expect(messages.slice(assistant + 1)).toEqual(
+            requested.map(({ content }, index) => ({ role: "tool", tool_call_id: ids[index], content })),
+        );
+    });
 });
 
 describe.each([
@@ -691,6 +863,54 @@ describe("OpenRouter Chat cache_control translation", () => {
 });
 
 describe("OpenAI Chat streaming usage", () => {
+    /** Chunks that each carry the cumulative usage so far, as `continuous_usage_stats` sends them. */
+    const counted = (prompt_tokens: number, deltas: Record<string, unknown>[]) =>
+        deltas.map((delta, index) => ({
+            choices: [{ delta }],
+            usage: {
+                prompt_tokens,
+                completion_tokens: index + 1,
+                total_tokens: prompt_tokens + index + 1,
+                cost: (index + 1) / 4,
+            },
+        }));
+    const text = ["a", "b", "c"].map((content) => ({ content }));
+
+    it.each([
+        { ending: "[DONE]", frames: ["[DONE]"], error: null },
+        { ending: "plain EOF", frames: [], error: null },
+        { ending: "a provider error", frames: [{ error: { message: "upstream broke" } }], error: "upstream broke" },
+    ])("reports the last cumulative usage once when the stream ends with $ending", async ({ frames, error }) => {
+        const { usage, finished } = chatRequest({
+            useStreaming: true,
+            upstream: () => sse([...counted(10, text), ...frames]),
+        });
+        if (error) await expect(finished).rejects.toThrow(error);
+        else expect(await finished).toBe("abc");
+        expect(usage).toMatchObject([
+            { inputTokens: 10, outputTokens: 3, totalTokens: 13, calls: 1, providerCostUsd: 0.75 },
+        ]);
+    });
+
+    it("reports usage once for a tool call and once for its follow-up", async () => {
+        const call = { id: "call-1", type: "function", function: { name: "rollDice", arguments: '{"sides":6}' } };
+        const { usage, finished } = chatRequest({
+            useStreaming: true,
+            upstream: (index) =>
+                sse([
+                    ...(index === 0
+                        ? counted(10, [{ content: "Rolling." }, { tool_calls: [{ index: 0, ...call }] }])
+                        : counted(20, text)),
+                    "[DONE]",
+                ]),
+        });
+        expect(await finished).toContain("abc");
+        expect(usage).toMatchObject([
+            { inputTokens: 10, outputTokens: 2 },
+            { inputTokens: 20, outputTokens: 3 },
+        ]);
+    });
+
     it("requests stream_options.include_usage on supported routes, preserves other options, and captures usage-only chunks", async () => {
         const recorded = await run({
             settings: {

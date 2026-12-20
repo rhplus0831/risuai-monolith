@@ -148,6 +148,8 @@ export async function getGeneralJSONSchema(ctx: SchemaContext, schema?: string, 
     const db = ctx.db;
 
     function process(data: any) {
+        // `null` is a legal schema value (`default`, `const`, `examples`), and a whole schema can be `true`.
+        if (data === null || typeof data !== "object") return data;
         const keys = Object.keys(data);
         for (const key of keys) {
             if (excludes.includes(key)) {

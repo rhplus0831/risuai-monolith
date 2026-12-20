@@ -38,7 +38,8 @@ import {
  * parser read text and thinking only, so its tool calls would be dropped.
  *
  * Unlike the shared HTTP prefix in `server/src/llm/messages.ts`, HTTP failures here carry provider text/JSON directly.
- * Buffered Messages failures containing "overload" set `failByServerError`; once tools execute in a buffered run,
+ * HTTP 529 and failures containing "overload" set `failByServerError`, and permanent failures set `noRetry`, on every
+ * route (buffered, streaming handshake, batch submission, Bedrock); once tools execute in a buffered run,
  * follow-up fetches retry transient failures inside the adapter with `toolRetryDelay` backoff and return `noRetry: true`
  * on permanent error, abort, or exhaustion so outer retry loops do not re-run executed tools. SSE error events append
  * a redacted `Error:` message to the answer. Batch errored/expired results error their stream, while polling exceptions
@@ -485,25 +486,11 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             chatId: arg.chatId,
         });
 
-        if (!res.ok) {
-            return {
-                type: "fail",
-                result: JSON.stringify(res.data),
-            };
+        const fail = claudeBufferedFailure(res);
+        if (fail) {
+            return fail;
         }
-        if (res.data.error) {
-            return {
-                type: "fail",
-                result: JSON.stringify(res.data.error),
-            };
-        }
-        const contents = res?.data?.content;
-        if (!contents || contents.length === 0) {
-            return {
-                type: "fail",
-                result: JSON.stringify(res.data),
-            };
-        }
+        const contents = res.data.content;
         let resText = "";
         let thinking = false;
         for (const content of contents) {
@@ -656,10 +643,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
                 chatId: arg.chatId,
                 status: resp.status,
             });
-            return {
-                type: "fail",
-                result: responseText,
-            };
+            return claudeFailure(responseText, responseText, resp.status);
         }
 
         let r: any;
@@ -978,25 +962,23 @@ type ClaudeFailResponse = {
     failByServerError?: boolean;
 };
 
-/** Classify an Anthropic buffered response failure and propagate provider permanence and overload flags. */
+/** Build a failure with its provider permanence and overload flags. HTTP 529 is an overload whatever the body says. */
+function claudeFailure(result: string, data: unknown, status: number): ClaudeFailResponse {
+    return {
+        type: "fail",
+        result,
+        failByServerError: status === 529 || result?.toLocaleLowerCase()?.includes("overload"),
+        ...providerFailureOptions(data, status),
+    };
+}
+
+/** Classify an Anthropic buffered response: an HTTP failure, an error body, or an answer without content. */
 function claudeBufferedFailure(res: BufferedFetchResult): ClaudeFailResponse | null {
     if (!res.ok) {
-        const stringlified = JSON.stringify(res.data);
-        return {
-            type: "fail",
-            result: stringlified,
-            failByServerError: stringlified?.toLocaleLowerCase()?.includes("overload"),
-            ...providerFailureOptions(res.data, res.status),
-        };
+        return claudeFailure(JSON.stringify(res.data), res.data, res.status);
     }
     if (res.data?.error) {
-        const stringlified = JSON.stringify(res.data.error);
-        return {
-            type: "fail",
-            result: stringlified,
-            failByServerError: stringlified?.toLocaleLowerCase()?.includes("overload"),
-            ...providerFailureOptions(res.data, res.status),
-        };
+        return claudeFailure(JSON.stringify(res.data.error), res.data, res.status);
     }
     const contents = res?.data?.content;
     if (!Array.isArray(contents) || contents.length === 0) {
@@ -1041,10 +1023,8 @@ async function requestClaudeHTTP(
         });
 
         if (res.status !== 200) {
-            return {
-                type: "fail",
-                result: await textifyReadableStream(res.body!),
-            };
+            const responseText = await textifyReadableStream(res.body!);
+            return claudeFailure(responseText, responseText, res.status);
         }
         /**
          * The Anthropic stream parser's line reader, one per response body. Each `data:` event is applied once and a

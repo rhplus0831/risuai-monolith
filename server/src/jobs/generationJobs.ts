@@ -127,6 +127,13 @@ const JOB_HEARTBEAT_MS = 15_000;
  * server memory without limit. An over-cap socket is terminated and recovers by reconnecting and hydrating.
  */
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+/**
+ * The largest message a job socket accepts. It is not lower because the tab answers `bodyIntercepter`
+ * and `replacerbeforeRequest` over this socket with the whole request body or prompt, inline base64
+ * media included, and one inlay file alone may be 32 MiB (about 43 MiB as base64). A smaller limit
+ * would close the socket on such an answer, and the tab sends its cached answer again on every reconnect.
+ */
+const MAX_JOB_SOCKET_PAYLOAD_BYTES = 100 * 1024 * 1024;
 /** Most records a job remembers for re-sending on attach. */
 const MAX_TRACKED_REFS = 256;
 
@@ -1194,7 +1201,7 @@ export function createGenerationJobs(options: {
     };
     /** Chat → its running job. */
     const chatSlots = new Map<string, string>();
-    const wsServer = new WebSocketServer({ noServer: true });
+    const wsServer = new WebSocketServer({ noServer: true, maxPayload: MAX_JOB_SOCKET_PAYLOAD_BYTES });
     let closed = false;
     let disposed = false;
     let maintenancePending = 0;
@@ -1322,7 +1329,8 @@ export function createGenerationJobs(options: {
         text = JSON.stringify(event),
         bytes = Buffer.byteLength(text),
     ): boolean {
-        const taken = sendSocket(job, ws, text, bytes);
+        // A record can exceed the cap by itself; stage, retry and reply events stay ordinary frames.
+        const taken = sendSocket(job, ws, text, bytes, event.type === "resource");
         if (taken && event.type === "resource") {
             let records = job.sentRecords.get(ws);
             if (!records) job.sentRecords.set(ws, (records = new Map()));
@@ -1359,9 +1367,9 @@ export function createGenerationJobs(options: {
     }
 
     /**
-     * An empty queue can take one oversized chat snapshot. Until its write completes,
-     * count the subsequent frames against the normal limit separately: bufferedAmount
-     * includes the snapshot itself. Never grant a second exception while one is pending.
+     * An empty queue can take one oversized snapshot: a chat or window, or any other record. Until
+     * its write completes, count the subsequent frames against the normal limit separately:
+     * bufferedAmount includes the snapshot itself. Never grant a second exception while one is pending.
      */
     const bytesAfterSnapshot = new WeakMap<WebSocket, number>();
     function sendSocket(

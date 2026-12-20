@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type { RequestContext } from "../llm/context.ts";
 import { __testResponsesAPI, requestOpenAIResponseAPI } from "../llm/openAI/responses.ts";
-import { requestChatDataOuter } from "../llm/outer.ts";
+import { collectStreamingText, requestChatDataOuter } from "../llm/outer.ts";
 import { createRedactor } from "../llm/redact.ts";
 import type { RequestDataArgumentExtended } from "../llm/request.ts";
 import type { RequestDb } from "../llm/settings.ts";
 import { ProviderResponseError } from "../llm/shared.ts";
+import { LuaRunEndedError } from "../lua/runEnded.ts";
 import { createAdapterRuns, json, prompt, sse } from "./llmProviderAdaptersHarness.ts";
 
 // The OpenAI Responses adapter (`server/src/llm/openAI/responses.ts`) at the helper level, through
@@ -990,6 +991,72 @@ describe("OpenAI Responses API helpers", () => {
             },
         ]);
         expect(followupBody.input.find((item: any) => item.type === "function_call")).not.toHaveProperty("id");
+    });
+
+    describe.each([
+        { mode: "buffered", useStreaming: false },
+        { mode: "streaming", useStreaming: true },
+    ])("tool loop ($mode)", ({ useStreaming }) => {
+        /** The provider asks for one lookup in each of the first `rounds` answers, then replies "done". */
+        const request = (rounds: number, signal = ctx.signal) => {
+            let sends = 0;
+            const answer = () => {
+                const id = ++sends;
+                return id > rounds
+                    ? { output_text: "done" }
+                    : { output: [{ type: "function_call", call_id: `call-${id}`, name: "lookup", arguments: "{}" }] };
+            };
+            transport.fetchBuffered.mockImplementation(async () => ({ ok: true, status: 200, data: answer() }));
+            transport.fetchStream.mockImplementation(async () =>
+                streamResponse([`data: ${JSON.stringify({ type: "response.completed", response: answer() })}\n\n`]),
+            );
+            const alertError = vi.fn();
+            const finished = (async () => {
+                const response = await requestOpenAIResponseAPI(
+                    baseArg({
+                        ctx: { ...ctx, signal, alertError },
+                        useStreaming,
+                        tools: [{ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } }],
+                    }),
+                );
+                return response.type === "streaming" ? collectStreamingText(response.result) : response.result;
+            })();
+            return { alertError, finished, send: useStreaming ? transport.fetchStream : transport.fetchBuffered };
+        };
+
+        it.each([
+            { failure: "an aborted request", round: 1 },
+            { failure: "an aborted request", round: 2 },
+            { failure: "an ended Lua run", round: 1 },
+            { failure: "an ended Lua run", round: 2 },
+        ])("stops on $failure in tool round $round", async ({ failure, round }) => {
+            const controller = new AbortController();
+            // A job aborts with its own reason, which need not be named AbortError.
+            const error = failure === "an ended Lua run" ? new LuaRunEndedError() : new Error("The job ended");
+            if (round === 2) tools.call.mockResolvedValueOnce([{ type: "text", text: "found" }]);
+            tools.call.mockImplementation(async () => {
+                if (failure === "an aborted request") controller.abort(error);
+                throw error;
+            });
+            const { alertError, finished, send } = request(round, controller.signal);
+            await expect(finished).rejects.toBe(error);
+            expect(tools.call).toHaveBeenCalledTimes(round);
+            expect(send).toHaveBeenCalledTimes(round);
+            expect(alertError).not.toHaveBeenCalled();
+        });
+
+        it("answers the model with a tool's own error", async () => {
+            tools.call.mockRejectedValue(new Error("index offline"));
+            const { finished, send } = request(1);
+            expect(await finished).toContain("done");
+            expect(send).toHaveBeenCalledTimes(2);
+            const { body } = send.mock.calls[1][1];
+            expect((typeof body === "string" ? JSON.parse(body) : body).input.at(-1)).toEqual({
+                type: "function_call_output",
+                call_id: "call-1",
+                output: expect.stringContaining("index offline"),
+            });
+        });
     });
 
     it("applies global additional parameters to direct OpenAI and NanoGPT Responses while preserving opt-out and custom isolation", async () => {

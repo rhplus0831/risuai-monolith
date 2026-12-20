@@ -61,6 +61,28 @@ it.each([
     },
 );
 
+it("sends a raw JSON Schema with its null values intact", async () => {
+    const answer = { type: ["string", "null"], default: null, examples: [null] };
+    const none = { const: null };
+    const { calls, result } = await run({
+        settings: {
+            preset: {
+                aiModel: "gemini-2.5-flash",
+                jsonSchemaEnabled: true,
+                jsonSchema: JSON.stringify({ type: "object", properties: { answer, none } }),
+            },
+        },
+        arg: prompt(),
+        upstream: () => json(done),
+    });
+    expect(result).toMatchObject({ type: "success", result: "Done" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toHaveProperty("generation_config.response_schema", {
+        type: "object",
+        properties: { answer, none },
+    });
+});
+
 describe.each([
     { aiModel: "gemini-2.5-flash", host: "generativelanguage.googleapis.com" },
     { aiModel: "gemini-2.5-flash-vertex", host: "us-central1-aiplatform.googleapis.com" },

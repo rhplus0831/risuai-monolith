@@ -1,5 +1,6 @@
 // Port of the former `src/ts/process/request/openAI/requests.ts`: the client's database, fetch helpers, alert,
 // tokenizer, tool seam, and CBS parser are the request context's (`arg.ctx`).
+import { randomUUID } from "node:crypto";
 import { toolInputJson } from "../toolHistory.ts";
 import { messages as language } from "../messages.ts";
 import { LLMFlags, LLMFormat, LLMProvider } from "../../../../shared/llm.ts";
@@ -56,6 +57,7 @@ import {
  * retryable non-200 or aborted follow-ups alert and retain the accumulated answer, as do exhausted buffered
  * follow-ups. Permanent failures propagate without another send. Body read failures reject the stream;
  * handshake transport failures return a retryable failure, and malformed legacy success payloads propagate.
+ * An abort or an ended Lua run during a tool call stops the loop by throwing.
  */
 
 export { requestOpenAIResponseAPI } from "./responses.ts";
@@ -81,11 +83,26 @@ function isOpenRouterURL(url: string): boolean {
     }
 }
 
-/** Provider deltas for parameterless calls can end with an empty string. Replay valid JSON on every follow-up. */
-function normalizeEmptyToolArguments(calls: ToolCall[]): void {
+/**
+ * Runs before the calls enter the history. A call the provider sent without an id gets one, so the assistant
+ * message, its tool message, and a remembered record all name the same call. Provider deltas for parameterless
+ * calls can end with an empty string. Replay valid JSON on every follow-up.
+ */
+function normalizeToolCalls(calls: ToolCall[]): void {
     for (const call of calls) {
+        if (!call.id) call.id = randomUUID();
         if (call.function?.arguments === "") call.function.arguments = "{}";
     }
+}
+
+/** A tool's own error is an answer for the model. A cancelled request or an ended Lua run must stop the loop. */
+function stopsToolLoop(error: unknown, arg: RequestDataArgumentExtended): boolean {
+    return (
+        arg.ctx.signal.aborted ||
+        !!arg.abortSignal?.aborted ||
+        hasNoRetry(error) ||
+        (error as { name?: string })?.name === "AbortError"
+    );
 }
 
 function sanitizeChatCachePoints(messages: any, openrouter: boolean): void {
@@ -801,7 +818,8 @@ export async function requestOpenAI(
  * Sends a prepared buffered Chat/Completions body and reads text, reasoning, JSON extraction, or multiple choices.
  * Tool responses append to `body.messages` and recurse, retrying failed follow-ups up to `db.requestRetrys` times;
  * exhausted retryable follow-ups alert and return the preceding round's text/remembered markers as a success.
- * Permanent failures stop the entire continuation immediately.
+ * Permanent failures stop the entire continuation immediately. An abort or an ended Lua run during a tool
+ * call throws through every round.
  * Malformed successful payloads return `fail` with the HTTP error prefix from server/src/llm/messages.ts.
  */
 export async function requestHTTPOpenAI(
@@ -876,7 +894,7 @@ export async function requestHTTPOpenAI(
 
             if (dat.choices?.[0]?.message?.tool_calls && dat.choices[0].message.tool_calls.length > 0) {
                 const toolCalls = dat.choices[0].message.tool_calls as ToolCall[];
-                normalizeEmptyToolArguments(toolCalls);
+                normalizeToolCalls(toolCalls);
 
                 const messages = body.messages as OpenAIChatExtra[];
 
@@ -897,6 +915,11 @@ export async function requestHTTPOpenAI(
                         toolCall.function.arguments === undefined ||
                         toolCall.function.arguments === null
                     ) {
+                        messages.push({
+                            role: "tool",
+                            content: "Tool call failed: malformed tool call payload",
+                            tool_call_id: toolCall.id,
+                        });
                         continue;
                     }
                     try {
@@ -938,7 +961,7 @@ export async function requestHTTPOpenAI(
                             }
                         }
                     } catch (error) {
-                        if (hasNoRetry(error)) throw error;
+                        if (stopsToolLoop(error, arg)) throw error;
                         messages.push({
                             role: "tool",
                             content: "Tool call failed with error: " + error,
@@ -1024,6 +1047,8 @@ export async function requestHTTPOpenAI(
             if (hasNoRetry(error)) {
                 return { type: "fail", result: error instanceof Error ? error.message : String(error), noRetry: true };
             }
+            // As an ordinary failure, an abort during a tool call would be retried by the enclosing tool round.
+            if (stopsToolLoop(error, arg)) throw error;
             return {
                 type: "fail",
                 result: language.errors.httpError + `${JSON.stringify(dat)}`,
@@ -1152,7 +1177,9 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
  * applied once; a malformed line is skipped on its own, and `[DONE]` ends the parse. Content (per choice index with
  * `multiGen`, else at key `"0"`), reasoning, and tool argument deltas are concatenated, and at most one cumulative
  * `StreamResponseChunk` snapshot is emitted per read that applied an event (the flush emits one if none was). Tool
- * calls (`__tool_calls`) ride on every snapshot, so they survive to the final one.
+ * calls (`__tool_calls`) ride on every snapshot, so they survive to the final one. Every chunk may carry a cumulative
+ * `usage` and the consumer sums reports, so only the last one is reported, once: at EOF (also after `[DONE]`) or
+ * before a provider error event fails the stream.
  */
 function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8Array, StreamResponseChunk> {
     const lines = new SseLines();
@@ -1169,9 +1196,15 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
     let reasoningFromStructured = false;
     let done = false;
     let emitted = false;
+    let latestUsage: ReturnType<typeof parseOpenAIUsage> = null;
     const db = arg.ctx.db;
     // Retain only the latest selection per choice in this round. Usage, finish and [DONE] repeat the answer.
     let selections: Map<string, { source: string; value: string }> | undefined;
+
+    const reportLatestUsage = () => {
+        if (latestUsage) arg.ctx.reportUsage?.(latestUsage);
+        latestUsage = null;
+    };
 
     const applyLines = (completeLines: string[]) => {
         let applied = false;
@@ -1201,8 +1234,7 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
                 }
                 if (event.usage && typeof event.usage === "object") {
                     readed["__usage"] = JSON.stringify(event.usage);
-                    const parsedUsage = parseOpenAIUsage(event.usage);
-                    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+                    latestUsage = parseOpenAIUsage(event.usage) ?? latestUsage;
                 }
                 for (const choice of event.choices ?? []) {
                     const delta = choice.delta;
@@ -1235,7 +1267,10 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
                 // A malformed data line must not hide the following events.
             }
         }
-        if (failure) throw failure;
+        if (failure) {
+            reportLatestUsage();
+            throw failure;
+        }
         return applied;
     };
 
@@ -1285,7 +1320,9 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
             }
         },
         async flush(control) {
-            if (!done && (applyLines(lines.end()) || !emitted)) {
+            const pending = !done && (applyLines(lines.end()) || !emitted);
+            reportLatestUsage();
+            if (pending) {
                 await emit(control);
             }
         },
@@ -1328,7 +1365,7 @@ function wrapToolStream(
                 if (done) {
                     const toolCalls = Object.values(JSON.parse(__tool_calls || "{}") || {}) as ToolCall[];
                     if (toolCalls && toolCalls.length > 0) {
-                        normalizeEmptyToolArguments(toolCalls);
+                        normalizeToolCalls(toolCalls);
                         const messages = body.messages as OpenAIChatExtra[];
                         let assistantContent = answer;
                         let assistantReasoningContent = "";
@@ -1369,6 +1406,11 @@ function wrapToolStream(
                         for (const toolCall of toolCalls) {
                             arg.ctx.tools.attempt?.();
                             if (!toolCall.function?.name) {
+                                messages.push({
+                                    role: "tool",
+                                    content: "Tool call failed: malformed tool call payload",
+                                    tool_call_id: toolCall.id,
+                                });
                                 continue;
                             }
                             try {
@@ -1412,7 +1454,7 @@ function wrapToolStream(
                                     }
                                 }
                             } catch (error) {
-                                if (hasNoRetry(error)) throw error;
+                                if (stopsToolLoop(error, arg)) throw error;
                                 messages.push({
                                     role: "tool",
                                     content: "Tool call failed with error: " + error,

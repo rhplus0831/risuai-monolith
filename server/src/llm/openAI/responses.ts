@@ -572,7 +572,15 @@ async function appendResponsesToolOutputs(
                 }
             }
         } catch (error) {
-            if (hasNoRetry(error)) throw error;
+            // A tool's own error is an answer. A cancelled request or an ended Lua run must stop the loop.
+            if (
+                arg.ctx.signal.aborted ||
+                arg.abortSignal?.aborted ||
+                hasNoRetry(error) ||
+                (error as { name?: string })?.name === "AbortError"
+            ) {
+                throw error;
+            }
             output = "Tool call failed with error: " + error;
         }
         input.push({
