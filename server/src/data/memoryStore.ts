@@ -1376,6 +1376,8 @@ export function createMemoryTables(
     const maxRunReceipts = options.maxRunReceipts ?? 500;
     if (!Number.isSafeInteger(maxRunReceipts) || maxRunReceipts < 0) throw new Error("Invalid memory receipt limit");
     const selectChat = db.prepare("SELECT seq FROM chats WHERE characterId = ? AND id = ?");
+    // A trashed chat accepts no auxiliary run; reads, export and page trash still find it through selectChat.
+    const selectActiveChat = db.prepare("SELECT seq FROM chats WHERE characterId = ? AND id = ? AND trashedAt IS NULL");
     const selectState = db.prepare(
         "SELECT revision, adoptionDeclined, heldCandidates FROM memory_state WHERE chatSeq = ?",
     );
@@ -2067,7 +2069,10 @@ export function createMemoryTables(
             return removed;
         },
 
-        /** Adds a settled auxiliary run without moving an existing memory revision. */
+        /**
+         * Adds a settled auxiliary run without moving an existing memory revision. A missing or trashed
+         * chat is a conflict without a revision: Chat Trash closes the chat to ordinary writes.
+         */
         appendRun(characterId: string, chatId: string, run: MemoryRun): void {
             const { text, stored } = serialize(run);
             const row = checkMemoryRow("runs", "runs", text, memoryRowClaims(), 0);
@@ -2078,7 +2083,7 @@ export function createMemoryTables(
             if (saved.input !== undefined || saved.patchInput !== undefined) {
                 throw new ResourceValidationError("Auxiliary memory runs cannot retain prompts");
             }
-            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            const chat = selectActiveChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) throw new ResourceConflictError(null);
             if (selectRun.get(chat.seq) || live.tables.runs.selectRecord.get(chat.seq, row[0])) {
                 throw new ResourceConflictError(tokens.token(chat.seq, revisionOf(chat.seq)));

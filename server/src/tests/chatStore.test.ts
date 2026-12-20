@@ -348,6 +348,23 @@ describe("atomicity and cascades", () => {
         expect(messageIds(store, "k")).toEqual(["b", "c"]);
     });
 
+    it("reads recent messages of an active chat, none while it is in the trash, and the same ones after restore", () => {
+        const store = memoryStore();
+        seed(store);
+        // The last active chat cannot be trashed.
+        store.applyChanges({ chats: [group("k2", null, [{ op: "create", chat: { message: [m("x")] } as never }])] });
+        const recent = () => store.readRecentMessages("c", "k", 2, 1);
+        const changeTrash = (action: "trash" | "restore") => {
+            const target = { characterId: "c", chatId: "k", revision: chat(store, "k")!.revision };
+            expect(store.changeChatTrash(action, target, store.epoch(), () => false)).not.toHaveProperty("error");
+        };
+        expect(recent()).toEqual([m("a", "A"), m("b", "B")]);
+        changeTrash("trash");
+        expect(recent()).toBeNull();
+        changeTrash("restore");
+        expect(recent()).toEqual([m("a", "A"), m("b", "B")]);
+    });
+
     it("deletes a character's chats, messages, and order with the character, through delete and through a batch", () => {
         const store = memoryStore();
         const tokens = seed(store);

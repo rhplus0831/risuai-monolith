@@ -32,7 +32,8 @@ import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
 
 /**
  * Makes display chapters from older Timeline events, or remakes a chapter from its surviving
- * members. Each attempt reads one ordered set of events and logs its outcome and token usage.
+ * members. Each attempt reads one ordered set of events and logs its outcome and token usage,
+ * unless the chat was trashed or deleted meanwhile: that attempt was cancelled and leaves no run.
  * The caller's guard checks cancellation, maintenance, epoch and chat source generation before
  * requests and writes. One process owns the database and its store calls are synchronous, so no
  * writer lease is needed: nothing can write between checking the current ids and marks and saving
@@ -40,7 +41,7 @@ import { writerHostDeps, writerLanguage, writerSettings } from "./writer.ts";
  * Earlier chapters stay committed if a host failure ends the call. Stale chapters wait for explicit removal or remake.
  */
 
-type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource" | "chatRevision">;
+type ChapterStore = Pick<ResourceStore, "memory" | "readChatSource" | "chatRevision" | "chatTrashState">;
 type ChapterCall = Pick<MemoryTaskBase, "chatRef" | "epoch" | "tokenPolicy"> & {
     store: ChapterStore;
     scope: JobScope;
@@ -192,7 +193,11 @@ async function attemptChapter(
             error,
         });
         try {
-            store.memory.appendRun(chatRef.chaId, chatRef.chatId, epoch, run);
+            // Trashing or deleting the chat cancels the attempt: no run to log, and no failed log entry.
+            // Read inside this try: a closed store throws here, which must not replace the attempt's error.
+            if (store.chatTrashState(chatRef.chaId, chatRef.chatId)?.trashedAt === null) {
+                store.memory.appendRun(chatRef.chaId, chatRef.chatId, epoch, run);
+            }
         } catch (error) {
             if (arg.usageLog) arg.usageLog.failures++;
             console.warn("Could not append chapter run", {

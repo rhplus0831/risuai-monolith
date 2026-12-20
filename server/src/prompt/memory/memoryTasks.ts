@@ -1216,6 +1216,7 @@ export function createMemoryTasks(deps: {
                 task.ended ||
                 closed ||
                 !inputCurrent(input) ||
+                store.chatTrashState(input.chatRef.chaId, input.chatRef.chatId)?.trashedAt != null ||
                 current?.memoryEnabled === false ||
                 storedAlgorithm(input, current) !== STRUCTURED_MEMORY_ALGORITHM
             ) {

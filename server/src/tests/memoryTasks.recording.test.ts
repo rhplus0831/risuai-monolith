@@ -1,7 +1,7 @@
 // @vitest-environment node
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import { type MemoryPage, STRUCTURED_MEMORY_LIMITS as LIMITS } from "../../../shared/structuredMemory.ts";
@@ -14,6 +14,7 @@ import { messageSourceHash } from "../data/memoryStore.ts";
 import { HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTasks, type MemoryTaskEvent, type StructuredMemoryWriter } from "../prompt/memory/memoryTasks.ts";
 import { measureInputBreakdown } from "../prompt/memory/structured/usage.ts";
+import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     PROXY_KEY,
@@ -414,14 +415,12 @@ describe("structured memory tasks", () => {
         expect(t.provider.requests).toHaveLength(2);
     });
 
-    it.each([
-        { change: "the memory switch is turned off", set: { memoryEnabled: false } },
-        { change: "the memory mode changes", set: { memoryMode: "hypaV3" as const } },
-    ])("keeps a finished recording and skips the automatic chapter when $change", async ({ set }) => {
+    /** The oldest events can form a chapter after the newest ten are set aside. */
+    const chapterHarness = (options: HarnessOptions = {}) => {
         const t = structuredHarness({
+            ...options,
             hypaSettings: { structured: { chapterAuto: true, eventsPerGroup: 3 } },
         });
-        // The oldest events can form a chapter after the newest ten are set aside.
         const messages = Array.from({ length: 15 }, (_, i) => m(`old-${i}`, `Earlier turn ${i}`, "char"));
         t.write("k1", [{ op: "append", anchor: { start: true }, messages }]);
         writeMemory(t.store, "c", "k1", {
@@ -429,6 +428,14 @@ describe("structured memory tasks", () => {
                 event(`e${index}`, [{ messageId: message.chatId!, index, hash: messageSourceHash(message) }]),
             ),
         });
+        return t;
+    };
+
+    it.each([
+        { change: "the memory switch is turned off", set: { memoryEnabled: false } },
+        { change: "the memory mode changes", set: { memoryMode: "hypaV3" as const } },
+    ])("keeps a finished recording and skips the automatic chapter when $change", async ({ set }) => {
+        const t = chapterHarness();
         t.service.onStatus(({ status }) => {
             if (status.state === "running" && status.done === 1) t.write("k1", [{ op: "meta", set }]);
         });
@@ -438,6 +445,53 @@ describe("structured memory tasks", () => {
         expect(runRecord(t)).toMatchObject({ result: "recorded" });
         expect(t.provider.requests).toHaveLength(1);
         expect(t.store.memory.chapters.list("c", "k1")).toMatchObject({ chapters: [] });
+    });
+
+    it.each([
+        {
+            outcome: "a trashed chat logs no run",
+            end: (t: Harness) => {
+                const target = { characterId: "c", chatId: "k1", revision: t.revision("k1")! };
+                const answer = t.store.changeChatTrash("trash", target, t.store.epoch(), () => false);
+                expect(answer).not.toHaveProperty("error");
+            },
+            runs: ["writer"],
+            writes: 0,
+        },
+        {
+            outcome: "a trashed and permanently deleted chat logs no run",
+            end: (t: Harness) => void deleteChatThroughTrash(t.store, "c", "k1"),
+            runs: undefined,
+            writes: 0,
+        },
+        {
+            outcome: "an active chat logs a failed run",
+            end: (t: Harness) => void t.service.cancel(ref("k1")),
+            runs: ["writer", "chapter"],
+            writes: 1,
+        },
+    ])("$outcome for an automatic chapter request cancelled in flight", async ({ end, runs, writes }) => {
+        const t = chapterHarness({ ignoreAbort: true });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        onTestFinished(() => warn.mockRestore());
+        const { request, terminal } = await beginAnalysis(t);
+        request.answer(JSON.stringify(analysis()));
+        const chapterRequest = await nextPatch(t, 1, terminal);
+        end(t);
+        const before = t.store.writeCount();
+        expect((await terminal).status).toMatchObject({ state: "cancelled", done: 1 });
+        // The task has ended, but the provider still holds the chapter attempt.
+        expect(chapterRequest.signal.aborted).toBe(true);
+        expect(t.service.aliveCount()).toBe(1);
+        chapterRequest.answer(JSON.stringify({ title: "Arrival", synopsis: "The crew reached the harbor." }));
+        await t.service.drain();
+
+        expect(t.service.aliveCount()).toBe(0);
+        const saved = t.store.memory.readContents("c", "k1");
+        expect(saved?.runs.map(({ kind }) => kind ?? "writer")).toEqual(runs);
+        if (runs?.includes("chapter")) expect(runRecord(t)).toMatchObject({ kind: "chapter", result: "failed" });
+        expect(t.store.writeCount()).toBe(before + writes);
+        expect(warn).not.toHaveBeenCalled();
     });
 
     it.each(["structuredMemory", "hypaV3"] as const)(

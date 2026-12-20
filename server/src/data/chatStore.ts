@@ -4256,10 +4256,13 @@ export function createChatTables(
             );
         },
 
-        /** A page counted from the newest message, returned in transcript order, even across position gaps. */
+        /**
+         * A page counted from the newest message, returned in transcript order, even across position gaps.
+         * Null for a missing or trashed chat: Chat Trash closes the history to tool reads.
+         */
         readRecentMessages(characterId: string, chatId: string, count: number, offset: number): Message[] | null {
-            const row = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq"> | undefined;
-            if (!row) return null;
+            const row = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq" | "trashedAt"> | undefined;
+            if (!row || row.trashedAt !== null) return null;
             const rows = selectRecentMessages.all(row.seq, Math.max(0, count), offset) as { data: string }[];
             return rows.reverse().map(({ data }) => readMessage(data));
         },

@@ -609,6 +609,18 @@ describe("internal:risuai on the server: reads", () => {
         expect(s.bindings.fatal()).toBeNull();
     });
 
+    it("refuses another character's history when the chat the tab names is in the trash", async () => {
+        const s = setup();
+        // The tab still shows `o2`; `o1` stays active.
+        const target = { characterId: "o", chatId: "o2", revision: s.store.chatRevision("o", "o2")! };
+        expect(s.store.changeChatTrash("trash", target, s.store.epoch(), () => false)).not.toHaveProperty("error");
+        expect(s.text(await s.tool("risu-get-chat-history", { id: "o" }))).toBe(
+            "Error: The character has no selected chat",
+        );
+        expect(s.log.callbacks).toHaveLength(1);
+        expect(s.bindings.fatal()).toBeNull();
+    });
+
     it("checks the character again after the tab answered: a group or a deleted one is refused, its history not read", async () => {
         const s = setup();
         s.hooks.callback = async () => {

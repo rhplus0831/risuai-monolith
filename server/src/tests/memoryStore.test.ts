@@ -1509,6 +1509,34 @@ it("refuses writer, pending, invalid, stale-epoch, missing-chat, and rebuild-hel
     expect(memoryRows(db)).toEqual(before);
 });
 
+it("refuses an auxiliary run for a trashed chat without adding or pruning receipts, and accepts it after restore", () => {
+    const { store, db } = fileStore();
+    seed(store);
+    // The last active chat cannot be trashed.
+    store.applyChanges({ chats: [group(null, [{ op: "create", chat }], "c", "other")] });
+    // At the receipt cap, one more run would evict the oldest.
+    write(store, contents(store).revision, {
+        runs: Array.from({ length: 500 }, (_, i) => auxiliaryRun(`aux-${i}`)),
+    });
+    const changeTrash = (action: "trash" | "restore") => {
+        const revision = store.chatRevision("c", "k")!;
+        const target = { characterId: "c", chatId: "k", revision };
+        expect(store.changeChatTrash(action, target, store.epoch(), () => false)).not.toHaveProperty("error");
+    };
+    changeTrash("trash");
+    const before = memoryRows(db);
+    const writes = store.writeCount();
+    expectConflict(() => store.memory.appendRun("c", "k", store.epoch(), auxiliaryRun("late")), null);
+    expect(memoryRows(db)).toEqual(before);
+    expect(store.writeCount()).toBe(writes);
+
+    changeTrash("restore");
+    store.memory.appendRun("c", "k", store.epoch(), auxiliaryRun("late"));
+    const ids = contents(store).runs.map(({ id }) => id);
+    expect(ids).toHaveLength(500);
+    expect([ids[0], ids.at(-1)]).toEqual(["aux-1", "late"]);
+});
+
 it("rolls back a new memory state and write count when appending the run fails", () => {
     const { store, db, file } = fileStore();
     seed(store);
