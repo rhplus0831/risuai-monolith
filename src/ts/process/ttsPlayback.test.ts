@@ -708,6 +708,35 @@ describe("sayTTS and stopTTS", () => {
         }
     });
 
+    it.each([
+        ["GPT-SoVITS", "a request that never reached the server", "gptsovits", "request"],
+        ["GPT-SoVITS", "the server's error body", "gptsovits", "body"],
+        ["Fish Speech", "a request that never reached the server", "fishspeech", "request"],
+        ["Fish Speech", "the server's error body", "fishspeech", "body"],
+    ] as const)("shows the failure text of %s for %s", async (_provider, _case, ttsMode, failure) => {
+        const text = "音声を生成できません: no GPU";
+        const bytes = new TextEncoder().encode(`before${text}after`);
+        // The response body is a view into a larger buffer.
+        const body = bytes.subarray("before".length, bytes.length - "after".length);
+        const speaker = character(ttsMode);
+        speaker.fishSpeechConfig = {
+            model: { _id: "voice", title: "Voice", description: "" },
+            chunk_length: 200,
+            normalize: false,
+        };
+        deps.globalFetch.mockResolvedValueOnce({
+            ok: false,
+            status: 400,
+            headers: {},
+            data: failure === "request" ? text : body,
+        });
+
+        await sayTTS(speaker, "Read this");
+
+        expect(deps.alert).toHaveBeenCalledExactlyOnceWith(`TTS Error: Error: ${text}`);
+        expect(sources).toHaveLength(0);
+    });
+
     it("shows the Hugging Face 502 response body without retrying", async () => {
         const speaker = character("huggingface");
         speaker.hfTTS = { language: "en", model: "test/speech-model" };

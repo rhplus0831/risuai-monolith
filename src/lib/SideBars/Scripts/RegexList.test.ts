@@ -2,7 +2,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import Sortable from "sortablejs";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 
 const io = vi.hoisted(() => ({ selectSingleFile: vi.fn<typeof import("src/ts/util").selectSingleFile>() }));
@@ -402,4 +402,51 @@ it("treats cancelling regex import as a no-op without writing or replacing the l
     expect(setValueSpy).not.toHaveBeenCalled();
     expect(activePreset.regex).toBe(initialRef);
     expect(activePreset.regex).toEqual([regex("p1")]);
+});
+
+describe("sorting again after a drop", () => {
+    const list = () => target.querySelector<HTMLElement>("[data-risu-idx]")!.parentElement!;
+    /** Drops the first row at the end, as SortableJS reports it. */
+    function dropFirstLast() {
+        const sortable = Sortable.get(list())!;
+        list().append(list().querySelector("[data-risu-idx]")!);
+        const dropped = sortable.options.onEnd!.call(
+            sortable,
+            {} as Sortable.SortableEvent,
+        ) as unknown as Promise<void>;
+        flushSync();
+        return dropped;
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        mountPreset([regex("first"), regex("second")]);
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("waits for a row opened right after the drop to close", async () => {
+        await Promise.all([dropFirstLast(), vi.advanceTimersByTimeAsync(1)]);
+        expect(activePreset.regex).toEqual([regex("second"), regex("first")]);
+        expect(Sortable.get(list())).toBeTruthy();
+
+        const dropped = dropFirstLast();
+        click("first");
+        await Promise.all([dropped, vi.advanceTimersByTimeAsync(1)]);
+        expect(activePreset.regex).toEqual([regex("first"), regex("second")]);
+        expect(target.querySelector("textarea")!.value).toBe("first");
+        expect(Sortable.get(list())).toBeFalsy();
+        click("first");
+        expect(Sortable.get(list())).toBeTruthy();
+    });
+
+    it("stops when the list was unmounted right after the drop", async () => {
+        const dropped = dropFirstLast();
+        await unmount(instance!);
+        instance = undefined;
+        const create = vi.spyOn(Sortable, "create");
+        await Promise.all([dropped, vi.advanceTimersByTimeAsync(1)]);
+        expect(create).not.toHaveBeenCalled();
+    });
 });

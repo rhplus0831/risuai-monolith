@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const io = vi.hoisted(() => ({ server: null as any }));
 vi.mock("src/ts/storage/serverAuth", async () =>
@@ -39,6 +39,7 @@ import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { bootMutations, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
+import { getVOICEVOXVoices } from "src/ts/process/tts";
 import CharConfig from "./CharConfig.svelte";
 
 let target: HTMLDivElement;
@@ -91,6 +92,48 @@ it("shows the Web Speech fallback when the browser has no speechSynthesis global
         selectedCharacter()!.ttsMode = "webspeech";
     });
     expect(target.textContent).toContain("Web Speech isn't supported");
+});
+
+describe("the VOICEVOX speaker list", () => {
+    const speaker = JSON.stringify([{ name: "Normal", id: "3" }]);
+
+    /** Opens the tab on a character with a stored speaker, and returns the speaker select once the voices settled. */
+    async function openWithStoredSpeaker() {
+        await unmount(instance);
+        selectedCharacter()!.voicevoxConfig.speaker = speaker;
+        instance = mount(CharConfig, { target });
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        const caption = [...target.querySelectorAll("span")].find((node) => node.textContent === "Speaker")!;
+        return caption.nextElementSibling as HTMLSelectElement;
+    }
+
+    it.each([
+        ["the server URL is invalid", "not a url", async () => Response.json([])],
+        ["the request fails", "http://voicevox.test", () => Promise.reject(new TypeError("Failed to fetch"))],
+        ["the server fails", "http://voicevox.test", async () => Response.json({ detail: "down" }, { status: 500 })],
+    ])("is empty and keeps the stored speaker when %s", async (_, url, answer) => {
+        const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+        onTestFinished(() => logged.mockRestore());
+        settings.memoryTranslateMedia.voicevoxUrl = url;
+        vi.stubGlobal("fetch", vi.fn(answer));
+
+        await expect(getVOICEVOXVoices()).resolves.toEqual([]);
+        const select = await openWithStoredSpeaker();
+        expect(select.options).toHaveLength(0);
+        expect(selectedCharacter()!.voicevoxConfig.speaker).toBe(speaker);
+    });
+
+    it("offers the server's speakers after a None entry", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => Response.json([{ name: "Zundamon", styles: [{ name: "Normal", id: 3 }] }])),
+        );
+        const select = await openWithStoredSpeaker();
+        expect([...select.options].map((option) => option.textContent)).toEqual(["None", "Zundamon"]);
+        expect(select.value).toBe(speaker);
+        expect(selectedCharacter()!.voicevoxConfig.speaker).toBe(speaker);
+    });
 });
 
 it.each([

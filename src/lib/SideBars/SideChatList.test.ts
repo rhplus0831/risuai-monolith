@@ -18,9 +18,16 @@ const sortables = vi.hoisted(
         [] as {
             el: HTMLElement;
             destroyed: boolean;
-            options: { group: string; disabled?: boolean; onEnd: (event: unknown) => Promise<void> };
+            options: {
+                group: string;
+                disabled?: boolean;
+                onStart?: (event: unknown) => void;
+                onEnd: (event: unknown) => Promise<void>;
+            };
         }[],
 );
+/** The row under a running drag (`Sortable.dragged`). */
+const drag = vi.hoisted(() => ({ row: null as HTMLElement | null }));
 
 vi.mock("sortablejs/modular/sortable.core.esm.js", () => {
     class Sortable {
@@ -38,6 +45,9 @@ vi.mock("sortablejs/modular/sortable.core.esm.js", () => {
         }
         option(name: string, value: unknown) {
             this.options[name] = value;
+        }
+        static get dragged() {
+            return drag.row;
         }
         static create(el: HTMLElement, options: any) {
             return new Sortable(el, options);
@@ -456,7 +466,7 @@ it("a folder created after mount accepts a chat drop with or without an existing
 });
 
 // A chat whose `folderId` names no folder of its character (a two-tab move/delete race, a refused
-// folder write) lists at the root (`chatFolderOf`) and keeps its id; a drop always passes
+// folder write) lists at the root and keeps its id; a drop always passes
 // `reorderChats` a permutation; a folder delete resolves its folder and character by id after the
 // confirm.
 describe("a chat whose folder does not exist", () => {
@@ -569,6 +579,200 @@ describe("a chat whose folder does not exist", () => {
         expect(chatEntry({ chaId: "c", chatId: "k" })).not.toHaveProperty("folderId");
         expect(byChaId("d").chatFolders).toEqual([{ id: "same", name: "Folder d", folded: false }]);
         expect(chatEntry({ chaId: "d", chatId: "k" })?.folderId).toBe("same");
+    });
+});
+
+describe("the folder rows", () => {
+    const folder = (id: string, name = `Folder ${id.toUpperCase()}`) => ({ id, name, folded: false });
+    const rows = (target: HTMLElement) => [...target.querySelectorAll<HTMLElement>("[data-risu-chat-folder-idx]")];
+    const folderName = (row: HTMLElement) => row.querySelector("button span")!.textContent;
+    const folderRow = (target: HTMLElement, id: string) =>
+        rows(target).find((row) => folderName(row) === folder(id).name)!;
+    const chatNames = (parent: HTMLElement) =>
+        [...parent.querySelectorAll("[data-risu-chat-idx]")].map((row) => row.textContent!.trim());
+    const liveOn = (el: HTMLElement) => sortables.filter((entry) => !entry.destroyed && entry.el === el);
+    const setFolders = (ids: string[]) => {
+        byChaId("c").chatFolders = ids.map((id) => folder(id));
+    };
+    const storedFolders = () => byChaId("c").chatFolders.map((entry) => entry?.id);
+
+    /** Starts dragging `item`; the returned drop reports where the test put it, then lets the list settle. */
+    function startDrag(item: HTMLElement) {
+        const from = item.parentElement!;
+        const [sortable] = liveOn(from);
+        drag.row = item;
+        sortable.options.onStart?.({ item, from, to: from });
+        const drop = async () => {
+            const dropped = sortable.options.onEnd.call(sortable, { item, from, to: item.parentElement });
+            drag.row = null;
+            await Promise.all([dropped, vi.advanceTimersByTimeAsync(1)]);
+            flushSync();
+        };
+        return { sortable, drop };
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+        drag.row = null;
+        vi.useRealTimers();
+    });
+
+    it("show in stored order with their chats in list order, and chats without an existing folder at the root", () => {
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c",
+                    type: "character",
+                    name: "C",
+                    chatFolders: [folder("b"), folder("a"), folder("empty")],
+                    chats: [
+                        chat("1", { folderId: "a" }),
+                        chat("2"),
+                        chat("3", { folderId: "b" }),
+                        chat("4", { folderId: "a" }),
+                        chat("5", { folderId: "gone" }),
+                        chat("6", { folderId: "b" }),
+                        chat("7"),
+                    ],
+                },
+            ],
+        });
+        const { target } = renderSide("c");
+        expect(rows(target).map((row) => [folderName(row), chatNames(row)])).toEqual([
+            ["Folder B", ["Chat 3", "Chat 6"]],
+            ["Folder A", ["Chat 1", "Chat 4"]],
+            ["Folder EMPTY", []],
+        ]);
+        expect(chatNames(target)).toEqual(["Chat 3", "Chat 6", "Chat 1", "Chat 4", "Chat 2", "Chat 5", "Chat 7"]);
+    });
+
+    it("keep the rename box in use when the folder before it goes away", () => {
+        setFolders(["a", "b"]);
+        const { target } = renderSide("c");
+        folderRow(target, "b").querySelector<HTMLElement>('[role="button"]:has(svg.lucide-pencil)')!.click();
+        flushSync();
+        const box = rows(target)[1].querySelector("input")!;
+        const type = (text: string) => {
+            box.value = text;
+            box.dispatchEvent(new Event("input", { bubbles: true }));
+            flushSync();
+        };
+        box.focus();
+        type("Renamed");
+
+        byChaId("c").chatFolders = byChaId("c").chatFolders.filter((entry) => entry.id !== "a");
+        flushSync();
+        expect(rows(target)).toHaveLength(1);
+        expect(rows(target)[0].contains(box)).toBe(true);
+        expect(document.activeElement === box).toBe(true);
+        expect(box.value).toBe("Renamed");
+        type("Renamed again");
+        expect(byChaId("c").chatFolders).toEqual([folder("b", "Renamed again")]);
+    });
+
+    it("show every folder of a list that repeats an id", () => {
+        byChaId("c").chatFolders = [folder("same", "First"), folder("same", "Second"), folder("same", "Third")];
+        const { target } = renderSide("c");
+        expect(rows(target).map(folderName)).toEqual(["First", "Second", "Third"]);
+    });
+
+    it.each([
+        { change: "another folder is removed", folders: ["b", "c"], rendered: true, expected: ["c", "b"] },
+        {
+            change: "another folder is added",
+            folders: ["a", "x", "b", "c"],
+            rendered: true,
+            expected: ["c", "a", "x", "b"],
+        },
+        {
+            change: "another folder is removed just before the drop",
+            folders: ["b", "c"],
+            rendered: false,
+            expected: ["c", "b"],
+        },
+        {
+            change: "another folder is added just before the drop",
+            folders: ["a", "x", "b", "c"],
+            rendered: false,
+            expected: ["c", "x", "a", "b"],
+        },
+        {
+            change: "the dragged folder is removed just before the drop",
+            folders: ["a", "b"],
+            rendered: false,
+            expected: ["a", "b"],
+        },
+    ])("a folder drop stores every folder once when $change", async ({ folders, rendered, expected }) => {
+        setFolders(["a", "b", "c"]);
+        const { target } = renderSide("c");
+        const row = folderRow(target, "c");
+        const { sortable, drop } = startDrag(row);
+        row.parentElement!.prepend(row);
+
+        setFolders(folders);
+        if (rendered) flushSync();
+        expect.soft(sortable.destroyed).toBe(false);
+        await drop();
+        expect(storedFolders()).toEqual(expected);
+        expect(rows(target).map(folderName)).toEqual(expected.map((id) => folder(id).name));
+    });
+
+    it("a chat dropped on a folder that moved during the drag gets that folder's id", async () => {
+        setFolders(["a", "b"]);
+        const { target } = renderSide("c");
+        const row = [...target.querySelectorAll<HTMLElement>("[data-risu-chat-idx]")][0];
+        const { sortable, drop } = startDrag(row);
+        folderRow(target, "b").querySelector(".risu-chat")!.append(row);
+
+        setFolders(["b", "x", "a"]);
+        flushSync();
+        expect.soft(sortable.destroyed).toBe(false);
+        await drop();
+        expect(chatEntry({ chaId: "c", chatId: "k" })?.folderId).toBe("b");
+        expect(storedFolders()).toEqual(["b", "x", "a"]);
+        expect(chatNames(folderRow(target, "b"))).toEqual(["Chat K"]);
+    });
+
+    it("give back a dragged chat whose folder under the pointer is removed, and accept the next drag", async () => {
+        setFolders(["a", "b"]);
+        const { target } = renderSide("c");
+        const chatRow = () =>
+            [...target.querySelectorAll<HTMLElement>("[data-risu-chat-idx]")].find((row) =>
+                row.textContent!.includes("Chat J"),
+            )!;
+        const row = chatRow();
+        startDrag(row);
+        folderRow(target, "a").querySelector(".risu-chat")!.append(row);
+
+        // The dragged row leaves the document with the folder, so no drop follows.
+        setFolders(["b"]);
+        flushSync();
+        expect(row.isConnected).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        flushSync();
+        expect(rows(target).map((entry) => [folderName(entry), chatNames(entry)])).toEqual([["Folder B", []]]);
+        expect(chatNames(target)).toEqual(["Chat K", "Chat J", "Chat N"]);
+        expect(chatEntry({ chaId: "c", chatId: "j" })).not.toHaveProperty("folderId");
+        const containers = [...target.querySelectorAll<HTMLElement>(".risu-chat")];
+        expect(containers.map((container) => liveOn(container).length)).toEqual([1, 1]);
+
+        const next = startDrag(chatRow());
+        folderRow(target, "b").querySelector(".risu-chat")!.append(chatRow());
+        await next.drop();
+        expect(chatEntry({ chaId: "c", chatId: "j" })?.folderId).toBe("b");
+    });
+
+    it("accept chats after as many other folders replaced them", () => {
+        setFolders(["a", "b"]);
+        const { target } = renderSide("c");
+        setFolders(["x", "y"]);
+        flushSync();
+        expect(rows(target).map(folderName)).toEqual(["Folder X", "Folder Y"]);
+        for (const row of rows(target)) {
+            expect(liveOn(row.querySelector<HTMLElement>(".risu-chat")!)).toHaveLength(1);
+        }
     });
 });
 

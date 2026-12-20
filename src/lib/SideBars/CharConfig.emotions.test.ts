@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // The emotion image table on `CharConfig`'s view screen tab, mounted over the real records,
 // selection, paging constant, `LazyFileSrc`, and `rmCharEmotion`. It pages like the additional-asset
@@ -33,7 +33,14 @@ vi.mock("src/lib/SideBars/LoreBook/LoreBookSetting.svelte", () => ({ default: ()
 vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Scripts/TriggerList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Toggles.svelte", () => ({ default: () => {} }));
-vi.mock("src/lib/UI/GUI/TextAreaInput.svelte", () => ({ default: () => {} }));
+// Empty unless a test edits the text areas themselves.
+const { textArea } = vi.hoisted(() => ({ textArea: { real: false } }));
+vi.mock("src/lib/UI/GUI/TextAreaInput.svelte", async (importOriginal) => {
+    const { default: TextAreaInput } = await importOriginal<typeof import("src/lib/UI/GUI/TextAreaInput.svelte")>();
+    return {
+        default: (...args: Parameters<typeof TextAreaInput>) => (textArea.real ? TextAreaInput(...args) : undefined),
+    };
+});
 vi.mock("src/lib/UI/GUI/MultiLangInput.svelte", () => ({ default: () => {} }));
 // The additional-asset picker and the save queue are doubled: `picker` resolves the files the add
 // button "picks", `savePickedFiles` names a key per file.
@@ -47,16 +54,19 @@ vi.mock("src/ts/storage/assetQueue", () => ({
 }));
 
 import CharConfig from "./CharConfig.svelte";
+import { inlayScreenGenData } from "../../../shared/characters.ts";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
 import { countTokens, tokenCountInput } from "src/ts/tokenizer";
 import { setCurrentChatMeta } from "src/ts/storage/chatEdits";
 import { assembleChats, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
+import { createBlankChar } from "src/ts/characters";
 import { ASSET_LIST_PAGE } from "src/ts/util";
 import { get } from "svelte/store";
 import { CharConfigSubMenu, hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { activeMainProfile, settings } from "src/ts/storage/settingsViews.svelte";
-import { characterList } from "src/ts/storage/characterStore.svelte";
+import { characterList, selectedCharacter, type ClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import {
     applyRawCharacter,
@@ -115,6 +125,13 @@ function record(chaId: string) {
         emotionImages: Emotion[];
         additionalAssets: Asset[];
     };
+}
+
+/** The selected character; every fixture here selects a character, never a group. */
+function editedCharacter(): ClientCharacter {
+    const selected = selectedCharacter();
+    if (!selected || selected.type === "group") throw new Error("No character is selected");
+    return selected;
 }
 
 function render() {
@@ -863,4 +880,182 @@ it("opens structured memory ahead of older flags and retains the legacy memory b
         vi.clearAllTimers();
         vi.useRealTimers();
     }
+});
+
+it("turns the inlay view screen off after a switch from image generation to emotions without any additional assets", () => {
+    installCharacters([], []);
+    selectCharacter("c1");
+    const character = editedCharacter();
+    character.viewScreen = "imggen";
+    character.additionalAssets = undefined;
+    character.newGenData = inlayScreenGenData("imggen", false);
+    render();
+    const inlay = () => target.querySelector<HTMLInputElement>(`input[alt="${language.inlayViewScreen}"]`)!;
+    const viewScreen = () =>
+        [...target.querySelectorAll("select")].find((node) => node.querySelector('option[value="imggen"]'))!;
+
+    inlay().click();
+    flushSync();
+    expect(character.inlayViewScreen).toBe(true);
+    changeSelect(viewScreen(), "emotion");
+    flushSync();
+    inlay().click();
+    flushSync();
+
+    expect(character.inlayViewScreen).toBe(false);
+    expect(character.newGenData).toEqual(inlayScreenGenData("emotion", false));
+});
+
+describe("CharConfig greeting and bias rows", () => {
+    const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+
+    function renderRows(fields: { alternateGreetings?: string[]; bias?: [string, number][] }) {
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    ...createBlankChar(),
+                    additionalData: { creator: "", character_version: "" },
+                    depth_prompt: { depth: 0, prompt: "" },
+                    ...fields,
+                    chaId: "c1",
+                    chatPage: 0,
+                    chats: [{ id: "k1", name: "K", note: "", localLore: [], message: [] }],
+                },
+            ],
+        });
+        selectCharacter("c1");
+        CharConfigSubMenu.set(2);
+        instance = mount(CharConfig, { target });
+        flushSync();
+    }
+
+    /** Chrome commits an edited, focused control while a removal or a move takes it out of the DOM; happy-dom does not. */
+    function commitWhenDetached(control: HTMLElement) {
+        const commit = vi.fn(() => control.dispatchEvent(new Event("change", { bubbles: true })));
+        const detach = (node: unknown) => {
+            if (node instanceof Node && control.isConnected && node.contains(control) && !commit.mock.calls.length) {
+                commit();
+            }
+        };
+        const { before: elementBefore, remove } = Element.prototype;
+        const { before: textBefore } = CharacterData.prototype;
+        const spies = [
+            vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+                detach(this);
+                remove.call(this);
+            }),
+            vi.spyOn(Element.prototype, "before").mockImplementation(function (this: Element, ...nodes) {
+                nodes.forEach(detach);
+                elementBefore.apply(this, nodes);
+            }),
+            vi.spyOn(CharacterData.prototype, "before").mockImplementation(function (this: CharacterData, ...nodes) {
+                nodes.forEach(detach);
+                textBefore.apply(this, nodes);
+            }),
+        ];
+        onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
+        return commit;
+    }
+
+    describe("alternate greetings", () => {
+        const areas = () => [...target.querySelectorAll<HTMLTextAreaElement>('tr textarea[placeholder="..."]')];
+        const shown = () => areas().map((area) => area.value);
+        const stored = () => plain(editedCharacter().alternateGreetings);
+        const press = (area: HTMLElement, icon: string) => {
+            area.closest("tr")!.querySelector<HTMLButtonElement>(`button:has(svg.lucide-${icon})`)!.click();
+            flushSync();
+        };
+        const type = (area: HTMLTextAreaElement, text: string) => {
+            area.focus();
+            area.value = text;
+            area.dispatchEvent(new Event("input", { bubbles: true }));
+            flushSync();
+        };
+
+        beforeEach(() => {
+            textArea.real = true;
+        });
+        afterEach(() => {
+            textArea.real = false;
+        });
+
+        it.each([
+            ["last", 2, ["", "middle"]],
+            ["first", 0, ["middle", ""]],
+        ] as const)(
+            "deleting the %s greeting while its text is edited leaves the others unchanged",
+            (_, index, left) => {
+                renderRows({ alternateGreetings: ["", "middle", ""] });
+                const area = areas()[index];
+                type(area, "typed");
+                const commit = commitWhenDetached(area);
+                press(area, "trash");
+
+                expect(stored()).toEqual(left);
+                expect(shown()).toEqual(left);
+                expect(commit, "the edited row itself leaves the DOM").toHaveBeenCalledOnce();
+            },
+        );
+
+        it.each([
+            ["up", 0, ["typed", "", "last"], ["more", "", "last"]],
+            ["down", 2, ["", "last", "typed"], ["", "last", "more"]],
+        ] as const)("moving an edited greeting %s takes its text box along", (direction, index, moved, edited) => {
+            renderRows({ alternateGreetings: ["", "", "last"] });
+            const area = areas()[1];
+            type(area, "typed");
+            commitWhenDetached(area);
+            press(area, `arrow-${direction}`);
+
+            expect(stored()).toEqual(moved);
+            expect(shown()).toEqual(moved);
+            expect(areas().indexOf(area)).toBe(index);
+            type(area, "more");
+            expect(stored()).toEqual(edited);
+        });
+
+        it("shows one row per greeting after another tab grows or shrinks the list", () => {
+            renderRows({ alternateGreetings: ["a", "b"] });
+            press(areas()[0], "arrow-down");
+            expect(shown()).toEqual(["b", "a"]);
+            for (const greetings of [["b", "", "", "c"], ["only"], [], ["", ""]]) {
+                applyRawCharacter("c1", { ...plain(editedCharacter()), alternateGreetings: greetings });
+                flushSync();
+                expect(shown()).toEqual(greetings);
+            }
+        });
+    });
+
+    it("a deleted bias row's box writes nowhere, and the remaining rows edit their own entries", () => {
+        renderRows({
+            bias: [
+                ["a", 1],
+                ["b", 2],
+                ["c", 3],
+            ],
+        });
+        const texts = () => [...target.querySelectorAll<HTMLInputElement>('tr input[placeholder="string"]')];
+        const numberOf = (text: HTMLElement) =>
+            text.closest("tr")!.querySelector<HTMLInputElement>('input[type="number"]')!;
+        const deleted = texts()[0];
+        const deletedNumber = numberOf(deleted);
+        deleted.focus();
+        input(deleted, "typed");
+        commitWhenDetached(deleted);
+        deleted.closest("tr")!.querySelector("button")!.click();
+        flushSync();
+        input(deleted, "typed more");
+        input(deletedNumber, "50");
+        expect(plain(editedCharacter().bias)).toEqual([
+            ["b", 2],
+            ["c", 3],
+        ]);
+
+        input(texts()[0], "bb");
+        input(numberOf(texts()[1]), "42");
+        expect(plain(editedCharacter().bias)).toEqual([
+            ["bb", 2],
+            ["c", 42],
+        ]);
+    });
 });

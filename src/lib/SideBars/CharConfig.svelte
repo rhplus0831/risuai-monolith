@@ -96,6 +96,7 @@
     import { applyModule } from "src/ts/process/modules";
     import { exportRegex, importRegex } from "src/ts/process/regexFiles";
     import { updateCharacter } from "src/ts/storage/characterStore.svelte";
+    import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import { addModule } from "src/ts/storage/collectionStore.svelte";
     import SliderInput from "../UI/GUI/SliderInput.svelte";
     import Toggles from "./Toggles.svelte";
@@ -113,6 +114,9 @@
      * in one write to the list as it then is; a failed save alerts and adds none. `addCharEmotion`
      * (`src/ts/characters.ts`), `src/lib/Setting/Pages/Module/ModuleMenu.svelte`, and
      * `src/lib/ChatScreens/AssetInput.svelte` add assets the same way.
+     *
+     * Bias and alternate greeting rows are keyed by entry and write to the entry's current position, or nowhere once
+     * it is gone: Chrome fires `change` on an edited control that a deletion or a move takes out of the DOM.
      *
      * Character versions: the editor always edits the head record. A notice above the tabs says so
      * when the open chat is pinned to a stored snapshot, or that the snapshot it names was deleted.
@@ -566,21 +570,71 @@
         }
     }
 
-    function moveAlternateGreetingUp(index: number) {
-        if (!currentCharacter || index === 0) return;
+    // A malformed entry that is not an object has no identity and is keyed by its position.
+    const biasRowKeys = $derived(
+        (currentCharacter?.bias ?? []).map((bias: unknown, i) =>
+            bias !== null && typeof bias === "object" ? recordValueIdentity(bias) : i,
+        ),
+    );
+
+    /** The live bias entry of a row, undefined once it is gone. */
+    function biasOfRow(rowKey: symbol | number) {
+        const index = biasRowKeys.indexOf(rowKey);
+        return index === -1 ? undefined : currentCharacter.bias[index];
+    }
+
+    function setBias<F extends 0 | 1>(rowKey: symbol | number, field: F, value: [string, number][F]) {
+        const bias = biasOfRow(rowKey);
+        if (bias) bias[field] = value;
+    }
+
+    // Greetings are strings that may repeat, so their rows carry keys of their own. The keys are derived from the
+    // list's length: a list changed from outside never renders with a row that has no key.
+    let nextGreetingRowKey = 0;
+    let greetingRows: { owner: string | undefined; keys: number[] } = { owner: undefined, keys: [] };
+    let greetingRowKeys = $derived.by(() => {
+        const owner = currentCharacter?.chaId;
+        const length = currentCharacter?.alternateGreetings?.length ?? 0;
+        const keys = owner === greetingRows.owner ? greetingRows.keys.slice(0, length) : [];
+        while (keys.length < length) keys.push(nextGreetingRowKey++);
+        greetingRows = { owner, keys };
+        return keys;
+    });
+
+    /** Records the row order of a local move or deletion, in the same task as the list write. */
+    function setGreetingRowKeys(keys: number[]) {
+        greetingRows = { owner: currentCharacter?.chaId, keys };
+        greetingRowKeys = keys;
+    }
+
+    function setAlternateGreeting(rowKey: number, value: string) {
+        const index = greetingRowKeys.indexOf(rowKey);
+        if (index !== -1) currentCharacter.alternateGreetings[index] = value;
+    }
+
+    function moveAlternateGreeting(rowKey: number, offset: -1 | 1) {
+        const index = greetingRowKeys.indexOf(rowKey);
+        const target = index + offset;
+        if (index === -1 || target < 0 || target >= greetingRowKeys.length) return;
+        const keys = [...greetingRowKeys];
+        keys[index] = keys[target];
+        keys[target] = rowKey;
+        setGreetingRowKeys(keys);
         let alternateGreetings = currentCharacter.alternateGreetings;
         let temp = alternateGreetings[index];
-        alternateGreetings[index] = alternateGreetings[index - 1];
-        alternateGreetings[index - 1] = temp;
+        alternateGreetings[index] = alternateGreetings[target];
+        alternateGreetings[target] = temp;
         currentCharacter.alternateGreetings = alternateGreetings;
     }
 
-    function moveAlternateGreetingDown(index: number) {
-        if (!currentCharacter || index === currentCharacter.alternateGreetings.length - 1) return;
+    function removeAlternateGreeting(rowKey: number) {
+        const index = greetingRowKeys.indexOf(rowKey);
+        if (index === -1) return;
+        const ref = currentChatRef();
+        if (ref && chatFollowsHead(ref)) setChatMeta(ref, { fmIndex: -1 });
+        setGreetingRowKeys(greetingRowKeys.filter((key) => key !== rowKey));
         let alternateGreetings = currentCharacter.alternateGreetings;
-        let temp = alternateGreetings[index];
-        alternateGreetings[index] = alternateGreetings[index + 1];
-        alternateGreetings[index + 1] = temp;
+        alternateGreetings.splice(index, 1);
         currentCharacter.alternateGreetings = alternateGreetings;
     }
 </script>
@@ -943,7 +997,7 @@
                             currentCharacter.additionalAssets = [];
                         } else if (
                             !currentCharacter.inlayViewScreen &&
-                            currentCharacter.additionalAssets.length === 0
+                            (currentCharacter.additionalAssets?.length ?? 0) === 0
                         ) {
                             currentCharacter.additionalAssets = undefined;
                         }
@@ -1366,6 +1420,8 @@
                             selected={currentCharacter.voicevoxConfig.speaker === voice.list}>{voice.name}</OptionInput
                         >
                     {/each}
+                {:catch}
+                    <!-- No options: the stored speaker stays selected. -->
                 {/await}
             </SelectInput>
             {#if currentCharacter.voicevoxConfig.speaker}
@@ -1732,13 +1788,13 @@
                             <td colspan="3">{language.noBias}</td>
                         </tr>
                     {/if}
-                    {#each currentCharacter.bias as bias, i}
+                    {#each biasRowKeys as rowKey (rowKey)}
                         <tr class="align-middle text-center">
                             <td class="font-medium truncate w-1/2">
                                 <TextInput
                                     fullh
                                     fullwidth
-                                    bind:value={currentCharacter.bias[i][0]}
+                                    bind:value={() => biasOfRow(rowKey)?.[0], (value) => setBias(rowKey, 0, value)}
                                     placeholder="string"
                                 />
                             </td>
@@ -1746,7 +1802,7 @@
                                 <NumberInput
                                     fullh
                                     fullwidth
-                                    bind:value={currentCharacter.bias[i][1]}
+                                    bind:value={() => biasOfRow(rowKey)?.[1], (value) => setBias(rowKey, 1, value)}
                                     max={100}
                                     min={-100}
                                 />
@@ -1755,7 +1811,8 @@
                                 <button
                                     class="font-medium flex justify-center items-center w-full h-full cursor-pointer hover:text-green-500"
                                     onclick={() => {
-                                        currentCharacter.bias.splice(i, 1);
+                                        const index = biasRowKeys.indexOf(rowKey);
+                                        if (index !== -1) currentCharacter.bias.splice(index, 1);
                                     }}><TrashIcon /></button
                                 >
                             </td>
@@ -1895,12 +1952,15 @@
                             <td colspan="3">{language.noData}</td>
                         </tr>
                     {/if}
-                    {#each currentCharacter.alternateGreetings as bias, i}
+                    {#each greetingRowKeys as rowKey, i (rowKey)}
                         <tr>
                             <td class="font-medium truncate">
                                 <TextAreaInput
-                                    popupEditorContext={currentCharacter.chaId}
-                                    bind:value={currentCharacter.alternateGreetings[i]}
+                                    popupEditorContext={`${currentCharacter.chaId}\u0000${rowKey}`}
+                                    bind:value={
+                                        () => currentCharacter.alternateGreetings[greetingRowKeys.indexOf(rowKey)],
+                                        (value) => setAlternateGreeting(rowKey, value)
+                                    }
                                     placeholder="..."
                                     fullwidth
                                 />
@@ -1909,27 +1969,21 @@
                                 <div class="flex flex-col items-center">
                                     <button
                                         class="hover:text-blue-500 p-1"
-                                        onclick={() => moveAlternateGreetingUp(i)}
+                                        onclick={() => moveAlternateGreeting(rowKey, -1)}
                                         disabled={i === 0}
                                     >
                                         <ArrowUp size={16} />
                                     </button>
                                     <button
                                         class="hover:text-blue-500 p-1"
-                                        onclick={() => moveAlternateGreetingDown(i)}
-                                        disabled={i === currentCharacter.alternateGreetings.length - 1}
+                                        onclick={() => moveAlternateGreeting(rowKey, 1)}
+                                        disabled={i === greetingRowKeys.length - 1}
                                     >
                                         <ArrowDown size={16} />
                                     </button>
                                     <button
                                         class="hover:text-red-500 p-1"
-                                        onclick={() => {
-                                            const ref = currentChatRef();
-                                            if (ref && chatFollowsHead(ref)) setChatMeta(ref, { fmIndex: -1 });
-                                            let alternateGreetings = currentCharacter.alternateGreetings;
-                                            alternateGreetings.splice(i, 1);
-                                            currentCharacter.alternateGreetings = alternateGreetings;
-                                        }}
+                                        onclick={() => removeAlternateGreeting(rowKey)}
                                     >
                                         <TrashIcon size={16} />
                                     </button>

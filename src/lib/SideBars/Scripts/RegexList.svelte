@@ -47,7 +47,8 @@
                 } catch (error) {}
                 sorted += 1;
                 await sleep(1);
-                createStb();
+                // With a row open, `onClose` recreates it when the last one closes.
+                if (!destroyed && opened === 0 && ele) createStb();
             },
             ...sortableOptions,
         });

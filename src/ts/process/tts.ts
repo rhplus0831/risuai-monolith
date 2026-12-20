@@ -593,6 +593,11 @@ async function fetchAuxiliaryAudio(op: string, url: string, init: Parameters<typ
     }
 }
 
+/** A failed raw response's text: its bytes, or the message string `globalFetch` gives when the request itself failed. */
+function failureText(data: string | Uint8Array): string {
+    return typeof data === "string" ? data : new TextDecoder().decode(data);
+}
+
 /** Buffered providers synthesize raw bytes; every caller applies its own playback hooks later. */
 async function synthesize(
     character: SynthesisCharacter,
@@ -856,9 +861,7 @@ async function synthesize(
             if (response.ok) {
                 return rawAudio(response.data, "audio/wav");
             } else {
-                const textBuffer: Uint8Array = response.data.buffer;
-                const text = Buffer.from(textBuffer).toString("utf-8");
-                throw new Error(text);
+                throw new Error(failureText(response.data));
             }
             break;
         }
@@ -886,9 +889,7 @@ async function synthesize(
             if (response.ok) {
                 return rawAudio(response.data, "audio/mpeg");
             } else {
-                const textBuffer: Uint8Array = response.data.buffer;
-                const text = Buffer.from(textBuffer).toString("utf-8");
-                throw new Error(text);
+                throw new Error(failureText(response.data));
             }
             break;
         }
@@ -947,19 +948,31 @@ export async function getElevenTTSVoices() {
     }
 }
 
-/** Returns VOICEVOX speakers with JSON style lists and a None entry for `src/lib/SideBars/CharConfig.svelte`. */
+/**
+ * Returns VOICEVOX speakers with JSON style lists and a None entry for `src/lib/SideBars/CharConfig.svelte`,
+ * or an empty list when they cannot be loaded.
+ */
 export async function getVOICEVOXVoices() {
-    const base = settings.memoryTranslateMedia.voicevoxUrl.replace(/\/+$/, "");
-    const speakerData = await fetch(new URL(base + "/speakers"));
-    const speakerList = await speakerData.json();
-    const speakersInfo = speakerList.map((speaker) => {
-        const styles = speaker.styles.map((style) => {
-            return { name: style.name, id: `${style.id}` };
+    try {
+        const base = settings.memoryTranslateMedia.voicevoxUrl.replace(/\/+$/, "");
+        const speakerData = await fetch(new URL(base + "/speakers"));
+        if (!speakerData.ok) {
+            console.error("VOICEVOX voices:", speakerData.status);
+            return [];
+        }
+        const speakerList = await speakerData.json();
+        const speakersInfo = speakerList.map((speaker) => {
+            const styles = speaker.styles.map((style) => {
+                return { name: style.name, id: `${style.id}` };
+            });
+            return { name: speaker.name, list: JSON.stringify(styles) };
         });
-        return { name: speaker.name, list: JSON.stringify(styles) };
-    });
-    speakersInfo.unshift({ name: "None", list: null });
-    return speakersInfo;
+        speakersInfo.unshift({ name: "None", list: null });
+        return speakersInfo;
+    } catch (error) {
+        console.error("VOICEVOX voices:", error);
+        return [];
+    }
 }
 
 /** Returns built-in NovelAI voice seeds grouped by gender for `src/lib/SideBars/CharConfig.svelte`. */

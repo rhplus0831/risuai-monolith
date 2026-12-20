@@ -57,7 +57,6 @@
     } from "src/ts/storage/chatStore.svelte";
     import { chatSettingsCopy } from "src/ts/storage/chatSettingsCopy";
     import { settings } from "src/ts/storage/settingsViews.svelte";
-    import { chatFolderOf } from "./chatFolders";
     import { matchesAny, prepareQuery } from "src/ts/util/koreanSearch";
     import { openMessageSearch } from "src/ts/messageSearch.svelte";
     import { chatCheckpointsDialog } from "src/ts/checkpoints/chatCheckpoints.svelte";
@@ -74,8 +73,10 @@
      *   (`src/ts/storage/chatStore.svelte.ts`); the folder definitions are the character's `chatFolders`. A new chat
      *   opens through `changeChatTo`; imports go through `importChat` (`src/ts/characters.ts`), where a JSONL import
      *   opens its chat while the importing character is still selected and a JSON or HTML import only adds entries.
-     * - A chat whose `folderId` names no folder lists at the root and keeps the id (`chatFolderOf`). A drop writes a
-     *   complete chat order while preserving the slots of unlisted rows.
+     * - A chat whose `folderId` names no folder lists at the root and keeps the id (`folderOf`). A drop writes a
+     *   complete chat or folder order while preserving the slots of unlisted rows.
+     * - Folder rows are keyed by folder id (`folderRows`). Row writes and drops find the folder by that key in the
+     *   current list, so a list changed meanwhile never redirects them, and a write to a folder that is gone is dropped.
      * - The Korean-aware filter (`prepareQuery`, `matchesAny`) matches active rows by chat or folder name and trash
      *   rows by chat name. Filtering hides active rows in place and shows matching folders open without writing
      *   `folded`. The trash view hides the active list in place. SortableJS keeps its containers and indexes, and
@@ -107,6 +108,39 @@
     /** The character's chats as list entries (the chat module's; never whole chats). */
     const chats = $derived(activeChatList(characterId));
     const selectedId = $derived(selectedChatId(characterId));
+    const chatIndexById = $derived(new Map(chats.map((chat, i) => [chat.id, i])));
+    /**
+     * The folders with their row keys: the folder's id, or for a repeated or missing id (stored and imported data
+     * may hold one) a suffixed one, since a keyed block refuses duplicates.
+     */
+    const folderRows = $derived.by(() => {
+        const used = new Set<string>();
+        return (chara.chatFolders ?? []).map((folder, i) => {
+            let key = `${folder.id ?? ""}`;
+            while (used.has(key)) key += `#${i}`;
+            used.add(key);
+            return { key, folder };
+        });
+    });
+    // The first folder of a repeated id holds its chats, as in `chatFolderOf` (`chatFolders.ts`).
+    const folderById = $derived.by(() => {
+        const byId = new Map<string, ChatFolder>();
+        for (const { folder } of folderRows) {
+            if (!byId.has(folder.id)) byId.set(folder.id, folder);
+        }
+        return byId;
+    });
+    /** The chats by the id of the folder they list under, in list order; null: unfiled. */
+    const chatsByFolder = $derived.by(() => {
+        const byFolder = new Map<string | null, ChatListEntry[]>();
+        for (const chat of chats) {
+            const id = folderOf(chat)?.id ?? null;
+            const entries = byFolder.get(id);
+            if (entries) entries.push(chat);
+            else byFolder.set(id, [chat]);
+        }
+        return byFolder;
+    });
     const trashedChats = $derived(trashedChatList(characterId).sort((a, b) => b.trashedAt - a.trashedAt));
     const retentionDays = $derived(normalizeChatTrashDays(settings.ui.chatTrashDays));
 
@@ -175,11 +209,19 @@
         if (failed.length > 0) alertError(language.chatTrash.emptyTrashFailed(failed));
     }
 
+    /** The folder a chat lists under, or null for a chat without one or whose folder does not exist. */
+    function folderOf(chat: ChatListEntry): ChatFolder | null {
+        return chat.folderId == null ? null : (folderById.get(chat.folderId) ?? null);
+    }
+
+    /** The folder a row shows, from the current list; undefined once it is gone. */
+    function folderOfRow(key: string): ChatFolder | undefined {
+        return folderRows.find((row) => row.key === key)?.folder;
+    }
+
     /** Whether a chat shows under the filter: its name or its folder's name matches (all chats without a query). */
     function chatShown(chat: ChatListEntry): boolean {
-        return (
-            filterQuery === null || matchesAny([chat.name, chatFolderOf(chat, chara.chatFolders)?.name], filterQuery)
-        );
+        return filterQuery === null || matchesAny([chat.name, folderOf(chat)?.name], filterQuery);
     }
 
     /** Whether a row's chat cannot be sent until its binding is complete (from its list entry). */
@@ -257,15 +299,21 @@
 
     let chatsStb: Sortable[] = [];
     let folderStb: Sortable = null;
+    // The row of a started drag, until its drop or its cancellation destroys the instances.
+    let draggedRow: HTMLElement = null;
 
     function destroyStb() {
+        // `destroy` leaves its `dragend` listener on a pressed or dragged row, and throws when that event arrives.
+        const dragged = draggedRow ?? Sortable.dragged;
         for (const stb of [...chatsStb, folderStb]) {
             try {
+                dragged?.removeEventListener("dragend", stb as unknown as EventListenerObject);
                 stb?.destroy();
             } catch (error) {}
         }
         chatsStb = [];
         folderStb = null;
+        draggedRow = null;
     }
 
     let folderEles: HTMLDivElement = $state();
@@ -273,30 +321,42 @@
     let sorted = $state(0);
     let opened = 0;
 
-    const createStb = () => {
+    /** Puts the rows SortableJS moved back in the stored order, in new containers with new instances. */
+    async function remountRows() {
         destroyStb();
+        sorted += 1;
+        await sleep(1);
+        createStb();
+    }
+
+    const createStb = () => {
+        // Destroying any instance cancels a running drag, so during one only the new containers get theirs. A dragged
+        // row that left the document may get no `dragend`: its drag is over.
+        if (!Sortable.dragged?.isConnected) destroyStb();
         if (!listEle || !folderEles) {
             return;
         }
         const disabled = sortingDisabled;
-        for (let chat of listEle.querySelectorAll(".risu-chat")) {
+        for (let chat of listEle.querySelectorAll<HTMLElement>(".risu-chat")) {
+            if (chatsStb.some((stb) => stb.el === chat)) continue;
             chatsStb.push(
                 new Sortable(chat, {
                     group: "chats",
                     disabled,
+                    onStart: (event) => (draggedRow = event.item),
                     onEnd: async (event) => {
                         // Resolve the dragged rows by id even if membership changed during the drag.
                         const listed = new Map(chats.map((chat) => [chat.id, chat]));
-                        const folders = chara.chatFolders;
                         const newChats: string[] = [];
 
-                        listEle.querySelectorAll("[data-risu-chat-folder-idx]").forEach((folder) => {
-                            const folderIdx = parseInt(folder.getAttribute("data-risu-chat-folder-idx"));
-                            folder.querySelectorAll("[data-risu-chat-idx]").forEach((chatInFolder) => {
+                        listEle.querySelectorAll("[data-risu-chat-folder-key]").forEach((row) => {
+                            const folder = folderOfRow(row.getAttribute("data-risu-chat-folder-key"));
+                            if (!folder) return;
+                            row.querySelectorAll("[data-risu-chat-idx]").forEach((chatInFolder) => {
                                 const newChat = listed.get(chatInFolder.getAttribute("data-risu-chat-id"));
                                 if (!newChat) return;
-                                if (newChat.folderId !== folders[folderIdx].id) {
-                                    setChatFolder(newChat, folders[folderIdx].id);
+                                if (newChat.folderId !== folder.id) {
+                                    setChatFolder(newChat, folder.id);
                                 }
                                 newChats.push(newChat.id);
                             });
@@ -307,7 +367,7 @@
                             if (!newChat) return;
                             if (newChats.includes(newChat.id) == false) {
                                 // A root row leaves its folder; a dangling id (already unfiled) is not written.
-                                if (chatFolderOf(newChat, folders) != null) {
+                                if (folderOf(newChat) != null) {
                                     setChatFolder(newChat, null);
                                 }
                                 newChats.push(newChat.id);
@@ -317,30 +377,27 @@
                         // The selected chat stays selected (the selection is by id).
                         reorderActiveChats(chara.chaId, newChats);
 
-                        try {
-                            this.destroy();
-                        } catch (e) {}
-                        sorted += 1;
-                        await sleep(1);
-                        createStb();
+                        await remountRows();
                     },
                     ...sortableOptions,
                 }),
             );
         }
-        folderStb = Sortable.create(folderEles, {
+        folderStb ??= Sortable.create(folderEles, {
             group: "folders",
             disabled,
+            onStart: (event) => (draggedRow = event.item),
             onEnd: async (event) => {
-                const newFolders: ChatFolder[] = [];
+                const moved = new Map<string, ChatFolder>();
                 const newChats: string[] = [];
-                const folders: HTMLElement[] = Array.from<HTMLElement>(event.to.children);
+                const rows: HTMLElement[] = Array.from<HTMLElement>(event.to.children);
 
-                folders.forEach((folder) => {
-                    const folderIdx = parseInt(folder.getAttribute("data-risu-chat-folder-idx"));
-                    newFolders.push(chara.chatFolders[folderIdx]);
+                rows.forEach((row) => {
+                    const key = row.getAttribute("data-risu-chat-folder-key");
+                    const folder = folderOfRow(key);
+                    if (folder) moved.set(key, folder);
 
-                    folder.querySelectorAll("[data-risu-chat-idx]").forEach((chatEle) => {
+                    row.querySelectorAll("[data-risu-chat-idx]").forEach((chatEle) => {
                         const id = chatEle.getAttribute("data-risu-chat-id");
                         if (id) newChats.push(id);
                     });
@@ -353,23 +410,28 @@
                     }
                 });
 
-                chara.chatFolders = newFolders;
+                // The folders can have changed during the drag: one without a row here keeps its place.
+                const order = [...moved.values()];
+                let index = 0;
+                chara.chatFolders = folderRows.map(({ key, folder }) => (moved.has(key) ? order[index++] : folder));
                 reorderActiveChats(chara.chaId, newChats);
-                try {
-                    folderStb.destroy();
-                } catch (e) {}
-                sorted += 1;
-                await sleep(1);
-                createStb();
+                await remountRows();
             },
             ...sortableOptions,
         });
     };
 
-    // The folder list is unkeyed: a folder added or removed after mount (New Folder, an import, another character) changes the containers, so the instances are recreated once the DOM has them.
+    // Each folder row owns a chat container, so a change of the rendered rows (New Folder, an import, a server copy,
+    // another character) recreates the instances once the DOM has them. The text compares by value: a rename, a fold,
+    // a color or a new order keeps the rows, and so the instances.
+    const folderRowSet = $derived(JSON.stringify(folderRows.map((row) => row.key).sort()));
     $effect(() => {
-        void chara.chatFolders?.length;
-        untrack(createStb);
+        void folderRowSet;
+        untrack(() => {
+            // The dragged row went away with its folder and no drop follows, so the rows are put back here.
+            if (draggedRow && !draggedRow.isConnected) void remountRows();
+            else createStb();
+        });
     });
 
     $effect(() => {
@@ -422,12 +484,13 @@
             <!-- folder div -->
             <div class="flex flex-col" bind:this={folderEles}>
                 <!-- chat folder -->
-                {#each chara.chatFolders as folder, i}
-                    {@const inFolder = chats.filter((chat) => chatFolderOf(chat, chara.chatFolders)?.id === folder.id)}
-                    <!-- Rows the filter hides stay in the DOM, so the drop handlers' indexes and the
+                {#each folderRows as { key, folder }, i (key)}
+                    {@const inFolder = chatsByFolder.get(folder.id ?? null) ?? []}
+                    <!-- Rows the filter hides stay in the DOM, so the drop handlers' rows and the
                          SortableJS containers survive filtering (drag is off while filtered). -->
                     <div
                         data-risu-chat-folder-idx={i}
+                        data-risu-chat-folder-key={key}
                         class="flex flex-col mb-2 border-solid border-1 border-darkborderc cursor-pointer rounded-md"
                         class:hidden={filterQuery !== null && !inFolder.some(chatShown)}
                     >
@@ -436,7 +499,8 @@
                             onclick={() => {
                                 // A filtered view shows every folder open, so a toggle would only change hidden state.
                                 if (!editMode && filterQuery === null) {
-                                    chara.chatFolders[i].folded = !folder.folded;
+                                    const current = folderOfRow(key);
+                                    if (current) current.folded = !current.folded;
                                 }
                             }}
                             class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
@@ -450,7 +514,13 @@
                         >
                             {#if editMode}
                                 <TextInput
-                                    bind:value={chara.chatFolders[i].name}
+                                    bind:value={
+                                        () => folderOfRow(key)?.name,
+                                        (name) => {
+                                            const current = folderOfRow(key);
+                                            if (current) current.name = name;
+                                        }
+                                    }
                                     className="grow min-w-0"
                                     padding={false}
                                 />
@@ -576,7 +646,7 @@
                                 {#each inFolder as chat}
                                     <button
                                         data-risu-chat-id={chat.id}
-                                        data-risu-chat-idx={chats.indexOf(chat)}
+                                        data-risu-chat-idx={chatIndexById.get(chat.id)}
                                         onclick={() => {
                                             if (!editMode) {
                                                 changeChatTo(chat.id);
@@ -692,8 +762,8 @@
             <!-- chat without folder div -->
             <div class="risu-chat flex flex-col">
                 {#each chats as chat, i}
-                    <!-- Unfiled: no folder id, or one whose folder does not exist (`chatFolderOf`). -->
-                    {#if chatFolderOf(chat, chara.chatFolders) == null}
+                    <!-- Unfiled: no folder id, or one whose folder does not exist (`folderOf`). -->
+                    {#if folderOf(chat) == null}
                         <button
                             data-risu-chat-id={chat.id}
                             data-risu-chat-idx={i}
@@ -823,7 +893,7 @@
             <p class="text-sm text-textcolor2">{language.chatTrash.retention(retentionDays)}</p>
             <ul class="flex flex-col gap-2">
                 {#each listedTrash as chat (chat.id)}
-                    {@const folder = chatFolderOf(chat, chara.chatFolders)}
+                    {@const folder = folderOf(chat)}
                     {@const trashedAt = new Date(chat.trashedAt)}
                     {@const daysLeft = Math.max(0, Math.ceil((chat.trashedAt + retentionDays * DAY_MS - now) / DAY_MS))}
                     <li class="flex flex-col gap-1 p-2 rounded-md border border-darkborderc text-textcolor">
