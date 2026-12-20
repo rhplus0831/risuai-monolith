@@ -477,8 +477,8 @@ function migrateRoot(root: Root, invalid: (path: string) => void): void {
     if (root.mainPrompt === oldMainPrompt) {
         root.mainPrompt = defaultMainPrompt;
     }
-    if (root.mainPrompt === oldJailbreak) {
-        root.mainPrompt = defaultJailbreak;
+    if (root.jailbreak === oldJailbreak) {
+        root.jailbreak = defaultJailbreak;
     }
     // U `storage/database.svelte.ts` `setDatabase`.
     const usesOllamaCloud = root.aiModel === "ollama-cloud" || root.subModel === "ollama-cloud";

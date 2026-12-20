@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetLifecycleStatus } from "../../../shared/assetLifecycle.ts";
+import * as leases from "../http/assetLeases.ts";
 import { assetVerification } from "../http/assetVerification.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import { buildArchive, createResourceTestClient, hex, parseArchive, type ResourceTestClient } from "./testSupport.ts";
@@ -187,6 +189,50 @@ describe("verified content-name caching", () => {
         await expectAssetCache(key, bytes, "private, no-cache", etag);
         await assetVerification.idle();
         await expectAssetCache(key, bytes, "private, max-age=31536000, immutable", `"sha256-${digest}"`);
+    });
+
+    it("waits for the asset's key lock to remove its file and forget its verification", async () => {
+        const bytes = "asset removed while its key is in use";
+        const digest = sha256(bytes);
+        const key = `assets/${digest}.png`;
+        await write(key, bytes);
+        const target = assetPath(key);
+        const stat = await fs.stat(target, { bigint: true });
+        const { withAssetLocks } = leases;
+        let release!: () => void;
+        // Taken at once: nothing else holds the key.
+        const holding = withAssetLocks([target], () => new Promise<void>((resolve) => (release = resolve)));
+        let queued!: () => void;
+        const waiting = new Promise<void>((resolve) => (queued = resolve));
+        // Keep the real lock and only observe the removal reaching it.
+        vi.spyOn(leases, "withAssetLocks").mockImplementation(function <T>(
+            paths: readonly string[],
+            body: () => T | Promise<T>,
+            signal?: AbortSignal,
+        ): Promise<T> {
+            const result = withAssetLocks(paths, body, signal);
+            if (paths.includes(target)) queued();
+            return result;
+        });
+        const removing = s.request("/api/remove", { headers: { "file-path": hex(key) } });
+        let next: Promise<unknown> | undefined;
+        try {
+            // A removal that takes no lock never queues: it ends here with the file gone.
+            await Promise.race([waiting, removing]);
+            await expectAssetCache(key, bytes, "private, max-age=31536000, immutable", `"sha256-${digest}"`);
+            next = withAssetLocks([target], () => ({
+                stored: existsSync(target),
+                verification: assetVerification.lookupVerification(target, stat),
+            }));
+        } finally {
+            release();
+            await holding;
+        }
+        // The next holder of the key finds the whole removal done.
+        expect(await next).toEqual({ stored: false, verification: "unknown" });
+        const removed = await removing;
+        expect(removed.status).toBe(200);
+        expect(await removed.json()).toEqual({ success: true });
     });
 
     it("makes a content-name asset restored from a version-2 backup immutable on the next GET", async () => {

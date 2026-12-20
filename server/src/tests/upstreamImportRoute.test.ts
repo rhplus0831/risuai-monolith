@@ -586,6 +586,22 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         },
     );
 
+    it.each(["not-a-number", "-1"])(
+        "prepares an upload declaring the length %s as if it declared none",
+        async (length) => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            // Room for the archive's assets only: the one check left is the one after the archive is read.
+            const disk = vi.fn(async () => diskWithFree(diskNeeded(PROFILE.byteLength + JOY.byteLength)));
+            const s = await server({ assetLifecycle: { statfs: disk } });
+            disk.mockClear();
+            const answer = await lines(
+                await prepareRequest(s, upstreamArchive(), { headers: { "content-length": length } }),
+            );
+            expect(answer.at(-1).token).toMatch(TOKEN);
+            expect(disk).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it("refuses a Risu Account backup, a version-2 archive, a damaged archive, no body, and a stale epoch before anything streams, writing nothing", async () => {
         const s = await server();
         const epoch = s.epoch;

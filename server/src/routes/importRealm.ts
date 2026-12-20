@@ -32,6 +32,7 @@ import {
     serveStagedImport,
 } from "../http/fileImport.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
+import { ensureFreeSpace, InsufficientStorageError } from "../http/diskSpace.ts";
 import { ndjsonLine } from "../http/spool.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
@@ -181,7 +182,8 @@ export function createRealmStaging(options: { ttlMs?: number; timer?: RealmStagi
  * or during maintenance (503); then, holding the slot, refused while `MAX_REALM_STAGED` imports wait
  * (409 `REALM_TOO_MANY_STAGED`), the request body is read (`readRealmId`), the download is spooled to
  * `save/.tmp/realm-<uuid>/realm.file` under `maxImportBytes` (a JSON answer under 16 MiB; an
- * unencoded answer whose `content-length` is over the cap is refused before its body is read) and
+ * unencoded answer whose `content-length` is over the cap is refused before its body is read, and
+ * one whose `content-length` the volume is known to lack the space for is a 507 `Disk is full`) and
  * validated, and the card's parts are read (a CharX file's `card.json` and `module.risum`, a PNG's
  * card text: an empty or unreadable card is refused too). Nothing is written: the answer's one line is
  * the `RealmPrepared` with the staged import's token, the slot is free again, and the file waits in
@@ -190,7 +192,8 @@ export function createRealmStaging(options: { ttlMs?: number; timer?: RealmStagi
  * `POST /api/import/realm/commit` with `{ token }`: `serveStagedImport`'s lifecycle (404
  * `REALM_IMPORT_EXPIRED` for a token that names no waiting import; 409 while another import holds the
  * slot and 503 during maintenance, without taking the staged import); then the file's assets (and a PNG's
- * trimmed image) are written by the CharX or PNG lines, and the folder is removed when the answer
+ * trimmed image) are written by the CharX or PNG lines, each write after a free-space check of the
+ * volume (a known shortage is the last line `Disk is full`), and the folder is removed when the answer
  * ends. `POST /api/import/realm/cancel` with `{ token }`: the staged import is removed, a 204 whether
  * it still waited or not. Both are authenticated first and read a 4 KiB JSON body (400 `Invalid
  * import token` for anything else).
@@ -234,7 +237,8 @@ export function registerRealmImportRoutes(
      * validates without publishing assets; NDJSON has one { kind: "charx" | "png", token, card, ... }
      * or { kind: "json", body } line, or { error } (`shared/realmImport.ts`). Before streaming:
      * 400 invalid request/card, 409 slot busy or REALM_TOO_MANY_STAGED, 413 request/download cap,
-     * 502 Realm's text or REALM_DOWNLOAD_FAILED, 503 maintenance/shutdown with Retry-After: 5.
+     * 502 Realm's text or REALM_DOWNLOAD_FAILED, 503 maintenance/shutdown with Retry-After: 5,
+     * 507 "Disk is full" for a declared download the volume is known to lack the space for.
      */
     app.post(REALM_IMPORT_PATH, limiter, (c) =>
         serveFileImport<RealmPlan, RealmKind>(c, deps, {
@@ -244,7 +248,7 @@ export function registerRealmImportRoutes(
             source: (c, signal) =>
                 staging.full
                     ? Promise.resolve(c.json({ error: REALM_TOO_MANY_STAGED }, 409))
-                    : openRealmDownload(c, signal, realmOrigin, maxImportBytes),
+                    : openRealmDownload(c, signal, realmOrigin, maxImportBytes, savePath),
             prepare: async (handle, kind, signal) => {
                 if (kind === "charx") {
                     const plan = await planCharxFile(handle);
@@ -272,10 +276,11 @@ export function registerRealmImportRoutes(
     /**
      * POST /api/import/realm/commit { token }, authenticated without epoch, body at most 4 KiB.
      * NDJSON { done, total }, then { kind: "charx", assets, excluded } or { kind: "png", image,
-     * assets }, or final { error }. 400 invalid token/body, 404 "Import expired", 409 busy, 413 body
-     * cap, 503 maintenance/shutdown with Retry-After: 5. Busy/maintenance refusals do not consume the
-     * waiting import; its existing TTL still applies, and shutdown removes waiting imports. Once
-     * taken, the stream's finalizer owns removal (`http/fileImport.ts`).
+     * assets }, or final { error } ("Disk is full" for a known space shortage). 400 invalid
+     * token/body, 404 "Import expired", 409 busy, 413 body cap, 503 maintenance/shutdown with
+     * Retry-After: 5. Busy/maintenance refusals do not consume the waiting import; its existing TTL
+     * still applies, and shutdown removes waiting imports. Once taken, the stream's finalizer owns
+     * removal (`http/fileImport.ts`).
      */
     app.post(REALM_COMMIT_PATH, limiter, (c) =>
         serveStagedImport<RealmStagedPlan>(c, deps, {
@@ -323,13 +328,16 @@ export function registerRealmImportRoutes(
 
 /**
  * Reads the request's id and opens the download (see the route comment): a `Response` for a refusal,
- * or the body to spool with its cap and kind. Throws `RealmDownloadError` for a failed download.
+ * or the body to spool with its cap and kind. Throws `RealmDownloadError` for a failed download, and
+ * `InsufficientStorageError` when the volume of `savePath` is known to lack the space for the
+ * declared length (the download is cancelled first).
  */
 async function openRealmDownload(
     c: Context<AppEnv>,
     signal: AbortSignal,
     realmOrigin: string,
     maxImportBytes: number,
+    savePath: string,
 ): Promise<FileImportSource<RealmKind> | Response> {
     const id = await readRealmId(c);
     if (id instanceof Response) {
@@ -369,11 +377,24 @@ async function openRealmDownload(
     // The declared length is the decoded length only without a content encoding (`fetch` decodes a
     // compressed body, which may grow or shrink); otherwise only the spool's decoded count applies.
     const encoding = (response.headers.get("content-encoding") ?? "").trim().toLowerCase();
-    const declared = Number(response.headers.get("content-length") ?? "");
-    if ((encoding === "" || encoding === "identity") && Number.isFinite(declared) && declared > limit) {
+    const unencoded = encoding === "" || encoding === "identity";
+    const declaredLength = response.headers.get("content-length");
+    const declared = Number(declaredLength ?? "");
+    if (unencoded && Number.isFinite(declared) && declared > limit) {
         await response.body.cancel().catch(() => {});
         cancel();
         return c.json({ error: "File too large" }, 413);
+    }
+    // Only a length the answer declares is checked: without the header nothing is known to spool.
+    if (unencoded && declaredLength !== null && Number.isFinite(declared) && declared >= 0) {
+        try {
+            await ensureFreeSpace(savePath, declared);
+        } catch (error) {
+            // The import's finalizer does not hold this source yet, so the download is stopped here.
+            await response.body.cancel().catch(() => {});
+            cancel();
+            throw error;
+        }
     }
     return { body: guardedBody(response.body, upstream), limit, meta: kind, cancel };
 }
@@ -627,6 +648,9 @@ async function* jsonLines(
 
 /** The route's refusal before the stream started (maintenance and any other error are `serveFileImport`'s). */
 function refusal(c: Context<AppEnv>, error: unknown): Response | null {
+    if (error instanceof InsufficientStorageError) {
+        return c.json({ error: "Disk is full" }, 507);
+    }
     if (error instanceof CharxFileError || error instanceof PngFileError) {
         return c.json({ error: INVALID_CHARX_FILE }, 400);
     }

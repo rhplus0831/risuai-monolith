@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { diskNeeded, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readModuleFileHeader } from "../../../shared/moduleImport.ts";
@@ -13,6 +14,8 @@ import { allowListenerOrigin, type ResourceTestClient, waitFor } from "./testSup
 import {
     createFileImportHarness,
     deferred,
+    diskCapacity,
+    fakeDisk,
     lines,
     refused,
     unreadBody as unreadImportBody,
@@ -24,6 +27,7 @@ const { server, track, cancelResponses, closeServers } = createFileImportHarness
 afterEach(async () => {
     await cancelResponses();
     vi.restoreAllMocks();
+    syncBuiltinESMExports();
     vi.useRealTimers();
     await closeServers();
 });
@@ -227,6 +231,8 @@ describe("POST /api/import/module", () => {
         await recovered(s);
 
         const large = await server();
+        // The declared length must also fit the disk, whatever this machine has free.
+        fakeDisk(1024 ** 4);
         // Only the declaration is large; the tiny real file must reach the file validator.
         await refused(
             await post(large, Buffer.from([111]), { headers: { "content-length": String(101 * 1024 * 1024) } }),
@@ -234,6 +240,44 @@ describe("POST /api/import/module", () => {
             "Invalid module file",
         );
         await recovered(large);
+    });
+
+    it("refuses a declared upload the disk has no room for before reading it, and accepts a fitting retry", async () => {
+        const s = await server();
+        const asset = Buffer.from("fits");
+        const body = risum(moduleOf(1), [asset]);
+        const headers = { "content-length": String(body.byteLength) };
+        const probe = fakeDisk(diskNeeded(body.byteLength) - 1);
+        const input = unreadBody();
+        await refused(await post(s, input.body, { headers }), 507, "Disk is full");
+        expect(input.reads()).toBe(0);
+        expect(staged(s)).toEqual([]);
+
+        probe.mockResolvedValue(diskCapacity(diskNeeded(body.byteLength)));
+        expect((await lines(await post(s, body, { headers }))).at(-1)).toMatchObject({ assetsWritten: 1 });
+        expect(assetFiles(s)).toEqual([path.basename(keyOf(asset))]);
+
+        // An upload without a length is not a known shortage, even on a full disk.
+        probe.mockResolvedValue(diskCapacity(0));
+        await recovered(s);
+    });
+
+    it("ends with the disk-full line when the assets outgrow the disk, and accepts a fitting retry", async () => {
+        const s = await server();
+        const records = [Buffer.from("one!"), Buffer.from("two!"), Buffer.from("six!")];
+        const body = risum(moduleOf(3), records);
+        // Room for one four-byte asset above the reserve.
+        const probe = fakeDisk(diskNeeded(4));
+        const answer = await lines(await post(s, body));
+        expect(answer.at(-1)).toEqual({ error: "Disk is full" });
+        expect(answer.filter((line) => !("done" in line))).toHaveLength(1);
+        expect(assetFiles(s)).toEqual([path.basename(keyOf(records[0]))]);
+        expect(staged(s)).toEqual([]);
+
+        probe.mockResolvedValue(diskCapacity(diskNeeded(4 * 3)));
+        expect((await lines(await post(s, body))).at(-1)).toMatchObject({ assetsWritten: 2, assetsSkipped: 1 });
+        expect(assetFiles(s)).toEqual(records.map((record) => path.basename(keyOf(record))).sort());
+        expect(staged(s)).toEqual([]);
     });
 
     it("checks JWT, the shared authenticated limiter, maintenance and missing body before reading", async () => {

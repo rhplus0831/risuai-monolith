@@ -58,7 +58,8 @@ export {
  * logical keys in a 500 response. POST /api/write takes raw bytes, including empty files. Writes/removals
  * enter the maintenance gate only for mutation and answer 503 with Retry-After: 5 while closed;
  * reads stay available. Publication and reuse use claimAssetKey's lock and one-hour lease, shared
- * with server/src/data/assetLifecycle.ts; in-process callers hold their own admission.
+ * with server/src/data/assetLifecycle.ts; in-process callers hold their own admission. A removal
+ * holds the same lock for its file, one key at a time.
  *
  * POST /api/assets/write streams shared/assetBatch.ts records through flushed temporary files,
  * admitting publication per record rather than across body reads. Failure drops the current stage,
@@ -700,11 +701,24 @@ export function registerStorageRoutes(
         try {
             for (const [fullPath, key] of fullPaths) {
                 try {
-                    await fs.rm(fullPath);
+                    // The removal and its forgotten verification hold the key's lock, so they never
+                    // interleave with a claim, a write, or the sweep of the same file. One key at a
+                    // time: a holder never takes another key. Thumbnails have their own lock and are
+                    // removed once this one is released, as `/api/write` does.
+                    await withAssetLocks(
+                        [fullPath],
+                        async () => {
+                            try {
+                                await fs.rm(fullPath);
+                            } finally {
+                                assetVerification.forgetVerification(fullPath);
+                            }
+                        },
+                        c.req.raw.signal,
+                    );
                 } catch {
                     failedPaths.push(key);
                 } finally {
-                    assetVerification.forgetVerification(fullPath);
                     await thumbnails.removeKey(key).catch((error: unknown) => {
                         console.error("Thumbnail removal failed:", error);
                     });

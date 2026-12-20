@@ -1,4 +1,7 @@
-import { expect } from "vitest";
+import type { StatsFs } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { expect, vi } from "vitest";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
 /** Each suite cancels pending streams before restoring its own mocks and closing its clients. */
@@ -49,6 +52,30 @@ export function deferred() {
     let resolve!: () => void;
     const promise = new Promise<void>((done) => (resolve = done));
     return { promise, resolve };
+}
+
+export function diskCapacity(free: number, bsize = 1): StatsFs {
+    return {
+        bavail: free / bsize,
+        bfree: free / bsize,
+        blocks: free / bsize,
+        bsize,
+        frsize: bsize,
+        ffree: 0,
+        files: 0,
+        type: 0,
+    };
+}
+
+/**
+ * Every free-space probe answers `free` bytes. The pre-spool check imports statfs by name and the write
+ * loops read it from the default fs object, so undo it with `vi.restoreAllMocks()` and then
+ * `syncBuiltinESMExports()`.
+ */
+export function fakeDisk(free: number) {
+    const probe = vi.spyOn(fs, "statfs").mockResolvedValue(diskCapacity(free));
+    syncBuiltinESMExports();
+    return probe;
 }
 
 /** Count pulls only when the route actually starts reading the upload. */

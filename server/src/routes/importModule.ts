@@ -28,9 +28,11 @@ import {
 } from "../http/fileImport.ts";
 import { ASSET_LEASE_MS } from "../../../shared/assetLifecycle.ts";
 import { contentNameHash, holdsVerifiedAsset } from "../http/assetVerification.ts";
+import { ensureFreeSpace, InsufficientStorageError } from "../http/diskSpace.ts";
 import { ndjsonLine } from "../http/spool.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
+import { createImportDiskGuard } from "./importCharx.ts";
 import { claimAssetKey, isAssetStorageKey, storageFileExists } from "./storage.ts";
 
 export { MODULE_IMPORT_PATH };
@@ -52,16 +54,18 @@ type ModuleFilePlan = { module: RisuModule; recordsStart: number; records: numbe
  * read; no epoch (only content-addressed files are written, and the client adds the module record
  * itself). The request lifecycle is `serveFileImport`'s (`http/fileImport.ts`): refused before the
  * body is read for a declared length over `maxImportBytes` (413), another import holding the shared
- * slot (409; the CharX import shares it), maintenance (503 with `Retry-After: 5`), no body (400); the
- * body spooled to `save/.tmp/module-<uuid>/` under `maxImportBytes` (exempt from the global body
- * limit). The whole file is validated from the file before anything is written: a malformed or
+ * slot (409; the CharX import shares it), maintenance (503 with `Retry-After: 5`), no body (400); a
+ * volume known to lack the space for the declared length is a 507 `Disk is full` before the body is
+ * read; the body spooled to `save/.tmp/module-<uuid>/` under `maxImportBytes` (exempt from the global
+ * body limit). The whole file is validated from the file before anything is written: a malformed or
  * truncated file is a 400 `Invalid module file`, a record over `MAX_MODULE_ASSET_BYTES` a 413. Then
  * the answer is NDJSON (`ModuleImportLine`): each record is read, rpack-decoded, and stored under
  * `assets/<sha256 hex>.png` (skipped when that file already holds those bytes, replaced when it does not; each write
- * under the maintenance gate),
+ * under the maintenance gate, after a free-space check of the volume),
  * with throttled `{ done, total }` lines, then `{ module, assetsWritten, assetsSkipped }` with each
  * imported key in `module.assets[i][1]`, or one `{ error }` line at the first failure (nothing more
- * is written). With `x-risu-module-result: asset-keys`, `assetCount` and `assetKeys` replace `module`.
+ * is written: `Maintenance in progress`, `Disk is full` for a known space shortage, else `Import
+ * failed`). With `x-risu-module-result: asset-keys`, `assetCount` and `assetKeys` replace `module`.
  * Before the result every filled asset key is claimed again, replaying its source
  * record when missing. Metadata-only keys renew a lease when present and remain unchanged when
  * missing. Memory holds one asset at a time.
@@ -88,6 +92,14 @@ export function registerModuleImportRoutes(
             stagingPrefix: "module",
             fileName: "module.risum",
             missingBody: "Module body required",
+            beforeSpool: async (c) => {
+                // A length that is not a number of bytes (malformed, negative) declares nothing to check.
+                const declaredLength = c.req.header("content-length");
+                const declared = declaredLength === undefined ? Number.NaN : Number(declaredLength);
+                if (Number.isFinite(declared) && declared >= 0) {
+                    await ensureFreeSpace(savePath, declared);
+                }
+            },
             prepare: planModuleFile,
             refusal,
             lines: (plan, stream) => lines(plan, stream, c.req.header(MODULE_IMPORT_RESULT_HEADER) === "asset-keys"),
@@ -107,6 +119,7 @@ export function registerModuleImportRoutes(
             let assetsWritten = 0;
             let assetsSkipped = 0;
             let lastLine = performance.now();
+            const disk = createImportDiskGuard();
             const header = new Uint8Array(RECORD_HEADER_BYTES);
             const view = new DataView(header.buffer);
             let position = recordsStart;
@@ -127,6 +140,7 @@ export function registerModuleImportRoutes(
                 // not hold these bytes (empty, truncated, wrong) is replaced.
                 const hashHex = createHash("sha256").update(bytes).digest("hex");
                 const key = `assets/${hashHex}.png`;
+                await disk.ensure(savePath, bytes.byteLength);
                 const leave = snapshots.gate.enter();
                 try {
                     const claimed = await claimAssetKey(savePath, key, {
@@ -135,8 +149,12 @@ export function registerModuleImportRoutes(
                         hashHex,
                         signal,
                     });
-                    if (claimed === "present") assetsSkipped++;
-                    else assetsWritten++;
+                    if (claimed === "present") {
+                        assetsSkipped++;
+                    } else {
+                        assetsWritten++;
+                        disk.charge(bytes.byteLength);
+                    }
                 } finally {
                     leave();
                 }
@@ -163,6 +181,8 @@ export function registerModuleImportRoutes(
                         hashHex: hashHex ?? undefined,
                         bytes: source
                             ? async () => {
+                                  // Asked only for an asset that vanished since its first claim.
+                                  await disk.ensure(savePath, source.length);
                                   const bytes = await readAt(file, new Uint8Array(source.length), source.position);
                                   decodeRPackInPlace(bytes);
                                   if (createHash("sha256").update(bytes).digest("hex") !== source.hashHex)
@@ -172,6 +192,7 @@ export function registerModuleImportRoutes(
                             : undefined,
                     });
                     if (source && status === "missing") throw new Error(`Module asset is missing: ${key}`);
+                    if (source && status === "published") disk.charge(source.length);
                 } finally {
                     leave();
                 }
@@ -197,11 +218,16 @@ export function registerModuleImportRoutes(
                 throw new Error("Module asset claims expired before completion");
             yield result;
         } catch (error) {
-            if (!(error instanceof MaintenanceError)) {
+            if (!(error instanceof MaintenanceError) && !(error instanceof InsufficientStorageError)) {
                 console.error("[Server] Module import failed:", error);
             }
             await finalize();
-            const message = error instanceof MaintenanceError ? error.message : "Import failed";
+            const message =
+                error instanceof MaintenanceError
+                    ? error.message
+                    : error instanceof InsufficientStorageError
+                      ? "Disk is full"
+                      : "Import failed";
             yield ndjsonLine({ error: message } satisfies ModuleImportFailure);
         } finally {
             await finalize();
@@ -263,6 +289,9 @@ function readAt(handle: FileHandle, buffer: Uint8Array, position: number): Promi
 
 /** The route's refusals before the stream started (maintenance and any other error are `serveFileImport`'s). */
 function refusal(c: Context<AppEnv>, error: unknown): Response | null {
+    if (error instanceof InsufficientStorageError) {
+        return c.json({ error: "Disk is full" }, 507);
+    }
     if (error instanceof ModuleFileError) {
         return c.json({ error: "Invalid module file" }, 400);
     }

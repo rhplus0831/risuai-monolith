@@ -1738,6 +1738,31 @@ it.each(["uptime", "other process", "epoch", "incomplete", "stale"])(
     },
 );
 
+it("selects live rows by asset URL prefix as written with the hex in either case, and by other needles in any case", () => {
+    const f = fixture();
+    const url = "/api/asset/" + Buffer.from("assets/portrait.png").toString("hex");
+    const image = url.replace("/api/asset/", "/sw/img/");
+    const upperHex = (value: string) => value.replace(/[0-9a-f]+$/, (digits) => digits.toUpperCase());
+    const rows = {
+        "lower hex": url,
+        "upper hex": upperHex(image),
+        escaped: "escaped",
+        "upper prefix": url.toUpperCase(),
+        "other text": "LIGHTHOUSE",
+    };
+    for (const [chaId, desc] of Object.entries(rows)) f.put("characters", chaId, { chaId, desc });
+    f.db
+        .prepare("UPDATE resources SET data = ? WHERE kind = 'characters' AND id = 'escaped'")
+        .run(JSON.stringify({ chaId: "escaped", desc: url }).replaceAll("/", "\\/"));
+    const visited = (...lowerNeedles: string[]) => {
+        const ids: string[] = [];
+        f.store.readAssetReferenceText({ needles: [], lowerNeedles }, (text) => ids.push(JSON.parse(text).chaId));
+        return ids.sort();
+    };
+    expect(visited(url, image)).toEqual(["escaped", "lower hex", "upper hex"]);
+    expect(visited(url, image, "lighthouse")).toEqual(Object.keys(rows).sort());
+});
+
 it("fails closed when a post-mark live row cannot be decoded", async () => {
     const f = fixture();
     const file = f.asset("assets/keep-on-error");

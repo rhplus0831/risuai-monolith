@@ -42,10 +42,12 @@ import { ResourceValidationError, serialize } from "../resourceStore.ts";
  *   messages in the checkpoint preview's shape, and pages, fields, and memory naming pages that exist. The message pages parse
  *   and each message passes the stored message check, with message ids unique across the capture's
  *   pages, `messageCount` their number and `userTurns` the user messages'. Field pages parse as JSON,
- *   under any field name (`__proto__` included). The memory manifest lists the captured kinds' chunks
- *   and optional dependencies. Older manifests may omit facts. Every chunk row passes the stored
- *   memory row check, with ids unique per kind and at most one scene page across the capture's chunks.
- *   A capture holding a record has `memoryRows` 1. The store's own function recomputes its `contentHash`.
+ *   under any field name (`__proto__` included) but `message`: a capture's messages are its pages, and
+ *   one whose fields hold that name could never be opened. The memory manifest lists the captured
+ *   kinds' chunks and optional dependencies. Older manifests may omit facts. Every chunk row passes the
+ *   stored memory row check, with ids unique per kind and at most one scene page across the capture's
+ *   chunks. A capture holding a record has `memoryRows` 1. The store's own function recomputes its
+ *   `contentHash`.
  * - References: every `historyPageRefs` row, whatever capture it names, so a capture's refs are exactly
  *   the pages it names and no ref names a capture that does not exist; and every page is named by a
  *   capture, as the store's deletes leave no page that no capture names.
@@ -470,6 +472,10 @@ function walk(source: DatabaseSync): Omit<ChatHistoryFileReport, "size" | "mtime
         const fields = parse(row.fields, `${where} fields`);
         if (!isPlainObject(fields) || !Object.values(fields).every((hash) => typeof hash === "string")) {
             throw new ChatHistoryFileRefusal(`${where}: fields must map field names to hashes`);
+        }
+        // The messages are the capture's pages: one whose fields name them is refused as corrupt when opened.
+        if (Object.hasOwn(fields, "message")) {
+            throw new ChatHistoryFileRefusal(`${where}: fields must not name message`);
         }
         const fieldEntries = Object.entries(fields) as [string, string][];
         const memory = row.memory;

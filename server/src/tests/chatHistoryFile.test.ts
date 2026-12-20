@@ -476,7 +476,12 @@ function rewriteManifest(db: DatabaseSync, memoryRows: 0 | 1, changes: Record<st
     return row.id;
 }
 
-const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: Parameters<typeof seed>[2] }[] = [
+const corruptions: {
+    name: string;
+    tamper: (db: DatabaseSync) => void;
+    memory?: Parameters<typeof seed>[2];
+    reason?: RegExp;
+}[] = [
     { name: "an unsupported version", tamper: (db) => db.exec("PRAGMA user_version = 999") },
     { name: "a missing column", tamper: (db) => db.exec("ALTER TABLE historyChats DROP COLUMN keyEpoch") },
     {
@@ -535,6 +540,19 @@ const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: 
         },
     },
     {
+        // Its messages are its pages, so a capture that also has a message field could never be opened.
+        name: "a capture whose fields name message",
+        tamper: (db) => {
+            const row = db.prepare("SELECT * FROM historyCaptures ORDER BY seq LIMIT 1").get() as CaptureRow;
+            const held = JSON.parse(row.fields) as Record<string, string>;
+            // A page the capture already names keeps its references exact.
+            const fields = JSON.stringify({ ...held, message: held.note });
+            db.prepare("UPDATE historyCaptures SET fields = ? WHERE seq = ?").run(fields, row.seq);
+            rehashCapture(db, { ...row, fields }, JSON.parse(row.pages) as string[]);
+        },
+        reason: /fields.*message/,
+    },
+    {
         name: "a reference the capture does not name",
         tamper: (db) => {
             const row = db.prepare("SELECT seq FROM historyCaptures ORDER BY seq LIMIT 1").get()!;
@@ -586,7 +604,7 @@ const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: 
     },
 ];
 
-it.each(corruptions)("refuses $name without changing any installed history", async ({ tamper, memory }) => {
+it.each(corruptions)("refuses $name without changing any installed history", async ({ tamper, memory, reason }) => {
     const client = await start();
     await seed(client, undefined, memory);
     const file = await exported(client);
@@ -599,7 +617,10 @@ it.each(corruptions)("refuses $name without changing any installed history", asy
     if (before.replacement.outcome !== "ok") throw new Error("Expected a replacement generation");
     const response = await upload(client, file, before.replacement.generation);
     expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: "invalidFile" });
+    expect(await response.json()).toMatchObject({
+        error: "invalidFile",
+        ...(reason && { reason: expect.stringMatching(reason) }),
+    });
     expect(await snapshot(client)).toEqual(before);
     expect(readdirSync(join(client.savePath, ".tmp")).filter((name) => name.startsWith("chat-history-import"))).toEqual(
         [],

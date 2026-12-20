@@ -133,9 +133,11 @@ export function registerCharxImportRoutes(
             fileName: "file.charx",
             missingBody: "CharX body required",
             beforeSpool: async (c) => {
+                // A length that is not a number of bytes (malformed, negative) declares nothing to check.
                 const declaredLength = c.req.header("content-length");
-                if (declaredLength !== undefined) {
-                    await ensureFreeSpace(savePath, Number(declaredLength));
+                const declared = declaredLength === undefined ? Number.NaN : Number(declaredLength);
+                if (Number.isFinite(declared) && declared >= 0) {
+                    await ensureFreeSpace(savePath, declared);
                 }
             },
             prepare: (handle) => planCharxFile(handle, maxEntryBytes),
@@ -143,6 +145,43 @@ export function registerCharxImportRoutes(
             lines: (plan, stream) => charxLines({ savePath, snapshots, diagnostics }, plan, stream, { maxEntryBytes }),
         }),
     );
+}
+
+/**
+ * The free-space check of a file import's write loop (the CharX, module, and PNG lines): `ensure` is
+ * `ensureFreeSpace` for the next write, through one cached probe of the volume, and `charge` counts
+ * a finished write against that probe, rounded up to the volume's blocks. The volume is probed again
+ * once `DISK_CHECK_INTERVAL_BYTES` were charged. A known shortage throws `InsufficientStorageError`.
+ */
+export type ImportDiskGuard = {
+    ensure(directory: string, bytes: number): Promise<void>;
+    charge(bytes: number): void;
+};
+
+export function createImportDiskGuard(): ImportDiskGuard {
+    let capacity: ReturnType<DiskStatfs> | undefined;
+    let allocationUnit = 1;
+    let writtenSinceCheck = 0;
+    // Cache the probe, not its spending power, so tiny entries do not each need a statfs call.
+    const statfs: DiskStatfs = async (directory) => {
+        if (!capacity || writtenSinceCheck >= DISK_CHECK_INTERVAL_BYTES) {
+            capacity = fs.statfs(directory);
+            writtenSinceCheck = 0;
+        }
+        const disk = await capacity;
+        allocationUnit = Math.max(1, Number(disk.bsize));
+        return {
+            bavail: Math.max(0, Number(disk.bavail) * Number(disk.bsize) - writtenSinceCheck),
+            bsize: 1,
+            blocks: Number(disk.blocks) * Number(disk.bsize),
+        };
+    };
+    return {
+        ensure: (directory, bytes) => ensureFreeSpace(directory, bytes, { statfs }),
+        charge(bytes) {
+            writtenSinceCheck += Math.ceil(Math.max(1, bytes) / allocationUnit) * allocationUnit;
+        },
+    };
 }
 
 /** What a CharX read needs beyond its file: the storage, its maintenance gate, and the journal. */
@@ -174,23 +213,7 @@ export async function* charxLines(
         const excluded: string[] = [];
         let done = 0;
         let lastLine = performance.now();
-        let capacity: ReturnType<DiskStatfs> | undefined;
-        let allocationUnit = 1;
-        let writtenSinceCheck = 0;
-        // Cache the probe, not its spending power, so tiny entries do not each need a statfs call.
-        const statfs: DiskStatfs = async (directory) => {
-            if (!capacity || writtenSinceCheck >= DISK_CHECK_INTERVAL_BYTES) {
-                capacity = fs.statfs(directory);
-                writtenSinceCheck = 0;
-            }
-            const disk = await capacity;
-            allocationUnit = Math.max(1, Number(disk.bsize));
-            return {
-                bavail: Math.max(0, Number(disk.bavail) * Number(disk.bsize) - writtenSinceCheck),
-                bsize: 1,
-                blocks: Number(disk.blocks) * Number(disk.bsize),
-            };
-        };
+        const disk = createImportDiskGuard();
         for (const entry of entries) {
             if (signal.aborted) {
                 return;
@@ -210,13 +233,13 @@ export async function* charxLines(
             } else if (entry.kind === "module") {
                 moduleData = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
             } else {
-                await ensureFreeSpace(savePath, bytes.byteLength, { statfs });
+                await disk.ensure(savePath, bytes.byteLength);
                 // The client's key (`saveAsset` with its default extension).
                 const key = await writeContentAsset(savePath, snapshots, bytes, signal);
                 if (key === null) {
                     return;
                 }
-                writtenSinceCheck += Math.ceil(Math.max(1, bytes.byteLength) / allocationUnit) * allocationUnit;
+                disk.charge(bytes.byteLength);
                 assets[entry.name] = key;
             }
             if (entry.kind === "asset") {

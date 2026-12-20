@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -19,8 +20,17 @@ import {
 } from "../../../shared/realmImport.ts";
 import { MAX_PNG_CHUNKS, MAX_PNG_TEXT_CHUNK_BYTES, PngFileError, planPngFile } from "../routes/importPng.ts";
 import type { RealmStagingTimer } from "../routes/importRealm.ts";
+import { diskNeeded } from "./assetSweepFixtures.ts";
 import { allowListenerOrigin, allowTestLoopbackOrigin, type ResourceTestClient, waitFor } from "./testSupport.ts";
-import { createFileImportHarness, deferred, lines, refused, unreadBody } from "./fileImportHarness.ts";
+import {
+    createFileImportHarness,
+    deferred,
+    diskCapacity,
+    fakeDisk,
+    lines,
+    refused,
+    unreadBody,
+} from "./fileImportHarness.ts";
 
 /**
  * The Realm import's prepare (`POST /api/import/realm`), commit, and cancel over a local stand-in for Realm (`startRealm`: one HTTP server answering
@@ -150,6 +160,7 @@ function archive(entries: Record<string, Uint8Array> = {}) {
 afterEach(async () => {
     await cancelResponses();
     vi.restoreAllMocks();
+    syncBuiltinESMExports();
     await closeServers();
     for (const realm of realms.splice(0)) realm.close();
 });
@@ -473,6 +484,36 @@ describe("POST /api/import/realm", () => {
         realm.answer("big-png", file("image/png", overJson));
         await refused(await download(large, "big-png"), 400, "Invalid character file");
         await recovered(large);
+    });
+
+    it("stops a declared download the disk has no room for before reading it, then stages a fitting retry", async () => {
+        const s = await openServer();
+        const body = archive({ "assets/bg.webp": bytes("background") });
+        const declared = { "content-type": "application/charx", "content-length": String(body.length) };
+        const pull = vi.fn((c: ReadableStreamDefaultController<Uint8Array>) => {
+            c.enqueue(body);
+            c.close();
+        });
+        const cancel = vi.fn();
+        const fetched = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(
+                new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), { headers: declared }),
+            );
+        const probe = fakeDisk(diskNeeded(body.length) - 1);
+        await refused(await download(s, "no-room"), 507, "Disk is full");
+        expect(pull).not.toHaveBeenCalled();
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(staged(s)).toEqual([]);
+
+        probe.mockResolvedValue(diskCapacity(diskNeeded(body.length)));
+        fetched.mockResolvedValueOnce(new Response(body, { headers: declared }));
+        await prepare(s, "fits");
+
+        // A download without a length is not a known shortage, even on a full disk.
+        probe.mockResolvedValue(diskCapacity(0));
+        fetched.mockResolvedValueOnce(new Response(body, { headers: { "content-type": "application/charx" } }));
+        await prepare(s, "undeclared");
     });
 
     it("answers 502 with Realm's text (its first 4 KiB) for an answer other than 200, or `Realm answered <status>`", async () => {
@@ -819,6 +860,43 @@ describe("the staged Realm import (commit and cancel)", () => {
         expect(assets["__proto__"]).toBe(keyOf(asset));
         expect(stored(s, assets["__proto__"])).toEqual(asset);
     });
+
+    it.each([
+        { what: "an asset", assetBytes: 4096, pixelBytes: 16, kept: 0 },
+        { what: "the trimmed image", assetBytes: 16, pixelBytes: 4096, kept: 1 },
+    ])(
+        "ends a PNG commit with the disk-full line when $what does not fit, and accepts a fitting retry",
+        async ({ assetBytes, pixelBytes, kept }) => {
+            const realm = await startRealm();
+            const s = await server(realm);
+            const asset = Buffer.alloc(assetBytes, 1);
+            const idat = chunk("IDAT", Buffer.alloc(pixelBytes, 2));
+            realm.answer(
+                "png",
+                file(
+                    "image/png",
+                    png(ihdr, text("ccv3", v3("png")), text("chara-ext-asset_0", asset.toString("base64")), idat, iend),
+                ),
+            );
+            const { token } = await prepare(s, "png");
+            // Room for the 4096 bytes alone, so not once the image's first bytes are written.
+            const probe = fakeDisk(diskNeeded(4096));
+            const answer = await lines(await commitRequest(s, token));
+            expect(answer.at(-1)).toEqual({ error: "Disk is full" });
+            expect(answer.filter((line) => !("done" in line))).toHaveLength(1);
+            expect(assetFiles(s)).toEqual([path.basename(keyOf(asset))].slice(0, kept));
+            expect(staged(s)).toEqual([]);
+
+            probe.mockResolvedValue(diskCapacity(diskNeeded(16 * 1024)));
+            const image = keyOf(png(ihdr, idat, iend));
+            expect((await realmImport(s, "png")).committed.at(-1)).toEqual({
+                kind: "png",
+                image,
+                assets: { "0": keyOf(asset) },
+            });
+            expect(staged(s)).toEqual([]);
+        },
+    );
 
     it("writes nothing for a cancelled import: the folder is removed, a commit then answers 404, a cancel again 204", async () => {
         const realm = await startRealm();

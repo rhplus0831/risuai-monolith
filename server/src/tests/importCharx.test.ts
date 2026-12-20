@@ -1,15 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import {
-    existsSync,
-    mkdirSync,
-    readFileSync,
-    readdirSync,
-    rmSync,
-    statSync,
-    writeFileSync,
-    type StatsFs,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -21,7 +12,15 @@ import { encodeRPack } from "../../../shared/rpack.ts";
 import { planCharxFile } from "../routes/importCharx.ts";
 import { diskNeeded } from "./assetSweepFixtures.ts";
 import { type ResourceTestClient, waitFor } from "./testSupport.ts";
-import { createFileImportHarness, deferred, lines, refused, unreadBody } from "./fileImportHarness.ts";
+import {
+    createFileImportHarness,
+    deferred,
+    diskCapacity,
+    fakeDisk,
+    lines,
+    refused,
+    unreadBody,
+} from "./fileImportHarness.ts";
 
 const route = "/api/import/charx";
 const { server, track, cancelResponses, closeServers } = createFileImportHarness();
@@ -101,18 +100,6 @@ async function recovered(s: ResourceTestClient) {
 }
 function firstAssetClock(s: ResourceTestClient) {
     vi.spyOn(performance, "now").mockImplementation(() => (assetFiles(s).length ? 200 : 0));
-}
-function diskCapacity(free: number, bsize = 1): StatsFs {
-    return {
-        bavail: free / bsize,
-        bfree: free / bsize,
-        blocks: free / bsize,
-        bsize,
-        frsize: bsize,
-        ffree: 0,
-        files: 0,
-        type: 0,
-    };
 }
 
 describe("CharX archive limits", () => {
@@ -426,9 +413,7 @@ describe("POST /api/import/charx", () => {
         const payload = bytes("fits");
         const zip = archive({ "fits.bin": payload });
         const headers = { "content-length": String(zip.byteLength) };
-        const probe = vi.spyOn(fs, "statfs").mockResolvedValue(diskCapacity(diskNeeded(zip.byteLength) - 1));
-        // The pre-spool helper imports statfs by name; charxLines reads it from the default fs object.
-        syncBuiltinESMExports();
+        const probe = fakeDisk(diskNeeded(zip.byteLength) - 1);
         const input = unreadBody();
         await refused(await post(s, input.body, { headers }), 507, "Disk is full");
         expect(input.reads()).toBe(0);
@@ -445,6 +430,19 @@ describe("POST /api/import/charx", () => {
         expect(readFileSync(path.join(s.savePath, keyOf(payload)))).toEqual(payload);
         expect(staged(s)).toEqual([]);
     });
+
+    it.each(["not-a-number", "-1"])(
+        "imports an upload declaring the length %s as if it declared none",
+        async (length) => {
+            const s = await server();
+            // With no known length there is nothing to compare with the free space, not even a full disk's.
+            fakeDisk(0);
+            expect(await lines(await post(s, archive(), { headers: { "content-length": length } }))).toEqual([
+                emptyResult,
+            ]);
+            expect(staged(s)).toEqual([]);
+        },
+    );
 
     it("refuses auth, declared/streamed caps, maintenance and missing bodies before reading", async () => {
         const s = await server({ maxImportBytes: 512 });

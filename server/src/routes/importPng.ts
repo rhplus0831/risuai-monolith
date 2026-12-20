@@ -15,8 +15,10 @@ import type { RealmCommittedPng } from "../../../shared/realmImport.ts";
 import { MaintenanceError, type SnapshotManager } from "../data/snapshots.ts";
 import { type DiagnosticsRecorder, recordSafely } from "../diagnostics/log.ts";
 import { publishStagedContentAsset, writeContentAsset } from "../http/contentAsset.ts";
+import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { type FileImportStream, readFileAt } from "../http/fileImport.ts";
 import { ndjsonLine } from "../http/spool.ts";
+import { createImportDiskGuard } from "./importCharx.ts";
 
 /**
  * The server's reader of PNG character cards (the Realm import, `routes/importRealm.ts`), the
@@ -156,8 +158,11 @@ export type PngLinesDeps = {
 /**
  * The Realm commit's lines for a PNG: `{ done, total }` lines as the asset chunks are stored (at most
  * every 200 ms, and for the last), then the `RealmCommittedPng` line, or one `{ error }` line at the
- * first failure. The card chunks are skipped (the prepare read them). Never throws once the stream
- * has started, and sends its last line once `finalize` has run, as the CharX lines do.
+ * first failure (`Invalid character file`, `Maintenance in progress`, `Disk is full`, `Import failed`).
+ * Each asset and each piece of the staged image is written after a free-space check of the volume,
+ * through one probe (`createImportDiskGuard`); a known shortage is the `Disk is full` line. The card
+ * chunks are skipped (the prepare read them). Never throws once the stream has started, and sends its
+ * last line once `finalize` has run, as the CharX lines do.
  */
 export async function* pngLines(
     { savePath, snapshots, diagnostics }: PngLinesDeps,
@@ -176,9 +181,13 @@ export async function* pngLines(
         const image = await fs.open(imagePath, "wx");
         out = image;
         const hash = createHash("sha256");
+        // The staging folder is under the save folder: one probe covers the image and the assets.
+        const disk = createImportDiskGuard();
         const writeImage = async (bytes: Uint8Array) => {
+            await disk.ensure(savePath, bytes.byteLength);
             hash.update(bytes);
             await writeAll(image, bytes);
+            disk.charge(bytes.byteLength);
         };
         await writeImage(PNG_SIGNATURE);
         // No prototype: an index may be `__proto__`.
@@ -209,6 +218,7 @@ export async function* pngLines(
             const value = decoder.decode(data.subarray(key.end + 1));
             const index = key.name.replace("chara-ext-asset_:", "").replace("chara-ext-asset_", "");
             const bytes = TabBuffer.from(value, "base64");
+            await disk.ensure(savePath, bytes.byteLength);
             const stored = await writeContentAsset(
                 savePath,
                 snapshots,
@@ -218,6 +228,7 @@ export async function* pngLines(
             if (stored === null) {
                 return;
             }
+            disk.charge(bytes.byteLength);
             assets[index] = stored;
             done += 1;
             const now = performance.now();
@@ -236,7 +247,10 @@ export async function* pngLines(
         await finalize();
         yield result;
     } catch (error) {
-        const known = error instanceof MaintenanceError || error instanceof PngFileError;
+        const known =
+            error instanceof MaintenanceError ||
+            error instanceof PngFileError ||
+            error instanceof InsufficientStorageError;
         if (!known) {
             console.error("[Server] PNG import failed:", error);
         }
@@ -247,7 +261,9 @@ export async function* pngLines(
                 ? error.message
                 : error instanceof PngFileError
                   ? INVALID_CHARX_FILE
-                  : "Import failed";
+                  : error instanceof InsufficientStorageError
+                    ? "Disk is full"
+                    : "Import failed";
         yield ndjsonLine({ error: message } satisfies CharxImportFailure);
     } finally {
         await closeOut();

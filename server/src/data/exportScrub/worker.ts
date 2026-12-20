@@ -5,7 +5,7 @@ import { selectPartialBackupAssets } from "../../../../shared/backups.ts";
 import { secretPaths, writeSecret } from "../../../../shared/llmSecrets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { isAssetStorageKey } from "../storageKey.ts";
-import { collectAssetReferences } from "../upstream/assetReferences.ts";
+import { collectAssetReferences, decodeNestedAssetJson } from "../upstream/assetReferences.ts";
 import type { ExportScrubInput, ExportScrubResult } from "./runner.ts";
 
 export type ExportScrubWorkerMessage = { type: "done"; result: ExportScrubResult } | { type: "error"; message: string };
@@ -52,10 +52,11 @@ try {
                 rows.map((row) => ({ kind: row.kind as string, data: JSON.parse(row.data as string) })),
             ).map((asset) => asset.key);
         } else {
+            // Strings holding JSON objects or arrays are decoded at most twice along a value's path.
             const walk = (input: unknown, mappedKeys: ReadonlySet<string> = new Set()) => {
-                const pending = [input];
+                const pending: { value: unknown; jsonDepth: number }[] = [{ value: input, jsonDepth: 0 }];
                 while (pending.length) {
-                    const value = pending.pop();
+                    const { value, jsonDepth } = pending.pop()!;
                     if (typeof value === "string") {
                         // Storage permits spaces and punctuation in file names. Only mapped asset
                         // fields establish that a whole string containing prose delimiters is a key.
@@ -72,18 +73,13 @@ try {
                             const key = Buffer.from(match[1], "hex").toString("utf8");
                             if (isAssetStorageKey(key)) referenced.add(key);
                         }
-                        if (/^\s*[\[{]/.test(value)) {
-                            try {
-                                pending.push(JSON.parse(value));
-                            } catch {
-                                /* Plain prose. */
-                            }
-                        }
+                        const decoded = decodeNestedAssetJson(value, jsonDepth);
+                        if (decoded !== undefined) pending.push({ value: decoded, jsonDepth: jsonDepth + 1 });
                     } else if (value && typeof value === "object") {
                         for (const [key, child] of Object.entries(value)) {
-                            pending.push(key);
+                            pending.push({ value: key, jsonDepth });
                             if ((key === "asset" || key === "uri") && isAssetStorageKey(child)) referenced.add(child);
-                            else pending.push(child);
+                            else pending.push({ value: child, jsonDepth });
                         }
                     }
                 }

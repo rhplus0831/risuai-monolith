@@ -9,7 +9,7 @@ import type {
     botPreset,
 } from "../../../shared/database.ts";
 import { DEFAULT_MODEL_PROFILE_ID, PRESET_DEFAULTS } from "../../../shared/presets.ts";
-import { defaultMainPrompt, oldMainPrompt } from "../../../shared/presetTemplates.ts";
+import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "../../../shared/presetTemplates.ts";
 import { RESOURCE_KIND, type ResourceKindName } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
 import type { UpstreamImportReport } from "../../../shared/upstreamBackup.ts";
@@ -866,6 +866,11 @@ describe("convertUpstreamDatabase: root migrations and the report", () => {
             "C:\\Users\\me\\assets\\bg.png",
         );
         expect(profileOf(current, modelPresetsOf(current)[0].mainSlot).ollamaModelSource).toBe("local");
+    });
+
+    it("replaces the old default jailbreak in the jailbreak only, keeping a main prompt with the same text", () => {
+        const out = convertUpstreamDatabase({ mainPrompt: oldJailbreak, jailbreak: oldJailbreak });
+        expect(presetsOf(out)[0]).toMatchObject({ mainPrompt: oldJailbreak, jailbreak: defaultJailbreak });
     });
 
     it("reports unknown, removed, account and loadout fields, and only when they hold a value", () => {

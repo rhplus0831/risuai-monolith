@@ -296,9 +296,11 @@ export function registerUpstreamImportRoutes(
             },
             abort: staging.signal,
             beforeSpool: async (c) => {
+                // A length that is not a number of bytes (malformed, negative) declares nothing to check.
                 const declaredLength = c.req.header("content-length");
-                if (declaredLength !== undefined) {
-                    await ensureFreeSpace(savePath, Number(declaredLength), { statfs: arg.statfs });
+                const declared = declaredLength === undefined ? Number.NaN : Number(declaredLength);
+                if (Number.isFinite(declared) && declared >= 0) {
+                    await ensureFreeSpace(savePath, declared, { statfs: arg.statfs });
                 }
             },
             prepare: async (handle, _meta, signal) => {

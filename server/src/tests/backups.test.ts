@@ -58,16 +58,18 @@ vi.mock("node:worker_threads", async (importOriginal) => {
 class HeldScrub extends EventEmitter {
     readonly source: string;
     readonly output: string;
+    readonly resourceLimits: WorkerOptions["resourceLimits"];
     readonly exit = defer();
     readonly terminate = vi.fn(async () => {
         await this.exit.promise;
         return 0;
     });
 
-    constructor(source: string, output: string) {
+    constructor(source: string, output: string, resourceLimits: WorkerOptions["resourceLimits"]) {
         super();
         this.source = source;
         this.output = output;
+        this.resourceLimits = resourceLimits;
     }
 
     async complete() {
@@ -95,7 +97,7 @@ function holdScrubs() {
                 ) {
                     throw new Error("Missing scrub file paths");
                 }
-                const worker = new HeldScrub(input.source, input.output);
+                const worker = new HeldScrub(input.source, input.output, options?.resourceLimits);
                 resolve(worker);
                 return worker;
             };
@@ -173,6 +175,50 @@ describe("POST /api/backups/export", () => {
             assets: [],
             missing: ["assets/absent.png", "assets/missing_ref.png"],
         });
+    });
+
+    it("reports references up to two JSON-string layers deep in a full backup and decodes no third layer", async () => {
+        // The slash stays escaped in every outer layer, so only decoding the innermost string shows the key.
+        const nested = (key: string, layers: number) => {
+            let text = JSON.stringify({ img: key }).replace("assets/", "assets\\u002f");
+            for (let layer = 1; layer < layers; layer++) text = JSON.stringify({ inner: text });
+            return text;
+        };
+        const s = await defaultServer();
+        await s.create(
+            "characters",
+            "c",
+            character("c", {
+                desc: nested("assets/two_layers.png", 2),
+                personality: nested("assets/three_layers.png", 3),
+            }),
+        );
+        const [manifest] = parseArchive(await exportArchive(s, {}));
+        expect(JSON.parse(manifest.data.toString("utf8"))).toMatchObject({ missing: ["assets/two_layers.png"] });
+    });
+
+    it("answers 413 and removes staging when the scrub worker runs out of its limited memory", async () => {
+        const s = await defaultServer();
+        const started = await holdScrubs()(s);
+        if (!started.worker) throw new Error(`Export was refused: ${started.response.status}`);
+        const { worker, pending } = started;
+        const staging = path.dirname(worker.source);
+        expect(existsSync(staging)).toBe(true);
+        worker.emit(
+            "error",
+            Object.assign(new Error("Worker terminated due to reaching memory limit: JS heap out of memory"), {
+                code: "ERR_WORKER_OUT_OF_MEMORY",
+            }),
+        );
+        worker.exit.resolve();
+        const response = await pending;
+        expect(response.status).toBe(413);
+        expect(await response.json()).toEqual({
+            error: expect.stringMatching(/database is too large for this server's export memory limit/),
+        });
+        expect(existsSync(staging)).toBe(false);
+        // The stand-in raises the error itself; the real worker does only with a limit on its heap.
+        expect(worker.resourceLimits?.maxOldGenerationSizeMb).toBeGreaterThan(0);
     });
 
     it("exports a readable partial archive without running VACUUM on the serving thread", async () => {

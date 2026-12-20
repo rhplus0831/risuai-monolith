@@ -2957,9 +2957,15 @@ export function createResourceStore(options: {
         /**
          * Synchronous retention recheck on the writer's connection. A full recheck uses generic
          * needles. A targeted recheck uses asset key and inlay ID prefixes and encoded asset URLs.
-         * Each needle is bound to an `instr` predicate, including JSON escape candidates. The filter
-         * also applies to checkpoint pages, including orphans. Missing tables or columns, invalid
-         * text, or a throwing visitor abort the batch. Deletes follow in the same synchronous turn.
+         * Each needle is bound to an `instr` predicate, including JSON escape candidates. Lower
+         * needles are searched in the row's ASCII-lowered text. When every one of them starts with
+         * `/api/asset/` or `/sw/img/` (the lifecycle's encoded asset URLs, whose recognizer matches
+         * those prefixes case-sensitively and only the hex after them in either case), a row is
+         * lowered only if it holds one of the two prefixes as written, so large rows without an
+         * asset URL are neither copied nor searched per needle; an escaped URL in JSON text is still
+         * a candidate through the escape needles. The filter also applies to checkpoint pages,
+         * including orphans. Missing tables or columns, invalid text, or a throwing visitor abort
+         * the batch. Deletes follow in the same synchronous turn.
          */
         readAssetReferenceText(
             filter: { needles: readonly string[]; lowerNeedles: readonly string[] },
@@ -2992,6 +2998,9 @@ export function createResourceStore(options: {
                 if (!table.endsWith("runs") && !table.endsWith("facts")) columns.push([table, "title", false]);
             }
             const lower = [...new Set(filter.lowerNeedles)];
+            const urlPrefixed =
+                lower.length > 0 &&
+                lower.every((needle) => needle.startsWith("/api/asset/") || needle.startsWith("/sw/img/"));
             for (const [table, column, json] of columns) {
                 const needles = [...new Set([...filter.needles, ...(json ? ["\\u", "\\/"] : [])])];
                 const predicates = needles.map(() => `instr(${column}, ?) > 0`);
@@ -2999,8 +3008,12 @@ export function createResourceStore(options: {
                     // LIMIT keeps SQLite from flattening this one-row subquery and evaluating
                     // lower() separately for every URL. No other row's text is retained.
                     const matches = lower.map(() => "instr(folded, ?) > 0").join(" OR ");
+                    const folded = `EXISTS (SELECT 1 FROM (SELECT lower(${column}) AS folded LIMIT 1) WHERE ${matches})`;
+                    // The prefixes are literals, so the bound values keep their order (needles, then lower).
                     predicates.push(
-                        `EXISTS (SELECT 1 FROM (SELECT lower(${column}) AS folded LIMIT 1) WHERE ${matches})`,
+                        urlPrefixed
+                            ? `((instr(${column}, '/api/asset/') > 0 OR instr(${column}, '/sw/img/') > 0) AND ${folded})`
+                            : folded,
                     );
                 }
                 const predicate = predicates.join(" OR ") || "0";
