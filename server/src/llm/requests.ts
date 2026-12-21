@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { LLMModel } from "../../../shared/llm.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { dynamicModelOf } from "../../../shared/llm/models.ts";
-import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
+import {
+    calculateGenerationCost,
+    customModelPriceOverrides,
+    type ModelPriceRates,
+} from "../../../shared/llm/pricing.ts";
 import { mergeTokenUsages, type MessageGenerationCost, type MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { readToolContent } from "../../../shared/llm/validate.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
@@ -496,6 +500,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         /** The prompt (`formated`), serialized and redacted with `redactor`. */
         prompt(formated: unknown, redactor: Redactor): void;
         describe(model: RequestModel): void;
+        /** The custom model prices the request's settings define (`customModelPriceOverrides`), set with them. */
+        setPrices(prices: Readonly<Record<string, ModelPriceRates>>): void;
         /** Appends one provider exchange's normalized token usage. */
         recordUsage(usage: MessageTokenUsage): void;
         /** Aggregated token usage across all exchanges recorded so far. */
@@ -535,6 +541,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         let error: string | undefined;
         let finished = false;
         let describedModelId: string | null = null;
+        let prices: Readonly<Record<string, ModelPriceRates>> | undefined;
         const exchangeUsages: MessageTokenUsage[] = [];
         const captures = new Set<() => void>();
         // A summary needs the last response only if the request fails. Redact before parsing
@@ -615,6 +622,9 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                     report((o) => o.describe?.(request.requestId, model));
                 }
             },
+            setPrices(next) {
+                prices = next;
+            },
             recordUsage(usage) {
                 exchangeUsages.push(usage);
             },
@@ -623,7 +633,9 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             },
             getCost(fallbackModelId) {
                 const merged = mergeTokenUsages(exchangeUsages);
-                return calculateGenerationCost(describedModelId ?? fallbackModelId, merged);
+                return calculateGenerationCost(describedModelId ?? fallbackModelId, merged, {
+                    customOverrides: prices,
+                });
             },
             settle(next, text) {
                 if (status === null) {
@@ -642,7 +654,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 finished = true;
                 const mergedUsage = mergeTokenUsages(exchangeUsages);
                 if (mergedUsage) {
-                    const computedCost = calculateGenerationCost(describedModelId, mergedUsage) ?? null;
+                    const computedCost =
+                        calculateGenerationCost(describedModelId, mergedUsage, { customOverrides: prices }) ?? null;
                     report((o) => o.usage?.(request.requestId, mergedUsage, computedCost));
                 }
                 const end = { status: status ?? fallback, completedAt: now() };
@@ -708,6 +721,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         const tokenizeNum = (text: string) => options.tokens.encode(text, p.tokenScope);
         const tokenizerKey = tokenizerIdentityKey(p.tokenScope);
         const { tracker, log } = p;
+        // Costs use the custom model prices of the settings this request runs on (a tab's or a job's).
+        tracker.setPrices(customModelPriceOverrides(db.customModels));
         const { exchange, summarize } = tracker;
         const transport = createTransport({
             signal: p.controller.signal,

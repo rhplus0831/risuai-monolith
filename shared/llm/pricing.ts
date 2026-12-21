@@ -3,6 +3,7 @@
  * and pure USD cost calculation with cache-read discounts and long-context tiers.
  */
 
+import type { CustomModel } from "../database.ts";
 import type { GenerationPricingSource, MessageGenerationCost, MessageTokenUsage } from "./usage.ts";
 
 /** Token rates in USD per 1,000,000 tokens. */
@@ -204,6 +205,41 @@ export function normalizeModelIdForPricing(modelId: string): string {
         .trim()
         .replace(/^(?:models\/|google\/|vertex[_/-]|anthropic\/|openai\/)/i, "")
         .toLowerCase();
+}
+
+/** Whether `value` is a usable USD price: a finite, non-negative number. */
+export function isTokenPrice(value: unknown): value is number {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * The `customOverrides` for `calculateGenerationCost` from the `xcustom:::` definitions: one entry per model id
+ * whose input and output prices are both set (the first definition of an id, as request dispatch picks it). An
+ * absent cache read price bills cached input at the input price; an absent cache write price leaves cache
+ * writes at the input price too. The map has no prototype, so a model id such as `constructor` finds nothing.
+ */
+export function customModelPriceOverrides(
+    customModels: readonly CustomModel[] | null | undefined,
+): Readonly<Record<string, ModelPriceRates>> {
+    const overrides: Record<string, ModelPriceRates> = Object.create(null);
+    const seen = new Set<string>();
+    for (const model of Array.isArray(customModels) ? customModels : []) {
+        const id = model?.id;
+        if (typeof id !== "string" || !id.startsWith("xcustom:::") || seen.has(id)) continue;
+        seen.add(id);
+        const input = model.inputPricePerMillion;
+        const output = model.outputPricePerMillion;
+        if (!isTokenPrice(input) || !isTokenPrice(output)) continue;
+        const cacheRead = model.cacheReadPricePerMillion;
+        const cacheWrite = model.cacheWritePricePerMillion;
+        overrides[id] = {
+            inputPerMillion: input,
+            cacheReadPerMillion: isTokenPrice(cacheRead) ? cacheRead : input,
+            ...(isTokenPrice(cacheWrite) ? { cacheWritePerMillion: cacheWrite } : {}),
+            outputPerMillion: output,
+        };
+    }
+    return overrides;
 }
 
 /** Resolves USD per-1M rates for `modelId`, preferring exact/normalized custom overrides over the built-in catalog. */

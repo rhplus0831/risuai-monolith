@@ -1404,9 +1404,15 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         shuttingDown: () => shuttingDown,
     });
+    const customModelsKind = resourceKinds.get(RESOURCE_KIND.customModels);
     registerPromptSnapshotRoutes(app, {
         snapshots: promptSnapshots,
         store: resources,
+        customModels: () =>
+            customModelsKind
+                ? ((resources.get(customModelsKind, SINGLETON_RESOURCE_ID)?.data ?? null) as
+                      Database["customModels"] | null)
+                : null,
         auth,
         limiter: authenticatedRouteLimiter.middleware,
         shuttingDown: () => shuttingDown,

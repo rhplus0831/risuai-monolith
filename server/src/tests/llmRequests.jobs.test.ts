@@ -38,6 +38,7 @@ import {
     kinds,
     makeRecords,
     noTools,
+    PROVIDER,
     readAll,
     type Records,
     run,
@@ -1692,5 +1693,105 @@ describe("the request observer", () => {
         );
         await expect(failing.text()).rejects.toThrow("reset");
         expect(marks).toBe(0);
+    });
+});
+
+describe("custom model prices", () => {
+    // A request prices its usage with the `xcustom:::` prices of the settings it runs on
+    // (`customModelPriceOverrides`): the job's reply reads them through `request.cost`, and the
+    // observer's usage report (request history and prompt snapshots) carries them on both entry points.
+    const MODEL = "xcustom:::priced";
+    /** Records whose main profile runs `MODEL` with `prices`. */
+    function customRecords(prices: Record<string, number | undefined>) {
+        const records = makeRecords({ preset: { aiModel: MODEL, credentialId: "proxy" } });
+        records.customModels = [
+            {
+                id: MODEL,
+                name: "Priced",
+                internalId: "upstream-model",
+                url: PROVIDER,
+                format: LLMFormat.OpenAICompatible,
+                tokenizer: LLMTokenizer.Unknown,
+                params: "",
+                flags: [],
+                ...prices,
+            },
+        ];
+        return records;
+    }
+    /** An answer reporting 2,000 prompt and 500 completion tokens (`extra` adds to the usage). */
+    const answer =
+        (extra: Record<string, unknown> = {}) =>
+        () =>
+            json({
+                choices: [{ message: { role: "assistant", content: "ok" } }],
+                usage: { prompt_tokens: 2_000, completion_tokens: 500, ...extra },
+            });
+    function observeCosts() {
+        const costs: unknown[] = [];
+        const observer: RequestObserver = {
+            begin() {},
+            firstByte() {},
+            finish() {},
+            usage: (_id, _usage, cost) => void costs.push(cost),
+        };
+        return { costs, options: { observer } };
+    }
+    /** At $3 input and $15 output per 1M tokens. */
+    const CUSTOM_COST = {
+        totalUsd: 0.0135,
+        inputUsd: 0.006,
+        cacheReadUsd: 0,
+        outputUsd: 0.0075,
+        pricingSource: "custom",
+    };
+
+    it("prices a job's and a tab's request on a priced xcustom::: model with its input and output prices", async () => {
+        const records = customRecords({ inputPricePerMillion: 3, outputPricePerMillion: 15 });
+        const job = observeCosts();
+        const a = harness(records, answer(), job.options);
+        const result = await a.registry.runInJob(jobSpec(records).spec);
+        expect(result).toMatchObject({ type: "success", result: "ok" });
+        expect(result.request?.cost?.()).toEqual(CUSTOM_COST);
+        expect(job.costs).toEqual([CUSTOM_COST]);
+
+        const tab = observeCosts();
+        const b = harness(records, answer(), tab.options);
+        const ran = await run(b.registry, body({ chatRef: JOB_TARGETS.chatRef }));
+        expect(terminal(ran.events)).toEqual([{ type: "result", response: { type: "success", result: "ok" } }]);
+        await waitFor(() => tab.costs.length > 0);
+        expect(tab.costs).toEqual([CUSTOM_COST]);
+        expect(JSON.parse(b.calls[0].body).model).toBe("upstream-model");
+        await Promise.all([a.registry.dispose(), b.registry.dispose()]);
+    });
+
+    it("leaves an xcustom::: model without both prices uncosted unless the provider reports a cost, which wins over custom prices", async () => {
+        for (const prices of [{}, { inputPricePerMillion: 3 }, { outputPricePerMillion: 15 }]) {
+            const records = customRecords(prices);
+            const job = observeCosts();
+            const a = harness(records, answer(), job.options);
+            const result = await a.registry.runInJob(jobSpec(records).spec);
+            expect(result.request?.cost?.(), JSON.stringify(prices)).toBeUndefined();
+            expect(job.costs, JSON.stringify(prices)).toEqual([null]);
+            const tab = observeCosts();
+            const b = harness(records, answer(), tab.options);
+            await run(b.registry, body({ chatRef: JOB_TARGETS.chatRef }));
+            await waitFor(() => tab.costs.length > 0);
+            expect(tab.costs, JSON.stringify(prices)).toEqual([null]);
+            await Promise.all([a.registry.dispose(), b.registry.dispose()]);
+        }
+
+        const reported = { totalUsd: 0.0042, inputUsd: 0, cacheReadUsd: 0, outputUsd: 0, pricingSource: "provider" };
+        const unpriced = customRecords({});
+        const c = harness(unpriced, answer({ cost: 0.0042 }));
+        expect((await c.registry.runInJob(jobSpec(unpriced).spec)).request?.cost?.()).toEqual(reported);
+        const priced = customRecords({ inputPricePerMillion: 3, outputPricePerMillion: 15 });
+        const d = harness(priced, answer({ cost: 0.0042 }));
+        expect((await d.registry.runInJob(jobSpec(priced).spec)).request?.cost?.()).toEqual({
+            ...CUSTOM_COST,
+            totalUsd: 0.0042,
+            pricingSource: "provider",
+        });
+        await Promise.all([c.registry.dispose(), d.registry.dispose()]);
     });
 });

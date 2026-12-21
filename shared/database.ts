@@ -139,7 +139,23 @@ export interface CustomModel {
     name: string;
     params: string;
     flags: LLMFlags[];
+    /**
+     * Token prices in USD per 1,000,000 tokens (`customModelPriceOverrides`). Costs are calculated for this
+     * model only when both the input and output prices are set; an absent cache price uses the input price.
+     */
+    inputPricePerMillion?: number;
+    outputPricePerMillion?: number;
+    cacheReadPricePerMillion?: number;
+    cacheWritePricePerMillion?: number;
 }
+
+/** The optional `CustomModel` price fields, each a finite non-negative USD amount per 1M tokens when present. */
+export const CUSTOM_MODEL_PRICE_FIELDS = [
+    "inputPricePerMillion",
+    "outputPricePerMillion",
+    "cacheReadPricePerMillion",
+    "cacheWritePricePerMillion",
+] as const satisfies readonly (keyof CustomModel)[];
 
 /**
  * A persisted `personas` collection entry, normalized by `shared/personas.ts`. Its stable id binds

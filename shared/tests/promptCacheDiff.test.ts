@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { calculateGenerationCost, formatUsd } from "../llm/pricing.ts";
+import type { CustomModel } from "../database.ts";
+import { calculateGenerationCost, customModelPriceOverrides, formatUsd, resolveModelPricing } from "../llm/pricing.ts";
+import type { MessageTokenUsage } from "../llm/usage.ts";
 import {
     cacheHitRate,
     mergeTokenUsages,
@@ -170,6 +172,115 @@ describe("shared/llm/pricing", () => {
         });
         expect(custom?.pricingSource).toBe("provider");
         expect(custom?.inputUsd).toBeCloseTo(0.001, 6);
+    });
+
+    /** 1,000 uncached input, 4,000 cache read, 500 cache write, 300 output and 200 reasoning tokens. */
+    const cacheUsage: MessageTokenUsage = {
+        inputTokens: 5_500,
+        uncachedInputTokens: 1_000,
+        cacheReadTokens: 4_000,
+        cacheWriteTokens: 500,
+        outputTokens: 300,
+        reasoningTokens: 200,
+        totalTokens: 6_000,
+        source: "provider",
+    };
+
+    it("customModelPriceOverrides: prices an xcustom::: id only when its input and output prices are both set; a cache price falls back to the input price", () => {
+        const model = (id: string, prices: Partial<CustomModel>): CustomModel => ({
+            id,
+            internalId: "upstream-model",
+            url: "https://example.test/v1",
+            format: 0,
+            tokenizer: 0,
+            name: id,
+            params: "",
+            flags: [],
+            ...prices,
+        });
+        const overrides = customModelPriceOverrides([
+            model("xcustom:::full", {
+                inputPricePerMillion: 2,
+                outputPricePerMillion: 8,
+                cacheReadPricePerMillion: 0.5,
+                cacheWritePricePerMillion: 2.5,
+            }),
+            model("xcustom:::plain", { inputPricePerMillion: 1, outputPricePerMillion: 4 }),
+            model("xcustom:::free", { inputPricePerMillion: 0, outputPricePerMillion: 0 }),
+            model("xcustom:::input-only", { inputPricePerMillion: 1 }),
+            model("xcustom:::output-only", { outputPricePerMillion: 4 }),
+            model("xcustom:::bad", { inputPricePerMillion: -1, outputPricePerMillion: Number.NaN }),
+            model("xcustom:::none", {}),
+            // A definition whose id is not an `xcustom:::` id never reprices a catalog model.
+            model("gemini-2.5-pro", { inputPricePerMillion: 99, outputPricePerMillion: 99 }),
+            // Request dispatch runs the first definition of an id, so its prices are the ones used.
+            model("xcustom:::plain", { inputPricePerMillion: 50, outputPricePerMillion: 50 }),
+            model("xcustom:::none", { inputPricePerMillion: 50, outputPricePerMillion: 50 }),
+        ]);
+        expect({ ...overrides }).toEqual({
+            "xcustom:::full": {
+                inputPerMillion: 2,
+                cacheReadPerMillion: 0.5,
+                cacheWritePerMillion: 2.5,
+                outputPerMillion: 8,
+            },
+            "xcustom:::plain": { inputPerMillion: 1, cacheReadPerMillion: 1, outputPerMillion: 4 },
+            "xcustom:::free": { inputPerMillion: 0, cacheReadPerMillion: 0, outputPerMillion: 0 },
+        });
+        expect(customModelPriceOverrides(undefined)).toEqual({});
+        expect(customModelPriceOverrides(null)).toEqual({});
+        // No prototype: an id such as `constructor` resolves to nothing rather than to Object's members.
+        expect(Object.getPrototypeOf(overrides)).toBeNull();
+        expect(resolveModelPricing("constructor", overrides)).toBeNull();
+        expect(resolveModelPricing("toString", overrides)).toBeNull();
+        expect(calculateGenerationCost("gemini-2.5-pro", { ...cacheUsage }, { customOverrides: overrides })).toEqual(
+            calculateGenerationCost("gemini-2.5-pro", { ...cacheUsage }),
+        );
+        expect(
+            calculateGenerationCost("gemini-2.5-pro", { ...cacheUsage }, { customOverrides: overrides })?.pricingSource,
+        ).toBe("catalog");
+
+        expect(calculateGenerationCost("xcustom:::full", { ...cacheUsage }, { customOverrides: overrides })).toEqual({
+            totalUsd: 0.00925,
+            inputUsd: 0.002,
+            cacheReadUsd: 0.002,
+            cacheWriteUsd: 0.00125,
+            outputUsd: 0.004,
+            savedUsd: 0.006,
+            pricingSource: "custom",
+        });
+        // Cache reads at the input price save nothing; cache writes are billed at the input price.
+        expect(calculateGenerationCost("xcustom:::plain", { ...cacheUsage }, { customOverrides: overrides })).toEqual({
+            totalUsd: 0.0075,
+            inputUsd: 0.001,
+            cacheReadUsd: 0.004,
+            cacheWriteUsd: 0.0005,
+            outputUsd: 0.002,
+            pricingSource: "custom",
+        });
+        expect(calculateGenerationCost("xcustom:::free", { ...cacheUsage }, { customOverrides: overrides })).toEqual({
+            totalUsd: 0,
+            inputUsd: 0,
+            cacheReadUsd: 0,
+            outputUsd: 0,
+            pricingSource: "custom",
+        });
+        // An unpriced custom model has no cost unless the provider reports one.
+        for (const id of ["xcustom:::input-only", "xcustom:::output-only", "xcustom:::bad", "xcustom:::none"]) {
+            expect(calculateGenerationCost(id, { ...cacheUsage }, { customOverrides: overrides }), id).toBeUndefined();
+            expect(
+                calculateGenerationCost(id, { ...cacheUsage, providerCostUsd: 0.03 }, { customOverrides: overrides }),
+                id,
+            ).toEqual({ totalUsd: 0.03, inputUsd: 0, cacheReadUsd: 0, outputUsd: 0, pricingSource: "provider" });
+        }
+        // A provider-reported total still wins over the custom prices; the breakdown uses them.
+        expect(
+            calculateGenerationCost(
+                "xcustom:::full",
+                { ...cacheUsage, providerCostUsd: 0.01 },
+                { customOverrides: overrides },
+            ),
+        ).toMatchObject({ totalUsd: 0.01, inputUsd: 0.002, outputUsd: 0.004, pricingSource: "provider" });
     });
 });
 

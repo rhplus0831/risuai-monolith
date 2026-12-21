@@ -798,6 +798,72 @@ describe("custom model definitions", () => {
         }
         checkFlagEdits(page, () => settings.customModels[0].flags);
     });
+
+    it("edits the input, output and cache token prices separately, warns while only one of input and output is set, and removes a cleared or negative price", () => {
+        settings.customModels = [
+            {
+                id: "xcustom:::priced",
+                name: "Priced",
+                internalId: "upstream",
+                url: "https://custom.example/v1",
+                format: 0,
+                tokenizer: 0,
+                params: "",
+                flags: [],
+            },
+        ];
+        const page = render(CustomModelsSettings);
+        for (const label of [language.customModels, "Priced", language.customModelPricing.title]) {
+            button(page, label).click();
+            flushSync();
+        }
+        expect(page.textContent).toContain(language.customModelPricing.hint);
+        const [input, output, cacheRead, cacheWrite] = [
+            ...page.querySelectorAll<HTMLInputElement>("input[type=number]"),
+        ];
+        const type = (box: HTMLInputElement, value: string) => {
+            box.value = value;
+            box.dispatchEvent(new Event("input", { bubbles: true }));
+            flushSync();
+        };
+        const prices = () => {
+            const { inputPricePerMillion, outputPricePerMillion, cacheReadPricePerMillion, cacheWritePricePerMillion } =
+                settings.customModels[0];
+            return { inputPricePerMillion, outputPricePerMillion, cacheReadPricePerMillion, cacheWritePricePerMillion };
+        };
+        const none = {
+            inputPricePerMillion: undefined,
+            outputPricePerMillion: undefined,
+            cacheReadPricePerMillion: undefined,
+            cacheWritePricePerMillion: undefined,
+        };
+        expect(prices()).toEqual(none);
+        expect(page.textContent).not.toContain(language.customModelPricing.incomplete);
+
+        type(input, "3");
+        expect(prices()).toEqual({ ...none, inputPricePerMillion: 3 });
+        expect(page.textContent).toContain(language.customModelPricing.incomplete);
+        type(output, "15");
+        type(cacheRead, "0.3");
+        type(cacheWrite, "3.75");
+        expect(prices()).toEqual({
+            inputPricePerMillion: 3,
+            outputPricePerMillion: 15,
+            cacheReadPricePerMillion: 0.3,
+            cacheWritePricePerMillion: 3.75,
+        });
+        expect(page.textContent).not.toContain(language.customModelPricing.incomplete);
+
+        type(cacheRead, "");
+        type(cacheWrite, "-1");
+        type(output, "");
+        expect(prices()).toEqual({ ...none, inputPricePerMillion: 3 });
+        expect(page.textContent).toContain(language.customModelPricing.incomplete);
+        type(input, "0");
+        type(output, "0");
+        expect(prices()).toEqual({ ...none, inputPricePerMillion: 0, outputPricePerMillion: 0 });
+        expect(page.textContent).not.toContain(language.customModelPricing.incomplete);
+    });
 });
 
 describe("the Prompt page", () => {

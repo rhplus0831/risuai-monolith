@@ -5,8 +5,10 @@ import path from "node:path";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ContextReport } from "../../../shared/contextReport.ts";
+import type { CustomModel } from "../../../shared/database.ts";
+import { LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
-import { parseGeminiUsageMetadata } from "../../../shared/llm/usage.ts";
+import { parseGeminiUsageMetadata, parseOpenAIUsage } from "../../../shared/llm/usage.ts";
 import {
     extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
@@ -268,6 +270,7 @@ describe("server/src/data/promptSnapshots", () => {
             store: {
                 readChatSource: () => ({ data: fakeChat }),
             } as never,
+            customModels: () => null,
             auth: { checkAuth: async () => null } as never,
             limiter: async (_c, next) => next(),
             shuttingDown: () => false,
@@ -295,6 +298,132 @@ describe("server/src/data/promptSnapshots", () => {
         expect(delRes.status).toBe(204);
         expect(snapshots.get("req-turn-2")).toBeNull();
 
+        snapshots.close();
+    });
+
+    it("prices a row without a stored cost with the current xcustom::: prices on every path, and keeps a stored cost as generated", async () => {
+        const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
+        const usage = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 500 })!;
+        const priced = "xcustom:::priced";
+        const unpriced = "xcustom:::unpriced";
+        // 2,000 input tokens at $3 and 500 output tokens at $15 per 1M tokens.
+        const customCost = {
+            totalUsd: 0.0135,
+            inputUsd: 0.006,
+            cacheReadUsd: 0,
+            outputUsd: 0.0075,
+            pricingSource: "custom",
+        };
+        const storedCost = {
+            totalUsd: 0.5,
+            inputUsd: 0.2,
+            cacheReadUsd: 0,
+            outputUsd: 0.3,
+            pricingSource: "custom" as const,
+        };
+        const snapshot = (requestId: string, messageId: string, modelId: string, createdAt: number) => {
+            snapshots.begin({ requestId, jobId: null, chaId: "char-1", chatId: "chat-1", messageId, createdAt });
+            snapshots.describe(requestId, { modelId, provider: "OpenAICompatible" });
+            snapshots.setUsage(requestId, usage, null);
+        };
+        // A live reply with a snapshot, a removed turn's snapshot, and one with a cost stored when generated.
+        snapshot("req-linked", "m-linked", priced, 10_000);
+        snapshot("req-removed", "m-removed", priced, 5_000);
+        snapshot("req-unpriced", "m-unpriced", unpriced, 30_000);
+        snapshots.begin({
+            requestId: "req-stored",
+            jobId: null,
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: "m-stored",
+            createdAt: 40_000,
+        });
+        snapshots.describe("req-stored", { modelId: priced, provider: "OpenAICompatible" });
+        snapshots.setUsage("req-stored", usage, storedCost);
+        const reply = (chatId: string, time: number, generationInfo: Record<string, unknown>) => ({
+            role: "char",
+            chatId,
+            data: chatId,
+            time,
+            generationInfo,
+        });
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [
+                reply("m-linked", 10_000, { model: priced, requestId: "req-linked" }),
+                // A reply whose snapshot was pruned: its own usage, no stored cost.
+                reply("m-pruned", 20_000, { model: priced, requestId: "req-pruned", usage }),
+                reply("m-unpriced", 30_000, { model: unpriced, requestId: "req-unpriced" }),
+                reply("m-stored", 40_000, { model: priced, requestId: "req-stored" }),
+            ],
+        };
+        const definitions: CustomModel[] = [
+            {
+                id: priced,
+                internalId: "upstream",
+                url: "https://example.test/v1",
+                format: LLMFormat.OpenAICompatible,
+                tokenizer: LLMTokenizer.Unknown,
+                name: "Priced",
+                params: "",
+                flags: [],
+                inputPricePerMillion: 3,
+                outputPricePerMillion: 15,
+            },
+            {
+                id: unpriced,
+                internalId: "upstream",
+                url: "https://example.test/v1",
+                format: LLMFormat.OpenAICompatible,
+                tokenizer: LLMTokenizer.Unknown,
+                name: "Unpriced",
+                params: "",
+                flags: [],
+                inputPricePerMillion: 3,
+            },
+        ];
+        const list = async (customModels: () => readonly CustomModel[] | null) => {
+            const app = new Hono<AppEnv>();
+            registerPromptSnapshotRoutes(app, {
+                snapshots,
+                store: { readChatSource: () => ({ data: fakeChat }) } as never,
+                customModels,
+                auth: { checkAuth: async () => null } as never,
+                limiter: async (_c, next) => next(),
+                shuttingDown: () => false,
+            });
+            const res = await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`);
+            expect(res.status).toBe(200);
+            const body = (await res.json()) as ChatPromptSnapshotsResponse;
+            return { body, costs: Object.fromEntries(body.items.map((item) => [item.requestId, item.cost])) };
+        };
+
+        const { body, costs } = await list(() => definitions);
+        expect(costs).toEqual({
+            "req-removed": customCost,
+            "req-linked": customCost,
+            "req-pruned": customCost,
+            "req-unpriced": null,
+            "req-stored": storedCost,
+        });
+        // The totals count the live replies only, not the removed turn.
+        expect(body.totals.totalUsd).toBeCloseTo(2 * customCost.totalUsd + storedCost.totalUsd, 9);
+
+        // Without readable definitions an xcustom::: row has no cost; a stored cost stays.
+        const unreadable = await list(() => {
+            throw new Error("unreadable record");
+        });
+        const none = await list(() => null);
+        for (const { costs: other } of [unreadable, none]) {
+            expect(other).toEqual({
+                "req-removed": null,
+                "req-linked": null,
+                "req-pruned": null,
+                "req-unpriced": null,
+                "req-stored": storedCost,
+            });
+        }
         snapshots.close();
     });
 
@@ -330,6 +459,7 @@ describe("server/src/data/promptSnapshots", () => {
         registerPromptSnapshotRoutes(app, {
             snapshots,
             store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            customModels: () => null,
             auth: { checkAuth: async () => null } as never,
             limiter: async (_c, next) => next(),
             shuttingDown: () => false,
@@ -562,6 +692,7 @@ describe("server/src/data/promptSnapshots", () => {
         registerPromptSnapshotRoutes(app, {
             snapshots,
             store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            customModels: () => null,
             auth: { checkAuth: async () => null } as never,
             limiter: async (_c, next) => next(),
             shuttingDown: () => false,

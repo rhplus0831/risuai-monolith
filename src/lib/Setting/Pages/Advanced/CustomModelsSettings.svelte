@@ -3,6 +3,7 @@
     import { language } from "src/lang";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
+    import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
     import OptionInput from "src/lib/UI/GUI/OptionInput.svelte";
@@ -10,12 +11,15 @@
     import { PlusIcon, TrashIcon, ArrowUp, ArrowDown } from "@lucide/svelte";
     import type { LLMFlags, LLMFormat, LLMTokenizer } from "src/ts/model/types";
     import { v4 } from "uuid";
+    import { CUSTOM_MODEL_PRICE_FIELDS, type CustomModel } from "../../../../../shared/database.ts";
+    import { isTokenPrice } from "../../../../../shared/llm/pricing.ts";
 
     /**
      * Edits the `settings.customModels` entries (`shared/database.ts` `CustomModel`): definitions with no key; a
      * profile that uses one picks the key. The add button creates an `xcustom:::<uuid>` model; a deleted definition
      * leaves the profiles naming it with their model id. The format and tokenizer lists cover the values accepted by
-     * request dispatch and tokenizer selection. The lists and flags are kept by hand.
+     * request dispatch and tokenizer selection. The lists and flags are kept by hand. The token prices (USD per 1M
+     * tokens) price this model's replies (`customModelPriceOverrides`); an emptied box removes its price.
      */
 
     let openedModels = $state(new Set<string>());
@@ -25,6 +29,17 @@
     }: {
         noAccordion?: boolean;
     } = $props();
+
+    type PriceField = (typeof CUSTOM_MODEL_PRICE_FIELDS)[number];
+
+    function setPrice(index: number, field: PriceField, next: number | null | undefined) {
+        settings.customModels[index][field] = isTokenPrice(next) ? next : undefined;
+    }
+
+    /** Exactly one of the input and output prices is set, so no cost is calculated yet. */
+    function pricingIncomplete(model: CustomModel): boolean {
+        return isTokenPrice(model.inputPricePerMillion) !== isTokenPrice(model.outputPricePerMillion);
+    }
 </script>
 
 {#snippet CustomFlagButton(index: number, name: string, flag: LLMFlags)}
@@ -41,6 +56,15 @@
     >
         {name}
     </Button>
+{/snippet}
+
+{#snippet PriceInput(index: number, label: string, field: PriceField)}
+    <span class="text-textcolor mt-2">{label}</span>
+    <NumberInput
+        size="sm"
+        min={0}
+        bind:value={() => settings.customModels[index][field], (next) => setPrice(index, field, next)}
+    />
 {/snippet}
 
 {#snippet mainBody()}
@@ -189,6 +213,20 @@
     stop=json::["</s>", "\\n\\n"]
     frequency_penalty={{none}}`}
                     />
+                    <Accordion
+                        styled
+                        name={language.customModelPricing.title}
+                        startOpen={CUSTOM_MODEL_PRICE_FIELDS.some((field) => isTokenPrice(model[field]))}
+                    >
+                        <span class="text-textcolor2 text-xs">{language.customModelPricing.hint}</span>
+                        {@render PriceInput(index, language.customModelPricing.input, "inputPricePerMillion")}
+                        {@render PriceInput(index, language.customModelPricing.output, "outputPricePerMillion")}
+                        {@render PriceInput(index, language.customModelPricing.cacheRead, "cacheReadPricePerMillion")}
+                        {@render PriceInput(index, language.customModelPricing.cacheWrite, "cacheWritePricePerMillion")}
+                        {#if pricingIncomplete(settings.customModels[index])}
+                            <span class="text-draculared text-xs mt-2">{language.customModelPricing.incomplete}</span>
+                        {/if}
+                    </Accordion>
                     <Accordion styled name={language.flags}>
                         {@render CustomFlagButton(index, "hasImageInput", 0)}
                         {@render CustomFlagButton(index, "hasImageOutput", 1)}

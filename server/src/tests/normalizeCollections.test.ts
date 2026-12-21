@@ -304,6 +304,36 @@ describe("plain list and map collections", () => {
         expect(normalizeCustomModels([model])).toEqual([model]);
     });
 
+    it("customModels: a token price stays only as a finite non-negative number; a definition without prices is unchanged", () => {
+        const model = { id: "xcustom:::a", internalId: "b", name: "A", flags: [] };
+        expect(normalizeCustomModels([model])).toEqual([model]);
+        const priced = {
+            ...model,
+            inputPricePerMillion: 1.25,
+            outputPricePerMillion: 10,
+            cacheReadPricePerMillion: 0,
+            cacheWritePricePerMillion: 1.5625,
+        };
+        expect(normalizeCustomModels([priced])).toEqual([priced]);
+        expectIdempotent(normalizeCustomModels, [priced]);
+        // A stored record is JSON, where NaN and Infinity arrive as null; an in-memory write can still carry them.
+        for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, null, "2", true, {}, [1]]) {
+            expect(
+                normalizeCustomModels([
+                    {
+                        ...model,
+                        inputPricePerMillion: bad,
+                        outputPricePerMillion: 3,
+                        cacheReadPricePerMillion: bad,
+                        cacheWritePricePerMillion: bad,
+                    },
+                ]),
+                String(bad),
+            ).toEqual([{ ...model, outputPricePerMillion: 3 }]);
+        }
+        expect(normalizeCustomModels([{ ...model, outputPricePerMillion: -0.5 }])).toEqual([model]);
+    });
+
     it("authRefreshes: every known field is a string or absent (a public client has no secret)", () => {
         const entries = [
             { url: "u", tokenUrl: "t", refreshToken: "r", clientId: "c" },
