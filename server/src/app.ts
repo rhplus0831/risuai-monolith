@@ -1404,14 +1404,14 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         shuttingDown: () => shuttingDown,
     });
-    const customModelsKind = resourceKinds.get(RESOURCE_KIND.customModels);
+    const modelProfilesKind = resourceKinds.get(RESOURCE_KIND.modelProfiles);
     registerPromptSnapshotRoutes(app, {
         snapshots: promptSnapshots,
         store: resources,
-        customModels: () =>
-            customModelsKind
-                ? ((resources.get(customModelsKind, SINGLETON_RESOURCE_ID)?.data ?? null) as
-                      Database["customModels"] | null)
+        modelProfiles: () =>
+            modelProfilesKind
+                ? ((resources.get(modelProfilesKind, SINGLETON_RESOURCE_ID)?.data ?? null) as
+                      Database["modelProfiles"] | null)
                 : null,
         auth,
         limiter: authenticatedRouteLimiter.middleware,

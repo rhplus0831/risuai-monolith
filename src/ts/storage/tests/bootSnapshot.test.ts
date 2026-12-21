@@ -340,8 +340,12 @@ describe("the boot snapshot of a fresh store against the fresh-boot fixture", ()
             // The profile's `credentialId` is not forwarded to root, and `proxyCredentialId` is dropped.
             expect(absentNowUndefined.filter((key) => !sectionOf.has(key)).sort()).toEqual([
                 "assumedCacheMinutes",
+                "cacheReadPricePerMillion",
+                "cacheWritePricePerMillion",
+                "inputPricePerMillion",
                 "koboldURL",
                 "localStopStrings",
+                "outputPricePerMillion",
                 "promptPreprocess",
                 "promptTemplate",
                 "proxyRequestModel",

@@ -139,23 +139,7 @@ export interface CustomModel {
     name: string;
     params: string;
     flags: LLMFlags[];
-    /**
-     * Token prices in USD per 1,000,000 tokens (`customModelPriceOverrides`). Costs are calculated for this
-     * model only when both the input and output prices are set; an absent cache price uses the input price.
-     */
-    inputPricePerMillion?: number;
-    outputPricePerMillion?: number;
-    cacheReadPricePerMillion?: number;
-    cacheWritePricePerMillion?: number;
 }
-
-/** The optional `CustomModel` price fields, each a finite non-negative USD amount per 1M tokens when present. */
-export const CUSTOM_MODEL_PRICE_FIELDS = [
-    "inputPricePerMillion",
-    "outputPricePerMillion",
-    "cacheReadPricePerMillion",
-    "cacheWritePricePerMillion",
-] as const satisfies readonly (keyof CustomModel)[];
 
 /**
  * A persisted `personas` collection entry, normalized by `shared/personas.ts`. Its stable id binds
@@ -480,6 +464,15 @@ export interface Database {
      * estimates, never sent to a provider.
      */
     assumedCacheMinutes?: number;
+    /**
+     * Optional token prices in USD per 1,000,000 tokens for Custom API (`reverse_proxy`) connections (the main
+     * profile's root mirrors). Costs are calculated when both input and output prices are set; omitted cache prices
+     * use the input price (`shared/llm/pricing.ts` `reverseProxyProfilePrices`).
+     */
+    inputPricePerMillion?: number;
+    outputPricePerMillion?: number;
+    cacheReadPricePerMillion?: number;
+    cacheWritePricePerMillion?: number;
     instructChatTemplate: string;
     JinjaTemplate: string;
     openrouterProvider: {
@@ -1294,7 +1287,19 @@ export type ModelProfile = { id: string; name: string; modelId: string; credenti
         | "ollamaCloudModelName"
         | "customTokenizer"
         | "assumedCacheMinutes"
+        | "inputPricePerMillion"
+        | "outputPricePerMillion"
+        | "cacheReadPricePerMillion"
+        | "cacheWritePricePerMillion"
     >;
+
+/** The optional `ModelProfile` token price fields, each a finite non-negative USD amount per 1M tokens when present. */
+export const MODEL_PROFILE_PRICE_FIELDS = [
+    "inputPricePerMillion",
+    "outputPricePerMillion",
+    "cacheReadPricePerMillion",
+    "cacheWritePricePerMillion",
+] as const satisfies readonly (keyof ModelProfile)[];
 
 interface hordeConfig {
     apiKey: string;

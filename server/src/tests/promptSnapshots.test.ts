@@ -5,9 +5,10 @@ import path from "node:path";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ContextReport } from "../../../shared/contextReport.ts";
-import type { CustomModel } from "../../../shared/database.ts";
-import { LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
+import type { ModelProfile } from "../../../shared/database.ts";
+import { LLMFormat } from "../../../shared/llm.ts";
 import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
+import { normalizeModelProfile } from "../../../shared/presets.ts";
 import { parseGeminiUsageMetadata, parseOpenAIUsage } from "../../../shared/llm/usage.ts";
 import {
     extractPromptSnapshotCachePlacement,
@@ -270,7 +271,7 @@ describe("server/src/data/promptSnapshots", () => {
             store: {
                 readChatSource: () => ({ data: fakeChat }),
             } as never,
-            customModels: () => null,
+            modelProfiles: () => null,
             auth: { checkAuth: async () => null } as never,
             limiter: async (_c, next) => next(),
             shuttingDown: () => false,
@@ -301,17 +302,23 @@ describe("server/src/data/promptSnapshots", () => {
         snapshots.close();
     });
 
-    it("prices a row without a stored cost with the current xcustom::: prices on every path, and keeps a stored cost as generated", async () => {
+    it("reverse-matches uncosted reverse_proxy rows against Custom API connections, preserves stored costs, and leaves ambiguous orphans uncosted", async () => {
         const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
         const usage = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 500 })!;
-        const priced = "xcustom:::priced";
-        const unpriced = "xcustom:::unpriced";
         // 2,000 input tokens at $3 and 500 output tokens at $15 per 1M tokens.
-        const customCost = {
+        const costA = {
             totalUsd: 0.0135,
             inputUsd: 0.006,
             cacheReadUsd: 0,
             outputUsd: 0.0075,
+            pricingSource: "custom",
+        };
+        // 2,000 input tokens at $1 and 500 output tokens at $4 per 1M tokens.
+        const costGoogle = {
+            totalUsd: 0.004,
+            inputUsd: 0.002,
+            cacheReadUsd: 0,
+            outputUsd: 0.002,
             pricingSource: "custom",
         };
         const storedCost = {
@@ -321,25 +328,48 @@ describe("server/src/data/promptSnapshots", () => {
             outputUsd: 0.3,
             pricingSource: "custom" as const,
         };
-        const snapshot = (requestId: string, messageId: string, modelId: string, createdAt: number) => {
+        const snapshot = (
+            requestId: string,
+            messageId: string,
+            createdAt: number,
+            opts: { provider: string; endpoint: string; cost?: typeof storedCost | null },
+        ) => {
             snapshots.begin({ requestId, jobId: null, chaId: "char-1", chatId: "chat-1", messageId, createdAt });
-            snapshots.describe(requestId, { modelId, provider: "OpenAICompatible" });
-            snapshots.setUsage(requestId, usage, null);
+            snapshots.describe(requestId, {
+                modelId: "reverse_proxy",
+                provider: opts.provider,
+                endpoint: opts.endpoint,
+            });
+            snapshots.setUsage(requestId, usage, opts.cost ?? null);
         };
-        // A live reply with a snapshot, a removed turn's snapshot, and one with a cost stored when generated.
-        snapshot("req-linked", "m-linked", priced, 10_000);
-        snapshot("req-removed", "m-removed", priced, 5_000);
-        snapshot("req-unpriced", "m-unpriced", unpriced, 30_000);
-        snapshots.begin({
-            requestId: "req-stored",
-            jobId: null,
-            chaId: "char-1",
-            chatId: "chat-1",
-            messageId: "m-stored",
-            createdAt: 40_000,
+
+        // Linked snapshot + live message sharing URL/format with another connection: disambiguated by `custom-model-a`.
+        snapshot("req-linked-a", "m-linked-a", 10_000, {
+            provider: "OpenAICompatible",
+            endpoint: "https://shared.proxy.test/v1/chat/completions?foo=1",
         });
-        snapshots.describe("req-stored", { modelId: priced, provider: "OpenAICompatible" });
-        snapshots.setUsage("req-stored", usage, storedCost);
+        // Orphan snapshot on the shared URL/format: two connections have different rates -> must stay null.
+        snapshot("req-orphan-ambiguous", "m-removed-shared", 15_000, {
+            provider: "OpenAICompatible",
+            endpoint: "https://shared.proxy.test/v1/chat/completions",
+        });
+        // Orphan snapshot on a unique URL/format -> priced unambiguously.
+        snapshot("req-orphan-unique", "m-removed-unique", 25_000, {
+            provider: "Anthropic",
+            endpoint: "https://unique.proxy.test/v1/messages",
+        });
+        // Orphan Google Cloud snapshot sharing base URL -> disambiguated by `models/<id>:streamGenerateContent`.
+        snapshot("req-orphan-google", "m-removed-google", 28_000, {
+            provider: "GoogleCloud",
+            endpoint: "https://gemini.proxy.test/v1beta/models/g-alpha:streamGenerateContent?alt=sse&key=secret",
+        });
+        // Stored cost is preserved as generated.
+        snapshot("req-stored", "m-stored", 40_000, {
+            provider: "OpenAICompatible",
+            endpoint: "https://shared.proxy.test/v1/chat/completions",
+            cost: storedCost,
+        });
+
         const reply = (chatId: string, time: number, generationInfo: Record<string, unknown>) => ({
             role: "char",
             chatId,
@@ -351,44 +381,86 @@ describe("server/src/data/promptSnapshots", () => {
             id: "chat-1",
             name: "Chat 1",
             message: [
-                reply("m-linked", 10_000, { model: priced, requestId: "req-linked" }),
-                // A reply whose snapshot was pruned: its own usage, no stored cost.
-                reply("m-pruned", 20_000, { model: priced, requestId: "req-pruned", usage }),
-                reply("m-unpriced", 30_000, { model: unpriced, requestId: "req-unpriced" }),
-                reply("m-stored", 40_000, { model: priced, requestId: "req-stored" }),
+                reply("m-linked-a", 10_000, { model: "custom-model-a", requestId: "req-linked-a" }),
+                // Live message only (pruned snapshot): matches `model-a` connection.
+                reply("m-pruned-a", 20_000, { model: "custom-model-a", requestId: "req-pruned-a", usage }),
+                // Live message only with catalog-looking name and no priced connection: must stay null.
+                reply("m-unpriced-catalog", 30_000, {
+                    model: "custom-claude-sonnet-4",
+                    requestId: "req-unpriced-catalog",
+                    usage,
+                }),
+                reply("m-stored", 40_000, { model: "custom-model-a", requestId: "req-stored" }),
             ],
         };
-        const definitions: CustomModel[] = [
-            {
-                id: priced,
-                internalId: "upstream",
-                url: "https://example.test/v1",
-                format: LLMFormat.OpenAICompatible,
-                tokenizer: LLMTokenizer.Unknown,
-                name: "Priced",
-                params: "",
-                flags: [],
+
+        const profiles: ModelProfile[] = [
+            normalizeModelProfile({
+                id: "proxy-a",
+                name: "Proxy A",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://shared.proxy.test/v1/chat/completions?bar=2",
+                customProxyRequestModel: "model-a",
+                customAPIFormat: LLMFormat.OpenAICompatible,
                 inputPricePerMillion: 3,
                 outputPricePerMillion: 15,
-            },
-            {
-                id: unpriced,
-                internalId: "upstream",
-                url: "https://example.test/v1",
-                format: LLMFormat.OpenAICompatible,
-                tokenizer: LLMTokenizer.Unknown,
-                name: "Unpriced",
-                params: "",
-                flags: [],
+            }),
+            normalizeModelProfile({
+                id: "proxy-b",
+                name: "Proxy B",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://shared.proxy.test/v1/chat/completions",
+                customProxyRequestModel: "model-b",
+                customAPIFormat: LLMFormat.OpenAICompatible,
+                inputPricePerMillion: 9,
+                outputPricePerMillion: 27,
+            }),
+            normalizeModelProfile({
+                id: "proxy-unique",
+                name: "Proxy Unique",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://unique.proxy.test/v1/messages",
+                customProxyRequestModel: "claude-custom",
+                customAPIFormat: LLMFormat.Anthropic,
                 inputPricePerMillion: 3,
-            },
+                outputPricePerMillion: 15,
+            }),
+            normalizeModelProfile({
+                id: "proxy-google-a",
+                name: "Google Alpha",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://gemini.proxy.test/v1beta",
+                customProxyRequestModel: "g-alpha",
+                customAPIFormat: LLMFormat.GoogleCloud,
+                inputPricePerMillion: 1,
+                outputPricePerMillion: 4,
+            }),
+            normalizeModelProfile({
+                id: "proxy-google-b",
+                name: "Google Beta",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://gemini.proxy.test/v1beta/",
+                customProxyRequestModel: "g-beta",
+                customAPIFormat: LLMFormat.GoogleCloud,
+                inputPricePerMillion: 6,
+                outputPricePerMillion: 24,
+            }),
+            normalizeModelProfile({
+                id: "proxy-unpriced",
+                name: "Unpriced",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://unpriced.proxy.test/v1/chat/completions",
+                customProxyRequestModel: "claude-sonnet-4",
+                customAPIFormat: LLMFormat.OpenAICompatible,
+                inputPricePerMillion: 3,
+            }),
         ];
-        const list = async (customModels: () => readonly CustomModel[] | null) => {
+        const list = async (modelProfiles: () => readonly ModelProfile[] | null) => {
             const app = new Hono<AppEnv>();
             registerPromptSnapshotRoutes(app, {
                 snapshots,
                 store: { readChatSource: () => ({ data: fakeChat }) } as never,
-                customModels,
+                modelProfiles,
                 auth: { checkAuth: async () => null } as never,
                 limiter: async (_c, next) => next(),
                 shuttingDown: () => false,
@@ -399,28 +471,32 @@ describe("server/src/data/promptSnapshots", () => {
             return { body, costs: Object.fromEntries(body.items.map((item) => [item.requestId, item.cost])) };
         };
 
-        const { body, costs } = await list(() => definitions);
+        const { body, costs } = await list(() => profiles);
         expect(costs).toEqual({
-            "req-removed": customCost,
-            "req-linked": customCost,
-            "req-pruned": customCost,
-            "req-unpriced": null,
+            "req-linked-a": costA,
+            "req-orphan-ambiguous": null,
+            "req-pruned-a": costA,
+            "req-orphan-unique": costA,
+            "req-orphan-google": costGoogle,
+            "req-unpriced-catalog": null,
             "req-stored": storedCost,
         });
-        // The totals count the live replies only, not the removed turn.
-        expect(body.totals.totalUsd).toBeCloseTo(2 * customCost.totalUsd + storedCost.totalUsd, 9);
+        // Totals count live replies only (`m-linked-a`, `m-pruned-a`, `m-stored`).
+        expect(body.totals.totalUsd).toBeCloseTo(2 * costA.totalUsd + storedCost.totalUsd, 9);
 
-        // Without readable definitions an xcustom::: row has no cost; a stored cost stays.
+        // Without readable modelProfiles, uncosted reverse_proxy rows stay null while stored costs remain.
         const unreadable = await list(() => {
             throw new Error("unreadable record");
         });
         const none = await list(() => null);
         for (const { costs: other } of [unreadable, none]) {
             expect(other).toEqual({
-                "req-removed": null,
-                "req-linked": null,
-                "req-pruned": null,
-                "req-unpriced": null,
+                "req-linked-a": null,
+                "req-orphan-ambiguous": null,
+                "req-pruned-a": null,
+                "req-orphan-unique": null,
+                "req-orphan-google": null,
+                "req-unpriced-catalog": null,
                 "req-stored": storedCost,
             });
         }
@@ -459,7 +535,7 @@ describe("server/src/data/promptSnapshots", () => {
         registerPromptSnapshotRoutes(app, {
             snapshots,
             store: { readChatSource: () => ({ data: fakeChat }) } as never,
-            customModels: () => null,
+            modelProfiles: () => null,
             auth: { checkAuth: async () => null } as never,
             limiter: async (_c, next) => next(),
             shuttingDown: () => false,
@@ -692,7 +768,7 @@ describe("server/src/data/promptSnapshots", () => {
         registerPromptSnapshotRoutes(app, {
             snapshots,
             store: { readChatSource: () => ({ data: fakeChat }) } as never,
-            customModels: () => null,
+            modelProfiles: () => null,
             auth: { checkAuth: async () => null } as never,
             limiter: async (_c, next) => next(),
             shuttingDown: () => false,

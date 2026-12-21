@@ -1,10 +1,6 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import type { Chat, CustomModel, Message, MessageCandidate } from "../../../shared/database.ts";
-import {
-    calculateGenerationCost,
-    customModelPriceOverrides,
-    type ModelPriceRates,
-} from "../../../shared/llm/pricing.ts";
+import type { Chat, Message, MessageCandidate, ModelProfile } from "../../../shared/database.ts";
+import { calculateGenerationCost, matchReverseProxyProfileRates } from "../../../shared/llm/pricing.ts";
 import {
     extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
@@ -71,18 +67,44 @@ export function orderChatSnapshotItems(items: readonly PromptSnapshotSummary[]):
  *    in the session cost/cache overview using their persisted `generationInfo.usage` and `cost`.
  * 3. `totals` aggregates the live chat's turns accurately even when the browser only loaded a window.
  *
- * A stored `cost` is kept as it was when the reply was generated; a row without one is priced now, with
- * the current custom model prices (`prices`) for an `xcustom:::` model and the catalog otherwise.
+ * A stored `cost` is kept as it was when the reply was generated; a row without one is priced now,
+ * reverse-matching Custom API (`reverse_proxy`) rows against configured priced connections (`modelProfiles`)
+ * when unambiguous and using the built-in catalog for non-custom models.
  */
 function buildChatSnapshotsResponse(
     chaId: string,
     chatId: string,
     snapshots: PromptSnapshotSummary[],
     chat: Chat | null,
-    prices: Readonly<Record<string, ModelPriceRates>>,
+    modelProfiles: readonly ModelProfile[] | null,
 ): ChatPromptSnapshotsResponse {
-    const priceOf = (modelId: string | null | undefined, usage: Parameters<typeof calculateGenerationCost>[1]) =>
-        calculateGenerationCost(modelId, usage, { customOverrides: prices }) ?? null;
+    const priceRow = (
+        row: {
+            snapshotModelId?: string | null;
+            generationModel?: string | null;
+            provider?: string | null;
+            endpoint?: string | null;
+        },
+        usage: Parameters<typeof calculateGenerationCost>[1],
+    ) => {
+        if (!usage) return null;
+        const isReverseProxy =
+            row.snapshotModelId === "reverse_proxy" ||
+            (row.snapshotModelId == null &&
+                typeof row.generationModel === "string" &&
+                row.generationModel.startsWith("custom-"));
+        if (isReverseProxy) {
+            const matchedRates = matchReverseProxyProfileRates(row, modelProfiles);
+            return (
+                calculateGenerationCost(
+                    "reverse_proxy",
+                    usage,
+                    matchedRates ? { customOverrides: { reverse_proxy: matchedRates } } : undefined,
+                ) ?? null
+            );
+        }
+        return calculateGenerationCost(row.snapshotModelId ?? row.generationModel, usage) ?? null;
+    };
     const messages = Array.isArray(chat?.message) ? chat.message : [];
     const messageById = new Map<string, { message: Message; index: number }>();
     const candidateByRequestId = new Map<string, MessageCandidate>();
@@ -135,7 +157,18 @@ function buildChatSnapshotsResponse(
             includedRequestIds.add(matchedSnap.requestId);
             const usage = gen?.usage ?? matchedSnap.usage;
             const modelId = matchedSnap.modelId ?? gen?.model ?? null;
-            const cost = gen?.cost ?? matchedSnap.cost ?? priceOf(modelId, usage);
+            const cost =
+                gen?.cost ??
+                matchedSnap.cost ??
+                priceRow(
+                    {
+                        snapshotModelId: matchedSnap.modelId,
+                        generationModel: gen?.model ?? null,
+                        provider: matchedSnap.provider,
+                        endpoint: matchedSnap.endpoint,
+                    },
+                    usage,
+                );
             const exactRequestMatch = Boolean(gen?.requestId && matchedSnap.requestId === gen.requestId);
             const uniqueLegacyMatch = !gen?.requestId && (!msgId || (byMessageId.get(msgId)?.length ?? 0) === 1);
             const matchedContext =
@@ -158,7 +191,7 @@ function buildChatSnapshotsResponse(
         } else if (gen?.usage || gen?.cost || gen?.model) {
             const usage = gen.usage ?? null;
             const modelId = gen.model ?? null;
-            const cost = gen.cost ?? priceOf(modelId, usage);
+            const cost = gen.cost ?? priceRow({ generationModel: modelId }, usage);
             const cachePlacement = extractPromptSnapshotCachePlacement(gen.context);
             const entry: PromptSnapshotSummary = {
                 id: gen.requestId ?? `msg:${msgId ?? i}`,
@@ -196,7 +229,16 @@ function buildChatSnapshotsResponse(
             ...snap,
             messageIndex: live?.index ?? null,
             replyPreview: live ? previewOf(live.message.data) : null,
-            cost: snap.cost ?? priceOf(snap.modelId, snap.usage),
+            cost:
+                snap.cost ??
+                priceRow(
+                    {
+                        snapshotModelId: snap.modelId,
+                        provider: snap.provider,
+                        endpoint: snap.endpoint,
+                    },
+                    snap.usage,
+                ),
             cachePlacement,
         });
     }
@@ -249,7 +291,7 @@ function buildChatSnapshotsResponse(
 /**
  * Routes for per-chat prompt snapshots & cost/cache overview:
  * - `GET /api/prompt-snapshots/chat/:chaId/:chatId`: chronological turn list + full-chat totals, a row
- *   without a stored cost priced with `customModels` (the stored definitions) and the catalog
+ *   without a stored cost priced with `modelProfiles` (reverse-matched Custom API connections) and the catalog
  * - `GET /api/prompt-snapshots/:id`: single snapshot with wire body JSON
  * - `DELETE /api/prompt-snapshots/chat/:chaId/:chatId`: clear snapshots for one chat
  * - `DELETE /api/prompt-snapshots`: clear all snapshots
@@ -259,14 +301,14 @@ export function registerPromptSnapshotRoutes(
     arg: {
         snapshots: PromptSnapshots;
         store: ResourceStore;
-        /** The stored `customModels` definitions, read for each listing. */
-        customModels: () => readonly CustomModel[] | null;
+        /** The stored `modelProfiles` collection, read for each listing. */
+        modelProfiles: () => readonly ModelProfile[] | null;
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         shuttingDown: () => boolean;
     },
 ) {
-    const { snapshots, store, customModels, auth, limiter, shuttingDown } = arg;
+    const { snapshots, store, modelProfiles, auth, limiter, shuttingDown } = arg;
     const authenticated: MiddlewareHandler<AppEnv> = async (c, next) => {
         const denied = await auth.checkAuth(c);
         if (denied) return denied;
@@ -295,14 +337,14 @@ export function registerPromptSnapshotRoutes(
         } catch {
             chat = null;
         }
-        let prices: Readonly<Record<string, ModelPriceRates>>;
+        let profiles: readonly ModelProfile[] | null = null;
         try {
-            prices = customModelPriceOverrides(customModels());
+            profiles = modelProfiles();
         } catch {
-            // Unreadable definitions price the rows from the catalog only, as before custom prices.
-            prices = customModelPriceOverrides(null);
+            // Unreadable profiles price the rows from the catalog / provider cost only.
+            profiles = null;
         }
-        return compressedJson(c, buildChatSnapshotsResponse(chaId, chatId, stored, chat, prices));
+        return compressedJson(c, buildChatSnapshotsResponse(chaId, chatId, stored, chat, profiles));
     });
 
     app.get(`${PROMPT_SNAPSHOTS_PATH}/:id`, limiter, authenticated, (c) => {

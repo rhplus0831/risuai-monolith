@@ -9,6 +9,7 @@ import type {
     ToolDescriptor,
 } from "../../../shared/llm/request.ts";
 import { type CallbackResult, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
+import { normalizeModelPresets, normalizeModelProfiles } from "../../../shared/presets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { failureOf } from "../jobs/generationJobs.ts";
 import type { JobChannel } from "../jobs/channel.ts";
@@ -1696,28 +1697,19 @@ describe("the request observer", () => {
     });
 });
 
-describe("custom model prices", () => {
-    // A request prices its usage with the `xcustom:::` prices of the settings it runs on
-    // (`customModelPriceOverrides`): the job's reply reads them through `request.cost`, and the
-    // observer's usage report (request history and prompt snapshots) carries them on both entry points.
-    const MODEL = "xcustom:::priced";
-    /** Records whose main profile runs `MODEL` with `prices`. */
-    function customRecords(prices: Record<string, number | undefined>) {
-        const records = makeRecords({ preset: { aiModel: MODEL, credentialId: "proxy" } });
-        records.customModels = [
-            {
-                id: MODEL,
-                name: "Priced",
-                internalId: "upstream-model",
-                url: PROVIDER,
-                format: LLMFormat.OpenAICompatible,
-                tokenizer: LLMTokenizer.Unknown,
-                params: "",
-                flags: [],
+describe("Custom API connection prices", () => {
+    // A request prices its usage with the Custom API (`reverse_proxy`) connection prices of the
+    // settings it runs on (`reverseProxyProfilePrices`), keyed by `profileId`: the job's reply reads
+    // them through `request.cost`, and the observer's usage report carries them on both entry points.
+    function proxyRecords(prices: Record<string, number | undefined>, extraPreset: Record<string, unknown> = {}) {
+        return makeRecords({
+            preset: {
+                aiModel: "reverse_proxy",
+                customProxyRequestModel: "upstream-model",
+                ...extraPreset,
                 ...prices,
             },
-        ];
-        return records;
+        });
     }
     /** An answer reporting 2,000 prompt and 500 completion tokens (`extra` adds to the usage). */
     const answer =
@@ -1746,8 +1738,8 @@ describe("custom model prices", () => {
         pricingSource: "custom",
     };
 
-    it("prices a job's and a tab's request on a priced xcustom::: model with its input and output prices", async () => {
-        const records = customRecords({ inputPricePerMillion: 3, outputPricePerMillion: 15 });
+    it("prices a job's and a tab's request on a priced reverse_proxy connection with its input and output prices", async () => {
+        const records = proxyRecords({ inputPricePerMillion: 3, outputPricePerMillion: 15 });
         const job = observeCosts();
         const a = harness(records, answer(), job.options);
         const result = await a.registry.runInJob(jobSpec(records).spec);
@@ -1765,9 +1757,10 @@ describe("custom model prices", () => {
         await Promise.all([a.registry.dispose(), b.registry.dispose()]);
     });
 
-    it("leaves an xcustom::: model without both prices uncosted unless the provider reports a cost, which wins over custom prices", async () => {
+    it("prefers custom connection prices over usage.providerCostUsd, and leaves unpriced reverse_proxy connections uncosted without catalog estimation", async () => {
+        // Even when customProxyRequestModel looks like a built-in catalog model, unpriced Custom API does not estimate.
         for (const prices of [{}, { inputPricePerMillion: 3 }, { outputPricePerMillion: 15 }]) {
-            const records = customRecords(prices);
+            const records = proxyRecords(prices, { customProxyRequestModel: "claude-sonnet-4" });
             const job = observeCosts();
             const a = harness(records, answer(), job.options);
             const result = await a.registry.runInJob(jobSpec(records).spec);
@@ -1781,17 +1774,103 @@ describe("custom model prices", () => {
             await Promise.all([a.registry.dispose(), b.registry.dispose()]);
         }
 
+        // Unpriced Custom API still preserves providerCostUsd when reported.
         const reported = { totalUsd: 0.0042, inputUsd: 0, cacheReadUsd: 0, outputUsd: 0, pricingSource: "provider" };
-        const unpriced = customRecords({});
+        const unpriced = proxyRecords({}, { customProxyRequestModel: "gpt-4o" });
         const c = harness(unpriced, answer({ cost: 0.0042 }));
         expect((await c.registry.runInJob(jobSpec(unpriced).spec)).request?.cost?.()).toEqual(reported);
-        const priced = customRecords({ inputPricePerMillion: 3, outputPricePerMillion: 15 });
+
+        // Priced Custom API overrides providerCostUsd with its custom rates.
+        const priced = proxyRecords({ inputPricePerMillion: 3, outputPricePerMillion: 15 });
         const d = harness(priced, answer({ cost: 0.0042 }));
-        expect((await d.registry.runInJob(jobSpec(priced).spec)).request?.cost?.()).toEqual({
-            ...CUSTOM_COST,
-            totalUsd: 0.0042,
-            pricingSource: "provider",
-        });
+        expect((await d.registry.runInJob(jobSpec(priced).spec)).request?.cost?.()).toEqual(CUSTOM_COST);
         await Promise.all([c.registry.dispose(), d.registry.dispose()]);
+    });
+
+    it("uses the fallback connection's prices when a request switches to a fallback reverse_proxy connection", async () => {
+        const records = makeRecords();
+        records.providers = normalizeProviders({ requestRetrys: 0 });
+        records.modelProfiles = normalizeModelProfiles([
+            {
+                id: "primary",
+                name: "Primary",
+                modelId: "reverse_proxy",
+                credentialId: "proxy",
+                forceReplaceUrl: "https://primary.proxy.test/v1/chat/completions",
+                customProxyRequestModel: "primary-model",
+                customAPIFormat: LLMFormat.OpenAICompatible,
+                inputPricePerMillion: 3,
+                outputPricePerMillion: 15,
+            },
+            {
+                id: "fallback",
+                name: "Fallback",
+                modelId: "reverse_proxy",
+                credentialId: "proxy",
+                forceReplaceUrl: "https://fallback.proxy.test/v1/chat/completions",
+                customProxyRequestModel: "fallback-model",
+                customAPIFormat: LLMFormat.OpenAICompatible,
+                inputPricePerMillion: 1,
+                outputPricePerMillion: 4,
+            },
+        ]);
+        records.modelPresets = normalizeModelPresets([
+            {
+                id: "m",
+                name: "m",
+                mainSlot: { profileId: "primary" },
+                subSlot: { profileId: "primary" },
+                subFallbackSlot: { profileId: "fallback" },
+            },
+        ]);
+
+        // Tab outer-loop request on `submodel`: primary fails (500), fallback succeeds -> fallback's rates ($1/$4).
+        const fallbackCost = {
+            totalUsd: 0.004,
+            inputUsd: 0.002,
+            cacheReadUsd: 0,
+            outputUsd: 0.002,
+            pricingSource: "custom",
+        };
+        const tab = observeCosts();
+        const h = harness(
+            records,
+            (call) => {
+                if (call.url.startsWith("https://primary.proxy.test")) {
+                    return new Response("down", { status: 500 });
+                }
+                return answer()();
+            },
+            tab.options,
+        );
+        try {
+            const started = h.registry.start(
+                body({ chatRef: JOB_TARGETS.chatRef }, { mode: "submodel" }),
+                new AbortController().signal,
+                { outerLoop: true },
+            );
+            expect(started.ok).toBe(true);
+            if (!started.ok) return;
+            const events = await readAll(started.stream);
+            expect(terminal(events)).toEqual([{ type: "result", response: { type: "success", result: "ok" } }]);
+            await waitFor(() => tab.costs.length > 0);
+            expect(h.calls).toHaveLength(2);
+            expect(h.calls[1].url).toContain("fallback.proxy.test");
+            expect(tab.costs).toEqual([fallbackCost]);
+
+            // Job outer-loop fallback also prices the succeeding fallback connection using its rates.
+            const { spec } = jobSpec(records);
+            const jobSubSpec = { ...spec, mode: "submodel" as const };
+            const jobRes = await requestChatDataOuter(jobSubSpec.arg, jobSubSpec.mode, {
+                db: jobSubSpec.loaded.db,
+                signal: jobSubSpec.signal,
+                fallbackProfileId: "fallback",
+                attempt: (arg) => h.registry.runInJob({ ...jobSubSpec, arg }),
+            });
+            expect(jobRes).toMatchObject({ type: "success", result: "ok" });
+            expect(jobRes.request?.cost?.()).toEqual(fallbackCost);
+        } finally {
+            await h.registry.dispose();
+        }
     });
 });

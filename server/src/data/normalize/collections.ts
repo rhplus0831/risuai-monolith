@@ -1,11 +1,4 @@
-import {
-    CREDENTIAL_TYPES,
-    CUSTOM_MODEL_PRICE_FIELDS,
-    type Credential,
-    type CredentialType,
-    type Database,
-} from "../../../../shared/database.ts";
-import { isTokenPrice } from "../../../../shared/llm/pricing.ts";
+import { CREDENTIAL_TYPES, type Credential, type CredentialType, type Database } from "../../../../shared/database.ts";
 import { isRecordId } from "../../../../shared/ids.ts";
 import { defaultHotkeys } from "../../../../shared/hotkeys.ts";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
@@ -142,11 +135,7 @@ export function normalizeGlobalChatVariables(input: unknown): Database["globalCh
         : (plainClone(requireObject(input, "globalChatVariables")) as Record<string, string>);
 }
 
-/**
- * Requires string model `id` and `internalId` fields and keeps the first occurrence of each id. A price
- * field (`CUSTOM_MODEL_PRICE_FIELDS`) stays only as a finite, non-negative number; any other value is
- * dropped, so the definition loads as one without that price.
- */
+/** Requires string model `id` and `internalId` fields and keeps the first occurrence of each id. */
 export function normalizeCustomModels(input: unknown): Database["customModels"] {
     if (input === undefined) {
         return [];
@@ -165,14 +154,9 @@ export function normalizeCustomModels(input: unknown): Database["customModels"] 
         seen.add(entry.id as string);
         return true;
     });
-    return plainClone(unique).map(({ key: _key, credentialId: _credentialId, ...entry }) => {
-        for (const field of CUSTOM_MODEL_PRICE_FIELDS) {
-            if (Object.hasOwn(entry, field) && !isTokenPrice(entry[field])) {
-                delete entry[field];
-            }
-        }
-        return entry;
-    }) as unknown as Database["customModels"];
+    return plainClone(unique).map(
+        ({ key: _key, credentialId: _credentialId, ...entry }) => entry,
+    ) as unknown as Database["customModels"];
 }
 
 /** Named credential metadata only; the key is a write-only `llmSecrets.credentials` entry. */

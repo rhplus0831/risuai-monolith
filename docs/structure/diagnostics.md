@@ -38,10 +38,11 @@ logging and the traffic meter. Choose the data source by what you need.
   limits. Store whole character and chat ids, since the per-chat list, delete and prune match them exactly.
   `orderChatSnapshotItems` in `server/src/routes/promptSnapshots.ts` lists replies in transcript order and places
   detached snapshots among them by time.
-- Costs come from `calculateGenerationCost` in `shared/llm/pricing.ts`. `createLlmRequests` prices each request with
-  `customModelPriceOverrides` over its own settings' `customModels`, so an `xcustom:::` model with both input and output
-  prices records `pricingSource: "custom"` unless the provider reports a cost. The snapshot chat list keeps a stored
-  `cost` and prices a row without one with the current definitions.
+- Costs come from `calculateGenerationCost` in `shared/llm/pricing.ts`. `createLlmRequests` prices Custom API
+  (`reverse_proxy`) requests by `profileId` via `reverseProxyProfilePrices` over `modelProfiles`; valid input+output
+  rates record `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The
+  snapshot chat list keeps stored `cost` and prices uncosted `reverse_proxy` rows via `matchReverseProxyProfileRates`,
+  leaving ambiguous multi-rate matches uncosted.
 - `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's cached prefix breaks. It reports
   `context_trimmed` only if the segments at the first difference are both turns. If a model, tools or system segment
   differs first, that is the cause even when turns were dropped too.

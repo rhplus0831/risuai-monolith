@@ -1,14 +1,16 @@
-import type {
-    AINsettings,
-    AuxFallbackSlot,
-    botPreset,
-    ModelPreset,
-    ModelProfile,
-    ModelSlot,
-    OobaSettings,
+import {
+    MODEL_PROFILE_PRICE_FIELDS,
+    type AINsettings,
+    type AuxFallbackSlot,
+    type botPreset,
+    type ModelPreset,
+    type ModelProfile,
+    type ModelSlot,
+    type OobaSettings,
 } from "./database.ts";
 import { isRecordId, newId } from "./ids.ts";
 import { LLMFormat } from "./llm.ts";
+import { isTokenPrice } from "./llm/pricing.ts";
 import {
     defaultAutoSuggestPrompt,
     defaultJailbreak,
@@ -227,6 +229,10 @@ export const PRESET_DEFAULTS: Readonly<PresetDefaults> = {
     ollamaCloudModelName: "",
     customTokenizer: "tik",
     assumedCacheMinutes: undefined,
+    inputPricePerMillion: undefined,
+    outputPricePerMillion: undefined,
+    cacheReadPricePerMillion: undefined,
+    cacheWritePricePerMillion: undefined,
     verbosity: 1,
     dynamicOutput: null,
 };
@@ -293,6 +299,10 @@ export const MODEL_PROFILE_FIELDS = [
     "ollamaCloudModelName",
     "customTokenizer",
     "assumedCacheMinutes",
+    "inputPricePerMillion",
+    "outputPricePerMillion",
+    "cacheReadPricePerMillion",
+    "cacheWritePricePerMillion",
 ] as const satisfies readonly PresetField[];
 
 /** A schema field owned by a model profile's connection and capacity configuration. */
@@ -346,6 +356,10 @@ const kindsWithoutDefault: Partial<Record<PresetField, ValueKind>> = {
     thinkingTokens: "number",
     dynamicOutput: "object",
     assumedCacheMinutes: "number",
+    inputPricePerMillion: "number",
+    outputPricePerMillion: "number",
+    cacheReadPricePerMillion: "number",
+    cacheWritePricePerMillion: "number",
     subFallbackSlot: "object",
 };
 
@@ -501,6 +515,7 @@ export function normalizePromptTemplate(template: PromptItem[] | null | undefine
 }
 
 const nullableFields = new Set<string>(PRESET_NULLABLE_FIELDS);
+const profilePriceFieldSet = new Set<string>(MODEL_PROFILE_PRICE_FIELDS);
 
 /** The provider object that replaced the old single-provider string; runs before the kind check. */
 function migrateOpenrouterProvider(value: unknown): unknown {
@@ -612,6 +627,13 @@ function normalizeFields(source: Record<string, unknown>, fields: readonly Prese
         }
         if (field === "auxFallbackSlots") {
             record[field] = normalizeAuxFallbackSlots(source[field]);
+            continue;
+        }
+        if (profilePriceFieldSet.has(field)) {
+            const value = source[field];
+            if (isTokenPrice(value)) {
+                record[field] = value === 0 ? 0 : value;
+            }
             continue;
         }
         const value = field === "openrouterProvider" ? migrateOpenrouterProvider(source[field]) : source[field];

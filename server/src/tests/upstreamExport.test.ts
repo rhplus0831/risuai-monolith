@@ -157,6 +157,46 @@ describe("buildUpstreamDatabase: settings", () => {
         expect(excluded(unset.report, "metatron-settings")).toBeUndefined();
     });
 
+    it("omits Custom API token price fields everywhere and reports configured ones on the main connection", async () => {
+        const priceFields = [
+            "inputPricePerMillion",
+            "outputPricePerMillion",
+            "cacheReadPricePerMillion",
+            "cacheWritePricePerMillion",
+        ] as const;
+        const snapshot = await snapshotOf((w) => {
+            w.put(COLLECTION_KIND.modelProfiles, "main", [
+                {
+                    id: "priced",
+                    modelId: "reverse_proxy",
+                    inputPricePerMillion: 2,
+                    outputPricePerMillion: 8,
+                    cacheReadPricePerMillion: 0.5,
+                    cacheWritePricePerMillion: 2.5,
+                },
+                { id: "unset", modelId: "reverse_proxy" },
+            ]);
+            w.put(COLLECTION_KIND.modelPresets, "main", [
+                { id: "mpA", mainSlot: { profileId: "priced" }, subSlot: { profileId: "unset" } },
+                { id: "mpB", mainSlot: { profileId: "unset" }, subSlot: { profileId: "priced" } },
+            ]);
+            w.put(RESOURCE_KIND.presets, "main", [{ id: "ppA", name: "Prompt A" }]);
+        });
+        const configured = exportOf(snapshot, { modelPresetId: "mpA" });
+        const unset = exportOf(snapshot, { modelPresetId: "mpB" });
+
+        for (const { db } of [configured, unset]) {
+            for (const field of priceFields) {
+                expect.soft(db, field).not.toHaveProperty(field);
+                for (const preset of db.botPresets as Root[]) {
+                    expect.soft(preset, `${preset.name}.${field}`).not.toHaveProperty(field);
+                }
+            }
+        }
+        expect(excluded(configured.report, "metatron-settings")?.count).toBe(4);
+        expect(excluded(unset.report, "metatron-settings")).toBeUndefined();
+    });
+
     it("strips and reports per-device send keys while retaining sendWithEnter", async () => {
         const snapshot = await snapshotOf((w) =>
             w.put(SECTION_KIND.ui, "main", {

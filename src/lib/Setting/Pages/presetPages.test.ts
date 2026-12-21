@@ -799,11 +799,11 @@ describe("custom model definitions", () => {
         checkFlagEdits(page, () => settings.customModels[0].flags);
     });
 
-    it("edits the input, output and cache token prices separately, warns while only one of input and output is set, and removes a cleared or negative price", () => {
+    it("does not render token price controls in CustomModelsSettings", () => {
         settings.customModels = [
             {
-                id: "xcustom:::priced",
-                name: "Priced",
+                id: "xcustom:::plain",
+                name: "Plain",
                 internalId: "upstream",
                 url: "https://custom.example/v1",
                 format: 0,
@@ -813,13 +813,50 @@ describe("custom model definitions", () => {
             },
         ];
         const page = render(CustomModelsSettings);
-        for (const label of [language.customModels, "Priced", language.customModelPricing.title]) {
+        for (const label of [language.customModels, "Plain"]) {
             button(page, label).click();
             flushSync();
         }
-        expect(page.textContent).toContain(language.customModelPricing.hint);
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.title);
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.hint);
+    });
+});
+
+describe("Custom API connection token prices (ModelProfileEditor)", () => {
+    it("shows token price inputs only for reverse_proxy connections, edits/clears prices, warns on partial input/output, and opens by default when priced", () => {
+        settings.modelProfiles = [
+            normalizeModelProfile({
+                id: "echo",
+                name: "Echo",
+                modelId: "echo_model",
+            }),
+            normalizeModelProfile({
+                id: "proxy",
+                name: "My Proxy",
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://proxy.example/v1/chat/completions",
+                customProxyRequestModel: "custom-model",
+                customAPIFormat: LLMFormat.OpenAICompatible,
+            }),
+        ];
+        const page = render(ModelProfilesSettings);
+        // Selected `echo` connection does not show token pricing.
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.title);
+
+        // Select the `reverse_proxy` connection.
+        page.querySelector<HTMLElement>("[data-profile-id=proxy]")!.click();
+        flushSync();
+        expect(page.textContent).toContain(language.modelProfiles.tokenPricing.title);
+        // Collapsed by default while no price is set.
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.hint);
+
+        button(page, language.modelProfiles.tokenPricing.title).click();
+        flushSync();
+        expect(page.textContent).toContain(language.modelProfiles.tokenPricing.hint);
+
+        const accordionBody = button(page, language.modelProfiles.tokenPricing.title).nextElementSibling as HTMLElement;
         const [input, output, cacheRead, cacheWrite] = [
-            ...page.querySelectorAll<HTMLInputElement>("input[type=number]"),
+            ...accordionBody.querySelectorAll<HTMLInputElement>("input[type=number]"),
         ];
         const type = (box: HTMLInputElement, value: string) => {
             box.value = value;
@@ -827,9 +864,13 @@ describe("custom model definitions", () => {
             flushSync();
         };
         const prices = () => {
-            const { inputPricePerMillion, outputPricePerMillion, cacheReadPricePerMillion, cacheWritePricePerMillion } =
-                settings.customModels[0];
-            return { inputPricePerMillion, outputPricePerMillion, cacheReadPricePerMillion, cacheWritePricePerMillion };
+            const p = settings.modelProfiles.find((entry) => entry.id === "proxy")!;
+            return {
+                inputPricePerMillion: p.inputPricePerMillion,
+                outputPricePerMillion: p.outputPricePerMillion,
+                cacheReadPricePerMillion: p.cacheReadPricePerMillion,
+                cacheWritePricePerMillion: p.cacheWritePricePerMillion,
+            };
         };
         const none = {
             inputPricePerMillion: undefined,
@@ -838,11 +879,11 @@ describe("custom model definitions", () => {
             cacheWritePricePerMillion: undefined,
         };
         expect(prices()).toEqual(none);
-        expect(page.textContent).not.toContain(language.customModelPricing.incomplete);
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.incomplete);
 
         type(input, "3");
         expect(prices()).toEqual({ ...none, inputPricePerMillion: 3 });
-        expect(page.textContent).toContain(language.customModelPricing.incomplete);
+        expect(page.textContent).toContain(language.modelProfiles.tokenPricing.incomplete);
         type(output, "15");
         type(cacheRead, "0.3");
         type(cacheWrite, "3.75");
@@ -852,17 +893,23 @@ describe("custom model definitions", () => {
             cacheReadPricePerMillion: 0.3,
             cacheWritePricePerMillion: 3.75,
         });
-        expect(page.textContent).not.toContain(language.customModelPricing.incomplete);
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.incomplete);
 
         type(cacheRead, "");
         type(cacheWrite, "-1");
         type(output, "");
         expect(prices()).toEqual({ ...none, inputPricePerMillion: 3 });
-        expect(page.textContent).toContain(language.customModelPricing.incomplete);
+        expect(page.textContent).toContain(language.modelProfiles.tokenPricing.incomplete);
         type(input, "0");
         type(output, "0");
         expect(prices()).toEqual({ ...none, inputPricePerMillion: 0, outputPricePerMillion: 0 });
-        expect(page.textContent).not.toContain(language.customModelPricing.incomplete);
+        expect(page.textContent).not.toContain(language.modelProfiles.tokenPricing.incomplete);
+
+        // Re-rendering with a configured price opens the token prices accordion by default.
+        const reopened = render(ModelProfilesSettings);
+        reopened.querySelector<HTMLElement>("[data-profile-id=proxy]")!.click();
+        flushSync();
+        expect(reopened.textContent).toContain(language.modelProfiles.tokenPricing.hint);
     });
 });
 

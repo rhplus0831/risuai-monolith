@@ -33,7 +33,9 @@
     import Accordion from "src/lib/UI/Accordion.svelte";
     import ChatFormatSettings from "../ChatFormatSettings.svelte";
     import { getModelInfo, getModelList, LLMFlags, LLMFormat } from "src/ts/model/modellist";
+    import { MODEL_PROFILE_PRICE_FIELDS } from "../../../../../shared/database.ts";
     import { isUnresolvedModelId } from "../../../../../shared/llm/models.ts";
+    import { isTokenPrice } from "../../../../../shared/llm/pricing.ts";
     import SettingRenderer from "../../SettingRenderer.svelte";
     import { modelParameterItems } from "src/ts/setting/botSettingsParamsData";
     import { currentJump } from "src/ts/setting/settingJump.svelte";
@@ -109,7 +111,21 @@
     function setAssumedCacheMinutes(next: number | null | undefined) {
         profile.assumedCacheMinutes = typeof next === "number" && Number.isFinite(next) && next >= 0 ? next : undefined;
     }
+
+    type PriceField = (typeof MODEL_PROFILE_PRICE_FIELDS)[number];
+    function setTokenPrice(field: PriceField, next: number | null | undefined) {
+        profile[field] = isTokenPrice(next) ? next : undefined;
+    }
+    /** Exactly one of input and output token prices is set, so no custom cost is calculated yet. */
+    const pricingIncomplete = $derived(
+        isTokenPrice(profile.inputPricePerMillion) !== isTokenPrice(profile.outputPricePerMillion),
+    );
 </script>
+
+{#snippet PriceInput(label: string, field: PriceField)}
+    <span class="text-textcolor mt-2">{label}</span>
+    <NumberInput size="sm" min={0} bind:value={() => profile[field], (next) => setTokenPrice(field, next)} />
+{/snippet}
 
 <span class="text-textcolor mt-4">{language.model} <Help key="model" /></span>
 <ModelList bind:value={profile.modelId} {profileId} />
@@ -140,6 +156,20 @@
         <OptionInput value={LLMFormat.GoogleCloud.toString()}>Google Cloud</OptionInput>
         <OptionInput value={LLMFormat.Cohere.toString()}>Cohere</OptionInput>
     </SelectInput>
+    <Accordion
+        styled
+        name={language.modelProfiles.tokenPricing.title}
+        startOpen={MODEL_PROFILE_PRICE_FIELDS.some((field) => isTokenPrice(profile[field]))}
+    >
+        <span class="text-textcolor2 text-xs">{language.modelProfiles.tokenPricing.hint}</span>
+        {@render PriceInput(language.modelProfiles.tokenPricing.input, "inputPricePerMillion")}
+        {@render PriceInput(language.modelProfiles.tokenPricing.output, "outputPricePerMillion")}
+        {@render PriceInput(language.modelProfiles.tokenPricing.cacheRead, "cacheReadPricePerMillion")}
+        {@render PriceInput(language.modelProfiles.tokenPricing.cacheWrite, "cacheWritePricePerMillion")}
+        {#if pricingIncomplete}
+            <span class="text-draculared text-xs mt-2">{language.modelProfiles.tokenPricing.incomplete}</span>
+        {/if}
+    </Accordion>
 {/if}
 
 {#if usesOllamaLocal || usesOllamaCloud}

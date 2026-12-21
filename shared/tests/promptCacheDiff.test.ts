@@ -1,7 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { CustomModel } from "../database.ts";
-import { calculateGenerationCost, customModelPriceOverrides, formatUsd, resolveModelPricing } from "../llm/pricing.ts";
+import { LLMFormat } from "../llm.ts";
+import {
+    calculateGenerationCost,
+    formatUsd,
+    matchReverseProxyProfileRates,
+    normalizeEndpointForMatch,
+    resolveModelPricing,
+    reverseProxyProfilePrices,
+} from "../llm/pricing.ts";
+import { normalizeModelProfile } from "../presets.ts";
 import type { MessageTokenUsage } from "../llm/usage.ts";
 import {
     cacheHitRate,
@@ -150,7 +158,7 @@ describe("shared/llm/pricing", () => {
         }
     });
 
-    it("prefers provider-reported cost when available and supports custom overrides", () => {
+    it("prefers provider-reported cost for catalog/unpriced models while custom overrides take precedence over providerCostUsd", () => {
         const usage = parseOpenAIUsage({
             prompt_tokens: 1_000,
             completion_tokens: 500,
@@ -160,7 +168,13 @@ describe("shared/llm/pricing", () => {
             totalUsd: 0.0042,
             pricingSource: "provider",
         });
+        // Catalog match still keeps the provider-reported total with catalog breakdown.
+        expect(calculateGenerationCost("gemini-2.5-pro", usage)).toMatchObject({
+            totalUsd: 0.0042,
+            pricingSource: "provider",
+        });
 
+        // Custom override takes precedence over providerCostUsd.
         const custom = calculateGenerationCost("my-custom-gemini", usage, {
             customOverrides: {
                 "my-custom-gemini": {
@@ -170,8 +184,13 @@ describe("shared/llm/pricing", () => {
                 },
             },
         });
-        expect(custom?.pricingSource).toBe("provider");
-        expect(custom?.inputUsd).toBeCloseTo(0.001, 6);
+        expect(custom).toEqual({
+            totalUsd: 0.002,
+            inputUsd: 0.001,
+            cacheReadUsd: 0,
+            outputUsd: 0.001,
+            pricingSource: "custom",
+        });
     });
 
     /** 1,000 uncached input, 4,000 cache read, 500 cache write, 300 output and 200 reasoning tokens. */
@@ -186,61 +205,68 @@ describe("shared/llm/pricing", () => {
         source: "provider",
     };
 
-    it("customModelPriceOverrides: prices an xcustom::: id only when its input and output prices are both set; a cache price falls back to the input price", () => {
-        const model = (id: string, prices: Partial<CustomModel>): CustomModel => ({
-            id,
-            internalId: "upstream-model",
-            url: "https://example.test/v1",
-            format: 0,
-            tokenizer: 0,
-            name: id,
-            params: "",
-            flags: [],
-            ...prices,
-        });
-        const overrides = customModelPriceOverrides([
-            model("xcustom:::full", {
+    it("reverseProxyProfilePrices: prices only reverse_proxy profiles with both input and output prices; custom rates override providerCostUsd", () => {
+        const proxyProfile = (id: string, extra: Record<string, unknown> = {}) =>
+            normalizeModelProfile({
+                id,
+                name: id,
+                modelId: "reverse_proxy",
+                forceReplaceUrl: "https://proxy.example/v1/chat/completions",
+                customProxyRequestModel: id,
+                customAPIFormat: LLMFormat.OpenAICompatible,
+                ...extra,
+            });
+        const prices = reverseProxyProfilePrices([
+            proxyProfile("full", {
                 inputPricePerMillion: 2,
                 outputPricePerMillion: 8,
                 cacheReadPricePerMillion: 0.5,
                 cacheWritePricePerMillion: 2.5,
             }),
-            model("xcustom:::plain", { inputPricePerMillion: 1, outputPricePerMillion: 4 }),
-            model("xcustom:::free", { inputPricePerMillion: 0, outputPricePerMillion: 0 }),
-            model("xcustom:::input-only", { inputPricePerMillion: 1 }),
-            model("xcustom:::output-only", { outputPricePerMillion: 4 }),
-            model("xcustom:::bad", { inputPricePerMillion: -1, outputPricePerMillion: Number.NaN }),
-            model("xcustom:::none", {}),
-            // A definition whose id is not an `xcustom:::` id never reprices a catalog model.
-            model("gemini-2.5-pro", { inputPricePerMillion: 99, outputPricePerMillion: 99 }),
-            // Request dispatch runs the first definition of an id, so its prices are the ones used.
-            model("xcustom:::plain", { inputPricePerMillion: 50, outputPricePerMillion: 50 }),
-            model("xcustom:::none", { inputPricePerMillion: 50, outputPricePerMillion: 50 }),
+            proxyProfile("plain", { inputPricePerMillion: 1, outputPricePerMillion: 4 }),
+            proxyProfile("free", { inputPricePerMillion: 0, outputPricePerMillion: 0 }),
+            proxyProfile("input-only", { inputPricePerMillion: 1 }),
+            proxyProfile("output-only", { outputPricePerMillion: 4 }),
+            {
+                ...proxyProfile("bad"),
+                inputPricePerMillion: -1,
+                outputPricePerMillion: Number.NaN,
+            },
+            proxyProfile("none"),
+            // Non-reverse_proxy profiles are ignored even if price fields are present on the object.
+            normalizeModelProfile({
+                id: "catalog-profile",
+                modelId: "gemini-2.5-pro",
+                inputPricePerMillion: 99,
+                outputPricePerMillion: 99,
+            }),
+            // Duplicate ids keep the first entry.
+            proxyProfile("plain", { inputPricePerMillion: 50, outputPricePerMillion: 50 }),
+            proxyProfile("none", { inputPricePerMillion: 50, outputPricePerMillion: 50 }),
         ]);
-        expect({ ...overrides }).toEqual({
-            "xcustom:::full": {
+        expect({ ...prices }).toEqual({
+            full: {
                 inputPerMillion: 2,
                 cacheReadPerMillion: 0.5,
                 cacheWritePerMillion: 2.5,
                 outputPerMillion: 8,
             },
-            "xcustom:::plain": { inputPerMillion: 1, cacheReadPerMillion: 1, outputPerMillion: 4 },
-            "xcustom:::free": { inputPerMillion: 0, cacheReadPerMillion: 0, outputPerMillion: 0 },
+            plain: { inputPerMillion: 1, cacheReadPerMillion: 1, outputPerMillion: 4 },
+            free: { inputPerMillion: 0, cacheReadPerMillion: 0, outputPerMillion: 0 },
         });
-        expect(customModelPriceOverrides(undefined)).toEqual({});
-        expect(customModelPriceOverrides(null)).toEqual({});
-        // No prototype: an id such as `constructor` resolves to nothing rather than to Object's members.
-        expect(Object.getPrototypeOf(overrides)).toBeNull();
-        expect(resolveModelPricing("constructor", overrides)).toBeNull();
-        expect(resolveModelPricing("toString", overrides)).toBeNull();
-        expect(calculateGenerationCost("gemini-2.5-pro", { ...cacheUsage }, { customOverrides: overrides })).toEqual(
-            calculateGenerationCost("gemini-2.5-pro", { ...cacheUsage }),
-        );
-        expect(
-            calculateGenerationCost("gemini-2.5-pro", { ...cacheUsage }, { customOverrides: overrides })?.pricingSource,
-        ).toBe("catalog");
+        expect(reverseProxyProfilePrices(undefined)).toEqual({});
+        expect(reverseProxyProfilePrices(null)).toEqual({});
+        expect(Object.getPrototypeOf(prices)).toBeNull();
+        expect(prices["constructor"]).toBeUndefined();
+        expect(prices["toString"]).toBeUndefined();
 
-        expect(calculateGenerationCost("xcustom:::full", { ...cacheUsage }, { customOverrides: overrides })).toEqual({
+        expect(
+            calculateGenerationCost(
+                "reverse_proxy",
+                { ...cacheUsage },
+                { customOverrides: { reverse_proxy: prices.full } },
+            ),
+        ).toEqual({
             totalUsd: 0.00925,
             inputUsd: 0.002,
             cacheReadUsd: 0.002,
@@ -249,8 +275,14 @@ describe("shared/llm/pricing", () => {
             savedUsd: 0.006,
             pricingSource: "custom",
         });
-        // Cache reads at the input price save nothing; cache writes are billed at the input price.
-        expect(calculateGenerationCost("xcustom:::plain", { ...cacheUsage }, { customOverrides: overrides })).toEqual({
+        // Omitted cache read/write rates bill at the input price.
+        expect(
+            calculateGenerationCost(
+                "reverse_proxy",
+                { ...cacheUsage },
+                { customOverrides: { reverse_proxy: prices.plain } },
+            ),
+        ).toEqual({
             totalUsd: 0.0075,
             inputUsd: 0.001,
             cacheReadUsd: 0.004,
@@ -258,29 +290,328 @@ describe("shared/llm/pricing", () => {
             outputUsd: 0.002,
             pricingSource: "custom",
         });
-        expect(calculateGenerationCost("xcustom:::free", { ...cacheUsage }, { customOverrides: overrides })).toEqual({
+        expect(
+            calculateGenerationCost(
+                "reverse_proxy",
+                { ...cacheUsage },
+                { customOverrides: { reverse_proxy: prices.free } },
+            ),
+        ).toEqual({
             totalUsd: 0,
             inputUsd: 0,
             cacheReadUsd: 0,
             outputUsd: 0,
             pricingSource: "custom",
         });
-        // An unpriced custom model has no cost unless the provider reports one.
-        for (const id of ["xcustom:::input-only", "xcustom:::output-only", "xcustom:::bad", "xcustom:::none"]) {
-            expect(calculateGenerationCost(id, { ...cacheUsage }, { customOverrides: overrides }), id).toBeUndefined();
-            expect(
-                calculateGenerationCost(id, { ...cacheUsage, providerCostUsd: 0.03 }, { customOverrides: overrides }),
-                id,
-            ).toEqual({ totalUsd: 0.03, inputUsd: 0, cacheReadUsd: 0, outputUsd: 0, pricingSource: "provider" });
-        }
-        // A provider-reported total still wins over the custom prices; the breakdown uses them.
+        // Custom rates override providerCostUsd.
         expect(
             calculateGenerationCost(
-                "xcustom:::full",
+                "reverse_proxy",
                 { ...cacheUsage, providerCostUsd: 0.01 },
-                { customOverrides: overrides },
+                { customOverrides: { reverse_proxy: prices.full } },
             ),
-        ).toMatchObject({ totalUsd: 0.01, inputUsd: 0.002, outputUsd: 0.004, pricingSource: "provider" });
+        ).toEqual({
+            totalUsd: 0.00925,
+            inputUsd: 0.002,
+            cacheReadUsd: 0.002,
+            cacheWriteUsd: 0.00125,
+            outputUsd: 0.004,
+            savedUsd: 0.006,
+            pricingSource: "custom",
+        });
+    });
+
+    it("never estimates unpriced Custom API (reverse_proxy / custom-*) models from the built-in catalog", () => {
+        for (const modelId of ["reverse_proxy", "custom-claude-sonnet-4", "custom-gpt-4o", "custom-gemini-2.5-pro"]) {
+            expect(resolveModelPricing(modelId), modelId).toBeNull();
+            expect(calculateGenerationCost(modelId, { ...cacheUsage }), modelId).toBeUndefined();
+            expect(calculateGenerationCost(modelId, { ...cacheUsage, providerCostUsd: 0.03 }), modelId).toEqual({
+                totalUsd: 0.03,
+                inputUsd: 0,
+                cacheReadUsd: 0,
+                outputUsd: 0,
+                pricingSource: "provider",
+            });
+        }
+    });
+
+    it("matchReverseProxyProfileRates: reverse-matches linked, live-only, and orphan rows including Google Cloud URLs, allowing identical rates and rejecting conflicting ambiguity", () => {
+        const proxyA = normalizeModelProfile({
+            id: "proxy-a",
+            name: "Proxy A",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://proxy.example/v1/chat/completions?api-version=2025",
+            customProxyRequestModel: "model-a",
+            customAPIFormat: LLMFormat.OpenAICompatible,
+            inputPricePerMillion: 2,
+            outputPricePerMillion: 8,
+            cacheReadPricePerMillion: 0.5,
+            cacheWritePricePerMillion: 2.5,
+        });
+        const proxyB = normalizeModelProfile({
+            id: "proxy-b",
+            name: "Proxy B",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://proxy.example/v1/chat/completions",
+            customProxyRequestModel: "model-b",
+            customAPIFormat: LLMFormat.OpenAICompatible,
+            inputPricePerMillion: 5,
+            outputPricePerMillion: 20,
+        });
+        const proxyASameRate = normalizeModelProfile({
+            id: "proxy-a-dup",
+            name: "Proxy A Dup",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://other.example/v1/chat/completions",
+            customProxyRequestModel: "model-a",
+            customAPIFormat: LLMFormat.OpenAICompatible,
+            inputPricePerMillion: 2,
+            outputPricePerMillion: 8,
+            cacheReadPricePerMillion: 0.5,
+            cacheWritePricePerMillion: 2.5,
+        });
+        const proxyBSameUrlEquivalent = normalizeModelProfile({
+            id: "proxy-b-eq",
+            name: "Proxy B Eq",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://same-rate.example/v1/chat/completions",
+            customProxyRequestModel: "model-x",
+            customAPIFormat: LLMFormat.OpenAICompatible,
+            inputPricePerMillion: 5,
+            outputPricePerMillion: 20,
+        });
+        const proxyBSameUrlEquivalent2 = normalizeModelProfile({
+            id: "proxy-b-eq-2",
+            name: "Proxy B Eq 2",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://same-rate.example/v1/chat/completions",
+            customProxyRequestModel: "model-y",
+            customAPIFormat: LLMFormat.OpenAICompatible,
+            inputPricePerMillion: 5,
+            outputPricePerMillion: 20,
+            cacheReadPricePerMillion: 5,
+            cacheWritePricePerMillion: 5,
+        });
+        const googleA = normalizeModelProfile({
+            id: "google-a",
+            name: "Google A",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://gemini.proxy.example/v1beta",
+            customProxyRequestModel: "gemini-custom-a",
+            customAPIFormat: LLMFormat.GoogleCloud,
+            inputPricePerMillion: 1,
+            outputPricePerMillion: 4,
+        });
+        const googleB = normalizeModelProfile({
+            id: "google-b",
+            name: "Google B",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://gemini.proxy.example/v1beta/",
+            customProxyRequestModel: "gemini-custom-b",
+            customAPIFormat: LLMFormat.GoogleCloud,
+            inputPricePerMillion: 3,
+            outputPricePerMillion: 12,
+        });
+        const autofillOpenAI = normalizeModelProfile({
+            id: "autofill-oai",
+            name: "Autofill OAI",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://auto.proxy.example/v1",
+            customProxyRequestModel: "auto-model",
+            customAPIFormat: LLMFormat.OpenAICompatible,
+            inputPricePerMillion: 1.5,
+            outputPricePerMillion: 6,
+        });
+        const autofillMistral = normalizeModelProfile({
+            id: "autofill-mistral",
+            name: "Autofill Mistral",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "https://api.mistral.ai",
+            customProxyRequestModel: "mistral-large-custom",
+            customAPIFormat: LLMFormat.Mistral,
+            inputPricePerMillion: 2.2,
+            outputPricePerMillion: 6.6,
+        });
+        const googleDefaultUrl = normalizeModelProfile({
+            id: "google-default-url",
+            name: "Google Default URL",
+            modelId: "reverse_proxy",
+            forceReplaceUrl: "",
+            customProxyRequestModel: "gemini-default-custom",
+            customAPIFormat: LLMFormat.GoogleCloud,
+            inputPricePerMillion: 0.75,
+            outputPricePerMillion: 3,
+        });
+        const profiles = [
+            proxyA,
+            proxyB,
+            proxyASameRate,
+            proxyBSameUrlEquivalent,
+            proxyBSameUrlEquivalent2,
+            googleA,
+            googleB,
+            autofillOpenAI,
+            autofillMistral,
+            googleDefaultUrl,
+        ];
+
+        expect(normalizeEndpointForMatch("https://proxy.example/v1/chat/completions?key=secret")).toBe(
+            "https://proxy.example/v1/chat/completions",
+        );
+
+        // 1. Snapshot + live message: disambiguates two profiles sharing URL & format via `custom-` model name.
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    generationModel: "custom-model-a",
+                    provider: "OpenAICompatible",
+                    endpoint: "https://proxy.example/v1/chat/completions",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 2,
+            cacheReadPerMillion: 0.5,
+            cacheWritePerMillion: 2.5,
+            outputPerMillion: 8,
+        });
+        // Autofilled OpenAI and Mistral endpoints match profiles configured with base URLs.
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    generationModel: "custom-auto-model",
+                    provider: "OpenAICompatible",
+                    endpoint: "https://auto.proxy.example/v1/chat/completions",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 1.5,
+            cacheReadPerMillion: 1.5,
+            outputPerMillion: 6,
+        });
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    generationModel: "custom-mistral-large-custom",
+                    provider: "Mistral",
+                    endpoint: "https://api.mistral.ai/v1/chat/completions",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 2.2,
+            cacheReadPerMillion: 2.2,
+            outputPerMillion: 6.6,
+        });
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    provider: "Mistral",
+                    endpoint: "https://api.mistral.ai/v1/chat/completions",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 2.2,
+            cacheReadPerMillion: 2.2,
+            outputPerMillion: 6.6,
+        });
+
+        // 2. Live message only: matches by `customProxyRequestModel`; identical rates across multiple profiles succeed.
+        expect(matchReverseProxyProfileRates({ generationModel: "custom-model-a" }, profiles)).toEqual({
+            inputPerMillion: 2,
+            cacheReadPerMillion: 0.5,
+            cacheWritePerMillion: 2.5,
+            outputPerMillion: 8,
+        });
+        // Conflicting rates for the same live-only model name return null.
+        const proxyBConflict = normalizeModelProfile({
+            ...proxyB,
+            id: "proxy-b-conflict",
+            forceReplaceUrl: "https://other2.example/v1/chat/completions",
+            inputPricePerMillion: 9,
+            outputPricePerMillion: 18,
+        });
+        expect(
+            matchReverseProxyProfileRates({ generationModel: "custom-model-b" }, [...profiles, proxyBConflict]),
+        ).toBeNull();
+
+        // 3. Orphan snapshot only: conflicting profiles sharing URL & format return null; identical rates succeed.
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    provider: "OpenAICompatible",
+                    endpoint: "https://proxy.example/v1/chat/completions",
+                },
+                profiles,
+            ),
+        ).toBeNull();
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    provider: "OpenAICompatible",
+                    endpoint: "https://same-rate.example/v1/chat/completions",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 5,
+            cacheReadPerMillion: 5,
+            outputPerMillion: 20,
+        });
+
+        // 3b. Google Cloud orphan snapshot extracts model id from `models/<id>:(stream)generateContent` and handles trailing slash.
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    provider: "GoogleCloud",
+                    endpoint: "https://gemini.proxy.example/v1beta/models/gemini-custom-a:streamGenerateContent",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 1,
+            cacheReadPerMillion: 1,
+            outputPerMillion: 4,
+        });
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    provider: "GoogleCloud",
+                    endpoint: "https://gemini.proxy.example/v1beta/models/gemini-custom-b:generateContent",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 3,
+            cacheReadPerMillion: 3,
+            outputPerMillion: 12,
+        });
+        // Google Cloud profile with empty forceReplaceUrl matches the default generativelanguage.googleapis.com endpoint.
+        expect(
+            matchReverseProxyProfileRates(
+                {
+                    snapshotModelId: "reverse_proxy",
+                    provider: "GoogleCloud",
+                    endpoint:
+                        "https://generativelanguage.googleapis.com/v1beta/models/gemini-default-custom:streamGenerateContent",
+                },
+                profiles,
+            ),
+        ).toEqual({
+            inputPerMillion: 0.75,
+            cacheReadPerMillion: 0.75,
+            outputPerMillion: 3,
+        });
     });
 });
 

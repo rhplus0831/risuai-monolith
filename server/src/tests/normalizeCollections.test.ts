@@ -302,36 +302,10 @@ describe("plain list and map collections", () => {
         expect(normalizeCustomModels([{ ...model, credentialId: "c1" }])).toEqual([model]);
         expect(normalizeCustomModels([{ ...model, credentialId: 1, key: "sk-leak" }])).toEqual([model]);
         expect(normalizeCustomModels([model])).toEqual([model]);
-    });
-
-    it("customModels: a token price stays only as a finite non-negative number; a definition without prices is unchanged", () => {
-        const model = { id: "xcustom:::a", internalId: "b", name: "A", flags: [] };
-        expect(normalizeCustomModels([model])).toEqual([model]);
-        const priced = {
-            ...model,
-            inputPricePerMillion: 1.25,
-            outputPricePerMillion: 10,
-            cacheReadPricePerMillion: 0,
-            cacheWritePricePerMillion: 1.5625,
-        };
-        expect(normalizeCustomModels([priced])).toEqual([priced]);
-        expectIdempotent(normalizeCustomModels, [priced]);
-        // A stored record is JSON, where NaN and Infinity arrive as null; an in-memory write can still carry them.
-        for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, null, "2", true, {}, [1]]) {
-            expect(
-                normalizeCustomModels([
-                    {
-                        ...model,
-                        inputPricePerMillion: bad,
-                        outputPricePerMillion: 3,
-                        cacheReadPricePerMillion: bad,
-                        cacheWritePricePerMillion: bad,
-                    },
-                ]),
-                String(bad),
-            ).toEqual([{ ...model, outputPricePerMillion: 3 }]);
-        }
-        expect(normalizeCustomModels([{ ...model, outputPricePerMillion: -0.5 }])).toEqual([model]);
+        // Custom model definitions do not filter token price fields (token prices belong on ModelProfile).
+        expect(normalizeCustomModels([{ ...model, inputPricePerMillion: -1 }])).toEqual([
+            { ...model, inputPricePerMillion: -1 },
+        ]);
     });
 
     it("authRefreshes: every known field is a string or absent (a public client has no secret)", () => {
@@ -1336,5 +1310,76 @@ describe("modelProfiles", () => {
         expect(disabled.assumedCacheMinutes).toBe(0);
         expect(configured.assumedCacheMinutes).toBe(12);
         expect(invalid).not.toHaveProperty("assumedCacheMinutes");
+    });
+
+    it("keeps valid finite non-negative token prices (including 0) and drops negative, non-finite, or non-numeric values", () => {
+        const [unset, priced, zeroed] = normalizeModelProfileCollection([
+            { id: "unset", modelId: "reverse_proxy" },
+            {
+                id: "priced",
+                modelId: "reverse_proxy",
+                inputPricePerMillion: 1.25,
+                outputPricePerMillion: 10,
+                cacheReadPricePerMillion: 0.125,
+                cacheWritePricePerMillion: 1.5625,
+            },
+            {
+                id: "zeroed",
+                modelId: "reverse_proxy",
+                inputPricePerMillion: 0,
+                outputPricePerMillion: -0,
+                cacheReadPricePerMillion: 0,
+                cacheWritePricePerMillion: 0,
+            },
+        ]);
+        for (const field of [
+            "inputPricePerMillion",
+            "outputPricePerMillion",
+            "cacheReadPricePerMillion",
+            "cacheWritePricePerMillion",
+        ] as const) {
+            expect(unset, field).not.toHaveProperty(field);
+        }
+        expect(priced).toMatchObject({
+            inputPricePerMillion: 1.25,
+            outputPricePerMillion: 10,
+            cacheReadPricePerMillion: 0.125,
+            cacheWritePricePerMillion: 1.5625,
+        });
+        expect(zeroed).toMatchObject({
+            inputPricePerMillion: 0,
+            outputPricePerMillion: 0,
+            cacheReadPricePerMillion: 0,
+            cacheWritePricePerMillion: 0,
+        });
+        expectIdempotent(normalizeModelProfileCollection, [priced, zeroed]);
+
+        for (const bad of [
+            -1,
+            -0.0001,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            Number.NEGATIVE_INFINITY,
+            null,
+            "2",
+            true,
+            {},
+            [1],
+        ]) {
+            const [cleaned] = normalizeModelProfileCollection([
+                {
+                    id: "bad",
+                    modelId: "reverse_proxy",
+                    inputPricePerMillion: bad,
+                    outputPricePerMillion: 3,
+                    cacheReadPricePerMillion: bad,
+                    cacheWritePricePerMillion: bad,
+                },
+            ]);
+            expect(cleaned, String(bad)).not.toHaveProperty("inputPricePerMillion");
+            expect(cleaned.outputPricePerMillion, String(bad)).toBe(3);
+            expect(cleaned, String(bad)).not.toHaveProperty("cacheReadPricePerMillion");
+            expect(cleaned, String(bad)).not.toHaveProperty("cacheWritePricePerMillion");
+        }
     });
 });

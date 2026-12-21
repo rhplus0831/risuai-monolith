@@ -180,6 +180,10 @@ const METATRON_ONLY_SETTINGS = [
     "sendKeyDesktop",
     "sendKeyMobile",
     "assumedCacheMinutes",
+    "inputPricePerMillion",
+    "outputPricePerMillion",
+    "cacheReadPricePerMillion",
+    "cacheWritePricePerMillion",
     "preferDynamicSlot",
     "credentials",
     "modelPresets",
@@ -209,8 +213,8 @@ const PROMPT_ONLY_FIELDS = new Set<string>(["maxContextOverride", "maxContextOve
 /**
  * Profile options upstream keeps only at the root (U `setPreset` never reads them from a preset; the
  * import treats them as global): exported at the root from the chosen main profile, not per preset.
- * The fork-only `assumedCacheMinutes` is listed too, so no preset gets a copy; `METATRON_ONLY_SETTINGS`
- * then removes it from the root.
+ * The fork-only `assumedCacheMinutes` and Custom API token price fields are listed too, so no preset
+ * gets a copy; `METATRON_ONLY_SETTINGS` then removes them from the root.
  */
 const ROOT_ONLY_PROFILE_FIELDS = new Set<string>([
     "nanogptRequestModel",
@@ -226,6 +230,10 @@ const ROOT_ONLY_PROFILE_FIELDS = new Set<string>([
     "ollamaCloudModelName",
     "customTokenizer",
     "assumedCacheMinutes",
+    "inputPricePerMillion",
+    "outputPricePerMillion",
+    "cacheReadPricePerMillion",
+    "cacheWritePricePerMillion",
 ]);
 
 /** Character fields upstream's `character` and `groupChat` lack. */
