@@ -2,8 +2,10 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
+import { DEFAULT_DYNAMIC_COMPACTION_POLICY, DYNAMIC_COMPACTION_LIMITS } from "../../../../shared/dynamicCompaction.ts";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import { normalizeModelProfile } from "../../../../shared/presets.ts";
+import type { StructuredMemorySettings } from "../../../../shared/structuredMemory.ts";
 import { language } from "src/lang";
 import { alertConfirm } from "src/ts/alert";
 import { chatEntry, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
@@ -193,6 +195,10 @@ it("edits only consumed settings in the Structured Memory section and shares the
                       control(text.evidenceShare),
                       control(text.threadsShare),
                   ]),
+            ...DYNAMIC_COMPACTION_LIMITS.flatMap((limit) => [
+                ...target.querySelectorAll(`[data-dynamic-compaction="${limit}"] :is(select, input)`),
+            ]),
+            kindBox(language.dynamicCompaction.onCacheExpiry),
             control(text.instructions),
             kindBox(text.keyLineGuidance),
             kindBox(text.omitUserMessages),
@@ -801,6 +807,62 @@ it("shows each lane's target against the maximum a send applies, following the s
     expect(amount("flow")).toBe(text.laneOfMaximum(50));
     // Counts under the maximum are drawn against it, leaving the rest of the bar empty.
     expect(width("flow")).toBeCloseTo(50);
+});
+
+it("sets, turns off and restores the preset's compaction limits, and says when nothing compacts by itself", () => {
+    const copy = language.dynamicCompaction;
+    const stored = () => settings.hypaV3Presets.items[0].settings.structured.dynamicCompaction;
+    const row = (name: string) => target.querySelector<HTMLElement>(`[data-dynamic-compaction="${name}"]`)!;
+    const select = (name: string) => row(name).querySelector("select")!;
+    const box = (name: string) => row(name).querySelector<HTMLInputElement>("input[type=number]");
+    // A preset saved before these settings existed.
+    delete (settings.hypaV3Presets.items[0].settings.structured as Partial<StructuredMemorySettings>).dynamicCompaction;
+    open();
+    expect(target.textContent).toContain(copy.presetHelp);
+    expect(["patchCount", "itemChanges", "stalePercent", "patchTokens"].map((name) => box(name)!.value)).toEqual([
+        "20",
+        "5",
+        "20",
+        "10000",
+    ]);
+    expect([...select("patchCount").options].map((option) => option.value)).toEqual(["limit", "off"]);
+
+    change(box("patchCount")!, "12");
+    expect(stored()).toEqual({ ...DEFAULT_DYNAMIC_COMPACTION_POLICY, patchCount: 12 });
+    for (const [name, value] of [
+        ["patchCount", ""],
+        ["patchCount", "0"],
+        ["patchCount", "1.5"],
+        ["stalePercent", "101"],
+    ]) {
+        change(box(name)!, value);
+        expect(stored(), `${name} = "${value}"`).toEqual({ ...DEFAULT_DYNAMIC_COMPACTION_POLICY, patchCount: 12 });
+    }
+
+    for (const name of ["patchCount", "itemChanges", "stalePercent", "patchTokens"]) change(select(name), "off");
+    expect(box("patchCount")).toBeNull();
+    expect(target.querySelector("[data-dynamic-compaction-off]")).toBeNull();
+    row("onCacheExpiry").querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
+    flushSync();
+    expect(stored()).toEqual({
+        patchCount: null,
+        itemChanges: null,
+        stalePercent: null,
+        patchTokens: null,
+        onCacheExpiry: false,
+    });
+    expect(target.querySelector("[data-dynamic-compaction-off]")!.textContent).toBe(copy.allOff);
+
+    change(select("itemChanges"), "limit");
+    expect(stored()).toMatchObject({ patchCount: null, itemChanges: 5 });
+    expect(target.querySelector("[data-dynamic-compaction-off]")).toBeNull();
+
+    // The other preset keeps its own policy.
+    change(selectWith("second"), "second");
+    expect(box("patchCount")!.value).toBe("20");
+    expect(settings.hypaV3Presets.items[1].settings.structured.dynamicCompaction).toEqual(
+        DEFAULT_DYNAMIC_COMPACTION_POLICY,
+    );
 });
 
 it("draws the recent timeline from the window, the flow target and both event counts, and marks an empty part off", () => {

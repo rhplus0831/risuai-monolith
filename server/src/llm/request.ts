@@ -1,5 +1,6 @@
 import { Ollama } from "ollama";
 import type { ModelProfile } from "../../../shared/database.ts";
+import { type DynamicCompactionPolicy, resolveDynamicCompactionPolicy } from "../../../shared/dynamicCompaction.ts";
 import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
 import type { MessageGenerationCost, MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { applyRequestInterceptions } from "../../../shared/llm/interception.ts";
@@ -584,6 +585,20 @@ export function assumedCacheTtlMs(db: RequestDb): number {
         usesClaudeMessages(resolved.modelInfo.format, resolved.aiModel, resolved.db.ollamaRequestFormat)
         ? CLAUDE_HOUR_ASSUMED_CACHE_MS
         : DEFAULT_ASSUMED_CACHE_MS;
+}
+
+/**
+ * The compaction policy in effect for the job's `dynamic` section: `base`, the chat's own
+ * (`chatDynamicCompactionPolicy`), under what the main slot's connection sets itself. It is read from the
+ * connection on every send, so a chat whose main model changes follows the new connection at once. A
+ * refused resolution leaves `base`. How long the cache is assumed to live stays `assumedCacheTtlMs`.
+ */
+export function mainDynamicCompactionPolicy(db: RequestDb, base: DynamicCompactionPolicy): DynamicCompactionPolicy {
+    const resolved = resolveJobRequestModel(db, "model");
+    return resolveDynamicCompactionPolicy(
+        base,
+        resolved.kind === "resolved" ? resolved.profile?.dynamicCompaction : undefined,
+    );
 }
 
 /**

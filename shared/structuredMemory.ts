@@ -1,5 +1,6 @@
 import type { Message } from "./database.ts";
 import { truncateCheckpointText as clampText } from "./chatCheckpoints.ts";
+import { type DynamicCompactionPolicy, resolveDynamicCompactionPolicy } from "./dynamicCompaction.ts";
 import { eligibleHistory } from "./eligibleHistory.ts";
 import { greetingIndex, greetingText } from "./greetings.ts";
 import type { SerializableHypaV3Data, SerializableSummary } from "./memory.ts";
@@ -1460,6 +1461,11 @@ export interface StructuredMemorySettings {
     laneShares: { flow: number; pages: number; events: number; evidence: number; threads: number };
     /** The tokens the required lane may take before the send fails; an integer >= 1. */
     requiredCap: number;
+    /**
+     * When the `dynamic` card's section is compacted in a chat that runs Structured Memory. The main
+     * connection's own settings go over it (`resolveDynamicCompactionPolicy`).
+     */
+    dynamicCompaction: DynamicCompactionPolicy;
     /** Reply screening: the texts that mark a message `excluded`, as a refusal or as a format failure. */
     screening: { refusal: string[]; format: string[] };
     /** Free text added to the writer's default prompt. */
@@ -3193,6 +3199,7 @@ function memorySettings(input: unknown, screeningList: (value: unknown) => strin
             threads: share("threads"),
         },
         requiredCap: integerIn(source.requiredCap, 1500, 1),
+        dynamicCompaction: resolveDynamicCompactionPolicy(source.dynamicCompaction),
         screening: {
             refusal: screeningList(screening.refusal),
             format: screeningList(screening.format),

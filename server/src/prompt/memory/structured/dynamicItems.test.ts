@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
+import type { DynamicCompactionPolicy } from "../../../../../shared/dynamicCompaction.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import {
@@ -23,7 +24,6 @@ import {
     dynamicItemBlock,
     type DynamicNamedItem,
     type DynamicSection,
-    type DynamicSectionPolicy,
     planDynamicSection,
 } from "../../dynamicSection.ts";
 import type { MemoryTokenizer } from "../host.ts";
@@ -49,8 +49,14 @@ import { type MemoryRecords, type MemorySelected, readEntries, readMemoryRecords
 import { event, harness, page, section } from "./tests/retrieveHarness.ts";
 
 const characters: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
-/** Far past what these chats send, so only a test of the limits meets one. */
-const ROOMY: Partial<DynamicSectionPolicy> = { maxPatches: 50, maxPatchChars: 100_000 };
+/** No automatic compaction, so a rebuild here is one the memory requires or the test asks for. */
+const UNLIMITED: DynamicCompactionPolicy = {
+    patchCount: null,
+    itemChanges: null,
+    stalePercent: null,
+    patchTokens: null,
+    onCacheExpiry: false,
+};
 
 const relationship = (pageId: string, standing: string, provenance: string[] = []): MemoryRelationship => ({
     id: `rel-${pageId}`,
@@ -142,7 +148,6 @@ function conversation(options: {
     targets?: Partial<typeof TARGETS>;
     flowEvents?: number;
     maximum?: number;
-    policy?: Partial<DynamicSectionPolicy>;
 }) {
     const state = {
         records: {
@@ -223,13 +228,14 @@ function conversation(options: {
     const send = async (extra: { compact?: boolean } = {}) => {
         const { selected, selection, answer: update } = await answerSend();
         if (update.type !== "update") throw new Error("The required items do not fit");
-        const plan = planDynamicSection({
+        const plan = await planDynamicSection({
             committed: state.section,
             ...update,
             render: (items) => renderMemoryDynamicBase(items, { rule: selection.stable === "" }),
             now: state.now,
             ttlMs: 0,
-            policy: options.policy ?? ROOMY,
+            policy: UNLIMITED,
+            countTokens: (text) => text.length,
             ...extra,
         });
         state.section = commitDynamicSection(plan.section, state.now);

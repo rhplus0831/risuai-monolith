@@ -53,9 +53,9 @@ reports and prompt editing.
 - `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `composeLoreSnapshot`)
   and the process-local snapshot store (`createLoreSnapshotStore`).
 - `server/src/prompt/dynamicSection.ts`: a ledger for the `dynamic` card's lore and
-  [Structured Memory](structured-memory/read.md#dynamic-section-items), unused by assembly so far. A section is a base
-  (`composeDynamicSection`) plus one patch per request (`appendDynamicPatch`). A base that hides its items' `[name]`s is
-  never patched. A new base takes the caller's `rebuildItems`, or the latest items. A `rebuild` reason forces one.
+  [Structured Memory](structured-memory/read.md#dynamic-section-items), unused by assembly yet: a base plus one patch
+  per request. A base that hides its items' `[name]`s is never patched. A new base takes the caller's `rebuildItems`, or
+  the latest items. A `rebuild` reason or [a limit](structured-memory/read.md#dynamic-section-compaction) forces one.
   `mergeDynamicUpdates` joins owners.
 - `server/src/prompt/loreDynamicItems.ts`: the entries placement moved out of the card, as its items
   (`planLoreDynamicUpdate`), keyed by an unshared entry id. An off entry stays within the lore budget, or is removed

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, ChatLoreOverride, loreBook, Message } from "../../../shared/database.ts";
+import type { DynamicCompactionPolicy } from "../../../shared/dynamicCompaction.ts";
 import { activateLore, type LoreHost } from "../../../shared/lore/activation.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
@@ -83,6 +84,15 @@ const WITHOUT_DYNAMIC: PromptItem[] = [{ type: "lorebook" }, { type: "chat", ran
 
 const render = sharedDynamicRenderer({ rule: false });
 
+/** No automatic compaction, so a rebuild here is one the lorebook requires or the test asks for. */
+const UNLIMITED: DynamicCompactionPolicy = {
+    patchCount: null,
+    itemChanges: null,
+    stalePercent: null,
+    patchTokens: null,
+    onCacheExpiry: false,
+};
+
 const memoryItem = (text: string): DynamicItem => ({
     key: 'memory:["relationship","mina","jun"]',
     label: "Mina: relationship with Jun",
@@ -157,13 +167,15 @@ function chatSession() {
             );
             const update = planLoreDynamicUpdate({ committed, selection, budget: activation.budget, retained });
             const memory = typeof options.memory === "function" ? await options.memory(committed) : options.memory;
-            const plan = planDynamicSection({
+            const plan = await planDynamicSection({
                 committed,
                 ...mergeDynamicUpdates([...(memory ? [memory] : []), update]),
                 render: options.rule ? sharedDynamicRenderer({ rule: true }) : render,
                 requestId: `request-${turn}`,
                 now: turn,
                 ttlMs: 0,
+                policy: UNLIMITED,
+                countTokens: (text) => text.length,
                 compact: options.compact,
             });
             committed = commitDynamicSection(plan.section, turn);
@@ -491,13 +503,13 @@ describe("lorebook items in the dynamic section", () => {
         ]);
     });
 
-    it("counts the snapshot card's kept slots with the section's kept entries against one budget", () => {
+    it("counts the snapshot card's kept slots with the section's kept entries against one budget", async () => {
         const Z = entry("z", "zinnia", "Z lore 10!");
         const scanned = [X, Y, Z].map((lore) => ({ ...lore, text: lore.content }));
         const identities = loreEntryIdentities(scanned);
         const limit = 16;
         /** A snapshot send with the entries at `on` active: the card reuses `slots`, the rest moves. */
-        const snapshotSend = (
+        const snapshotSend = async (
             committed: DynamicSection | undefined,
             slots: LoreSlot[],
             on: number[],
@@ -546,21 +558,29 @@ describe("lorebook items in the dynamic section", () => {
                     ? { cardRetainedTokens: retained.reduce((tokens, slot) => tokens + slot.tokens, 0) }
                     : {}),
             });
-            const plan = planDynamicSection({ committed, ...update, render, now: 1, ttlMs: 0 });
+            const plan = await planDynamicSection({
+                committed,
+                ...update,
+                render,
+                now: 1,
+                ttlMs: 0,
+                policy: UNLIMITED,
+                countTokens: (text) => text.length,
+            });
             return { card: card.card.map((chat) => chat.content), update, plan };
         };
         const slots: LoreSlot[] = [{ entry: identities[0], text: loreTextHash("X lore"), tokens: 6 }];
         // X sits in the card, and Y joins the section while X is active.
-        const first = snapshotSend(undefined, slots, [0, 1], "card and section");
+        const first = await snapshotSend(undefined, slots, [0, 1], "card and section");
         expect(first.card).toEqual(["X lore"]);
         const committed = commitDynamicSection(first.plan.section, 1);
         expect(loreTexts(committed)).toEqual(["Y lore"]);
 
         // X (6) and Y (6) are off and Z (10) is active: 22 tokens against a budget of 16.
-        const alone = snapshotSend(committed, slots, [2], "section alone");
+        const alone = await snapshotSend(committed, slots, [2], "section alone");
         expect(alone.card).toEqual(["X lore"]);
         expect(alone.update.rebuild).toBeUndefined();
-        const summed = snapshotSend(committed, slots, [2], "card and section");
+        const summed = await snapshotSend(committed, slots, [2], "card and section");
         expect(summed.card).toEqual(["X lore"]);
         expect(summed.update.rebuild).toBe("budget");
         expect(summed.plan).toMatchObject({ action: "rebuild", reason: "budget" });

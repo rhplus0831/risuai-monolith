@@ -157,6 +157,29 @@ describe("buildUpstreamDatabase: settings", () => {
         expect(excluded(unset.report, "metatron-settings")).toBeUndefined();
     });
 
+    it("omits a connection's compaction settings everywhere and reports the main connection's", async () => {
+        const snapshot = await snapshotOf((w) => {
+            w.put(COLLECTION_KIND.modelProfiles, "main", [
+                { id: "own", modelId: "gpt4o", dynamicCompaction: { patchCount: null } },
+                { id: "inherits", modelId: "gpt4o" },
+            ]);
+            w.put(COLLECTION_KIND.modelPresets, "main", [
+                { id: "mpA", mainSlot: { profileId: "own" }, subSlot: { profileId: "inherits" } },
+                { id: "mpB", mainSlot: { profileId: "inherits" }, subSlot: { profileId: "own" } },
+            ]);
+            w.put(RESOURCE_KIND.presets, "main", [{ id: "ppA", name: "Prompt A" }]);
+        });
+        const own = exportOf(snapshot, { modelPresetId: "mpA" });
+        const inherits = exportOf(snapshot, { modelPresetId: "mpB" });
+        for (const { db } of [own, inherits]) {
+            for (const record of [db, ...(db.botPresets as Root[])]) {
+                expect.soft(record).not.toHaveProperty("dynamicCompaction");
+            }
+        }
+        expect(excluded(own.report, "metatron-settings")).toMatchObject({ count: 1, examples: ["dynamicCompaction"] });
+        expect(excluded(inherits.report, "metatron-settings")).toBeUndefined();
+    });
+
     it("omits Custom API token price fields everywhere and reports configured ones on the main connection", async () => {
         const priceFields = [
             "inputPricePerMillion",

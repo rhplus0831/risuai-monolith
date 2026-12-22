@@ -506,6 +506,10 @@
       "guide": "structured-memory/read"
     },
     {
+      "match": "shared/{dynamicCompaction,tests/dynamicCompaction.test}.ts",
+      "guide": "structured-memory/read"
+    },
+    {
       "match": "server/src/prompt/memory/structured/{adopt,inherit,reconcile,restore}{,.test}.ts",
       "guide": "structured-memory/lifecycle"
     },

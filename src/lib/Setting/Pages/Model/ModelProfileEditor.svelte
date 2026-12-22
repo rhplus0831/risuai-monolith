@@ -32,8 +32,13 @@
     import type { ModelGridPinnedItem } from "src/ts/model/modelGrid";
     import Accordion from "src/lib/UI/Accordion.svelte";
     import ChatFormatSettings from "../ChatFormatSettings.svelte";
+    import DynamicCompactionSettings from "../DynamicCompactionSettings.svelte";
     import { getModelInfo, getModelList, LLMFlags, LLMFormat } from "src/ts/model/modellist";
     import { MODEL_PROFILE_PRICE_FIELDS } from "../../../../../shared/database.ts";
+    import {
+        normalizeDynamicCompactionOverrides,
+        type DynamicCompactionOverrides,
+    } from "../../../../../shared/dynamicCompaction.ts";
     import { isUnresolvedModelId } from "../../../../../shared/llm/models.ts";
     import { isTokenPrice } from "../../../../../shared/llm/pricing.ts";
     import SettingRenderer from "../../SettingRenderer.svelte";
@@ -43,7 +48,7 @@
     /**
      * Edit `profileId` through `profileForSlot` in `src/ts/storage/settingsViews.svelte.ts`: model,
      * `src/lib/UI/GUI/CredentialSelect.svelte`, reverse proxy, OpenRouter, local URLs, Ollama/NanoGPT,
-     * assumed cache lifetime, chat format, system replacement, custom flags, tools, maxContext, and image output.
+     * assumed cache lifetime, dynamic section compaction, chat format, system replacement, custom flags, tools, maxContext, and image output.
      * The model picker discovers with this profile's credential. An unresolved stored id shows an as-is notice;
      * profiles have no marker distinguishing an intentional unknown id from a removed catalogue entry.
      * At mount, an available `currentJump()` from `src/ts/setting/settingJump.svelte.ts` naming
@@ -110,6 +115,12 @@
     // which means the default lifetime; 0 and positive minutes are kept as typed.
     function setAssumedCacheMinutes(next: number | null | undefined) {
         profile.assumedCacheMinutes = typeof next === "number" && Number.isFinite(next) && next >= 0 ? next : undefined;
+    }
+
+    const dynamicCompaction = $derived(normalizeDynamicCompactionOverrides(profile.dynamicCompaction));
+    // A connection that sets nothing itself stores no field, like one that never had it.
+    function setDynamicCompaction(next: DynamicCompactionOverrides) {
+        profile.dynamicCompaction = Object.keys(next).length > 0 ? next : undefined;
     }
 
     type PriceField = (typeof MODEL_PROFILE_PRICE_FIELDS)[number];
@@ -406,6 +417,15 @@
     <Help key="assumedCacheMinutes" name={language.modelProfiles.assumedCacheMinutes} />
 </span>
 <NumberInput min={0} bind:value={() => profile.assumedCacheMinutes, setAssumedCacheMinutes} />
+<Accordion styled name={language.dynamicCompaction.title} startOpen={Object.keys(dynamicCompaction).length > 0}>
+    <span class="mb-4 text-xs text-textcolor2">{language.dynamicCompaction.connectionHelp}</span>
+    <DynamicCompactionSettings
+        inheritable
+        id="connection-dynamic-compaction"
+        value={dynamicCompaction}
+        onchange={setDynamicCompaction}
+    />
+</Accordion>
 <Accordion styled name={language.chatFormating} startOpen={openChatFormat}>
     <ChatFormatSettings {profile} />
 </Accordion>

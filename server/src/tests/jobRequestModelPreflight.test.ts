@@ -1,5 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
+import { chatDynamicCompactionPolicy } from "../../../shared/chatMemory.ts";
+import {
+    DEFAULT_DYNAMIC_COMPACTION_POLICY,
+    resolveDynamicCompactionPolicy,
+} from "../../../shared/dynamicCompaction.ts";
 import type { CallbackResult } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type { ModelModeExtended } from "../../../shared/llm/request.ts";
@@ -9,7 +14,13 @@ import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import type { RequestContext } from "../llm/context.ts";
 import { messages } from "../llm/messages.ts";
-import { assumedCacheTtlMs, requestChatDataMain, requestModelLookup, resolveJobRequestModel } from "../llm/request.ts";
+import {
+    assumedCacheTtlMs,
+    mainDynamicCompactionPolicy,
+    requestChatDataMain,
+    requestModelLookup,
+    resolveJobRequestModel,
+} from "../llm/request.ts";
 import { createLlmRequests, type JobRequestSpec } from "../llm/requests.ts";
 import { loadRequestDb, type RequestDb, tokenScopeFor } from "../llm/settings.ts";
 import { fakeStore, kinds } from "./llmRequestsHarness.ts";
@@ -293,6 +304,56 @@ describe("assumedCacheTtlMs", () => {
             }
         },
     );
+});
+
+describe("mainDynamicCompactionPolicy", () => {
+    const preset = resolveDynamicCompactionPolicy({ patchCount: 8, patchTokens: null });
+
+    it("follows the connection's settings from inherited to its own, to no limit and back", () => {
+        const { db } = jobDb();
+        const policyWith = (stored: unknown) => {
+            // As the server reads the stored connections back.
+            const profiles = db.modelProfiles.map((profile) =>
+                profile.id === "main" ? { ...profile, dynamicCompaction: stored } : profile,
+            );
+            const loaded: RequestDb = { ...db, modelProfiles: normalizeModelProfiles(profiles) };
+            return mainDynamicCompactionPolicy(loaded, preset);
+        };
+        expect(mainDynamicCompactionPolicy(db, preset)).toEqual(preset);
+        expect(policyWith({ patchCount: 3, patchTokens: 500 })).toEqual({ ...preset, patchCount: 3, patchTokens: 500 });
+        expect(policyWith({ patchCount: null, onCacheExpiry: false })).toEqual({
+            ...preset,
+            patchCount: null,
+            onCacheExpiry: false,
+        });
+        expect(policyWith({})).toEqual(preset);
+        expect(policyWith("damaged")).toEqual(preset);
+    });
+
+    it("takes the main slot's connection alone, so another main model brings its own settings", () => {
+        const { db } = jobDb();
+        db.modelProfiles = db.modelProfiles.map((profile) =>
+            profile.id === "main"
+                ? { ...profile, dynamicCompaction: { patchCount: 2 } }
+                : profile.id === "sub"
+                  ? { ...profile, dynamicCompaction: { itemChanges: null } }
+                  : profile,
+        );
+        const withMain = (profileId: string): RequestDb => ({
+            ...db,
+            modelPreset: { ...db.modelPreset, mainSlot: { profileId } },
+        });
+        expect(mainDynamicCompactionPolicy(withMain("main"), preset)).toEqual({ ...preset, patchCount: 2 });
+        expect(mainDynamicCompactionPolicy(withMain("sub"), preset)).toEqual({ ...preset, itemChanges: null });
+        expect(mainDynamicCompactionPolicy(withMain("named"), preset)).toEqual(preset);
+        expect(mainDynamicCompactionPolicy(withMain("deleted"), preset)).toEqual(preset);
+        // Lore alone: nothing but the built-in policy is under the connection's settings.
+        const lore = chatDynamicCompactionPolicy({}, false, {});
+        expect(mainDynamicCompactionPolicy(withMain("main"), lore)).toEqual({
+            ...DEFAULT_DYNAMIC_COMPACTION_POLICY,
+            patchCount: 2,
+        });
+    });
 });
 
 describe("the job request model preflight against the job's dispatch", () => {

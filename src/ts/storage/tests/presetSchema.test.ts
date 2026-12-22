@@ -125,6 +125,7 @@ describe("PRESET_DEFAULTS", () => {
             "cacheReadPricePerMillion",
             "cacheWritePricePerMillion",
             "credentialId",
+            "dynamicCompaction",
             "inputPricePerMillion",
             "koboldURL",
             "localStopStrings",
@@ -839,6 +840,7 @@ describe("field-to-resource partition", () => {
                 "ollamaCloudModelName",
                 "customTokenizer",
                 "assumedCacheMinutes",
+                "dynamicCompaction",
                 "inputPricePerMillion",
                 "outputPricePerMillion",
                 "cacheReadPricePerMillion",
@@ -870,20 +872,20 @@ describe("field-to-resource partition", () => {
             expect(presetFieldOwner(field), field).toBe("profile");
         }
         expect(MODEL_PRESET_FIELDS).toHaveLength(6);
-        expect(MODEL_PROFILE_FIELDS).toHaveLength(41);
+        expect(MODEL_PROFILE_FIELDS).toHaveLength(42);
         expect(PROMPT_PRESET_FIELDS).toHaveLength(
-            PRESET_FIELDS.length - 6 - 41 - PRESET_RECORD_FIELDS.length - PROMPT_PRESET_LOCAL_FIELDS.length,
+            PRESET_FIELDS.length - 6 - 42 - PRESET_RECORD_FIELDS.length - PROMPT_PRESET_LOCAL_FIELDS.length,
         );
     });
 
-    it("derives the forwarded lists from the owners: 48 prompt keys, 43 model keys (3 derived model ids, the toggle, 39 profile options), 4 persona keys, and 3 selections are forwarded; nothing remains in root", () => {
+    it("derives the forwarded lists from the owners: 48 prompt keys, 44 model keys (3 derived model ids, the toggle, 40 profile options), 4 persona keys, and 3 selections are forwarded; nothing remains in root", () => {
         expect(FORWARDED_PRESET_KEYS).toEqual(PROMPT_PRESET_FIELDS.map((field) => presetToRootName[field] ?? field));
         expect(FORWARDED_PRESET_KEYS).toHaveLength(48);
         // The profile's options at root, without its record metadata (`modelId`, `credentialId`).
         expect(MODEL_PROFILE_ROOT_FIELDS).toEqual(
             MODEL_PROFILE_FIELDS.filter((field) => field !== "modelId" && field !== "credentialId"),
         );
-        expect(MODEL_PROFILE_ROOT_FIELDS).toHaveLength(39);
+        expect(MODEL_PROFILE_ROOT_FIELDS).toHaveLength(40);
         expect(FORWARDED_MODEL_PRESET_KEYS).toEqual([
             "aiModel",
             "subModel",
@@ -891,7 +893,7 @@ describe("field-to-resource partition", () => {
             "seperateModelsForAxModels",
             ...MODEL_PROFILE_ROOT_FIELDS,
         ]);
-        expect(FORWARDED_MODEL_PRESET_KEYS).toHaveLength(43);
+        expect(FORWARDED_MODEL_PRESET_KEYS).toHaveLength(44);
         // The slots and the profile metadata are never forwarded under their stored names.
         for (const field of [
             "mainSlot",
@@ -933,7 +935,7 @@ describe("field-to-resource partition", () => {
             ...PERSONA_ROOT_KEYS,
             ...SELECTION_KEYS,
         ]);
-        expect(FORWARDED_ROOT_KEYS).toHaveLength(48 + 43 + 4 + 3);
+        expect(FORWARDED_ROOT_KEYS).toHaveLength(48 + 44 + 4 + 3);
         expect(FORWARDED_ROOT_KEYS).not.toContain("proxyKey");
         expect(DROPPED_FIELDS).toEqual(expect.arrayContaining(["proxyKey", "apiType", "proxyCredentialId"]));
     });

@@ -1,7 +1,8 @@
 import type { Chat } from "./database.ts";
+import { DEFAULT_DYNAMIC_COMPACTION_POLICY, type DynamicCompactionPolicy } from "./dynamicCompaction.ts";
 import type { HypaV3Preset } from "./memory.ts";
 import { selectedHypaV3Preset } from "./hypaV3Presets.ts";
-import { STRUCTURED_MEMORY_ALGORITHM } from "./structuredMemory.ts";
+import { normalizeStructuredMemorySettings, STRUCTURED_MEMORY_ALGORITHM } from "./structuredMemory.ts";
 
 /** Flat settings accepted by both the server database and the tab's section adapter. */
 export type ChatMemorySettings = Readonly<{
@@ -61,6 +62,26 @@ export function chatMemoryEnabled(
     if (typeof chat?.memoryEnabled === "boolean") return chat.memoryEnabled;
     if (chatHypaV3Preset(settings.hypaV3Presets, settings.hypaV3PresetId, chat)?.settings?.alwaysToggleOn) return true;
     return owner?.supaMemory === true;
+}
+
+/**
+ * The compaction policy a chat brings to its `dynamic` section, before its main connection's own settings
+ * go over it (`mainDynamicCompactionPolicy` in `server/src/llm/request.ts`). A chat that runs Structured
+ * Memory takes its memory preset's. Any other chat, such as one whose section holds lore alone, takes the
+ * built-in policy: it uses no Structured Memory setting, and the preset it would fall back to is one
+ * nobody chose for it. `memoryEnabled` is whether this send runs memory (`chatMemoryEnabled`, or the
+ * user's answer to the trim question).
+ */
+export function chatDynamicCompactionPolicy(
+    chat: ChatMemoryInput | null | undefined,
+    memoryEnabled: boolean,
+    settings: ChatMemorySettings,
+): DynamicCompactionPolicy {
+    if (!memoryEnabled || chatMemoryMode(chat) !== STRUCTURED_MEMORY_ALGORITHM) {
+        return { ...DEFAULT_DYNAMIC_COMPACTION_POLICY };
+    }
+    const preset = chatHypaV3Preset(settings.hypaV3Presets, settings.hypaV3PresetId, chat);
+    return normalizeStructuredMemorySettings(preset?.settings?.structured).dynamicCompaction;
 }
 
 /** Valid metadata for list entries, without changing the stored chat. */

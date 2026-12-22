@@ -8,6 +8,7 @@ import {
     type ModelSlot,
     type OobaSettings,
 } from "./database.ts";
+import { normalizeDynamicCompactionOverrides } from "./dynamicCompaction.ts";
 import { isRecordId, newId } from "./ids.ts";
 import { LLMFormat } from "./llm.ts";
 import { isTokenPrice } from "./llm/pricing.ts";
@@ -229,6 +230,7 @@ export const PRESET_DEFAULTS: Readonly<PresetDefaults> = {
     ollamaCloudModelName: "",
     customTokenizer: "tik",
     assumedCacheMinutes: undefined,
+    dynamicCompaction: undefined,
     inputPricePerMillion: undefined,
     outputPricePerMillion: undefined,
     cacheReadPricePerMillion: undefined,
@@ -299,6 +301,7 @@ export const MODEL_PROFILE_FIELDS = [
     "ollamaCloudModelName",
     "customTokenizer",
     "assumedCacheMinutes",
+    "dynamicCompaction",
     "inputPricePerMillion",
     "outputPricePerMillion",
     "cacheReadPricePerMillion",
@@ -356,6 +359,7 @@ const kindsWithoutDefault: Partial<Record<PresetField, ValueKind>> = {
     thinkingTokens: "number",
     dynamicOutput: "object",
     assumedCacheMinutes: "number",
+    dynamicCompaction: "object",
     inputPricePerMillion: "number",
     outputPricePerMillion: "number",
     cacheReadPricePerMillion: "number",
@@ -627,6 +631,14 @@ function normalizeFields(source: Record<string, unknown>, fields: readonly Prese
         }
         if (field === "auxFallbackSlots") {
             record[field] = normalizeAuxFallbackSlots(source[field]);
+            continue;
+        }
+        if (field === "dynamicCompaction") {
+            // Only what the connection really sets: a leftover empty object would say nothing.
+            const overrides = normalizeDynamicCompactionOverrides(source[field]);
+            if (Object.keys(overrides).length > 0) {
+                record[field] = overrides;
+            }
             continue;
         }
         if (profilePriceFieldSet.has(field)) {

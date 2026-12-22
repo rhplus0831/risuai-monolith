@@ -913,6 +913,68 @@ describe("Custom API connection token prices (ModelProfileEditor)", () => {
     });
 });
 
+describe("a connection's dynamic section compaction (ModelProfileEditor)", () => {
+    const copy = language.dynamicCompaction;
+    const stored = (id: string) => settings.modelProfiles.find((entry) => entry.id === id)!.dynamicCompaction;
+    const row = (page: HTMLElement, name: string) =>
+        page.querySelector<HTMLElement>(`[data-dynamic-compaction="${name}"]`)!;
+    const choose = (page: HTMLElement, name: string, value: string) => {
+        changeSelect(row(page, name).querySelector("select")!, value);
+        flushSync();
+    };
+    const box = (page: HTMLElement, name: string) => row(page, name).querySelector<HTMLInputElement>("input")!;
+
+    it("inherits until a limit is set, keeps no limit apart from inheriting, and stores nothing once all is inherited", () => {
+        const page = render(ModelProfilesSettings);
+        expect(page.textContent).not.toContain(copy.connectionHelp);
+        button(page, copy.title).click();
+        flushSync();
+        expect(page.textContent).toContain(copy.connectionHelp);
+        for (const name of ["patchCount", "itemChanges", "stalePercent", "patchTokens", "onCacheExpiry"]) {
+            expect(row(page, name).querySelector("select")!.value, name).toBe("inherit");
+        }
+        expect(stored("echo")).toBeUndefined();
+
+        choose(page, "patchCount", "limit");
+        expect(stored("echo")).toEqual({ patchCount: 20 });
+        const count = box(page, "patchCount");
+        count.value = "6";
+        count.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+        choose(page, "stalePercent", "off");
+        choose(page, "onCacheExpiry", "off");
+        expect(stored("echo")).toEqual({ patchCount: 6, stalePercent: null, onCacheExpiry: false });
+
+        // The other connection still inherits, and coming back shows what this one stored.
+        page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+        flushSync();
+        expect(stored("spare")).toBeUndefined();
+        page.querySelector<HTMLElement>("[data-profile-id=echo]")!.click();
+        flushSync();
+        expect(box(page, "patchCount").value).toBe("6");
+        expect(row(page, "stalePercent").querySelector("select")!.value).toBe("off");
+        expect(row(page, "onCacheExpiry").querySelector("select")!.value).toBe("off");
+
+        for (const name of ["patchCount", "stalePercent", "onCacheExpiry"]) choose(page, name, "inherit");
+        expect(stored("echo")).toBeUndefined();
+        expect(JSON.stringify(settings.modelProfiles)).not.toContain("dynamicCompaction");
+    });
+
+    it("shows the settings in Korean", async () => {
+        await changeLanguage("ko");
+        const page = render(ModelProfilesSettings);
+        button(page, "동적 구간 자동 압축").click();
+        flushSync();
+        const select = row(page, "stalePercent").querySelector("select")!;
+        expect(row(page, "stalePercent").querySelector("label")!.textContent).toBe("구정보 비율 (%)");
+        expect([...select.options].map((option) => option.textContent?.trim())).toEqual([
+            "상속",
+            "기준 설정",
+            "제한 없음",
+        ]);
+    });
+});
+
 describe("the Prompt page", () => {
     function openBias() {
         const page = render(PromptPresetSettings);

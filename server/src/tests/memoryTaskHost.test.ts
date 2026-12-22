@@ -508,6 +508,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         eventsPerGroup: 17,
         threadReminderTurns: 0,
         chapterAuto: true,
+        dynamicCompaction: { patchCount: 1, onCacheExpiry: false },
     };
     const changes: [string, (scope: JobScope) => void][] = [
         ...Object.entries(writerChanges).map(([key, value]): [string, (scope: JobScope) => void] => [
@@ -577,6 +578,19 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
             } else {
                 expect([first, second, edited], stage).toEqual([baseline, baseline, baseline]);
             }
+        }
+    });
+
+    it("keeps queued fingerprints when a connection's compaction settings change", () => {
+        const h = openStore();
+        cleanups.push(() => h.dispose());
+        for (const algorithm of ["hypaV3", "structuredMemory"]) {
+            const scope = freshScope(h, "c", algorithm);
+            const queued = memorySettingsFingerprint(scope);
+            for (const profile of scope.request.db.modelProfiles) profile.dynamicCompaction = { patchCount: null };
+            expect(memorySettingsFingerprint(scope), algorithm).toBe(queued);
+            for (const profile of scope.request.db.modelProfiles) profile.assumedCacheMinutes = 7;
+            expect(memorySettingsFingerprint(scope), algorithm).not.toBe(queued);
         }
     });
 

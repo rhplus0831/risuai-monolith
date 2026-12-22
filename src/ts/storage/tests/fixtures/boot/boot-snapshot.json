@@ -542,6 +542,13 @@
             "threads": 5
           },
           "requiredCap": 1500,
+          "dynamicCompaction": {
+            "patchCount": 20,
+            "itemChanges": 5,
+            "stalePercent": 20,
+            "patchTokens": 10000,
+            "onCacheExpiry": true
+          },
           "screening": {
             "refusal": [],
             "format": []

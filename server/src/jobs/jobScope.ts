@@ -592,18 +592,21 @@ export function structuredMemoryStagesUsePlugin(
 
 function memoryModelProjection(scope: JobScope, profileId?: string) {
     const memory = resolveScopeMemoryModel(scope, profileId);
-    return memory.kind === "refused"
-        ? { refused: memory.result }
-        : {
-              aiModel: memory.aiModel,
-              profile: memory.profile ?? null,
-              format: memory.modelInfo.format,
-              internalID: memory.modelInfo.internalID ?? null,
-              // A custom model's definition (its endpoint) lives outside the profile.
-              customModel: memory.db.customModels?.find((model) => model.id === memory.aiModel) ?? null,
-              temperature: memory.db.temperature ?? null,
-              maxResponse: memory.db.maxResponse ?? null,
-          };
+    if (memory.kind === "refused") {
+        return { refused: memory.result };
+    }
+    // A connection's compaction settings count for the main slot's sends alone.
+    const { dynamicCompaction: _dynamicCompaction, ...profile } = memory.profile ?? {};
+    return {
+        aiModel: memory.aiModel,
+        profile: memory.profile ? profile : null,
+        format: memory.modelInfo.format,
+        internalID: memory.modelInfo.internalID ?? null,
+        // A custom model's definition (its endpoint) lives outside the profile.
+        customModel: memory.db.customModels?.find((model) => model.id === memory.aiModel) ?? null,
+        temperature: memory.db.temperature ?? null,
+        maxResponse: memory.db.maxResponse ?? null,
+    };
 }
 
 /**
@@ -640,6 +643,7 @@ export function memorySettingsFingerprint(scope: JobScope, purpose: "task" | "an
  * and `chapterAuto` and the chapter and review connections apply after recording.
  * `patchBatchEvents` and `patchFlushImportant` control when page updates run, without changing analysis input.
  * Older-turn rebuild grouping settings affect only new plans, so they also stay outside the digest.
+ * `dynamicCompaction` shapes what a send transmits, never what the writer records.
  * Edits to these settings keep queued runs current; leaving them unset preserves the digest too.
  * Stage profile ids stay out of settings; only named patch and compaction models add projections,
  * preserving unset digests.
@@ -664,6 +668,7 @@ function structuredMemoryFingerprint(
         rebuildRecentTurns: _rebuildRecentTurns,
         rebuildOlderMaxTurns: _rebuildOlderMaxTurns,
         rebuildOlderMaxTokens: _rebuildOlderMaxTokens,
+        dynamicCompaction: _dynamicCompaction,
         stageProfiles,
         ...settings
     } = normalizeStructuredMemorySettings(preset?.settings?.structured);

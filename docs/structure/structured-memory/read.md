@@ -29,6 +29,8 @@
 - `server/src/prompt/memory/structured/dynamicItems.ts`: the dynamic part as single records for a section that sends
   only changes, unused by assembly so far; `pageParts`, `memoryDynamicSelection`, `memoryDynamicRecords`,
   `planMemoryDynamicUpdate`, `renderMemoryDynamicBase`, `shownMemoryTags`.
+- `shared/dynamicCompaction.ts`: when that section is compacted; `DynamicCompactionPolicy`,
+  `resolveDynamicCompactionPolicy`, `reachedDynamicLimits` ([limits](#dynamic-section-compaction)).
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
@@ -161,6 +163,28 @@ spending. `planMemoryDynamicUpdate` compares them with the committed [section](.
 - A relationship kept by name (a legacy line or a `name` target) is no item while a `never` page has that name, in the
   trash too (`MemoryRecords.trash`). Any other trashed page takes back each name no live page has or holds in a longer
   one (`pagesMeant`). The card still lists such a line ([limitation](#limitations)).
+
+### Dynamic section compaction
+
+`planDynamicSection` measures the committed section with this send's patch (`measureDynamicSection`, in the main model's
+tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reached. No send calls it yet.
+
+| Setting         | Reached when                                                                           | Default |
+| --------------- | -------------------------------------------------------------------------------------- | ------: |
+| `patchCount`    | that many patches follow the base                                                      |      20 |
+| `itemChanges`   | one item was replaced, removed or brought back that often                              |       5 |
+| `stalePercent`  | replaced and removed texts, each sent version once, are that share of all its tokens   |      20 |
+| `patchTokens`   | the patches hold that many tokens                                                      |  10,000 |
+| `onCacheExpiry` | on, and [`assumedCacheTtlMs`](../llm-requests.md#provider-caching-and-tool-replay) ran |      on |
+
+- The defaults are starting points, not measured per model. `null` turns a limit off. `DynamicRequiredRebuild` reasons
+  (`revoked`, `promoted`, `budget`) apply whatever the policy says.
+- `chatDynamicCompactionPolicy` (`shared/chatMemory.ts`) gives the base: the memory preset's
+  `structured.dynamicCompaction` while the chat runs Structured Memory, the defaults for any other chat, lore-only ones
+  included. `mainDynamicCompactionPolicy` (`server/src/llm/request.ts`) puts the main connection's `dynamicCompaction`
+  over it on every send.
+- A connection stores only what it sets itself. An absent field inherits and `null` does not, so keep both through any
+  copy. Neither record's settings enter the memory task fingerprint.
 
 ### Page selection and slot reports
 
@@ -312,6 +336,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `server/src/prompt/memory/structured/tests/retrieveHarness.ts` gives each `harness()` call an isolated SQLite vector
   cache, scripted embedding provider and cancellation controls. Its `event` fixture uses stale source indices by default
   so tests can distinguish stored and current message positions.
+- `shared/tests/dynamicCompaction.test.ts` covers the limits and inheritance, `dynamicSection.test.ts` the measuring,
+  and `jobRequestModelPreflight.test.ts` the main connection's settings.
 - `dynamicItems.test.ts` sends a chat turn by turn through `selectMemory` and a committed section, changing records with
   the writer's and the panel's own edit functions. Give each case a page or fact whose text no other item repeats.
 - `retrieve.test.ts` covers unreadable events and non-object sources. `retrieve.entries.test.ts` and

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { chatHypaV3Preset, chatMemoryAlgorithm, chatMemoryEnabled, chatMemoryMode } from "../chatMemory.ts";
+import {
+    chatDynamicCompactionPolicy,
+    chatHypaV3Preset,
+    chatMemoryAlgorithm,
+    chatMemoryEnabled,
+    chatMemoryMode,
+} from "../chatMemory.ts";
+import { DEFAULT_DYNAMIC_COMPACTION_POLICY } from "../dynamicCompaction.ts";
 import { createHypaV3Preset } from "../hypaV3Presets.ts";
 
 const presets = [
@@ -8,6 +15,37 @@ const presets = [
 ];
 const automatic = { hypaV3Presets: presets, hypaV3PresetId: "automatic" };
 const manual = { hypaV3Presets: presets, hypaV3PresetId: "manual" };
+
+describe("a chat's compaction policy", () => {
+    const own = { patchCount: 4, stalePercent: null };
+    const settings = {
+        hypaV3Presets: [
+            createHypaV3Preset("Default", { structured: { dynamicCompaction: { patchCount: 7 } } }, "default"),
+            createHypaV3Preset("Own", { structured: { dynamicCompaction: own } }, "own"),
+        ],
+        hypaV3PresetId: "default",
+    };
+
+    it("is its memory preset's while Structured Memory runs, and the built-in one when only lore is left", () => {
+        const structured = { memoryMode: "structuredMemory", memoryPresetId: "own" };
+        const policyOf = (chat: Parameters<typeof chatDynamicCompactionPolicy>[0], enabled = true) =>
+            chatDynamicCompactionPolicy(chat, enabled, settings);
+        expect(policyOf(structured)).toEqual({ ...DEFAULT_DYNAMIC_COMPACTION_POLICY, ...own });
+        expect(policyOf({ memoryMode: "structuredMemory" }).patchCount).toBe(7);
+        for (const [name, policy] of [
+            ["memory off", policyOf(structured, false)],
+            ["HypaV3", policyOf({ ...structured, memoryMode: "hypaV3" })],
+            ["no mode", policyOf({})],
+            ["no chat", policyOf(undefined)],
+        ] as const) {
+            expect(policy, name).toEqual(DEFAULT_DYNAMIC_COMPACTION_POLICY);
+        }
+        const earlier = { id: "e", name: "Earlier", settings: { memoryTokensRatio: 0.2 } } as never;
+        expect(
+            chatDynamicCompactionPolicy(structured, true, { hypaV3Presets: [earlier], hypaV3PresetId: "e" }),
+        ).toEqual(DEFAULT_DYNAMIC_COMPACTION_POLICY);
+    });
+});
 
 describe("chat memory resolution", () => {
     it("resolves only explicit HypaV3 and Structured Memory modes without a global fallback", () => {

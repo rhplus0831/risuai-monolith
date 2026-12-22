@@ -114,6 +114,8 @@ Pages live in `src/lib/Setting/Pages/`.
   [page batching](structured-memory/page-updates.md#deferring-page-updates) for `patchBatchEvents` and
   `patchFlushImportant`, [rebuild grouping](structured-memory/rebuild.md#the-plan) for `rebuildCompactOlder` and
   [relationship patches](structured-memory/page-updates.md#relationship-patches) for the separate nullable hard cap.
+- `DynamicCompactionSettings.svelte` edits the [compaction limits](structured-memory/read.md#dynamic-section-compaction)
+  for a memory preset and, with `inheritable`, for a connection in `ModelProfileEditor`.
 - `StructuredMemoryPrompts.svelte` captures the preset ID before confirming fine-tuning and fetching defaults.
   `setStructuredForPreset` finds that preset again before writing and skips a deleted one.
 

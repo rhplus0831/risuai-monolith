@@ -29,6 +29,7 @@
     import { createHypaV3Preset } from "src/ts/process/memory/hypav3";
     import { resolveHypaV3Budget, type HypaV3BudgetReduction } from "../../../../shared/hypaV3Presets.ts";
     import { maxContextOverrideOf } from "../../../../shared/sections.ts";
+    import { resolveDynamicCompactionPolicy } from "../../../../shared/dynamicCompaction.ts";
     import {
         VOYAGE_CONTEXT_MODELS,
         VOYAGE_EMBEDDING_MODELS,
@@ -54,6 +55,7 @@
     } from "../../../../shared/structuredMemory.ts";
     import SettingRenderer from "../SettingRenderer.svelte";
     import SettingsSections from "../SettingsSections.svelte";
+    import DynamicCompactionSettings from "./DynamicCompactionSettings.svelte";
     import StructuredMemoryPrompts from "./StructuredMemoryPrompts.svelte";
     import { memorySettingsSections, memoryTopItems } from "src/ts/setting/memorySettingsData";
 
@@ -1170,6 +1172,14 @@
         undefined,
         text.flowEventsHelp,
     )}
+    {@render sectionTitle("dynamicCompaction", language.dynamicCompaction.title)}
+    <span class="mb-4 text-xs text-textcolor2">{language.dynamicCompaction.presetHelp}</span>
+    <DynamicCompactionSettings
+        id="structured-memory-dynamic-compaction"
+        value={structured.dynamicCompaction}
+        onchange={(value) =>
+            setStructured(preset, (next) => (next.dynamicCompaction = resolveDynamicCompactionPolicy(value)))}
+    />
     {@render sectionTitle("prompts", text.sections.prompts)}
     <span class="text-textcolor">{text.instructions}</span>
     <div class="mb-2">

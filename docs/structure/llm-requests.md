@@ -212,7 +212,8 @@
   slots hold `{ profileId }` or (`auxFallbackSlots` only) `{ none: true }`. Flat `aiModel`, `subModel` and
   `seperateModels` are derived IDs.
 - `modelProfiles` holds `modelId`, `credentialId?`, provider and capacity options, NanoGPT and Ollama model fields,
-  `customTokenizer`, `localNetworkMode`, `localNetworkTimeoutSec`, `assumedCacheMinutes?`, and the optional Custom API
+  `customTokenizer`, `localNetworkMode`, `localNetworkTimeoutSec`, `assumedCacheMinutes?`,
+  [`dynamicCompaction?`](structured-memory/read.md#dynamic-section-compaction), and the optional Custom API
   (`reverse_proxy`) token price fields (`inputPricePerMillion?`, `outputPricePerMillion?`, `cacheReadPricePerMillion?`,
   `cacheWritePricePerMillion?`). Root options come from the main profile.
 - `customModels` holds definitions. `getAdditionalParameters` selects `providers.additionalParams` or a custom model's

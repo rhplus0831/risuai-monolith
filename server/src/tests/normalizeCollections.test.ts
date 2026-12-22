@@ -582,6 +582,7 @@ const structuredDefaults = {
     laneTargets: { flow: 1500, pages: 2000, events: 1500, evidence: 700, threads: 300 },
     laneShares: { flow: 25, pages: 45, events: 15, evidence: 10, threads: 5 },
     requiredCap: 1500,
+    dynamicCompaction: { patchCount: 20, itemChanges: 5, stalePercent: 20, patchTokens: 10_000, onCacheExpiry: true },
     screening: { refusal: [], format: [] },
     language: "",
     instructions: "",
@@ -623,6 +624,7 @@ const structuredCustom = {
     laneTargets: { flow: 54, pages: 0, events: 21, evidence: 32, threads: 43 },
     laneShares: { flow: 100, pages: 0, events: 40, evidence: 33, threads: 1 },
     requiredCap: 1,
+    dynamicCompaction: { patchCount: 1, itemChanges: null, stalePercent: 100, patchTokens: null, onCacheExpiry: false },
     screening: { refusal: ["Cannot comply"], format: ["Bad format"] },
     language: "ko",
     instructions: "Keep names",
@@ -683,6 +685,26 @@ describe("Structured Memory settings", () => {
             }
         },
     );
+
+    it("gives a stored preset without compaction settings the defaults, and keeps a limit turned off", () => {
+        const reload = (structured: unknown) => {
+            const stored = {
+                items: [{ id: "stored", name: "Stored", settings: { structured } }],
+                selectedId: "stored",
+            };
+            const saved = normalizeHypaV3Presets(stored);
+            const reloaded = normalizeHypaV3Presets(JSON.parse(JSON.stringify(saved)));
+            expect(reloaded).toStrictEqual(saved);
+            return reloaded.items[0].settings.structured.dynamicCompaction;
+        };
+        const defaults = structuredDefaults.dynamicCompaction;
+        expect(reload({ language: "ko" })).toStrictEqual(defaults);
+        expect(reload({ dynamicCompaction: { patchCount: null, stalePercent: 101, itemChanges: 2 } })).toStrictEqual({
+            ...defaults,
+            patchCount: null,
+            itemChanges: 2,
+        });
+    });
 
     it("defaults absent or invalid key-line guidance to false and preserves stored booleans", () => {
         for (const input of [undefined, {}, { keyLineGuidance: "true" }, { keyLineGuidance: false }]) {
@@ -753,6 +775,7 @@ describe("Structured Memory settings", () => {
             flowKeyLineEvents: [-1, 0.5, "3", null, NaN, Infinity],
             laneSplit: ["sometimes", "", null, 1, false, [], {}],
             requiredCap: [0, -1, 1.5, "1500", null, NaN, Infinity],
+            dynamicCompaction: [null, 1, "off", [], {}],
             language: [null, 1, [], {}],
             instructions: [null, 1, [], {}],
             analysisPrompt: [null, 1, [], {}],
@@ -1298,6 +1321,21 @@ describe("modelPresets", () => {
 });
 
 describe("modelProfiles", () => {
+    it("keeps only the compaction settings a connection makes itself, with null apart from absence", () => {
+        const profiles = normalizeModelProfileCollection([
+            { id: "earlier" },
+            { id: "inherits", dynamicCompaction: {} },
+            { id: "damaged", dynamicCompaction: { patchCount: 0, stalePercent: "20", onCacheExpiry: null } },
+            { id: "wrong", dynamicCompaction: "off" },
+            { id: "own", dynamicCompaction: { patchCount: 3, patchTokens: null, onCacheExpiry: false, extra: 1 } },
+        ]);
+        for (const profile of profiles.slice(0, 4)) {
+            expect(profile, profile.id).not.toHaveProperty("dynamicCompaction");
+        }
+        expect(profiles[4].dynamicCompaction).toStrictEqual({ patchCount: 3, patchTokens: null, onCacheExpiry: false });
+        expect(normalizeModelProfileCollection(JSON.parse(JSON.stringify(profiles)))).toStrictEqual(profiles);
+    });
+
     it("preserves numeric assumed cache minutes and omits an unset or nonnumeric value", () => {
         const [unset, disabled, configured, invalid] = normalizeModelProfileCollection([
             { id: "unset" },

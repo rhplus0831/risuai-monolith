@@ -65,6 +65,13 @@ function render() {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const dynamicCompaction = {
+    patchCount: null,
+    itemChanges: 3,
+    stalePercent: 45,
+    patchTokens: null,
+    onCacheExpiry: false,
+};
 const stageProfiles = {
     patch: "page-writer",
     compact: "compactor",
@@ -84,6 +91,7 @@ beforeEach(() => {
             stageProfiles,
             patchBatchEvents: 7,
             patchFlushImportant: false,
+            dynamicCompaction,
         },
     });
     const other = createHypaV3Preset("Other");
@@ -187,6 +195,7 @@ describe("the HypaV3 preset export", () => {
             format: ["b".repeat(256)],
         });
         expect(imported.settings.structured.stageProfiles).toEqual(stageProfiles);
+        expect(imported.settings.structured.dynamicCompaction).toEqual(dynamicCompaction);
         expect(imported.settings.structured).toMatchObject({ patchBatchEvents: 7, patchFlushImportant: false });
         expect(JSON.parse(JSON.stringify(imported.settings))).toStrictEqual(
             JSON.parse(JSON.stringify(settings.hypaV3Presets.items[1].settings)),

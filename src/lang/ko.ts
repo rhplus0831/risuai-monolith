@@ -4643,6 +4643,32 @@ export const languageKorean = {
     preferDynamicSlot: "동적 구간 사용 선호",
     preferDynamicSlotHelp:
         "구조화 메모리와 로어북 프롬프트 캐시가 프롬프트 템플릿의 명시적인 '동적 구간' 카드를 사용하도록 선호합니다. 프롬프트 프리셋의 실제 동적 구간 유무가 이 설정과 다르면 전송 전에 경고하며, 해당 프리셋에서 예외를 체크하지 않는 한 전송을 막습니다.",
+    dynamicCompaction: {
+        title: "동적 구간 자동 압축",
+        presetHelp:
+            "프롬프트 캐시를 계속 재사용하도록 변경 내용을 동적 구간 스냅샷 뒤에 덧붙입니다. 아래 기준 중 하나라도 도달하면 모델 호출 없이 스냅샷을 새로 만듭니다.",
+        connectionHelp:
+            "이 연결을 메인 모델로 쓰는 채팅에 적용됩니다. 상속한 값은 구조화 메모리를 쓰는 채팅에서는 메모리 프리셋을, 그 밖의 채팅에서는 앱 기본값을 따릅니다.",
+        modes: { inherit: "상속", limit: "기준 설정", off: "제한 없음" },
+        limits: {
+            patchCount: "누적 업데이트 횟수",
+            itemChanges: "같은 항목의 변경 횟수",
+            stalePercent: "구정보 비율 (%)",
+            patchTokens: "누적 업데이트 토큰",
+        },
+        limitHelp: {
+            patchCount: "스냅샷 이후 항목이 하나라도 바뀐 전송을 셉니다.",
+            itemChanges: "한 항목이 교체되거나 빠지거나 다시 들어온 횟수를 셉니다.",
+            stalePercent: "동적 구간 전체 토큰 중 교체되거나 빠진 내용이 차지하는 비율입니다.",
+            patchTokens: "스냅샷 이후 덧붙인 업데이트의 전체 크기입니다.",
+        },
+        defaultsNote: "기본값은 일반적인 출발점입니다. 모델과 채팅에 맞게 조절해 주세요.",
+        onCacheExpiry: "캐시 만료가 예상되면 압축",
+        onCacheExpiryHelp: "메인 모델 연결의 예상 캐시 유지 시간을 따릅니다.",
+        expiryOn: "켜짐",
+        expiryOff: "꺼짐",
+        allOff: "자동 압축이 꺼져 있습니다. 항목을 삭제하거나 숨긴 경우와 토큰 예산을 넘는 경우에는 스냅샷을 다시 만듭니다.",
+    },
     promptCacheSection: {
         title: "프롬프트 캐시",
         globalTitle: "전역 캐시 설정",

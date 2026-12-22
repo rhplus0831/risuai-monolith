@@ -1,3 +1,9 @@
+import {
+    type DynamicCompactionPolicy,
+    type DynamicCompactionReason,
+    type DynamicSectionUsage,
+    reachedDynamicLimits,
+} from "../../../shared/dynamicCompaction.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 
 /**
@@ -27,12 +33,15 @@ import type { OpenAIChat } from "../../../shared/openai.ts";
  * Compaction composes a new base and drops the patches. It calls no model and leaves memory and lore
  * records alone. The base takes the latest items (`rebuildDynamicSection`), or the ones the caller names
  * (`rebuildItems`) when the section also holds items it only kept so far, such as a memory a later
- * search passed over. `planDynamicSection` compacts when the patches pass `DynamicSectionPolicy`, when the
- * assumed cache lifetime has passed, when the caller asks, and when text already sent may not be sent
- * again (`DynamicRequiredRebuild`): a removal patch would still leave that text in front of it. A stored
- * section the current renderer cannot reproduce exactly is never patched; the send composes a new one.
+ * search passed over. `planDynamicSection` compacts when the section with this send's patch reaches a limit
+ * of the `DynamicCompactionPolicy` or, where the policy says so, when the assumed cache lifetime has passed.
+ * Whatever the policy says, it does when the caller asks and when the committed section may not stand
+ * (`DynamicRequiredRebuild`), such as when text already sent may not be sent again: a removal patch
+ * would still leave that text in front of it. A stored section the current renderer cannot reproduce
+ * exactly is never patched; the send composes a new one.
  *
- * The functions are pure and never change a section they are given. The one piece of state is the
+ * The functions never change a section they are given and read nothing but their arguments; the token
+ * counter a caller passes is the only thing they wait for. The one piece of state is the
  * store (`createDynamicSectionStore`), which changes only when a send commits. Unlike the lore
  * snapshot and Structured Memory placement stores, it keeps rendered text: once an item changed, its
  * earlier value can no longer be rendered from the records, yet the base must still send it.
@@ -115,30 +124,24 @@ export type DynamicSection = {
  */
 export type DynamicRenderer = (items: readonly DynamicNamedItem[]) => readonly DynamicEntry[];
 
-export type DynamicSectionPolicy = {
-    /** Patches a section may hold. One more compacts the section instead. */
-    maxPatches: number;
-    /** Characters all patch entries may hold together; counted in characters because planning runs before tokenizing. */
-    maxPatchChars: number;
-};
-
-export const DEFAULT_DYNAMIC_SECTION_POLICY: DynamicSectionPolicy = { maxPatches: 8, maxPatchChars: 4800 };
+/** Counts a plain text's tokens, without what a message around it costs. */
+export type DynamicTokenCounter = (text: string) => number | Promise<number>;
 
 /**
  * Why a caller cannot let the committed section stand, changed or not: it sends text that may not be
  * sent any more (`revoked`), it repeats records that moved in front of the section (`promoted`), or
- * it would outgrow its caller's token budget (`budget`).
+ * it would outgrow its caller's token budget (`budget`). No compaction policy turns these off.
  */
 export type DynamicRequiredRebuild = "revoked" | "promoted" | "budget";
 
 /**
  * Why a send composes a base instead of reusing the committed one: none committed (`initial`), the
  * committed one cannot be reproduced exactly (`unreproducible`), its base does not show the item
- * names a patch would use (`unnamed`), the assumed cache lifetime passed (`expired`), the patches
- * passed the policy (`patchLimit`), the caller asked (`compact`), or the caller requires it.
+ * names a patch would use (`unnamed`), the caller asked (`compact`), the caller requires it, or the
+ * compaction policy says so (`DynamicCompactionReason`).
  */
 export type DynamicRebuildReason =
-    "initial" | "unreproducible" | "unnamed" | "expired" | "patchLimit" | "compact" | DynamicRequiredRebuild;
+    "initial" | "unreproducible" | "unnamed" | "compact" | DynamicRequiredRebuild | DynamicCompactionReason;
 
 export type DynamicSectionPlan = {
     /**
@@ -147,17 +150,12 @@ export type DynamicSectionPlan = {
      */
     action: "compose" | "reuse" | "append" | "rebuild";
     reason?: DynamicRebuildReason;
+    /** When the policy compacted the section, everything in it that was reached; `reason` is the first. */
+    reached?: readonly DynamicCompactionReason[];
     /** The candidate to commit once the send's reply succeeded. */
     section: DynamicSection;
     /** The entries to transmit, as new objects the caller may change. */
     entries: DynamicEntry[];
-};
-
-/** A section's size for diagnostics and the compaction policy. */
-export type DynamicSectionEstimate = {
-    patches: number;
-    baseChars: number;
-    patchChars: number;
 };
 
 const PATCH_ROLE: DynamicRole = "system";
@@ -470,22 +468,53 @@ export function dynamicSectionEntries(section: DynamicSection): DynamicEntry[] {
     }));
 }
 
-export function estimateDynamicSection(section: DynamicSection): DynamicSectionEstimate {
-    const chars = (entries: readonly DynamicEntry[]) => entries.reduce((sum, entry) => sum + entry.content.length, 0);
+/**
+ * What a compaction policy compares: the section's patches, the most changes one item had, and its
+ * tokens. An item's changes are the patches that name it after the version that first sent it, so a new
+ * item has none and a removal or a return is one.
+ *
+ * `staleTokens` counts the text of every version a later patch replaced or removed. A version is
+ * counted once, however often its item changes afterwards, and only its text is: the names, headings and
+ * tags around it count toward the section alone, as a new item does.
+ */
+export async function measureDynamicSection(
+    section: DynamicSection,
+    countTokens: DynamicTokenCounter,
+): Promise<DynamicSectionUsage> {
+    const counts = new Map<string, Promise<number>>();
+    const tokensOf = async (texts: readonly string[]) => {
+        const each = texts.map((text) => {
+            const count = counts.get(text) ?? Promise.resolve(countTokens(text));
+            counts.set(text, count);
+            return count;
+        });
+        return (await Promise.all(each)).reduce((sum, tokens) => sum + tokens, 0);
+    };
+    /** Each item's text as last sent, `undefined` once it was removed. */
+    const current = new Map<string, string | undefined>(section.base.items.map((item) => [item.key, item.text]));
+    const changes = new Map<string, number>();
+    const stale: string[] = [];
+    for (const patch of section.patches) {
+        for (const change of patch.changes) {
+            if (current.has(change.key)) {
+                changes.set(change.key, (changes.get(change.key) ?? 0) + 1);
+                const replaced = current.get(change.key);
+                if (replaced !== undefined) stale.push(replaced);
+            }
+            current.set(change.key, isRemoval(change) ? undefined : change.text);
+        }
+    }
+    const [baseTokens, patchTokens, staleTokens] = await Promise.all([
+        tokensOf(section.base.entries.map((entry) => entry.content)),
+        tokensOf(section.patches.map((patch) => patch.entry.content)),
+        tokensOf(stale),
+    ]);
     return {
         patches: section.patches.length,
-        baseChars: chars(section.base.entries),
-        patchChars: chars(section.patches.map((patch) => patch.entry)),
-    };
-}
-
-/** `overrides` over `DEFAULT_DYNAMIC_SECTION_POLICY`, as non-negative whole numbers. */
-export function resolveDynamicSectionPolicy(overrides?: Partial<DynamicSectionPolicy>): DynamicSectionPolicy {
-    const bound = (value: number | undefined, fallback: number) =>
-        Math.max(0, Math.floor(Number.isFinite(value) ? (value as number) : fallback));
-    return {
-        maxPatches: bound(overrides?.maxPatches, DEFAULT_DYNAMIC_SECTION_POLICY.maxPatches),
-        maxPatchChars: bound(overrides?.maxPatchChars, DEFAULT_DYNAMIC_SECTION_POLICY.maxPatchChars),
+        itemChanges: Math.max(0, ...changes.values()),
+        baseTokens,
+        patchTokens,
+        staleTokens,
     };
 }
 
@@ -528,13 +557,14 @@ export function mergeDynamicUpdates(updates: readonly DynamicOwnerUpdate[]): {
  * Without a reproducible committed section a new base is composed. Otherwise the items' difference
  * from the latest items becomes at most one patch, and a send that changes nothing reuses the
  * committed section. Compaction follows when the caller requires or asks for it (`rebuild`, `compact`),
- * and, with patches to send, when the base does not show the names they use, when the assumed cache
- * lifetime passed (`ttlMs` 0: never), or when they pass the policy.
+ * and, with patches to send, when the base does not show the names they use, or when `policy` says so:
+ * the assumed cache lifetime passed (`ttlMs` 0: never), or the section with this send's patch reaches a limit.
+ * A send without a change is judged too, since a stricter policy may have come with another connection.
  *
  * `rebuildItems` are the items any new base takes. Without them a composition takes `items` and a
  * compaction the latest items.
  */
-export function planDynamicSection(arg: {
+export async function planDynamicSection(arg: {
     committed: DynamicSection | undefined;
     items: readonly DynamicItem[];
     rebuildItems?: readonly DynamicItem[];
@@ -544,11 +574,13 @@ export function planDynamicSection(arg: {
     now: number;
     /** How long the provider is assumed to keep its cache (ms); 0: time never counts. */
     ttlMs: number;
-    policy?: Partial<DynamicSectionPolicy>;
+    policy: DynamicCompactionPolicy;
+    /** The main model's count, asked only when there are patches to judge and a limit on tokens is set. */
+    countTokens: DynamicTokenCounter;
     compact?: boolean;
     /** The committed section may not stand, whether or not the items changed. */
     rebuild?: DynamicRequiredRebuild;
-}): DynamicSectionPlan {
+}): Promise<DynamicSectionPlan> {
     const { committed, render, rebuildItems } = arg;
     const planned = (
         action: DynamicSectionPlan["action"],
@@ -569,27 +601,30 @@ export function planDynamicSection(arg: {
     const candidate = appendDynamicPatch(committed, diffDynamicItems(latestDynamicItems(committed), arg.items), {
         requestId: arg.requestId,
     });
-    const policy = resolveDynamicSectionPolicy(arg.policy);
+    const { policy } = arg;
     let reason: DynamicRebuildReason | undefined;
+    let reached: DynamicCompactionReason[] = [];
     if (arg.rebuild) {
         reason = arg.rebuild;
     } else if (arg.compact) {
         reason = "compact";
     } else if (candidate.patches.length > 0) {
-        const estimate = estimateDynamicSection(candidate);
         if (!dynamicBaseShowsNames(candidate)) {
             reason = "unnamed";
-        } else if (arg.ttlMs > 0 && Math.max(0, arg.now - committed.committedAt) >= arg.ttlMs) {
-            reason = "expired";
-        } else if (estimate.patches > policy.maxPatches || estimate.patchChars > policy.maxPatchChars) {
-            reason = "patchLimit";
+        } else {
+            const expired =
+                policy.onCacheExpiry && arg.ttlMs > 0 && Math.max(0, arg.now - committed.committedAt) >= arg.ttlMs;
+            const limitsTokens = policy.stalePercent !== null || policy.patchTokens !== null;
+            const usage = await measureDynamicSection(candidate, limitsTokens ? arg.countTokens : () => 0);
+            reached = [...(expired ? (["expired"] as const) : []), ...reachedDynamicLimits(usage, policy)];
+            reason = reached[0];
         }
     }
     if (reason) {
         const rebuilt = rebuildItems
             ? composeDynamicSection(rebuildItems, render)
             : rebuildDynamicSection(candidate, render, arg.items);
-        return planned("rebuild", rebuilt, reason);
+        return { ...planned("rebuild", rebuilt, reason), ...(reached.length > 0 ? { reached } : {}) };
     }
     return planned(candidate === committed ? "reuse" : "append", candidate);
 }

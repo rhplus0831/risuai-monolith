@@ -1,6 +1,7 @@
 import type { CharacterVersionMeta } from "./characterVersions.ts";
 import type { NewChatBinding } from "./chatBinding.ts";
 import type { ContextMeterTurnUnit, ContextReport } from "./contextReport.ts";
+import type { DynamicCompactionOverrides } from "./dynamicCompaction.ts";
 import type { InputHook } from "./inputHooks.ts";
 import type { ItemFolder } from "./itemFolders.ts";
 import type { LLMFlags, LLMFormat, LLMTokenizer } from "./llm.ts";
@@ -464,6 +465,12 @@ export interface Database {
      * estimates, never sent to a provider.
      */
     assumedCacheMinutes?: number;
+    /**
+     * What the connection sets itself about compacting the `dynamic` card's section (the main profile's root mirror):
+     * a limit, or `null` for none. A missing field, or a missing object, inherits the chat's policy
+     * (`shared/dynamicCompaction.ts`). Never sent to a provider.
+     */
+    dynamicCompaction?: DynamicCompactionOverrides;
     /**
      * Optional token prices in USD per 1,000,000 tokens for Custom API (`reverse_proxy`) connections (the main
      * profile's root mirrors). Costs are calculated when both input and output prices are set; omitted cache prices
@@ -1287,6 +1294,7 @@ export type ModelProfile = { id: string; name: string; modelId: string; credenti
         | "ollamaCloudModelName"
         | "customTokenizer"
         | "assumedCacheMinutes"
+        | "dynamicCompaction"
         | "inputPricePerMillion"
         | "outputPricePerMillion"
         | "cacheReadPricePerMillion"

@@ -342,6 +342,7 @@ describe("the boot snapshot of a fresh store against the fresh-boot fixture", ()
                 "assumedCacheMinutes",
                 "cacheReadPricePerMillion",
                 "cacheWritePricePerMillion",
+                "dynamicCompaction",
                 "inputPricePerMillion",
                 "koboldURL",
                 "localStopStrings",

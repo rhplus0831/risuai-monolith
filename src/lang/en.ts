@@ -5338,6 +5338,32 @@ export const languageEnglish = {
     preferDynamicSlot: "Prefer Dynamic Content slot",
     preferDynamicSlotHelp:
         "Prefers prompt templates with an explicit Dynamic Content item for Structured Memory and Lorebook prompt caching. Sends warn before running when a prompt preset disagrees unless that preset opts out.",
+    dynamicCompaction: {
+        title: "Dynamic Content compaction",
+        presetHelp:
+            "Changes are added after the Dynamic Content snapshot so the prompt cache stays reusable. Reaching any limit below builds a fresh snapshot, without a model call.",
+        connectionHelp:
+            "Applies when this is a chat's main connection. Inherited settings come from the memory preset in Structured Memory chats and from the app defaults in other chats.",
+        modes: { inherit: "Inherit", limit: "Set a limit", off: "No limit" },
+        limits: {
+            patchCount: "Updates since the snapshot",
+            itemChanges: "Changes to one entry",
+            stalePercent: "Outdated text (%)",
+            patchTokens: "Update tokens since the snapshot",
+        },
+        limitHelp: {
+            patchCount: "Counts sends that changed at least one entry.",
+            itemChanges: "Counts how often the same entry was replaced, removed, or brought back.",
+            stalePercent: "Share of Dynamic Content tokens spent on replaced or removed text.",
+            patchTokens: "Total size of all updates after the snapshot.",
+        },
+        defaultsNote: "Default values are general starting points. Adjust them for your model and chat.",
+        onCacheExpiry: "Compact when the cache has likely expired",
+        onCacheExpiryHelp: "Follows the main connection's assumed cache lifetime.",
+        expiryOn: "On",
+        expiryOff: "Off",
+        allOff: "Automatic compaction is off. Deleted or hidden entries and token budgets still rebuild the snapshot.",
+    },
     promptCacheSection: {
         title: "Prompt Cache",
         globalTitle: "Global Cache Settings",
