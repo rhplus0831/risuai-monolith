@@ -551,6 +551,109 @@ describe("the popover", () => {
             expect(rows()).toEqual(expected({ ...report(), dynamicSection: empty }));
         });
 
+        describe("a compaction a person made since the report", () => {
+            const c = language.dynamicSectionCompaction;
+            const usage = (patches: number, baseTokens: number, patchTokens: number) => ({
+                patches,
+                itemChanges: patches,
+                baseTokens,
+                patchTokens,
+                staleTokens: 0,
+            });
+            const BEFORE = usage(3, 120, 60);
+            const AFTER = usage(0, 100, 0);
+            const held = (manual: boolean) => ({
+                held: true,
+                busy: false,
+                stamp: manual ? "4:x" : "3:x",
+                committedAt: 1_000,
+                estimate: { sent: manual ? AFTER : BEFORE, compacted: AFTER, offLoreTokens: 0, cacheTtlMs: 300_000 },
+                ...(manual ? { manual: { before: BEFORE, after: AFTER, at: 2_000 } } : {}),
+                scheduled: false,
+            });
+            /** The server's state: whether a compaction is waiting for the next send. */
+            let waiting = false;
+            const gets = () =>
+                mocks.authFetch.mock.calls.filter(
+                    ([path, init]) =>
+                        String(path).startsWith("/api/dynamic-section") && (init?.method ?? "GET") === "GET",
+                );
+            const serve = () =>
+                mocks.authFetch.mockImplementation(async (path, init) => {
+                    if (!String(path).startsWith("/api/dynamic-section")) return Response.json({}, { status: 404 });
+                    if (init?.method === "POST") {
+                        waiting = true;
+                        return Response.json({ outcome: "compacted", preview: held(true) });
+                    }
+                    return Response.json(held(waiting));
+                });
+            const context = { ...sent(50, { kind: "structuredMemory", dynamic: 130 }), dynamicSection: patchedSection };
+            const next = () =>
+                panel()!.querySelector("[data-context-meter-compaction-next]")?.textContent?.trim() ?? null;
+            const dynamicNext = () =>
+                block()?.querySelector("[data-context-meter-dynamic-compacted]")?.textContent?.trim() ?? null;
+            const measured = () => [
+                panel()!
+                    .querySelector("[data-context-meter-headline] > span")
+                    ?.textContent?.replace(/\s+/g, " ")
+                    .trim(),
+                shown()[2],
+            ];
+            const toggle = async () => {
+                chip()!.click();
+                await settle();
+            };
+
+            it("shows the space freed beside the measured figures once the person compacts", async () => {
+                waiting = false;
+                serve();
+                install([reply("m1", { context })]);
+                render();
+                await openPanel();
+                const before = measured();
+                expect(next()).toBeNull();
+                expect(dynamicNext()).toBeNull();
+
+                (panel()!.querySelector("[data-dynamic-compaction-open]") as HTMLButtonElement).click();
+                await settle();
+                (panel()!.querySelector("[data-dynamic-compaction-now]") as HTMLButtonElement).click();
+                await settle();
+                // 180 text tokens before, 100 after: 80 fewer on the next send, out of a budget of 800.
+                expect(next()).toBe(c.meterNext("520", 65));
+                expect(dynamicNext()).toBe(c.meterDynamic("100", "80"));
+                expect(measured()).toEqual(before);
+            });
+
+            it("subtracts once however often the popover reopens, and stops at the next report", async () => {
+                waiting = true;
+                serve();
+                install([reply("m1", { context })]);
+                render();
+                await openPanel();
+                expect(next()).toBe(c.meterNext("520", 65));
+                for (let i = 0; i < 2; i++) {
+                    await toggle();
+                    expect(panel()).toBeNull();
+                    await toggle();
+                    expect(next()).toBe(c.meterNext("520", 65));
+                    expect(dynamicNext()).toBe(c.meterDynamic("100", "80"));
+                }
+                expect(gets().length).toBe(3);
+
+                // The next send carried the compaction out; its report has its own figures.
+                waiting = false;
+                appendMessage(ref, reply("m2", { context: { ...context, dynamicSection: compactedSection } }) as any);
+                await settle();
+                expect(next()).toBeNull();
+                expect(dynamicNext()).toBeNull();
+                // A compaction made after the new report counts against that report.
+                waiting = true;
+                await toggle();
+                await toggle();
+                expect(next()).toBe(c.meterNext("520", 65));
+            });
+        });
+
         it("keeps the last request's memory piece after the chat's memory is turned off", async () => {
             install([reply("m1", { context: sent(62, { kind: "structuredMemory", dynamic: 75 }) })]);
             render();

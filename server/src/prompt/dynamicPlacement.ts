@@ -1,5 +1,5 @@
 import type { ContextDynamicOwner, ContextDynamicSection } from "../../../shared/contextReport.ts";
-import type { DynamicCompactionPolicy } from "../../../shared/dynamicCompaction.ts";
+import type { DynamicCompactionPolicy, DynamicSectionUsage } from "../../../shared/dynamicCompaction.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
     dynamicChangeBlock,
@@ -57,6 +57,13 @@ export type DynamicSectionOptions = {
     committed?: DynamicSection;
     /** A person asked for a compaction. */
     compact?: boolean;
+    /**
+     * `committed` is a base a person's compaction composed between sends, which no send transmitted; `before` is
+     * the section the last send transmitted.
+     */
+    manual?: { before: DynamicSectionUsage };
+    /** A person asked to compact at the first send after the assumed cache lifetime. */
+    compactOnExpiry?: boolean;
     /** The send's time (ms), compared with `committed.committedAt`. */
     now: number;
     /** How long the provider is assumed to keep its cache (ms); 0: time never counts. */
@@ -192,6 +199,8 @@ export async function planDynamicPlacement(arg: {
         policy,
         countTokens,
         compact: options.compact,
+        manualBase: options.manual !== undefined,
+        compactOnExpiry: options.compactOnExpiry,
     });
 
     const { section } = plan;
@@ -294,7 +303,7 @@ async function loreTextTokens(section: DynamicSection, countTokens: DynamicToken
  */
 export async function reportDynamicSection(
     { plan, policy, offLoreTexts }: DynamicPlacement,
-    options: Pick<DynamicSectionOptions, "committed" | "now" | "ttlMs">,
+    options: Pick<DynamicSectionOptions, "committed" | "manual" | "now" | "ttlMs">,
     countTokens: DynamicTokenCounter,
 ): Promise<ContextDynamicSection | undefined> {
     if (plan.entries.length === 0 && plan.action !== "rebuild") {
@@ -319,9 +328,15 @@ export async function reportDynamicSection(
         action: plan.action,
         ...(plan.reason ? { reason: plan.reason } : {}),
         ...(plan.reached ? { reached: plan.reached } : {}),
+        ...(plan.requested ? { requested: plan.requested } : {}),
         ...(await measureDynamicSection(plan.section, countTokens)),
+        // A person's base no send transmitted replaced the section the last send did, which a rebuild compares with.
         ...(plan.action === "rebuild" && committed
-            ? { before: await measureDynamicSection(committed, countTokens) }
+            ? {
+                  before: options.manual
+                      ? { ...options.manual.before }
+                      : await measureDynamicSection(committed, countTokens),
+              }
             : {}),
         loreTokens: await loreTextTokens(plan.section, countTokens),
         offLoreTokens: offLore.reduce((sum, tokens) => sum + tokens, 0),

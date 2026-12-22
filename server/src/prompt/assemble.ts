@@ -80,7 +80,7 @@ import {
     reportDynamicSection,
     selectionWithoutTags,
 } from "./dynamicPlacement.ts";
-import type { DynamicSection } from "./dynamicSection.ts";
+import { type DynamicCommitExtras, type DynamicSection, measureDynamicSection } from "./dynamicSection.ts";
 import { HypaProcesser } from "./embeddings.ts";
 import {
     loreDynamicKeys,
@@ -449,6 +449,8 @@ export type AssembledPrompt =
            * the prompt has none or no longer holds it as planned, so that the next send composes one.
            */
           dynamicSection?: DynamicSection;
+          /** What the commit of `dynamicSection` records besides it, for a person's compaction between sends. */
+          dynamicCommit?: DynamicCommitExtras;
       }
     /** The `start` trigger's `stopSending`: the send ends quietly. */
     | { type: "stopped" }
@@ -4125,6 +4127,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     /** The entries of the section this send hands over to commit, as the prompt holds them: its base, then its updates. */
     let dynamicSectionHeld: OpenAIChat[] = [];
     let dynamicReport: ContextReport["dynamicSection"];
+    let dynamicCommit: DynamicCommitExtras | undefined;
     if (dynamicPlacement) {
         const { plan, entries, currentPoint, tags, unshownTags, loreTokens } = dynamicPlacement;
         const { held } = findDynamicEntries(plan.entries, formated);
@@ -4136,6 +4139,23 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
         if (sentFront !== undefined || plan.entries.length === 0) {
             dynamicReport = await reportDynamicSection(dynamicPlacement, dynamicOptions!, countTextTokens);
+        }
+        if (dynamicSection) {
+            dynamicCommit = { expired: plan.expired };
+            if (dynamicReport) {
+                const { patches, itemChanges, baseTokens, patchTokens, staleTokens } = dynamicReport;
+                const sent = { patches, itemChanges, baseTokens, patchTokens, staleTokens };
+                dynamicCommit.compaction = {
+                    section: plan.compacted,
+                    sent,
+                    compacted:
+                        plan.compacted === plan.section
+                            ? sent
+                            : await measureDynamicSection(plan.compacted, countTextTokens),
+                    offLoreTokens: plan.compacted === plan.section ? 0 : (dynamicReport.offLoreTokens ?? 0),
+                    cacheTtlMs: dynamicReport.cacheTtlMs ?? 0,
+                };
+            }
         }
         for (const [tag, indexes] of tags) {
             const holders = indexes.flatMap((index) => held[index] ?? []);
@@ -4460,6 +4480,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         ...(memoryPlacement ? { memoryPlacement } : {}),
         ...(nextLoreSnapshot ? { lorePlacement: nextLoreSnapshot } : {}),
         ...(dynamicSection ? { dynamicSection } : {}),
+        ...(dynamicCommit ? { dynamicCommit } : {}),
     };
 }
 

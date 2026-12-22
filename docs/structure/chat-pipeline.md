@@ -398,7 +398,7 @@ lore.
   `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/{inputHooks,rerollCandidates}.test.ts` for report
   and hook shapes and reroll boundaries.
 - Server:
-  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts server/src/prompt/{dynamicSection,loreDynamicItems}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts server/src/prompt/{dynamicSection{,.manualCompaction},loreDynamicItems}.test.ts`.
   See [memory](memory.md) for memory jobs.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/lore.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).

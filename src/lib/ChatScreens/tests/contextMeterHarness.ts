@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { ContextReport } from "../../../../shared/contextReport.ts";
 import { doingAlert } from "src/ts/alert";
 import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
+import { resetDynamicCompactionsForTests } from "src/ts/process/dynamicCompaction";
 import { resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
 import { finishJump, jumpVersion } from "src/ts/setting/settingJump.svelte";
 import type { ChatRef } from "src/ts/storage/chatStore.svelte";
@@ -142,6 +143,7 @@ export function setupContextMeter() {
     beforeEach(() => {
         vi.useFakeTimers();
         resetMemoryTasks();
+        resetDynamicCompactionsForTests();
         vi.mocked(doingAlert).mockReturnValue(false);
         resetChatStatusForTests();
         settingsOpen.set(false);

@@ -424,6 +424,8 @@ describe("parseContextReport", () => {
             { action: "compose", reason: "initial" },
             { action: "rebuild", reason: "prefixChanged", before: usage },
             { action: "rebuild", reason: "expired", reached: ["expired", "patchCount"], before: usage },
+            { action: "rebuild", reason: "compact", requested: "now", before: usage },
+            { action: "rebuild", reason: "compact", requested: "expiry", before: usage },
         ]) {
             expect(parseContextReport(stored(valid)), JSON.stringify(valid)).toEqual(stored(valid));
         }
@@ -436,6 +438,8 @@ describe("parseContextReport", () => {
             { patches: -1 },
             { staleTokens: undefined },
             { action: "rebuild", reason: "compact", before: { ...usage, baseTokens: Number.NaN } },
+            { action: "rebuild", reason: "compact", requested: "later" },
+            { action: "rebuild", reason: "patchCount", requested: "now" },
         ]) {
             expect(parseContextReport(stored(invalid)), JSON.stringify(invalid)).toBeNull();
         }

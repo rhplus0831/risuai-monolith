@@ -3,9 +3,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { ContextReport } from "../../../shared/contextReport.ts";
 import type { loreBook } from "../../../shared/database.ts";
+import { DYNAMIC_COMPACTION_PATH, type DynamicSectionUsage } from "../../../shared/dynamicCompaction.ts";
 import type { GenerationPreviewResult } from "../../../shared/jobs.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import * as dynamicSection from "../prompt/dynamicSection.ts";
+import { chatSourcesFingerprint, loreSourcesFingerprint } from "../prompt/dynamicSources.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     api,
@@ -405,5 +407,267 @@ describe("the dynamic section across jobs", () => {
         expect(bodies).toHaveLength(2);
         expect(committed).toBe(false);
         expect((await send(id, "ice")).section).toMatchObject({ action: "compose", reason: "initial" });
+    });
+});
+
+describe("a person's compaction of the dynamic section between sends", () => {
+    const usage = ({ patches, itemChanges, baseTokens, patchTokens, staleTokens }: DynamicSectionUsage) => ({
+        patches,
+        itemChanges,
+        baseTokens,
+        patchTokens,
+        staleTokens,
+    });
+    const status = (id: string) => sections.inspect(id, "k");
+    const preview = (id: string) => api(`${DYNAMIC_COMPACTION_PATH}/${id}/k`);
+    /** Sends rain, hail and ice, so the section holds a base and two updates, and returns the last send. */
+    async function threeSends(id: string) {
+        await send(id, "rain");
+        await send(id, "hail");
+        const last = await send(id, "ice");
+        expect(sectionIn(last.messages)).toEqual([
+            base("Cloud"),
+            update(1, "[Lore (2)]\nHail"),
+            update(2, "[Lore (3)]\nFrost"),
+        ]);
+        return last;
+    }
+
+    it("changes nothing by a preview the person does not confirm", async () => {
+        const id = await seed();
+        await send(id, "rain");
+        await send(id, "hail");
+        const before = status(id);
+        expect(before).toMatchObject({ scheduled: false, candidate: { sent: { patches: 1 } } });
+        for (let i = 0; i < 2; i++) {
+            const read = await preview(id);
+            expect(read.status, JSON.stringify(read.body)).toBe(200);
+            expect(read.body).toMatchObject({
+                held: true,
+                busy: false,
+                stamp: `${before!.stamp}:${chatSourcesFingerprint(runnerStore, id, "k")}`,
+                estimate: { sent: { patches: 1 }, compacted: { patches: 0 }, cacheTtlMs: 2 * MINUTE },
+                scheduled: false,
+            });
+            expect(read.body.manual).toBeUndefined();
+        }
+        expect(status(id)).toEqual(before);
+        const next = await send(id, "ice");
+        expect(next.section).toMatchObject({ action: "append", patches: 2 });
+        expect(next.section?.requested).toBeUndefined();
+        expect(sectionIn(next.messages)).toHaveLength(3);
+    });
+
+    it("sends the compacted base once, compared with the section the last send transmitted", async () => {
+        const id = await seed();
+        const last = await threeSends(id);
+        const stamp = status(id)!.stamp;
+        expect(sections.compactNow(id, "k", stamp)).toMatchObject({ outcome: "compacted" });
+        expect(status(id)).toMatchObject({
+            manual: { before: usage(last.section!), after: { patches: 0 } },
+            scheduled: false,
+        });
+
+        const compacted = await send(id, "ice");
+        expect(compacted.section).toMatchObject({
+            action: "rebuild",
+            reason: "compact",
+            requested: "now",
+            patches: 0,
+            before: usage(last.section!),
+        });
+        expect(compacted.section!.before!.patches).toBeGreaterThan(0);
+        expect(sectionIn(compacted.messages)).toEqual([base("Frost")]);
+        expect(texts(compacted.messages).some((text) => /<Update \d+>/.test(text))).toBe(false);
+        // The reply that was sent before keeps the report it was stored with.
+        const stored = current(id).message.find(({ chatId }) => chatId === last.id)!;
+        expect((stored.generationInfo?.context as ContextReport).dynamicSection).toEqual(last.section);
+        expect(status(id)!.manual).toBeUndefined();
+
+        const next = await send(id, "rain");
+        expect(next.section).toMatchObject({ action: "append", patches: 1 });
+        expect(sectionIn(next.messages)).toEqual([base("Frost"), update(1, "[Lore (2)]\nCloud")]);
+    });
+
+    it("keeps a compaction through a failed send, carries it out once, and refuses the same stamp twice", async () => {
+        const id = await seed();
+        const last = await threeSends(id);
+        const stamp = status(id)!.stamp;
+        expect(sections.compactNow(id, "k", stamp)).toMatchObject({ outcome: "compacted" });
+        const waiting = status(id);
+        expect(sections.compactNow(id, "k", stamp)).toEqual({ outcome: "stale" });
+        expect(status(id)).toEqual(waiting);
+
+        providerState.mode = { status: 500, chunks: [], delayMs: 0 };
+        expect((await job("send", id, { input: "ice" })).terminal).toMatchObject({ type: "error" });
+        providerState.mode = { chunks: ["Reply."], delayMs: 0 };
+        expect(sectionIn(bodies.at(-1).messages)).toEqual([base("Frost")]);
+        expect(status(id)).toEqual(waiting);
+
+        const compacted = await send(id, "ice");
+        expect(compacted.section).toMatchObject({
+            action: "rebuild",
+            reason: "compact",
+            requested: "now",
+            before: usage(last.section!),
+        });
+        expect(sectionIn(compacted.messages)).toEqual([base("Frost")]);
+        const next = await send(id, "rain");
+        expect(next.section).toMatchObject({ action: "append", patches: 1 });
+        expect(next.section?.reason).toBeUndefined();
+        expect(sections.compactNow(id, "k", stamp)).toEqual({ outcome: "stale" });
+    });
+
+    it("compacts at the first send after the assumed cache lifetime, and once", async () => {
+        const id = await seed();
+        await send(id, "rain");
+        await send(id, "hail");
+        expect(sections.scheduleCompaction(id, "k", status(id)!.stamp)).toMatchObject({ outcome: "scheduled" });
+        expect(status(id)!.scheduled).toBe(true);
+
+        vi.setSystemTime(start + MINUTE);
+        const early = await send(id, "ice");
+        expect(early.section).toMatchObject({ action: "append", patches: 2 });
+        expect(status(id)!.scheduled).toBe(true);
+
+        // The lifetime counts from the last send's request, a minute after the schedule.
+        vi.setSystemTime(start + 3 * MINUTE - 1);
+        expect((await send(id, "ice")).section).toMatchObject({ action: "reuse", patches: 2 });
+        vi.setSystemTime(start + 5 * MINUTE);
+        const expired = await send(id, "ice");
+        expect(expired.section).toMatchObject({
+            action: "rebuild",
+            reason: "compact",
+            requested: "expiry",
+            patches: 0,
+            before: { patches: 2 },
+        });
+        expect(expired.section?.reached).toBeUndefined();
+        expect(sectionIn(expired.messages)).toEqual([base("Frost")]);
+        expect(status(id)!.scheduled).toBe(false);
+
+        await send(id, "rain");
+        vi.setSystemTime(start + 8 * MINUTE);
+        const later = await send(id, "hail");
+        // The connection's own expiry compacts again; the schedule does not.
+        expect(later.section).toMatchObject({ action: "rebuild", reason: "expired" });
+        expect(later.section?.requested).toBeUndefined();
+    });
+
+    it("drops a schedule that an automatic compaction carried out before the lifetime passed", async () => {
+        await setConnection({ dynamicCompaction: { ...UNLIMITED, patchCount: 2, onCacheExpiry: false } });
+        const id = await seed();
+        await send(id, "rain");
+        await send(id, "hail");
+        expect(sections.scheduleCompaction(id, "k", status(id)!.stamp)).toMatchObject({ outcome: "scheduled" });
+
+        vi.setSystemTime(start + MINUTE);
+        const limited = await send(id, "ice");
+        expect(limited.section).toMatchObject({ action: "rebuild", reason: "patchCount", patches: 0 });
+        expect(limited.section?.requested).toBeUndefined();
+        expect(status(id)!.scheduled).toBe(false);
+
+        vi.setSystemTime(start + 4 * MINUTE);
+        const after = await send(id, "rain");
+        expect(after.section).toMatchObject({ action: "append", patches: 1 });
+        expect(after.section?.reason).toBeUndefined();
+    });
+
+    it("refuses to cancel a schedule that a send after the lifetime already took, and compacts once", async () => {
+        const id = await seed();
+        await send(id, "rain");
+        await send(id, "hail");
+        expect(sections.scheduleCompaction(id, "k", status(id)!.stamp)).toMatchObject({ outcome: "scheduled" });
+        vi.setSystemTime(start + 5 * MINUTE);
+
+        const arrived = deferred<void>();
+        const release = deferred<void>();
+        const resume = cleanupOnce(() => release.resolve());
+        providerState.onRequest = async () => {
+            arrived.resolve();
+            await release.promise;
+        };
+        const pending = job("send", id, { input: "ice" });
+        try {
+            await arrived.promise;
+            const cancel = await api(`${DYNAMIC_COMPACTION_PATH}/${id}/k/schedule`, { method: "DELETE" });
+            expect(cancel.status).toBe(409);
+            expect(cancel.body).toMatchObject({ reason: "busy" });
+            expect(status(id)!.scheduled).toBe(true);
+        } finally {
+            providerState.onRequest = null;
+            resume();
+        }
+        expect((await pending).terminal).toMatchObject({ type: "done" });
+        const reply = current(id).message.at(-1)!;
+        expect((reply.generationInfo?.context as ContextReport).dynamicSection).toMatchObject({
+            action: "rebuild",
+            reason: "compact",
+            requested: "expiry",
+        });
+        expect(status(id)!.scheduled).toBe(false);
+        const next = await send(id, "rain");
+        expect(next.section).toMatchObject({ action: "append", patches: 1 });
+    });
+
+    it("records the lore a send started from, and marks the candidate once the character's lore changed", async () => {
+        const id = await seed();
+        await send(id, "rain");
+        await send(id, "hail");
+        expect(status(id)!.candidate?.sources).toBe(loreSourcesFingerprint(runnerStore, id));
+        const fresh = await preview(id);
+        expect(fresh.body.estimate.sourcesChanged).toBeUndefined();
+
+        const read = await api("/api/resources/read", {
+            method: "POST",
+            body: JSON.stringify({ refs: [{ kind: "characters", id }] }),
+        });
+        const [stored] = read.body.items;
+        const edited = await api("/api/resources/batch", {
+            method: "POST",
+            body: JSON.stringify({
+                ops: [
+                    {
+                        kind: "characters",
+                        id,
+                        baseRevision: stored.revision,
+                        data: { ...stored.data, globalLore: [...LORE, lore("Gate", "gate")] },
+                    },
+                ],
+            }),
+        });
+        expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+        const changed = await preview(id);
+        expect(changed.body.estimate).toMatchObject({ sourcesChanged: true });
+        const now = await api(DYNAMIC_COMPACTION_PATH, {
+            method: "POST",
+            body: JSON.stringify({ characterId: id, chatId: "k", stamp: changed.body.stamp, when: "now" }),
+        });
+        expect(now.status).toBe(409);
+        expect(now.body).toMatchObject({ reason: "sourcesChanged" });
+        expect(status(id)!.manual).toBeUndefined();
+
+        // The next send starts from the lore as it is, and its candidate says so.
+        await send(id, "ice");
+        expect((await preview(id)).body.estimate.sourcesChanged).toBeUndefined();
+    });
+
+    it("does not compact for a schedule the person cancelled", async () => {
+        await setConnection({ dynamicCompaction: { ...UNLIMITED, onCacheExpiry: false } });
+        const id = await seed();
+        await send(id, "rain");
+        await send(id, "hail");
+        const scheduled = sections.scheduleCompaction(id, "k", status(id)!.stamp);
+        expect(scheduled).toMatchObject({ outcome: "scheduled", status: { scheduled: true } });
+        expect(sections.cancelSchedule(id, "k")).toMatchObject({
+            outcome: "unscheduled",
+            status: { scheduled: false },
+        });
+        expect(status(id)!.scheduled).toBe(false);
+
+        vi.setSystemTime(start + 3 * MINUTE);
+        const after = await send(id, "ice");
+        expect(after.section).toMatchObject({ action: "append", patches: 2 });
+        expect(after.section?.reason).toBeUndefined();
     });
 });

@@ -14,6 +14,7 @@
     import type { SettingHit } from "src/ts/setting/searchIndex";
     import { memoryHealthFacts } from "src/ts/process/chatStatus.svelte";
     import { cancelMemoryTask, memoryTaskRequestPending, memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
+    import { waitingDynamicCompactionFreed } from "src/ts/process/dynamicCompaction";
     import { memoryTaskActionNotice } from "../Others/HypaV3Modal/taskStatusLine";
     import {
         memoryItemTitles,
@@ -59,6 +60,7 @@
     import { chatMemorySettings, setChatMemoryEnabled } from "src/ts/storage/chatMemory.svelte";
     import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
     import DynamicSectionDetails from "../Others/DynamicSectionDetails.svelte";
+    import DynamicCompactionPanel from "./DynamicCompactionPanel.svelte";
     import MemoryManifest from "../Others/StructuredMemory/MemoryManifest.svelte";
     import Portal from "../UI/GUI/Portal.svelte";
     import { openPromptInspector } from "src/ts/promptInspector.svelte";
@@ -198,6 +200,14 @@
      * `dynamicSlotFigures` gives the prompt inspector the same figures, so the two agree.
      */
     const dynamicSection = $derived(report ? dynamicSlotFigures(report) : null);
+    /**
+     * The text tokens a compaction made since this report frees on the next send, as the compaction panel last
+     * read it for this report; 0 without one, or once a newer report arrived. The measured figures stay as the
+     * report has them, and the popover shows the estimate beside them.
+     */
+    const compactionFreed = $derived(
+        dynamicSection?.section ? waitingDynamicCompactionFreed(chatRef, source?.messageId) : 0,
+    );
 
     type MemoryKind = NonNullable<ContextReport["memory"]>["kind"];
 
@@ -1375,6 +1385,15 @@
                         <span class="text-xs text-textcolor2"
                             >{language.contextUsage.budgetFrom(fmt(report.maxContext), fmt(report.maxResponse))}</span
                         >
+                        {#if compactionFreed > 0}
+                            {@const next = Math.max(0, occupied - compactionFreed)}
+                            <span class="text-xs text-secondary-500 tabular-nums" data-context-meter-compaction-next
+                                >{language.dynamicSectionCompaction.meterNext(
+                                    fmt(next),
+                                    percentOf(next, promptBudget),
+                                )}</span
+                            >
+                        {/if}
                     {:else}
                         <span>{language.contextUsage.input(fmt(occupied), fmt(report.maxContext))}</span>
                         <span class="text-xs text-textcolor2">{language.contextUsage.noBudget}</span>
@@ -1502,6 +1521,16 @@
                                 {/if}
                             {/if}
                         </div>
+                        {#if compactionFreed > 0 && dynamicSection.total !== null}
+                            <span
+                                class="pl-4.5 text-xs text-secondary-500 tabular-nums"
+                                data-context-meter-dynamic-compacted
+                                >{language.dynamicSectionCompaction.meterDynamic(
+                                    fmt(Math.max(0, dynamicSection.total - compactionFreed)),
+                                    fmt(compactionFreed),
+                                )}</span
+                            >
+                        {/if}
                         {#if dynamicSection.lore > 0}
                             <div
                                 class="flex justify-between gap-2 pl-4.5 text-xs text-textcolor2"
@@ -1531,6 +1560,12 @@
                             <div class="pl-4.5 pt-1" data-context-meter-dynamic-section>
                                 <DynamicSectionDetails figures={dynamicSection} />
                             </div>
+                            <!-- Read again for each new report: its send committed the section a compaction sees. -->
+                            {#key source?.messageId}
+                                <div class="pl-4.5 pt-1">
+                                    <DynamicCompactionPanel {chatRef} reportId={source?.messageId} {generating} />
+                                </div>
+                            {/key}
                         {/if}
                     </div>
                 {/if}

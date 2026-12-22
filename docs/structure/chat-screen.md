@@ -68,6 +68,7 @@ message jumps, navigation, greeting controls and screenshot export.
   recorded, inactive lore and the estimated cache expiry. `dynamicSectionRows` builds the rows from the report alone, so
   a later settings change rewrites no past request. A limit that was off, a field an older report lacks, and an unknown
   count each have their own wording and never read as 0. The prompt inspector shows the same rows.
+- [Dynamic section compaction](#dynamic-section-compaction) is the block's control for a compaction a person asks for.
 
 ## Flows
 
@@ -158,6 +159,32 @@ message jumps, navigation, greeting controls and screenshot export.
   instead of the whole history. A rejected or refused window read returns `loadFailed` and asks the user to retry. Only
   a successful lookup can report a missing message. A jump that loses the screen stops silently.
 
+### Dynamic section compaction
+
+The meter's dynamic block mounts `DynamicCompactionPanel.svelte` under the report's rows, keyed by the newest report.
+`src/ts/process/dynamicCompaction.ts` calls `server/src/routes/dynamicSection.ts` (`DYNAMIC_COMPACTION_PATH`,
+`shared/dynamicCompaction.ts`). No route calls a model or writes a chat, record, lorebook or memory. Each changes only
+the in-memory [section store](structured-memory/read.md#dynamic-section-placement).
+
+- The preview (`GET`) shows what the last send committed: now, updates, outdated text, inactive lore, and the candidate
+  base of that send's latest valid items (`DynamicSectionPlan.compacted`) with the space freed (now minus candidate,
+  never the whole patch). Without a held section, candidate, smaller candidate or assumed lifetime, it says so and
+  disables that action.
+- `POST` `now` puts the candidate in place (`compactNow`). The next send transmits it, or rebuilds from its own latest
+  items when they changed, as one compaction (`reason: "compact"`, `requested: "now"`, `before` the last sent section's
+  figures). A failed send keeps it. `expiry` schedules a compaction for the first send after `committedAt + cacheTtlMs`
+  (`requested: "expiry"`). That send, any new base of the chat first, or a cancellation (`DELETE`) ends the schedule.
+- The preview's `stamp` is the store's stamp with `chatSourcesFingerprint` (`server/src/prompt/dynamicSources.ts`): the
+  chat row, its Structured Memory revision and the lore sources. Any commit, compaction, schedule change or write to one
+  of them makes a late or second confirmation 409 `stale`. While a job holds the chat, `POST` and `DELETE` get `busy`,
+  since a send that took the schedule carries it out. Refusals show inline; failures use `alertError`.
+- A send records `loreSourcesFingerprint` (character, modules, enabled modules, personas, lorebook settings) at its
+  start with its candidate. When they differ now, the preview marks `sourcesChanged` and `now` is refused.
+- The panel notes each state it reads for its report (`noteDynamicCompaction`). The meter then shows the next send's
+  estimate beside the measured headline and dynamic total, minus the waiting compaction's freed text tokens, until a
+  newer report. A past request's report is never rewritten; the next one carries the manual reason
+  (`dynamicSectionRows`). A restart empties the store, so the preview has nothing until the next reply.
+
 ### Chat navigation
 
 - The `data-chat-nav` bar (Top, Prev, Turn, Next, Bottom) floats over the transcript row below the banner stack on a
@@ -242,6 +269,9 @@ message jumps, navigation, greeting controls and screenshot export.
 - `src/lib/Others/tests/dynamicSectionFixtures.ts` holds reported sections (first snapshot, updates, an entry off and
   back, automatic compaction, older report) for the meter's memory suite, `dynamicSectionRows.test.ts` and the
   inspector's suite.
+- `DynamicCompactionPanel.svelte.test.ts` drives the panel against a fake server behind `authFetch`. The server's store,
+  plan and routes are covered in `server/src/prompt/dynamicSection.manualCompaction.test.ts`,
+  `server/src/tests/dynamicSectionRoutes.test.ts` and `promptRunner.dynamicSection.test.ts`.
 - `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
   suites, installs fake timers and stubs the chip's rectangle (happy-dom has no layout). The lookahead suite defers
   `authFetch` answers for count and history checks. The memory suite controls title reads.

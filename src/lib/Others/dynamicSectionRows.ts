@@ -53,9 +53,10 @@ function actionText(section: ContextDynamicSection): string {
             return s.appended(section.patches);
         case "rebuild": {
             const reasons = section.reached?.length ? section.reached : [section.reason ?? "compact"];
-            return section.reason === "compact"
-                ? s.compactedManual
-                : s.compactedAutomatic(reasons.map((reason) => s.reasons[reason]).join(", "));
+            if (section.reason === "compact") {
+                return section.requested === "expiry" ? s.compactedAtExpiry : s.compactedManual;
+            }
+            return s.compactedAutomatic(reasons.map((reason) => s.reasons[reason]).join(", "));
         }
     }
 }

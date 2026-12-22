@@ -148,3 +148,75 @@ export function reachedDynamicLimits(
         return limit !== null && reached[name](limit);
     });
 }
+
+/**
+ * A person's compaction of a chat's dynamic section between sends (`server/src/routes/dynamicSection.ts`):
+ * - `GET {path}/:characterId/:chatId`: the preview, `DynamicCompactionPreview`, which changes nothing.
+ * - `POST {path}` `DynamicCompactionBody`: compacts now, or schedules it for the first send after the cache's
+ *   assumed end, answered `DynamicCompactionAnswer`.
+ * - `DELETE {path}/:characterId/:chatId/schedule`: drops a schedule, answered `DynamicCompactionAnswer`.
+ */
+export const DYNAMIC_COMPACTION_PATH = "/api/dynamic-section";
+
+export type DynamicCompactionWhen = "now" | "expiry";
+
+export type DynamicCompactionBody = { characterId: string; chatId: string; stamp: string; when: DynamicCompactionWhen };
+
+/** The section's figures as the send that committed it measured them, in the main model's text tokens. */
+export type DynamicCompactionEstimate = {
+    /** The section the next send would continue. */
+    sent: DynamicSectionUsage;
+    /** The new snapshot a compaction would put in its place: the latest valid items alone. */
+    compacted: DynamicSectionUsage;
+    /** Lore entries the section keeps while they are off; a compaction drops them. */
+    offLoreTokens: number;
+    /** The main connection's assumed cache lifetime on that send (ms); 0: no expiry is assumed. */
+    cacheTtlMs: number;
+    /**
+     * The lorebook or a module changed since that send started, so the figures are not current and a compaction
+     * now is refused; the next send composes from what there is then.
+     */
+    sourcesChanged?: true;
+};
+
+export type DynamicCompactionPreview =
+    /** No section is held for the chat: no send committed one since the server started, or it was dropped. */
+    | { held: false; busy: boolean }
+    | {
+          held: true;
+          /** A job holds the chat, so no compaction, schedule or cancellation is taken now. */
+          busy: boolean;
+          /**
+           * What a confirmation sends back, so a section, schedule, chat, memory record or lore source that changed
+           * meanwhile is never overwritten.
+           */
+          stamp: string;
+          /** When the section's send started its reply request (ms). */
+          committedAt: number;
+          /** Absent when the section's send measured nothing to estimate from. */
+          estimate?: DynamicCompactionEstimate;
+          /** A compaction made now that the next send will transmit, with its figures before and after. */
+          manual?: { before: DynamicSectionUsage; after: DynamicSectionUsage; at: number };
+          /** A compaction is scheduled for the first send after the assumed cache lifetime. */
+          scheduled: boolean;
+      };
+
+/** Why a compaction or schedule was refused (409). */
+export const DYNAMIC_COMPACTION_REFUSALS = [
+    "none",
+    "stale",
+    "busy",
+    "nothingToFree",
+    "noEstimate",
+    "noExpiry",
+    "sourcesChanged",
+] as const;
+export type DynamicCompactionRefusal = (typeof DYNAMIC_COMPACTION_REFUSALS)[number];
+
+export type DynamicCompactionAnswer = {
+    outcome: "compacted" | "scheduled" | "unscheduled";
+    preview: Extract<DynamicCompactionPreview, { held: true }>;
+};
+
+/** The total text tokens of a section's figures: its snapshot and its updates. */
+export const dynamicUsageTokens = (usage: DynamicSectionUsage) => usage.baseTokens + usage.patchTokens;

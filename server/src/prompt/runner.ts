@@ -130,6 +130,7 @@ import {
 import type { EmbeddingEnv } from "./embeddings.ts";
 import { createInlayImageCache } from "./inlayImages.ts";
 import type { LoreSnapshotScope } from "./lorePlacement.ts";
+import { loreSourcesFingerprint } from "./dynamicSources.ts";
 import type { MemoryHost } from "./memory/host.ts";
 import { recordGapInJob } from "./memory/structured/recordJob.ts";
 import { shareRecordEmbeddingAllowance } from "./memory/structured/retrieve.ts";
@@ -1623,6 +1624,8 @@ async function runSpeaker(arg: {
             ...loreScope,
             settingsFingerprint: placementScope.settingsFingerprint,
         });
+        // The lore sources this send starts from, which its compaction candidate is built of.
+        const dynamicSources = dynamicSection && !preview ? loreSourcesFingerprint(store, characterId) : undefined;
         // The placement states share one clock and the main connection's assumed cache lifetime,
         // counted from the reply request's start (`committedAt` below).
         const placementNow = Date.now();
@@ -1836,6 +1839,8 @@ async function runSpeaker(arg: {
                 dynamicSection: {
                     committed: dynamicSection?.committed,
                     compact: dynamicSection?.compact,
+                    ...(dynamicSection?.manual ? { manual: dynamicSection.manual } : {}),
+                    compactOnExpiry: dynamicSection?.onExpiry,
                     ttlMs: cacheTtlMs,
                     now: placementNow,
                     policy: (memoryEnabled) =>
@@ -2200,7 +2205,14 @@ async function runSpeaker(arg: {
         }
         if (replyCommits && assembled.dynamicSection) {
             // On a reuse too, like the lore snapshot. A chat replaced meanwhile takes no commit.
-            dynamicSection?.commit(assembled.dynamicSection, replyRequestStartedAt);
+            const extras = assembled.dynamicCommit;
+            dynamicSection?.commit(
+                assembled.dynamicSection,
+                replyRequestStartedAt,
+                extras?.compaction && dynamicSources !== undefined
+                    ? { ...extras, compaction: { ...extras.compaction, sources: dynamicSources } }
+                    : extras,
+            );
         } else if (replyCommits) {
             dynamicSection?.discard();
         }

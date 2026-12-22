@@ -100,6 +100,16 @@ describe("dynamicSectionRows", () => {
         expect(byKey.expiry.value).toBe(s.expiryCompacts(timeOf(SENT_AT + 3_600_000)));
         const manual = values(figuresOf({ ...compactedSection, reason: "compact", reached: undefined }));
         expect(manual.action).toBe(s.compactedManual);
+        const now = values(figuresOf({ ...compactedSection, reason: "compact", reached: undefined, requested: "now" }));
+        expect(now.action).toBe(s.compactedManual);
+        expect(now.compaction).toBe(s.compactionValue("520", "150", "−370", 20));
+        const scheduled = {
+            ...compactedSection,
+            reason: "compact" as const,
+            reached: undefined,
+            requested: "expiry" as const,
+        };
+        expect(values(figuresOf(scheduled)).action).toBe(s.compactedAtExpiry);
     });
 
     it("says what an older report did not record, and what is unknown, instead of 0", () => {

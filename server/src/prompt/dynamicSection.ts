@@ -3,6 +3,7 @@ import {
     type DynamicCompactionReason,
     type DynamicRebuildReason,
     type DynamicSectionUsage,
+    dynamicUsageTokens,
     reachedDynamicLimits,
 } from "../../../shared/dynamicCompaction.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
@@ -150,6 +151,9 @@ export type DynamicRequiredRebuild = Extract<
     "revoked" | "promoted" | "budget" | "context" | "prefixChanged"
 >;
 
+/** How a person asked for a compaction: at once between sends, or at the first send after the cache's assumed end. */
+export type DynamicCompactionRequest = "now" | "expiry";
+
 export type DynamicSectionPlan = {
     /**
      * `compose`: a new base, with no usable committed section; `reuse`: the committed section as it is;
@@ -159,8 +163,17 @@ export type DynamicSectionPlan = {
     reason?: DynamicRebuildReason;
     /** When the policy compacted the section, everything in it that was reached; `reason` is the first. */
     reached?: readonly DynamicCompactionReason[];
+    /** With `reason: "compact"`, the person's compaction this send carried out, when it was one of the store's. */
+    requested?: DynamicCompactionRequest;
+    /** The assumed cache lifetime had passed since the committed section's send. */
+    expired: boolean;
     /** The candidate to commit once the send's reply succeeded. */
     section: DynamicSection;
+    /**
+     * What a compaction at this send would compose: the base of `rebuildItems`, the latest valid items. It is
+     * `section` itself when the plan composed a base, so a person's compaction later frees nothing.
+     */
+    compacted: DynamicSection;
     /** The entries to transmit, as new objects the caller may change. */
     entries: DynamicEntry[];
 };
@@ -623,6 +636,13 @@ export async function planDynamicSection(arg: {
     /** The main model's count, asked only when there are patches to judge and a limit on tokens is set. */
     countTokens: DynamicTokenCounter;
     compact?: boolean;
+    /**
+     * `committed` is a base a person's compaction composed between sends (`DynamicSectionStore.compactNow`),
+     * which no send transmitted, so no cache holds it: the send carries it out with the latest items.
+     */
+    manualBase?: boolean;
+    /** A person asked to compact at the first send after the assumed cache lifetime passed. */
+    compactOnExpiry?: boolean;
     /** The committed section may not stand, whether or not the items changed. */
     rebuild?: DynamicRequiredRebuild;
 }): Promise<DynamicSectionPlan> {
@@ -630,18 +650,26 @@ export async function planDynamicSection(arg: {
     const planned = (
         action: DynamicSectionPlan["action"],
         section: DynamicSection,
+        compacted: DynamicSection,
+        expired: boolean,
         reason?: DynamicRebuildReason,
     ): DynamicSectionPlan => ({
         action,
         ...(reason ? { reason } : {}),
+        expired,
         section,
+        compacted,
         entries: dynamicSectionEntries(section),
     });
+    const composed = (reason: DynamicRebuildReason) => {
+        const section = composeDynamicSection(rebuildItems ?? arg.items, render);
+        return planned("compose", section, section, false, reason);
+    };
     if (!committed) {
-        return planned("compose", composeDynamicSection(rebuildItems ?? arg.items, render), "initial");
+        return composed("initial");
     }
     if (!verifyDynamicSection(committed, render)) {
-        return planned("compose", composeDynamicSection(rebuildItems ?? arg.items, render), "unreproducible");
+        return composed("unreproducible");
     }
     const candidate = appendDynamicPatch(committed, diffDynamicItems(latestDynamicItems(committed), arg.items), {
         requestId: arg.requestId,
@@ -654,19 +682,24 @@ export async function planDynamicSection(arg: {
     /** Whether a new base would leave something out, so that a section no cache holds is worth rebuilding. */
     const compactable =
         patched || (rebuildItems !== undefined && !sameEntries(candidate.base.entries, rebuilt.base.entries));
-    const expired =
-        compactable &&
-        policy.onCacheExpiry &&
-        arg.ttlMs > 0 &&
-        Math.max(0, arg.now - committed.committedAt) >= arg.ttlMs;
+    const lifetimePassed = arg.ttlMs > 0 && Math.max(0, arg.now - committed.committedAt) >= arg.ttlMs;
+    const expired = compactable && policy.onCacheExpiry && lifetimePassed;
     let reason: DynamicRebuildReason | undefined;
     let reached: DynamicCompactionReason[] = [];
-    if (arg.rebuild && (arg.rebuild !== "prefixChanged" || compactable)) {
+    let requested: DynamicCompactionRequest | undefined;
+    // Text that may not be sent, or would outgrow a budget, names its own reason even over a person's compaction.
+    const mandatory = arg.rebuild === "revoked" || arg.rebuild === "promoted" || arg.rebuild === "budget";
+    if (arg.manualBase && !mandatory) {
+        // No send transmitted the person's base, so the latest items cost nothing more than it does.
+        [reason, requested] = ["compact", "now"];
+    } else if (arg.rebuild && (arg.rebuild !== "prefixChanged" || compactable)) {
         reason = arg.rebuild;
     } else if (arg.compact) {
         reason = "compact";
     } else if (patched && !dynamicBaseShowsNames(candidate)) {
         reason = "unnamed";
+    } else if (arg.compactOnExpiry && compactable && lifetimePassed) {
+        [reason, requested] = ["compact", "expiry"];
     } else {
         reached = expired ? ["expired"] : [];
         if (patched) {
@@ -677,9 +710,13 @@ export async function planDynamicSection(arg: {
         reason = reached[0];
     }
     if (reason) {
-        return { ...planned("rebuild", rebuilt, reason), ...(reached.length > 0 ? { reached } : {}) };
+        return {
+            ...planned("rebuild", rebuilt, rebuilt, lifetimePassed, reason),
+            ...(reached.length > 0 ? { reached } : {}),
+            ...(requested ? { requested } : {}),
+        };
     }
-    return planned(candidate === committed ? "reuse" : "append", candidate);
+    return planned(candidate === committed ? "reuse" : "append", candidate, rebuilt, lifetimePassed);
 }
 
 function freezeItem(item: DynamicChange): void {
@@ -725,29 +762,109 @@ export type DynamicSectionScope = {
 };
 
 /**
+ * What a person's compaction of a committed section would compose, as the committing send left it: the base of
+ * that send's latest valid items (`DynamicSectionPlan.compacted`) and the figures a preview shows, in the main
+ * model's text tokens. A send's records can change after it; the next send checks them against whatever it is
+ * given, as it does for any committed section.
+ */
+export type DynamicCompactionCandidate = {
+    section: DynamicSection;
+    /** The committed section's figures. */
+    sent: DynamicSectionUsage;
+    /** The candidate's, which has no patch. */
+    compacted: DynamicSectionUsage;
+    /** The latest text of the lore entries the committed section keeps while they are off. */
+    offLoreTokens: number;
+    /** The main connection's assumed cache lifetime on the committing send (ms); 0: it never counts. */
+    cacheTtlMs: number;
+    /**
+     * The versions of the lore sources the committing send started from (`loreSourcesFingerprint`), so a
+     * candidate built before they changed is not put in place. Absent when the caller took none.
+     */
+    sources?: string;
+};
+
+/** What a send's commit records besides its section. */
+export type DynamicCommitExtras = {
+    compaction?: DynamicCompactionCandidate;
+    /** The assumed cache lifetime had passed since the section before it was sent (`DynamicSectionPlan.expired`). */
+    expired?: boolean;
+};
+
+/**
  * One send's hold on its scope. `commit` and `discard` do nothing once the chat was invalidated or the
  * store cleared after the send took it: a reply that ends after its chat was replaced or a backup restored
  * would otherwise bring back what the chat held before.
  */
 export type DynamicSectionLease = {
-    /** The section the last successful send of the scope transmitted. */
+    /**
+     * The section the last successful send of the scope transmitted, or the base a person's compaction put in
+     * its place since (`manual`).
+     */
     committed: DynamicSection | undefined;
     /** A person asked for a compaction (`requestCompaction`) that no send has carried out. */
     compact: boolean;
+    /** `committed` is a person's compaction no send transmitted yet; `before` is the section the last send did. */
+    manual?: { before: DynamicSectionUsage };
+    /** A person scheduled a compaction of `committed` for the first send after the assumed cache lifetime. */
+    onExpiry: boolean;
     /** Records the section the send transmitted, at its reply request's start, and settles that request. */
-    commit(section: DynamicSection, committedAt?: number): void;
+    commit(section: DynamicSection, committedAt?: number, extras?: DynamicCommitExtras): void;
     /** The send succeeded without a section it could commit, so the next one composes a new base. */
     discard(): void;
 };
 
+/**
+ * A chat's section as a person's compaction sees it between sends: the scope its last commit, or compaction, was
+ * of. `stamp` changes with every commit, compaction, schedule and cancellation of the chat, so a confirmation
+ * can tell the preview it follows is still current.
+ */
+export type DynamicSectionStatus = {
+    stamp: number;
+    /** When the reply request of the section's send started (ms). */
+    committedAt: number;
+    /** Absent when the section was committed without one, so nothing can be estimated. */
+    candidate?: Omit<DynamicCompactionCandidate, "section">;
+    /** A person's compaction no send transmitted yet, with its figures before and after. */
+    manual?: { before: DynamicSectionUsage; after: DynamicSectionUsage; at: number };
+    /** A compaction is scheduled for the first send after the assumed cache lifetime. */
+    scheduled: boolean;
+};
+
+/** What a person's compaction answers. */
+export type DynamicCompactionOutcome =
+    | { outcome: "compacted" | "scheduled" | "unscheduled"; status: DynamicSectionStatus }
+    /**
+     * `none`: no section is held for the chat; `stale`: the section changed since the stamp was read;
+     * `nothingToFree`: the candidate is no smaller, or a person's compaction is already waiting; `noEstimate`: the
+     * section was committed without a candidate; `noExpiry`: its send assumed no cache lifetime.
+     */
+    | { outcome: "none" | "stale" | "nothingToFree" | "noEstimate" | "noExpiry" };
+
 export interface DynamicSectionStore {
     get(scope: DynamicSectionScope): DynamicSection | undefined;
     /** Records `section` through `commitDynamicSection`, at `committedAt` or the store's clock, and returns it. */
-    commit(scope: DynamicSectionScope, section: DynamicSection, committedAt?: number): DynamicSection;
+    commit(
+        scope: DynamicSectionScope,
+        section: DynamicSection,
+        committedAt?: number,
+        extras?: DynamicCommitExtras,
+    ): DynamicSection;
     /** What a send takes before it plans, and settles once its reply succeeded. A preview takes one and settles nothing. */
     lease(scope: DynamicSectionScope): DynamicSectionLease;
     /** Has the chat's next successful send compact its section, whatever its model. It calls no model itself. */
     requestCompaction(chaId: string, chatId: string): void;
+    /** The chat's latest section as a person's compaction sees it; it changes nothing. */
+    inspect(chaId: string, chatId: string): DynamicSectionStatus | undefined;
+    /**
+     * Puts the candidate of the chat's latest section in its place now, for the next send to transmit, while
+     * `stamp` is still the chat's. It calls no model and touches no record, and drops a schedule.
+     */
+    compactNow(chaId: string, chatId: string, stamp: number): DynamicCompactionOutcome;
+    /** Schedules a compaction of the chat's latest section for the first send after its assumed cache lifetime. */
+    scheduleCompaction(chaId: string, chatId: string, stamp: number): DynamicCompactionOutcome;
+    /** Drops the chat's schedule; `unscheduled` also when there was none. */
+    cancelSchedule(chaId: string, chatId: string): DynamicCompactionOutcome;
     invalidateChat(chaId: string, chatId: string): void;
     clear(): void;
     size(): number;
@@ -775,9 +892,26 @@ export function createDynamicSectionStore(
 ): DynamicSectionStore {
     const maxEntries = Math.max(0, Math.floor(options.maxEntries ?? DEFAULT_MAX_SECTIONS));
     const now = options.now ?? Date.now;
-    const entries = new Map<string, { chaId: string; chatId: string; section: DynamicSection }>();
-    /** Each chat's current life: a lease belongs to the one it was taken in, and an invalidation ends it. */
-    const lives = new Map<string, { compaction?: symbol }>();
+    type Held = {
+        chaId: string;
+        chatId: string;
+        section: DynamicSection;
+        candidate?: DynamicCompactionCandidate;
+        manual?: { before: DynamicSectionUsage; at: number };
+    };
+    const entries = new Map<string, Held>();
+    /**
+     * Each chat's current life: a lease belongs to the one it was taken in, and an invalidation ends it. `latest`
+     * is the scope of its last commit or compaction, and `schedule` the base a scheduled compaction is of.
+     */
+    type Life = {
+        compaction?: symbol;
+        latest?: string;
+        schedule?: { key: string; base: DynamicSection["base"] };
+        stamp: number;
+    };
+    const lives = new Map<string, Life>();
+    let stamps = 0;
 
     const chatKey = (chaId: string, chatId: string) => JSON.stringify([chaId, chatId]);
     /** Puts `value` last and drops the least recently used over the bound. */
@@ -792,10 +926,49 @@ export function createDynamicSectionStore(
     };
     const lifeOf = (chaId: string, chatId: string) => {
         const key = chatKey(chaId, chatId);
-        const life = lives.get(key) ?? {};
+        const life = lives.get(key) ?? { stamp: ++stamps };
         // A send in flight needs its chat's life even where nothing is stored.
         touch(lives, key, life, Math.max(maxEntries, DEFAULT_MAX_SECTIONS));
         return life;
+    };
+    /** The chat's latest held section, with its life; the life alone when nothing is held. */
+    const latestOf = (chaId: string, chatId: string) => {
+        const life = lives.get(chatKey(chaId, chatId));
+        const held = life?.latest === undefined ? undefined : entries.get(life.latest);
+        return { life, held };
+    };
+    const statusOf = (life: Life, held: Held): DynamicSectionStatus => {
+        const { candidate, manual } = held;
+        return {
+            stamp: life.stamp,
+            committedAt: held.section.committedAt,
+            ...(candidate
+                ? {
+                      candidate: {
+                          sent: { ...candidate.sent },
+                          compacted: { ...candidate.compacted },
+                          offLoreTokens: candidate.offLoreTokens,
+                          cacheTtlMs: candidate.cacheTtlMs,
+                          ...(candidate.sources !== undefined ? { sources: candidate.sources } : {}),
+                      },
+                  }
+                : {}),
+            ...(manual && candidate
+                ? { manual: { before: { ...manual.before }, after: { ...candidate.compacted }, at: manual.at } }
+                : {}),
+            scheduled: life.schedule !== undefined && life.schedule.key === life.latest,
+        };
+    };
+    /** The held section `stamp` was read from, or why there is none to act on. */
+    const current = (
+        chaId: string,
+        chatId: string,
+        stamp: number,
+    ): { life: Life; held: Held; key: string } | { outcome: "none" | "stale" } => {
+        const { life, held } = latestOf(chaId, chatId);
+        if (!life || !held) return { outcome: "none" };
+        if (life.stamp !== stamp) return { outcome: "stale" };
+        return { life, held, key: life.latest! };
     };
 
     const store: DynamicSectionStore = {
@@ -806,37 +979,115 @@ export function createDynamicSectionStore(
             touch(entries, key, found, maxEntries);
             return found.section;
         },
-        commit(scope, section, committedAt) {
+        commit(scope, section, committedAt, extras = {}) {
             const committed = commitDynamicSection(
                 section,
                 committedAt !== undefined && committedAt > 0 ? committedAt : now(),
             );
-            const held = { chaId: scope.chaId, chatId: scope.chatId, section: committed };
-            touch(entries, scopeStorageKey(scope), held, maxEntries);
+            const key = scopeStorageKey(scope);
+            const life = lifeOf(scope.chaId, scope.chatId);
+            // A new base, of this scope or another one, or a send after the cache's assumed end, carried out
+            // whatever was scheduled, so it never runs twice.
+            const { schedule } = life;
+            if (schedule && (schedule.key !== key || schedule.base !== committed.base || extras.expired)) {
+                delete life.schedule;
+            }
+            const candidate = extras.compaction && {
+                ...extras.compaction,
+                section: commitDynamicSection(extras.compaction.section, committed.committedAt),
+            };
+            const held: Held = {
+                chaId: scope.chaId,
+                chatId: scope.chatId,
+                section: committed,
+                ...(candidate ? { candidate } : {}),
+            };
+            touch(entries, key, held, maxEntries);
+            life.latest = key;
+            life.stamp = ++stamps;
             return committed;
         },
         lease(scope) {
             const life = lifeOf(scope.chaId, scope.chatId);
             const { compaction } = life;
+            const key = scopeStorageKey(scope);
             /** Whether the lease still counts. A request made after it was taken stays for the next send. */
             const settles = () => {
                 if (lives.get(chatKey(scope.chaId, scope.chatId)) !== life) return false;
                 if (life.compaction === compaction) delete life.compaction;
                 return true;
             };
+            const committed = store.get(scope);
+            const manual = committed && entries.get(key)?.manual;
             return {
-                committed: store.get(scope),
+                committed,
                 compact: compaction !== undefined,
-                commit(section, committedAt) {
-                    if (settles()) store.commit(scope, section, committedAt);
+                ...(manual ? { manual: { before: { ...manual.before } } } : {}),
+                onExpiry:
+                    committed !== undefined && life.schedule?.key === key && life.schedule.base === committed.base,
+                commit(section, committedAt, extras) {
+                    if (settles()) store.commit(scope, section, committedAt, extras);
                 },
                 discard() {
-                    if (settles()) entries.delete(scopeStorageKey(scope));
+                    if (!settles()) return;
+                    entries.delete(key);
+                    if (life.schedule?.key === key) delete life.schedule;
+                    life.stamp = ++stamps;
                 },
             };
         },
         requestCompaction(chaId, chatId) {
             lifeOf(chaId, chatId).compaction = Symbol("compaction");
+        },
+        inspect(chaId, chatId) {
+            const { life, held } = latestOf(chaId, chatId);
+            return life && held ? statusOf(life, held) : undefined;
+        },
+        compactNow(chaId, chatId, stamp) {
+            const found = current(chaId, chatId, stamp);
+            if (!("held" in found)) return found;
+            const { life, held, key } = found;
+            const { candidate } = held;
+            if (!candidate) return { outcome: "noEstimate" };
+            if (held.manual || dynamicUsageTokens(candidate.compacted) >= dynamicUsageTokens(candidate.sent)) {
+                return { outcome: "nothingToFree" };
+            }
+            // The base keeps the time and front of the section it replaces: what a send compares them with did not change.
+            const section = commitDynamicSection(
+                { ...candidate.section, ...(held.section.front ? { front: held.section.front } : {}) },
+                held.section.committedAt,
+            );
+            const next: Held = {
+                chaId,
+                chatId,
+                section,
+                candidate: { ...candidate, section, sent: candidate.compacted, offLoreTokens: 0 },
+                manual: { before: candidate.sent, at: now() },
+            };
+            touch(entries, key, next, maxEntries);
+            delete life.schedule;
+            life.stamp = ++stamps;
+            return { outcome: "compacted", status: statusOf(life, next) };
+        },
+        scheduleCompaction(chaId, chatId, stamp) {
+            const found = current(chaId, chatId, stamp);
+            if (!("held" in found)) return found;
+            const { life, held, key } = found;
+            if (!held.candidate) return { outcome: "noEstimate" };
+            if (held.manual) return { outcome: "nothingToFree" };
+            if (held.candidate.cacheTtlMs <= 0) return { outcome: "noExpiry" };
+            life.schedule = { key, base: held.section.base };
+            life.stamp = ++stamps;
+            return { outcome: "scheduled", status: statusOf(life, held) };
+        },
+        cancelSchedule(chaId, chatId) {
+            const { life, held } = latestOf(chaId, chatId);
+            if (!life || !held) return { outcome: "none" };
+            if (life.schedule) {
+                delete life.schedule;
+                life.stamp = ++stamps;
+            }
+            return { outcome: "unscheduled", status: statusOf(life, held) };
         },
         invalidateChat(chaId, chatId) {
             lives.delete(chatKey(chaId, chatId));

@@ -74,6 +74,7 @@ import { parseAssetClockOffset, parsePasswordSeed } from "./listenConfig.ts";
 import { loadStoredSecrets, mergeCredentials } from "./llm/settings.ts";
 import { createVertexTokenCache } from "./llm/vertexToken.ts";
 import { createDynamicSectionStore } from "./prompt/dynamicSection.ts";
+import { DYNAMIC_COMPACTION_PATH, registerDynamicSectionRoutes } from "./routes/dynamicSection.ts";
 import { createEmbeddings } from "./prompt/embeddings.ts";
 import { createLoreSnapshotStore } from "./prompt/lorePlacement.ts";
 import type { HypaV3SeparatorLimits } from "./prompt/memory/host.ts";
@@ -981,7 +982,11 @@ export function createServerContext(options: {
         // The memory task routes read the store and change the memory task registry; every answer of
         // theirs is `no-store`, the limiter's 429 and the body limit's 413 included. The structured
         // memory routes are admitted and answered the same way.
-        const memoryTask = c.req.path === MEMORY_TASKS_PATH || c.req.path.startsWith(`${MEMORY_TASKS_PATH}/`);
+        const memoryTask =
+            c.req.path === MEMORY_TASKS_PATH ||
+            c.req.path.startsWith(`${MEMORY_TASKS_PATH}/`) ||
+            c.req.path === DYNAMIC_COMPACTION_PATH ||
+            c.req.path.startsWith(`${DYNAMIC_COMPACTION_PATH}/`);
         const structuredMemory =
             c.req.path === STRUCTURED_MEMORY_PATH || c.req.path.startsWith(`${STRUCTURED_MEMORY_PATH}/`);
         const checkpoint = c.req.path === CHAT_CHECKPOINTS_PATH || c.req.path.startsWith(`${CHAT_CHECKPOINTS_PATH}/`);
@@ -1062,7 +1067,8 @@ export function createServerContext(options: {
             fileImportRoute === SET_PASSWORD_PATH;
         // During shutdown every answer closes its connection (`Connection: close`), and a request of the
         // families above is refused with 503 `Retry-After: 5`, `no-store`. This middleware also marks every
-        // answer from request history, chat history, diagnostics, memory tasks, structured memory, tokens,
+        // answer from request history, chat history, diagnostics, memory tasks, dynamic section compaction,
+        // structured memory, tokens,
         // checkpoints, chat and character trash, character versions, OOC answers, remote commands, asset lifecycle,
         // legacy storage, batch assets, proxies, credentials, auth, and backups as `no-store`, including 429 and 413.
         if (shuttingDown) {
@@ -1313,6 +1319,13 @@ export function createServerContext(options: {
     // A job of any kind holds the chat, and a generation job owns its message.
     const chatHeld = (characterId: string, chatId: string) =>
         generationJobs.chatBusy(characterId, chatId) || generationLock.chatHolders(characterId, chatId).size > 0;
+    registerDynamicSectionRoutes(app, {
+        sections: dynamicSections,
+        chatHeld,
+        store: resources,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+    });
     const characterHeld = (characterId: string) =>
         generationLock.characterHolders(characterId).size > 0 ||
         generationJobs.generationSnapshot().some((job) => job.characterId === characterId);

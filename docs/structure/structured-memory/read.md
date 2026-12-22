@@ -178,7 +178,7 @@ successful send committed.
 - The runner commits after a successful send whose final prompt holds every entry in order (`findDynamicEntries`). Else
   the next send composes a new one, as after a restart, epoch change or chat invalidation. Previews and OOC commit
   nothing.
-- `requestCompaction` makes the next successful send rebuild (`compact`). No route calls it.
+- A person's compaction (`compact`): [chat screen](../chat-screen.md#dynamic-section-compaction).
 
 ### Dynamic section compaction
 

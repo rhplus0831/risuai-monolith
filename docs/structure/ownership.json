@@ -571,6 +571,10 @@
       "guide": "chat-screen"
     },
     {
+      "match": "src/{lib/ChatScreens/DynamicCompactionPanel.svelte{,.test.ts},ts/process/dynamicCompaction.ts}",
+      "guide": "chat-screen"
+    },
+    {
       "match": "src/lib/ChatScreens/tests/{contextMeterHarness.ts,ChatsStub.svelte,draftBrowser.ts}",
       "guide": "chat-screen"
     },
@@ -718,7 +722,11 @@
     { "match": "shared/{messageSearch,eligibleHistory}.ts", "guide": "chat-pipeline" },
     { "match": "server/src/prompt/inlayImages.ts", "guide": "chat-pipeline" },
     {
-      "match": "server/src/prompt/{{lorePlacement,dynamicSection,loreDynamicItems}{,.test},dynamicPlacement}.ts",
+      "match": "server/src/prompt/{{lorePlacement,dynamicSection,loreDynamicItems}{,.test},dynamicPlacement,dynamicSources,dynamicSection.manualCompaction.test}.ts",
+      "guide": "chat-pipeline"
+    },
+    {
+      "match": "server/src/{routes/dynamicSection.ts,tests/dynamicSectionRoutes.test.ts}",
       "guide": "chat-pipeline"
     },
     { "match": "server/src/{routes/ooc.ts,tests/oocRoute.test.ts}", "guide": "ooc-session" },

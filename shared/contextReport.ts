@@ -192,6 +192,9 @@ export type ContextMemoryPlacement = {
  */
 export const CONTEXT_DYNAMIC_ACTIONS = ["compose", "reuse", "append", "rebuild"] as const;
 
+/** How a person asked to compact the `dynamic` card's section: at once, or at the cache's assumed end. */
+export const CONTEXT_DYNAMIC_REQUESTS = ["now", "expiry"] as const;
+
 /** Who owns an item of the `dynamic` card's section: Structured Memory or the lorebook. */
 export const CONTEXT_DYNAMIC_OWNERS = ["memory", "lore"] as const;
 export type ContextDynamicOwner = (typeof CONTEXT_DYNAMIC_OWNERS)[number];
@@ -210,6 +213,12 @@ export type ContextDynamicSection = DynamicSectionUsage & {
     reason?: DynamicRebuildReason;
     /** Everything of the compaction policy that was reached, when the policy decided. */
     reached?: readonly DynamicCompactionReason[];
+    /**
+     * With `reason: "compact"`: the person's compaction this send carried out, one made between sends (`now`)
+     * or scheduled for the first send after the assumed cache lifetime (`expiry`). Absent for a request the
+     * report cannot tell apart, or in an older report.
+     */
+    requested?: (typeof CONTEXT_DYNAMIC_REQUESTS)[number];
     /** With `rebuild`: the last successful send's section, which this one replaces. */
     before?: DynamicSectionUsage;
     /** The lorebook's part of `baseTokens + patchTokens`; the rest is Structured Memory's. */
@@ -746,6 +755,8 @@ function isDynamicSection(value: unknown): value is ContextDynamicSection {
         (value.action === "compose" || value.action === "rebuild"
             ? oneOf(DYNAMIC_REBUILD_REASONS, value.reason)
             : value.reason === undefined) &&
+        (value.requested === undefined ||
+            (value.reason === "compact" && oneOf(CONTEXT_DYNAMIC_REQUESTS, value.requested))) &&
         (value.reached === undefined ||
             (Array.isArray(value.reached) &&
                 value.reached.every((reason) => reason === "expired" || oneOf(DYNAMIC_COMPACTION_LIMITS, reason)))) &&
