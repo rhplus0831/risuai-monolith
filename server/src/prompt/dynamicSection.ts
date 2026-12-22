@@ -1,0 +1,624 @@
+import type { OpenAIChat } from "../../../shared/openai.ts";
+
+/**
+ * The text a template's `dynamic` card sends, kept as a ledger: a base composed from the items in
+ * effect at the time, then one patch per request that changed an item, in the order the patches were
+ * added. Structured Memory and the lorebook can share one section, each item named by a key unique
+ * within it. Assembly does not use the ledger yet.
+ *
+ * A send transmits the base and every earlier patch exactly as before (the same entries, roles,
+ * headings, ordinals, whitespace and separators) and adds at most one patch after them. A provider's
+ * cached prefix therefore reaches the end of the previous send's dynamic text even when the `dynamic`
+ * card sits in front of the history, which changes on every turn. No value that changes from send to
+ * send, such as a count or a remaining time, goes into the base or a patch; a caller that shows one
+ * puts it after the section's entries.
+ *
+ * Each item carries a name unique within the section: its label, or `Gate (2)` for a second item
+ * labeled Gate. A key keeps its name until a rebuild, even when its label changes or it is removed and
+ * comes back; a rebuild names the items from their current labels. The renderer shows every base item as `dynamicItemBlock` renders it, `[name]` over the
+ * text, and a patch names its items the same way, so each change points at one item. A base that
+ * does not show its items so is never patched: a send that changes it composes a new base.
+ *
+ * A patch names each changed item with its new text, or marks it removed. The first patch after a
+ * base opens with `DYNAMIC_UPDATE_GUIDANCE`: an item's latest explicit change replaces its earlier
+ * versions. A change is compared with the item's latest value, not with the base, so a value that
+ * comes back (A, then B, then A) is sent again, and a request that changes nothing adds no patch.
+ *
+ * Compaction (`rebuildDynamicSection`) composes a new base from the latest items and drops the
+ * patches. It calls no model and leaves memory and lore records alone. `planDynamicSection` runs it
+ * when the patches pass `DynamicSectionPolicy` or the assumed cache lifetime has passed, and a caller
+ * asked to compact runs the same function. A stored section the current renderer cannot reproduce
+ * exactly is never patched; the send composes a new one.
+ *
+ * The functions are pure and never change a section they are given. The one piece of state is the
+ * store (`createDynamicSectionStore`), which changes only when a send commits. Unlike the lore
+ * snapshot and Structured Memory placement stores, it keeps rendered text: once an item changed, its
+ * earlier value can no longer be rendered from the records, yet the base must still send it.
+ */
+
+/** The stored shape and patch rendering this module writes. A section of another version is composed anew. */
+export const DYNAMIC_SECTION_VERSION = 1;
+
+/** Opens the first patch after a base, so the model knows how later versions of an item relate. */
+export const DYNAMIC_UPDATE_GUIDANCE =
+    "Updates to the entries above follow, oldest first, each naming an entry by its [name]. When an entry is named more than once, its latest explicit update replaces every earlier version, and an entry marked removed no longer applies.";
+
+export type DynamicRole = Exclude<OpenAIChat["role"], "function">;
+
+/** One prompt entry the section transmits, trimmed as assembly sends it. */
+export type DynamicEntry = { role: DynamicRole; content: string };
+
+/** An item the section carries, such as a Structured Memory line or an active lore entry. */
+export type DynamicItem = {
+    /** Unique within the section and stable across sends. */
+    key: string;
+    /** What the item's name is made from. Need not be unique, and is not compared. */
+    label: string;
+    /**
+     * The item's rendered text. Outer whitespace is not part of it, and blank text counts as no item,
+     * so an empty entry is never sent.
+     */
+    text: string;
+    /**
+     * Opaque to the ledger: where the renderer puts the item in the base. A different group is a
+     * change, like different text.
+     */
+    group?: string;
+};
+
+/** An item as the section holds it, with the name the base and the patches show for it. */
+export type DynamicNamedItem = DynamicItem & {
+    /** Unique within the section; the key keeps it from its first appearance until a rebuild. */
+    name: string;
+};
+
+/** A change as a request reports it: the item's new value, or the removal of the item under `key`. */
+export type DynamicChangeInput = DynamicItem | { key: string; removed: true };
+
+/** A removal as a patch records it, under the item's name. */
+export type DynamicRemoval = { key: string; name: string; removed: true };
+
+export type DynamicChange = DynamicNamedItem | DynamicRemoval;
+
+export type DynamicPatch = {
+    /** 1 for the first patch after the base. It never changes, so earlier patches are never renumbered. */
+    ordinal: number;
+    /** The request that made the patch. Until a commit seals the patch, that request's later changes join it. */
+    requestId?: string;
+    /** At most one change per key, none equal to the item's value before the patch. */
+    changes: readonly DynamicChange[];
+    entry: DynamicEntry;
+};
+
+export type DynamicSection = {
+    version: number;
+    base: { items: readonly DynamicNamedItem[]; entries: readonly DynamicEntry[] };
+    patches: readonly DynamicPatch[];
+    /** How many leading patches a commit sealed. No request's changes join a sealed patch. */
+    sealed: number;
+    /** When the committing send's reply request started (ms); 0 before any commit. */
+    committedAt: number;
+};
+
+/**
+ * Renders a base from items, in their order, each shown as `dynamicItemBlock(item)` within whatever
+ * the renderer wraps around it. It must be pure: the same items always give the same entries. A
+ * stored base is checked against it before reuse. A base that leaves a block out can be sent, but a
+ * patch could not point at the item, so `planDynamicSection` composes a new base for a change instead.
+ */
+export type DynamicRenderer = (items: readonly DynamicNamedItem[]) => readonly DynamicEntry[];
+
+export type DynamicSectionPolicy = {
+    /** Patches a section may hold. One more compacts the section instead. */
+    maxPatches: number;
+    /** Characters all patch entries may hold together; counted in characters because planning runs before tokenizing. */
+    maxPatchChars: number;
+};
+
+export const DEFAULT_DYNAMIC_SECTION_POLICY: DynamicSectionPolicy = { maxPatches: 8, maxPatchChars: 4800 };
+
+/**
+ * Why a send composes a base instead of reusing the committed one: none committed (`initial`), the
+ * committed one cannot be reproduced exactly (`unreproducible`), its base does not show the item
+ * names a patch would use (`unnamed`), the assumed cache lifetime passed (`expired`), the patches
+ * passed the policy (`patchLimit`), or the caller asked (`compact`).
+ */
+export type DynamicRebuildReason = "initial" | "unreproducible" | "unnamed" | "expired" | "patchLimit" | "compact";
+
+export type DynamicSectionPlan = {
+    /**
+     * `compose`: a new base, with no usable committed section; `reuse`: the committed section as it is;
+     * `append`: the committed section and one more patch; `rebuild`: compaction to a new base.
+     */
+    action: "compose" | "reuse" | "append" | "rebuild";
+    reason?: DynamicRebuildReason;
+    /** The candidate to commit once the send's reply succeeded. */
+    section: DynamicSection;
+    /** The entries to transmit, as new objects the caller may change. */
+    entries: DynamicEntry[];
+};
+
+/** A section's size for diagnostics and the compaction policy. */
+export type DynamicSectionEstimate = {
+    patches: number;
+    baseChars: number;
+    patchChars: number;
+};
+
+const PATCH_ROLE: DynamicRole = "system";
+
+function isRemoval(change: DynamicChangeInput | DynamicChange): change is { key: string; removed: true } {
+    return "removed" in change && change.removed === true;
+}
+
+const isBlank = (text: string) => text.trim() === "";
+
+/** A trimmed copy with only the item's own fields, so a section never holds or freezes a caller's object. */
+function copyItem(item: DynamicItem): DynamicItem {
+    const text = item.text.trim();
+    return item.group === undefined
+        ? { key: item.key, label: item.label, text }
+        : { key: item.key, label: item.label, text, group: item.group };
+}
+
+const sameValue = (a: DynamicItem, b: DynamicItem) => a.text === b.text && a.group === b.group;
+
+/** The items in their order, one per key: a later duplicate replaces the value in place, a blank one removes it. */
+function distinctItems(items: readonly DynamicItem[]): DynamicItem[] {
+    const byKey = new Map<string, DynamicItem>();
+    for (const item of items) {
+        if (isBlank(item.text)) {
+            byKey.delete(item.key);
+        } else {
+            byKey.set(item.key, copyItem(item));
+        }
+    }
+    return [...byKey.values()];
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** On one line, with brackets turned to parentheses so a name cannot end its `[name]` early. */
+const bracketFree = (text: string) => oneLine(text).replace(/\[/g, "(").replace(/\]/g, ")");
+
+const isValidName = (name: string) => name !== "" && bracketFree(name) === name;
+
+/** The name an item asks for: its label, else its key. */
+function wantedName(item: DynamicItem): string {
+    return bracketFree(item.label) || bracketFree(item.key) || "item";
+}
+
+/**
+ * Names items for a section whose keys so far had `names`: a key there keeps its name, and a new
+ * key takes its wanted name, or the first of `wanted (2)`, `wanted (3)`, ... no key has. `names`
+ * gains each new key.
+ */
+function itemNamer(names: Map<string, string>): (item: DynamicItem) => DynamicNamedItem {
+    const used = new Set(names.values());
+    return (item) => {
+        let name = names.get(item.key);
+        if (name === undefined) {
+            const wanted = wantedName(item);
+            name = wanted;
+            for (let n = 2; used.has(name); n += 1) {
+                name = `${wanted} (${n})`;
+            }
+            names.set(item.key, name);
+            used.add(name);
+        }
+        return { ...copyItem(item), name };
+    };
+}
+
+/** Every key the base and `patches` named, with its name. */
+function sectionNames(base: readonly DynamicNamedItem[], patches: readonly DynamicPatch[]): Map<string, string> {
+    const names = new Map(base.map((item) => [item.key, item.name]));
+    for (const patch of patches) {
+        for (const change of patch.changes) {
+            names.set(change.key, change.name);
+        }
+    }
+    return names;
+}
+
+/** The entries as assembly transmits them: each trimmed, blank ones left out. */
+function sentEntries(entries: readonly DynamicEntry[]): DynamicEntry[] {
+    return entries
+        .map((entry) => ({ role: entry.role, content: entry.content.trim() }))
+        .filter((entry) => entry.content !== "");
+}
+
+function sameEntries(a: readonly DynamicEntry[], b: readonly DynamicEntry[]): boolean {
+    return a.length === b.length && a.every((entry, i) => entry.role === b[i].role && entry.content === b[i].content);
+}
+
+/**
+ * The value of each item after the base and `patches`, by key. A changed item keeps its place, a new
+ * one goes last, and a removed one leaves; one that comes back after a removal goes last.
+ */
+function foldItems(base: readonly DynamicNamedItem[], patches: readonly DynamicPatch[]): Map<string, DynamicNamedItem> {
+    const byKey = new Map<string, DynamicNamedItem>(base.map((item) => [item.key, item]));
+    for (const patch of patches) {
+        for (const change of patch.changes) {
+            if (isRemoval(change)) {
+                byKey.delete(change.key);
+            } else {
+                byKey.set(change.key, change);
+            }
+        }
+    }
+    return byKey;
+}
+
+/**
+ * How the base shows an item and a patch quotes its new value: the item's `[name]`, then its text on
+ * the next line.
+ */
+export function dynamicItemBlock(item: Pick<DynamicNamedItem, "name" | "text">): string {
+    return `[${item.name}]\n${item.text}`;
+}
+
+/** The entry of the patch numbered `ordinal`. Only the first patch after a base carries the guidance. */
+export function renderDynamicPatch(ordinal: number, changes: readonly DynamicChange[]): DynamicEntry {
+    const blocks = changes.map((change) =>
+        isRemoval(change) ? `Removed: [${change.name}]` : `Updated: ${dynamicItemBlock(change)}`,
+    );
+    const body = [`<Update ${ordinal}>`, blocks.join("\n\n"), `</Update ${ordinal}>`].join("\n");
+    return { role: PATCH_ROLE, content: ordinal === 1 ? `${DYNAMIC_UPDATE_GUIDANCE}\n\n${body}` : body };
+}
+
+/** A section with `items` as its base, named afresh, and no patch: the initial composition. */
+export function composeDynamicSection(items: readonly DynamicItem[], render: DynamicRenderer): DynamicSection {
+    const baseItems = distinctItems(items).map(itemNamer(new Map()));
+    return {
+        version: DYNAMIC_SECTION_VERSION,
+        base: { items: baseItems, entries: sentEntries(render(baseItems)) },
+        patches: [],
+        sealed: 0,
+        committedAt: 0,
+    };
+}
+
+/** The section's latest items, with their names: the base with every patch applied, in `foldItems` order. */
+export function latestDynamicItems(section: DynamicSection): DynamicNamedItem[] {
+    return [...foldItems(section.base.items, section.patches).values()].map((item) => ({
+        ...copyItem(item),
+        name: item.name,
+    }));
+}
+
+/**
+ * Whether the base shows each of its items as `dynamicItemBlock` renders it, so the names in a patch
+ * point at base text. A section whose base does not is rebuilt rather than patched.
+ */
+export function dynamicBaseShowsNames(section: DynamicSection): boolean {
+    return section.base.items.every((item) => {
+        const block = dynamicItemBlock(item);
+        return section.base.entries.some((entry) => entry.content.includes(block));
+    });
+}
+
+/**
+ * The changes that turn `latest` into `next`: the items of `next` that are new or differ, in
+ * `next`'s order, then a removal for each item of `latest` that `next` lacks.
+ */
+export function diffDynamicItems(latest: readonly DynamicItem[], next: readonly DynamicItem[]): DynamicChangeInput[] {
+    const before = new Map(latest.map((item) => [item.key, item]));
+    const after = distinctItems(next);
+    const kept = new Set(after.map((item) => item.key));
+    const changes: DynamicChangeInput[] = after.filter((item) => {
+        const previous = before.get(item.key);
+        return !previous || !sameValue(previous, item);
+    });
+    for (const key of before.keys()) {
+        if (!kept.has(key)) {
+            changes.push({ key, removed: true });
+        }
+    }
+    return changes;
+}
+
+/**
+ * The section with `changes` added as one patch. Within the patch the last change to a key wins, and
+ * a change equal to the item's value before the patch is dropped. With nothing left the section comes
+ * back unchanged (the same object), so no empty patch is ever made.
+ *
+ * When the last patch is not sealed and came from the same `requestId`, the changes join it instead,
+ * still compared with the values before it: one request makes one patch, and a change it takes back
+ * leaves no trace. Without a `requestId` every call adds its own patch.
+ *
+ * A key the section named before keeps its name; a new key is named after every earlier one. Patch a
+ * section only while `dynamicBaseShowsNames` holds; `planDynamicSection` rebuilds it otherwise.
+ */
+export function appendDynamicPatch(
+    section: DynamicSection,
+    changes: readonly DynamicChangeInput[],
+    options: { requestId?: string } = {},
+): DynamicSection {
+    const { requestId } = options;
+    const last = section.patches.at(-1);
+    const joining =
+        last !== undefined &&
+        requestId !== undefined &&
+        last.requestId === requestId &&
+        section.patches.length > section.sealed;
+    const kept = joining ? section.patches.slice(0, -1) : section.patches;
+    const current = foldItems(section.base.items, kept);
+    const named = itemNamer(sectionNames(section.base.items, kept));
+    const byKey = new Map<string, DynamicChangeInput>();
+    for (const change of [...(joining ? last.changes : []), ...changes]) {
+        byKey.set(change.key, isRemoval(change) ? { key: change.key, removed: true } : copyItem(change));
+    }
+    const resolved: DynamicChange[] = [];
+    for (const change of byKey.values()) {
+        const value = current.get(change.key);
+        if (isRemoval(change) || isBlank(change.text)) {
+            if (value) {
+                resolved.push({ key: change.key, name: value.name, removed: true });
+            }
+        } else if (!value || !sameValue(value, change)) {
+            resolved.push(named(change));
+        }
+    }
+    if (resolved.length === 0) {
+        return joining ? { ...section, patches: kept } : section;
+    }
+    const ordinal = kept.length + 1;
+    const patch: DynamicPatch = {
+        ordinal,
+        ...(requestId !== undefined ? { requestId } : {}),
+        changes: resolved,
+        entry: renderDynamicPatch(ordinal, resolved),
+    };
+    return { ...section, patches: [...kept, patch] };
+}
+
+/**
+ * Compaction: a new base from the section's latest items, in their order, named afresh, with no
+ * patch. Automatic and requested compaction both run this.
+ *
+ * `current`, the items a composition would take now, gives each latest item the label of the item
+ * with its key; only the labels are taken from it. A label that changed while the text stayed is in
+ * no patch, yet the new names must come from it, as a new composition's would.
+ */
+export function rebuildDynamicSection(
+    section: DynamicSection,
+    render: DynamicRenderer,
+    current?: readonly DynamicItem[],
+): DynamicSection {
+    const labels = new Map(distinctItems(current ?? []).map((item) => [item.key, item.label]));
+    const latest = latestDynamicItems(section).map((item) => ({ ...item, label: labels.get(item.key) ?? item.label }));
+    return composeDynamicSection(latest, render);
+}
+
+/**
+ * Whether the section can be sent again exactly as it was: this version, one base item per key, one
+ * name per key and one key per name, a base `render` reproduces entry for entry, and patches numbered
+ * from 1 whose entries render again.
+ */
+export function verifyDynamicSection(section: DynamicSection, render: DynamicRenderer): boolean {
+    if (section.version !== DYNAMIC_SECTION_VERSION) {
+        return false;
+    }
+    if (!Number.isInteger(section.sealed) || section.sealed < 0 || section.sealed > section.patches.length) {
+        return false;
+    }
+    const names = new Map<string, string>();
+    const used = new Set<string>();
+    const claims = (key: string, name: string) => {
+        const known = names.get(key);
+        if (known !== undefined) {
+            return known === name;
+        }
+        if (!isValidName(name) || used.has(name)) {
+            return false;
+        }
+        names.set(key, name);
+        used.add(name);
+        return true;
+    };
+    for (const item of section.base.items) {
+        if (names.has(item.key) || isBlank(item.text) || !claims(item.key, item.name)) {
+            return false;
+        }
+    }
+    if (!sameEntries(section.base.entries, sentEntries(render(section.base.items)))) {
+        return false;
+    }
+    return section.patches.every(
+        (patch, i) =>
+            patch.ordinal === i + 1 &&
+            patch.changes.length > 0 &&
+            patch.changes.every((change) => claims(change.key, change.name)) &&
+            sameEntries([patch.entry], [renderDynamicPatch(patch.ordinal, patch.changes)]),
+    );
+}
+
+/** The entries the section transmits: the base, then each patch, as new objects. */
+export function dynamicSectionEntries(section: DynamicSection): DynamicEntry[] {
+    return [...section.base.entries, ...section.patches.map((patch) => patch.entry)].map((entry) => ({
+        role: entry.role,
+        content: entry.content,
+    }));
+}
+
+export function estimateDynamicSection(section: DynamicSection): DynamicSectionEstimate {
+    const chars = (entries: readonly DynamicEntry[]) => entries.reduce((sum, entry) => sum + entry.content.length, 0);
+    return {
+        patches: section.patches.length,
+        baseChars: chars(section.base.entries),
+        patchChars: chars(section.patches.map((patch) => patch.entry)),
+    };
+}
+
+/** `overrides` over `DEFAULT_DYNAMIC_SECTION_POLICY`, as non-negative whole numbers. */
+export function resolveDynamicSectionPolicy(overrides?: Partial<DynamicSectionPolicy>): DynamicSectionPolicy {
+    const bound = (value: number | undefined, fallback: number) =>
+        Math.max(0, Math.floor(Number.isFinite(value) ? (value as number) : fallback));
+    return {
+        maxPatches: bound(overrides?.maxPatches, DEFAULT_DYNAMIC_SECTION_POLICY.maxPatches),
+        maxPatchChars: bound(overrides?.maxPatchChars, DEFAULT_DYNAMIC_SECTION_POLICY.maxPatchChars),
+    };
+}
+
+/**
+ * What a send transmits for the section, given the committed section and the items a composition
+ * would take now. A section is never changed here; the caller commits `section` once the reply
+ * succeeded, and a send that fails commits nothing, so planning again starts from the same state.
+ *
+ * Without a reproducible committed section the items compose a new base. Otherwise their difference
+ * from the latest items becomes at most one patch, and a send that changes nothing reuses the
+ * committed section. Compaction follows when the caller asks (`compact`), and, with patches to send,
+ * when the base does not show the names they use, when the assumed cache lifetime passed (`ttlMs` 0:
+ * never), or when they pass the policy.
+ */
+export function planDynamicSection(arg: {
+    committed: DynamicSection | undefined;
+    items: readonly DynamicItem[];
+    render: DynamicRenderer;
+    requestId?: string;
+    /** The send's time (ms), compared with `committed.committedAt`. */
+    now: number;
+    /** How long the provider is assumed to keep its cache (ms); 0: time never counts. */
+    ttlMs: number;
+    policy?: Partial<DynamicSectionPolicy>;
+    compact?: boolean;
+}): DynamicSectionPlan {
+    const { committed, render } = arg;
+    const planned = (
+        action: DynamicSectionPlan["action"],
+        section: DynamicSection,
+        reason?: DynamicRebuildReason,
+    ): DynamicSectionPlan => ({
+        action,
+        ...(reason ? { reason } : {}),
+        section,
+        entries: dynamicSectionEntries(section),
+    });
+    if (!committed) {
+        return planned("compose", composeDynamicSection(arg.items, render), "initial");
+    }
+    if (!verifyDynamicSection(committed, render)) {
+        return planned("compose", composeDynamicSection(arg.items, render), "unreproducible");
+    }
+    const candidate = appendDynamicPatch(committed, diffDynamicItems(latestDynamicItems(committed), arg.items), {
+        requestId: arg.requestId,
+    });
+    const policy = resolveDynamicSectionPolicy(arg.policy);
+    let reason: DynamicRebuildReason | undefined;
+    if (arg.compact) {
+        reason = "compact";
+    } else if (candidate.patches.length > 0) {
+        const estimate = estimateDynamicSection(candidate);
+        if (!dynamicBaseShowsNames(candidate)) {
+            reason = "unnamed";
+        } else if (arg.ttlMs > 0 && Math.max(0, arg.now - committed.committedAt) >= arg.ttlMs) {
+            reason = "expired";
+        } else if (estimate.patches > policy.maxPatches || estimate.patchChars > policy.maxPatchChars) {
+            reason = "patchLimit";
+        }
+    }
+    if (reason) {
+        return planned("rebuild", rebuildDynamicSection(candidate, render, arg.items), reason);
+    }
+    return planned(candidate === committed ? "reuse" : "append", candidate);
+}
+
+function freezeSection(section: DynamicSection): DynamicSection {
+    for (const item of section.base.items) Object.freeze(item);
+    for (const entry of section.base.entries) Object.freeze(entry);
+    Object.freeze(section.base.items);
+    Object.freeze(section.base.entries);
+    Object.freeze(section.base);
+    for (const patch of section.patches) {
+        for (const change of patch.changes) Object.freeze(change);
+        Object.freeze(patch.changes);
+        Object.freeze(patch.entry);
+        Object.freeze(patch);
+    }
+    Object.freeze(section.patches);
+    return Object.freeze(section);
+}
+
+/**
+ * The section as a commit records it: every patch sealed, `committedAt` set, and the whole value
+ * frozen, so nothing planned from it can change it.
+ */
+export function commitDynamicSection(section: DynamicSection, committedAt: number): DynamicSection {
+    return freezeSection({ ...section, sealed: section.patches.length, committedAt });
+}
+
+/** What a committed section belongs to. */
+export type DynamicSectionScope = {
+    chaId: string;
+    chatId: string;
+    epoch: string;
+    modelKey: string;
+};
+
+export interface DynamicSectionStore {
+    get(scope: DynamicSectionScope): DynamicSection | undefined;
+    /** Records `section` through `commitDynamicSection`, at `committedAt` or the store's clock, and returns it. */
+    commit(scope: DynamicSectionScope, section: DynamicSection, committedAt?: number): DynamicSection;
+    invalidateChat(chaId: string, chatId: string): void;
+    clear(): void;
+    size(): number;
+}
+
+const DEFAULT_MAX_SECTIONS = 256;
+
+function scopeStorageKey(scope: DynamicSectionScope): string {
+    return JSON.stringify([scope.chaId, scope.chatId, scope.epoch, scope.modelKey]);
+}
+
+/**
+ * A bounded in-memory store of committed sections, least recently used first out. A restart empties
+ * it, which costs one composition per chat.
+ */
+export function createDynamicSectionStore(
+    options: { maxEntries?: number; now?: () => number } = {},
+): DynamicSectionStore {
+    const maxEntries = Math.max(0, Math.floor(options.maxEntries ?? DEFAULT_MAX_SECTIONS));
+    const now = options.now ?? Date.now;
+    const entries = new Map<string, { chaId: string; chatId: string; section: DynamicSection }>();
+
+    return {
+        get(scope) {
+            const key = scopeStorageKey(scope);
+            const found = entries.get(key);
+            if (!found) return undefined;
+            entries.delete(key);
+            entries.set(key, found);
+            return found.section;
+        },
+        commit(scope, section, committedAt) {
+            const committed = commitDynamicSection(
+                section,
+                committedAt !== undefined && committedAt > 0 ? committedAt : now(),
+            );
+            if (maxEntries === 0) return committed;
+            const key = scopeStorageKey(scope);
+            entries.delete(key);
+            entries.set(key, { chaId: scope.chaId, chatId: scope.chatId, section: committed });
+            while (entries.size > maxEntries) {
+                const oldest = entries.keys().next().value;
+                if (oldest === undefined) break;
+                entries.delete(oldest);
+            }
+            return committed;
+        },
+        invalidateChat(chaId, chatId) {
+            for (const [key, entry] of entries) {
+                if (entry.chaId === chaId && entry.chatId === chatId) {
+                    entries.delete(key);
+                }
+            }
+        },
+        clear() {
+            entries.clear();
+        },
+        size() {
+            return entries.size;
+        },
+    };
+}

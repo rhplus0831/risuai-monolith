@@ -52,6 +52,12 @@ reports and prompt editing.
   `chatLoreOverrideRefusalText`).
 - `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `composeLoreSnapshot`)
   and the process-local snapshot store (`createLoreSnapshotStore`).
+- `server/src/prompt/dynamicSection.ts`: a ledger for the `dynamic` card's Structured Memory and lore text, unused by
+  assembly so far. A section is a base (`composeDynamicSection`) plus one patch per request (`appendDynamicPatch`) with
+  changes against each item's latest value. Both show an item under a `[name]` unique in the section
+  (`dynamicItemBlock`); a base without them is never patched. `planDynamicSection` never changes a committed section.
+  Compaction (`rebuildDynamicSection`) makes a new base from the latest items and current labels. Unlike the lore store,
+  its store keeps rendered text.
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 
@@ -390,7 +396,7 @@ lore.
   `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/{inputHooks,rerollCandidates}.test.ts` for report
   and hook shapes and reroll boundaries.
 - Server:
-  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts server/src/prompt/dynamicSection.test.ts`.
   See [memory](memory.md) for memory jobs.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/lore.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
