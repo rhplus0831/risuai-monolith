@@ -54,10 +54,12 @@ reports and prompt editing.
   and the process-local snapshot store (`createLoreSnapshotStore`).
 - `server/src/prompt/dynamicSection.ts`: a ledger for the `dynamic` card's lore and
   [Structured Memory](structured-memory/read.md#dynamic-section-items), unused by assembly so far. A section is a base
-  (`composeDynamicSection`) plus one patch per request (`appendDynamicPatch`) against each item's latest value. A base
-  that hides its items' `[name]`s (`dynamicItemBlock`) is never patched. `planDynamicSection` leaves the committed
-  section as is. A new base takes the caller's `rebuildItems`, or the latest items (`rebuildDynamicSection`). A
-  `rebuild` reason forces one. Its store keeps rendered text.
+  (`composeDynamicSection`) plus one patch per request (`appendDynamicPatch`). A base that hides its items' `[name]`s is
+  never patched. A new base takes the caller's `rebuildItems`, or the latest items. A `rebuild` reason forces one.
+  `mergeDynamicUpdates` joins owners.
+- `server/src/prompt/loreDynamicItems.ts`: the entries placement moved out of the card, as its items
+  (`planLoreDynamicUpdate`), keyed by an unshared entry id. An off entry stays within the lore budget, or is removed
+  when not `cacheable` or edited. An unscanned or moved one, or placement off, rebuilds.
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 
@@ -396,7 +398,7 @@ lore.
   `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/{inputHooks,rerollCandidates}.test.ts` for report
   and hook shapes and reroll boundaries.
 - Server:
-  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts server/src/prompt/dynamicSection.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore*,chatTemplate,postProcess}.test.ts server/src/prompt/{dynamicSection,loreDynamicItems}.test.ts`.
   See [memory](memory.md) for memory jobs.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/lore.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).

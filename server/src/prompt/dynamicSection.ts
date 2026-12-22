@@ -4,7 +4,7 @@ import type { OpenAIChat } from "../../../shared/openai.ts";
  * The text a template's `dynamic` card sends, kept as a ledger: a base composed from the items in
  * effect at the time, then one patch per request that changed an item, in the order the patches were
  * added. Structured Memory and the lorebook can share one section, each item named by a key unique
- * within it. Assembly does not use the ledger yet.
+ * within it (`mergeDynamicUpdates`). Assembly does not use the ledger yet.
  *
  * A send transmits the base and every earlier patch exactly as before (the same entries, roles,
  * headings, ordinals, whitespace and separators) and adds at most one patch after them. A provider's
@@ -486,6 +486,37 @@ export function resolveDynamicSectionPolicy(overrides?: Partial<DynamicSectionPo
     return {
         maxPatches: bound(overrides?.maxPatches, DEFAULT_DYNAMIC_SECTION_POLICY.maxPatches),
         maxPatchChars: bound(overrides?.maxPatchChars, DEFAULT_DYNAMIC_SECTION_POLICY.maxPatchChars),
+    };
+}
+
+/** What one owner of a shared section, such as Structured Memory or the lorebook, asks of it on one send. */
+export type DynamicOwnerUpdate = {
+    /** The owner's items the section should hold after the send. */
+    items: readonly DynamicItem[];
+    /** The owner's items a new base takes. */
+    rebuildItems: readonly DynamicItem[];
+    /** Why the committed section may not stand. */
+    rebuild?: DynamicRequiredRebuild;
+};
+
+/** The order a report names required rebuilds in when several owners ask for one. */
+const REQUIRED_REBUILDS: readonly DynamicRequiredRebuild[] = ["revoked", "promoted", "budget"];
+
+/**
+ * The owners' updates as one, for `planDynamicSection`: their items in the owners' order, so the
+ * changes of one send make one patch. One owner's required rebuild rebuilds the whole section, from
+ * every owner's `rebuildItems`.
+ */
+export function mergeDynamicUpdates(updates: readonly DynamicOwnerUpdate[]): {
+    items: DynamicItem[];
+    rebuildItems: DynamicItem[];
+    rebuild?: DynamicRequiredRebuild;
+} {
+    const rebuild = REQUIRED_REBUILDS.find((reason) => updates.some((update) => update.rebuild === reason));
+    return {
+        items: updates.flatMap((update) => update.items),
+        rebuildItems: updates.flatMap((update) => update.rebuildItems),
+        ...(rebuild ? { rebuild } : {}),
     };
 }
 

@@ -11,6 +11,7 @@ import {
     dynamicSectionEntries,
     estimateDynamicSection,
     latestDynamicItems,
+    mergeDynamicUpdates,
     planDynamicSection,
     rebuildDynamicSection,
     renderDynamicPatch,
@@ -492,5 +493,26 @@ describe("items a caller only keeps", () => {
         expect(Object.isFrozen(patched.base.items[0].sources)).toBe(true);
         sentDynamicItems(patched)[0].sources = [];
         expect(patched.base.items[0].sources).toEqual(["one"]);
+    });
+});
+
+describe("several owners of one section", () => {
+    const item = (key: string, text: string) => ({ key, label: key, text });
+
+    it("joins the owners' items in their order and names the first required rebuild by its weight", () => {
+        const memory = { items: [item("m", "kept"), item("m2", "new")], rebuildItems: [item("m2", "new")] };
+        const lore = { items: [item("l", "lore")], rebuildItems: [item("l", "lore")] };
+        expect(mergeDynamicUpdates([memory, lore])).toEqual({
+            items: [...memory.items, ...lore.items],
+            rebuildItems: [...memory.rebuildItems, ...lore.rebuildItems],
+        });
+        expect(
+            mergeDynamicUpdates([
+                { ...memory, rebuild: "budget" },
+                { ...lore, rebuild: "revoked" },
+            ]).rebuild,
+        ).toBe("revoked");
+        expect(mergeDynamicUpdates([memory, { ...lore, rebuild: "promoted" }]).rebuild).toBe("promoted");
+        expect(mergeDynamicUpdates([])).toEqual({ items: [], rebuildItems: [] });
     });
 });

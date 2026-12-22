@@ -284,6 +284,8 @@ export type LoreSnapshotPlacement = {
     card: OpenAIChat[];
     /** The slots' entries in `card` that are not active on this send. */
     retained: OpenAIChat[];
+    /** The active system entries taken out of the card, in activation order. `tail` carries their text. */
+    moved: OpenAIChat[];
     /** The entry to send apart from the card; null when nothing in the tail has text. */
     tail: OpenAIChat | null;
     /** This send's slots and tail, to commit once its reply succeeded. */
@@ -369,6 +371,7 @@ export function composeLoreSnapshot(arg: {
     return {
         card,
         retained,
+        moved: moved.map((entry) => entry.chat),
         tail: loreTailEntry(moved.map((entry) => entry.chat.content)),
         next: { slots, tail: moved.map((entry) => entry.text) },
     };

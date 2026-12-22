@@ -728,6 +728,9 @@ export type MemoryDynamicSelection = {
 
 const groupName = (group: "ongoing" | MemoryManifestLane) => `${KEY_PREFIX}${group}`;
 
+/** The group of the items a base shows first, under the ongoing heading, in an entry of their own. */
+export const MEMORY_ONGOING_GROUP = groupName("ongoing");
+
 /** Splits a card's admitted items into the dynamic section's items and the records that stay long-term. */
 export function memoryDynamicSelection({
     admitted,
