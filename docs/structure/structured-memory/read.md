@@ -27,8 +27,8 @@
   timeline details and `rawBuffer` without `lowWaterRatio` or `flowLowWaterCount` eviction); `buildPlacedMemoryCard`,
   `stabilizeLaneOrders`.
 - `server/src/prompt/memory/structured/dynamicItems.ts`: the dynamic part as single records for a section that sends
-  only changes, unused by assembly so far; `pageParts`, `memoryDynamicSelection`, `memoryDynamicRecords`,
-  `planMemoryDynamicUpdate`, `renderMemoryDynamicBase`, `shownMemoryTags`.
+  only changes; `pageParts`, `memoryDynamicSelection`, `memoryDynamicRecords`, `planMemoryDynamicUpdate`,
+  `renderMemoryDynamicBase`, `shownMemoryTags`.
 - `shared/dynamicCompaction.ts`: when that section is compacted; `DynamicCompactionPolicy`,
   `resolveDynamicCompactionPolicy`, `reachedDynamicLimits` ([limits](#dynamic-section-compaction)).
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
@@ -77,9 +77,10 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    no enabled optional frame has room.
 3. The card enters history as `memo: "supaMemory"`. With a template `dynamic` card (`useDynamicSlot`), `longTerm` sits
    in the `memory` card (omitted when empty; `RULE_HEADER` leads the first populated tier), while `midTerm`
-   (`Ongoing details:`) and `volatile` land at the first `dynamic` card (`midTerm → lore tail → volatile`). Without a
-   `memory` card, assembly places an implicit `longTerm` prefix once before history and `dynamic`. See
-   [prompt sections](../chat-pipeline.md#invariants) for `automaticCachePoint`.
+   (`Ongoing details:`) and `volatile` land at the first `dynamic` card as its [section](#dynamic-section-placement), or
+   as they are (`midTerm → lore tail → volatile`) when no section fits. Without a `memory` card, assembly places an
+   implicit `longTerm` prefix once before history and `dynamic`. See [prompt sections](../chat-pipeline.md#invariants)
+   for `automaticCachePoint`.
 4. `selectRawBuffer` retains a contiguous covered suffix before `window.start` up to `rawBufferMaxTokens` while keeping
    `windowTurns` unchanged. Buffered covered entries stay out of `evidence` and yield oldest-first under pressure
    without adding `gapTokens`. `trimHistoryToContext` preserves the window and continue target; only selection's
@@ -162,12 +163,27 @@ spending. `planMemoryDynamicUpdate` compares them with the committed [section](.
   can still be sent. `shownMemoryTags` names the manifest tags a section really shows.
 - A relationship kept by name (a legacy line or a `name` target) is no item while a `never` page has that name, in the
   trash too (`MemoryRecords.trash`). Any other trashed page takes back each name no live page has or holds in a longer
-  one (`pagesMeant`). The card still lists such a line ([limitation](#limitations)).
+  one (`pagesMeant`). The split card leaves it out too (`toldRelationships`).
+
+### Dynamic section placement
+
+Assembly sends the first `dynamic` card's lore and memory as a section: a base, then a numbered patch per send that
+changed something. `planDynamicPlacement` replans it as the prompt settles, always from the one the chat's last
+successful send committed.
+
+- Text sent in front of the card, after hooks and the final recheck, that is not that send's (`DynamicSection.front`)
+  rebuilds the section (`prefixChanged`), so growing history there does every turn. History trimmed behind it does not.
+- History is trimmed first. If the prompt and its tools still do not fit, the section is compacted (`context`), then
+  given up for the card's own parts: before the hooks, and in place after them unless one changed it.
+- The runner commits after a successful send whose final prompt holds every entry in order (`findDynamicEntries`). Else
+  the next send composes a new one, as after a restart, epoch change or chat invalidation. Previews and OOC commit
+  nothing.
+- `requestCompaction` makes the next successful send rebuild (`compact`). No route calls it.
 
 ### Dynamic section compaction
 
 `planDynamicSection` measures the committed section with this send's patch (`measureDynamicSection`, in the main model's
-tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reached. No send calls it yet.
+tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reached.
 
 | Setting         | Reached when                                                                           | Default |
 | --------------- | -------------------------------------------------------------------------------------- | ------: |
@@ -290,11 +306,13 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - Each `laneSplit` mode ignores the other's settings. Switching preserves `laneTargets` and `laneShares` so switching
   back shows the previous values. The reply's `generationInfo.context` holds the report and its `lanes` targets.
   `generationInfo.memory` holds its [receipt](#receipts).
-- The report's `memory.dynamic` sums the final token counts of the `midTerm` and `volatile` parts once each (excluding
-  any lorebook tail), included in `memory.tokens`. It is 0 when `useDynamicSlot` is off or both parts are empty, and
-  absent in older reports or when any placed dynamic memory part was removed or altered. `memory.placement` persists the
-  verified per-reply placement decision (`action`, optional `reason`, `staged`, `midTermIncluded`) for Generation Info
-  in `AlertComp.svelte`. See `buildContextReport` in `server/src/prompt/assemble.ts`.
+- The report's `dynamicSection` gives the section's action, reason and counts, and the replaced one's (`before`).
+- The report's `memory.dynamic` sums the final token counts of the `midTerm` and `volatile` parts, or of the section's
+  memory and the current point, once each (excluding any lore), included in `memory.tokens`. It is 0 when
+  `useDynamicSlot` is off or both parts are empty, and absent in older reports or when any placed dynamic memory part
+  was removed or altered. `memory.placement` persists the verified per-reply placement decision (`action`, optional
+  `reason`, `staged`, `midTermIncluded`) for Generation Info in `AlertComp.svelte`. See `buildContextReport` in
+  `server/src/prompt/assemble.ts`.
 
 ## Coupling
 
@@ -338,6 +356,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
   so tests can distinguish stored and current message positions.
 - `shared/tests/dynamicCompaction.test.ts` covers the limits and inheritance, `dynamicSection.test.ts` the measuring,
   and `jobRequestModelPreflight.test.ts` the main connection's settings.
+- `server/src/tests/placementHarness.ts` runs consecutive sends through assembly on the test's clock, committing each
+  one's placement states.
 - `dynamicItems.test.ts` sends a chat turn by turn through `selectMemory` and a committed section, changing records with
   the writer's and the panel's own edit functions. Give each case a page or fact whose text no other item repeats.
 - `retrieve.test.ts` covers unreadable events and non-object sources. `retrieve.entries.test.ts` and
@@ -379,10 +399,11 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - An ordinary preview runs the start trigger, whose edits can commit, and counts in `statics.messages`. An
   [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat. Decision:
   Structured Memory slice 3c and OOC Session, archive.
+- `automaticCachePoint` marks nothing from the `dynamic` card on, so only automatic prefix caching reuses the section.
 - A selection that fills the memory maximum leaves the dynamic section no room for patches, so each change rebuilds it.
-- The card keeps a legacy relationship line naming a `never` or trashed page, since those names match no line. The
-  dynamic section leaves it out until the page is purged: with no record of the name left, the line counts as any other.
-  A page trashed by a tail deletion takes its names back like one a person trashed, since the record does not say which,
+- Without a `dynamic` card, a relationship kept by the name of a `never` or trashed page stays, since that name matches
+  no page. With one it is left out until the page is purged: with no record of the name left, it counts as any other. A
+  page trashed by a tail deletion takes its names back like one a person trashed, since the record does not say which,
   so a relationship kept by that name is missing until a live page has the name.
 - A record hidden, reworded and shown again between two sends reads as reworded, since no history keeps the hiding: a
   patch gives the new text and the old one stays in front of it until the next rebuild.

@@ -70,7 +70,24 @@ import {
     STRUCTURED_MEMORY_ALGORITHM,
 } from "../../../shared/structuredMemory.ts";
 import type { MemoryControl } from "../jobs/generationJobs.ts";
+import {
+    continuesSection,
+    dynamicFrontHash,
+    type DynamicPlacement,
+    type DynamicSectionOptions,
+    findDynamicEntries,
+    planDynamicPlacement,
+    reportDynamicSection,
+    selectionWithoutTags,
+} from "./dynamicPlacement.ts";
+import type { DynamicSection } from "./dynamicSection.ts";
 import { HypaProcesser } from "./embeddings.ts";
+import {
+    loreDynamicKeys,
+    loreDynamicSelection,
+    type LoreDynamicSelection,
+    retainedLoreDynamicItems,
+} from "./loreDynamicItems.ts";
 import {
     composeLoreSnapshot,
     DEFAULT_LORE_CACHE_TTL_MS,
@@ -115,7 +132,7 @@ import {
     selectHypaV3,
 } from "./memory/hypav3.ts";
 import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
-import { itemTag, stripCardItemTags, type MemoryItemFragment } from "./memory/structured/card.ts";
+import { cardTextTokens, itemTag, stripCardItemTags } from "./memory/structured/card.ts";
 import type { PlacementOptions } from "./memory/structured/placement.ts";
 import type { PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { quietThreads } from "./memory/structured/quietThreads.ts";
@@ -289,7 +306,10 @@ export type AssemblyHost = {
     /** `runImageCaption` describes an image the selected model cannot take. */
     captionImage(dataUrl: string): Promise<string>;
     tokenizer: ChatTokenCounter;
-    /** Lists and estimates this request's tool schemas once, just before the final token recheck. */
+    /**
+     * Lists and estimates this request's tool schemas once, just before the final token recheck, or before
+     * the `editRequest` hooks when the prompt has a dynamic section, which is fitted to them.
+     */
     toolSchemaTokens?: () => Promise<number>;
     /**
      * The messages the reply request's request layer will insert (Request Interception). They are
@@ -309,6 +329,12 @@ export type AssemblyHost = {
      * assumed cache lifetime and the send's time. Absent: no previous snapshot, the default lifetime.
      */
     lorePlacement?: LoreSnapshotOptions;
+    /**
+     * The section the template's first `dynamic` card sends (`dynamicPlacement.ts`): the chat's last
+     * committed one, the compaction policy and the send's time. Absent: the card sends the memory card's
+     * own text and the lore tail.
+     */
+    dynamicSection?: DynamicSectionOptions;
 };
 
 /** The source snapshot is hashed only for an in-job validation or an actual hand-off. */
@@ -418,6 +444,11 @@ export type AssembledPrompt =
            * started; present only when `promptSettings.loreCacheMode: "snapshot"` took effect.
            */
           lorePlacement?: LoreSnapshotNext;
+          /**
+           * The dynamic section the prompt transmits, to commit only after a successful send. Absent when
+           * the prompt has none or no longer holds it as planned, so that the next send composes one.
+           */
+          dynamicSection?: DynamicSection;
       }
     /** The `start` trigger's `stopSending`: the send ends quietly. */
     | { type: "stopped" }
@@ -443,7 +474,9 @@ type LorePlaced = {
     card: OpenAIChat[];
     /** The entries in `card` that are not active on this send (a reused snapshot's). */
     retained: OpenAIChat[];
-    /** The entry that goes to the template's `dynamic` card, if any. */
+    /** The entries of `full` that go to the template's `dynamic` card instead. */
+    moved: OpenAIChat[];
+    /** `moved` as one entry, if any has text: what the `dynamic` card sends when it sends no section. */
     tail: OpenAIChat | null;
     cardTokens: number;
     /** The part of `cardTokens` the `retained` entries take. */
@@ -1646,12 +1679,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     // The texts rendered above are reused: each render spends the job's CBS allowance, so no active
     // entry is parsed twice.
     if (lorePlacement === "split") {
-        const { card, tail } = splitLore(normalActives, unformated.lorebook);
+        const { card, moved, tail } = splitLore(normalActives, unformated.lorebook);
         lorePlaced = {
             mode: "split",
             full: unformated.lorebook,
             card,
             retained: [],
+            moved,
             tail,
             cardTokens: 0,
             retainedTokens: 0,
@@ -1706,6 +1740,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             full: unformated.lorebook,
             card: placed.card,
             retained: placed.retained,
+            moved: placed.moved,
             tail: placed.tail,
             cardTokens: 0,
             retainedTokens: 0,
@@ -1713,6 +1748,43 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             snapshot: { previous, reasons, entries, renderedRetained, next: placed.next, prefix: null },
         };
         unformated.lorebook = placed.card;
+    }
+
+    const dynamicOptions = templateHasDynamicSlot ? host.dynamicSection : undefined;
+    const noLore: OpenAIChat[] = [];
+    let dynamicLore: { moved: OpenAIChat[]; selection: LoreDynamicSelection } | undefined;
+    /** The lorebook's entries for the dynamic section, read again only once other entries leave the card. */
+    const dynamicLoreSelection = (): LoreDynamicSelection => {
+        const moved = lorePlaced?.moved ?? noLore;
+        if (dynamicLore?.moved !== moved) {
+            dynamicLore = {
+                moved,
+                selection: loreDynamicSelection({
+                    applies: lorePlacement !== null,
+                    scanned: lorepmt.scanned,
+                    actives: lorepmt.actives,
+                    placed: normalActives,
+                    rendered: lorePlaced?.full ?? noLore,
+                    moved,
+                }),
+            };
+        }
+        return dynamicLore.selection;
+    };
+    /**
+     * The entries the section keeps while they are off, rendered again on every send like the slots of a
+     * snapshot's card, by section key. A requested compaction drops them, so it renders none.
+     */
+    const keptLore = new Map<string, string>();
+    if (dynamicOptions?.committed && !dynamicOptions.compact) {
+        const kept = retainedLoreDynamicItems(dynamicOptions.committed, dynamicLoreSelection());
+        if (kept.length > 0) {
+            const keys = loreDynamicKeys(lorepmt.scanned);
+            for (const { key } of kept) {
+                const { text } = lorepmt.scanned[keys.indexOf(key)];
+                keptLore.set(key, parse(resolvePosition(text), { chatRef: chatTarget, chara: currentChar }));
+            }
+        }
     }
 
     const descActives = lorepmt.actives.filter(
@@ -2055,7 +2127,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 case "dynamic": {
                     // Its text is counted where it is made: the tail with the `lorebook` card, volatile
-                    // memory by the memory step.
+                    // memory by the memory step, and what a section costs beyond them once it is planned.
                     break;
                 }
             }
@@ -2319,6 +2391,118 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     const structuredMemory = memoryAlgorithm === STRUCTURED_MEMORY_ALGORITHM;
     const memoryConfigured = memoryAlgorithm !== "none";
     let useMemory = memoryConfigured && (chatMemoryEnabled(currentChat, nowChatroom, db) || host.memoryTrim.enabled());
+
+    let structuredSelection: MemorySelected | undefined;
+    /** The card's mid-term part placed at the start of the template's first `dynamic` slot. */
+    let memoryMidTerm: OpenAIChat | null = null;
+    /** The card's volatile part that the prompt takes apart from the history, placed once it is formatted. */
+    let memoryVolatile: OpenAIChat | null = null;
+
+    /**
+     * The section the first `dynamic` card sends in place of `memoryMidTerm`, the lore tail and
+     * `memoryVolatile`; null when those go there themselves.
+     */
+    let dynamicPlacement = null as DynamicPlacement | null;
+    /** What the section and the current point cost beyond the three entries they replace. */
+    let dynamicExtra = 0;
+    /** The prompt did not fit with the section as it was, so this send compacts it. */
+    let dynamicCompact = false;
+    /** The prompt does not fit with any section, so the `dynamic` card sends those three entries. */
+    let dynamicOff = false;
+    const countTextTokens = async (text: string) =>
+        Math.max(0, (await tokenizeChat({ role: "system", content: text })) - chatAdditonalTokens);
+    /**
+     * Plans the section with everything as it is now. `frontChanged`: what stands in front of the `dynamic`
+     * card is not what the last send had there, as far as is known.
+     */
+    const planDynamic = async (frontChanged: boolean): Promise<void> => {
+        dynamicPlacement = null;
+        dynamicExtra = 0;
+        if (!dynamicOptions || dynamicOff) {
+            return;
+        }
+        const selected = structuredSelection;
+        const snapshot = lorePlaced?.snapshot;
+        const cardSlots = snapshot && snapshot.reasons.size === 0 ? (snapshot.previous?.slots ?? []) : [];
+        const planned = await planDynamicPlacement({
+            options: dynamicOptions,
+            requestId: input.generationId,
+            ...(selected?.dynamic
+                ? {
+                      memory: {
+                          selection: selected.dynamic,
+                          maximum: selected.budget.maximum,
+                          hasCard: selected.items.length > 0,
+                      },
+                  }
+                : {}),
+            lore: {
+                selection: dynamicLoreSelection(),
+                budget: lorepmt.budget,
+                cardRetainedTokens: cardSlots
+                    .filter(({ entry }) => snapshot!.renderedRetained.has(entry))
+                    .reduce((sum, { tokens }) => sum + tokens, 0),
+                retained: keptLore,
+            },
+            ...(dynamicCompact ? { rebuild: "context" } : frontChanged ? { rebuild: "prefixChanged" } : {}),
+            tokenizer: { tokenizeChat },
+            countTokens: countTextTokens,
+        });
+        if (planned) {
+            let replaced = lorePlaced?.tailTokens ?? 0;
+            for (const entry of [memoryMidTerm, memoryVolatile]) {
+                replaced += entry ? await cardTextTokens({ tokenizeChat }, entry.content) : 0;
+            }
+            dynamicPlacement = planned;
+            dynamicExtra = planned.tokens - replaced;
+        }
+    };
+    /** Compacts a section that continues the last send's, to make room. False, and nothing changed, when that frees none. */
+    const compactDynamic = async (): Promise<boolean> => {
+        const [placement, extra] = [dynamicPlacement, dynamicExtra];
+        if (!placement || dynamicCompact || !continuesSection(placement)) {
+            return false;
+        }
+        dynamicCompact = true;
+        await planDynamic(false);
+        if (dynamicExtra < extra) {
+            return true;
+        }
+        dynamicCompact = false;
+        [dynamicPlacement, dynamicExtra] = [placement, extra];
+        return false;
+    };
+    /**
+     * One step to make room when the prompt does not fit with the section: compacts it, or gives it up for
+     * the text of the card and the tail, which name no item. False when neither frees anything.
+     */
+    const shrinkDynamic = async (): Promise<boolean> => {
+        if (await compactDynamic()) {
+            return true;
+        }
+        if (!dynamicPlacement || dynamicExtra <= 0) {
+            return false;
+        }
+        dynamicOff = true;
+        await planDynamic(false);
+        return true;
+    };
+    const committedFront = dynamicOptions?.committed?.front;
+    // Unless its range is fixed, history in front of the `dynamic` card grows with every turn.
+    const beforeSection = promptTemplate?.slice(
+        0,
+        promptTemplate.findIndex(({ type }) => type === "dynamic"),
+    );
+    const historyGrowsInFront =
+        committedFront !== undefined &&
+        beforeSection?.some(
+            (card) => card.type === "chat" && (card.rangeEnd === "end" || card.rangeEnd < 0 || card.rangeStart < 0),
+        ) === true;
+    // Structured Memory fits its history to the section once it selected (`settleDynamic`).
+    if (!(useMemory && structuredMemory)) {
+        await planDynamic(historyGrowsInFront);
+        currentTokens += dynamicExtra;
+    }
     if (memoryConfigured && !useMemory && currentTokens > maxContextTokens) {
         // Count the entries the trim below would drop using the same token accounting. Ask only
         // when at least one dropped chat history entry has text or multimodals.
@@ -2331,6 +2515,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         if (chats.slice(historyStart, dropped).some(keptEntry)) {
             useMemory = (await host.memoryTrim.confirm()) === "memory";
             host.fence();
+        }
+        if (useMemory && structuredMemory) {
+            currentTokens -= dynamicExtra;
+            dynamicPlacement = null;
+            dynamicExtra = 0;
         }
     }
     const postTrimDynamicMismatch = dynamicSlotMismatchAlert((useMemory && structuredMemory) || loreCacheConfigured);
@@ -2349,7 +2538,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     let memoryPlacement: PlacementSnapshot | undefined;
-    let structuredSelection: MemorySelected | undefined;
     let memoryCoalesce: ((reason: MemoryCoalesceReason, tokenDelta?: number) => Promise<MemorySelection>) | undefined;
     let memoryRetrim: ((tokenDelta: number) => Promise<MemorySelection>) | undefined;
     let memoryManifestMeta: StructuredMemoryManifestMeta | undefined;
@@ -2358,10 +2546,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let checkedMemoryPrefix = false;
     /** What the Structured Memory step has to say on the reply (`generationInfo.memory`). */
     let memoryReceipt: MemoryReceipt | undefined;
-    /** The card's mid-term part placed at the start of the template's first `dynamic` slot. */
-    let memoryMidTerm: OpenAIChat | null = null;
-    /** The card's volatile part that the prompt takes apart from the history, placed once it is formatted. */
-    let memoryVolatile: OpenAIChat | null = null;
     /** The memory branch that ran, for the report. */
     let memoryRun: MemoryRun | null = null;
     // Transmission order between the single `lorebook` card, the first `memory` card, and the first `chat` card.
@@ -2401,7 +2585,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         return snapshot.reasons.size > 0 && !sameLoreSlots(previous.slots, snapshot.next.slots);
     };
     /** The no-memory trim ledger after the trim loop: its headroom and the entries it would drop next. */
-    let trimLedger: { headroom: number; next: OpenAIChat[] } | null = null;
+    let trimLedger = null as { headroom: number; next: OpenAIChat[] } | null;
+    /** The no-memory trim over the history as built, for the lore and the section as they are now. */
+    let trimPlain: (() => Promise<AssembledPrompt | null>) | undefined;
+    /** The `dynamicExtra` the history is trimmed for. */
+    let trimmedExtra = 0;
+    const loreTokens = () => (lorePlaced ? lorePlaced.cardTokens + lorePlaced.tailTokens : 0);
     /**
      * Counts the card and the tail again after they changed past the first template pass, and moves
      * the `lorebook` section and the trim headroom by the difference. The difference has either sign:
@@ -2486,6 +2675,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         });
         placed.card = next.card;
         placed.retained = next.retained;
+        placed.moved = next.moved;
         placed.tail = next.tail;
         snapshot.next = next.next;
         unformated.lorebook = next.card;
@@ -2927,24 +3117,31 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 const job = host.memoryJob;
                 const sources =
                     job.preview && job.tasks ? null : hypaV3Sources(chats, historyStart, greetingSource, ms);
-                const step = await hypaV3Step(host, {
-                    chats,
-                    currentTokens,
-                    maxContextTokens,
-                    room: {
-                        message: durableMessages,
-                        firstMessageDisabled: currentChat.firstMessageDisabled,
-                        hypaV3Data: currentChat.hypaV3Data,
-                    },
-                    tokenizer: memoryTokenizer,
-                    sources,
-                    historyStart,
-                    sourceGeneration:
-                        greetingSource && greetingSource.generation !== currentChatGeneration
-                            ? undefined
-                            : currentChatGeneration,
-                });
+                const tokensBeside = currentTokens - dynamicExtra;
+                const runStep = () =>
+                    hypaV3Step(host, {
+                        chats,
+                        currentTokens: tokensBeside + dynamicExtra,
+                        maxContextTokens,
+                        room: {
+                            message: durableMessages,
+                            firstMessageDisabled: currentChat.firstMessageDisabled,
+                            hypaV3Data: currentChat.hypaV3Data,
+                        },
+                        tokenizer: memoryTokenizer,
+                        sources,
+                        historyStart,
+                        sourceGeneration:
+                            greetingSource && greetingSource.generation !== currentChatGeneration
+                                ? undefined
+                                : currentChatGeneration,
+                    });
+                let step = await runStep();
                 host.fence();
+                while (step.type === "error" && step.error.startsWith(TOO_MUCH_TOKEN) && (await shrinkDynamic())) {
+                    step = await runStep();
+                    host.fence();
+                }
                 if (step.type === "error") {
                     return { type: "error", error: step.error };
                 }
@@ -2989,25 +3186,41 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         adoptSources(chats, beforeMemory, sourceOf, messageSourceById);
     } else {
         input.stageTimings.stage1Duration = Date.now() - stage1Start;
-        while (currentTokens > maxContextTokens) {
-            if (chats.length <= 1) {
-                return { type: "error", error: TOO_MUCH_TOKEN + "\n\nRequired Tokens: " + currentTokens };
+        const untrimmed = { chats, tokens: currentTokens - dynamicExtra, lore: loreTokens() };
+        trimPlain = async () => {
+            let tokens = untrimmed.tokens + loreTokens() - untrimmed.lore + dynamicExtra;
+            let first = 0;
+            while (tokens > maxContextTokens) {
+                if (untrimmed.chats.length - first <= 1) {
+                    return { type: "error", error: TOO_MUCH_TOKEN + "\n\nRequired Tokens: " + tokens };
+                }
+                tokens -= await tokenizeChat(untrimmed.chats[first]);
+                first++;
             }
-            currentTokens -= await tokenizeChat(chats[0]);
-            chats.splice(0, 1);
-        }
-        // The first kept message's memo, or none (a stale one would outlive the trim).
-        host.setLastMemory(chats[0]?.memo);
-        // Blank entries fold into the preceding slot (or headroom), including those after the last slot.
-        let end = 0;
-        let queued = 0;
-        for (const chat of chats) {
-            if (!sourceOf.get(chat)?.empty && ++queued > TRIM_QUEUE_LENGTH) {
-                break;
+            chats = untrimmed.chats.slice(first);
+            currentTokens = tokens;
+            trimmedExtra = dynamicExtra;
+            // The first kept message's memo, or none (a stale one would outlive the trim).
+            host.setLastMemory(chats[0]?.memo);
+            // Blank entries fold into the preceding slot (or headroom), including those after the last slot.
+            let end = 0;
+            let queued = 0;
+            for (const chat of chats) {
+                if (!sourceOf.get(chat)?.empty && ++queued > TRIM_QUEUE_LENGTH) {
+                    break;
+                }
+                end++;
             }
-            end++;
+            trimLedger = { headroom: maxContextTokens - currentTokens, next: chats.slice(0, end) };
+            return null;
+        };
+        let failed = await trimPlain();
+        while (failed && (await shrinkDynamic())) {
+            failed = await trimPlain();
         }
-        trimLedger = { headroom: maxContextTokens - currentTokens, next: chats.slice(0, end) };
+        if (failed) {
+            return failed;
+        }
     }
     const biases: [string, number][] = db.bias.concat(currentChar.bias).map((v) => [
         parse(v[0].replaceAll("\\n", "\n").replaceAll("\\r", "\r").replaceAll("\\\\", "\\"), {
@@ -3103,6 +3316,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let emittedHistory = false;
     const historySlices = new Map<string, OpenAIChat[]>();
 
+    /** The manifest of a selection that took the step's place, whose trim can open or close the gap. */
+    const manifestOf = (next: MemorySelected): MemorySendManifest => {
+        const meta = memoryManifestMeta!;
+        const gap = next.gapTokens > 0 ? (meta.gap ?? "unasked") : meta.gap === "unasked" ? undefined : meta.gap;
+        return sendManifest(next, { ...meta, gap });
+    };
+
     const applyMemorySelectionUpdate = (next: MemorySelected, resetMemoryEntrySets: boolean) => {
         chats = next.chats;
         currentTokens = next.currentTokens;
@@ -3143,18 +3363,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         memoryVolatile = next.volatile;
         memoryPlacement = next.placement;
         structuredSelection = next;
-        const manifestMeta: StructuredMemoryManifestMeta =
-            next.gapTokens > 0
-                ? { ...memoryManifestMeta!, gap: memoryManifestMeta!.gap ?? "unasked" }
-                : memoryManifestMeta!.gap === "unasked"
-                  ? { ...memoryManifestMeta!, gap: undefined }
-                  : memoryManifestMeta!;
         memoryRun = {
             kind: "structuredMemory",
             coverage: next.coverage,
             budget: next.budget.maximum,
             budgetReduced: next.budget.reduced,
-            manifest: sendManifest(next, manifestMeta),
+            manifest: manifestOf(next),
         };
         rebuildHistoryState();
         historySlices.clear();
@@ -3170,6 +3384,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const run = memoryCoalesce;
         memoryCoalesce = undefined;
         const next = await run(reason, tokenDelta);
+        trimmedExtra = 0;
         host.fence();
         if (next.type === "error") {
             return { type: "error", error: next.error };
@@ -3197,6 +3412,63 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         // may already have emitted cloned/merged memory entries into `formated` (memory-before-lore order).
         applyMemorySelectionUpdate(next, false);
         return null;
+    };
+
+    /** The hash of `entries` in front of the first `dynamic` card, as assembly places them. */
+    const assembledFrontHash = (entries: readonly OpenAIChat[]): string =>
+        dynamicFrontHash(
+            entries.map((entry) => {
+                const content = entry.content.trim();
+                const memory = memoryEntries.has(entry) || entrySections.get(entry) === "memory";
+                return { ...entry, content: memory ? stripCardItemTags(content) : content };
+            }),
+        );
+    /**
+     * Plans the section with everything it depends on settled but the history, and fits the history to it.
+     * Runs before the first history entry is placed; only then can history still leave or come back.
+     */
+    const settleDynamic = async (): Promise<AssembledPrompt | null> => {
+        if (!trimPlain && !structuredSelection) {
+            // HypaV3 selected its summaries with the section counted; the final recheck counts what changed.
+            return null;
+        }
+        // Implicit long-term entries that are not placed yet go right in front of the card.
+        const unplaced = [...implicitPrefix].filter((entry) => !formated.includes(entry));
+        const frontChanged =
+            dynamicAt === null || !committedFront
+                ? historyGrowsInFront
+                : assembledFrontHash([...formated.slice(0, dynamicAt), ...unplaced]) !== committedFront.assembled;
+        const fit = async (): Promise<AssembledPrompt | null> => {
+            if (trimPlain) {
+                const failed = await trimPlain();
+                if (!failed) {
+                    rebuildHistoryState();
+                    historySlices.clear();
+                }
+                return failed;
+            }
+            // Trimming can prune the excerpts of messages it leaves, and with them the section. Each pass
+            // after the first only trims further, so the passes end.
+            for (let pass = 0; pass < 4; pass++) {
+                const delta = dynamicExtra - trimmedExtra;
+                if (delta === 0 || (pass > 0 && delta < 0 && dynamicPlacement)) {
+                    break;
+                }
+                const failed = await applyMemoryRetrim(delta);
+                if (failed) {
+                    return failed;
+                }
+                trimmedExtra += delta;
+                await planDynamic(frontChanged);
+            }
+            return null;
+        };
+        await planDynamic(frontChanged);
+        let failed = await fit();
+        while (failed && (await shrinkDynamic())) {
+            failed = await fit();
+        }
+        return failed;
     };
 
     if (promptTemplate) {
@@ -3254,6 +3526,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     break;
                 }
                 case "chat": {
+                    if (dynamicOptions && !emittedHistory) {
+                        const failed = await settleDynamic();
+                        if (failed) {
+                            return failed;
+                        }
+                    }
                     const { start, end } = chatRange(card);
                     if (start >= end) {
                         break;
@@ -3418,29 +3696,84 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
     }
 
-    if (memoryMidTerm && dynamicAt !== null) {
-        memoryEntries.add(memoryMidTerm);
-        midTermMemoryEntries.add(memoryMidTerm);
-        entrySections.set(memoryMidTerm, "volatile");
-        const at = dynamicAt;
-        formated.splice(at, 0, memoryMidTerm);
-        shiftDynamic(at, 1);
-    }
+    /** Whether the final token check keeps `chat` for its history: a system merge or a hook's copy can carry it too. */
+    const holdsKeptHistory = (chat: OpenAIChat) =>
+        keptHistory.includes(chat) ||
+        provenanceOf(chat)?.sources.some((source) => keptHistorySources.includes(source)) === true;
 
-    if (lorePlaced?.tail && dynamicAt !== null) {
-        // Placed after mid-term memory and before dynamic memory so the dynamic slot order is
-        // mid-term memory -> dynamic lorebook -> dynamic memory. Carries no memory provenance.
-        entrySections.set(lorePlaced.tail, "volatile");
-        const at = dynamicAt;
-        formated.splice(at, 0, lorePlaced.tail);
-        shiftDynamic(at, 1);
+    const assembledFront =
+        dynamicOptions && dynamicAt !== null ? assembledFrontHash(formated.slice(0, dynamicAt)) : undefined;
+    // The card's texts no longer change, and only hooks and the final token check can still change the front.
+    await planDynamic(committedFront !== undefined && assembledFront !== committedFront.assembled);
+    let reserved: { toolSchemaTokens: number; interceptionTokens: number } | undefined;
+    /** Counts what the request layer adds after assembly, apart from the prompt, once. */
+    const countReserved = async () => {
+        if (!reserved) {
+            const toolSchemaTokens = host.toolSchemaTokens ? await host.toolSchemaTokens() : 0;
+            host.fence();
+            let interceptionTokens = 0;
+            for (const chat of host.insertedMessages ?? []) {
+                interceptionTokens += await tokenizeChat(chat);
+            }
+            reserved = { toolSchemaTokens, interceptionTokens };
+        }
+        return reserved;
+    };
+    if (dynamicPlacement) {
+        // A section the final token check could not send is given up here, so that hooks are shown, and can
+        // change, the text that is sent. That check still knows better what they made of the prompt.
+        const { toolSchemaTokens, interceptionTokens } = await countReserved();
+        let fixed = db.maxResponse + toolSchemaTokens + interceptionTokens;
+        for (const chat of formated) {
+            if (!keptEntry(chat) || (chat.removable && !holdsKeptHistory(chat))) continue;
+            fixed += await tokenizeChat(
+                memoryEntries.has(chat) ? { ...chat, content: stripCardItemTags(chat.content) } : chat,
+            );
+        }
+        const fits = () => fixed + (dynamicPlacement?.tokens ?? 0) <= maxContextTokens;
+        let shrunk = true;
+        while (shrunk && !fits()) {
+            shrunk = await shrinkDynamic();
+        }
     }
-
-    if (memoryVolatile && dynamicAt !== null) {
-        memoryEntries.add(memoryVolatile);
-        volatileMemoryEntries.add(memoryVolatile);
-        entrySections.set(memoryVolatile, "volatile");
-        formated.splice(dynamicAt, 0, memoryVolatile);
+    if (trimLedger) {
+        trimLedger.headroom -= dynamicExtra - trimmedExtra;
+    }
+    /**
+     * What the first `dynamic` card sends, in order, with what each entry carries: the section and the current
+     * point, or without a section mid-term memory, the lore tail (no memory provenance) and volatile memory.
+     */
+    const dynamicEntries = (): OpenAIChat[] => {
+        if (!dynamicPlacement) {
+            const own: OpenAIChat[] = [];
+            for (const chat of [memoryMidTerm, lorePlaced?.tail, memoryVolatile]) {
+                if (!chat) continue;
+                own.push(chat);
+                entrySections.set(chat, "volatile");
+                if (chat !== lorePlaced?.tail) {
+                    memoryEntries.add(chat);
+                    (chat === memoryMidTerm ? midTermMemoryEntries : volatileMemoryEntries).add(chat);
+                }
+            }
+            return own;
+        }
+        const { entries, currentPoint } = dynamicPlacement;
+        for (const { chat, memory, ongoing } of entries) {
+            entrySections.set(chat, "volatile");
+            if (memory) {
+                memoryEntries.add(chat);
+                (ongoing ? midTermMemoryEntries : volatileMemoryEntries).add(chat);
+            }
+        }
+        if (currentPoint) {
+            entrySections.set(currentPoint.chat, "volatile");
+            memoryEntries.add(currentPoint.chat);
+            volatileMemoryEntries.add(currentPoint.chat);
+        }
+        return [...entries.map(({ chat }) => chat), ...(currentPoint ? [currentPoint.chat] : [])];
+    };
+    if (dynamicAt !== null) {
+        formated.splice(dynamicAt, 0, ...dynamicEntries());
     }
 
     const beforeEdit = formated.map((chat) => {
@@ -3530,21 +3863,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
 
     // The model never reads the item tags: note the entries that hold each, then count and send without them.
-    const memoryTagHolders = memoryRun?.manifest
-        ? takeItemTags(memoryRun.manifest.items, formated, memoryRun.manifest.itemFragments)
-        : null;
+    const taggedEntries = memoryRun?.manifest ? takeItemTags(memoryRun.manifest, formated) : null;
 
-    const toolSchemaTokens = host.toolSchemaTokens ? await host.toolSchemaTokens() : 0;
-    host.fence();
-    // The request layer inserts these after assembly, so they are counted apart from the prompt.
-    let interceptionTokens = 0;
-    for (const chat of host.insertedMessages ?? []) {
-        interceptionTokens += await tokenizeChat(chat);
-    }
+    const { toolSchemaTokens, interceptionTokens } = await countReserved();
     /** What the request adds to the assembled prompt: the offered schemas and the inserted messages. */
     const reservedTokens = toolSchemaTokens + interceptionTokens;
     // Recount the final prompt and record removals for Structured Memory's gap report.
-    let inputTokens = 0;
     /** Each entry's count in the recheck, before any removal. */
     const recheckTokens = new Map<OpenAIChat, number>();
     const recheckCleared = new Set<OpenAIChat>();
@@ -3557,7 +3881,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         openAIImageAdapter(imageTokenModel(modelinfo, db).format) &&
         formated.some((chat) => chat.role === "system" && chat.multimodals?.some((media) => media.type === "image"));
     const replacement = db.systemRoleReplacement || "user";
-    const leadingDiscount =
+    /** What `reformater` takes off the count of the prompt as it is now (`leadingSystemImageDiscount`). */
+    const newLeadingDiscount = () =>
         rewriteSystemImages && modelinfo.flags.includes(LLMFlags.hasFirstSystemPrompt)
             ? leadingSystemImageDiscount(
                   formated,
@@ -3572,81 +3897,262 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 ? { ...chat, role: replacement }
                 : chat,
         );
-        inputTokens += tokens;
         recheckTokens.set(chat, tokens);
     }
     // Keep the response reservation, the offered schemas, and the messages the request layer
     // inserts free. This also frees HypaV2's legacy response reservation, which earlier counts
     // omit (its last two chats are protected).
     const promptBudget = maxContextTokens - db.maxResponse - reservedTokens;
-    let discount = leadingDiscount?.(false) ?? 0;
-    let recheckUntraced = false;
-    if (inputTokens - discount > promptBudget) {
+    /** The history a pass took out of the prompt, with what it held, and whether the rest fits. */
+    type HistoryCut = {
+        /** The prompt did not fit as it was, so its blank entries go too and are not counted. */
+        needed: boolean;
+        cleared: Map<OpenAIChat, Pick<OpenAIChat, "content" | "multimodals">>;
+        clearedBuffered: OpenAIChat[];
+        inputTokens: number;
+        discount: number;
+        fits: boolean;
+    };
+    /**
+     * Empties removable history entries until the prompt fits: covered buffered entries oldest first, then
+     * uncovered history. `restoreHistory` puts them back, for another pass over another section.
+     */
+    const cutHistory = (): HistoryCut => {
+        const leadingDiscount = newLeadingDiscount();
+        const cut: HistoryCut = {
+            needed: false,
+            cleared: new Map(),
+            clearedBuffered: [],
+            inputTokens: formated.reduce((sum, chat) => sum + recheckTokens.get(chat)!, 0),
+            discount: leadingDiscount?.(false) ?? 0,
+            fits: true,
+        };
+        const over = () => cut.inputTokens - cut.discount > promptBudget;
+        if (!over()) {
+            return cut;
+        }
         // Overlapping ranges can share an entry: clearing it removes every occurrence from the prompt.
         const occurrences = new Map<OpenAIChat, number>();
-        inputTokens = 0;
+        cut.needed = true;
+        cut.inputTokens = 0;
         for (const chat of formated) {
             if (!keptEntry(chat)) continue;
             occurrences.set(chat, (occurrences.get(chat) ?? 0) + 1);
-            inputTokens += recheckTokens.get(chat)!;
+            cut.inputTokens += recheckTokens.get(chat)!;
         }
-        discount = leadingDiscount?.(true) ?? 0;
-        const clearRecheckEntry = (chat: OpenAIChat, isBuffered: boolean) => {
-            const provenance = provenanceOf(chat);
-            // A system merge or an editRequest copy can carry protected history on a different entry.
-            if (
-                keptHistory.includes(chat) ||
-                provenance?.sources.some((source) => keptHistorySources.includes(source))
-            ) {
-                return;
-            }
-            if (!provenance || provenance.untraced) {
-                attributionExact = false;
-                recheckUntraced = true;
-            }
-            recheckCleared.add(chat);
-            if (isBuffered) {
-                recheckClearedBuffered.add(chat);
-            }
-            chat.content = "";
-            delete chat.multimodals;
-            inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
-            discount = leadingDiscount?.(true, chat) ?? 0;
-        };
-        // Yield removable covered buffered entries oldest first before clearing uncovered history.
-        if (bufferedCoveredEntries.size > 0) {
+        cut.discount = leadingDiscount?.(true) ?? 0;
+        for (const buffered of bufferedCoveredEntries.size > 0 ? [true, false] : [false]) {
             for (const chat of formated) {
-                if (inputTokens - discount <= promptBudget) {
-                    break;
+                if (!over()) {
+                    return cut;
                 }
-                if (!chat.removable || !keptEntry(chat) || !bufferedCoveredEntries.has(chat)) {
+                if (
+                    !chat.removable ||
+                    !keptEntry(chat) ||
+                    (buffered && !bufferedCoveredEntries.has(chat)) ||
+                    holdsKeptHistory(chat)
+                ) {
                     continue;
                 }
-                clearRecheckEntry(chat, true);
+                cut.cleared.set(chat, { content: chat.content, multimodals: chat.multimodals });
+                if (bufferedCoveredEntries.has(chat)) {
+                    cut.clearedBuffered.push(chat);
+                }
+                chat.content = "";
+                delete chat.multimodals;
+                cut.inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
+                cut.discount = leadingDiscount?.(true, chat) ?? 0;
             }
         }
-        let pointer = 0;
-        while (inputTokens - discount > promptBudget) {
-            if (pointer >= formated.length) {
-                return {
-                    type: "error",
-                    error:
-                        TOO_MUCH_TOKEN +
-                        "\n\nAt token rechecking. Required Tokens: " +
-                        (inputTokens - discount + reservedTokens + db.maxResponse),
-                };
-            }
-            const chat = formated[pointer++];
-            if (!chat.removable || !keptEntry(chat)) {
-                continue;
-            }
-            clearRecheckEntry(chat, bufferedCoveredEntries.has(chat));
+        cut.fits = !over();
+        return cut;
+    };
+    const restoreHistory = ({ cleared }: HistoryCut) => {
+        for (const [chat, { content, multimodals }] of cleared) {
+            chat.content = content;
+            if (multimodals) chat.multimodals = multimodals;
         }
-        formated = formated.filter((v) => v.content !== "" || (v.multimodals && v.multimodals.length > 0));
-        if (recheckUntraced) {
-            attributionExact = false;
+    };
+
+    // Only the hooks' prompt and this count know what is sent in front of the section, and what room the
+    // tool schemas and the inserted messages leave. The section is still exchanged where it stands, unless a
+    // hook changed it: then the hook's text stays.
+    type StandingDynamic = {
+        entries: OpenAIChat[];
+        /** The current point, wherever a hook moved it. */
+        point?: OpenAIChat;
+        /** A hook changed or removed the current point, which is left at that. */
+        pointChanged: boolean;
+        /** How many entries follow, which tells where a card stands that sends nothing. */
+        following: number;
+    };
+    /** What the `dynamic` card sent as it stands in the prompt; null when a hook changed the section. */
+    let standing: StandingDynamic | null = null;
+    if (dynamicPlacement) {
+        const { plan, currentPoint } = dynamicPlacement;
+        const { held, at } = findDynamicEntries(plan.entries, formated);
+        const point =
+            currentPoint &&
+            findDynamicEntries([{ role: "system", content: currentPoint.chat.content }], formated).held[0];
+        if (plan.entries.length > 0 ? at !== -1 : point || !currentPoint) {
+            standing = {
+                entries: held.flatMap((chat) => chat ?? []),
+                point,
+                pointChanged: currentPoint !== undefined && !point,
+                following: beforeEdit.length - dynamicAt! - plan.entries.length,
+            };
         }
     }
+    /** Where the section starts, or would. */
+    const sectionStart = () => {
+        const { entries, point, following } = standing!;
+        const first = entries[0] ?? point;
+        return first ? formated.indexOf(first) : Math.max(0, formated.length - following);
+    };
+    /** Puts what the `dynamic` card sends as planned now in the place of what stands there. */
+    const exchangeDynamic = async (): Promise<void> => {
+        const { entries, point, pointChanged } = standing!;
+        const next = dynamicEntries();
+        const nextPoint = dynamicPlacement?.currentPoint?.chat;
+        // A current point both have stays the entry it was, or what a hook made of it.
+        const keepsPoint = pointChanged || (point !== undefined && nextPoint !== undefined);
+        const placed = keepsPoint ? next.filter((chat) => chat !== nextPoint) : next;
+        const gone = new Set(point && !keepsPoint ? [...entries, point] : entries);
+        const at = sectionStart();
+        const stays = (chat: OpenAIChat) => !gone.has(chat);
+        const following = formated.slice(at).filter(stays);
+        formated = [...formated.slice(0, at).filter(stays), ...placed, ...following];
+        let freed = 0;
+        for (const chat of gone) {
+            freed += recheckTokens.get(chat)!;
+            recheckTokens.delete(chat);
+            midTermMemoryEntries.delete(chat);
+            volatileMemoryEntries.delete(chat);
+        }
+        if (taggedEntries) {
+            for (const [tag, holders] of takeItemTags(memoryRun!.manifest!, placed)) {
+                taggedEntries.get(tag)!.push(...holders);
+            }
+        }
+        for (const chat of placed) {
+            const tokens = await tokenizeChat(chat);
+            freed -= tokens;
+            recheckTokens.set(chat, tokens);
+        }
+        if (trimLedger) {
+            trimLedger.headroom += freed;
+        }
+        standing = dynamicPlacement
+            ? {
+                  entries: dynamicPlacement.entries.map(({ chat }) => chat),
+                  point: keepsPoint ? point : nextPoint,
+                  pointChanged,
+                  following: following.length,
+              }
+            : null;
+    };
+    /** The hash of what is sent in front of the section, without the history a pass emptied. */
+    const sentFrontHash = () => dynamicFrontHash(formated.slice(0, sectionStart()).filter(keptEntry));
+
+    let cut: HistoryCut;
+    if (standing && committedFront) {
+        const wholeFront = sentFrontHash();
+        cut = cutHistory();
+        const reason = (dynamicPlacement as DynamicPlacement).plan.reason;
+        if (reason === "prefixChanged" && (wholeFront === committedFront.sent || cut.cleared.size > 0)) {
+            // Assembly expected another front than the last send's, and hooks or this count may have undone that.
+            restoreHistory(cut);
+            await planDynamic(false);
+            await exchangeDynamic();
+            cut = cutHistory();
+        }
+        if (continuesSection(dynamicPlacement!) && sentFrontHash() !== committedFront.sent) {
+            // No provider still has what follows a changed front. A front that only this count shortens is
+            // shortened less by a compacted section.
+            restoreHistory(cut);
+            if (wholeFront !== committedFront.sent) {
+                await planDynamic(true);
+                await exchangeDynamic();
+            } else if (await compactDynamic()) {
+                await exchangeDynamic();
+            }
+            cut = cutHistory();
+            const { plan } = dynamicPlacement!;
+            if (plan.reason === "prefixChanged" && sentFrontHash() === committedFront.sent) {
+                // The front is the last send's after all: only the update it had no room for would have changed it.
+                dynamicPlacement = { ...dynamicPlacement!, plan: { ...plan, reason: "context" } };
+            }
+        }
+    } else {
+        cut = cutHistory();
+    }
+    // The card's own text says the current point too, so it cannot stand beside a hook's.
+    while (!cut.fits && standing && (await (standing.pointChanged ? compactDynamic() : shrinkDynamic()))) {
+        restoreHistory(cut);
+        await exchangeDynamic();
+        cut = cutHistory();
+    }
+    let { inputTokens } = cut;
+    const { discount } = cut;
+    if (!cut.fits) {
+        return {
+            type: "error",
+            error:
+                TOO_MUCH_TOKEN +
+                "\n\nAt token rechecking. Required Tokens: " +
+                (inputTokens - discount + reservedTokens + db.maxResponse),
+        };
+    }
+    let recheckUntraced = false;
+    for (const chat of cut.cleared.keys()) {
+        const provenance = provenanceOf(chat);
+        if (!provenance || provenance.untraced) {
+            attributionExact = false;
+            recheckUntraced = true;
+        }
+        recheckCleared.add(chat);
+    }
+    for (const chat of cut.clearedBuffered) {
+        recheckClearedBuffered.add(chat);
+    }
+    const sentFront = standing?.entries.length ? sentFrontHash() : undefined;
+    if (cut.needed) {
+        formated = formated.filter(keptEntry);
+    }
+    /** The dynamic section's entries with memory in the final prompt, and the current point. */
+    const dynamicMemory: OpenAIChat[] = [];
+    let dynamicSection: DynamicSection | undefined;
+    let dynamicReport: ContextReport["dynamicSection"];
+    if (dynamicPlacement) {
+        const { plan, entries, currentPoint, tags, unshownTags, loreTokens } = dynamicPlacement;
+        const { held } = findDynamicEntries(plan.entries, formated);
+        // A hook that changed, moved apart or removed an entry sent another text than the plan's, and a
+        // section is continued only from what was sent.
+        if (sentFront !== undefined) {
+            dynamicSection = { ...plan.section, front: { assembled: assembledFront!, sent: sentFront } };
+        }
+        if (sentFront !== undefined || plan.entries.length === 0) {
+            dynamicReport = await reportDynamicSection(dynamicPlacement, dynamicOptions?.committed, countTextTokens);
+        }
+        for (const [tag, indexes] of tags) {
+            const holders = indexes.flatMap((index) => held[index] ?? []);
+            // A record is there only with everything of it the section shows.
+            if (taggedEntries && holders.length === indexes.length) {
+                taggedEntries.set(tag, [...(taggedEntries.get(tag) ?? []), ...holders]);
+            }
+        }
+        dynamicMemory.push(...entries.flatMap(({ memory }, index) => (memory && held[index]) || []));
+        const point = currentPoint && formated.find(({ content }) => content === currentPoint.chat.content);
+        if (point) {
+            dynamicMemory.push(point);
+        }
+        if (structuredSelection && unshownTags.size > 0) {
+            memoryRun = { ...memoryRun!, manifest: manifestOf(selectionWithoutTags(structuredSelection, unshownTags)) };
+        }
+        addSection("lorebook", loreTokens - (lorePlaced?.tailTokens ?? 0));
+    }
+    const memoryTagHolders =
+        memoryRun?.manifest && taggedEntries ? itemTagHolders(memoryRun.manifest, taggedEntries) : null;
     if (memoryPlacement) {
         const keptFinal = new Set(formated);
         let nextPrefixItems = memoryPlacement.prefixItems;
@@ -3872,8 +4378,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             entrySections,
             midTermMemoryEntries,
             volatileMemoryEntries,
-            memoryMidTermPlaced: memoryMidTerm !== null && dynamicAt !== null,
-            memoryVolatilePlaced: memoryVolatile !== null && dynamicAt !== null,
+            memoryMidTermPlaced: dynamicPlacement
+                ? dynamicPlacement.entries.filter(({ memory, ongoing }) => memory && ongoing).length
+                : Number(memoryMidTerm !== null && dynamicAt !== null),
+            memoryVolatilePlaced: dynamicPlacement
+                ? dynamicPlacement.entries.filter(({ memory, ongoing }) => memory && !ongoing).length +
+                  Number(dynamicPlacement.currentPoint !== undefined)
+                : Number(memoryVolatile !== null && dynamicAt !== null),
+            dynamicLoreTokens: new Map(
+                dynamicPlacement?.entries.map(({ chat, loreTokens }) => [chat.content, loreTokens]),
+            ),
             survivingPrefixCount: memoryPlacement?.prefixItems.length ?? 0,
             lore: lorepmt,
             ...(lorePlaced
@@ -3882,11 +4396,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                           mode: lorePlaced.mode,
                           card: lorePlaced.cardTokens,
                           retained: lorePlaced.retainedTokens,
-                          tail: lorePlaced.tailTokens,
+                          tail: dynamicPlacement ? dynamicPlacement.loreTokens : lorePlaced.tailTokens,
                           ...(loreRebuildReason ? { reason: loreRebuildReason } : {}),
                       },
                   }
                 : {}),
+            ...(dynamicReport ? { dynamicSection: dynamicReport } : {}),
             tokenScope: host.tokenScope,
             historyDigest: assembledDigest,
         }),
@@ -3899,7 +4414,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         ...(memoryReceipt ? { memory: memoryReceipt } : {}),
     };
 
-    const memoryBlock = memoryTagHolders ? heldEntryIndexes(memoryTagHolders, formated) : null;
+    const memoryBlock = memoryTagHolders ? heldEntryIndexes(memoryTagHolders, formated, dynamicMemory) : null;
     return {
         type: "prompt",
         formated,
@@ -3911,6 +4426,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         ...(memoryVectorWarm ? { memoryVectorWarm } : {}),
         ...(memoryPlacement ? { memoryPlacement } : {}),
         ...(nextLoreSnapshot ? { lorePlacement: nextLoreSnapshot } : {}),
+        ...(dynamicSection ? { dynamicSection } : {}),
     };
 }
 
@@ -4235,7 +4751,7 @@ function buildContextReport(arg: {
     marker: OpenAIChat | null;
     trimLedger: { headroom: number; next: readonly OpenAIChat[] } | null;
     memoryRun: MemoryRun | null;
-    /** Each manifest item's entries that held its tag or fragment tags (`takeItemTags`), by item index. */
+    /** Each manifest item's entries that held its tag or fragment tags (`itemTagHolders`), by item index. */
     memoryTagHolders: readonly MemoryItemTagHolders[] | null;
     hadMemoryEntries: boolean;
     /** Each entry's prompt section; `traceEditedEntries` carries it to the entries `editRequest` returned. */
@@ -4244,15 +4760,17 @@ function buildContextReport(arg: {
     midTermMemoryEntries: ReadonlySet<OpenAIChat>;
     /** Traced dynamic/volatile memory entries placed at the end of the `dynamic` slot. */
     volatileMemoryEntries: ReadonlySet<OpenAIChat>;
-    /** Whether Structured Memory's mid-term card part was placed at the `dynamic` slot on this send. */
-    memoryMidTermPlaced: boolean;
-    /** Whether Structured Memory's volatile card part was placed apart from the history on this send. */
-    memoryVolatilePlaced: boolean;
+    /** How many entries of `midTermMemoryEntries` and of `volatileMemoryEntries` assembly placed on this send. */
+    memoryMidTermPlaced: number;
+    memoryVolatilePlaced: number;
+    /** The lorebook's part of a `volatile` memory entry that also holds lore, by its text. */
+    dynamicLoreTokens: ReadonlyMap<string, number>;
     /** Count of `longTerm` prefix items whose tag and untouched prefix entry survived into the final prompt. */
     survivingPrefixCount: number;
     lore: LoreActivation;
     /** How the lore cache setting placed the card-bound entries; absent when it did not take effect. */
     loreCache?: NonNullable<ContextReport["lore"]["cache"]>;
+    dynamicSection?: ContextReport["dynamicSection"];
     tokenScope: string;
     historyDigest: string;
 }): ContextReport {
@@ -4284,9 +4802,11 @@ function buildContextReport(arg: {
                 }
             } else {
                 tracedMemorySurvives = true;
-                const tokens = arg.recheckTokens.get(chat) ?? 0;
+                const volatile = arg.entrySections.get(chat) === "volatile";
+                const loreTokens = volatile ? (arg.dynamicLoreTokens.get(chat.content) ?? 0) : 0;
+                const tokens = (arg.recheckTokens.get(chat) ?? 0) - loreTokens;
                 memoryTokens += tokens;
-                if (arg.entrySections.get(chat) === "volatile") {
+                if (volatile) {
                     memoryDynamicTokens += tokens;
                     if (arg.midTermMemoryEntries.has(chat)) {
                         tracedMidTermCount++;
@@ -4299,8 +4819,8 @@ function buildContextReport(arg: {
         }
     }
     const memoryDynamicConfirmed =
-        tracedMidTermCount === (arg.memoryMidTermPlaced ? 1 : 0) &&
-        tracedVolatileCount === (arg.memoryVolatilePlaced ? 1 : 0) &&
+        tracedMidTermCount === arg.memoryMidTermPlaced &&
+        tracedVolatileCount === arg.memoryVolatilePlaced &&
         !untracedDynamicMemory;
 
     const history = { total: 0, kept: 0, totalUser: 0, keptUser: 0, droppedTokens: 0 };
@@ -4354,6 +4874,7 @@ function buildContextReport(arg: {
             active: arg.lore.actives.length,
             ...(arg.loreCache ? { cache: arg.loreCache } : {}),
         },
+        ...(arg.dynamicSection ? { dynamicSection: arg.dynamicSection } : {}),
         tokenScope: arg.tokenScope,
         historyDigest: arg.historyDigest,
     };
@@ -4527,7 +5048,7 @@ function resolveContextMemoryPlacement(arg: {
     memoryTagHolders: readonly MemoryItemTagHolders[] | null;
     keptFinal: ReadonlySet<OpenAIChat>;
     provenanceOf: (chat: OpenAIChat) => EntryProvenance | null;
-    memoryMidTermPlaced: boolean;
+    memoryMidTermPlaced: number;
     tracedMidTermCount: number;
     untracedDynamicMemory: boolean;
     untracedMemory: boolean;
@@ -4539,9 +5060,7 @@ function resolveContextMemoryPlacement(arg: {
     }
     const midTermIncluded = arg.untracedDynamicMemory
         ? undefined
-        : arg.memoryMidTermPlaced
-          ? arg.tracedMidTermCount === 1
-          : false;
+        : arg.memoryMidTermPlaced > 0 && arg.tracedMidTermCount === arg.memoryMidTermPlaced;
     const withMidTerm = (base: Omit<ContextMemoryPlacement, "midTermIncluded">): ContextMemoryPlacement => ({
         ...base,
         ...(midTermIncluded !== undefined ? { midTermIncluded } : {}),
@@ -4595,66 +5114,66 @@ function resolveContextMemoryPlacement(arg: {
     return withMidTerm({ action: "rebuilt", reason });
 }
 
+/** Every tag of a manifest's items: one per item, or one per fragment of a split item. */
+const manifestTags = ({ items, itemFragments }: Pick<MemorySendManifest, "items" | "itemFragments">): string[] =>
+    items.flatMap((item, index) => {
+        const fragments = itemFragments?.[index];
+        return fragments?.length ? fragments.map(({ tag }) => tag) : [itemTag(item)];
+    });
+
 /**
- * Each item's entries that hold its tag (or per-fragment tags for split items), by item index, with
- * every tag taken out of their text. Tags are read after `editRequest` because they are the only mark
- * its rebuilt entries keep; the model never needs them, so the request goes without.
+ * The entries that hold each of the manifest's tags, by tag, with every tag taken out of their text. Tags
+ * are read after `editRequest` because they are the only mark its rebuilt entries keep; the model never
+ * needs them, so the request goes without.
  */
 function takeItemTags(
-    items: readonly MemoryManifestItem[],
+    manifest: Pick<MemorySendManifest, "items" | "itemFragments">,
     formated: readonly OpenAIChat[],
-    itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[],
-): MemoryItemTagHolders[] {
-    const targets = items.map((item, index) => {
-        const fragments = itemFragments?.[index];
-        if (fragments && fragments.length > 0) {
-            return {
-                kind: "fragments" as const,
-                tags: fragments.map((fragment) => fragment.tag),
-                holder: {
-                    kind: "fragments" as const,
-                    fragments: fragments.map((fragment) => ({
-                        key: fragmentTagKey(fragment.tag),
-                        tag: fragment.tag,
-                        slots: fragment.slots,
-                        entries: [] as OpenAIChat[],
-                    })),
-                },
-            };
-        }
-        const tag = itemTag(item);
-        return {
-            kind: "whole" as const,
-            tags: [tag],
-            holder: { kind: "whole" as const, tag, entries: [] as OpenAIChat[] },
-        };
-    });
+): Map<string, OpenAIChat[]> {
+    const entriesByTag = new Map<string, OpenAIChat[]>(manifestTags(manifest).map((tag) => [tag, []]));
     for (const chat of new Set(formated)) {
         if (!chat.content.includes("[m:")) continue;
-        for (const target of targets) {
-            if (target.kind === "whole") {
-                const tag = target.tags[0];
-                if (chat.content.includes(tag)) {
-                    target.holder.entries.push(chat);
-                    chat.content = chat.content.replaceAll(`${tag} `, "").replaceAll(tag, "");
-                }
-            } else {
-                for (let fragIndex = 0; fragIndex < target.tags.length; fragIndex++) {
-                    const tag = target.tags[fragIndex];
-                    if (chat.content.includes(tag)) {
-                        target.holder.fragments[fragIndex].entries.push(chat);
-                        chat.content = chat.content.replaceAll(`${tag} `, "").replaceAll(tag, "");
-                    }
-                }
+        for (const [tag, entries] of entriesByTag) {
+            if (chat.content.includes(tag)) {
+                entries.push(chat);
+                chat.content = chat.content.replaceAll(`${tag} `, "").replaceAll(tag, "");
             }
         }
     }
-    return targets.map(({ holder }) => holder);
+    return entriesByTag;
 }
 
-/** The indexes of the final entries that held an item's tag or any of its fragment tags. */
-function heldEntryIndexes(holders: readonly MemoryItemTagHolders[], formated: readonly OpenAIChat[]): number[] {
-    const held = new Set<OpenAIChat>();
+/** Each item's entries that held its tag (or per-fragment tags for split items), by item index. */
+function itemTagHolders(
+    { items, itemFragments }: Pick<MemorySendManifest, "items" | "itemFragments">,
+    entriesByTag: ReadonlyMap<string, readonly OpenAIChat[]>,
+): MemoryItemTagHolders[] {
+    const entriesOf = (tag: string) => [...(entriesByTag.get(tag) ?? [])];
+    return items.map((item, index) => {
+        const fragments = itemFragments?.[index];
+        if (!fragments?.length) {
+            const tag = itemTag(item);
+            return { kind: "whole", tag, entries: entriesOf(tag) };
+        }
+        return {
+            kind: "fragments",
+            fragments: fragments.map(({ tag, slots }) => ({
+                key: fragmentTagKey(tag),
+                tag,
+                slots,
+                entries: entriesOf(tag),
+            })),
+        };
+    });
+}
+
+/** The indexes of the final entries that held an item's tag or any of its fragment tags, and of `others`. */
+function heldEntryIndexes(
+    holders: readonly MemoryItemTagHolders[],
+    formated: readonly OpenAIChat[],
+    others: readonly OpenAIChat[],
+): number[] {
+    const held = new Set<OpenAIChat>(others);
     for (const holder of holders) {
         if (holder.kind === "whole") {
             for (const chat of holder.entries) held.add(chat);

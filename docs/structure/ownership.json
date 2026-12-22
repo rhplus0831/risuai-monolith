@@ -264,7 +264,7 @@
     },
     { "match": "server/src/tests/importPngCaps.test.ts", "guide": "characters-modules" },
     {
-      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,promptTail}Harness}.ts",
+      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,placement,promptTail}Harness}.ts",
       "guide": "chat-pipeline"
     },
     {
@@ -718,7 +718,7 @@
     { "match": "shared/{messageSearch,eligibleHistory}.ts", "guide": "chat-pipeline" },
     { "match": "server/src/prompt/inlayImages.ts", "guide": "chat-pipeline" },
     {
-      "match": "server/src/prompt/{lorePlacement,dynamicSection,loreDynamicItems}{,.test}.ts",
+      "match": "server/src/prompt/{{lorePlacement,dynamicSection,loreDynamicItems}{,.test},dynamicPlacement}.ts",
       "guide": "chat-pipeline"
     },
     { "match": "server/src/{routes/ooc.ts,tests/oocRoute.test.ts}", "guide": "ooc-session" },

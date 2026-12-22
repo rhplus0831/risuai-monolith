@@ -1,4 +1,11 @@
 import type { Message } from "./database.ts";
+import {
+    DYNAMIC_COMPACTION_LIMITS,
+    DYNAMIC_REBUILD_REASONS,
+    type DynamicCompactionReason,
+    type DynamicRebuildReason,
+    type DynamicSectionUsage,
+} from "./dynamicCompaction.ts";
 import { eligibleHistory } from "./eligibleHistory.ts";
 import type { HypaV3BudgetReduction } from "./hypaV3Presets.ts";
 import { isValidResourceId } from "./resources.ts";
@@ -172,6 +179,26 @@ export type ContextMemoryPlacement = {
     staged?: boolean;
     /** Whether mid-term memory content survived in the dynamic slot (`false` when none was sent). */
     midTermIncluded?: boolean;
+};
+
+/**
+ * What a send did with the `dynamic` card's section (`server/src/prompt/dynamicSection.ts`):
+ * - `compose`: a first snapshot;
+ * - `reuse`: the last send's section as it was;
+ * - `append`: that section and one more update;
+ * - `rebuild`: compaction, a new snapshot of what is current.
+ */
+export const CONTEXT_DYNAMIC_ACTIONS = ["compose", "reuse", "append", "rebuild"] as const;
+
+/** The `dynamic` card's section as a send transmitted it. The counts are of its texts alone, without message overhead. */
+export type ContextDynamicSection = DynamicSectionUsage & {
+    action: (typeof CONTEXT_DYNAMIC_ACTIONS)[number];
+    /** Why a new snapshot was made; present for `compose` and `rebuild`. */
+    reason?: DynamicRebuildReason;
+    /** Everything of the compaction policy that was reached, when the policy decided. */
+    reached?: readonly DynamicCompactionReason[];
+    /** With `rebuild`: the last successful send's section, which this one replaces. */
+    before?: DynamicSectionUsage;
 };
 
 /** Versioned context accounting stored with a generation; validate stored values with `parseContextReport`. */
@@ -365,15 +392,21 @@ export type ContextReport = {
             /** The part of `card` taken by entries that are not active on this send; 0 for `"split"`. */
             retained: number;
             /**
-             * Tokens of the one entry sent apart from the card (at the template's `dynamic` card) that
-             * holds the other card-bound entries, its wrapper included; 0 when no such entry was sent.
-             * Counted at placement, so it does not follow later `editRequest` hook edits.
+             * Tokens of what is sent apart from the card (at the template's `dynamic` card) for the other
+             * card-bound entries, wrappers included; 0 when nothing was. With a `dynamicSection` this is
+             * the lorebook's share of it, entries it keeps while they are off and earlier versions
+             * included. Counted at placement, so it does not follow later `editRequest` hook edits.
              */
             tail: number;
             /** Why the card was built anew on this send; absent when it was not (`"split"` never sets it). */
             reason?: ContextLoreCacheReason;
         };
     };
+    /**
+     * The `dynamic` card's section. Absent when the send had none: the template has no such card, nothing
+     * went there, or the memory card's own text did.
+     */
+    dynamicSection?: ContextDynamicSection;
     /** tokenizerIdentityKey of the job scope (pluginTokenizer "none"). */
     tokenScope: string;
     /**
@@ -486,6 +519,9 @@ export function parseContextReport(value: unknown): ContextReport | null {
         ) {
             return null;
         }
+    }
+    if (value.dynamicSection !== undefined && !isDynamicSection(value.dynamicSection)) {
+        return null;
     }
     if (value.trim !== undefined) {
         const trim = value.trim;
@@ -601,6 +637,30 @@ export function parseLoreBudgetStop(value: unknown): LoreBudgetStop | null {
         rejectedTokens: value.rejectedTokens as number,
         rejected: rejected.map(({ name, tokens }) => ({ name, tokens })),
     };
+}
+
+const DYNAMIC_USAGE_FIELDS = [
+    "patches",
+    "itemChanges",
+    "baseTokens",
+    "patchTokens",
+    "staleTokens",
+] as const satisfies readonly (keyof DynamicSectionUsage)[];
+
+/** `dynamicSection`: known action and reasons, and every count of the section and of the one it replaced. */
+function isDynamicSection(value: unknown): value is ContextDynamicSection {
+    return (
+        isRecord(value) &&
+        oneOf(CONTEXT_DYNAMIC_ACTIONS, value.action) &&
+        counts(value, DYNAMIC_USAGE_FIELDS) &&
+        (value.action === "compose" || value.action === "rebuild"
+            ? oneOf(DYNAMIC_REBUILD_REASONS, value.reason)
+            : value.reason === undefined) &&
+        (value.reached === undefined ||
+            (Array.isArray(value.reached) &&
+                value.reached.every((reason) => reason === "expired" || oneOf(DYNAMIC_COMPACTION_LIMITS, reason)))) &&
+        (value.before === undefined || (isRecord(value.before) && counts(value.before, DYNAMIC_USAGE_FIELDS)))
+    );
 }
 
 /** `memory.budgetReduced`: a non-empty list of known fields, each at most once, with two counts. */

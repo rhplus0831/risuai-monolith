@@ -42,7 +42,14 @@ const page = (id: string, text: string): DynamicItem => ({ key: `memory:${id}`, 
 const lore = (id: string, text: string): DynamicItem => ({ key: `lore:${id}`, label: id, text, group: "lore" });
 const named = (item: DynamicItem, name = item.label): DynamicNamedItem => ({ ...item, name });
 
-const scope: DynamicSectionScope = { chaId: "c", chatId: "chat", epoch: "e1", modelKey: "m" };
+const scope: DynamicSectionScope = {
+    chaId: "c",
+    chatId: "chat",
+    epoch: "e1",
+    modelKey: "m",
+    fmIndex: -1,
+    settingsFingerprint: "s",
+};
 const TTL = 300_000;
 
 /** A policy whose only automatic compaction is the cache lifetime's, for sends that are about something else. */
@@ -659,6 +666,24 @@ describe("items a caller only keeps", () => {
         expect(JSON.stringify(revoked.section)).not.toContain("Bob");
     });
 
+    it("leave once no cache holds the section, though it never got a patch", async () => {
+        const committed = commitDynamicSection(composeDynamicSection(base, render), 1_000);
+        const quiet = { now: 1_000 + TTL, ttlMs: TTL };
+        const fewer = { rebuildItems: [page("Alice", "A")] };
+        for (const [reason, arg] of [
+            ["expired", quiet],
+            ["prefixChanged", { rebuild: "prefixChanged" as const }],
+        ] as const) {
+            const rebuilt = await plan(committed, { ...arg, ...fewer });
+            expect(rebuilt).toMatchObject({ action: "rebuild", reason });
+            expect(latestDynamicItems(rebuilt.section).map(({ label }) => label)).toEqual(["Alice"]);
+            // A new base would say the same, so there is nothing to rebuild.
+            expect((await plan(committed, { ...arg, rebuildItems: base })).action, reason).toBe("reuse");
+        }
+        const kept = { ...quiet, ...fewer, policy: { ...UNLIMITED, onCacheExpiry: false } };
+        expect((await plan(committed, kept)).action).toBe("reuse");
+    });
+
     it("keep the sources of every version sent, without making a change of them", async () => {
         const from = (text: string, ...sources: string[]): DynamicItem => ({ ...page("Alice", text), sources });
         const committed = commitDynamicSection(composeDynamicSection([from("A", "one")], render), 1_000);
@@ -672,6 +697,77 @@ describe("items a caller only keeps", () => {
         expect(Object.isFrozen(patched.base.items[0].sources)).toBe(true);
         sentDynamicItems(patched)[0].sources = [];
         expect(patched.base.items[0].sources).toEqual(["one"]);
+    });
+});
+
+describe("a send's lease on the store", () => {
+    const section = (text: string) => composeDynamicSection([page("Alice", text)], render);
+    const text = (committed: DynamicSection | undefined) => committed && latestDynamicItems(committed)[0].text;
+
+    it("commits for its own scope alone, or discards what the scope had", () => {
+        const store = createDynamicSectionStore({ now: () => 7_000 });
+        store.lease(scope).commit(section("A"), 1_000);
+        expect(store.get(scope)).toMatchObject({ committedAt: 1_000 });
+        for (const other of [
+            { chaId: "d" },
+            { chatId: "other" },
+            { epoch: "e2" },
+            { modelKey: "n" },
+            { fmIndex: 0 },
+            { settingsFingerprint: "t" },
+        ]) {
+            const lease = store.lease({ ...scope, ...other });
+            expect(lease.committed, Object.keys(other)[0]).toBeUndefined();
+            lease.discard();
+        }
+        const lease = store.lease(scope);
+        expect(text(lease.committed)).toBe("A");
+        lease.commit(section("B"));
+        expect(store.get(scope)).toMatchObject({ committedAt: 7_000 });
+        expect(text(store.get(scope))).toBe("B");
+        store.lease(scope).discard();
+        expect(store.size()).toBe(0);
+    });
+
+    it.each([
+        { end: "invalidateChat" as const, others: "beside" },
+        { end: "clear" as const, others: undefined },
+    ])("ends with $end, so a late reply brings nothing back", ({ end, others }) => {
+        const store = createDynamicSectionStore();
+        const other = { ...scope, chatId: "other" };
+        const [late, beside] = [store.lease(scope), store.lease(other)];
+        store[end](scope.chaId, scope.chatId);
+        late.commit(section("late"));
+        expect(store.size()).toBe(0);
+        store.lease(scope).commit(section("new"));
+        late.commit(section("late"));
+        late.discard();
+        expect(text(store.get(scope))).toBe("new");
+        // Replacing one chat leaves another's send alone.
+        beside.commit(section("beside"));
+        expect(text(store.get(other))).toBe(others);
+    });
+
+    it("carries a request to compact until a send that saw it settles it", () => {
+        const store = createDynamicSectionStore();
+        store.lease(scope).commit(section("A"));
+        const before = store.lease(scope);
+        store.requestCompaction(scope.chaId, scope.chatId);
+        expect(before.compact).toBe(false);
+        before.commit(section("B"));
+        // A preview takes a lease and settles nothing, and another model's send serves the chat as well.
+        expect(store.lease(scope).compact).toBe(true);
+        const seen = store.lease({ ...scope, modelKey: "n" });
+        expect(seen.compact).toBe(true);
+        expect(store.lease({ ...scope, chatId: "other" }).compact).toBe(false);
+        store.requestCompaction(scope.chaId, scope.chatId);
+        seen.commit(section("C"));
+        expect(store.lease(scope).compact).toBe(true);
+        store.lease(scope).commit(section("D"));
+        expect(store.lease(scope).compact).toBe(false);
+        store.requestCompaction(scope.chaId, scope.chatId);
+        store.invalidateChat(scope.chaId, scope.chatId);
+        expect(store.lease(scope).compact).toBe(false);
     });
 });
 

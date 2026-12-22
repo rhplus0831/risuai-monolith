@@ -281,6 +281,9 @@ function addedPatch(before: Sent, after: Sent): string {
     return after.texts.at(-1)!;
 }
 
+/** The card's own text, which a prompt sends in place of the section where only that fits. */
+const cardText = ({ selected: { midTerm, volatile } }: Sent) => `${midTerm?.content}\n${volatile?.content}`;
+
 /** `after` sends exactly what `before` did. */
 function expectUnchanged(before: Sent, after: Sent): void {
     expect(after.plan.action).toBe("reuse");
@@ -761,15 +764,29 @@ describe("text that may not be sent again", () => {
         chat.setPage({ ...chat.page("ben"), contextMode: "never" });
         const hidden = await chat.send();
         expect(hidden.update.rebuild).toBe("revoked");
-        // The card still lists the line, which no visible page's name leaves out.
-        expect(`${hidden.selected.midTerm!.content}`).toContain("SecretOld");
         const next = await chat.send();
         expectUnchanged(hidden, next);
-        for (const { sent, update } of [hidden, next]) {
-            expect(sent).not.toMatch(/SecretOld|Ben|Vale/);
-            expect(JSON.stringify(update)).not.toMatch(/SecretOld|Ben|Vale/);
-            expect(sent).toContain("[Ada: relationship with Cole]\nCole: Visible");
+        for (const result of [hidden, next]) {
+            expect(JSON.stringify([result.sent, result.update, cardText(result)])).not.toMatch(/SecretOld|Ben|Vale/);
+            expect(result.sent).toContain("[Ada: relationship with Cole]\nCole: Visible");
+            expect(cardText(result)).toContain("Ada | relationships: Cole: Visible");
         }
+    });
+
+    it("leaves out what a legacy section said before, however many lines that takes", async () => {
+        const lines = ["Cole: Visible", "(was: Ben: SecretOld", "Cole: SecretOld)", "Dora: Visible too"];
+        const chat = conversation({
+            records: { pages: legacyCast(lines, [character("ben", "Ben", { contextMode: "never" })]) },
+        });
+        const first = await chat.send();
+        expect(`${first.sent}\n${cardText(first)}`).not.toMatch(/SecretOld|Ben|was:/);
+        expect(first.sent).toContain("[Ada: relationship with Cole]\nCole: Visible\n");
+        expect(cardText(first)).toContain("Ada | relationships: Cole: Visible Dora: Visible too");
+        // Nor is it read as a change once the page is no longer selected.
+        chat.state.targets = { ...chat.state.targets, pages: 0 };
+        const next = await chat.send();
+        expect(cardText(next)).not.toContain("Ada");
+        expectUnchanged(first, next);
     });
 
     it("leaves out a legacy relationship once its name becomes a hidden page's", async () => {
@@ -780,7 +797,7 @@ describe("text that may not be sent again", () => {
         chat.state.records.pages = [...chat.state.records.pages, character("ben", "Ben", { contextMode: "never" })];
         const hidden = await chat.send();
         expect(hidden.update.rebuild).toBe("revoked");
-        expect(hidden.sent).not.toContain("SecretOld");
+        expect(`${hidden.sent}\n${cardText(hidden)}`).not.toContain("SecretOld");
         expect(hidden.sent).toContain("Cole: Visible");
     });
 
@@ -803,8 +820,9 @@ describe("text that may not be sent again", () => {
         chat.setPage({ ...chat.page("ben"), contextMode: "never" });
         const hidden = await chat.send();
         expect(hidden.update.rebuild).toBe("revoked");
-        expect(hidden.sent).not.toMatch(/SecretOld|Ben/);
+        expect(`${hidden.sent}\n${cardText(hidden)}`).not.toMatch(/SecretOld|Ben/);
         expect(hidden.sent).toContain("Lantern: Hers");
+        expect(cardText(hidden)).toContain("Lantern: Hers");
         expectUnchanged(hidden, await chat.send());
     });
 
@@ -847,8 +865,9 @@ describe("text that may not be sent again", () => {
             // The writer can give a new page the name; what the old one hid stays hidden.
             chat.state.records.pages = [...chat.state.records.pages, character("ben-2", "Ben", { sections: [] })];
             const renewed = await chat.send();
-            for (const { sent, update } of [patched, compacted, renewed]) {
-                expect(JSON.stringify([sent, update])).not.toMatch(/SecretOld|Ben/);
+            for (const result of [patched, compacted, renewed]) {
+                const { sent, update } = result;
+                expect(JSON.stringify([sent, update, cardText(result)])).not.toMatch(/SecretOld|Ben/);
                 expect(sent).toContain("[Ada: relationship with Cole]\nCole: Visible");
             }
         });
@@ -859,8 +878,9 @@ describe("text that may not be sent again", () => {
             chat.usePageTool({ kind: "trash", pageId: "ben" });
             const second = await chat.send();
             expect(second.update.rebuild).toBe("revoked");
-            expect(second.sent).not.toMatch(/SecretOld|Ben/);
+            expect(`${second.sent}\n${cardText(second)}`).not.toMatch(/SecretOld|Ben/);
             expect(second.sent).toContain("Cole: Visible");
+            expect(cardText(second)).toContain("Cole: Visible");
             expectUnchanged(second, await chat.send());
         });
 
@@ -916,6 +936,7 @@ describe("text that may not be sent again", () => {
             expect(second.update.rebuild).toBe("revoked");
             const relationships = second.plan.section.base.items.filter(({ label }) => /relationship/.test(label));
             expect(relationships.map(({ text }) => text)).toEqual(kept);
+            expect(cardText(second)).toContain(`Ada | relationships: ${kept.join(" ")}\n`);
             expectUnchanged(second, await chat.send());
         });
 

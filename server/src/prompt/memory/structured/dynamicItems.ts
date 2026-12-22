@@ -62,12 +62,13 @@ import {
     shownRelationships,
     shownSections,
 } from "./pages.ts";
+import { currentSectionLines } from "./patches.ts";
 import type { PageReading, PlacedEvent } from "./retrieve.ts";
 
 /**
  * Structured Memory's items in the dynamic section (`dynamicSection.ts`), so that one changed
- * relationship or one new turn adds a line instead of rewriting the card's dynamic part. Assembly
- * still sends the card; nothing here changes what the lanes admit.
+ * relationship or one new turn adds a line instead of rewriting the card's dynamic part. Assembly sends
+ * them in the card's place (`dynamicPlacement.ts`); nothing here changes what the lanes admit.
  *
  * - One item is one record: a relationship, a list entry, a section, a fact, an event, an excerpt, a
  *   thread. Its key names the record by id, never by lane, rank or wording, so an event is one item as
@@ -172,11 +173,11 @@ const holdsLegacyRelationships = (page: MemoryPage, heading: string) =>
     heading === "relationships" && PAGE_SLOT_SCHEMAS[page.type].hasRelationships;
 
 /**
- * A legacy relationships section's lines by the name each gives, whatever page has that name now. A
- * `bare` line gives none, and stands under its own first words.
+ * A legacy relationships section's lines by the name each gives, whatever page has that name now, without
+ * its "(was: ...)" records. A `bare` line gives none, and stands under its own first words.
  */
 const legacyLines = (page: MemoryPage, { body }: Pick<MemorySection, "body">) =>
-    parseLegacyRelationshipLines(body, [], page.id).map(({ target, standing }) => {
+    parseLegacyRelationshipLines(currentSectionLines(body).join("\n"), [], page.id).map(({ target, standing }) => {
         const name = relationshipTargetLabel(target, new Map());
         return {
             key: relationshipTargetKey(target),
@@ -270,14 +271,10 @@ function relationshipPart(
 }
 
 /**
- * Relationships sections from before relationships were records, one item per name they give. A name
- * nothing may tell of (`pagesMeant`) is `hidden` and gives no item.
+ * What legacy relationships sections say under each name they give, and the pages the name means, none
+ * when nothing may tell of it (`pagesMeant`).
  */
-function legacyRelationships(
-    reading: PartReading,
-    page: MemoryPage,
-    sections: readonly MemorySection[],
-): Map<string, LanePart | "hidden"> {
+function legacyNames(reading: PartReading, page: MemoryPage, sections: readonly MemorySection[]) {
     const byName = new Map<string, { name: string; said: { text: string; bare: boolean; section: MemorySection }[] }>();
     for (const section of sections) {
         for (const { key, name, lines } of legacyLines(page, section)) {
@@ -286,12 +283,28 @@ function legacyRelationships(
             byName.set(key, given);
         }
     }
-    return new Map<string, LanePart | "hidden">(
-        [...byName].map(([target, { name, said }]) => {
-            const key = memoryKey("legacyRelationship", page.id, target);
+    return new Map(
+        [...byName].map(([key, { name, said }]) => {
             const bare = said.flatMap((line) => (line.bare ? line.text : []));
             // A bare line's name is its first words, cut anywhere, so the line speaks for itself.
             const meant = pagesMeant(reading, bare.length > 0 ? bare.join(" ") : name);
+            return [key, { name, said, meant }];
+        }),
+    );
+}
+
+/**
+ * Relationships sections from before relationships were records, one item per name they give. A name
+ * nothing may tell of is `hidden` and gives no item.
+ */
+function legacyRelationships(
+    reading: PartReading,
+    page: MemoryPage,
+    sections: readonly MemorySection[],
+): Map<string, LanePart | "hidden"> {
+    return new Map<string, LanePart | "hidden">(
+        [...legacyNames(reading, page, sections)].map(([target, { name, said, meant }]) => {
+            const key = memoryKey("legacyRelationship", page.id, target);
             if (!meant) return [key, "hidden"];
             const label = flattened(name);
             const item: DynamicItem = {
@@ -321,6 +334,36 @@ function legacyRelationships(
             return [key, { slot: "relationships", item }];
         }),
     );
+}
+
+/**
+ * The `relationships` that give an item (`relationshipPart`). A split card lists these alone, so that a
+ * send which gives the section up for the card's own text says nothing the section left out.
+ */
+export const toldRelationships = (
+    reading: PartReading,
+    page: MemoryPage,
+    relationships: readonly MemoryRelationship[],
+): MemoryRelationship[] => relationships.filter((relationship) => relationshipPart(reading, page, relationship));
+
+/**
+ * `toldRelationships` for a page whose relationships are still prose: `sections` with only those lines of
+ * the legacy ones that give an item. The caller has taken their "(was: ...)" records out.
+ */
+export function toldRelationshipLines(
+    reading: PartReading,
+    page: MemoryPage,
+    sections: readonly MemorySection[],
+): MemorySection[] {
+    const legacy = sections.filter(({ heading }) => holdsLegacyRelationships(page, heading));
+    const names = legacyNames(reading, page, legacy);
+    return sections.flatMap((section) => {
+        if (!legacy.includes(section)) return [section];
+        const lines = section.body
+            .split("\n")
+            .filter((body) => legacyLines(page, { body }).some(({ key }) => names.get(key)?.meant));
+        return lines.length === 0 ? [] : [{ ...section, body: lines.join("\n") }];
+    });
 }
 
 function entryPart(reading: PartReading, page: MemoryPage, entry: MemoryPageEntry): LanePart {

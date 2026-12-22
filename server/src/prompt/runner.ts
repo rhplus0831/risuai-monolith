@@ -1,4 +1,4 @@
-import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { chatDynamicCompactionPolicy, chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
 import { continueTurn } from "../../../shared/eligibleHistory.ts";
 import { selectedHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import {
@@ -110,7 +110,7 @@ import {
     loadRunScope,
 } from "../jobs/runSetup.ts";
 import { messages } from "../llm/messages.ts";
-import { assumedCacheTtlMs, resolveJobRequestModel } from "../llm/request.ts";
+import { assumedCacheTtlMs, mainDynamicCompactionPolicy, resolveJobRequestModel } from "../llm/request.ts";
 import { JobRequestError } from "../llm/requests.ts";
 import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { serializeToolSchemas } from "../llm/toolSchemas.ts";
@@ -1618,7 +1618,11 @@ async function runSpeaker(arg: {
             modelKey: placementScope.modelKey,
             fmIndex: historyNow()?.fmIndex ?? -1,
         };
-        // Both placement snapshots share one clock and the main connection's assumed cache lifetime,
+        const dynamicSection = deps.dynamicSections?.lease({
+            ...loreScope,
+            settingsFingerprint: placementScope.settingsFingerprint,
+        });
+        // The placement states share one clock and the main connection's assumed cache lifetime,
         // counted from the reply request's start (`committedAt` below).
         const placementNow = Date.now();
         const cacheTtlMs = assumedCacheTtlMs(requestDb);
@@ -1826,6 +1830,18 @@ async function runSpeaker(arg: {
                     previous: deps.lorePlacement?.get(loreScope),
                     ttlMs: cacheTtlMs,
                     now: placementNow,
+                },
+                // Likewise read by every kind of job and committed by a send alone.
+                dynamicSection: {
+                    committed: dynamicSection?.committed,
+                    compact: dynamicSection?.compact,
+                    ttlMs: cacheTtlMs,
+                    now: placementNow,
+                    policy: (memoryEnabled) =>
+                        mainDynamicCompactionPolicy(
+                            requestDb,
+                            chatDynamicCompactionPolicy(scopeChat(scope), memoryEnabled, db),
+                        ),
                 },
             },
             {
@@ -2180,6 +2196,12 @@ async function runSpeaker(arg: {
         if (replyCommits && deps.lorePlacement && assembled.lorePlacement) {
             // On a reuse too, so the assumed cache lifetime counts from the latest request.
             deps.lorePlacement.commit(loreScope, { ...assembled.lorePlacement, committedAt: replyRequestStartedAt });
+        }
+        if (replyCommits && assembled.dynamicSection) {
+            // On a reuse too, like the lore snapshot. A chat replaced meanwhile takes no commit.
+            dynamicSection?.commit(assembled.dynamicSection, replyRequestStartedAt);
+        } else if (replyCommits) {
+            dynamicSection?.discard();
         }
         if (replyCommits && deps.memoryPlacement && assembled.memoryPlacement) {
             const usage = req.request?.usage?.();

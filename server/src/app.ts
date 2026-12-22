@@ -73,6 +73,7 @@ import { createLlmRequests } from "./llm/requests.ts";
 import { parseAssetClockOffset, parsePasswordSeed } from "./listenConfig.ts";
 import { loadStoredSecrets, mergeCredentials } from "./llm/settings.ts";
 import { createVertexTokenCache } from "./llm/vertexToken.ts";
+import { createDynamicSectionStore } from "./prompt/dynamicSection.ts";
 import { createEmbeddings } from "./prompt/embeddings.ts";
 import { createLoreSnapshotStore } from "./prompt/lorePlacement.ts";
 import type { HypaV3SeparatorLimits } from "./prompt/memory/host.ts";
@@ -770,6 +771,7 @@ export function createServerContext(options: {
     const manualMemoryTasks = memoryTasks !== null && runnerMemoryTasks === memoryTasks;
     const memoryPlacement = createPlacementStore();
     const lorePlacement = createLoreSnapshotStore();
+    const dynamicSections = createDynamicSectionStore();
     const runnerDeps: GenerationRunnerDeps = {
         store: resources,
         kinds: resourceKinds,
@@ -790,6 +792,7 @@ export function createServerContext(options: {
         diagnostics,
         memoryPlacement,
         lorePlacement,
+        dynamicSections,
         ...(options.generationRandom ? { random: options.generationRandom } : {}),
         ...(options.generationEffectClock ? { effectClock: options.generationEffectClock } : {}),
         ...(options.generationHypaV3SeparatorLimits
@@ -804,11 +807,13 @@ export function createServerContext(options: {
     resources.onChatInvalidated((notice) => {
         memoryPlacement.invalidateChat(notice.characterId, notice.id);
         lorePlacement.invalidateChat(notice.characterId, notice.id);
+        dynamicSections.invalidateChat(notice.characterId, notice.id);
     });
     changeFeed.subscribe((event) => {
         if (event.type === "epoch" && event.epoch === resources.epoch()) {
             memoryPlacement.clear();
             lorePlacement.clear();
+            dynamicSections.clear();
         }
     });
     if (memoryTasks) {

@@ -1,18 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { loreBook } from "../../../shared/database.ts";
-import { activateLore } from "../../../shared/lore/activation.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
-import type { MemoryEvent, MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
-import { messageSourceHash } from "../data/memoryStore.ts";
-import { assemblePrompt } from "../prompt/assemble.ts";
-import type { LoreSnapshot } from "../prompt/lorePlacement.ts";
-import type { MemoryHost } from "../prompt/memory/host.ts";
-import type { PlacementPolicy, PlacementSnapshot } from "../prompt/memory/structured/placementState.ts";
-import { contextAssembly, countPromptTokens, type Entry } from "./assembleHarness.ts";
-import { createNodeCbsEvaluator } from "./cbsHost.ts";
-import { memoryRecords } from "./memoryFixtures.ts";
+import type { PlacementPolicy } from "../prompt/memory/structured/placementState.ts";
+import type { Entry } from "./assembleHarness.ts";
+import { charPage, loreEntry, placementHarness, settledEvent } from "./placementHarness.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -24,267 +16,6 @@ const last: PromptItem = { type: "chat", rangeStart: -1, rangeEnd: "end" };
 // Use user role on divider notes so `pushPrompts` keeps lorebook and memory in distinct prompt entries.
 const prefixNote: PromptItem = { type: "plain", role: "user", type2: "normal", text: "{{getvar::season}}" };
 const betweenNote: PromptItem = { type: "plain", role: "user", type2: "normal", text: "{{getvar::mood}}" };
-
-function loreEntry(content: string, fields: Partial<loreBook> = {}): loreBook {
-    return {
-        key: "fog",
-        secondkey: "",
-        comment: "",
-        mode: "normal",
-        alwaysActive: false,
-        selective: false,
-        insertorder: 100,
-        content,
-        ...fields,
-    };
-}
-
-function charPage(
-    id: string,
-    title: string,
-    identity: string,
-    contextMode: MemoryPage["contextMode"] = "auto",
-): MemoryPage {
-    const [base] = memoryRecords([id], "placeholder").pages;
-    return {
-        ...base,
-        type: "character",
-        title,
-        contextMode,
-        sections: [{ ...base.sections[0], heading: "identity", body: identity }],
-        relationships: [],
-        entries: [],
-    };
-}
-
-function settledEvent(
-    id: string,
-    summary: string,
-    messages: readonly Entry[],
-    sourceIds: readonly string[],
-    fields: Partial<MemoryEvent> = {},
-): MemoryEvent {
-    const byId = new Map(
-        messages.map((message, index) => [
-            message.chatId,
-            { message: { ...message, role: message.role ?? "user" }, index },
-        ]),
-    );
-    return {
-        ...memoryRecords([id], summary).events[0],
-        title: id,
-        summary,
-        createdRevision: 1,
-        sources: sourceIds.map((messageId) => {
-            const entry = byId.get(messageId)!;
-            return { messageId, index: entry.index, hash: messageSourceHash(entry.message) };
-        }),
-        ...fields,
-    };
-}
-
-function makeHarness(arg: {
-    template: PromptItem[];
-    lore: loreBook[];
-    pages?: MemoryPage[];
-    events?: MemoryEvent[];
-    threads?: MemoryThread[];
-    messages?: Entry[];
-    policy?: Partial<PlacementPolicy>;
-    ttlMs?: number;
-    maxContext?: number;
-    windowTurns?: number;
-    stage?: string[];
-    aiModel?: string;
-    loreCacheMode?: "off" | "split" | "snapshot";
-    laneSplit?: "auto" | "manual";
-    firstMessageDisabled?: boolean;
-}) {
-    const messages: Entry[] = arg.messages ?? [
-        { chatId: "u1", role: "user", data: "m1" },
-        { chatId: "a1", role: "char", data: "r1" },
-        { chatId: "u2", role: "user", data: "fog" },
-    ];
-    let pages = arg.pages ?? [];
-    let events = arg.events ?? [];
-    let threads = arg.threads ?? [];
-    let stage = arg.stage ?? [];
-    let loreEntries = arg.lore;
-    const ttlMs = arg.ttlMs ?? 300_000;
-    const policy: Partial<PlacementPolicy> = {
-        estimatedCacheTtlMs: ttlMs,
-        prefixFlushItems: 8,
-        prefixFlushTokens: 1200,
-        ...arg.policy,
-    };
-
-    const { host, chat } = contextAssembly({
-        messages,
-        template: arg.template,
-        promptSettings: { loreCacheMode: arg.loreCacheMode ?? "snapshot" },
-        maxContext: arg.maxContext ?? 8000,
-        hypaV3: true,
-        db: {
-            memoryAlgorithmType: "structuredMemory",
-            ...(arg.aiModel ? { aiModel: arg.aiModel } : {}),
-        },
-        embeddings: { db: {}, redact: (text: string) => text } as unknown as MemoryHost["embeddings"],
-    });
-    if (arg.firstMessageDisabled) {
-        chat.firstMessageDisabled = true;
-    }
-    const preset = host.db.hypaV3Presets[0];
-    preset.settings.memoryTokensRatio = 0.4;
-    preset.settings.structured = {
-        ...(preset.settings.structured ?? {}),
-        windowTurns: arg.windowTurns ?? 1,
-        flowKeyLineEvents: 0,
-        laneSplit: arg.laneSplit ?? "manual",
-        ...(arg.laneSplit === "auto"
-            ? {}
-            : {
-                  laneTargets: {
-                      flow: 1200,
-                      pages: 1200,
-                      events: 0,
-                      evidence: 0,
-                      threads: 400,
-                  },
-              }),
-    };
-    chat.scriptstate = { $season: "Fall", $mood: "Calm" };
-    const persona = { id: "p", name: "Ari", icon: "", personaPrompt: "" };
-    chat.bindedPersona = persona.id;
-    host.db.personas = [persona];
-    host.db.characters = [{ ...host.owner, chats: [chat], chatPage: 0 }];
-    host.parse = createNodeCbsEvaluator(host.db, { selectedCharID: 0 }).risuChatParser;
-
-    const vars = new Map<string, string>();
-    host.activateLore = (settings) =>
-        activateLore(
-            {
-                character: { name: host.owner.name, globalLore: loreEntries },
-                chat,
-                moduleLorebooks: [],
-                loreBookDepth: 1,
-                loreBookToken: 1000,
-                userName: persona.name,
-                ...settings,
-            },
-            {
-                findCharacterName: (id) => host.findCharacter(id).name,
-                parseCBS: host.parse,
-                tokenize: host.memory.tokenize,
-                getChatVar: (key) => vars.get(key) ?? "null",
-                setChatVar: (key, value) => void vars.set(key, value),
-                pickHashRand: (seed, text) => seed + text.length,
-                testRegex: (pattern, flags, text) => new RegExp(pattern, flags).test(text),
-            },
-        );
-
-    const baseStructured = host.memoryJob.structuredMemory;
-    let previousLore: LoreSnapshot | undefined;
-    let previousMemory: PlacementSnapshot | undefined;
-    let now = 1_000_000;
-
-    async function sendRaw(
-        lastText: string,
-        opts: {
-            elapsed?: number;
-            loreTtlMs?: number;
-            memoryForceRebuild?: boolean;
-            memoryTtlMs?: number;
-            skipCommit?: boolean;
-            toolSchemaTokens?: number;
-            insertedMessages?: OpenAIChat[];
-        } = {},
-    ) {
-        chat.message.at(-1)!.data = lastText;
-        now += opts.elapsed ?? 1000;
-        host.toolSchemaTokens = opts.toolSchemaTokens !== undefined ? async () => opts.toolSchemaTokens! : undefined;
-        host.insertedMessages = opts.insertedMessages;
-        host.lorePlacement = { previous: previousLore, now, ttlMs: opts.loreTtlMs ?? ttlMs };
-        host.memoryJob.structuredMemory = {
-            ...baseStructured,
-            records: () => ({
-                ...baseStructured.records(),
-                pages,
-                events,
-                threads,
-                stage,
-            }),
-            placement: {
-                previous: previousMemory,
-                now,
-                policy: opts.memoryTtlMs !== undefined ? { ...policy, estimatedCacheTtlMs: opts.memoryTtlMs } : policy,
-                ...(opts.memoryForceRebuild ? { forceRebuild: true } : {}),
-            },
-        };
-        return await assemblePrompt(host, {
-            chatAdditonalTokens: 3,
-            continue: false,
-            generationId: "coord",
-            stageTimings: { stage1Duration: 0, stage2Duration: 0 },
-            stopOverLoreBudget: true,
-        });
-    }
-
-    async function send(
-        lastText: string,
-        opts: {
-            elapsed?: number;
-            loreTtlMs?: number;
-            memoryForceRebuild?: boolean;
-            memoryTtlMs?: number;
-            skipCommit?: boolean;
-            toolSchemaTokens?: number;
-            insertedMessages?: OpenAIChat[];
-        } = {},
-    ) {
-        const result = await sendRaw(lastText, opts);
-        if (result.type !== "prompt") throw new Error(JSON.stringify(result));
-        if (!opts.skipCommit) {
-            if (result.lorePlacement) previousLore = { ...result.lorePlacement, committedAt: now };
-            if (result.memoryPlacement) previousMemory = { ...result.memoryPlacement, committedAt: now };
-        }
-        const report = result.generationInfo.context!;
-        expect(report.input).toBe(await countPromptTokens(host.tokenizer, result.formated));
-        return {
-            report,
-            formated: result.formated,
-            texts: result.formated.map((m) => m.content),
-            loreCache: report.lore.cache,
-            memoryPlacement: report.memory?.placement,
-            memorySnapshot: result.memoryPlacement,
-            loreSnapshot: result.lorePlacement,
-        };
-    }
-
-    return {
-        chat,
-        host,
-        send,
-        sendRaw,
-        setLore(next: loreBook[]) {
-            loreEntries = next;
-        },
-        setPages(next: MemoryPage[]) {
-            pages = next;
-        },
-        setEvents(next: MemoryEvent[]) {
-            events = next;
-        },
-        setThreads(next: MemoryThread[]) {
-            threads = next;
-        },
-        setStage(next: string[]) {
-            stage = next;
-        },
-        setLaneTargets(targets: { flow: number; pages: number; events: number; evidence: number; threads: number }) {
-            preset.settings.structured!.laneTargets = targets;
-        },
-    };
-}
 
 function prefixBeforeDynamic(formated: readonly OpenAIChat[], marker: string): OpenAIChat[] {
     const index = formated.findIndex((entry) => entry.content.includes(marker));
@@ -315,7 +46,7 @@ describe("lorebook and structured memory placement coordination", () => {
             const mist = loreEntry("Mist", { id: "mist" });
             const harbor = charPage("harbor", "Harbor", "Deep port", "always");
 
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 messages,
                 lore: [mist, loreEntry("Cloud", { key: "rain" })],
@@ -368,7 +99,7 @@ describe("lorebook and structured memory placement coordination", () => {
         it("promotes pending longTerm items when a non-system lorebook entry changes cardHash", async () => {
             const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
             const ben = charPage("ben", "Ben", "Harbor pilot", "auto");
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 lore: [loreEntry("Mist"), loreEntry("@@role user\nAsk", { key: "ask" })],
                 pages: [ada],
@@ -386,7 +117,7 @@ describe("lorebook and structured memory placement coordination", () => {
 
         it("keeps longTerm reused on lorebook change when there are no pending items, and keeps lorebook when only longTerm changes", async () => {
             const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 lore: [
                     loreEntry("Tower", { alwaysActive: true, insertorder: 200 }),
@@ -422,7 +153,7 @@ describe("lorebook and structured memory placement coordination", () => {
         it("does not force longTerm rebuild when lorebook rebuilds to identical card bytes within TTL", async () => {
             const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
             const ben = charPage("ben", "Ben", "Harbor pilot", "auto");
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 lore: [loreEntry("Mist")],
                 pages: [ada],
@@ -453,7 +184,7 @@ describe("lorebook and structured memory placement coordination", () => {
             const e2 = settledEvent("e2", "Lantern lit", messages, ["a1"]);
             const e3 = settledEvent("e3", "Bell rang", messages, ["u2"]);
             const e4 = settledEvent("e4", "Gate sealed", messages, ["a2"]);
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 messages,
                 lore: [loreEntry("Mist", { id: "mist" })],
@@ -491,7 +222,7 @@ describe("lorebook and structured memory placement coordination", () => {
             const fit = charPage("ben", "Ben", "Pilot", "auto");
             const oversized = charPage("cora", "Cora", "X".repeat(5000), "auto");
             const invalid = settledEvent("bad", "Changed source", messages, ["u1"]);
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 messages,
                 lore: [loreEntry("Mist", { id: "mist" })],
@@ -530,7 +261,7 @@ describe("lorebook and structured memory placement coordination", () => {
             const e2 = settledEvent("e2", "Lantern lit", messages, ["a1"]);
             const e3 = settledEvent("e3", "Bell rang", messages, ["u2"]);
             const e4 = settledEvent("e4", "Gate sealed", messages, ["a2"]);
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 messages,
                 lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
@@ -566,7 +297,7 @@ describe("lorebook and structured memory placement coordination", () => {
         it("supports implicit longTerm prefix without an explicit memory card", async () => {
             const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
             const ben = charPage("ben", "Ben", "Harbor pilot", "auto");
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, loreCard, beforeLast, dynamic, last],
                 lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
                 pages: [ada],
@@ -599,7 +330,7 @@ describe("lorebook and structured memory placement coordination", () => {
         it("rebuilds trailing lorebook when longTerm changes and preserves front longTerm when only lorebook changes", async () => {
             const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
             const ben = charPage("ben", "Ben", "Harbor pilot", "auto");
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
                 pages: [ada],
@@ -642,7 +373,7 @@ describe("lorebook and structured memory placement coordination", () => {
 
         it("does not force trailing lorebook rebuild when longTerm rebuilds to identical transmitted bytes within TTL", async () => {
             const ada = charPage("ada", "Ada", "Lighthouse keeper", "always");
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
                 pages: [ada],
@@ -670,7 +401,7 @@ describe("lorebook and structured memory placement coordination", () => {
             const e2 = settledEvent("e2", "Lantern lit", messages, ["a1"]);
             const e3 = settledEvent("e3", "Bell rang", messages, ["u2"]);
             const e4 = settledEvent("e4", "Gate sealed", messages, ["a2"]);
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 messages,
                 lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
@@ -717,7 +448,7 @@ describe("lorebook and structured memory placement coordination", () => {
             const e1 = settledEvent("e1", "Dock opened", messages, ["u1"]);
             const e2 = settledEvent("e2", "Lantern lit", messages, ["a1"]);
             const e3 = settledEvent("e3", "Bell rang", messages, ["u2"]);
-            const h = makeHarness({
+            const h = placementHarness({
                 template,
                 messages,
                 lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
@@ -761,7 +492,7 @@ describe("coordination regression checks", () => {
 
     it("sends newly fitting history on the same turn as late reselection", async () => {
         const oldText = "OLD" + "x".repeat(780);
-        const h = makeHarness({
+        const h = placementHarness({
             template: memoryFirst,
             lore: [loreEntry("Mist")],
             pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
@@ -800,7 +531,7 @@ describe("coordination regression checks", () => {
         const pre = charPage("pre", "Pre", "p".repeat(430), "auto");
         const ext = charPage("ext", "Ext", "X".repeat(148), "auto");
         const run = async (policy?: Partial<PlacementPolicy>) => {
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
                 lore: [loreEntry("Mist")],
                 pages: [ada, pre],
@@ -829,7 +560,7 @@ describe("coordination regression checks", () => {
     });
 
     it("keeps both prefixes when a variable only adds discarded trailing whitespace", async () => {
-        const h = makeHarness({
+        const h = placementHarness({
             template: memoryFirst,
             lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
             pages: [ada],
@@ -848,7 +579,7 @@ describe("coordination regression checks", () => {
     });
 
     it("uses the cache break between lore and memory to promote pending memory", async () => {
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last],
             lore: [loreEntry("Mist")],
             pages: [ada],
@@ -867,7 +598,7 @@ describe("coordination regression checks", () => {
 
     it("restores newly fitting history with implicit longTerm placement on the same turn", async () => {
         const oldText = "OLD" + "x".repeat(820);
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, beforeLast, dynamic, last],
             lore: [loreEntry("Mist")],
             pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
@@ -917,7 +648,7 @@ describe("coordination regression checks", () => {
 
     it("re-splices depth-positioned lore entries and updates removable flags after late reselection", async () => {
         const oldText = "OLD" + "x".repeat(820);
-        const h = makeHarness({
+        const h = placementHarness({
             template: memoryFirst,
             lore: [
                 loreEntry("Mist"),
@@ -992,7 +723,7 @@ describe("coordination regression checks", () => {
         const oldText = "OLD" + "x".repeat(710);
         const small = charPage("small", "Sam", "S".repeat(100), "auto");
         const big = charPage("big", "Bea", "B".repeat(200), "auto");
-        const h = makeHarness({
+        const h = placementHarness({
             template: memoryFirst,
             lore: [loreEntry("Mist")],
             pages: [ada, small],
@@ -1055,7 +786,7 @@ describe("coordination regression checks", () => {
         const ext = charPage("ext", "Ext", "X".repeat(155), "auto");
 
         const setup = async (policy?: Partial<PlacementPolicy>) => {
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
                 lore: [loreEntry("Mist")],
                 pages: [ada, pre],
@@ -1114,7 +845,7 @@ describe("coordination regression checks", () => {
     });
 
     it("keeps lorebook and longTerm reused in loreFirst order when a user prefix only changes outer whitespace", async () => {
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
             lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
             pages: [ada],
@@ -1146,7 +877,7 @@ describe("coordination regression checks", () => {
             text: "{{getvar::season}}",
         };
         const cora = charPage("cora", "Cora", "Dock pilot", "auto");
-        const h = makeHarness({
+        const h = placementHarness({
             template: [sysPrefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
             aiModel: "claude-3-5-sonnet",
             lore: [loreEntry("Mist")],
@@ -1212,7 +943,7 @@ describe("coordination regression checks", () => {
             type2: "normal",
             text: "{{getvar::mood}}",
         };
-        const h = makeHarness({
+        const h = placementHarness({
             template: [sysPrefixA, sysPrefixB, memoryCard, loreCard, beforeLast, dynamic, last],
             aiModel: "gpt-4o",
             lore: [loreEntry("Mist"), loreEntry("Cloud", { key: "rain" })],
@@ -1254,7 +985,7 @@ describe("coordination regression checks", () => {
 
     it("keeps memory reused on intervening prompt change when no pending item can be promoted", async () => {
         const template = [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last];
-        const h = makeHarness({
+        const h = placementHarness({
             template,
             lore: [loreEntry("Mist")],
             pages: [ada],
@@ -1288,7 +1019,7 @@ describe("coordination regression checks", () => {
         // Pending page smaller than maxOptionalTokens yet squeezed out by remaining card budget also stays reused.
         const pre = charPage("pre", "Pre", "P".repeat(380), "auto");
         const squeezed = charPage("sq", "Squeezed", "Q".repeat(185), "auto");
-        const tight = makeHarness({
+        const tight = placementHarness({
             template,
             lore: [loreEntry("Mist")],
             pages: [ada, pre],
@@ -1313,7 +1044,7 @@ describe("coordination regression checks", () => {
     });
 
     it("keeps lorebook and memory reused when an intervening prompt only adds discarded trailing whitespace", async () => {
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last],
             lore: [loreEntry("Mist")],
             pages: [ada],
@@ -1339,7 +1070,7 @@ describe("coordination regression checks", () => {
     it.each(["off", "split"] as const)(
         "does not promote pending memory on intervening prompt change when loreCacheMode is %s",
         async (loreCacheMode) => {
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, loreCard, betweenNote, memoryCard, beforeLast, dynamic, last],
                 loreCacheMode,
                 lore: [loreEntry("Mist")],
@@ -1368,7 +1099,7 @@ describe("coordination regression checks", () => {
     );
 
     it("does not promote pending memory on intervening prompt change with implicit longTerm placement", async () => {
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, betweenNote, beforeLast, dynamic, last],
             lore: [loreEntry("Mist")],
             pages: [ada],
@@ -1394,7 +1125,7 @@ describe("coordination regression checks", () => {
     });
 
     it("skips late coalesce at memory card after history was emitted while keeping history and report consistent", async () => {
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, beforeLast, betweenNote, memoryCard, dynamic, last],
             lore: [loreEntry("Mist")],
             pages: [ada],
@@ -1428,7 +1159,7 @@ describe("coordination regression checks", () => {
 
     it("preserves pre-chat coalescing and own memory rebuilds when chat precedes memory", async () => {
         const cora = charPage("cora", "Cora", "Dock pilot", "auto");
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, beforeLast, memoryCard, dynamic, last],
             lore: [loreEntry("Mist", { id: "mist" })],
             pages: [ada],
@@ -1497,7 +1228,7 @@ describe("released lore budget during memory reselection", () => {
     ] as const) {
         it(`restores newly fitting history immediately with ${order}`, async () => {
             const oldText = "OLD" + "x".repeat(780);
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, ...cards, beforeLast, dynamic, last],
                 lore: [loreEntry("M".repeat(300)), loreEntry("@@role user\nAsk", { key: "ask" })],
                 pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
@@ -1541,7 +1272,7 @@ describe("released lore budget during memory reselection", () => {
 
     it("restores newly fitting history immediately with implicit longTerm and a new user-role lore entry", async () => {
         const oldText = "OLD" + "x".repeat(780);
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, beforeLast, dynamic, last],
             lore: [loreEntry("M".repeat(300)), loreEntry("@@role user\nAsk", { key: "ask" })],
             pages: [ada, charPage("x", "Jack", "J".repeat(225), "auto")],
@@ -1591,7 +1322,7 @@ describe("released lore budget during memory reselection", () => {
                 const protectedText = protectedOnly
                     ? "protected-" + "z".repeat(520)
                     : "protected-turn-" + "p".repeat(430);
-                const h = makeHarness({
+                const h = placementHarness({
                     template: [prefixNote, ...cards, beforeLast, dynamic, last],
                     lore: [
                         loreEntry("Mist", { alwaysActive: true }),
@@ -1649,7 +1380,7 @@ describe("released lore budget during memory reselection", () => {
         const growEntries = Array.from({ length: 25 }, (_, i) =>
             loreEntry(`G${i}`, { key: "grow", id: `grow-${i}`, insertorder: 100 - i }),
         );
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, memoryCard, loreCard, beforeLast, dynamic, last],
             lore: [
                 loreEntry("Mist", { alwaysActive: true }),
@@ -1718,7 +1449,7 @@ describe("released lore budget during memory reselection", () => {
         const growEntries = Array.from({ length: 25 }, (_, i) =>
             loreEntry(`G${i}`, { key: "grow", id: `grow-${i}`, insertorder: 100 - i }),
         );
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
             lore: [
                 loreEntry("Mist", { alwaysActive: true }),
@@ -1758,7 +1489,7 @@ describe("released lore budget during memory reselection", () => {
         const growEntries = Array.from({ length: 25 }, (_, i) =>
             loreEntry(`G${i}`, { key: "grow", id: `grow-${i}`, insertorder: 100 - i }),
         );
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, memoryCard, loreCard, beforeLast, dynamic, last],
             lore: [
                 loreEntry("Mist", { alwaysActive: true }),
@@ -1803,7 +1534,7 @@ describe("released lore budget during memory reselection", () => {
         const growEntries = Array.from({ length: 25 }, (_, i) =>
             loreEntry(`G${i}`, { key: "grow", id: `grow-${i}`, insertorder: 100 - i }),
         );
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, memoryCard, loreCard, beforeLast, dynamic, last],
             lore: [
                 loreEntry("Mist", { alwaysActive: true }),
@@ -1847,7 +1578,7 @@ describe("oversized pending candidates across loreCacheMode", () => {
         it(`keeps longTerm reused without admitting an over-budget auto character in loreCacheMode=${loreCacheMode}`, async () => {
             const huge = charPage("huge", "Colossus", "x".repeat(5000), "auto");
             const affordableFlush = charPage("ben", "Ben", "H".repeat(900), "auto");
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, loreCard, memoryCard, beforeLast, dynamic, last],
                 lore: [loreEntry("Mist")],
                 pages: [ada],
@@ -1886,7 +1617,7 @@ describe("prefix change with a long protected message", () => {
     ] as const) {
         it(`releases both retained items before rejecting a send with ${order}`, async () => {
             const oldText = "OLD" + "o".repeat(100);
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, ...cards, beforeLast, dynamic, last],
                 lore: [loreEntry("M".repeat(300))],
                 pages: [
@@ -1932,7 +1663,7 @@ describe("prefix change with a long protected message", () => {
 
         it(`keeps snapshots intact and rejects without resetting when prefix is unchanged (${order})`, async () => {
             const oldText = "OLD" + "o".repeat(100);
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, ...cards, beforeLast, dynamic, last],
                 lore: [loreEntry("M".repeat(300))],
                 pages: [
@@ -1966,7 +1697,7 @@ describe("prefix change with a long protected message", () => {
 
         it(`enforces overflow, required cap, and single-pass side effects on prefix change (${order})`, async () => {
             const oldText = "OLD" + "o".repeat(100);
-            const h = makeHarness({
+            const h = placementHarness({
                 template: [prefixNote, ...cards, beforeLast, dynamic, last],
                 lore: [loreEntry("M".repeat(300))],
                 pages: [
@@ -2034,7 +1765,7 @@ describe("prefix change with a long protected message", () => {
 
     it("releases both retained items before rejecting a send with implicit longTerm memory", async () => {
         const oldText = "OLD" + "o".repeat(100);
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, loreCard, beforeLast, dynamic, last],
             lore: [loreEntry("M".repeat(300))],
             pages: [
@@ -2078,7 +1809,7 @@ describe("prefix change with a long protected message", () => {
 
     it("prunes duplicated volatile evidence excerpts when lore shrinkage restores a trimmed raw message", async () => {
         const u1Text = "lantern harbor signal " + "w".repeat(600);
-        const h = makeHarness({
+        const h = placementHarness({
             template: [prefixNote, memoryCard, betweenNote, loreCard, beforeLast, dynamic, last],
             lore: [loreEntry("L".repeat(800))],
             pages: [charPage("ada", "Ada", "Lighthouse keeper", "always")],
@@ -2112,7 +1843,7 @@ describe("prefix change with a long protected message", () => {
 
     it("keeps a stable precedingPrefixHash before an explicit memory card across empty-to-populated memory transitions", async () => {
         const trailingStatic: PromptItem = { type: "plain", role: "system", type2: "normal", text: "System header   " };
-        const h = makeHarness({
+        const h = placementHarness({
             template: [loreCard, trailingStatic, memoryCard, beforeLast, dynamic, last],
             lore: [loreEntry("Coastal fog rolls in.")],
             pages: [],

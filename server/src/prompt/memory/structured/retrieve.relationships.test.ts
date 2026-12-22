@@ -356,4 +356,44 @@ describe("structured character relationships retrieval", () => {
         expect(adaLine).toContain("Town guard: Neutral");
         expect(adaLine).not.toContain("Old rivalry");
     });
+
+    it("leaves out what a hidden page's name was given for under split placement alone", async () => {
+        const [veiled, ada] = [page("veiled", { title: "Veiled", contextMode: "never" }), page("ada")];
+        const legacy = (id: string, body: string, fields: Partial<MemoryPage> = {}) =>
+            page(id, { title: id, sections: [section("relationships", body)], ...fields });
+        const pages = [
+            veiled,
+            { ...ada, relationships: [rel("r1", { kind: "name", name: "Veiled" }, "Fears it")] },
+            legacy("ben", "- Veiled: Hunts it\n- Oren: Rival"),
+            legacy("cole", "Veiled: Serves it", { contextMode: "always" }),
+        ];
+        const settings = pageSettings();
+        const [split, whole] = await Promise.all(
+            [true, false].map((useDynamicSlot) =>
+                retrieveLanes(harness().host, {
+                    events: [],
+                    threads: [],
+                    pages,
+                    entries: [entry("m1", "Veiled and Oren pass.")],
+                    window: { start: 0, dropped: new Set() },
+                    stage: ["ada", "ben"],
+                    settings,
+                    targets: settings.laneTargets,
+                    useDynamicSlot,
+                }),
+            ),
+        );
+        const lines = (result: typeof split) => [...items(result, "required"), ...items(result, "pages")];
+        expect(lines(whole).map(({ line }) => line)).toEqual([
+            "[m:cole] cole | relationships: Veiled: Serves it",
+            "[m:ada] ada | relationships: - Veiled: Fears it",
+            "[m:ben] ben | relationships: - Veiled: Hunts it - Oren: Rival",
+        ]);
+        expect(lines(split).map(({ line }) => line)).toEqual(["[m:ben] ben | relationships: - Oren: Rival"]);
+        expect(split.excluded.filter(({ id }) => id !== "veiled")).toEqual([
+            { id: "cole", kind: "page", lane: "required", reason: "never" },
+            { id: "ada", kind: "page", lane: "pages", reason: "never" },
+        ]);
+        expect(whole.excluded.map(({ id }) => id)).toEqual(["veiled"]);
+    });
 });

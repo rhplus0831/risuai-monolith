@@ -1254,6 +1254,16 @@ it("counts saved scene requiredTokens with split character tiers when the active
     );
     const splitBudget = (await answer(await s.request(route))) as { sceneBudget: { requiredTokens: number } };
     expect(splitBudget.sceneBudget.requiredTokens).toBeGreaterThan(combinedBudget.sceneBudget.requiredTokens);
+
+    // A send leaves out a relationship with a page in the trash, so it costs nothing here either.
+    const line = { ...multiTierChar.sections[0], heading: "relationships", body: "Ben: Trusts him" };
+    const related = { ...multiTierChar, sections: [...multiTierChar.sections, line] };
+    const ben = { ...page("ben", "Pilot"), title: "Ben" };
+    s.write({ pages: [related, ben] });
+    const named = (await answer(await s.request(route))) as typeof splitBudget;
+    expect(named.sceneBudget.requiredTokens).toBeGreaterThan(splitBudget.sceneBudget.requiredTokens);
+    s.write({ pages: [{ ...ben, trashedAt: 1 }] });
+    expect(await answer(await s.request(route))).toMatchObject({ sceneBudget: splitBudget.sceneBudget });
 });
 
 it("aborts scene-budget token counting with the request signal", async () => {

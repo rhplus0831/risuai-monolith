@@ -132,7 +132,7 @@ describe("runner lore snapshots", () => {
         expect(second.cache).not.toHaveProperty("reason");
         expect(second.messages[0]).toStrictEqual(first.messages[0]);
         expect(second.messages.slice(-2)).toMatchObject([
-            { role: "system", content: "<Active Lorebook Entries>\nCloud\n</Active Lorebook Entries>" },
+            { role: "system", content: "<Active Lorebook Entries>\n[Lore]\nCloud\n</Active Lorebook Entries>" },
             { role: "user", content: "rain" },
         ]);
         const saved = snapshots.get(key);
@@ -296,11 +296,15 @@ describe("runner lore snapshots", () => {
         const second = await send(id, "go");
         expect(second.cache.reason).toBe("entryChanged");
         expect(second.messages[0].content).toBe("Fixed");
-        expect(second.messages.at(-2)?.content).toBe("<Active Lorebook Entries>\nCount 2\n</Active Lorebook Entries>");
+        expect(second.messages.at(-2)?.content).toBe(
+            "<Active Lorebook Entries>\n[Lore]\nCount 2\n</Active Lorebook Entries>",
+        );
         const third = await send(id, "go");
         expect(third.cache).not.toHaveProperty("reason");
         expect(third.messages[0]).toStrictEqual(second.messages[0]);
-        expect(third.messages.at(-2)?.content).toBe("<Active Lorebook Entries>\nCount 3\n</Active Lorebook Entries>");
+        expect(third.messages.at(-2)?.content).toBe(
+            "<Active Lorebook Entries>\n[Lore]\nCount 3\n</Active Lorebook Entries>",
+        );
     });
 
     it("rebuilds both snapshots together when the shared cache lifetime expires in either template order", async () => {

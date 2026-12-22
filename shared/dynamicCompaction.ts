@@ -99,6 +99,34 @@ export type DynamicSectionUsage = {
 export type DynamicCompactionReason = "expired" | DynamicCompactionLimit;
 
 /**
+ * Why a send composed a new snapshot instead of sending the last one with its updates:
+ * - `initial`: no send of the chat committed one, or it was lost.
+ * - `unreproducible`: the last one cannot be rendered again exactly.
+ * - `unnamed`: it does not show the names an update would use.
+ * - `compact`: a person asked.
+ * - `revoked`: it holds text that may not be sent any more.
+ * - `promoted`: it repeats what the prompt now sends elsewhere.
+ * - `budget`: it would outgrow the memory or the lore budget.
+ * - `context`: the prompt does not fit the context with it.
+ * - `prefixChanged`: the prompt in front of it changed, so no provider cache holds it any more.
+ * - `DynamicCompactionReason`: the policy.
+ */
+export const DYNAMIC_REBUILD_REASONS = [
+    "initial",
+    "unreproducible",
+    "unnamed",
+    "compact",
+    "revoked",
+    "promoted",
+    "budget",
+    "context",
+    "prefixChanged",
+    "expired",
+    ...DYNAMIC_COMPACTION_LIMITS,
+] as const;
+export type DynamicRebuildReason = (typeof DYNAMIC_REBUILD_REASONS)[number];
+
+/**
  * Every limit of `policy` that `usage` reached, in the limits' order. A section without updates is
  * already compact and reaches none.
  */

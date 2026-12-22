@@ -298,6 +298,7 @@ async function savedSceneBudget(
     const settings = normalizeStructuredMemorySettings(preset.settings.structured);
     const { required } = await prepareRetrieval({
         pages,
+        trash: listed.trash.flatMap(({ id }) => store.memory.readRecord(characterId, chatId, "pages", id)?.data ?? []),
         events: [],
         facts: listed.facts.flatMap(({ id }) => store.memory.readRecord(characterId, chatId, "facts", id)?.data ?? []),
         entries,

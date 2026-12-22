@@ -52,11 +52,9 @@ reports and prompt editing.
   `chatLoreOverrideRefusalText`).
 - `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `composeLoreSnapshot`)
   and the process-local snapshot store (`createLoreSnapshotStore`).
-- `server/src/prompt/dynamicSection.ts`: a ledger for the `dynamic` card's lore and
-  [Structured Memory](structured-memory/read.md#dynamic-section-items), unused by assembly yet: a base plus one patch
-  per request. A base that hides its items' `[name]`s is never patched. A new base takes the caller's `rebuildItems`, or
-  the latest items. A `rebuild` reason or [a limit](structured-memory/read.md#dynamic-section-compaction) forces one.
-  `mergeDynamicUpdates` joins owners.
+- `server/src/prompt/dynamicSection.ts`: the `dynamic` card's lore and Structured Memory as a base plus one patch per
+  request, and the store of the last one sent. `dynamicPlacement.ts` beside it plans
+  [each send's section](structured-memory/read.md#dynamic-section-placement).
 - `server/src/prompt/loreDynamicItems.ts`: the entries placement moved out of the card, as its items
   (`planLoreDynamicUpdate`), keyed by an unshared entry id. An off entry stays within the lore budget, or is removed
   when not `cacheable` or edited. An unscanned or moved one, or placement off, rebuilds.
@@ -328,11 +326,13 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   (`shared/prompt.ts`) holds (one `lorebook` card and at least one `dynamic` card after it). `split` moves card-bound
   `system` entries that are not both `constant` and `cacheable` to one `<Active Lorebook Entries>` entry (`splitLore`),
   section `volatile`. Card and tail count in `lorebook` before history trimming.
-- The template's first `dynamic` card takes Structured Memory `midTerm`, then the lore tail, then volatile Structured
-  Memory. Without a `dynamic` card in the active preset template, dynamic splitting is off: Structured Memory renders a
-  single-tier card (and does not pin prefix memory or `rawBuffer`), and `loreCacheMode` does not apply. System entries
-  on the two sides of a `dynamic` card never merge, even on a send with no dynamic text. Implicit `longTerm` memory
-  prefix entries go in front of the card, and a character `depth_prompt` counts without the dynamic text.
+- The template's first `dynamic` card takes the [dynamic section](structured-memory/read.md#dynamic-section-placement)
+  and the current point, or, where no section fits, `midTerm`, the lore tail and volatile Structured Memory. Without a
+  `dynamic` card in the active preset template, dynamic splitting is off: Structured Memory renders a single-tier card
+  (and does not pin prefix memory or `rawBuffer`), and `loreCacheMode` does not apply.
+- System entries on the two sides of a `dynamic` card never merge, even on a send with no dynamic text. Implicit
+  `longTerm` memory prefix entries go in front of the card, and a character `depth_prompt` counts without the dynamic
+  text.
 - Global `db.preferDynamicSlot` (default `true`) is checked against the active preset template's `dynamic` card via
   `checkDynamicSlotPreference` (`shared/prompt.ts`) whenever Structured Memory or `loreCacheMode` is active, unless the
   preset sets `promptSettings.ignoreDynamicSlotPreference`. On mismatch, `DefaultChatScreen.svelte`

@@ -670,7 +670,12 @@ describe("structured memory job hand-offs", () => {
             const rule =
                 "These records are authoritative for the past, and the scene for the present; recent messages win over both.";
             const anchor = "Current point: Turn 3; story date 2025-04-03.";
-            const datedEvent = `Earlier events:\nTurn 1: (2025-04-01) Bridge crossing: We crossed the bridge.\n\n${anchor}`;
+            const event = "Turn 1: (2025-04-01) Bridge crossing: We crossed the bridge.";
+            /** The entries the events make: the card in one, or the dynamic section and the anchor after it. */
+            const datedEntries = (apart: boolean) =>
+                apart
+                    ? [`${rule}\n\nEarlier events:\n[Turn 1 event]\n${event}`, anchor]
+                    : [`${rule}\n\nEarlier events:\n${event}\n\n${anchor}`];
 
             async function seedDatedEvents(apart: boolean, rangeStart: number) {
                 const memoryPresets = (await single("hypaV3Presets")).data;
@@ -742,12 +747,12 @@ describe("structured memory job hand-offs", () => {
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
                 expect(mains()).toHaveLength(1);
                 const entries = (mains()[0].body.messages as { content: string }[]).map(({ content }) => content);
-                const expectedEntry = `${rule}\n\n${datedEvent}`;
-                expect(entries).toContainEqual(expect.stringContaining(expectedEntry));
+                const expected = datedEntries(apart);
+                expect(entries).toEqual(expect.arrayContaining(expected.map((text) => expect.stringContaining(text))));
                 expect(entries.join("\n").split(anchor)).toHaveLength(2);
                 expect(entries.join("\n").split(rule)).toHaveLength(2);
                 if (apart) {
-                    expect(entries.at(-2)).toBe(expectedEntry);
+                    expect(entries.slice(-3, -1)).toEqual(expected);
                 }
 
                 const reply = (await readChat(chaId)).data.message.at(-1) as Message;
@@ -757,12 +762,14 @@ describe("structured memory job hand-offs", () => {
                 const history = server.context.requestHistory;
                 const [request] = history.list({ chaId, chatId: "k" }).items;
                 const logged = JSON.parse(history.get(request.id)!.prompt!);
-                expect(logged).toContainEqual(
-                    expect.objectContaining({ content: expect.stringContaining(expectedEntry) }),
+                expect(logged).toEqual(
+                    expect.arrayContaining(
+                        expected.map((text) => expect.objectContaining({ content: expect.stringContaining(text) })),
+                    ),
                 );
             });
 
-            it("returns the anchor in Preview's memory block when only the separate event entry has an item", async () => {
+            it("returns the anchor in Preview's memory block beside the section that holds the event", async () => {
                 const chaId = await seedDatedEvents(true, 0);
                 const { terminal } = await job("preview", chaId);
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
@@ -772,7 +779,7 @@ describe("structured memory job hand-offs", () => {
                 expect(entries).not.toContainEqual(`<Previous Conversation>${rule}</Previous Conversation>`);
                 expect(entries.join("\n").split(rule)).toHaveLength(2);
                 expect(entries.join("\n").split(anchor)).toHaveLength(2);
-                expect(memoryBlock?.map((index) => entries[index])).toEqual([`${rule}\n\n${datedEvent}`]);
+                expect(memoryBlock?.map((index) => entries[index])).toEqual(datedEntries(true));
                 expect(parseContextReport(context)?.memory?.items?.map(({ lane }) => lane)).toEqual(["events"]);
                 expect(upstream).toEqual([]);
             });

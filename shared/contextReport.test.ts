@@ -413,6 +413,32 @@ describe("parseContextReport", () => {
         }
     });
 
+    it("accepts a report with or without the dynamic section and refuses malformed section data", () => {
+        const usage = { patches: 2, itemChanges: 1, baseTokens: 80, patchTokens: 30, staleTokens: 5 };
+        const stored = (fields: object) => ({ ...report(), dynamicSection: { action: "append", ...usage, ...fields } });
+        for (const valid of [
+            {},
+            { action: "reuse" },
+            { action: "compose", reason: "initial" },
+            { action: "rebuild", reason: "prefixChanged", before: usage },
+            { action: "rebuild", reason: "expired", reached: ["expired", "patchCount"], before: usage },
+        ]) {
+            expect(parseContextReport(stored(valid)), JSON.stringify(valid)).toEqual(stored(valid));
+        }
+        for (const invalid of [
+            { action: "rebuilt" },
+            { action: "rebuild" },
+            { action: "rebuild", reason: "unknown" },
+            { reason: "expired" },
+            { action: "rebuild", reason: "expired", reached: ["compact"] },
+            { patches: -1 },
+            { staleTokens: undefined },
+            { action: "rebuild", reason: "compact", before: { ...usage, baseTokens: Number.NaN } },
+        ]) {
+            expect(parseContextReport(stored(invalid)), JSON.stringify(invalid)).toBeNull();
+        }
+    });
+
     it("refuses a bad rejected lore list: not a list, too long, a bad name or count, a hole", () => {
         expect(parseContextReport(changed((copy) => (copy.lore.rejected = "Far kingdom")))).toBeNull();
         expect(parseContextReport(changed((copy) => (copy.lore.rejected[0].name = 7)))).toBeNull();

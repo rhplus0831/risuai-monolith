@@ -49,7 +49,7 @@ import {
     pageLine,
     threadLine,
 } from "./card.ts";
-import { factShown, pageParts } from "./dynamicItems.ts";
+import { factShown, pageParts, toldRelationshipLines, toldRelationships } from "./dynamicItems.ts";
 import { factVectorText, promptFacts } from "./facts.ts";
 import {
     type CommittedCharacterLongTerm,
@@ -78,6 +78,7 @@ import {
     relationshipVectorText,
     sectionVectorText,
 } from "./pages.ts";
+import { currentSectionLines } from "./patches.ts";
 
 /**
  * What a send's lanes offer the card, from the records and the prompt's own entries.
@@ -294,7 +295,7 @@ export type PageReading = {
     facts: readonly MemoryFact[];
     /** The events that stand, by id: what a page's text can still rest on. */
     standingEvents: ReadonlySet<string>;
-    /** The pages in the trash, for the names a dynamic section's items must not give (`pagesMeant`). */
+    /** The pages in the trash, for the names split placement must not give (`pagesMeant`). */
     trash: readonly MemoryPage[];
     splitCharacterTiers: boolean;
 };
@@ -1221,7 +1222,10 @@ function characterFragments(
     return fragments;
 }
 
-/** What a page's line is rendered from; null when it would say nothing. */
+/**
+ * What a page's line is rendered from, or why it says nothing. Under split placement it lists no
+ * relationship that a dynamic section leaves out for its name, which can leave the page nothing (`never`).
+ */
 function lineParts(
     reading: PageReading,
     page: MemoryPage,
@@ -1229,7 +1233,9 @@ function lineParts(
     present: readonly string[] = [],
     best: ReadonlyMap<string, number> | null = null,
     renderedEntries: readonly MemoryPageEntry[] = shownEntries(page),
-): LineParts | null {
+): LineParts | "never" | "not-relevant" {
+    const split = reading.splitCharacterTiers;
+    let withheld = false;
     if (!isFreeHeadingPageType(page.type) && page.type !== "scene")
         sections = sections.filter(
             ({ heading }) =>
@@ -1242,7 +1248,9 @@ function lineParts(
     let relationships: PageLineRelationship[] = [];
     if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined) {
         sections = sections.filter(({ heading }) => heading !== "relationships");
-        renderedRelationships = filterStructuredRelationships(page, reading);
+        const related = filterStructuredRelationships(page, reading);
+        renderedRelationships = split ? toldRelationships(reading, page, related) : related;
+        withheld = renderedRelationships.length < related.length;
         relationships = renderedRelationships.map((rel) => ({
             label: relationshipTargetLabel(rel.target, reading.titles),
             standing: rel.standing,
@@ -1251,9 +1259,13 @@ function lineParts(
     } else if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships) {
         sections = sections.flatMap((section) => {
             if (section.heading !== "relationships") return [section];
-            const body = relationshipBody(section.body, page, reading);
+            const current = split ? currentSectionLines(section.body).join("\n") : section.body;
+            const body = relationshipBody(current, page, reading);
             return body.trim() === "" ? [] : [{ ...section, body }];
         });
+        const told = split ? toldRelationshipLines(reading, page, sections) : sections;
+        withheld = told.length < sections.length;
+        sections = told;
     }
     const entries = renderedEntries.map((entry) => toPageLineEntry(entry, reading.titles));
     const onStage = reading.stage.has(page.id);
@@ -1263,7 +1275,7 @@ function lineParts(
         present.length + sections.length + relationships.length + entries.length + known.length + unaware.length ===
         0
     ) {
-        return null;
+        return withheld ? "never" : "not-relevant";
     }
     return {
         present,
@@ -1319,9 +1331,8 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
     const offer = (page: MemoryPage, reason: "scene" | "always", present?: readonly string[]) => {
         const { id } = page;
         const parts = lineParts(reading, page, shownSections(page), present, best);
-        const shown = parts && renderedPage(reading, page, parts, best);
-        if (shown === null) {
-            excluded.push({ id, kind: "page", lane: "required", reason: "not-relevant" });
+        if (typeof parts === "string") {
+            excluded.push({ id, kind: "page", lane: "required", reason: parts });
         } else {
             items.push({
                 id,
@@ -1331,7 +1342,7 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
                 tier: reason === "scene" ? "dynamic" : "longTerm",
                 score: 1,
                 order: items.length,
-                ...shown,
+                ...renderedPage(reading, page, parts, best),
             });
         }
     };
@@ -1433,7 +1444,7 @@ async function relatedPages(
         const parts =
             match &&
             lineParts(reading, page, relatedSections(page, best, match), [], best, relatedEntries(page, reading, best));
-        if (match && parts) {
+        if (match && parts && typeof parts !== "string") {
             const updatedAt = Math.max(
                 0,
                 ...shown.map((section) => section.updatedAt),
@@ -1442,7 +1453,7 @@ async function relatedPages(
             );
             ranked.push({ page, match, updatedAt, similarity, parts });
         } else {
-            excluded.push(leaveOut(page, "not-relevant"));
+            excluded.push(leaveOut(page, parts === "never" ? "never" : "not-relevant"));
         }
     }
     ranked.sort(
@@ -1594,7 +1605,8 @@ export function resolveRetainedCharacterLongTerm(
  *
  * - Both page lanes filter a character's relationship lines against the same cast: visible pages on
  *   stage, found by name or one link, and `always` pages. A line naming another cast page or no visible
- *   page stays; other lines go. Bodies with fewer than two nonblank lines stay whole.
+ *   page stays; other lines go. Bodies with fewer than two nonblank lines stay whole. Under split
+ *   placement a relationship kept by the name of a `never` or trashed page goes too (`toldRelationships`).
  * - Knowledge comes from nonblank, unsuppressed `MemoryFact` records. `knownFacts` uses holders
  *   on stage and common facts about a page (`subjectPageId`), with the scene as a fallback for common
  *   facts without holders. Pinned facts rank first, then similarity and recency. For a character on

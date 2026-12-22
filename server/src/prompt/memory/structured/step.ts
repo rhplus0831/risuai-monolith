@@ -120,7 +120,7 @@ export type MemoryRecords = {
     threads: MemoryThread[];
     /** Every page, in stored order. */
     pages: MemoryPage[];
-    /** The pages in the trash. No lane reads them: a dynamic section's items must not give their names. */
+    /** The pages in the trash. No lane reads them: split placement must not give their names (`pagesMeant`). */
     trash?: MemoryPage[];
     /** The page ids the scene page has present; empty with no scene page. */
     stage: string[];
@@ -174,7 +174,8 @@ export type MemorySelected = {
     volatile: OpenAIChat | null;
     /**
      * What `midTerm` and `volatile` hold, record by record, for a dynamic section that sends only changes
-     * (`planMemoryDynamicUpdate`). Under `useDynamicSlot` alone. Assembly does not read it yet.
+     * (`planMemoryDynamicUpdate`). Under `useDynamicSlot` alone. Assembly sends that section in their
+     * place where it can (`dynamicPlacement.ts`).
      */
     dynamic?: MemoryDynamicSelection;
     /** Whether leading `chats` entries carry tiered `longTerm` prefix memory. */

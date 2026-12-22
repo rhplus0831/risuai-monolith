@@ -23,8 +23,8 @@ import {
  * The lorebook's items in the dynamic section (`dynamicSection.ts`), which Structured Memory's items
  * can share. The entries are the ones lore cache placement sends apart from the `lorebook` card
  * (`splitLore`'s and `composeLoreSnapshot`'s `moved`), so the setting, the split by keyword and the
- * template condition stay as `lorePlacement.ts` decides them. Assembly still sends the tail; nothing
- * here changes what activates.
+ * template condition stay as `lorePlacement.ts` decides them. Assembly sends them in the tail's place
+ * (`dynamicPlacement.ts`); nothing here changes what activates.
  *
  * - One item is one lore entry. Its key is the entry's id, so an edited entry, or the chat's override
  *   of it, is the same item with new text, and a patch names it as updated. An entry without an id, or

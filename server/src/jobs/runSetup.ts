@@ -11,6 +11,7 @@ import { createLuaBindings, type LuaBindings, LuaJobFatalError, type LuaWorkingC
 import { createCommandExecutor } from "../prompt/commands.ts";
 import type { EmbeddingsService } from "../prompt/embeddings.ts";
 import type { MemoryVectorWarmer } from "../prompt/memory/memoryTasks.ts";
+import type { DynamicSectionStore } from "../prompt/dynamicSection.ts";
 import type { LoreSnapshotStore } from "../prompt/lorePlacement.ts";
 import type { StructuredMemoryPlacementStore } from "../prompt/memory/structured/placementState.ts";
 import type { HypaV3SeparatorLimits } from "../prompt/memory/host.ts";
@@ -92,6 +93,8 @@ export type GenerationRunnerDeps = {
     memoryPlacement?: StructuredMemoryPlacementStore;
     /** Process-local lore snapshots for `promptSettings.loreCacheMode: "snapshot"`; without it every send starts one. */
     lorePlacement?: LoreSnapshotStore;
+    /** Process-local sections of the `dynamic` card, which a send continues; without it every send composes one. */
+    dynamicSections?: DynamicSectionStore;
     /** Web Push for chat completions; without it only the tab is notified. */
     push?: Pick<PushService, "send">;
     /** Holds requested Web Push completions until release or the deadline after the job ends. */
