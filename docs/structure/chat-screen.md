@@ -272,6 +272,11 @@ the in-memory [section store](structured-memory/read.md#dynamic-section-placemen
 - `DynamicCompactionPanel.svelte.test.ts` drives the panel against a fake server behind `authFetch`. The server's store,
   plan and routes are covered in `server/src/prompt/dynamicSection.manualCompaction.test.ts`,
   `server/src/tests/dynamicSectionRoutes.test.ts` and `promptRunner.dynamicSection.test.ts`.
+  `promptRunner.dynamicSectionScenario.test.ts` previews and confirms through the routes between real sends of a chat
+  with memory records and lore.
+- `e2e/dynamicSectionCompaction.spec.ts` sets a connection limit in Connections, then follows the meter, the panel's
+  preview, schedule, cancellation and Compact now, the next send's provider body and the prompt inspector's rows.
+  Refusals and a schedule that fires at expiry are covered by the server tests only.
 - `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
   suites, installs fake timers and stubs the chip's rectangle (happy-dom has no layout). The lookahead suite defers
   `authFetch` answers for count and history checks. The memory suite controls title reads.

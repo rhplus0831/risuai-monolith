@@ -264,7 +264,7 @@
     },
     { "match": "server/src/tests/importPngCaps.test.ts", "guide": "characters-modules" },
     {
-      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,placement,promptTail}Harness,dynamicSectionCacheSends}.ts",
+      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,placement,promptTail}Harness,dynamicSection{CacheSends,Scenario}}.ts",
       "guide": "chat-pipeline"
     },
     {

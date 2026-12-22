@@ -193,8 +193,9 @@ tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reach
 | `patchTokens`   | the patches hold that many tokens                                                      |  10,000 |
 | `onCacheExpiry` | on, and [`assumedCacheTtlMs`](../llm-requests.md#provider-caching-and-tool-replay) ran |      on |
 
-- The defaults are starting points, not measured per model. `null` turns a limit off. `DynamicRequiredRebuild` reasons
-  (`revoked`, `promoted`, `budget`) apply whatever the policy says.
+- The defaults are starting points, not measured per model
+  ([one session](../../reports/measurements/server/dynamic-section-session-2026-12-23.md)). `null` turns a limit off.
+  `DynamicRequiredRebuild` reasons (`revoked`, `promoted`, `budget`) apply whatever the policy says.
 - `chatDynamicCompactionPolicy` (`shared/chatMemory.ts`) gives the base: the memory preset's
   `structured.dynamicCompaction` while the chat runs Structured Memory, the defaults for any other chat, lore-only ones
   included. `mainDynamicCompactionPolicy` (`server/src/llm/request.ts`) puts the main connection's `dynamicCompaction`

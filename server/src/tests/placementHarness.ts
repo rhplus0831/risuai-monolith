@@ -96,6 +96,8 @@ export function placementHarness(arg: {
     memory?: false | "hypaV3";
     /** Sends the `dynamic` card's section, under the default compaction policy with these settings over it. */
     section?: Partial<DynamicCompactionPolicy>;
+    /** The lorebook's token budget; 1,000 by default. */
+    loreBookToken?: number;
 }) {
     const messages: Entry[] = arg.messages ?? [
         { chatId: "u1", role: "user", data: "m1" },
@@ -166,7 +168,7 @@ export function placementHarness(arg: {
                 chat,
                 moduleLorebooks: [],
                 loreBookDepth: 1,
-                loreBookToken: 1000,
+                loreBookToken: arg.loreBookToken ?? 1000,
                 userName: persona.name,
                 ...settings,
             },

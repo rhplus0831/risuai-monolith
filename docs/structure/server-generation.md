@@ -370,6 +370,9 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - `promptRunnerHarness.ts` uses the [server harness](self-host-server.md#tests), production workers and bindings, and a
   fake SSE or JSON provider. `promptRunner.test.ts` advances a stalled stream's clock to check the 3 s checkpoint.
 - `outputMeter.test.ts` injects a counter and fake timers.
+- `promptRunner.dynamicSectionScenario.test.ts` sends a Structured Memory chat with lore through jobs, changing records
+  between sends, and compacts its [dynamic section](chat-screen.md#dynamic-section-compaction) through the routes. Its
+  preset records only on request, so no writer run moves the memory revision between a preview and its confirmation.
 
 See the [slow-test table](test-harness.md#slow-test-table) for receipt timing.
 
