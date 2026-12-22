@@ -169,6 +169,8 @@ type Scenario = {
     controller?: AbortController;
     reportRetry?: RequestContext["reportRetry"];
     localGeneration?: RequestContext["localGeneration"];
+    /** The tab's plugin provider, for a `pluginmodel:::` model. */
+    pluginProvider?: RequestContext["pluginProvider"];
     upstream: (call: Upstream) => CannedResponse;
 };
 
@@ -276,6 +278,7 @@ export function createAdapterRuns(ids: { next: number }) {
             transport,
             reportRetry: scenario.reportRetry,
             localGeneration: scenario.localGeneration,
+            pluginProvider: scenario.pluginProvider,
             alertError: (message) => alerts.push(String(message)),
             redactText: (text) => text,
             tokenizeNum: async (text) => tokenize(text),

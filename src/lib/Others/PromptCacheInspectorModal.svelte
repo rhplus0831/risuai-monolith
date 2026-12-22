@@ -158,9 +158,9 @@
         if (filterMode === "first_break") {
             const idx = diffResult.diagnosis.firstBreakRowIndex;
             if (idx !== null) return indexed.filter((entry) => entry.index === idx);
-            return indexed.filter((entry) => entry.row.status !== "cached");
+            return indexed.filter((entry) => entry.row.status !== "matched");
         }
-        return indexed.filter((entry) => entry.row.status !== "cached");
+        return indexed.filter((entry) => entry.row.status !== "matched");
     });
 
     function fmtNum(n: number | undefined | null): string {
@@ -435,7 +435,7 @@
         selectedRowIndex = index;
         if (filterMode === "first_break" && diffResult?.diagnosis.firstBreakRowIndex !== index) {
             filterMode = "all";
-        } else if (filterMode === "changed" && diffResult?.rows[index]?.status === "cached") {
+        } else if (filterMode === "changed" && diffResult?.rows[index]?.status === "matched") {
             filterMode = "all";
         }
         void scrollToRow(index);
@@ -498,10 +498,13 @@
         const seg = d.firstBreakLabel ?? "prompt";
         switch (d.cause) {
             case "cache_hit":
-                if (breakdown?.actualHitRate !== null && breakdown?.actualHitRate !== undefined && d.cacheHit) {
-                    return pi.causeCacheHit.replace("{rate}", String(Math.round(breakdown.actualHitRate * 100)));
-                }
-                return pi.causeCacheHitNoUsage;
+                // Only a cache read the provider reported is shown as a hit.
+                return pi.causeCacheHit.replace(
+                    "{rate}",
+                    String(Math.round((breakdown?.actualHitRate ?? d.hitRate ?? 0) * 100)),
+                );
+            case "prefix_matched":
+                return pi.causePrefixMatched;
             case "no_baseline":
                 return pi.causeNoBaseline;
             case "missing_wire_body":
@@ -592,9 +595,9 @@
     function statusMeta(status: SegmentCacheStatus): { label: string; dot: string; badge: string } {
         const pi = language.promptInspector;
         switch (status) {
-            case "cached":
+            case "matched":
                 return {
-                    label: pi.statusCached,
+                    label: pi.statusMatched,
                     dot: "bg-emerald-500",
                     badge: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
                 };
@@ -1266,6 +1269,7 @@
                         {@const isPartialHit = diag.firstBreakRowIndex !== null && diag.cacheHit}
                         {@const isWarn =
                             isPartialHit ||
+                            diag.cause === "prefix_matched" ||
                             diag.cause === "ttl_or_provider_miss" ||
                             diag.cause === "below_min_tokens" ||
                             diag.cause === "no_baseline" ||

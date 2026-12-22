@@ -833,7 +833,8 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
             model,
             applyParameters(
                 {
-                    prompt_chat: formated,
+                    // A provider gets the cache points as before; the hints for this server's own adapters stay here.
+                    prompt_chat: formated.map(({ cacheBlock: _block, cacheYield: _yield, ...chat }) => chat),
                     mode: arg.mode,
                     bias: [],
                     max_tokens: maxTokens,

@@ -8,7 +8,7 @@ import { parseAnthropicUsage } from "../../../shared/llm/usage.ts";
 import { resolveClaudeThinkingType } from "../../../shared/llm/thinkingResolver.ts";
 import { NANOGPT_MESSAGES_ENDPOINT } from "../../../shared/llm/providers/nanogpt.ts";
 import { defaultCredentialKey } from "./credentials.ts";
-import { getClaudeCacheControls, limitCacheControls } from "./claudeObserver.ts";
+import { getClaudeCacheControls, limitCacheControls, yieldingCacheControl } from "./claudeObserver.ts";
 import type { RPCToolCallContent } from "../../../shared/llm/request.ts";
 import { toolInputObject } from "./toolHistory.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
@@ -214,9 +214,16 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
 
     const claudeChat: Claude3Chat[] = [];
     let systemPrompt: Claude3TextBlock[] = [];
-    const cacheControl: Claude3TextBlock["cache_control"] = db.claude1HourCaching
+    const cacheControl: NonNullable<Claude3TextBlock["cache_control"]> = db.claude1HourCaching
         ? { type: "ephemeral", ttl: "1h" }
         : { type: "ephemeral" };
+    /** The marker of an entry with `cachePoint`: a new object, named as one that gives way first where the entry says so. */
+    const markerOf = (chat: { cachePoint?: boolean; cacheYield?: boolean }) =>
+        !chat.cachePoint
+            ? undefined
+            : chat.cacheYield
+              ? yieldingCacheControl({ ...cacheControl })
+              : { ...cacheControl };
 
     const appendBlocks = (target: Claude3ContentBlock[], blocks: Claude3ContentBlock[]) => {
         // Keep entry boundaries stable when rolling cache markers move between requests.
@@ -241,7 +248,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         }
     };
     const addClaudeChat = async (
-        chat: { role: "user" | "assistant"; content: string; cache: boolean },
+        chat: { role: "user" | "assistant"; content: string; cache: Claude3TextBlock["cache_control"] },
         multimodals?: MultiModal[],
     ) => {
         const content: Claude3ContentBlock[] = [];
@@ -301,7 +308,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         }
         if (content.length > 0) turns.push({ role: chat.role, content });
         const lastBlock = turns.at(-1)?.content.at(-1);
-        if (chat.cache && lastBlock) lastBlock.cache_control = { ...cacheControl };
+        if (chat.cache && lastBlock) lastBlock.cache_control = chat.cache;
         for (const turn of turns) appendChat(turn);
     };
 
@@ -310,22 +317,23 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             case "user":
             case "assistant":
                 await addClaudeChat(
-                    { role: chat.role, content: chat.content, cache: !!chat.cachePoint },
+                    { role: chat.role, content: chat.content, cache: markerOf(chat) },
                     chat.multimodals,
                 );
                 break;
             case "system": {
                 if (claudeChat.length === 0) {
                     const text = chat.content.trim();
+                    const marker = markerOf(chat);
                     if (text) {
                         appendBlocks(systemPrompt, [
-                            { type: "text", text, ...(chat.cachePoint ? { cache_control: { ...cacheControl } } : {}) },
+                            { type: "text", text, ...(marker ? { cache_control: marker } : {}) },
                         ]);
-                    } else if (chat.cachePoint && systemPrompt.length > 0) {
-                        systemPrompt[systemPrompt.length - 1].cache_control = { ...cacheControl };
+                    } else if (marker && systemPrompt.length > 0) {
+                        systemPrompt[systemPrompt.length - 1].cache_control = marker;
                     }
                 } else {
-                    await addClaudeChat({ role: "user", content: "System: " + chat.content, cache: !!chat.cachePoint });
+                    await addClaudeChat({ role: "user", content: "System: " + chat.content, cache: markerOf(chat) });
                 }
                 break;
             }
@@ -335,7 +343,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
     }
     if (claudeChat.length === 0) {
         for (const block of systemPrompt) {
-            await addClaudeChat({ role: "user", content: block.text, cache: !!block.cache_control });
+            await addClaudeChat({ role: "user", content: block.text, cache: block.cache_control });
         }
         systemPrompt = [];
     }

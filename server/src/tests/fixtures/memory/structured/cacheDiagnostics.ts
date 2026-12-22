@@ -119,7 +119,7 @@ export interface PromptCharMetrics {
     trimmedTurns: number;
     minCacheTokens: number;
     alignedSegmentCounts: {
-        cached: number;
+        matched: number;
         first_break: number;
         invalidated: number;
         appended: number;
@@ -659,7 +659,7 @@ async function tokenizeBlocks(blocks: readonly WireBlock[], tokenizer: PromptTok
 
 function summarizeCharMetrics(diff: PromptCacheDiffResult): PromptCharMetrics {
     const alignedSegmentCounts = {
-        cached: 0,
+        matched: 0,
         first_break: 0,
         invalidated: 0,
         appended: 0,

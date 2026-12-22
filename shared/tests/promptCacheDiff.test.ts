@@ -662,7 +662,7 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
         const result = analyzePromptCacheDiff(base, next);
         expect(result.diagnosis.cause).toBe("cache_hit");
         expect(result.diagnosis.firstBreakRowIndex).toBeNull();
-        expect(result.rows.map((r) => r.status)).toEqual(["cached", "cached", "cached", "cached", "appended"]);
+        expect(result.rows.map((r) => r.status)).toEqual(["matched", "matched", "matched", "matched", "appended"]);
     });
 
     it("detects system instruction edits with exact line/offset and classifies as system_changed", () => {
@@ -820,8 +820,8 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
         // Two turns were dropped; the lore message between them is not a turn.
         expect(result.diagnosis.trimmedTurns).toBe(2);
         expect(result.rows.map((row) => [row.status, row.baseline?.text ?? null, row.target?.text ?? null])).toEqual([
-            ["cached", "gpt-4o", "gpt-4o"],
-            ["cached", "Narrator", "Narrator"],
+            ["matched", "gpt-4o", "gpt-4o"],
+            ["matched", "Narrator", "Narrator"],
             ["first_break", "Question 1", null],
             ["trimmed", "Lore in the dropped range", null],
             ["trimmed", "Answer 1", null],
@@ -884,27 +884,100 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
         expect(ttlDiff.diagnosis.elapsedMs).toBe(8 * 60_000);
     });
 
-    it("detects Anthropic cache_control breakpoint movement separately from text changes", () => {
-        const base = {
+    describe("Anthropic cache_control markers", () => {
+        const text = (value: string, marked = false) => ({
+            type: "text",
+            text: value,
+            ...(marked ? { cache_control: { type: "ephemeral" } } : {}),
+        });
+        const request = (
+            system: { value: string; marked?: boolean }[],
+            messages: { value: string; marked?: boolean }[],
+            usage?: { input_tokens: number; cache_read_input_tokens: number },
+        ) => ({
             provider: "Anthropic",
             modelId: "claude-sonnet-4",
             wireBody: JSON.stringify({
-                system: [{ type: "text", text: "System prompt", cache_control: { type: "ephemeral" } }],
-                messages: [{ role: "user", content: "Hi" }],
+                system: system.map(({ value, marked }) => text(value, marked)),
+                messages: messages.map(({ value, marked }) => ({ role: "user", content: [text(value, marked)] })),
             }),
-        };
-        const moved = {
-            provider: "Anthropic",
-            modelId: "claude-sonnet-4",
-            wireBody: JSON.stringify({
-                system: [{ type: "text", text: "System prompt" }],
-                messages: [
-                    { role: "user", content: [{ type: "text", text: "Hi", cache_control: { type: "ephemeral" } }] },
-                ],
-            }),
-        };
-        expect(normalizeWirePayload(base).some((s) => s.cacheBreakpoint)).toBe(true);
-        expect(analyzePromptCacheDiff(base, moved).diagnosis.cause).toBe("cache_breakpoint_changed");
+            ...(usage ? { usage: parseAnthropicUsage({ ...usage, output_tokens: 10 }) } : {}),
+        });
+        const rules = "Rules ".repeat(900);
+
+        it("keeps the shared prefix whole when a marker moves behind the place it stood on", () => {
+            const base = request(
+                [{ value: rules }, { value: "Base", marked: true }, { value: "Turn 2" }],
+                [{ value: "Hi" }],
+            );
+            const next = request(
+                [{ value: rules }, { value: "Base" }, { value: "Update 1", marked: true }, { value: "Turn 3" }],
+                [{ value: "Hi" }, { value: "More" }],
+            );
+            const { rows, diagnosis } = analyzePromptCacheDiff(base, next);
+            // The body differs first behind the marked segment, which is where the next request reads from.
+            expect(rows.map((row) => [row.status, row.target?.label ?? row.baseline?.label])).toEqual([
+                ["matched", "Model & Endpoint"],
+                ["matched", "System #1"],
+                ["matched", "System #2"],
+                ["first_break", "System #3"],
+                ["invalidated", "System #4"],
+                ["appended", "User #1"],
+                ["appended", "User #2"],
+            ]);
+            expect(diagnosis.cause).toBe("system_changed");
+            expect(diagnosis.matchedPrefixChars).toBe(rules.length + "Base".length);
+            expect(rows[2].baseline?.cacheBreakpoint).toBe(true);
+            expect(rows[2].target?.cacheBreakpoint).toBe(false);
+        });
+
+        it("reports a hit only from the provider's count, however much of the body matched", () => {
+            const base = request([{ value: rules, marked: true }], [{ value: "Hi" }]);
+            const moved = [{ value: rules }];
+            const turns = [{ value: "Hi", marked: true }, { value: "More" }];
+            const unmeasured = analyzePromptCacheDiff(base, request(moved, turns));
+            expect(unmeasured.diagnosis).toMatchObject({
+                cause: "prefix_matched",
+                cacheHit: false,
+                hitRate: null,
+                firstBreakRowIndex: null,
+                invalidatedShare: 0,
+            });
+            const breakdown = computeCacheTokenBreakdown({ diagnosis: unmeasured.diagnosis, hasBaseline: true });
+            expect(breakdown).toMatchObject({ actualCachedTokens: null, actualHitRate: null, cacheablePrefixShare: 1 });
+
+            const read = { input_tokens: 100, cache_read_input_tokens: 5_000 };
+            const measured = analyzePromptCacheDiff(base, request(moved, turns, read));
+            expect(measured.diagnosis).toMatchObject({ cause: "cache_hit", cacheHit: true });
+            expect(measured.rows.map((row) => row.status)).toEqual(unmeasured.rows.map((row) => row.status));
+
+            const missed = { input_tokens: 5_100, cache_read_input_tokens: 0 };
+            expect(analyzePromptCacheDiff(base, request(moved, turns, missed)).diagnosis).toMatchObject({
+                cause: "ttl_or_provider_miss",
+                cacheHit: false,
+            });
+        });
+
+        it("names the markers when none of the request's can read what the last one wrote", () => {
+            const base = request([{ value: rules }, { value: "Base", marked: true }], [{ value: "Hi" }]);
+            const missed = { input_tokens: 5_100, cache_read_input_tokens: 0 };
+            for (const usage of [undefined, missed]) {
+                // The only marker stands in front of the one the last request wrote at, or there is none.
+                for (const marked of [true, false]) {
+                    const next = request([{ value: rules, marked }, { value: "Base" }], [{ value: "Hi" }], usage);
+                    expect(analyzePromptCacheDiff(base, next).diagnosis).toMatchObject({
+                        cause: "cache_breakpoint_changed",
+                        firstBreakRowIndex: null,
+                        firstBreakLabel: "System #2",
+                        invalidatedShare: 0,
+                    });
+                }
+            }
+            // Requests without markers are read by the provider on its own, so their absence explains nothing.
+            const plain = (usage?: typeof missed) =>
+                request([{ value: rules }, { value: "Base" }], [{ value: "Hi" }], usage);
+            expect(analyzePromptCacheDiff(plain(), plain(missed)).diagnosis.cause).toBe("ttl_or_provider_miss");
+        });
     });
 
     it("splits matched prefix vs invalidated baseline texts accurately across break causes", () => {

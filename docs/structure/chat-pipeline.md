@@ -350,11 +350,11 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
   `longTerm`, `loreCardHash` or an intervening change before an explicit pre-history `memory` card coalesces valid
   pending items without resetting `lorebook`. When `longTerm` precedes `lorebook`, only a sent prefix change or expiry
   rebuilds `lorebook`. Late lore shrinkage uses `retrim`; final recheck enforces post-merge growth.
-- `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck, bounded
-  before the first `dynamic` card even when dynamic text is empty. It marks the last non-blank leading static entry,
-  leading Structured Memory `longTerm` prefix before history and `dynamic`, post-memory pre-history/pre-dynamic static
-  (`lorebook`), and remaining pre-dynamic non-blank history entries (up to three), skipping other memory entries and
-  shared objects ([LLM requests](llm-requests.md#invariants)).
+- `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck: the last
+  non-blank leading static entry, the leading Structured Memory `longTerm` prefix, the static entry behind it
+  (`lorebook`), the dynamic section's last entry unless an open-ended `chat` range precedes the card, then up to three
+  non-blank history entries before the card. Other memory entries, shared objects and the rest from the card on stay
+  unmarked ([routes](llm-requests.md#provider-caching-and-tool-replay)).
 - Removing [inlay](#inlays) metadata or media leaves its tags in chat text.
 
 ### Lore matching

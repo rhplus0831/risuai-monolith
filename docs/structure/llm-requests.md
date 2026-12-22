@@ -295,8 +295,8 @@
 ### Provider caching and tool replay
 
 - `limitCacheControls` allows four `cache_control` breakpoints including any top-level one on Anthropic, Bedrock and
-  OpenAI Chat sends, including continuations. It keeps the earliest marker and newest ones. Remembered tool replay
-  carries the entry's `cachePoint` only on its last message.
+  OpenAI Chat sends, including continuations. It keeps the earliest marker and newest ones, after those named to give
+  way. Remembered tool replay carries the entry's `cachePoint` only on its last message.
 - [Assembly](chat-pipeline.md#invariants) and the [Structured Memory writer](structured-memory/writer.md#a-writer-run)
   supply `cachePoint`. The writer marks only its default prompts' leading system message.
 - Claude replays remembered assistant calls only if tools remain declared after parameter overrides. A tab tool's own
@@ -304,6 +304,25 @@
   generated tool descriptors and intercepts the job body before signing. Previews skip interception.
 - A Claude tool loop with an initial marker moves one continuation marker to the newest `tool_result` each round. The
   adapter keeps a text block per prompt entry and drops blank appended text so moving a marker preserves the prefix.
+- The [dynamic section](structured-memory/read.md#dynamic-section-placement)'s end marker moves by one entry an update,
+  so the next request repeats every byte in front of it. In front of the chat, a route sends the section's entries so:
+
+  | Route                                                 | Section entries                                | Marker                                                             |
+  | ----------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------ |
+  | Claude Messages: Anthropic, Bedrock, NanoGPT Messages | one `system` block each                        | `cache_control` on the block, read from up to 20 blocks further on |
+  | OpenRouter Chat                                       | one `system` message each, a one-block array   | `cache_control` on that block                                      |
+  | OpenAI-compatible Chat, Responses                     | one `system` message each                      | none sent                                                          |
+  | Gemini                                                | joined by blank lines into `systemInstruction` | none sent                                                          |
+
+- With the section's end marked, assembly sets two hints that no provider request or plugin provider prompt carries.
+  `cacheBlock` on the section's entries keeps an OpenRouter message a block array once its marker moved on; other
+  unmarked messages stay strings.
+- `cacheYield` names the markers `limitCacheControls` drops first, last one first (`yieldingCacheControl`): history in
+  front of the card, then the leading static text where a `longTerm` or `lorebook` marker covers it. So beside a
+  request-wide `cache_control` or a tool continuation, the `longTerm`, `lorebook` and section markers stay.
+- Behind the first chat message, a Claude request sends a section entry as a `user` text block of its own, and Gemini
+  joins it to the user turn in front by a line break. No provider's cache read is measured in the tests: they check the
+  request bodies.
 - `assumedCacheTtlMs` (`server/src/llm/request.ts`) is how long the app assumes the main connection's provider cache
   lives, counted from a request's start. It reads `assumedCacheMinutes` (0: time never expires it). Empty or negative
   means 5 minutes, or 60 when `usesClaudeMessages` holds and `claude1HourCaching` is on. Only the app's
@@ -358,6 +377,9 @@ selection. The edited view uses the tab selection. Use explicit profile and slot
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/llmCharsetRetries.test.ts`
   ([test-harness](test-harness.md) `Slow-test table`).
 - `e2e`: `e2e/chatBinding.spec.ts` (two bound chats reach a mock provider with their own model and `max_tokens`).
+- `server/src/tests/dynamicSectionCacheSends.ts` sends one chat five times through assembly with automatic cache points
+  on: a section composed, updated twice, sent unchanged, then compacted. `assemble.dynamicSectionCache.test.ts` reads
+  its markers, and `llmDynamicSectionCache.test.ts` each route's request bodies and the warmer's.
 - Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts`, `llmOpenAiAdapters.test.ts` and
   `llmGoogleTools.test.ts` record upstream calls over `llmProviderAdaptersHarness.ts`. The core file freezes time and
   ids, and its reference values come from recorded browser output. Fake timers drive the tool-call retry waits.

@@ -15,6 +15,17 @@ export interface OpenAIChat {
     multimodals?: MultiModal[];
     thoughts?: string[];
     cachePoint?: boolean;
+    /**
+     * The entry is part of text whose cache point moves along it from send to send, so its form in a request
+     * must not depend on the marker: a route that sends a marked entry as a content block sends this one so
+     * too, marked or not. Never sent itself.
+     */
+    cacheBlock?: boolean;
+    /**
+     * With `cachePoint`: the marker gives way before any other when a request holds more than its provider
+     * allows. Never sent itself.
+     */
+    cacheYield?: boolean;
 }
 
 /** One base64 media or signature payload with optional image dimensions. */

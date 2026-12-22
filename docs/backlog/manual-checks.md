@@ -91,6 +91,7 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Lorebook Prompt Cache**. With a real provider and a chat whose lorebook has both always-active and keyword entries, with the prompt preset's lore cache mode on: send a keyword that turns on an entry, then one more message. In the Prompt Cache Inspector the first break is not in the system part, and the reported cache reads include the history.
 - **Lorebook Prompt Cache**. In the same chat with the mode on `snapshot`, wait longer than the connection's assumed cache lifetime and send: the entries that were in the tail are now in the card.
 - **Lorebook Prompt Cache**. In the same chat, compare a few replies with the mode off and on, for tone and for lore quoted too literally.
+- **Dynamic Section Cache Boundary**. With a real Claude model, directly and through OpenRouter, automatic cache points on, a prompt preset whose `dynamic` card stands in front of its `chat` cards, and Structured Memory on: send a message that changes a record the section shows, one that changes nothing, then one more change. Provider usage (`cache_read_input_tokens`, or OpenRouter's cached tokens) shows each later send reading up to the last send's section end, and in the Prompt Cache Inspector the first break is the new update or the current point, never an earlier system block. A prompt under the model's cacheable minimum reads nothing.
 
 ## The server process, Docker, and a production deployment
 

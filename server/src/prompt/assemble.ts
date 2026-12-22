@@ -2493,11 +2493,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         0,
         promptTemplate.findIndex(({ type }) => type === "dynamic"),
     );
-    const historyGrowsInFront =
-        committedFront !== undefined &&
+    const historyRangeGrowsInFront =
         beforeSection?.some(
             (card) => card.type === "chat" && (card.rangeEnd === "end" || card.rangeEnd < 0 || card.rangeStart < 0),
         ) === true;
+    const historyGrowsInFront = committedFront !== undefined && historyRangeGrowsInFront;
     // Structured Memory fits its history to the section once it selected (`settleDynamic`).
     if (!(useMemory && structuredMemory)) {
         await planDynamic(historyGrowsInFront);
@@ -4122,6 +4122,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     /** The dynamic section's entries with memory in the final prompt, and the current point. */
     const dynamicMemory: OpenAIChat[] = [];
     let dynamicSection: DynamicSection | undefined;
+    /** The entries of the section this send hands over to commit, as the prompt holds them: its base, then its updates. */
+    let dynamicSectionHeld: OpenAIChat[] = [];
     let dynamicReport: ContextReport["dynamicSection"];
     if (dynamicPlacement) {
         const { plan, entries, currentPoint, tags, unshownTags, loreTokens } = dynamicPlacement;
@@ -4130,6 +4132,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         // section is continued only from what was sent.
         if (sentFront !== undefined) {
             dynamicSection = { ...plan.section, front: { assembled: assembledFront!, sent: sentFront } };
+            dynamicSectionHeld = held.flatMap((chat) => chat ?? []);
         }
         if (sentFront !== undefined || plan.entries.length === 0) {
             dynamicReport = await reportDynamicSection(dynamicPlacement, dynamicOptions?.committed, countTextTokens);
@@ -4320,12 +4323,42 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             if (postPrefixStaticAnchor) postPrefixStaticAnchor.cachePoint = true;
         }
 
-        const prefixMarkers = (staticMarked ? 1 : 0) + (chosenMemoryAnchor ? 1 : 0) + (postPrefixStaticAnchor ? 1 : 0);
+        // The section stands as sent until it is compacted, and a send adds at most one update behind it, so a
+        // marker on its end lets the next send read everything up to there again. The current point and the
+        // history behind it change every turn and stay unmarked. Where history in front of the card grows with
+        // every turn, each send composes the section anew: no later send reads it, and the history keeps the markers.
+        const dynamicSectionEnd = dynamicSectionHeld.at(-1);
+        const sectionEnd =
+            dynamicSectionEnd &&
+            !historyRangeGrowsInFront &&
+            !dynamicSectionEnd.cachePoint &&
+            eligible(dynamicSectionEnd)
+                ? dynamicSectionEnd
+                : undefined;
+        if (sectionEnd) sectionEnd.cachePoint = true;
+
+        // At most three markers stand in front of the section's own, so the four a provider allows hold them all.
+        const prefixMarkers =
+            (staticMarked ? 1 : 0) +
+            (chosenMemoryAnchor ? 1 : 0) +
+            (postPrefixStaticAnchor ? 1 : 0) +
+            (sectionEnd ? 1 : 0);
         const historyLimit = Math.min(3, Math.max(0, 4 - prefixMarkers));
         const history = formated
             .slice(0, dynamicLimit)
             .filter((chat) => sectionOf(chat) === "history" && !chat.cachePoint && eligible(chat));
-        for (const chat of historyLimit > 0 ? history.slice(-historyLimit) : []) chat.cachePoint = true;
+        const historyMarked = historyLimit > 0 ? history.slice(-historyLimit) : [];
+        for (const chat of historyMarked) chat.cachePoint = true;
+
+        if (sectionEnd) {
+            // The marker moves on with every update, and an entry it leaves must read as it did under it.
+            for (const chat of dynamicSectionHeld) chat.cacheBlock = true;
+            // A request-wide marker or a tool round leaves fewer than four places. Long-term memory, the lorebook
+            // card and the section's end keep theirs: history in front of the card gives way first, then the
+            // leading static text where a later marker of the front still covers it.
+            for (const chat of historyMarked) chat.cacheYield = true;
+            if (staticMarked && (chosenMemoryAnchor || postPrefixStaticAnchor)) anchor!.cacheYield = true;
+        }
     }
 
     /** Why the snapshot's card was rebuilt on this send; none for a reuse and for the other placements. */

@@ -11,7 +11,7 @@ import {
 } from "../../../../shared/llm/providers/nanogpt.ts";
 import { getFreeOpenRouterModels } from "../openrouter.ts";
 import { defaultCredentialKey } from "../credentials.ts";
-import { limitCacheControls } from "../claudeObserver.ts";
+import { limitCacheControls, yieldingCacheControl } from "../claudeObserver.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { SseLines } from "../sseLines.ts";
 
@@ -105,21 +105,32 @@ function stopsToolLoop(error: unknown, arg: RequestDataArgumentExtended): boolea
     );
 }
 
+/**
+ * Turns assembly's cache hints into what the route takes, and takes the hints off every message. OpenRouter
+ * gets a marker on the entry's last content block. An entry with `cacheBlock` goes there as a text block even
+ * without a marker, so that it reads the same once its marker has moved on to a later entry.
+ */
 function sanitizeChatCachePoints(messages: any, openrouter: boolean): void {
     if (!Array.isArray(messages)) return;
     for (const message of messages) {
         if (!message || typeof message !== "object") continue;
-        if (openrouter && message.cachePoint) {
+        if (openrouter && (message.cachePoint || message.cacheBlock)) {
+            const marker = () =>
+                message.cacheYield ? yieldingCacheControl({ type: "ephemeral" }) : { type: "ephemeral" };
             if (typeof message.content === "string") {
-                message.content = [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }];
-            } else if (Array.isArray(message.content)) {
+                message.content = [
+                    { type: "text", text: message.content, ...(message.cachePoint ? { cache_control: marker() } : {}) },
+                ];
+            } else if (message.cachePoint && Array.isArray(message.content)) {
                 const block = message.content.findLast(
                     (item: any) => item?.type === "text" || item?.type === "image_url",
                 );
-                if (block) block.cache_control = { type: "ephemeral" };
+                if (block) block.cache_control = marker();
             }
         }
         delete message.cachePoint;
+        delete message.cacheBlock;
+        delete message.cacheYield;
     }
 }
 

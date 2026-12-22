@@ -752,6 +752,126 @@ describe("PromptCacheInspectorModal", () => {
         expect(legacyTargetStrip?.dataset.preservationState).toBe("unavailable");
         expect(legacyTargetStrip?.textContent).toContain("Unavailable");
     });
+
+    it("shows a prefix that matched as a hit only when the provider reported a cache read", async () => {
+        const block = (text: string, marked = false) => ({
+            type: "text",
+            text,
+            ...(marked ? { cache_control: { type: "ephemeral" } } : {}),
+        });
+        const makeRec = (
+            id: string,
+            system: unknown[],
+            usage: PromptSnapshotRecord["usage"],
+        ): PromptSnapshotRecord => ({
+            id,
+            requestId: id,
+            jobId: `job-${id}`,
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: `m-${id}`,
+            messageIndex: id === "a" ? 1 : id === "b" ? 3 : 5,
+            replyPreview: id,
+            modelId: "claude-sonnet-4-5",
+            provider: "Anthropic",
+            endpoint: "https://api.anthropic.com/v1/messages",
+            createdAt: id === "a" ? 10_000 : id === "b" ? 20_000 : 30_000,
+            usage,
+            cost: null,
+            hasWireBody: true,
+            wireBodyBytes: 150,
+            truncated: false,
+            wireBody: JSON.stringify({ system, messages: [{ role: "user", content: [block("Hi")] }] }),
+        });
+        // The marker moves from the base to the update behind it; the turn number behind both changes.
+        const recA = makeRec("a", [block("Rules"), block("Base", true), block("Turn 2")], null);
+        const withUpdate = [block("Rules"), block("Base"), block("Update 1", true)];
+        const recB = makeRec("b", [...withUpdate, block("Turn 2")], null);
+        const read: NonNullable<PromptSnapshotRecord["usage"]> = {
+            inputTokens: 6_000,
+            uncachedInputTokens: 1_500,
+            cacheReadTokens: 4_500,
+            outputTokens: 100,
+            totalTokens: 6_100,
+            calls: 1,
+            source: "provider",
+        };
+        const recC = makeRec("c", [...withUpdate, block("Turn 2")], read);
+        const list = (items: PromptSnapshotRecord[]) =>
+            mockList.mockResolvedValue({
+                chaId: "char-1",
+                chatId: "chat-1",
+                items,
+                totals: {
+                    turns: 3,
+                    turnsWithUsage: 1,
+                    turnsWithSnapshot: 3,
+                    inputTokens: 6_000,
+                    uncachedInputTokens: 1_500,
+                    cacheReadTokens: 4_500,
+                    cacheWriteTokens: 0,
+                    outputTokens: 100,
+                    reasoningTokens: 0,
+                    totalTokens: 6_100,
+                    totalUsd: 0,
+                    savedUsd: 0,
+                    avgCacheHitRate: 0.75,
+                },
+            });
+        list([recA, recB, recC]);
+        mockRead.mockImplementation(async (id) => (id === "a" ? recA : id === "b" ? recB : id === "c" ? recC : null));
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+        mockCountTokensBatch.mockImplementation(async (texts) => texts.map(() => 100));
+        const open = async (targetRequestId: string) => {
+            const target = document.createElement("div");
+            document.body.appendChild(target);
+            const request: PromptInspectorRequest = {
+                chatRef: { chaId: "char-1", chatId: "chat-1" },
+                tab: "diff",
+                targetRequestId,
+            };
+            mounted.push(mount(PromptCacheInspectorModal, { target, props: { request } }));
+            await flushAsync();
+            return target;
+        };
+
+        // The body in front of the update is the last request's, and the moved marker ends nothing: the first
+        // difference is the update itself. Without usage the summary holds estimates alone.
+        const appended = await open("b");
+        const appendedDiag = appended.querySelector("[data-cache-diagnosis]")!;
+        expect(appendedDiag.getAttribute("data-cache-diagnosis")).toBe("system_changed");
+        expect(appendedDiag.textContent).toContain("System #3");
+        const appendedSummary = appendedDiag.querySelector("[data-cache-token-summary]")!;
+        expect(appendedSummary.querySelector('[data-token-summary-kind="cached"]')).toBeNull();
+        expect(appendedSummary.querySelector('[data-token-summary-kind="cacheable"]')?.textContent).toContain("~");
+        appended.querySelector<HTMLButtonElement>('[data-inspector-filter="all"]')!.click();
+        flushSync();
+        const statuses = [...appended.querySelectorAll<HTMLElement>("[data-diff-status]")].map(
+            (row) => row.dataset.diffStatus,
+        );
+        expect(statuses.slice(0, 4)).toEqual(["matched", "matched", "matched", "first_break"]);
+        expect(appended.querySelector('[data-diff-row-index="1"]')?.textContent).toContain(
+            language.promptInspector.statusMatched,
+        );
+
+        // The whole body matched and the provider reported a read: the one case shown as a hit.
+        const measured = await open("c");
+        const measuredDiag = measured.querySelector("[data-cache-diagnosis]")!;
+        expect(measuredDiag.getAttribute("data-cache-diagnosis")).toBe("cache_hit");
+        expect(measuredDiag.textContent).toContain("75% of the input was cached.");
+        expect(measuredDiag.querySelector('[data-token-summary-kind="cached"]')?.textContent).toBe(
+            "Cached 4,500 tokens",
+        );
+
+        // The same match without a count is not one.
+        list([recA, recB, { ...recC, usage: null }]);
+        const unmeasured = await open("c");
+        const unmeasuredDiag = unmeasured.querySelector("[data-cache-diagnosis]")!;
+        expect(unmeasuredDiag.getAttribute("data-cache-diagnosis")).toBe("prefix_matched");
+        expect(unmeasuredDiag.textContent).toContain(language.promptInspector.causePrefixMatched);
+        expect(unmeasuredDiag.textContent).not.toMatch(/was cached|Cached \d/);
+        expect(unmeasuredDiag.querySelector('[data-token-summary-kind="cached"]')).toBeNull();
+    });
 });
 
 describe("PromptCacheInspectorModal's snapshot list", () => {

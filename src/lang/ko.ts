@@ -5530,7 +5530,7 @@ export const languageKorean = {
         modeBlocks: "프롬프트 블록",
         modeRawJson: "원본 전송 JSON",
         segmentsHeading: "프리픽스 세그먼트",
-        statusCached: "캐시 일치",
+        statusMatched: "내용 일치",
         statusFirstBreak: "최초 분기점",
         statusInvalidated: "연쇄 무효화",
         statusAppended: "신규 추가",
@@ -5538,7 +5538,8 @@ export const languageKorean = {
         truncatedWarning: "전송 본문이 2 MiB 저장 한도를 초과해 일부 잘렸습니다.",
         missingWireBody: "이 응답의 전송 프롬프트 본문이 저장되어 있지 않습니다(이전 기록이거나 용량 한도로 정리됨).",
         causeCacheHit: "프롬프트 앞부분이 일치해 입력의 {rate}%가 캐싱되었습니다.",
-        causeCacheHitNoUsage: "프롬프트 앞부분이 일치해 이전 프리픽스 전체가 캐싱될 수 있었습니다.",
+        causePrefixMatched:
+            "프롬프트 앞부분이 이전 요청과 일치합니다. 사용량이 보고되지 않아 캐시 적중 여부는 확인할 수 없습니다.",
         causeNoBaseline: "비교할 이전 프롬프트 스냅샷이 없습니다. 다음 응답을 생성하면 프리픽스를 비교할 수 있습니다.",
         causeMissingWireBody: "프롬프트 본문 스냅샷이 없어 변경 지점을 비교할 수 없습니다.",
         causeModelChanged: "모델 또는 엔드포인트가 변경되었습니다.",

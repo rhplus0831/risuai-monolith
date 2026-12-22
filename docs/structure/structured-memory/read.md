@@ -399,7 +399,7 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - An ordinary preview runs the start trigger, whose edits can commit, and counts in `statics.messages`. An
   [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat. Decision:
   Structured Memory slice 3c and OOC Session, archive.
-- `automaticCachePoint` marks nothing from the `dynamic` card on, so only automatic prefix caching reuses the section.
+- `automaticCachePoint` leaves a section behind an open-ended `chat` range unmarked, as each send composes it anew.
 - A selection that fills the memory maximum leaves the dynamic section no room for patches, so each change rebuilds it.
 - Without a `dynamic` card, a relationship kept by the name of a `never` or trashed page stays, since that name matches
   no page. With one it is left out until the page is purged: with no record of the name left, it counts as any other. A

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createClaudeObserver } from "../llm/claudeObserver.ts";
+import { createClaudeObserver, limitCacheControls, yieldingCacheControl } from "../llm/claudeObserver.ts";
 import { collectSecrets, createRedactor, REDACTED, redactHeaderText } from "../llm/redact.ts";
 import { createVertexTokenCache } from "../llm/vertexToken.ts";
 import { sleep, waitFor } from "./testSupport.ts";
@@ -11,7 +11,7 @@ import { sleep, waitFor } from "./testSupport.ts";
 // `carries` for content the tab must get unaltered; the by-name header and query rules), the
 // Vertex token cache (`vertexToken.ts`: one refresh per credential shared by its waiters, aborted
 // when the last waiter leaves or at `clear`), and the Claude cache warmer (`claudeObserver.ts`:
-// one per server, its timer and retries owned by a registration period).
+// one per server, its timer and retries owned by a registration period) with its marker limit.
 
 afterEach(() => {
     vi.useRealTimers();
@@ -600,5 +600,50 @@ describe("the Claude cache warmer", () => {
         await reset.advance(5 * 60_000);
         expect(reset.calls).toHaveLength(1);
         reset.observer.dispose();
+    });
+});
+
+describe("the cache marker limit", () => {
+    /** A request whose system blocks are named by their texts; `yields` name the markers that give way first. */
+    const request = (texts: string[], yields: string[] = [], extra: Record<string, unknown> = {}) => ({
+        ...extra,
+        system: texts.map((text) => ({
+            type: "text",
+            text,
+            cache_control: yields.includes(text) ? yieldingCacheControl({ type: "ephemeral" }) : { type: "ephemeral" },
+        })),
+        messages: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+    });
+    const kept = (body: ReturnType<typeof request>) => {
+        limitCacheControls(body);
+        return body.system.flatMap((block) => (block.cache_control ? [block.text] : []));
+    };
+    const requestWide = { cache_control: { type: "ephemeral" } };
+
+    it("keeps the first marker and the newest of four, three beside a request-wide one", () => {
+        expect(kept(request(["a", "b", "c", "d"]))).toEqual(["a", "b", "c", "d"]);
+        expect(kept(request(["a", "b", "c", "d", "e"]))).toEqual(["a", "c", "d", "e"]);
+        expect(kept(request(["a", "b", "c", "d"], [], requestWide))).toEqual(["a", "c", "d"]);
+        expect(kept(request(["a", "b", "c"], [], requestWide))).toEqual(["a", "b", "c"]);
+    });
+
+    it("takes a marker named to give way before any other, the last of them first, and no more than it must", () => {
+        // Within the budget nothing gives way.
+        expect(kept(request(["a", "b", "c", "d"], ["a"]))).toEqual(["a", "b", "c", "d"]);
+        expect(kept(request(["a", "b", "c", "d"], ["a"], requestWide))).toEqual(["b", "c", "d"]);
+        expect(kept(request(["a", "b", "c", "d", "e"], ["a"]))).toEqual(["b", "c", "d", "e"]);
+        expect(kept(request(["a", "b", "c", "d"], ["a", "c"], requestWide))).toEqual(["a", "b", "d"]);
+        expect(kept(request(["a", "b", "c", "d", "e"], ["a", "c"], requestWide))).toEqual(["b", "d", "e"]);
+        // Once those are gone the others follow the standing rule.
+        expect(kept(request(["a", "b", "c", "d", "e"], ["a"], requestWide))).toEqual(["b", "d", "e"]);
+    });
+
+    it("knows such a marker by its object, wherever the body carries it, and not by a copy", () => {
+        const body = request(["a", "b", "c", "d"], ["a"], requestWide);
+        const moved = { ...body, system: [...body.system] };
+        expect(kept(moved)).toEqual(["b", "c", "d"]);
+        // A copy made through JSON is an ordinary marker again.
+        const copied = JSON.parse(JSON.stringify(request(["a", "b", "c", "d"], ["a"], requestWide)));
+        expect(kept(copied)).toEqual(["a", "c", "d"]);
     });
 });

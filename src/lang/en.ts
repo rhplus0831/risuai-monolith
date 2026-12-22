@@ -5689,7 +5689,7 @@ export const languageEnglish = {
         modeBlocks: "Prompt blocks",
         modeRawJson: "Raw wire JSON",
         segmentsHeading: "Prefix Segments",
-        statusCached: "Cached",
+        statusMatched: "Matched",
         statusFirstBreak: "First break",
         statusInvalidated: "Invalidated",
         statusAppended: "Appended",
@@ -5697,7 +5697,8 @@ export const languageEnglish = {
         truncatedWarning: "Wire body was truncated at the 2 MiB storage cap.",
         missingWireBody: "Prompt body was not stored for this reply (older message or pruned snapshot).",
         causeCacheHit: "Prompt prefix matched; {rate}% of the input was cached.",
-        causeCacheHitNoUsage: "Prompt prefix matched; 100% of the previous prefix could have been cached.",
+        causePrefixMatched:
+            "Prompt prefix matched the previous request. No usage was reported, so a cache read is unconfirmed.",
         causeNoBaseline: "No earlier prompt snapshot to compare against. Send another reply to compare prefixes.",
         causeMissingWireBody: "Prompt body snapshot is unavailable for comparison.",
         causeModelChanged: "Model or endpoint changed.",

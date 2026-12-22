@@ -112,6 +112,8 @@ export interface OpenAIChatExtra {
     prefix?: boolean;
     reasoning_content?: string;
     cachePoint?: boolean;
+    cacheBlock?: boolean;
+    cacheYield?: boolean;
     tool_call_id?: string;
     tool_calls?: ToolCall[];
 }

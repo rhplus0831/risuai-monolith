@@ -43,9 +43,13 @@ logging and the traffic meter. Choose the data source by what you need.
   rates record `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The
   snapshot chat list keeps stored `cost` and prices uncosted `reverse_proxy` rows via `matchReverseProxyProfileRates`,
   leaving ambiguous multi-rate matches uncosted.
-- `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's cached prefix breaks. It reports
-  `context_trimmed` only if the segments at the first difference are both turns. If a model, tools or system segment
-  differs first, that is the cause even when turns were dropped too.
+- `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's body first differs from the last one's.
+  It reports `context_trimmed` only if the segments at the first difference are both turns. If a model, tools or system
+  segment differs first, that is the cause even when turns were dropped too.
+- The diff compares kind, role and text, so a moved `cache_control` marker ends no shared prefix. `matched` rows and
+  `cacheablePrefixTokens` are estimates from the bodies. Only the provider's usage is a hit: `cache_hit` needs a
+  reported cache read, `prefix_matched` is the same match without usage, and `cache_breakpoint_changed` means no target
+  marker stands at or behind the baseline's first.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

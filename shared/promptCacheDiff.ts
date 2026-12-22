@@ -4,7 +4,16 @@
  * Converts a stored redacted provider wire body JSON into an ordered list of cache-hashed segments,
  * locates the exact First Cache-Break Point against a baseline request, classifies the root cause
  * (context trimming, system/lore change, tools change, thought signature change, history edit,
- * TTL expiry, below minimum token threshold, or cache hit), and annotates every segment's cache state.
+ * TTL expiry, below minimum token threshold, or cache hit), and annotates every segment's state.
+ *
+ * Two things are kept apart. What the two requests share is read from their bodies: the segments in
+ * front of the first difference (`matched` rows, `matchedPrefixChars`, `cacheablePrefixTokens`). It says
+ * what a provider could have read again, and is an estimate. What the provider did read is its own
+ * usage count (`cacheHit`, `hitRate`, `actualCachedTokens`), and only that is reported as a hit.
+ *
+ * A `cache_control` marker is no part of the text a provider hashes, so a marker that moved between two
+ * requests ends no shared prefix: an Anthropic request reads at its own markers, from an entry an earlier
+ * request wrote there or a few blocks in front.
  */
 
 import { cacheHitRate, type MessageGenerationCost, type MessageTokenUsage } from "./llm/usage.ts";
@@ -31,7 +40,11 @@ export interface PromptSegment {
     chars: number;
 }
 
-export type SegmentCacheStatus = "cached" | "first_break" | "invalidated" | "appended" | "trimmed";
+/**
+ * `matched`: the segment's kind, role and text are the baseline's at the same place, in front of the first
+ * difference. Whether the provider read it from its cache is not known from the bodies.
+ */
+export type SegmentCacheStatus = "matched" | "first_break" | "invalidated" | "appended" | "trimmed";
 
 export interface AlignedSegmentRow {
     status: SegmentCacheStatus;
@@ -50,8 +63,15 @@ export interface AlignedSegmentRow {
     firstDiffLine?: number;
 }
 
+/**
+ * `cache_hit`: the whole baseline stands in front of the target and the provider reported a cache read.
+ * `prefix_matched`: the same bodies, with no usage to say whether the provider read anything.
+ * `cache_breakpoint_changed`: the same bodies again, but every `cache_control` marker of the target stands
+ * in front of the baseline's first one, so no target marker can read an entry the baseline wrote.
+ */
 export type CacheBreakCause =
     | "cache_hit"
+    | "prefix_matched"
     | "no_baseline"
     | "missing_wire_body"
     | "model_changed"
@@ -67,17 +87,20 @@ export type CacheBreakCause =
 
 export interface CacheBreakDiagnosis {
     cause: CacheBreakCause;
-    /** True when the target had a non-zero provider cache hit AND prefix matched (or partial hit). */
+    /** True when the provider reported a non-zero cache read for the target, whatever the bodies share. */
     cacheHit: boolean;
     /** Provider cache hit rate (`cacheReadTokens / inputTokens`), or null if usage is absent. */
     hitRate: number | null;
     /** Index into `rows` of the first divergence row, or null when prefixes match. */
     firstBreakRowIndex: number | null;
-    /** Label of the segment where the prefix first diverged, if any. */
+    /**
+     * Label of the segment where the prefix first diverged, if any; for `cache_breakpoint_changed`, of the
+     * baseline's first marked segment.
+     */
     firstBreakLabel: string | null;
     /** Number of leading conversation turns trimmed off the front (when `cause === "context_trimmed"`). */
     trimmedTurns: number;
-    /** Characters matched before the first divergence. */
+    /** Characters the two bodies share before the first divergence; not a count of what the provider read. */
     matchedPrefixChars: number;
     /** Total characters in the baseline prefix that could have been cached. */
     baselineTotalChars: number;
@@ -123,6 +146,7 @@ export interface CacheTokenBreakdown {
     /**
      * Estimated share of the baseline prefix that stayed identical (`[0, 1]`), or null when no baseline exists.
      * Prefers tokenized counts when supplied, falling back to character share (`1 - invalidatedShare`).
+     * Like the two estimates below, it is read from the bodies and says nothing of what the provider read.
      */
     cacheablePrefixShare: number | null;
     /** Estimated tokens in the matched baseline prefix (could be reused from baseline), or null if unavailable. */
@@ -511,8 +535,14 @@ function sameSegmentContent(a: PromptSegment, b: PromptSegment): boolean {
     return a.kind === b.kind && a.role === b.role && a.text === b.text;
 }
 
-function sameSegmentExact(a: PromptSegment, b: PromptSegment): boolean {
-    return sameSegmentContent(a, b) && Boolean(a.cacheBreakpoint) === Boolean(b.cacheBreakpoint);
+/**
+ * Whether no `cache_control` marker of `target` can read what `baseline` wrote: the baseline has markers,
+ * and the target has none at or behind the first of them. Only requests with explicit markers have any.
+ * How far behind a marker a provider still looks for an earlier entry is not modelled.
+ */
+function breakpointsOutOfReach(baseline: readonly PromptSegment[], target: readonly PromptSegment[]): boolean {
+    const firstWritten = baseline.findIndex((segment) => segment.cacheBreakpoint);
+    return firstWritten !== -1 && target.findLastIndex((segment) => segment.cacheBreakpoint) < firstWritten;
 }
 
 function firstCharAndLineDiff(a: string, b: string): { offset: number; line: number } {
@@ -683,7 +713,7 @@ export function analyzePromptCacheDiff(
     const commonLen = Math.min(baselineSegments.length, targetSegments.length);
     let prefixCount = 0;
     let matchedPrefixChars = 0;
-    while (prefixCount < commonLen && sameSegmentExact(baselineSegments[prefixCount], targetSegments[prefixCount])) {
+    while (prefixCount < commonLen && sameSegmentContent(baselineSegments[prefixCount], targetSegments[prefixCount])) {
         if (baselineSegments[prefixCount].kind !== "meta") {
             matchedPrefixChars += baselineSegments[prefixCount].chars;
         }
@@ -693,7 +723,7 @@ export function analyzePromptCacheDiff(
     const rows: AlignedSegmentRow[] = [];
     for (let i = 0; i < prefixCount; i++) {
         rows.push({
-            status: "cached",
+            status: "matched",
             baseline: baselineSegments[i],
             target: targetSegments[i],
             baselineIndex: i,
@@ -717,13 +747,16 @@ export function analyzePromptCacheDiff(
             target.usage !== undefined &&
             target.usage !== null &&
             target.usage.inputTokens < minCacheTokens;
+        const outOfReach = !cacheHit && breakpointsOutOfReach(baselineSegments, targetSegments);
         const cause: CacheBreakCause = cacheHit
             ? "cache_hit"
             : belowMin
               ? "below_min_tokens"
-              : target.usage
-                ? "ttl_or_provider_miss"
-                : "cache_hit";
+              : outOfReach
+                ? "cache_breakpoint_changed"
+                : target.usage
+                  ? "ttl_or_provider_miss"
+                  : "prefix_matched";
 
         return {
             baselineSegments,
@@ -734,7 +767,10 @@ export function analyzePromptCacheDiff(
                 cacheHit,
                 hitRate,
                 firstBreakRowIndex: null,
-                firstBreakLabel: null,
+                firstBreakLabel:
+                    cause === "cache_breakpoint_changed"
+                        ? (baselineSegments.find((segment) => segment.cacheBreakpoint)?.label ?? null)
+                        : null,
                 trimmedTurns: 0,
                 matchedPrefixChars,
                 baselineTotalChars,
@@ -840,13 +876,6 @@ export function analyzePromptCacheDiff(
         cause = "model_changed";
     } else if (bBreak?.kind === "tools" || tBreak?.kind === "tools") {
         cause = "tools_changed";
-    } else if (
-        bBreak &&
-        tBreak &&
-        sameSegmentContent(bBreak, tBreak) &&
-        Boolean(bBreak.cacheBreakpoint) !== Boolean(tBreak.cacheBreakpoint)
-    ) {
-        cause = "cache_breakpoint_changed";
     } else if (bBreak?.kind === "system" || tBreak?.kind === "system") {
         cause = "system_changed";
     } else if (
@@ -902,7 +931,7 @@ export function extractBaselinePrefixSplit(result: PromptCacheDiffResult): Basel
     for (const row of result.rows) {
         const base = row.baseline;
         if (!base || base.kind === "meta" || base.text.length === 0) continue;
-        if (row.status === "cached") {
+        if (row.status === "matched") {
             matchedTexts.push(base.text);
             continue;
         }

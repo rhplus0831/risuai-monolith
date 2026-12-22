@@ -46,10 +46,32 @@ export function getClaudeCacheControls(body: any): { ttl?: unknown }[] {
     ];
 }
 
-/** Keep the stable prefix and newest boundaries within the provider's four-marker budget. */
+/** The markers that give way first. A request body cannot say so, so they are known by their own objects. */
+const yielding = new WeakSet<object>();
+
+/**
+ * Names `control` as a marker `limitCacheControls` deletes before any other, and returns it. An adapter calls
+ * it for an entry with `cacheYield`, and the fact stays with the object wherever the request body carries it.
+ */
+export function yieldingCacheControl<T extends object>(control: T): T {
+    yielding.add(control);
+    return control;
+}
+
+/**
+ * Keep the stable prefix and newest boundaries within the provider's four-marker budget. Markers named to
+ * `yieldingCacheControl` go first, the last of them before the others, and only as many as the budget asks.
+ */
 export function limitCacheControls(body: any, includeSystem = true): void {
     const slots = cacheSlots(body, includeSystem);
     const budget = hasCacheControl(body) ? 3 : 4;
+    for (let index = slots.length - 1; index >= 0 && slots.length > budget; index -= 1) {
+        const { holder } = slots[index];
+        if (yielding.has(holder.cache_control)) {
+            delete holder.cache_control;
+            slots.splice(index, 1);
+        }
+    }
     if (slots.length <= budget) return;
     for (const { holder } of slots.slice(1, slots.length - (budget - 1))) {
         delete holder.cache_control;
