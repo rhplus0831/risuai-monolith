@@ -37,6 +37,7 @@ import {
     type MemoryItemFragment,
     type RequiredOverLimit,
 } from "./card.ts";
+import { memoryDynamicRecords, memoryDynamicSelection, type MemoryDynamicSelection } from "./dynamicItems.ts";
 import {
     buildPlacedMemoryCard,
     type MemoryCoalesceReason,
@@ -119,6 +120,8 @@ export type MemoryRecords = {
     threads: MemoryThread[];
     /** Every page, in stored order. */
     pages: MemoryPage[];
+    /** The pages in the trash. No lane reads them: a dynamic section's items must not give their names. */
+    trash?: MemoryPage[];
     /** The page ids the scene page has present; empty with no scene page. */
     stage: string[];
     /** The run rows, never a run's body: that holds a whole prompt. */
@@ -169,6 +172,11 @@ export type MemorySelected = {
     midTerm: OpenAIChat | null;
     /** The card's volatile part when it stays out of `chats`; assembly places it. */
     volatile: OpenAIChat | null;
+    /**
+     * What `midTerm` and `volatile` hold, record by record, for a dynamic section that sends only changes
+     * (`planMemoryDynamicUpdate`). Under `useDynamicSlot` alone. Assembly does not read it yet.
+     */
+    dynamic?: MemoryDynamicSelection;
     /** Whether leading `chats` entries carry tiered `longTerm` prefix memory. */
     prefixMemory: boolean;
     /** Number of leading `chats` entries belonging to tiered `longTerm` prefix memory (`0` or `1`). */
@@ -255,10 +263,12 @@ export function readMemoryRecords(
         kinds: [],
         bodies: ["pages", "events", "threads", "facts"],
         promptOnly: true,
+        trashedPages: true,
         writerStatus: true,
     });
     const runs = contents?.runs ?? [];
-    const pages = (contents?.bodies?.pages ?? []).filter((page) => page.trashedAt === undefined);
+    const stored = contents?.bodies?.pages ?? [];
+    const pages = stored.filter((page) => page.trashedAt === undefined);
     const events = contents?.bodies?.events ?? [];
     const threads = contents?.bodies?.threads ?? [];
     const facts = contents?.bodies?.facts ?? [];
@@ -277,6 +287,8 @@ export function readMemoryRecords(
         facts,
         threads: threads.filter(({ state }) => !memoryThreadEnded(state)),
         pages,
+        // An older build can leave a trashed page listed among the live ones.
+        trash: [...(contents?.trashedPages ?? []), ...stored.filter((page) => page.trashedAt !== undefined)],
         stage: pages.find(({ type }) => type === "scene")?.participants ?? [],
         runs,
         paused: writerPaused(runs),
@@ -375,7 +387,7 @@ export type MemorySelectionSession = {
 
 export async function selectMemory(
     input: MemorySelectionInput,
-    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "facts" | "stage">,
+    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "trash" | "facts" | "stage">,
 ): Promise<MemorySelection> {
     return (await selectMemoryWithCoalesce(input, records)).selection;
 }
@@ -383,7 +395,7 @@ export async function selectMemory(
 /** Same read as `selectMemory`, also returning a lightweight coalescing rerun after fast prefix reuse. */
 export async function selectMemoryWithCoalesce(
     input: MemorySelectionInput,
-    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "facts" | "stage">,
+    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "trash" | "facts" | "stage">,
 ): Promise<MemorySelectionSession> {
     const { host, settings, tokenizer, chats, historyStart, entries, maxContextTokens, continueMessageId } = input;
     const structured = normalizeStructuredMemorySettings(settings.structured);
@@ -401,6 +413,7 @@ export async function selectMemoryWithCoalesce(
         events,
         threads: records.threads,
         pages: records.pages,
+        trash: records.trash ?? [],
         facts: records.facts ?? [],
         entries,
         window,
@@ -468,6 +481,13 @@ export async function selectMemoryWithCoalesce(
         useDynamicSlot && policy.enabled && !ttlExpiredCoalesce && previous && targets.pages > 0
             ? resolveRetainedCharacterLongTerm(prepared.reading, previous.prefixItems, retrieved.lanes)
             : undefined;
+    const dynamicRecords = memoryDynamicRecords({
+        reading: prepared.reading,
+        placed: prepared.placed,
+        threads: records.threads,
+        entries,
+        messages: input.messages,
+    });
     type FinalizedSelectionState = {
         card: PlacedMemoryCard;
         placed: ReturnType<typeof cardEntries>;
@@ -548,6 +568,17 @@ export async function selectMemoryWithCoalesce(
             bufferedCoveredEntries,
             midTerm: placed.midTerm,
             volatile: placed.volatile,
+            ...(useDynamicSlot
+                ? {
+                      dynamic: memoryDynamicSelection({
+                          admitted: card.admitted ?? [],
+                          stable: card.stable,
+                          records: dynamicRecords,
+                          storyDate: retrieved.storyDate,
+                          currentTurn: retrieved.currentTurn,
+                      }),
+                  }
+                : {}),
             prefixMemory: hasTieredPrefix,
             prefixMemoryCount: hasTieredPrefix ? leadingCards.length : 0,
             longTermPrefixMemory: placed.card !== null && card.hasLongTermItems === true && useDynamicSlot,

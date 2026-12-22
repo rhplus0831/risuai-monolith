@@ -502,7 +502,7 @@
     },
     { "match": "server/src/prompt/memory/structured/importPackage{,.test}.ts", "guide": "structured-memory/pages" },
     {
-      "match": "server/src/prompt/memory/structured/{{card,lanes,retrieve,step,testRun}{,.test,.?*.test},tests/retrieveHarness}.ts",
+      "match": "server/src/prompt/memory/structured/{{card,dynamicItems,lanes,retrieve,step,testRun}{,.test,.?*.test},tests/retrieveHarness}.ts",
       "guide": "structured-memory/read"
     },
     {

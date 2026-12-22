@@ -26,6 +26,9 @@
   (`maximum - reservedTokens`), and preceding-cache-break coalescing (`coalescePendingLongTerm`, preserving affordable
   timeline details and `rawBuffer` without `lowWaterRatio` or `flowLowWaterCount` eviction); `buildPlacedMemoryCard`,
   `stabilizeLaneOrders`.
+- `server/src/prompt/memory/structured/dynamicItems.ts`: the dynamic part as single records for a section that sends
+  only changes, unused by assembly so far; `pageParts`, `memoryDynamicSelection`, `memoryDynamicRecords`,
+  `planMemoryDynamicUpdate`, `renderMemoryDynamicBase`, `shownMemoryTags`.
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
@@ -133,6 +136,32 @@ keeps `rankEvents`' decision through later passes. Only the meter calls `standin
 live task mark replaces pending, recorded or failed on the chip. The label can show `failed` again when the task ends
 and health rereads.
 
+### Dynamic section items
+
+`MemorySelected.dynamic` holds what `midTerm` and `volatile` show as one item per record: a relationship, list entry,
+section, fact, event, excerpt or thread, keyed by record id. `currentPoint` stays apart because it changes every turn.
+`retrieve.ts` attaches a page's records to its line or fragment (`LanePart`), and `card.admitted` carries them past
+spending. `planMemoryDynamicUpdate` compares them with the committed [section](../chat-pipeline.md#files):
+
+- An item the selection lacks is checked against the records (`MemoryRecordState`). Unchanged, it stays as sent.
+  Changed, its current text goes into the patch. Ended by the writer, it is marked removed.
+- An event keeps its fullest sent form, so leaving the key-line window or changing lanes adds nothing.
+- `rebuild` is `revoked` when any sent version, replaced ones included, may not be sent again: a record a person deleted
+  or whose creation they reverted (told from the writer's removals by page history), `suppressed`, `never`, trash, a
+  common fact made secret, or a source message changed, disabled or gone. Text the page still shows stands without its
+  event, as on the card.
+- Sections have no id, so a version keeps each text it used. For one no longer shown, `sectionStands` reads the page
+  history from the change that replaced it: any later deletion by a person counts, whatever was written since, and so
+  does a `suppressed` mark. The newest version also needs a rebuild when the bounded history lost those changes.
+- `rebuild` is `promoted` when a held record settled into `longTerm`, and `budget` when `stable`, the current point and
+  the section together pass the memory maximum.
+- `rebuildItems` is the current selection alone. If item names push it past the maximum, the last admitted optional
+  records go. Required ones never do: the answer is then the card's `RequiredOverLimit`, and the card, which did fit,
+  can still be sent. `shownMemoryTags` names the manifest tags a section really shows.
+- A relationship kept by name (a legacy line or a `name` target) is no item while a `never` page has that name, in the
+  trash too (`MemoryRecords.trash`). Any other trashed page takes back each name no live page has or holds in a longer
+  one (`pagesMeant`). The card still lists such a line ([limitation](#limitations)).
+
 ### Page selection and slot reports
 
 - `prepareRetrieval` uses the scene's participants and visible `placePageId` as the stage, even if the scene itself is
@@ -147,7 +176,7 @@ and health rereads.
   which `relatedEntries` also applies per `auto` location, faction, item or concept page. Pin, cast link, recent label
   mention or similarity qualify an entry (ranked by pin, cast link, similarity, recency and id). The
   [writer's cast](writer.md#pages-and-calls) has its own limits.
-- `pageKnowledge` adds unsuppressed `MemoryFact` records. A subject can show a common fact even if it also holds it
+- `knownFacts` adds unsuppressed `MemoryFact` records. A subject can show a common fact even if it also holds it
   offstage. Only on-stage holders show a stance. Holderless common facts fall back to the scene when no subject is in
   the cast, except for a `never` subject. `unawareFacts` can show an on-stage character's ignorance of a secret only
   when another holder is visible.
@@ -283,6 +312,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `server/src/prompt/memory/structured/tests/retrieveHarness.ts` gives each `harness()` call an isolated SQLite vector
   cache, scripted embedding provider and cancellation controls. Its `event` fixture uses stale source indices by default
   so tests can distinguish stored and current message positions.
+- `dynamicItems.test.ts` sends a chat turn by turn through `selectMemory` and a committed section, changing records with
+  the writer's and the panel's own edit functions. Give each case a page or fact whose text no other item repeats.
 - `retrieve.test.ts` covers unreadable events and non-object sources. `retrieve.entries.test.ts` and
   `retrieve.relationships.test.ts` check cast filtering, vector warming and omitted `abilities` slots. See
   `entries.test.ts` and `pageSchemas.test.ts` for entry selection and page-type rules.
@@ -322,6 +353,15 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - An ordinary preview runs the start trigger, whose edits can commit, and counts in `statics.messages`. An
   [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat. Decision:
   Structured Memory slice 3c and OOC Session, archive.
+- A selection that fills the memory maximum leaves the dynamic section no room for patches, so each change rebuilds it.
+- The card keeps a legacy relationship line naming a `never` or trashed page, since those names match no line. The
+  dynamic section leaves it out until the page is purged: with no record of the name left, the line counts as any other.
+  A page trashed by a tail deletion takes its names back like one a person trashed, since the record does not say which,
+  so a relationship kept by that name is missing until a live page has the name.
+- A record hidden, reworded and shown again between two sends reads as reworded, since no history keeps the hiding: a
+  patch gives the new text and the old one stays in front of it until the next rebuild.
+- A renamed page keeps its old title in the dynamic section's item names until the next rebuild. Text that names the
+  page is updated.
 - A tab older than the `structuredMemory` kind reads such a report as none and shows an older one.
 - On a held chat the receipt line offers record now for a newest reply with no receipt. The press gets 409. After the
   choice, `awaitingAdoption` keeps its text without a button until a run replaces it. Coverage reads it `skipped`. The
@@ -379,8 +419,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
   writer window or ceiling is available. A retrieval and a warmer embedding the same texts at the same time share one
   provider call through the [embedding flights](../embeddings.md#embedding-flights); query vectors never share with
   documents.
-- `readMemoryRecords` parses every live page whole each time it reads the records, including history that prompt
-  selection never uses. The store has no page projection for the prompt.
+- `readMemoryRecords` parses every page whole each time it reads the records, trashed ones and history included, though
+  the prompt uses little of either. The store has no page projection for the prompt.
 - Writer cast and read path share `pageNamedInTexts` (`pages.ts`): CBS comments removed, then `namesKey` boundaries,
   which `relationshipBody` shares. "Eve" skips "evening", a Hangul, Kana, or Han name keeps its particle ("알이"), and a
   spaced name also matches space-free ("BLUEBIRD"), but "MaryAnn" misses "Mary Ann": add the spaced alias. Lore's

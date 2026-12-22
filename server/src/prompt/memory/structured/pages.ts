@@ -222,12 +222,26 @@ const joinsWord = (char: string | undefined) => char !== undefined && WORD_CHAR.
  * Han name still matches.
  */
 export function namesKey(text: string, key: string): boolean {
-    for (let at = text.indexOf(key); at !== -1; at = text.indexOf(key, at + 1)) {
+    return nextNamed(text, key, 0) !== -1;
+}
+
+/** Where `text` first names `key` from `from` on, or -1. */
+function nextNamed(text: string, key: string, from: number): number {
+    for (let at = text.indexOf(key, from); at !== -1; at = text.indexOf(key, at + 1)) {
         if (!joinsWord(text[at - 1]) && !joinsWord(text[at + key.length])) {
-            return true;
+            return at;
         }
     }
-    return false;
+    return -1;
+}
+
+/** Every place where `text` names `key`, which is not blank (`namesKey`). */
+export function namedPlaces(text: string, key: string): number[] {
+    const places: number[] = [];
+    for (let at = nextNamed(text, key, 0); at !== -1; at = nextNamed(text, key, at + 1)) {
+        places.push(at);
+    }
+    return places;
 }
 
 function normalizeMentionText(text: string): string {

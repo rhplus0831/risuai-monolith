@@ -94,6 +94,11 @@ export type MemoryCard = CardParts & {
     itemFragments?: readonly (readonly MemoryItemFragment[] | undefined)[];
     excluded: ExcludedItem[];
     spend: LaneSpend[];
+    /**
+     * Runtime-only, with split placement: the admitted items behind `items`, in admission order, whose
+     * dynamic part `dynamicItems.ts` turns into the dynamic section's items.
+     */
+    admitted?: readonly LaneItem[];
 };
 
 /** The required lane over what it may take: each page's tokens, what the lane needs, and that limit. */
@@ -126,11 +131,11 @@ export type PageLineParts = {
     unaware: readonly string[];
 };
 
-const RULE_HEADER =
+export const RULE_HEADER =
     "These records are authoritative for the past, and the scene for the present; recent messages win over both.";
 
 /** Each lane's part and heading. `MEMORY_MANIFEST_LANES` orders the lanes within a part. */
-const CARD_LANES: Record<MemoryManifestLane, { part: keyof CardParts; heading: string }> = {
+export const CARD_LANES: Record<MemoryManifestLane, { part: keyof CardParts; heading: string }> = {
     required: { part: "stable", heading: "Current facts:" },
     flow: { part: "stable", heading: "Recent events:" },
     pages: { part: "volatile", heading: "Related pages:" },
@@ -140,6 +145,9 @@ const CARD_LANES: Record<MemoryManifestLane, { part: keyof CardParts; heading: s
 };
 const TIMELINE_HEADING = "Recent events (oldest first; the last ones may already be in the messages below):";
 
+/** The heading of what is semi-stable about a character: relationships, goals, inventory and open continuity. */
+export const ONGOING_HEADING = "Ongoing details:";
+
 /** Tier-specific headings when `useDynamicSlot` splits records into `longTerm`, `midTerm`, and `dynamic`. */
 const TIER_LANE_HEADINGS: Record<MemoryTier, Partial<Record<MemoryManifestLane, string>>> = {
     longTerm: {
@@ -147,8 +155,8 @@ const TIER_LANE_HEADINGS: Record<MemoryTier, Partial<Record<MemoryManifestLane, 
         pages: "Character profiles:",
     },
     midTerm: {
-        required: "Ongoing details:",
-        pages: "Ongoing details:",
+        required: ONGOING_HEADING,
+        pages: ONGOING_HEADING,
     },
     dynamic: {
         required: "Current facts:",
@@ -160,7 +168,7 @@ const TIER_LANE_HEADINGS: Record<MemoryTier, Partial<Record<MemoryManifestLane, 
 const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Trailing anchor line naming the current turn and/or newest recorded story date. */
-function anchorLine(storyDate?: MemoryStoryDate, currentTurn?: number): string | undefined {
+export function anchorLine(storyDate?: MemoryStoryDate, currentTurn?: number): string | undefined {
     if (currentTurn !== undefined && storyDate) {
         return `Current point: Turn ${currentTurn}; story date ${formatStoryDate(storyDate)}.`;
     }
@@ -235,7 +243,8 @@ export function threadLine({ id, title, state }: Pick<MemoryThread, "id" | "titl
     return taggedLine({ lane: "threads", id }, `${flattened(title)} (${state})`);
 }
 
-function knowledgeClause({ fact, stance, privateTo = [] }: PageKnowledge): string {
+/** What a page's subject knows, or a common fact, naming who shares a secret. */
+export function knowledgeClause({ fact, stance, privateTo = [] }: PageKnowledge): string {
     const cleanFact = flattened(fact);
     const holder = privateTo.length > 0 ? flattened(privateTo[0]) : "";
     const others =
@@ -252,6 +261,14 @@ function knowledgeClause({ fact, stance, privateTo = [] }: PageKnowledge): strin
     const also = others.length > 0 ? `, also known to ${others.join(", ")}` : "";
     return `${stance === "common" ? "fact" : stance}: "${cleanFact}"${holder === "" ? "" : ` (private to ${holder}${also})`}`;
 }
+
+/** A relationship by its target, saying so when its standing holds two values. */
+export const relationshipClause = ({ label, standing, disputed }: PageLineRelationship) =>
+    `${label}${disputed ? " (disputed)" : ""}: ${standing}`;
+
+/** A list item by its label and, when that names something else, its target page. */
+export const entryClause = ({ label, text, targetTitle, disputed }: Omit<PageLineEntry, "slot">) =>
+    `${label}${targetTitle && targetTitle.toLowerCase() !== label.toLowerCase() ? ` (${targetTitle})` : ""}${disputed ? " (disputed)" : ""}: ${text}`;
 
 const slotRank = (order: readonly string[] | undefined, name: string): number => {
     if (!order) return Number.MAX_SAFE_INTEGER;
@@ -323,10 +340,7 @@ export function pageLine(
                         byCodePoint(a.text, b.text) ||
                         Number(a.disputed) - Number(b.disputed),
                 )
-                .map(
-                    ({ label, text, targetTitle, disputed }) =>
-                        `- ${label}${targetTitle && targetTitle.toLowerCase() !== label.toLowerCase() ? ` (${targetTitle})` : ""}${disputed ? " (disputed)" : ""}: ${text}`,
-                )
+                .map((entry) => `- ${entryClause(entry)}`)
                 .join("; ")}`,
     );
 
@@ -365,7 +379,7 @@ export function pageLine(
         ...sortedSections.map(({ heading, body, disputed }) => `${heading}${disputed ? " (disputed)" : ""}: ${body}`),
         ...(sortedRelationships.length > 0
             ? [
-                  `relationships: ${sortedRelationships.map(({ label, standing, disputed }) => `- ${label}${disputed ? " (disputed)" : ""}: ${standing}`).join("\n")}`,
+                  `relationships: ${sortedRelationships.map((relationship) => `- ${relationshipClause(relationship)}`).join("\n")}`,
               ]
             : []),
         ...entryClauses,
@@ -615,6 +629,9 @@ export function pruneCardEvidence<T extends MemoryCard>(
         items: keptItems,
         excluded: keptExcluded,
         spend: nextSpend,
+        ...(card.admitted
+            ? { admitted: card.admitted.filter(({ lane, id }) => lane !== "evidence" || !dropIds.has(id)) }
+            : {}),
     };
     if (hasItemFragments) {
         next.itemFragments = keptFragments;
@@ -846,6 +863,7 @@ export async function buildMemoryCard(
                 ...(hasItemFragments ? { itemFragments } : {}),
                 excluded,
                 spend,
+                ...(useDynamicSlot ? { admitted: included } : {}),
             };
         }
         const { id, kind, lane, tokens } = included.pop()!;

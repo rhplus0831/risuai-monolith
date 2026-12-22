@@ -24,11 +24,13 @@ import type { OpenAIChat } from "../../../shared/openai.ts";
  * versions. A change is compared with the item's latest value, not with the base, so a value that
  * comes back (A, then B, then A) is sent again, and a request that changes nothing adds no patch.
  *
- * Compaction (`rebuildDynamicSection`) composes a new base from the latest items and drops the
- * patches. It calls no model and leaves memory and lore records alone. `planDynamicSection` runs it
- * when the patches pass `DynamicSectionPolicy` or the assumed cache lifetime has passed, and a caller
- * asked to compact runs the same function. A stored section the current renderer cannot reproduce
- * exactly is never patched; the send composes a new one.
+ * Compaction composes a new base and drops the patches. It calls no model and leaves memory and lore
+ * records alone. The base takes the latest items (`rebuildDynamicSection`), or the ones the caller names
+ * (`rebuildItems`) when the section also holds items it only kept so far, such as a memory a later
+ * search passed over. `planDynamicSection` compacts when the patches pass `DynamicSectionPolicy`, when the
+ * assumed cache lifetime has passed, when the caller asks, and when text already sent may not be sent
+ * again (`DynamicRequiredRebuild`): a removal patch would still leave that text in front of it. A stored
+ * section the current renderer cannot reproduce exactly is never patched; the send composes a new one.
  *
  * The functions are pure and never change a section they are given. The one piece of state is the
  * store (`createDynamicSectionStore`), which changes only when a send commits. Unlike the lore
@@ -64,6 +66,11 @@ export type DynamicItem = {
      * change, like different text.
      */
     group?: string;
+    /**
+     * Opaque to the ledger, and not compared: references to what this version of the text came from. The
+     * section keeps them with every version it sends, so a caller can tell when one may not be sent again.
+     */
+    sources?: readonly string[];
 };
 
 /** An item as the section holds it, with the name the base and the patches show for it. */
@@ -118,12 +125,20 @@ export type DynamicSectionPolicy = {
 export const DEFAULT_DYNAMIC_SECTION_POLICY: DynamicSectionPolicy = { maxPatches: 8, maxPatchChars: 4800 };
 
 /**
+ * Why a caller cannot let the committed section stand, changed or not: it sends text that may not be
+ * sent any more (`revoked`), it repeats records that moved in front of the section (`promoted`), or
+ * it would outgrow its caller's token budget (`budget`).
+ */
+export type DynamicRequiredRebuild = "revoked" | "promoted" | "budget";
+
+/**
  * Why a send composes a base instead of reusing the committed one: none committed (`initial`), the
  * committed one cannot be reproduced exactly (`unreproducible`), its base does not show the item
  * names a patch would use (`unnamed`), the assumed cache lifetime passed (`expired`), the patches
- * passed the policy (`patchLimit`), or the caller asked (`compact`).
+ * passed the policy (`patchLimit`), the caller asked (`compact`), or the caller requires it.
  */
-export type DynamicRebuildReason = "initial" | "unreproducible" | "unnamed" | "expired" | "patchLimit" | "compact";
+export type DynamicRebuildReason =
+    "initial" | "unreproducible" | "unnamed" | "expired" | "patchLimit" | "compact" | DynamicRequiredRebuild;
 
 export type DynamicSectionPlan = {
     /**
@@ -155,10 +170,13 @@ const isBlank = (text: string) => text.trim() === "";
 
 /** A trimmed copy with only the item's own fields, so a section never holds or freezes a caller's object. */
 function copyItem(item: DynamicItem): DynamicItem {
-    const text = item.text.trim();
-    return item.group === undefined
-        ? { key: item.key, label: item.label, text }
-        : { key: item.key, label: item.label, text, group: item.group };
+    return {
+        key: item.key,
+        label: item.label,
+        text: item.text.trim(),
+        ...(item.group === undefined ? {} : { group: item.group }),
+        ...(item.sources === undefined ? {} : { sources: [...item.sources] }),
+    };
 }
 
 const sameValue = (a: DynamicItem, b: DynamicItem) => a.text === b.text && a.group === b.group;
@@ -287,6 +305,16 @@ export function latestDynamicItems(section: DynamicSection): DynamicNamedItem[] 
     }));
 }
 
+/** Every version of every item the section sends, oldest first: the base's, then each patch's, replaced ones included. */
+export function sentDynamicItems(section: DynamicSection): DynamicNamedItem[] {
+    return [
+        ...section.base.items,
+        ...section.patches.flatMap((patch) =>
+            patch.changes.filter((change): change is DynamicNamedItem => !isRemoval(change)),
+        ),
+    ].map((item) => ({ ...copyItem(item), name: item.name }));
+}
+
 /**
  * Whether the base shows each of its items as `dynamicItemBlock` renders it, so the names in a patch
  * point at base text. A section whose base does not is rebuilt rather than patched.
@@ -375,7 +403,7 @@ export function appendDynamicPatch(
 
 /**
  * Compaction: a new base from the section's latest items, in their order, named afresh, with no
- * patch. Automatic and requested compaction both run this.
+ * patch. Automatic and requested compaction both run this when the caller names no `rebuildItems`.
  *
  * `current`, the items a composition would take now, gives each latest item the label of the item
  * with its key; only the labels are taken from it. A label that changed while the text stayed is in
@@ -462,19 +490,23 @@ export function resolveDynamicSectionPolicy(overrides?: Partial<DynamicSectionPo
 }
 
 /**
- * What a send transmits for the section, given the committed section and the items a composition
- * would take now. A section is never changed here; the caller commits `section` once the reply
- * succeeded, and a send that fails commits nothing, so planning again starts from the same state.
+ * What a send transmits for the section, given the committed section and the items it should hold now.
+ * A section is never changed here; the caller commits `section` once the reply succeeded, and a send
+ * that fails commits nothing, so planning again starts from the same state.
  *
- * Without a reproducible committed section the items compose a new base. Otherwise their difference
+ * Without a reproducible committed section a new base is composed. Otherwise the items' difference
  * from the latest items becomes at most one patch, and a send that changes nothing reuses the
- * committed section. Compaction follows when the caller asks (`compact`), and, with patches to send,
- * when the base does not show the names they use, when the assumed cache lifetime passed (`ttlMs` 0:
- * never), or when they pass the policy.
+ * committed section. Compaction follows when the caller requires or asks for it (`rebuild`, `compact`),
+ * and, with patches to send, when the base does not show the names they use, when the assumed cache
+ * lifetime passed (`ttlMs` 0: never), or when they pass the policy.
+ *
+ * `rebuildItems` are the items any new base takes. Without them a composition takes `items` and a
+ * compaction the latest items.
  */
 export function planDynamicSection(arg: {
     committed: DynamicSection | undefined;
     items: readonly DynamicItem[];
+    rebuildItems?: readonly DynamicItem[];
     render: DynamicRenderer;
     requestId?: string;
     /** The send's time (ms), compared with `committed.committedAt`. */
@@ -483,8 +515,10 @@ export function planDynamicSection(arg: {
     ttlMs: number;
     policy?: Partial<DynamicSectionPolicy>;
     compact?: boolean;
+    /** The committed section may not stand, whether or not the items changed. */
+    rebuild?: DynamicRequiredRebuild;
 }): DynamicSectionPlan {
-    const { committed, render } = arg;
+    const { committed, render, rebuildItems } = arg;
     const planned = (
         action: DynamicSectionPlan["action"],
         section: DynamicSection,
@@ -496,17 +530,19 @@ export function planDynamicSection(arg: {
         entries: dynamicSectionEntries(section),
     });
     if (!committed) {
-        return planned("compose", composeDynamicSection(arg.items, render), "initial");
+        return planned("compose", composeDynamicSection(rebuildItems ?? arg.items, render), "initial");
     }
     if (!verifyDynamicSection(committed, render)) {
-        return planned("compose", composeDynamicSection(arg.items, render), "unreproducible");
+        return planned("compose", composeDynamicSection(rebuildItems ?? arg.items, render), "unreproducible");
     }
     const candidate = appendDynamicPatch(committed, diffDynamicItems(latestDynamicItems(committed), arg.items), {
         requestId: arg.requestId,
     });
     const policy = resolveDynamicSectionPolicy(arg.policy);
     let reason: DynamicRebuildReason | undefined;
-    if (arg.compact) {
+    if (arg.rebuild) {
+        reason = arg.rebuild;
+    } else if (arg.compact) {
         reason = "compact";
     } else if (candidate.patches.length > 0) {
         const estimate = estimateDynamicSection(candidate);
@@ -519,19 +555,27 @@ export function planDynamicSection(arg: {
         }
     }
     if (reason) {
-        return planned("rebuild", rebuildDynamicSection(candidate, render, arg.items), reason);
+        const rebuilt = rebuildItems
+            ? composeDynamicSection(rebuildItems, render)
+            : rebuildDynamicSection(candidate, render, arg.items);
+        return planned("rebuild", rebuilt, reason);
     }
     return planned(candidate === committed ? "reuse" : "append", candidate);
 }
 
+function freezeItem(item: DynamicChange): void {
+    if (!isRemoval(item) && item.sources) Object.freeze(item.sources);
+    Object.freeze(item);
+}
+
 function freezeSection(section: DynamicSection): DynamicSection {
-    for (const item of section.base.items) Object.freeze(item);
+    for (const item of section.base.items) freezeItem(item);
     for (const entry of section.base.entries) Object.freeze(entry);
     Object.freeze(section.base.items);
     Object.freeze(section.base.entries);
     Object.freeze(section.base);
     for (const patch of section.patches) {
-        for (const change of patch.changes) Object.freeze(change);
+        for (const change of patch.changes) freezeItem(change);
         Object.freeze(patch.changes);
         Object.freeze(patch.entry);
         Object.freeze(patch);

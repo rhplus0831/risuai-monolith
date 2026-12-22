@@ -52,12 +52,12 @@ reports and prompt editing.
   `chatLoreOverrideRefusalText`).
 - `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `composeLoreSnapshot`)
   and the process-local snapshot store (`createLoreSnapshotStore`).
-- `server/src/prompt/dynamicSection.ts`: a ledger for the `dynamic` card's Structured Memory and lore text, unused by
-  assembly so far. A section is a base (`composeDynamicSection`) plus one patch per request (`appendDynamicPatch`) with
-  changes against each item's latest value. Both show an item under a `[name]` unique in the section
-  (`dynamicItemBlock`); a base without them is never patched. `planDynamicSection` never changes a committed section.
-  Compaction (`rebuildDynamicSection`) makes a new base from the latest items and current labels. Unlike the lore store,
-  its store keeps rendered text.
+- `server/src/prompt/dynamicSection.ts`: a ledger for the `dynamic` card's lore and
+  [Structured Memory](structured-memory/read.md#dynamic-section-items), unused by assembly so far. A section is a base
+  (`composeDynamicSection`) plus one patch per request (`appendDynamicPatch`) against each item's latest value. A base
+  that hides its items' `[name]`s (`dynamicItemBlock`) is never patched. `planDynamicSection` leaves the committed
+  section as is. A new base takes the caller's `rebuildItems`, or the latest items (`rebuildDynamicSection`). A
+  `rebuild` reason forces one. Its store keeps rendered text.
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 

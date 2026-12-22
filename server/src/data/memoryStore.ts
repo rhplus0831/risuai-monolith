@@ -780,6 +780,9 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
     const selectScenePage = db.prepare(
         `SELECT id FROM ${descriptions.pages.table} WHERE chatSeq = ? AND type = 'scene'`,
     );
+    const selectTrashedPages = db.prepare(
+        `SELECT data FROM ${descriptions.pages.table} WHERE chatSeq = ? AND type = '${TRASHED_PAGE_COLUMN}' ORDER BY seq`,
+    );
     const tables = {
         pages: prepareTable(db, descriptions.pages),
         events: prepareTable(db, descriptions.events),
@@ -960,6 +963,10 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                         : [],
                 ]),
             ) as { [K in MemoryRecordKind]: MemoryRecordOf[K][] };
+        },
+        /** The pages in the trash, parsed: `bodies` leaves them out under `promptOnly`. */
+        trashedPages(seq: number): MemoryPage[] {
+            return selectTrashedPages.all(seq).map((row) => JSON.parse(String(row.data)) as MemoryPage);
         },
 
         pruneRunPrompts,
@@ -1761,6 +1768,7 @@ export function createMemoryTables(
                 citing?: readonly string[];
                 bodies?: readonly MemoryRecordKind[];
                 promptOnly?: boolean;
+                trashedPages?: boolean;
                 writerStatus?: boolean;
                 retryRun?: boolean;
                 kinds?: readonly MemoryRecordKind[];
@@ -1768,6 +1776,7 @@ export function createMemoryTables(
         ):
             | (MemoryContents & {
                   bodies?: { [K in MemoryRecordKind]: MemoryRecordOf[K][] };
+                  trashedPages?: MemoryPage[];
                   retryRun?: MemoryRun | null;
               })
             | null {
@@ -1786,6 +1795,7 @@ export function createMemoryTables(
                 ),
                 ...(options?.writerStatus ? { runs: live.writerStatus(chat.seq) } : {}),
                 ...(options?.bodies ? { bodies: live.bodies(chat.seq, options.bodies, options.promptOnly) } : {}),
+                ...(options?.trashedPages ? { trashedPages: live.trashedPages(chat.seq) } : {}),
                 ...(options?.retryRun ? { retryRun: live.retryRun(chat.seq) } : {}),
                 ...heldListing(heldCandidates),
                 ...(adoptionDeclined === 1 ? { adoptionDeclined: true as const } : {}),

@@ -1322,6 +1322,7 @@ export async function buildPlacedMemoryCard(
                             ...toManifestWithFragments(included, true),
                             excluded,
                             spend,
+                            admitted: included,
                             hadPreviousLongTerm: true,
                             ...(stagedLongTermTags.length > 0 ? { stagedLongTermTags } : {}),
                             placement: buildPlacementSnapshot(
@@ -1577,6 +1578,7 @@ export async function buildPlacedMemoryCard(
                 ...toManifestWithFragments(included, true),
                 excluded,
                 spend,
+                admitted: included,
                 hadPreviousLongTerm: hadLongTerm,
                 ...(coalescedFromPreceding ? { precedingCacheCoalesced: true } : {}),
                 placement,

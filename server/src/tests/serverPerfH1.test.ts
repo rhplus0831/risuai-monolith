@@ -248,6 +248,7 @@ it("bulk-loads prompt records without individual reads, including the ended-thre
     const prompt = readMemoryRecords(f.store, "c", "k");
     expect(read).not.toHaveBeenCalled();
     expect(prompt.pages.map((p) => p.id)).toEqual(["a", "b"]);
+    expect(prompt.trash?.map((p) => p.id)).toEqual(["trash"]);
     expect(prompt.events.map((p) => p.id)).toEqual(["a", "b", "trash"]);
     expect(prompt.threads.map((p) => p.id)).toEqual(["a"]);
     expect(prompt.runs.map((p) => p.id)).toEqual(["a", "b", "trash"]);

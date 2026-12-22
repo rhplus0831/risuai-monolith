@@ -19,6 +19,7 @@ import {
     type DynamicRenderer,
     type DynamicSection,
     type DynamicSectionScope,
+    sentDynamicItems,
 } from "./dynamicSection.ts";
 import { loreTailEntry } from "./lorePlacement.ts";
 
@@ -441,5 +442,55 @@ describe("compaction", () => {
         expect(rebuildDynamicSection(section, render).base.entries).toEqual([
             { role: "system", content: "Ongoing details:\n[Bob]\nB\n[Alice]\nA again" },
         ]);
+    });
+});
+
+describe("items a caller only keeps", () => {
+    const base = [page("Alice", "A"), page("Bob", "B")];
+    const plan = (
+        committed: DynamicSection,
+        arg: Partial<Parameters<typeof planDynamicSection>[0]>,
+    ): ReturnType<typeof planDynamicSection> =>
+        planDynamicSection({ committed, items: base, render, now: 2_000, ttlMs: 0, ...arg });
+
+    it("stay in the section through a patch and leave with any new base", () => {
+        const committed = commitDynamicSection(composeDynamicSection(base, render), 1_000);
+        const items = [...base, page("Cara", "C")];
+        const rebuildItems = [page("Cara", "C"), page("Alice", "A")];
+        const patched = plan(committed, { items, rebuildItems });
+        expect(patched.action).toBe("append");
+        expect(latestDynamicItems(patched.section).map(({ label }) => label)).toEqual(["Alice", "Bob", "Cara"]);
+
+        const fresh = composeDynamicSection(rebuildItems, render);
+        expect(plan(committed, { items, rebuildItems, compact: true }).section).toEqual(fresh);
+        expect(plan(committed, { items, rebuildItems, policy: { maxPatches: 0 } })).toMatchObject({
+            action: "rebuild",
+            reason: "patchLimit",
+            section: fresh,
+        });
+        expect(plan({ ...committed, version: 0 }, { items, rebuildItems }).section).toEqual(fresh);
+    });
+
+    it("force a new base with no change to send when the caller cannot let the section stand", () => {
+        const committed = commitDynamicSection(composeDynamicSection(base, render), 1_000);
+        expect(plan(committed, {}).action).toBe("reuse");
+        const revoked = plan(committed, { rebuildItems: [page("Alice", "A")], rebuild: "revoked" });
+        expect(revoked).toMatchObject({ action: "rebuild", reason: "revoked" });
+        expect(JSON.stringify(revoked.section)).not.toContain("Bob");
+    });
+
+    it("keep the sources of every version sent, without making a change of them", () => {
+        const from = (text: string, ...sources: string[]): DynamicItem => ({ ...page("Alice", text), sources });
+        const committed = commitDynamicSection(composeDynamicSection([from("A", "one")], render), 1_000);
+        expect(plan(committed, { items: [from("A", "two")] }).action).toBe("reuse");
+        const patched = commitDynamicSection(plan(committed, { items: [from("A2", "two")] }).section, 2_000);
+        const removed = plan(patched, { items: [] });
+        expect(sentDynamicItems(removed.section).map(({ text, sources }) => [text, sources])).toEqual([
+            ["A", ["one"]],
+            ["A2", ["two"]],
+        ]);
+        expect(Object.isFrozen(patched.base.items[0].sources)).toBe(true);
+        sentDynamicItems(patched)[0].sources = [];
+        expect(patched.base.items[0].sources).toEqual(["one"]);
     });
 });

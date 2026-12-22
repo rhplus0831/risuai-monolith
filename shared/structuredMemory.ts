@@ -1192,8 +1192,9 @@ export interface MemoryPage {
     placePageId?: string;
     /**
      * `Date.now()` of the page's move to the trash. A trashed page keeps its type and everything on it,
-     * leaves every reader's list of the chat's pages, and is read by id alone, until a person restores
-     * it or deletes it for good. The scene page is never trashed.
+     * leaves every reader's list of the chat's pages, and is read by id alone, save that a send reads its
+     * names to keep them out, until a person restores it or deletes it for good. The scene page is never
+     * trashed.
      */
     trashedAt?: number;
     /**

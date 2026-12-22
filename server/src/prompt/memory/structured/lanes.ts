@@ -10,6 +10,7 @@ import {
     normalizeStructuredMemorySettings,
     resolveLaneTargets,
 } from "../../../../../shared/structuredMemory.ts";
+import type { DynamicItem } from "../../dynamicSection.ts";
 
 /**
  * The read path's pure rules: what stays raw in a send, what memory may spend, and how the lanes share it.
@@ -48,6 +49,13 @@ export type CommittedCharacterLongTerm = {
 /** Stable fragment key on split character pages (`longTermStaged` stages newly matched long-term deltas into volatile). */
 export type LaneFragmentKey = MemoryTier | "longTermStaged";
 
+/** One record of a page's line, such as a relationship, as the dynamic section names it apart from its neighbours. */
+export type LanePart = {
+    /** The section heading or entry slot that decides the part's tier; empty for what no slot holds. */
+    slot: string;
+    item: DynamicItem;
+};
+
 /**
  * One tier fragment of a split item (such as a character page partitioned into `longTerm`,
  * `midTerm`, and `dynamic` lines). `key` identifies the fragment stably even when `tier` is
@@ -61,6 +69,8 @@ export type LaneFragment = {
     slots: readonly CharacterSectionSlot[];
     tag: string;
     longTermMeta?: CommittedCharacterLongTerm;
+    /** The records `line` is made of, one by one. */
+    parts?: readonly LanePart[];
 };
 
 /** A tier fragment before its rendered line is counted. */
@@ -92,6 +102,8 @@ export type LaneItem = {
     tier?: MemoryTier;
     slots?: MemoryManifestItem["slots"];
     fragments?: readonly LaneFragment[];
+    /** A page's records one by one, when split placement renders its `line` whole. */
+    parts?: readonly LanePart[];
     /** A full flow line without its optional key lines. */
     plain?: { line: string; tokens: number };
     requires?: string;

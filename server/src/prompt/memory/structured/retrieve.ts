@@ -49,6 +49,7 @@ import {
     pageLine,
     threadLine,
 } from "./card.ts";
+import { factShown, pageParts } from "./dynamicItems.ts";
 import { factVectorText, promptFacts } from "./facts.ts";
 import {
     type CommittedCharacterLongTerm,
@@ -57,6 +58,7 @@ import {
     type Lane,
     type LaneCandidate,
     type LaneFragmentCandidate,
+    type LanePart,
     type MemoryTier,
     type RawWindow,
     type ReadEntry,
@@ -221,6 +223,8 @@ type RetrievalInput = {
     threads: readonly MemoryThread[];
     /** Every page, in stored order. */
     pages: readonly MemoryPage[];
+    /** The pages in the trash, which no lane reads. */
+    trash?: readonly MemoryPage[];
     entries: readonly ReadEntry[];
     window: RawWindow;
     /** Covered indices that actually left the prompt (excluding buffered raw entries). Defaults to `window.dropped`. */
@@ -259,7 +263,7 @@ type RetrievedLanes = {
  * `chronologicalOrder` ranks placed events by `place`, `createdRevision`, then codepoint `id`.
  * `label` is the event's own formatted absolute story date when valid.
  */
-type PlacedEvent = {
+export type PlacedEvent = {
     event: MemoryEvent;
     sources: number[];
     place: number;
@@ -288,6 +292,10 @@ export type PageReading = {
     cast: ReadonlySet<string>;
     recentTexts: readonly ReturnType<typeof prepareMentionText>[];
     facts: readonly MemoryFact[];
+    /** The events that stand, by id: what a page's text can still rest on. */
+    standingEvents: ReadonlySet<string>;
+    /** The pages in the trash, for the names a dynamic section's items must not give (`pagesMeant`). */
+    trash: readonly MemoryPage[];
     splitCharacterTiers: boolean;
 };
 
@@ -296,6 +304,8 @@ type ShownPage = {
     line: string;
     slots?: MemoryManifestItem["slots"];
     fragments?: readonly LaneFragmentCandidate[];
+    /** Under split placement, the records of a line no fragment splits. */
+    parts?: readonly LanePart[];
 };
 /** What a page's line is rendered from, as selected for one send. */
 type LineParts = {
@@ -305,8 +315,8 @@ type LineParts = {
     renderedRelationships: MemoryRelationship[];
     entries: PageLineEntry[];
     renderedEntries: readonly MemoryPageEntry[];
-    knowledge: PageKnowledge[];
-    unaware: string[];
+    knownFacts: readonly MemoryFact[];
+    unawareFacts: readonly MemoryFact[];
 };
 /** A page the pages lane found, with what ranks it and what its line holds. */
 type RankedPage = { page: MemoryPage; match: PageMatch; updatedAt: number; similarity: number; parts: LineParts };
@@ -817,12 +827,12 @@ function scoredOnce<T extends object>(score: (item: T) => number): (item: T) => 
 }
 
 /** Common subject facts and on-stage holders' knowledge; unassigned common facts belong to the scene. */
-function pageKnowledge(
+function knownFacts(
     page: MemoryPage,
     reading: PageReading,
     onStage: boolean,
     best: ReadonlyMap<string, number> | null,
-): PageKnowledge[] {
+): MemoryFact[] {
     const similarity = scoredOnce((fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0);
     const onStageHolder = (fact: MemoryFact) =>
         onStage ? fact.holders.find(({ pageId }) => pageId === page.id) : undefined;
@@ -848,25 +858,11 @@ function pageKnowledge(
                 b.updatedAt - a.updatedAt ||
                 byCodePoint(a.id, b.id),
         )
-        .slice(0, RETRIEVAL_LIMITS.knowledgePerPage)
-        .map((fact) => ({
-            fact: fact.fact,
-            stance: onStageHolder(fact)?.stance ?? "common",
-            ...(fact.visibility === "secret"
-                ? {
-                      privateTo: [
-                          page.title,
-                          ...fact.holders.flatMap(({ pageId }) =>
-                              pageId === page.id ? [] : (reading.titles.get(pageId) ?? []),
-                          ),
-                      ],
-                  }
-                : {}),
-        }));
+        .slice(0, RETRIEVAL_LIMITS.knowledgePerPage);
 }
 
 /** Only secrets with a visible holder can describe what an on-stage character does not know. */
-function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<string, number> | null): string[] {
+function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<string, number> | null): MemoryFact[] {
     const similarity = scoredOnce((fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0);
     const onStage = (fact: MemoryFact) =>
         Number(fact.holders.some(({ pageId }) => reading.titles.has(pageId) && reading.stage.has(pageId)));
@@ -885,8 +881,7 @@ function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<
                 b.updatedAt - a.updatedAt ||
                 byCodePoint(a.id, b.id),
         )
-        .slice(0, RETRIEVAL_LIMITS.unawarePerCharacter)
-        .map((fact) => fact.fact);
+        .slice(0, RETRIEVAL_LIMITS.unawarePerCharacter);
 }
 
 function filterStructuredRelationships(page: MemoryPage, reading: PageReading): MemoryRelationship[] {
@@ -1129,8 +1124,11 @@ function characterFragments(
     renderedEntries: readonly MemoryPageEntry[],
     knowledge: readonly PageKnowledge[],
     unaware: readonly string[],
+    parts: readonly LanePart[],
 ): LaneFragmentCandidate[] {
     const fragments: LaneFragmentCandidate[] = [];
+    const longTermSlots: readonly string[] = CHARACTER_LONG_TERM_SLOTS;
+    const midTermSlots: readonly string[] = CHARACTER_MID_TERM_SLOTS;
 
     const longTermSections = sections.filter(({ heading }) => heading === "identity");
     const longTermEntries = entries.filter(({ slot }) =>
@@ -1159,6 +1157,7 @@ function characterFragments(
             slots,
             tag,
             longTermMeta,
+            parts: parts.filter(({ slot }) => longTermSlots.includes(slot)),
         });
     }
 
@@ -1188,6 +1187,7 @@ function characterFragments(
             ),
             slots,
             tag,
+            parts: parts.filter(({ slot }) => midTermSlots.includes(slot)),
         });
     }
 
@@ -1214,6 +1214,7 @@ function characterFragments(
             ),
             slots,
             tag,
+            parts: parts.filter(({ slot }) => !longTermSlots.includes(slot) && !midTermSlots.includes(slot)),
         });
     }
 
@@ -1256,29 +1257,49 @@ function lineParts(
     }
     const entries = renderedEntries.map((entry) => toPageLineEntry(entry, reading.titles));
     const onStage = reading.stage.has(page.id);
-    const knowledge = pageKnowledge(page, reading, onStage, best);
+    const known = knownFacts(page, reading, onStage, best);
     const unaware = onStage && page.type === "character" ? unawareFacts(page, reading, best) : [];
     if (
-        present.length + sections.length + relationships.length + entries.length + knowledge.length + unaware.length ===
+        present.length + sections.length + relationships.length + entries.length + known.length + unaware.length ===
         0
     ) {
         return null;
     }
-    return { present, sections, relationships, renderedRelationships, entries, renderedEntries, knowledge, unaware };
+    return {
+        present,
+        sections,
+        relationships,
+        renderedRelationships,
+        entries,
+        renderedEntries,
+        knownFacts: known,
+        unawareFacts: unaware,
+    };
 }
 
-/** The page line and its stored slots, with separate on-stage knowledge. */
+/** The page line and its stored slots, with separate on-stage knowledge and, under split placement, its records apart. */
 function renderedPage(
     reading: PageReading,
     page: MemoryPage,
     parts: LineParts,
     best: ReadonlyMap<string, number> | null,
 ): ShownPage {
-    const { present, sections, relationships, renderedRelationships, entries, renderedEntries, knowledge, unaware } =
-        parts;
+    const { present, sections, relationships, renderedRelationships, entries, renderedEntries } = parts;
+    const knowledge = parts.knownFacts.map((fact) => factShown(reading, page, fact));
+    const unaware = parts.unawareFacts.map(({ fact }) => fact);
+    const records = reading.splitCharacterTiers
+        ? pageParts(reading, page, {
+              attendance: present.length > 0,
+              sections,
+              relationships: renderedRelationships,
+              entries: renderedEntries,
+              knownFacts: parts.knownFacts,
+              unawareFacts: parts.unawareFacts,
+          })
+        : [];
     const fragments =
         reading.splitCharacterTiers && page.type === "character"
-            ? characterFragments(page, sections, relationships, entries, renderedEntries, knowledge, unaware)
+            ? characterFragments(page, sections, relationships, entries, renderedEntries, knowledge, unaware, records)
             : [];
     return {
         line: pageLine(page, { present, sections, relationships, entries, knowledge, unaware }),
@@ -1286,6 +1307,7 @@ function renderedPage(
             ? { slots: characterSlots(page, sections, best, renderedRelationships, renderedEntries, reading) }
             : {}),
         ...(fragments.length > 0 ? { fragments } : {}),
+        ...(fragments.length === 0 && records.length > 0 ? { parts: records } : {}),
     };
 }
 
@@ -1436,7 +1458,7 @@ async function relatedPages(
     const items = ranked
         .slice(0, RETRIEVAL_LIMITS.pageCandidates)
         .map(({ page, match, similarity, parts }, order): LaneCandidate => {
-            const { line, slots, fragments } = renderedPage(reading, page, parts, best);
+            const { line, ...shown } = renderedPage(reading, page, parts, best);
             return {
                 id: page.id,
                 kind: "page",
@@ -1446,8 +1468,7 @@ async function relatedPages(
                 score: match === "similarity" ? PAGE_MATCH_SCORES.linked * similarity : PAGE_MATCH_SCORES[match],
                 order,
                 line,
-                ...(slots ? { slots } : {}),
-                ...(fragments ? { fragments } : {}),
+                ...shown,
             };
         });
     return { items, excluded };
@@ -1499,9 +1520,8 @@ export function resolveRetainedCharacterLongTerm(
 
         const committedAbilitySet = new Set(meta.abilityIds);
         const retainedSections = meta.identity ? liveIdentitySections : [];
-        const retainedEntries = liveAbilities
-            .filter((entry) => committedAbilitySet.has(entry.id))
-            .map((entry) => toPageLineEntry(entry, reading.titles));
+        const retainedAbilities = liveAbilities.filter((entry) => committedAbilitySet.has(entry.id));
+        const retainedEntries = retainedAbilities.map((entry) => toPageLineEntry(entry, reading.titles));
         const tag = itemFragmentTag({ lane: "pages", id: page.id }, "longTerm");
         const renderedLine = pageLine(
             page,
@@ -1522,6 +1542,7 @@ export function resolveRetainedCharacterLongTerm(
             slots: retainedSlots,
             tag,
             longTermMeta: meta,
+            parts: pageParts(reading, page, { sections: retainedSections, entries: retainedAbilities }),
         };
 
         let stagedDelta: LaneFragmentCandidate | undefined;
@@ -1533,12 +1554,8 @@ export function resolveRetainedCharacterLongTerm(
             const deltaSections = currentMeta.identity && !meta.identity ? liveIdentitySections : [];
             const deltaAbilityIds = currentMeta.abilityIds.filter((id) => !committedAbilitySet.has(id));
             const deltaAbilitySet = new Set(deltaAbilityIds);
-            const deltaEntries =
-                deltaAbilitySet.size > 0
-                    ? liveAbilities
-                          .filter((entry) => deltaAbilitySet.has(entry.id))
-                          .map((entry) => toPageLineEntry(entry, reading.titles))
-                    : [];
+            const deltaAbilities = liveAbilities.filter((entry) => deltaAbilitySet.has(entry.id));
+            const deltaEntries = deltaAbilities.map((entry) => toPageLineEntry(entry, reading.titles));
             if (deltaSections.length + deltaEntries.length > 0) {
                 const stagedTag = itemFragmentTag({ lane: "pages", id: page.id }, "longTermStaged");
                 const deltaSlots = CHARACTER_LONG_TERM_SLOTS.filter((slot) =>
@@ -1554,6 +1571,7 @@ export function resolveRetainedCharacterLongTerm(
                     ),
                     slots: deltaSlots,
                     tag: stagedTag,
+                    parts: pageParts(reading, page, { sections: deltaSections, entries: deltaAbilities }),
                 };
             }
         }
@@ -1577,7 +1595,7 @@ export function resolveRetainedCharacterLongTerm(
  * - Both page lanes filter a character's relationship lines against the same cast: visible pages on
  *   stage, found by name or one link, and `always` pages. A line naming another cast page or no visible
  *   page stays; other lines go. Bodies with fewer than two nonblank lines stay whole.
- * - Knowledge comes from nonblank, unsuppressed `MemoryFact` records. `pageKnowledge` uses holders
+ * - Knowledge comes from nonblank, unsuppressed `MemoryFact` records. `knownFacts` uses holders
  *   on stage and common facts about a page (`subjectPageId`), with the scene as a fallback for common
  *   facts without holders. Pinned facts rank first, then similarity and recency. For a character on
  *   stage, `unawareFacts` selects secrets with a visible holder other than that character and excludes
@@ -1588,7 +1606,7 @@ export function resolveRetainedCharacterLongTerm(
  *   nobody's line. A `never` scene still gives the stage.
  */
 export async function prepareRetrieval(input: RetrievalInput) {
-    const { pages, entries, window, settings, targets } = input;
+    const { pages, trash = [], entries, window, settings, targets } = input;
     // Older restores admitted malformed fields; leave those events out without changing stored rows.
     const events = input.events.filter(memoryEventHasReadableFields);
     const scene = pages.find(({ type }) => type === "scene");
@@ -1704,6 +1722,8 @@ export async function prepareRetrieval(input: RetrievalInput) {
         ),
         recentTexts,
         facts: (input.facts ?? []).filter((fact) => !fact.suppressed && fact.fact.trim() !== ""),
+        standingEvents: new Set(events.filter(({ status }) => status === "active").map(({ id }) => id)),
+        trash,
         splitCharacterTiers: Boolean(input.useDynamicSlot),
     };
     const required = requiredPages(reading);
