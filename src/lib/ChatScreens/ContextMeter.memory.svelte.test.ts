@@ -3,7 +3,16 @@
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { ContextReport } from "../../../shared/contextReport.ts";
+import { dynamicSlotFigures, type ContextDynamicSection, type ContextReport } from "../../../shared/contextReport.ts";
+import { dynamicSectionRows } from "../Others/dynamicSectionRows";
+import {
+    backLoreSection,
+    compactedSection,
+    composedSection,
+    offLoreSection,
+    olderSection,
+    patchedSection,
+} from "../Others/tests/dynamicSectionFixtures";
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -492,6 +501,54 @@ describe("the popover", () => {
                 show(sent(0, memory));
                 expect(block(), JSON.stringify(memory)).toBeNull();
             }
+        });
+
+        it("details the section from the last request's own report, as the prompt inspector does", async () => {
+            const withSection = (dynamicSection: ContextDynamicSection, dynamic?: number) => ({
+                ...sent(50, { kind: "structuredMemory", ...(dynamic === undefined ? {} : { dynamic }) }),
+                dynamicSection,
+            });
+            const rows = () =>
+                [
+                    ...(block()?.querySelectorAll<HTMLElement>(
+                        "[data-context-meter-dynamic-section] [data-dynamic-row]",
+                    ) ?? []),
+                ].map((row) => [row.dataset.dynamicRow, row.textContent?.trim()]);
+            const expected = (context: ContextReport) =>
+                dynamicSectionRows(dynamicSlotFigures(context)!).map((row) => [row.key, row.value]);
+            const d = language.dynamicSectionReport;
+
+            const patched = withSection(patchedSection, 130);
+            install([reply("m1", { context: patched })]);
+            render();
+            await openPanel();
+            expect(shown()).toEqual([lore("50"), structured("130"), s.tokens("180")]);
+            expect(rows()).toEqual(expected(patched));
+            expect(Object.fromEntries(rows())).toMatchObject({
+                action: d.appended(3),
+                patchCount: d.ofLimit("3", "20"),
+                offLore: s.tokens("0"),
+            });
+
+            for (const section of [composedSection, offLoreSection, backLoreSection, compactedSection]) {
+                const context = withSection(section, 130);
+                show(context);
+                expect(rows(), section.action).toEqual(expected(context));
+            }
+            expect(block()!.querySelector('[data-dynamic-row="compaction"]')?.textContent?.trim()).toBe(
+                d.compactionValue("520", "150", "−370", 20),
+            );
+
+            // An older section and a memory count the report lacks show as such, never as 0.
+            show(withSection(olderSection));
+            expect(shown()).toEqual([lore("50"), null, null]);
+            expect(Object.fromEntries(rows())).toMatchObject({ split: d.notRecorded, expiry: d.notRecorded });
+
+            // A section compacted to nothing still has its block.
+            const empty = { ...compactedSection, baseTokens: 0, loreTokens: 0 };
+            show({ ...report(), dynamicSection: empty });
+            expect(shown()).toEqual([null, null, s.tokens("0")]);
+            expect(rows()).toEqual(expected({ ...report(), dynamicSection: empty }));
         });
 
         it("keeps the last request's memory piece after the chat's memory is turned off", async () => {

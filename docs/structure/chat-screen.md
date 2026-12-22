@@ -59,9 +59,15 @@ message jumps, navigation, greeting controls and screenshot export.
   (`omitWriter: true`). The meter and Preview share
   [MemoryManifest](structured-memory/read.md#page-selection-and-slot-reports).
 - `dynamicSection` sizes the text sent apart because it can change every send: `lore.cache.tail` plus
-  [`memory.dynamic`](structured-memory/read.md#state). Both stay in the section rows, while the bar and legend split
-  their clamped shares into a striped `dynamic` segment right before history (omitting the legend count when
-  `memory.dynamic` is unknown). A Structured Memory report without `memory.dynamic` shows no total or share.
+  [`memory.dynamic`](structured-memory/read.md#state), from `dynamicSlotFigures` (`shared/contextReport.ts`). Both stay
+  in the section rows, while the bar and legend split their clamped shares into a striped `dynamic` segment right before
+  history (omitting the legend count when `memory.dynamic` is unknown). A Structured Memory report without
+  `memory.dynamic` shows no total or share.
+- With the report's `dynamicSection`, the block adds `src/lib/Others/DynamicSectionDetails.svelte`: the action and
+  reason, the compaction's effect, the snapshot, the memory and lore split, each limit against the policy the send
+  recorded, inactive lore and the estimated cache expiry. `dynamicSectionRows` builds the rows from the report alone, so
+  a later settings change rewrites no past request. A limit that was off, a field an older report lacks, and an unknown
+  count each have their own wording and never read as 0. The prompt inspector shows the same rows.
 
 ## Flows
 
@@ -233,6 +239,9 @@ message jumps, navigation, greeting controls and screenshot export.
 - `e2e/welcomeAndChatSettings.spec.ts` covers Enter and the translation box. `e2e/transformAndWindowedSeam.spec.ts`
   covers detached Send and the unloaded report. `e2e/structuredMemoryUi.spec.ts` checks the meter's manifest.
   `e2e/draftCard.spec.ts` covers the Draft card's display, its place in a fixed composer and its focus moves.
+- `src/lib/Others/tests/dynamicSectionFixtures.ts` holds reported sections (first snapshot, updates, an entry off and
+  back, automatic compaction, older report) for the meter's memory suite, `dynamicSectionRows.test.ts` and the
+  inspector's suite.
 - `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
   suites, installs fake timers and stubs the chip's rectangle (happy-dom has no layout). The lookahead suite defers
   `authFetch` answers for count and history checks. The memory suite controls title reads.

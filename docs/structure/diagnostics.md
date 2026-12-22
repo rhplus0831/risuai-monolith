@@ -38,6 +38,12 @@ logging and the traffic meter. Choose the data source by what you need.
   limits. Store whole character and chat ids, since the per-chat list, delete and prune match them exactly.
   `orderChatSnapshotItems` in `server/src/routes/promptSnapshots.ts` lists replies in transcript order and places
   detached snapshots among them by time.
+- `extractPromptSnapshotCachePlacement` (`shared/promptSnapshots.ts`) projects each reply's stored report, so a row
+  shows the values its send had. Its `dynamic` field is `dynamicSlotFigures`, the context meter's own figures, which the
+  inspector renders with `DynamicSectionDetails.svelte` and marks in the overview when the section was compacted.
+- In the inspector, long-term memory, lorebook mode, provider cache reads and writes, and the first break carry tooltips
+  saying what each means. A row without usage says so instead of showing a cache figure, and the overview shows its sums
+  as unknown without any usage, with their coverage when only some replies had it.
 - Costs come from `calculateGenerationCost` in `shared/llm/pricing.ts`. `createLlmRequests` prices Custom API
   (`reverse_proxy`) requests by `profileId` via `reverseProxyProfilePrices` over `modelProfiles`; valid input+output
   rates record `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The
@@ -50,6 +56,11 @@ logging and the traffic meter. Choose the data source by what you need.
   `cacheablePrefixTokens` are estimates from the bodies. Only the provider's usage is a hit: `cache_hit` needs a
   reported cache read, `prefix_matched` is the same match without usage, and `cache_breakpoint_changed` means no target
   marker stands at or behind the baseline's first.
+- Every parser in `shared/llm/usage.ts` sets `cacheReadReported`: `false` when OpenAI or Anthropic usage has no cache
+  read count, `true` otherwise and always for Gemini, which omits a 0. `mergeTokenUsages` is `true` only when every
+  exchange is. `reportsCacheRead` gates every cache figure and reads usage stored before the mark as counted only with
+  reads above 0. Without a count `cacheHitRate` is null, the diff calls a match `prefix_matched`, totals skip its reads
+  (`turnsWithCacheReport`) but keep its writes, and the UI shows it as unknown.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

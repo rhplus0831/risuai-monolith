@@ -1,9 +1,10 @@
-import type { ContextDynamicSection } from "../../../shared/contextReport.ts";
+import type { ContextDynamicOwner, ContextDynamicSection } from "../../../shared/contextReport.ts";
 import type { DynamicCompactionPolicy } from "../../../shared/dynamicCompaction.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
     dynamicChangeBlock,
     type DynamicEntry,
+    dynamicKeyOrder,
     dynamicItemBlock,
     type DynamicOwnerUpdate,
     type DynamicRequiredRebuild,
@@ -13,6 +14,7 @@ import {
     latestDynamicItems,
     measureDynamicSection,
     mergeDynamicUpdates,
+    mostChangedDynamicKeys,
     planDynamicSection,
     sentDynamicItems,
 } from "./dynamicSection.ts";
@@ -89,6 +91,10 @@ export type PlacedDynamicEntry = {
 
 export type DynamicPlacement = {
     plan: DynamicSectionPlan;
+    /** The compaction policy `plan` was judged by. */
+    policy: DynamicCompactionPolicy;
+    /** The latest text of each lore item the section keeps while its entry is off on this send. */
+    offLoreTexts: string[];
     /** `plan.entries` in order. */
     entries: PlacedDynamicEntry[];
     /** The entry after the section, with its tokens. */
@@ -175,6 +181,7 @@ export async function planDynamicPlacement(arg: {
         planLoreDynamicUpdate({ ...lore, committed }),
         ...(rebuild ? [{ items: [], rebuildItems: [], rebuild }] : []),
     ]);
+    const policy = options.policy(memory !== undefined);
     const plan = await planDynamicSection({
         ...merged,
         committed,
@@ -182,13 +189,17 @@ export async function planDynamicPlacement(arg: {
         requestId: arg.requestId,
         now: options.now,
         ttlMs: options.ttlMs,
-        policy: options.policy(memory !== undefined),
+        policy,
         countTokens,
         compact: options.compact,
     });
 
     const { section } = plan;
     const latest = latestDynamicItems(section);
+    const activeLore = new Set(lore.selection.applies ? lore.selection.entries.map(({ key }) => key) : []);
+    const offLoreTexts = latest
+        .filter((item) => isLoreDynamicItem(item) && !activeLore.has(item.key))
+        .map(({ text }) => text);
     const at = lastEntries(section);
     const ongoing = new Set(latest.filter(({ group }) => group === MEMORY_ONGOING_GROUP).map(({ key }) => at.get(key)));
     const entries = await Promise.all(
@@ -229,6 +240,8 @@ export async function planDynamicPlacement(arg: {
     }
     return {
         plan,
+        policy,
+        offLoreTexts,
         entries,
         ...(currentPoint ? { currentPoint } : {}),
         tokens: entries.reduce((sum, { tokens }) => sum + tokens, currentPoint?.tokens ?? 0),
@@ -259,15 +272,49 @@ export function dynamicFrontHash(entries: readonly OpenAIChat[]): string {
     );
 }
 
-/** What the context report says of the section; undefined when the send transmits none. */
+/**
+ * The lorebook's part of the section's text tokens, by `entryOwners`: a lore entry of the base whole, a patch
+ * only of lore whole, and a patch shared with memory as far as its lore blocks go.
+ */
+async function loreTextTokens(section: DynamicSection, countTokens: DynamicTokenCounter): Promise<number> {
+    const entries = [...section.base.entries, ...section.patches.map(({ entry }) => entry)];
+    const parts = await Promise.all(
+        entryOwners(section).map(async (owner, index) => {
+            if (!owner.lore) return 0;
+            const tokens = await countTokens(entries[index].content);
+            return owner.memory ? Math.min(tokens, await countTokens(owner.loreTexts.join("\n\n"))) : tokens;
+        }),
+    );
+    return parts.reduce((sum, tokens) => sum + tokens, 0);
+}
+
+/**
+ * What the context report says of the section; undefined when the send transmits none. It keeps the policy
+ * and the assumed cache lifetime the send was judged by (`options`), and of the items only whose they are.
+ */
 export async function reportDynamicSection(
-    { plan }: DynamicPlacement,
-    committed: DynamicSection | undefined,
+    { plan, policy, offLoreTexts }: DynamicPlacement,
+    options: Pick<DynamicSectionOptions, "committed" | "now" | "ttlMs">,
     countTokens: DynamicTokenCounter,
 ): Promise<ContextDynamicSection | undefined> {
     if (plan.entries.length === 0 && plan.action !== "rebuild") {
         return undefined;
     }
+    const { committed } = options;
+    const ownerOf = (key: string): ContextDynamicOwner => (isLoreDynamicItem({ key }) ? "lore" : "memory");
+    // Each item's place among its owner's, so the report tells items apart without their names or keys.
+    const places = new Map<string, number>();
+    const counts = new Map<ContextDynamicOwner, number>();
+    for (const key of dynamicKeyOrder(plan.section)) {
+        const owner = ownerOf(key);
+        counts.set(owner, (counts.get(owner) ?? 0) + 1);
+        places.set(key, counts.get(owner)!);
+    }
+    const most = new Set(mostChangedDynamicKeys(plan.section));
+    const changedMost = [...places]
+        .filter(([key]) => most.has(key))
+        .map(([key, item]) => ({ owner: ownerOf(key), item }));
+    const offLore = await Promise.all(offLoreTexts.map((text) => countTokens(text)));
     return {
         action: plan.action,
         ...(plan.reason ? { reason: plan.reason } : {}),
@@ -276,6 +323,12 @@ export async function reportDynamicSection(
         ...(plan.action === "rebuild" && committed
             ? { before: await measureDynamicSection(committed, countTokens) }
             : {}),
+        loreTokens: await loreTextTokens(plan.section, countTokens),
+        offLoreTokens: offLore.reduce((sum, tokens) => sum + tokens, 0),
+        changedMost,
+        policy: { ...policy },
+        cacheTtlMs: Math.max(0, options.ttlMs),
+        sentAt: Math.max(0, options.now),
     };
 }
 

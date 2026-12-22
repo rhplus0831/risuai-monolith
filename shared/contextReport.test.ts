@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "./database.ts";
 import {
     CONTEXT_MEMORY_EXCLUDED,
+    type ContextDynamicSection,
     type ContextMemoryExcluded,
     type ContextReport,
     displacement,
+    dynamicSlotFigures,
     eligibleHistory,
     fixedShare,
     historyDigest,
@@ -437,6 +439,80 @@ describe("parseContextReport", () => {
         ]) {
             expect(parseContextReport(stored(invalid)), JSON.stringify(invalid)).toBeNull();
         }
+    });
+
+    it("accepts the section's later fields when valid and refuses any that is malformed", () => {
+        const usage = { patches: 2, itemChanges: 1, baseTokens: 80, patchTokens: 30, staleTokens: 5 };
+        const policy = { patchCount: 20, itemChanges: null, stalePercent: 20, patchTokens: null, onCacheExpiry: true };
+        const later = {
+            loreTokens: 40,
+            offLoreTokens: 6,
+            changedMost: [
+                { owner: "memory", item: 3 },
+                { owner: "lore", item: 1 },
+            ],
+            policy,
+        };
+        const stored = (fields: object) => ({
+            ...report(),
+            dynamicSection: { action: "append", ...usage, ...later, cacheTtlMs: 0, sentAt: 1_000, ...fields },
+        });
+        for (const valid of [{}, { changedMost: [] }, { policy: { ...policy, stalePercent: 100 } }]) {
+            expect(parseContextReport(stored(valid)), JSON.stringify(valid)).toEqual(stored(valid));
+        }
+        for (const invalid of [
+            { loreTokens: -1 },
+            { offLoreTokens: "6" },
+            { changedMost: ["memory"] },
+            { changedMost: [{ owner: "thread", item: 1 }] },
+            { changedMost: [{ owner: "memory", item: 0 }] },
+            { changedMost: [{ owner: "memory", item: 1.5 }] },
+            { changedMost: "memory" },
+            { policy: { ...policy, patchCount: 0 } },
+            { policy: { ...policy, stalePercent: 101 } },
+            { policy: { ...policy, onCacheExpiry: undefined } },
+            { cacheTtlMs: Number.POSITIVE_INFINITY },
+            { sentAt: -5 },
+        ]) {
+            expect(parseContextReport(stored(invalid)), JSON.stringify(invalid)).toBeNull();
+        }
+    });
+
+    it("gives the dynamic card's figures, each part once, unknown where the report does not say", () => {
+        const section: ContextDynamicSection = {
+            action: "reuse",
+            patches: 0,
+            itemChanges: 0,
+            baseTokens: 9,
+            patchTokens: 0,
+            staleTokens: 0,
+        };
+        const of = (fields: Partial<ContextReport>): ContextReport => ({ ...report(), ...fields });
+        const lore = (tail: number) => ({
+            ...report().lore,
+            cache: { mode: "split" as const, card: 10, retained: 0, tail },
+        });
+        expect(dynamicSlotFigures(report())).toBeNull();
+        expect(dynamicSlotFigures(of({ lore: lore(30) }))).toEqual({ lore: 30, memory: 0, total: 30 });
+        expect(
+            dynamicSlotFigures(
+                of({
+                    lore: lore(30),
+                    memory: { kind: "structuredMemory", tokens: 90, dynamic: 50, coverage: "covered" },
+                }),
+            ),
+        ).toEqual({ lore: 30, memory: 50, total: 80 });
+        expect(
+            dynamicSlotFigures(
+                of({ lore: lore(30), memory: { kind: "structuredMemory", tokens: 90, coverage: "covered" } }),
+            ),
+        ).toEqual({ lore: 30, memory: null, total: null });
+        expect(dynamicSlotFigures(of({ dynamicSection: section }))).toEqual({
+            lore: 0,
+            memory: 0,
+            total: 0,
+            section,
+        });
     });
 
     it("refuses a bad rejected lore list: not a list, too long, a bad name or count, a hole", () => {

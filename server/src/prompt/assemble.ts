@@ -4135,7 +4135,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             dynamicSectionHeld = held.flatMap((chat) => chat ?? []);
         }
         if (sentFront !== undefined || plan.entries.length === 0) {
-            dynamicReport = await reportDynamicSection(dynamicPlacement, dynamicOptions?.committed, countTextTokens);
+            dynamicReport = await reportDynamicSection(dynamicPlacement, dynamicOptions!, countTextTokens);
         }
         for (const [tag, indexes] of tags) {
             const holders = indexes.flatMap((index) => held[index] ?? []);

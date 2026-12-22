@@ -16,7 +16,7 @@
  * request wrote there or a few blocks in front.
  */
 
-import { cacheHitRate, type MessageGenerationCost, type MessageTokenUsage } from "./llm/usage.ts";
+import { cacheHitRate, reportsCacheRead, type MessageGenerationCost, type MessageTokenUsage } from "./llm/usage.ts";
 
 export type PromptSegmentKind = "meta" | "tools" | "system" | "turn" | "raw";
 
@@ -647,7 +647,9 @@ export function analyzePromptCacheDiff(
 ): PromptCacheDiffResult {
     const targetSegments = normalizeWirePayload(target);
     const hitRate = cacheHitRate(target.usage);
-    const cacheHit = (target.usage?.cacheReadTokens ?? 0) > 0;
+    /** The usage when it says how much was read from cache; a missing count says neither hit nor miss. */
+    const cacheUsage = reportsCacheRead(target.usage) ? target.usage : null;
+    const cacheHit = (cacheUsage?.cacheReadTokens ?? 0) > 0;
     const minCacheTokens = minCacheTokensForModel(target.modelId, target.provider);
 
     if (!target.wireBody) {
@@ -754,7 +756,7 @@ export function analyzePromptCacheDiff(
               ? "below_min_tokens"
               : outOfReach
                 ? "cache_breakpoint_changed"
-                : target.usage
+                : cacheUsage
                   ? "ttl_or_provider_miss"
                   : "prefix_matched";
 
@@ -997,7 +999,7 @@ export function computeCacheTokenBreakdown(input: {
     tokenizedSplit?: TokenizedPrefixSplit | null;
 }): CacheTokenBreakdown {
     const { diagnosis, hasBaseline, baselineUsage, targetUsage, baselineTruncated, tokenizedSplit } = input;
-    const actualCachedTokens = targetUsage ? targetUsage.cacheReadTokens : null;
+    const actualCachedTokens = targetUsage && reportsCacheRead(targetUsage) ? targetUsage.cacheReadTokens : null;
     const actualHitRate = diagnosis.hitRate;
     const targetInputTokens = targetUsage ? targetUsage.inputTokens : null;
 

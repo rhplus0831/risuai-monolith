@@ -2,6 +2,8 @@ import type { Message } from "./database.ts";
 import {
     DYNAMIC_COMPACTION_LIMITS,
     DYNAMIC_REBUILD_REASONS,
+    isDynamicCompactionLimit,
+    type DynamicCompactionPolicy,
     type DynamicCompactionReason,
     type DynamicRebuildReason,
     type DynamicSectionUsage,
@@ -190,7 +192,18 @@ export type ContextMemoryPlacement = {
  */
 export const CONTEXT_DYNAMIC_ACTIONS = ["compose", "reuse", "append", "rebuild"] as const;
 
-/** The `dynamic` card's section as a send transmitted it. The counts are of its texts alone, without message overhead. */
+/** Who owns an item of the `dynamic` card's section: Structured Memory or the lorebook. */
+export const CONTEXT_DYNAMIC_OWNERS = ["memory", "lore"] as const;
+export type ContextDynamicOwner = (typeof CONTEXT_DYNAMIC_OWNERS)[number];
+
+/** An item of the section by its owner and its place among that owner's items, in order of first appearance. */
+export type ContextDynamicItemRef = { owner: ContextDynamicOwner; item: number };
+
+/**
+ * The `dynamic` card's section as a send transmitted it. The counts are of its texts alone, without message
+ * overhead. The fields after `before` came later, so an older report lacks them; each is the send's own value,
+ * so a later settings change never rewrites what a stored report says. No item's name or text is kept.
+ */
 export type ContextDynamicSection = DynamicSectionUsage & {
     action: (typeof CONTEXT_DYNAMIC_ACTIONS)[number];
     /** Why a new snapshot was made; present for `compose` and `rebuild`. */
@@ -199,6 +212,24 @@ export type ContextDynamicSection = DynamicSectionUsage & {
     reached?: readonly DynamicCompactionReason[];
     /** With `rebuild`: the last successful send's section, which this one replaces. */
     before?: DynamicSectionUsage;
+    /** The lorebook's part of `baseTokens + patchTokens`; the rest is Structured Memory's. */
+    loreTokens?: number;
+    /**
+     * Part of `loreTokens`: the latest text of each lore entry the section keeps while it is off on this send,
+     * without its name.
+     */
+    offLoreTokens?: number;
+    /**
+     * The items that changed `itemChanges` times, in the order they first appeared in the section; empty without
+     * one. Each is named by its owner and its place among that owner's items (`item`, from 1), never by its name.
+     */
+    changedMost?: readonly ContextDynamicItemRef[];
+    /** The compaction policy the send judged the section by, `null` for a limit that was off. */
+    policy?: DynamicCompactionPolicy;
+    /** The main connection's assumed cache lifetime on this send (ms); 0: time never counts. */
+    cacheTtlMs?: number;
+    /** When the send's reply request started (ms), which a commit of the section records. */
+    sentAt?: number;
 };
 
 /** Versioned context accounting stored with a generation; validate stored values with `parseContextReport`. */
@@ -647,10 +678,69 @@ const DYNAMIC_USAGE_FIELDS = [
     "staleTokens",
 ] as const satisfies readonly (keyof DynamicSectionUsage)[];
 
-/** `dynamicSection`: known action and reasons, and every count of the section and of the one it replaced. */
+/**
+ * What one send placed at its template's `dynamic` card, read from its report alone: the context meter and the
+ * prompt inspector both show these, so the two always agree for the same request.
+ */
+export type DynamicSlotFigures = {
+    /** Message tokens of the lorebook's part (`lore.cache.tail`), entries it keeps while off included. */
+    lore: number;
+    /**
+     * Message tokens of Structured Memory's part with the current point (`memory.dynamic`); null when a
+     * Structured Memory report does not say. Other memory kinds send nothing there.
+     */
+    memory: number | null;
+    /** `lore + memory`, each counted once; null while `memory` is unknown. */
+    total: number | null;
+    /** The section's own accounting, counted in texts; absent without one or in a report older than it. */
+    section?: ContextDynamicSection;
+};
+
+/** The figures of `report`'s `dynamic` card; null when nothing was sent there. */
+export function dynamicSlotFigures(report: ContextReport): DynamicSlotFigures | null {
+    const lore = report.lore.cache?.tail ?? 0;
+    const memory = report.memory?.kind === "structuredMemory" ? (report.memory.dynamic ?? null) : 0;
+    const section = report.dynamicSection;
+    if (lore <= 0 && !(memory !== null && memory > 0) && !section) {
+        return null;
+    }
+    return { lore, memory, total: memory === null ? null : lore + memory, ...(section ? { section } : {}) };
+}
+
+/** `dynamicSection.policy`: each limit a valid number or `null`, and the expiry switch. */
+function isDynamicPolicy(value: unknown): value is DynamicCompactionPolicy {
+    return (
+        isRecord(value) &&
+        DYNAMIC_COMPACTION_LIMITS.every(
+            (limit) => value[limit] === null || isDynamicCompactionLimit(limit, value[limit]),
+        ) &&
+        typeof value.onCacheExpiry === "boolean"
+    );
+}
+
+const optionalCount = (value: unknown) => value === undefined || isCount(value);
+
+/**
+ * `dynamicSection`: known action and reasons, and every count of the section and of the one it replaced. A
+ * field an older report lacks may be absent; one that is there must be valid.
+ */
 function isDynamicSection(value: unknown): value is ContextDynamicSection {
     return (
         isRecord(value) &&
+        optionalCount(value.loreTokens) &&
+        optionalCount(value.offLoreTokens) &&
+        optionalCount(value.cacheTtlMs) &&
+        optionalCount(value.sentAt) &&
+        (value.changedMost === undefined ||
+            (Array.isArray(value.changedMost) &&
+                value.changedMost.every(
+                    (ref) =>
+                        isRecord(ref) &&
+                        oneOf(CONTEXT_DYNAMIC_OWNERS, ref.owner) &&
+                        Number.isSafeInteger(ref.item) &&
+                        (ref.item as number) >= 1,
+                ))) &&
+        (value.policy === undefined || isDynamicPolicy(value.policy)) &&
         oneOf(CONTEXT_DYNAMIC_ACTIONS, value.action) &&
         counts(value, DYNAMIC_USAGE_FIELDS) &&
         (value.action === "compose" || value.action === "rebuild"

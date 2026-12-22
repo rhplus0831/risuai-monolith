@@ -45,6 +45,7 @@
     import { get } from "svelte/store";
     import {
         displacement,
+        dynamicSlotFigures,
         fixedShare,
         historyDigest,
         parseContextReport,
@@ -57,10 +58,12 @@
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings, setChatMemoryEnabled } from "src/ts/storage/chatMemory.svelte";
     import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
+    import DynamicSectionDetails from "../Others/DynamicSectionDetails.svelte";
     import MemoryManifest from "../Others/StructuredMemory/MemoryManifest.svelte";
     import Portal from "../UI/GUI/Portal.svelte";
     import { openPromptInspector } from "src/ts/promptInspector.svelte";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
+    import { reportsCacheRead } from "../../../shared/llm/usage.ts";
 
     /**
      * The composer's context line: how the last request spent the model's context, read from the open chat's
@@ -191,19 +194,10 @@
      * lore cache's tail and Structured Memory's volatile part. It reads the report's own memory, not
      * `reportedNow`, so it still shows once the chat's memory is turned off. A Structured Memory report
      * without `memory.dynamic` leaves the memory piece (`memory: null`) and the total unknown; other
-     * memory kinds send no such piece. Null when no piece is known to be above 0.
+     * memory kinds send no such piece. Null when no piece is known to be above 0 and no section was reported.
+     * `dynamicSlotFigures` gives the prompt inspector the same figures, so the two agree.
      */
-    const dynamicSection = $derived.by(() => {
-        if (!report) {
-            return null;
-        }
-        const lore = report.lore.cache?.tail ?? 0;
-        const memory = report.memory?.kind === "structuredMemory" ? (report.memory.dynamic ?? null) : 0;
-        if (lore <= 0 && !(memory !== null && memory > 0)) {
-            return null;
-        }
-        return { lore, memory, total: memory === null ? null : lore + memory };
-    });
+    const dynamicSection = $derived(report ? dynamicSlotFigures(report) : null);
 
     type MemoryKind = NonNullable<ContextReport["memory"]>["kind"];
 
@@ -1050,10 +1044,13 @@
         for (const msg of messages) {
             if (msg?.role !== "char") continue;
             const u = msg.generationInfo?.usage;
-            if (u) {
+            // The rate is over the replies that reported a cache count; another one says nothing of its reads.
+            if (u && reportsCacheRead(u)) {
                 hasUsage = true;
                 inputTokens += u.inputTokens;
                 cacheReadTokens += u.cacheReadTokens;
+            } else if (u) {
+                hasUsage = true;
             }
             const c = msg.generationInfo?.cost;
             if (c) {
@@ -1530,6 +1527,11 @@
                             </div>
                         {/if}
                         <span class="pl-4.5 text-xs text-textcolor2">{language.contextUsage.dynamicIncluded}</span>
+                        {#if dynamicSection.section}
+                            <div class="pl-4.5 pt-1" data-context-meter-dynamic-section>
+                                <DynamicSectionDetails figures={dynamicSection} />
+                            </div>
+                        {/if}
                     </div>
                 {/if}
 

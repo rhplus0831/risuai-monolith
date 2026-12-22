@@ -13,7 +13,9 @@ import { normalizeModelProfile } from "../presets.ts";
 import type { MessageTokenUsage } from "../llm/usage.ts";
 import {
     cacheHitRate,
+    isMessageTokenUsage,
     mergeTokenUsages,
+    reportsCacheRead,
     parseAnthropicUsage,
     parseGeminiUsageMetadata,
     parseOpenAIUsage,
@@ -27,6 +29,79 @@ import {
 } from "../promptCacheDiff.ts";
 
 describe("shared/llm/usage", () => {
+    it("tells a cache read count the provider left out from an explicit 0", () => {
+        const openAiOmitted = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 500 });
+        expect(openAiOmitted).toMatchObject({ inputTokens: 2_000, cacheReadTokens: 0, cacheReadReported: false });
+        expect(cacheHitRate(openAiOmitted)).toBeNull();
+        const openAiZero = parseOpenAIUsage({
+            prompt_tokens: 2_000,
+            completion_tokens: 500,
+            prompt_tokens_details: { cached_tokens: 0 },
+        });
+        expect(openAiZero?.cacheReadReported).toBe(true);
+        expect(cacheHitRate(openAiZero)).toBe(0);
+        // DeepSeek's own field counts as a report.
+        const deepSeek = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 5, prompt_cache_hit_tokens: 0 });
+        expect(deepSeek?.cacheReadReported).toBe(true);
+
+        const anthropicOmitted = parseAnthropicUsage({ input_tokens: 900, output_tokens: 10 });
+        expect(anthropicOmitted).toMatchObject({ cacheReadTokens: 0, cacheReadReported: false });
+        expect(cacheHitRate(anthropicOmitted)).toBeNull();
+        expect(
+            parseAnthropicUsage({ input_tokens: 900, output_tokens: 10, cache_read_input_tokens: 0 })
+                ?.cacheReadReported,
+        ).toBe(true);
+        // Gemini leaves its count out when nothing was read, so a missing one is 0.
+        expect(parseGeminiUsageMetadata({ promptTokenCount: 900, candidatesTokenCount: 10 })?.cacheReadReported).toBe(
+            true,
+        );
+
+        // One exchange without a count leaves a tool loop's reads unknown.
+        expect(mergeTokenUsages([openAiZero!, openAiOmitted!])).toMatchObject({ cacheReadReported: false });
+        expect(mergeTokenUsages([openAiZero!, openAiZero!])?.cacheReadReported).toBe(true);
+        expect(isMessageTokenUsage(openAiOmitted)).toBe(true);
+        expect(isMessageTokenUsage({ ...openAiZero, cacheReadReported: "yes" })).toBe(false);
+    });
+
+    it("reads usage stored before the mark as counted only when it holds reads, so its 0 is unknown", () => {
+        // As the earlier parsers stored it: no mark, and a 0 that may stand for a count left out.
+        const stored = (cacheReadTokens: number) =>
+            JSON.parse(
+                JSON.stringify({
+                    inputTokens: 5_100,
+                    uncachedInputTokens: 5_100 - cacheReadTokens,
+                    cacheReadTokens,
+                    outputTokens: 10,
+                    totalTokens: 5_110,
+                    calls: 1,
+                    source: "provider",
+                }),
+            ) as unknown;
+        const zero = stored(0);
+        const read = stored(5_000);
+        expect(isMessageTokenUsage(zero) && isMessageTokenUsage(read)).toBe(true);
+        if (!isMessageTokenUsage(zero) || !isMessageTokenUsage(read)) return;
+        expect(reportsCacheRead(zero)).toBe(false);
+        expect(cacheHitRate(zero)).toBeNull();
+        expect(reportsCacheRead(read)).toBe(true);
+        expect(cacheHitRate(read)).toBeCloseTo(5_000 / 5_100);
+        expect(mergeTokenUsages([read, zero])?.cacheReadReported).toBe(false);
+
+        const body = JSON.stringify({ system: [{ type: "text", text: "Rules" }], messages: [] });
+        const input = (usage: MessageTokenUsage) => ({
+            provider: "Anthropic",
+            modelId: "claude-sonnet-4",
+            wireBody: body,
+            usage,
+        });
+        expect(analyzePromptCacheDiff(input(read), input(zero)).diagnosis).toMatchObject({
+            cause: "prefix_matched",
+            cacheHit: false,
+            hitRate: null,
+        });
+        expect(analyzePromptCacheDiff(input(zero), input(read)).diagnosis).toMatchObject({ cause: "cache_hit" });
+    });
+
     it("parses Gemini usageMetadata including cached and thinking tokens", () => {
         const usage = parseGeminiUsageMetadata({
             promptTokenCount: 10_000,
@@ -44,6 +119,7 @@ describe("shared/llm/usage", () => {
             totalTokens: 11_000,
             calls: 1,
             source: "provider",
+            cacheReadReported: true,
         });
         expect(cacheHitRate(usage)).toBeCloseTo(0.8);
     });
@@ -893,7 +969,7 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
         const request = (
             system: { value: string; marked?: boolean }[],
             messages: { value: string; marked?: boolean }[],
-            usage?: { input_tokens: number; cache_read_input_tokens: number },
+            usage?: { input_tokens: number; cache_read_input_tokens?: number },
         ) => ({
             provider: "Anthropic",
             modelId: "claude-sonnet-4",
@@ -956,6 +1032,25 @@ describe("shared/promptCacheDiff (Gemini-first prefix analysis)", () => {
                 cause: "ttl_or_provider_miss",
                 cacheHit: false,
             });
+
+            // Usage without a cache read count says neither: the same match as without usage.
+            const uncounted = analyzePromptCacheDiff(base, request(moved, turns, { input_tokens: 5_100 }));
+            expect(uncounted.diagnosis).toMatchObject({ cause: "prefix_matched", cacheHit: false, hitRate: null });
+            const uncountedUsage = parseAnthropicUsage({ input_tokens: 5_100 });
+            expect(
+                computeCacheTokenBreakdown({
+                    diagnosis: uncounted.diagnosis,
+                    hasBaseline: true,
+                    targetUsage: uncountedUsage,
+                }),
+            ).toMatchObject({ actualCachedTokens: null, actualHitRate: null, targetInputTokens: 5_100 });
+            expect(
+                computeCacheTokenBreakdown({
+                    diagnosis: analyzePromptCacheDiff(base, request(moved, turns, missed)).diagnosis,
+                    hasBaseline: true,
+                    targetUsage: parseAnthropicUsage(missed),
+                }),
+            ).toMatchObject({ actualCachedTokens: 0, actualHitRate: 0 });
         });
 
         it("names the markers when none of the request's can read what the last one wrote", () => {

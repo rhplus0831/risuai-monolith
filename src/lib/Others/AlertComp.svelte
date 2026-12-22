@@ -36,7 +36,12 @@
     import { openPromptInspector } from "src/ts/promptInspector.svelte";
     import { parseContextReport, type ContextReport } from "../../../shared/contextReport.ts";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
-    import { cacheHitRate, isMessageTokenUsage, type MessageTokenUsage } from "../../../shared/llm/usage.ts";
+    import {
+        cacheHitRate,
+        isMessageTokenUsage,
+        reportsCacheRead,
+        type MessageTokenUsage,
+    } from "../../../shared/llm/usage.ts";
     import {
         activeChatList,
         chatInstallVersion,
@@ -154,7 +159,7 @@
         if (!usage) return pi.diagUnavailable;
         return pi.providerCacheSummary(
             usage.inputTokens.toLocaleString(),
-            usage.cacheReadTokens.toLocaleString(),
+            reportsCacheRead(usage) ? usage.cacheReadTokens.toLocaleString() : pi.unknownFigure,
             usage.cacheWriteTokens !== undefined ? usage.cacheWriteTokens.toLocaleString() : undefined,
         );
     }
@@ -709,14 +714,26 @@
                                     </div>
                                     <div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs tabular-nums">
                                         <span class="text-emerald-400">{language.promptInspector.cacheRead}</span>
-                                        <span class="justify-self-end text-emerald-400">
-                                            {u.cacheReadTokens.toLocaleString()}
-                                            {language.tokens}
-                                            {#if hit !== null}({Math.round(hit * 100)}%){/if}
+                                        <span class="justify-self-end text-emerald-400" data-geninfo-cache-read>
+                                            {#if reportsCacheRead(u)}
+                                                {u.cacheReadTokens.toLocaleString()}
+                                                {language.tokens}
+                                                {#if hit !== null}({Math.round(hit * 100)}%){/if}
+                                            {:else}
+                                                {language.promptInspector.unknownFigure}
+                                            {/if}
                                         </span>
-                                        <span class="text-amber-400">{language.promptInspector.uncachedInput}</span>
+                                        <!-- Without a cache count all input is known only as input, not as uncached. -->
+                                        <span class="text-amber-400"
+                                            >{reportsCacheRead(u)
+                                                ? language.promptInspector.uncachedInput
+                                                : language.promptInspector.inputTokens}</span
+                                        >
                                         <span class="justify-self-end text-amber-400">
-                                            {u.uncachedInputTokens.toLocaleString()}
+                                            {(reportsCacheRead(u)
+                                                ? u.uncachedInputTokens
+                                                : u.inputTokens
+                                            ).toLocaleString()}
                                             {language.tokens}
                                         </span>
                                         {#if u.cacheWriteTokens}

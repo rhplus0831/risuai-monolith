@@ -110,6 +110,7 @@ import {
     loadRunScope,
 } from "../jobs/runSetup.ts";
 import { messages } from "../llm/messages.ts";
+import { reportsCacheRead } from "../../../shared/llm/usage.ts";
 import { assumedCacheTtlMs, mainDynamicCompactionPolicy, resolveJobRequestModel } from "../llm/request.ts";
 import { JobRequestError } from "../llm/requests.ts";
 import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
@@ -2212,18 +2213,23 @@ async function runSpeaker(arg: {
                     ? {
                           lastUsage: {
                               inputTokens: usage.inputTokens,
-                              cacheReadTokens: usage.cacheReadTokens,
+                              ...(reportsCacheRead(usage) ? { cacheReadTokens: usage.cacheReadTokens } : {}),
                               ...(usage.cacheWriteTokens !== undefined
                                   ? { cacheWriteTokens: usage.cacheWriteTokens }
                                   : {}),
                           },
-                          observedCache: {
-                              hit: (usage.cacheReadTokens ?? 0) > 0,
-                              cacheReadTokens: usage.cacheReadTokens ?? 0,
-                              cacheWriteTokens: usage.cacheWriteTokens ?? 0,
-                              inputTokens: usage.inputTokens ?? 0,
-                              source: "observed",
-                          },
+                          // A usage without a cache read count observed neither a hit nor a miss.
+                          ...(reportsCacheRead(usage)
+                              ? {
+                                    observedCache: {
+                                        hit: (usage.cacheReadTokens ?? 0) > 0,
+                                        cacheReadTokens: usage.cacheReadTokens ?? 0,
+                                        cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+                                        inputTokens: usage.inputTokens ?? 0,
+                                        source: "observed" as const,
+                                    },
+                                }
+                              : {}),
                       }
                     : {}),
             });

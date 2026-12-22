@@ -22,6 +22,24 @@ export interface MessageTokenUsage {
     source: TokenUsageSource;
     /** Provider-reported total USD cost when returned directly (e.g., OpenRouter `usage.cost`). */
     providerCostUsd?: number;
+    /**
+     * Whether the provider gave a cache read count: `false` when it reported usage without one, so
+     * `cacheReadTokens` is 0 only for want of a count. Every parser sets it; Gemini omits its count when nothing
+     * was read, so its usage is always `true`. Absent in usage stored before the field, where only a positive
+     * `cacheReadTokens` shows that a count was there (`reportsCacheRead`).
+     */
+    cacheReadReported?: boolean;
+}
+
+/**
+ * Whether `usage` says how much the provider read from its cache. Usage stored before `cacheReadReported`
+ * does only with reads above 0: its 0 may stand for a count the provider left out.
+ */
+export function reportsCacheRead(
+    usage: Pick<MessageTokenUsage, "cacheReadReported" | "cacheReadTokens"> | undefined | null,
+): boolean {
+    if (!usage) return false;
+    return usage.cacheReadReported ?? usage.cacheReadTokens > 0;
 }
 
 export type GenerationPricingSource = "provider" | "catalog" | "custom";
@@ -85,6 +103,7 @@ export function parseGeminiUsageMetadata(raw: unknown): MessageTokenUsage | null
         totalTokens,
         calls: 1,
         source: "provider",
+        cacheReadReported: true,
     };
 }
 
@@ -92,7 +111,8 @@ export function parseGeminiUsageMetadata(raw: unknown): MessageTokenUsage | null
 export function parseAnthropicUsage(raw: unknown): MessageTokenUsage | null {
     if (!isPlainObject(raw)) return null;
     const baseInput = nonNegativeInt(raw.input_tokens);
-    const cacheRead = nonNegativeInt(raw.cache_read_input_tokens) ?? 0;
+    const cacheReadCount = nonNegativeInt(raw.cache_read_input_tokens);
+    const cacheRead = cacheReadCount ?? 0;
     const cacheWrite = nonNegativeInt(raw.cache_creation_input_tokens) ?? 0;
     const outputTokens = nonNegativeInt(raw.output_tokens) ?? 0;
 
@@ -111,6 +131,7 @@ export function parseAnthropicUsage(raw: unknown): MessageTokenUsage | null {
         totalTokens: inputTokens + outputTokens,
         calls: 1,
         source: "provider",
+        cacheReadReported: cacheReadCount !== undefined,
     };
 }
 
@@ -137,8 +158,8 @@ export function parseOpenAIUsage(raw: unknown): MessageTokenUsage | null {
           : null;
 
     const inputTokens = promptTokens ?? Math.max(0, (totalTokensRaw ?? 0) - (completionTokens ?? 0));
-    const cacheReadRaw =
-        nonNegativeInt(promptDetails?.cached_tokens) ?? nonNegativeInt(raw.prompt_cache_hit_tokens) ?? 0;
+    const cacheReadCount = nonNegativeInt(promptDetails?.cached_tokens) ?? nonNegativeInt(raw.prompt_cache_hit_tokens);
+    const cacheReadRaw = cacheReadCount ?? 0;
     const cacheWriteRaw = nonNegativeInt(promptDetails?.cache_write_tokens) ?? 0;
     const cacheReadTokens = Math.min(cacheReadRaw, inputTokens);
     const cacheWriteTokens = Math.min(cacheWriteRaw, Math.max(0, inputTokens - cacheReadTokens));
@@ -163,6 +184,7 @@ export function parseOpenAIUsage(raw: unknown): MessageTokenUsage | null {
         calls: 1,
         source: "provider",
         ...(providerCostUsd !== undefined ? { providerCostUsd } : {}),
+        cacheReadReported: cacheReadCount !== undefined,
     };
 }
 
@@ -182,6 +204,7 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
     let providerCostUsd = 0;
     let hasProviderCost = false;
     let source: TokenUsageSource = "provider";
+    let cacheReadReported = true;
 
     for (const u of usages) {
         inputTokens += u.inputTokens;
@@ -197,6 +220,8 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
             hasProviderCost = true;
         }
         if (u.source === "estimated") source = "estimated";
+        // One exchange without a count leaves the sum's reads a lower bound, not a known figure.
+        if (!reportsCacheRead(u)) cacheReadReported = false;
     }
 
     return {
@@ -210,14 +235,18 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
         calls,
         source,
         ...(hasProviderCost ? { providerCostUsd } : {}),
+        cacheReadReported,
     };
 }
 
-/** Fraction of input tokens served from prompt cache in `[0, 1]`, or `null` when input is zero. */
+/**
+ * Fraction of input tokens served from prompt cache in `[0, 1]`, or `null` when input is zero or the provider
+ * reported no cache read count (`cacheReadReported`).
+ */
 export function cacheHitRate(
-    usage: Pick<MessageTokenUsage, "inputTokens" | "cacheReadTokens"> | undefined | null,
+    usage: Pick<MessageTokenUsage, "inputTokens" | "cacheReadTokens" | "cacheReadReported"> | undefined | null,
 ): number | null {
-    if (!usage || usage.inputTokens <= 0) return null;
+    if (!usage || usage.inputTokens <= 0 || !reportsCacheRead(usage)) return null;
     return Math.min(1, Math.max(0, usage.cacheReadTokens / usage.inputTokens));
 }
 
@@ -237,6 +266,7 @@ export function isMessageTokenUsage(value: unknown): value is MessageTokenUsage 
         fin("totalTokens") &&
         optFin("calls") &&
         optFin("providerCostUsd") &&
+        (value.cacheReadReported === undefined || typeof value.cacheReadReported === "boolean") &&
         (value.source === "provider" || value.source === "estimated")
     );
 }

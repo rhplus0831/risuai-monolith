@@ -1,6 +1,7 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { Chat, Message, MessageCandidate, ModelProfile } from "../../../shared/database.ts";
 import { calculateGenerationCost, matchReverseProxyProfileRates } from "../../../shared/llm/pricing.ts";
+import { reportsCacheRead } from "../../../shared/llm/usage.ts";
 import {
     extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
@@ -249,6 +250,7 @@ function buildChatSnapshotsResponse(
     const totals: ChatUsageTotals = {
         turns: 0,
         turnsWithUsage: 0,
+        turnsWithCacheReport: 0,
         turnsWithSnapshot: 0,
         inputTokens: 0,
         uncachedInputTokens: 0,
@@ -263,6 +265,8 @@ function buildChatSnapshotsResponse(
     };
 
     const counted = liveItems.length > 0 ? liveItems : items;
+    /** The input of the replies that reported a cache read count, which the average hit rate is over. */
+    let cacheReportedInput = 0;
     for (const item of counted) {
         totals.turns += 1;
         if (item.hasWireBody) totals.turnsWithSnapshot += 1;
@@ -270,7 +274,13 @@ function buildChatSnapshotsResponse(
             totals.turnsWithUsage += 1;
             totals.inputTokens += item.usage.inputTokens;
             totals.uncachedInputTokens += item.usage.uncachedInputTokens;
-            totals.cacheReadTokens += item.usage.cacheReadTokens;
+            // A reply without a cache read count says nothing of its reads, so it adds none.
+            if (reportsCacheRead(item.usage)) {
+                totals.turnsWithCacheReport += 1;
+                cacheReportedInput += item.usage.inputTokens;
+                totals.cacheReadTokens += item.usage.cacheReadTokens;
+            }
+            // A cache write is its own count, known whether or not the reads were.
             totals.cacheWriteTokens += item.usage.cacheWriteTokens ?? 0;
             totals.outputTokens += item.usage.outputTokens;
             totals.reasoningTokens += item.usage.reasoningTokens ?? 0;
@@ -283,7 +293,7 @@ function buildChatSnapshotsResponse(
     }
     totals.totalUsd = Math.round(totals.totalUsd * 1e9) / 1e9;
     totals.savedUsd = Math.round(totals.savedUsd * 1e9) / 1e9;
-    totals.avgCacheHitRate = totals.inputTokens > 0 ? totals.cacheReadTokens / totals.inputTokens : null;
+    totals.avgCacheHitRate = cacheReportedInput > 0 ? totals.cacheReadTokens / cacheReportedInput : null;
 
     return { chaId, chatId, items, totals };
 }

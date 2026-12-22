@@ -434,6 +434,129 @@ describe("compacting the dynamic section", () => {
     });
 });
 
+describe("what the report says of the dynamic section", () => {
+    const POLICY = { ...UNLIMITED, onCacheExpiry: true };
+
+    it("splits a first snapshot and its updates by owner, with the policy and the time the send had", async () => {
+        const h = chatOf();
+        const first = await h.send("fog");
+        expect(first.sectionReport).toMatchObject({
+            action: "compose",
+            reason: "initial",
+            patches: 0,
+            patchTokens: 0,
+            loreTokens: 0,
+            offLoreTokens: 0,
+            changedMost: [],
+            policy: POLICY,
+            cacheTtlMs: 300_000,
+            sentAt: 1_001_000,
+        });
+        h.setThreads([thread("Watch the pier")]);
+        const sent = await h.next("rain");
+        const update = around(sent).entries.at(-1)!.content;
+        expect(sent.sectionReport).toMatchObject({
+            action: "append",
+            patches: 1,
+            patchTokens: update.length,
+            // The update holds the thread and the entry; only the entry's block is the lorebook's.
+            loreTokens: "Updated: [Lore]\nCloud".length,
+            itemChanges: 1,
+            changedMost: [{ owner: "memory", item: expect.any(Number) }],
+            sentAt: 1_002_000,
+        });
+        expect(sent.sectionReport!.loreTokens).toBe(sent.loreCache!.tail);
+    });
+
+    it("counts an entry kept while it is off as inactive, and brings it back without sending it again", async () => {
+        const h = chatOf();
+        await h.send("fog");
+        const active = await h.next("rain");
+        expect(active.sectionReport).toMatchObject({ patches: 1, offLoreTokens: 0 });
+        h.setThreads([thread("Watch the pier")]);
+        const off = await h.next("quiet");
+        expect(off.sectionReport).toMatchObject({ action: "append", patches: 2, offLoreTokens: "Cloud".length });
+        expect(off.sectionReport!.loreTokens).toBe(active.sectionReport!.loreTokens);
+        h.setThreads([thread("Leave the pier")]);
+        const back = await h.next("rain");
+        expect(back.sectionReport).toMatchObject({
+            action: "append",
+            patches: 3,
+            offLoreTokens: 0,
+            loreTokens: active.sectionReport!.loreTokens,
+            itemChanges: 2,
+            changedMost: [{ owner: "memory", item: expect.any(Number) }],
+        });
+        expect(sectionText(back).match(/\nCloud/g)).toHaveLength(1);
+    });
+
+    it("names whose items changed most, both owners when they tie", async () => {
+        const h = chatOf({ lore: [mist, loreEntry("{{getvar::season}} cloud", { key: "rain", id: "cloud" })] });
+        await h.send("fog");
+        expect((await h.next("rain")).sectionReport).toMatchObject({ itemChanges: 0, changedMost: [] });
+        h.setThreads([thread("Watch the pier")]);
+        h.chat.scriptstate = { ...h.chat.scriptstate, $season: "Winter" };
+        const sent = await h.next("rain");
+        expect(sent.sectionReport).toMatchObject({ action: "append", itemChanges: 1 });
+        const [memory, lore] = sent.sectionReport!.changedMost!;
+        expect([memory.owner, lore.owner]).toEqual(["memory", "lore"]);
+        // The lorebook's only item is its first.
+        expect(lore.item).toBe(1);
+        h.setThreads([thread("Leave the pier")]);
+        expect((await h.next("rain")).sectionReport).toMatchObject({ itemChanges: 2, changedMost: [memory] });
+    });
+
+    it("tells apart items of one owner by their place, whether one changed most or several did", async () => {
+        const h = chatOf({ threads: [thread("Inspect the pier"), thread("Mend the nets", "nets")] });
+        await h.send("fog");
+        h.setThreads([thread("Watch the pier"), thread("Dry the nets", "nets")]);
+        const tied = (await h.next("quiet")).sectionReport!;
+        expect(tied).toMatchObject({ action: "append", itemChanges: 1 });
+        expect(tied.changedMost!.map(({ owner }) => owner)).toEqual(["memory", "memory"]);
+        const [pier, nets] = tied.changedMost!;
+        expect(pier.item).not.toBe(nets.item);
+        h.setThreads([thread("Leave the pier"), thread("Dry the nets", "nets")]);
+        expect((await h.next("quiet")).sectionReport).toMatchObject({ itemChanges: 2, changedMost: [pier] });
+        h.setThreads([thread("Leave the pier"), thread("Sell the nets", "nets")]);
+        await h.next("quiet");
+        h.setThreads([thread("Leave the pier"), thread("Burn the nets", "nets")]);
+        expect((await h.next("quiet")).sectionReport).toMatchObject({ itemChanges: 3, changedMost: [nets] });
+    });
+
+    it("reports an automatic compaction with what it replaced and the limit it reached", async () => {
+        const section = { ...UNLIMITED, patchCount: 2 };
+        const h = chatOf({ section });
+        await h.send("fog");
+        h.setThreads([thread("Watch the pier")]);
+        const appended = await h.next("rain");
+        h.setThreads([thread("Leave the pier")]);
+        const sent = await h.next("quiet");
+        const before = appended.sectionReport!;
+        expect(sent.sectionReport).toMatchObject({
+            action: "rebuild",
+            reason: "patchCount",
+            reached: ["patchCount"],
+            patches: 0,
+            patchTokens: 0,
+            staleTokens: 0,
+            changedMost: [],
+            policy: { ...POLICY, patchCount: 2 },
+            before: {
+                patches: before.patches,
+                baseTokens: before.baseTokens,
+                patchTokens: before.patchTokens,
+                staleTokens: before.staleTokens,
+            },
+        });
+        // A later send judged by another policy leaves the earlier reports as they were.
+        section.patchCount = 9;
+        h.setThreads([thread("Burn the pier")]);
+        const later = await h.next("quiet");
+        expect(later.sectionReport!.policy).toMatchObject({ patchCount: 9 });
+        expect(sent.sectionReport!.policy).toMatchObject({ patchCount: 2 });
+    });
+});
+
 describe("text the dynamic section may no longer send", () => {
     it("leaves out a deleted lorebook entry and every version of it", async () => {
         const h = chatOf();
@@ -926,7 +1049,14 @@ describe("what a send hands over to commit", () => {
         const sent = await h.send("rain", { editRequest: (formated) => structuredClone(formated) });
         expect(sent.section).toBeDefined();
         expect(bare(sent.formated)).toEqual(bare(plain.formated));
-        expect(sent.report).toEqual({ ...plain.report, attributionExact: false });
+        // Each send reports its own time; the clock moved between the two.
+        const sentAt = sent.report.dynamicSection?.sentAt;
+        expect(sentAt).toBeGreaterThan(plain.report.dynamicSection!.sentAt!);
+        expect(sent.report).toEqual({
+            ...plain.report,
+            attributionExact: false,
+            dynamicSection: { ...plain.report.dynamicSection, sentAt },
+        });
     });
 
     /** Counts its runs: a hook may have effects, so a send runs it once however often it plans. */

@@ -67,6 +67,7 @@ const list: ChatPromptSnapshotsResponse = {
     totals: {
         turns: 2,
         turnsWithUsage: 2,
+        turnsWithCacheReport: 2,
         turnsWithSnapshot: 2,
         inputTokens: 80_000,
         uncachedInputTokens: 42_000,

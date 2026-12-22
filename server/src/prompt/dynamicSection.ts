@@ -479,6 +479,47 @@ export function dynamicSectionEntries(section: DynamicSection): DynamicEntry[] {
 }
 
 /**
+ * How often each item changed after the version that first sent it, by key, and the text of every
+ * version a later patch replaced or removed, oldest first.
+ */
+function itemChanges(section: DynamicSection): { changes: Map<string, number>; stale: string[] } {
+    /** Each item's text as last sent, `undefined` once it was removed. */
+    const current = new Map<string, string | undefined>(section.base.items.map((item) => [item.key, item.text]));
+    const changes = new Map<string, number>();
+    const stale: string[] = [];
+    for (const patch of section.patches) {
+        for (const change of patch.changes) {
+            if (current.has(change.key)) {
+                changes.set(change.key, (changes.get(change.key) ?? 0) + 1);
+                const replaced = current.get(change.key);
+                if (replaced !== undefined) stale.push(replaced);
+            }
+            current.set(change.key, isRemoval(change) ? undefined : change.text);
+        }
+    }
+    return { changes, stale };
+}
+
+/** Every key the section holds or held, in the order it first appeared: the base's, then each patch's new ones. */
+export function dynamicKeyOrder(section: DynamicSection): string[] {
+    const keys = new Set(section.base.items.map(({ key }) => key));
+    for (const patch of section.patches) {
+        for (const { key } of patch.changes) keys.add(key);
+    }
+    return [...keys];
+}
+
+/**
+ * The keys of the items that changed most (`DynamicSectionUsage.itemChanges` times), in the order they
+ * first changed; none when no item changed.
+ */
+export function mostChangedDynamicKeys(section: DynamicSection): string[] {
+    const { changes } = itemChanges(section);
+    const most = Math.max(0, ...changes.values());
+    return most === 0 ? [] : [...changes].filter(([, count]) => count === most).map(([key]) => key);
+}
+
+/**
  * What a compaction policy compares: the section's patches, the most changes one item had, and its
  * tokens. An item's changes are the patches that name it after the version that first sent it, so a new
  * item has none and a removal or a return is one.
@@ -500,20 +541,7 @@ export async function measureDynamicSection(
         });
         return (await Promise.all(each)).reduce((sum, tokens) => sum + tokens, 0);
     };
-    /** Each item's text as last sent, `undefined` once it was removed. */
-    const current = new Map<string, string | undefined>(section.base.items.map((item) => [item.key, item.text]));
-    const changes = new Map<string, number>();
-    const stale: string[] = [];
-    for (const patch of section.patches) {
-        for (const change of patch.changes) {
-            if (current.has(change.key)) {
-                changes.set(change.key, (changes.get(change.key) ?? 0) + 1);
-                const replaced = current.get(change.key);
-                if (replaced !== undefined) stale.push(replaced);
-            }
-            current.set(change.key, isRemoval(change) ? undefined : change.text);
-        }
-    }
+    const { changes, stale } = itemChanges(section);
     const [baseTokens, patchTokens, staleTokens] = await Promise.all([
         tokensOf(section.base.entries.map((entry) => entry.content)),
         tokensOf(section.patches.map((patch) => patch.entry.content)),

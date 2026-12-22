@@ -9,7 +9,7 @@ import type { ModelProfile } from "../../../shared/database.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
 import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
 import { normalizeModelProfile } from "../../../shared/presets.ts";
-import { parseGeminiUsageMetadata, parseOpenAIUsage } from "../../../shared/llm/usage.ts";
+import { parseAnthropicUsage, parseGeminiUsageMetadata, parseOpenAIUsage } from "../../../shared/llm/usage.ts";
 import {
     extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
@@ -604,6 +604,76 @@ describe("server/src/data/promptSnapshots", () => {
         expect([...orders]).toEqual(["y-removed m-live z-live-no-time a-live-reroll c-removed-1 c-removed-2 b-live"]);
     });
 
+    it("counts cache figures only from replies that reported a cache read count, and keeps the mark when stored", async () => {
+        const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots-cache-report.sqlite") });
+        const uncounted = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 100 })!;
+        const counted = parseOpenAIUsage({
+            prompt_tokens: 4_000,
+            completion_tokens: 100,
+            prompt_tokens_details: { cached_tokens: 1_000 },
+        })!;
+        // A cache write the provider counted, without a read count.
+        const written = parseAnthropicUsage({
+            input_tokens: 100,
+            cache_creation_input_tokens: 900,
+            output_tokens: 100,
+        })!;
+        snapshots.begin({
+            requestId: "req-uncounted",
+            jobId: "job-u",
+            chaId: "char-1",
+            chatId: "chat-1",
+            messageId: "m-uncounted",
+            createdAt: 1,
+        });
+        snapshots.setUsage("req-uncounted", uncounted, null);
+        expect(snapshots.get("req-uncounted")?.usage).toEqual(uncounted);
+
+        const reply = (id: string, usage?: object) => ({
+            role: "char",
+            chatId: `m-${id}`,
+            data: id,
+            generationInfo: { model: "gpt-x", requestId: `req-${id}`, ...(usage ? { usage } : {}) },
+        });
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [
+                reply("written", written),
+                reply("uncounted", uncounted),
+                reply("counted", counted),
+                { ...reply("none"), generationInfo: { model: "gpt-x" } },
+            ],
+        };
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            modelProfiles: () => null,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+        const body = (await (
+            await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`)
+        ).json()) as ChatPromptSnapshotsResponse;
+        expect(body.totals).toMatchObject({
+            turns: 4,
+            turnsWithUsage: 3,
+            turnsWithCacheReport: 1,
+            inputTokens: 7_000,
+            cacheReadTokens: 1_000,
+            // Writes count whether or not the reads were.
+            cacheWriteTokens: 900,
+            // Over the reply that reported, not over every input.
+            avgCacheHitRate: 0.25,
+        });
+        expect(body.items.find((item) => item.requestId === "req-uncounted")?.usage).toMatchObject({
+            cacheReadReported: false,
+        });
+        snapshots.close();
+    });
+
     it("projects dynamic-slot cache preservation from live messages and reroll candidates without misattribution", async () => {
         const baseReport = (overrides: Partial<ContextReport> = {}): ContextReport => ({
             v: 1,
@@ -639,6 +709,7 @@ describe("server/src/data/promptSnapshots", () => {
         ).toEqual({
             preservation: "dynamic",
             memory: { dynamicTokens: 180 },
+            dynamic: { lore: 0, memory: 180, total: 180 },
         });
         expect(
             extractPromptSnapshotCachePlacement(
@@ -656,8 +727,24 @@ describe("server/src/data/promptSnapshots", () => {
         ).toEqual({
             preservation: "dynamic",
             lore: { mode: "split", card: 200, retained: 0, tail: 150 },
+            dynamic: { lore: 150, memory: 0, total: 150 },
         });
         expect(extractPromptSnapshotCachePlacement(baseReport())).toEqual({ preservation: "none" });
+        // A section compacted to nothing still used the slot, and keeps the section's own figures as stored.
+        const section = {
+            action: "rebuild",
+            reason: "revoked",
+            patches: 0,
+            itemChanges: 0,
+            baseTokens: 0,
+            patchTokens: 0,
+            staleTokens: 0,
+            before: { patches: 2, itemChanges: 1, baseTokens: 40, patchTokens: 12, staleTokens: 3 },
+        } as const;
+        expect(extractPromptSnapshotCachePlacement(baseReport({ dynamicSection: section }))).toEqual({
+            preservation: "dynamic",
+            dynamic: { lore: 0, memory: 0, total: 0, section },
+        });
 
         // Route integration: pruned turn, live turn with reroll candidate, and orphan snapshot.
         const snapshots = createPromptSnapshots({
@@ -787,6 +874,7 @@ describe("server/src/data/promptSnapshots", () => {
             preservation: "dynamic",
             memory: { placement: { action: "reused", staged: true, midTermIncluded: true }, dynamicTokens: 320 },
             lore: { mode: "snapshot", card: 300, retained: 80, tail: 120 },
+            dynamic: { lore: 120, memory: 320, total: 440 },
         });
         expect(byReq.get("req-cand-old")?.cachePlacement).toEqual({
             preservation: "dynamic",
@@ -794,6 +882,7 @@ describe("server/src/data/promptSnapshots", () => {
                 placement: { action: "rebuilt", reason: "ttl_expired", midTermIncluded: true },
                 dynamicTokens: 240,
             },
+            dynamic: { lore: 0, memory: 240, total: 240 },
         });
         expect(byReq.get("req-orphan")?.cachePlacement).toBeNull();
 

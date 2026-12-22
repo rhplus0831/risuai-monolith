@@ -6,11 +6,16 @@ import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 import { alertConfirm } from "src/ts/alert";
 import type { PromptInspectorRequest } from "src/ts/promptInspector.svelte";
 import { LLMTokenizer } from "../../../shared/llm.ts";
-import type {
-    ChatPromptSnapshotsResponse,
-    PromptSnapshotRecord,
-    PromptSnapshotSummary,
+import { dynamicSlotFigures, type ContextDynamicSection, type ContextReport } from "../../../shared/contextReport.ts";
+import {
+    extractPromptSnapshotCachePlacement,
+    type ChatPromptSnapshotsResponse,
+    type PromptSnapshotRecord,
+    type PromptSnapshotSummary,
 } from "../../../shared/promptSnapshots.ts";
+import { parseAnthropicUsage, parseOpenAIUsage } from "../../../shared/llm/usage.ts";
+import { dynamicSectionRows } from "./dynamicSectionRows";
+import { compactedSection, olderSection, patchedSection } from "./tests/dynamicSectionFixtures";
 import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
 
 const mockList = vi.hoisted(() => vi.fn<(chaId: string, chatId: string) => Promise<ChatPromptSnapshotsResponse>>());
@@ -88,6 +93,7 @@ describe("PromptCacheInspectorModal", () => {
                 outputTokens: 200,
                 totalTokens: 5_200,
                 source: "provider",
+                cacheReadReported: true,
             },
             cost: {
                 totalUsd: 0.0031,
@@ -121,6 +127,7 @@ describe("PromptCacheInspectorModal", () => {
                 reasoningTokens: 300,
                 totalTokens: 6_550,
                 source: "provider",
+                cacheReadReported: true,
             },
             cost: {
                 totalUsd: 0.00465,
@@ -146,6 +153,7 @@ describe("PromptCacheInspectorModal", () => {
             totals: {
                 turns: 2,
                 turnsWithUsage: 2,
+                turnsWithCacheReport: 2,
                 turnsWithSnapshot: 2,
                 inputTokens: 11_000,
                 uncachedInputTokens: 11_000,
@@ -230,6 +238,7 @@ describe("PromptCacheInspectorModal", () => {
                 outputTokens: 200,
                 totalTokens: 10_200,
                 source: "provider",
+                cacheReadReported: true,
             },
             cost: null,
             hasWireBody: true,
@@ -255,6 +264,7 @@ describe("PromptCacheInspectorModal", () => {
                 outputTokens: 200,
                 totalTokens: 10_200,
                 source: "provider",
+                cacheReadReported: true,
             },
             wireBody: JSON.stringify({
                 systemInstruction: { parts: [{ text: "Long system prompt" }] },
@@ -269,6 +279,7 @@ describe("PromptCacheInspectorModal", () => {
             totals: {
                 turns: 2,
                 turnsWithUsage: 2,
+                turnsWithCacheReport: 2,
                 turnsWithSnapshot: 2,
                 inputTokens: 20_000,
                 uncachedInputTokens: 16_000,
@@ -359,6 +370,7 @@ describe("PromptCacheInspectorModal", () => {
                 totalTokens: 5_100,
                 calls: 1,
                 source: "provider",
+                cacheReadReported: true,
             },
         });
         const recB = makeRec("b", {
@@ -371,6 +383,7 @@ describe("PromptCacheInspectorModal", () => {
                 totalTokens: 6_100,
                 calls: 1,
                 source: "provider",
+                cacheReadReported: true,
             },
         });
         const recC = makeRec("c", {
@@ -384,6 +397,7 @@ describe("PromptCacheInspectorModal", () => {
                 totalTokens: 5_100,
                 calls: 1,
                 source: "provider",
+                cacheReadReported: true,
             },
         });
         const recD = makeRec("d", {
@@ -397,6 +411,7 @@ describe("PromptCacheInspectorModal", () => {
                 totalTokens: 5_100,
                 calls: 1,
                 source: "provider",
+                cacheReadReported: true,
             },
         });
 
@@ -407,6 +422,7 @@ describe("PromptCacheInspectorModal", () => {
             totals: {
                 turns: 4,
                 turnsWithUsage: 4,
+                turnsWithCacheReport: 4,
                 turnsWithSnapshot: 4,
                 inputTokens: 21_000,
                 uncachedInputTokens: 16_000,
@@ -517,6 +533,7 @@ describe("PromptCacheInspectorModal", () => {
                 outputTokens: 120,
                 totalTokens: 4_120,
                 source: "provider",
+                cacheReadReported: true,
             },
             cost: null,
             hasWireBody: true,
@@ -539,6 +556,7 @@ describe("PromptCacheInspectorModal", () => {
             totals: {
                 turns: 3,
                 turnsWithUsage: 3,
+                turnsWithCacheReport: 3,
                 turnsWithSnapshot: 3,
                 inputTokens: 12_000,
                 uncachedInputTokens: 3_000,
@@ -645,6 +663,7 @@ describe("PromptCacheInspectorModal", () => {
                 totalTokens: 5_120,
                 calls: 1,
                 source: "provider",
+                cacheReadReported: true,
             },
             cost: null,
             cachePlacement,
@@ -678,6 +697,7 @@ describe("PromptCacheInspectorModal", () => {
             totals: {
                 turns: 3,
                 turnsWithUsage: 3,
+                turnsWithCacheReport: 3,
                 turnsWithSnapshot: 3,
                 inputTokens: 15_000,
                 uncachedInputTokens: 6_000,
@@ -795,6 +815,7 @@ describe("PromptCacheInspectorModal", () => {
             totalTokens: 6_100,
             calls: 1,
             source: "provider",
+            cacheReadReported: true,
         };
         const recC = makeRec("c", [...withUpdate, block("Turn 2")], read);
         const list = (items: PromptSnapshotRecord[]) =>
@@ -805,6 +826,7 @@ describe("PromptCacheInspectorModal", () => {
                 totals: {
                     turns: 3,
                     turnsWithUsage: 1,
+                    turnsWithCacheReport: 1,
                     turnsWithSnapshot: 3,
                     inputTokens: 6_000,
                     uncachedInputTokens: 1_500,
@@ -874,6 +896,342 @@ describe("PromptCacheInspectorModal", () => {
     });
 });
 
+describe("PromptCacheInspectorModal's dynamic section", () => {
+    const d = language.dynamicSectionReport;
+    /**
+     * A Structured Memory reply's report whose `dynamic` card sent `section`, 50 lore and `dynamic` memory tokens
+     * (`null`: a report without the count).
+     */
+    const reportWith = (section: ContextDynamicSection, dynamic: number | null = 130): ContextReport => ({
+        v: 1,
+        maxContext: 32_000,
+        maxResponse: 1_000,
+        input: 4_000,
+        sections: [{ kind: "history", tokens: 4_000 }],
+        adjustment: 0,
+        attributionExact: true,
+        history: { total: 4, kept: 4, totalUser: 2, keptUser: 2, droppedTokens: 0 },
+        lore: {
+            budgetUsed: 200,
+            budget: 2_000,
+            rejectedCount: 0,
+            rejectedTokens: 0,
+            active: 2,
+            cache: { mode: "split", card: 100, retained: 0, tail: 50 },
+        },
+        memory: {
+            kind: "structuredMemory",
+            tokens: 500,
+            coverage: "covered",
+            placement: { action: "reused" },
+            ...(dynamic === null ? {} : { dynamic }),
+        },
+        dynamicSection: section,
+        tokenScope: "scope",
+        historyDigest: "digest",
+    });
+    const usage: NonNullable<PromptSnapshotRecord["usage"]> = {
+        inputTokens: 5_000,
+        uncachedInputTokens: 5_000,
+        cacheReadTokens: 0,
+        outputTokens: 100,
+        totalTokens: 5_100,
+        calls: 1,
+        source: "provider",
+        cacheReadReported: true,
+    };
+    /** A reply whose list row carries what the server projects from its stored report. */
+    const recordOf = (
+        id: string,
+        index: number,
+        context: ContextReport,
+        recordUsage: PromptSnapshotRecord["usage"] = usage,
+    ): PromptSnapshotRecord => ({
+        id,
+        requestId: id,
+        jobId: `job-${id}`,
+        chaId: "char-1",
+        chatId: "chat-1",
+        messageId: `m-${id}`,
+        messageIndex: index,
+        replyPreview: id,
+        modelId: "claude-sonnet-4-5",
+        provider: "Anthropic",
+        endpoint: "https://api.anthropic.com/v1/messages",
+        createdAt: index * 10_000,
+        usage: recordUsage,
+        cost: null,
+        cachePlacement: extractPromptSnapshotCachePlacement(context),
+        hasWireBody: true,
+        wireBodyBytes: 100,
+        truncated: false,
+        wireBody: JSON.stringify({ system: [{ type: "text", text: id }], messages: [] }),
+    });
+    const totals = {
+        turns: 3,
+        turnsWithUsage: 2,
+        turnsWithCacheReport: 2,
+        turnsWithSnapshot: 3,
+        inputTokens: 10_000,
+        uncachedInputTokens: 10_000,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 200,
+        reasoningTokens: 0,
+        totalTokens: 10_200,
+        totalUsd: 0,
+        savedUsd: 0,
+        avgCacheHitRate: 0,
+    };
+    const contexts = {
+        patched: reportWith(patchedSection),
+        compacted: reportWith(compactedSection),
+        older: reportWith(olderSection, null),
+    };
+    const records = [
+        recordOf("patched", 1, contexts.patched),
+        recordOf("compacted", 3, contexts.compacted),
+        recordOf("older", 5, contexts.older, null),
+    ];
+    const open = async (tab: PromptInspectorRequest["tab"], targetRequestId?: string) => {
+        mockList.mockResolvedValue({ chaId: "char-1", chatId: "chat-1", items: records, totals });
+        mockRead.mockImplementation(async (id) => records.find((record) => record.id === id) ?? null);
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+        mockCountTokensBatch.mockImplementation(async (texts) => texts.map(() => 10));
+        const target = document.createElement("div");
+        document.body.appendChild(target);
+        const request: PromptInspectorRequest = {
+            chatRef: { chaId: "char-1", chatId: "chat-1" },
+            tab,
+            ...(targetRequestId ? { targetRequestId } : {}),
+        };
+        mounted.push(mount(PromptCacheInspectorModal, { target, props: { request } }));
+        await flushAsync();
+        return target;
+    };
+    const rowsOf = (strip: Element | null) =>
+        [...(strip?.querySelectorAll<HTMLElement>("[data-dynamic-row]") ?? [])].map((row) => [
+            row.dataset.dynamicRow,
+            row.textContent?.trim(),
+        ]);
+    /** What the context meter shows for the same report: its rows, after its heading's total. */
+    const meterRows = (context: ContextReport) =>
+        dynamicSectionRows(dynamicSlotFigures(context)!, { totals: true }).map((row) => [row.key, row.value]);
+
+    it("marks compactions in the overview, automatic or requested", async () => {
+        const target = await open("overview");
+        const badges = [...target.querySelectorAll<HTMLElement>("[data-overview-compacted]")];
+        expect(badges.map((badge) => badge.dataset.overviewCompacted)).toEqual(["automatic"]);
+        expect(badges[0].textContent?.trim()).toBe(d.compactedShort);
+        expect(badges[0].getAttribute("title")).toContain(d.compactionValue("520", "150", "−370", 20));
+    });
+
+    it("shows each request's own figures and policy beside the baseline's, with the meter's totals", async () => {
+        const target = await open("diff", "compacted");
+        const targetStrip = target.querySelector('[data-inspector-dynamic="target"]');
+        const baselineStrip = target.querySelector('[data-inspector-dynamic="baseline"]');
+        expect(rowsOf(targetStrip)).toEqual(meterRows(contexts.compacted));
+        expect(rowsOf(baselineStrip)).toEqual(meterRows(contexts.patched));
+        const byKey = (strip: Element | null) => Object.fromEntries(rowsOf(strip));
+        expect(byKey(targetStrip)).toMatchObject({
+            total: language.contextUsage.tokens("180"),
+            action: d.compactedAutomatic(`${d.reasons.patchCount}, ${d.reasons.stalePercent}`),
+            itemChanges: d.noLimit("0"),
+        });
+        // The baseline was judged with a limit the later request no longer had.
+        expect(byKey(baselineStrip).itemChanges).toBe(d.ofLimit(d.changesOf("2", d.itemRef(d.owners.memory, 2)), "5"));
+        // Memory, lorebook and provider cache each say what they mean.
+        const titles = [...target.querySelectorAll<HTMLElement>('[data-inspector-preservation="target"] [title]')].map(
+            (part) => part.getAttribute("title"),
+        );
+        expect(titles).toEqual(
+            expect.arrayContaining([
+                language.promptInspector.diagLongTermHelp,
+                language.promptInspector.diagLorebookHelp,
+            ]),
+        );
+        expect(target.querySelector(`[title="${language.promptInspector.providerCacheHelp}"]`)).not.toBeNull();
+    });
+
+    it("opens an older request without usage, showing what is unknown rather than 0 or a hit", async () => {
+        const target = await open("diff", "older");
+        expect(target.querySelector("[data-inspector-usage-missing]")?.textContent?.trim()).toBe(
+            language.promptInspector.usageMissing,
+        );
+        expect(target.textContent).not.toContain(`${language.promptInspector.cacheRead}: 0`);
+        const rows = Object.fromEntries(rowsOf(target.querySelector('[data-inspector-dynamic="target"]')));
+        expect(rows).toMatchObject({
+            total: d.unknown,
+            split: d.notRecorded,
+            offLore: d.notRecorded,
+            expiry: d.notRecorded,
+            patchCount: d.limitNotRecorded("2"),
+        });
+        expect(target.querySelector("[data-cache-diagnosis]")?.getAttribute("data-cache-diagnosis")).not.toBe(
+            "cache_hit",
+        );
+    });
+});
+
+describe("PromptCacheInspectorModal's unknown usage", () => {
+    const pi = language.promptInspector;
+    const body = JSON.stringify({ system: [{ type: "text", text: "Rules" }], messages: [] });
+    const recordOf = (id: string, index: number, usage: PromptSnapshotRecord["usage"]): PromptSnapshotRecord => ({
+        id,
+        requestId: id,
+        jobId: `job-${id}`,
+        chaId: "char-1",
+        chatId: "chat-1",
+        messageId: `m-${id}`,
+        messageIndex: index,
+        replyPreview: id,
+        modelId: "gpt-x",
+        provider: "OpenAI",
+        endpoint: "https://api.openai.com/v1/chat/completions",
+        createdAt: index * 10_000,
+        usage,
+        cost: null,
+        hasWireBody: true,
+        wireBodyBytes: body.length,
+        truncated: false,
+        wireBody: body,
+    });
+    const zeroTotals = {
+        turns: 0,
+        turnsWithUsage: 0,
+        turnsWithCacheReport: 0,
+        turnsWithSnapshot: 0,
+        inputTokens: 0,
+        uncachedInputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 0,
+        totalUsd: 0,
+        savedUsd: 0,
+        avgCacheHitRate: null,
+    };
+    const open = async (
+        records: PromptSnapshotRecord[],
+        totals: ChatPromptSnapshotsResponse["totals"],
+        request: Omit<PromptInspectorRequest, "chatRef">,
+    ) => {
+        mockList.mockResolvedValue({ chaId: "char-1", chatId: "chat-1", items: records, totals });
+        mockRead.mockImplementation(async (id) => records.find((record) => record.id === id) ?? null);
+        mockJobTokenScope.mockReturnValue(defaultTokenScope);
+        mockCountTokensBatch.mockImplementation(async (texts) => texts.map(() => 10));
+        const target = document.createElement("div");
+        document.body.appendChild(target);
+        const props = { request: { chatRef: { chaId: "char-1", chatId: "chat-1" }, ...request } };
+        mounted.push(mount(PromptCacheInspectorModal, { target, props }));
+        await flushAsync();
+        return target;
+    };
+    const text = (target: Element, selector: string) =>
+        target.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+
+    it("shows the overview's token and cache figures as unknown without usage, and their coverage with some", async () => {
+        const records = [recordOf("a", 1, null), recordOf("b", 3, null)];
+        const none = await open(records, { ...zeroTotals, turns: 2, turnsWithSnapshot: 2 }, { tab: "overview" });
+        expect(text(none, "[data-overview-total-tokens]")).toBe(pi.unknownFigure);
+        expect(text(none, "[data-overview-cache-read]")).toBe(`${pi.cacheRead}: ${pi.unknownFigure}`);
+        expect(none.querySelector("[data-inspector-overview]")?.textContent).not.toMatch(/In 0|Out 0/);
+
+        const partial = await open(
+            records,
+            {
+                ...zeroTotals,
+                turns: 3,
+                turnsWithUsage: 2,
+                turnsWithCacheReport: 1,
+                inputTokens: 6_000,
+                cacheReadTokens: 1_000,
+                outputTokens: 200,
+                totalTokens: 6_200,
+                avgCacheHitRate: 0.25,
+            },
+            { tab: "overview" },
+        );
+        expect(text(partial, "[data-overview-total-tokens]")).toBe("6,200");
+        expect(text(partial, "[data-overview-usage-coverage]")).toBe(pi.usageCoverage(2, 3));
+        expect(text(partial, "[data-overview-cache-read]")).toBe(`${pi.cacheRead}: 1,000 · ${pi.usageCoverage(1, 3)}`);
+    });
+
+    it("keeps a cache read count the provider left out apart from a reported 0", async () => {
+        const omitted = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 100 });
+        const zero = parseOpenAIUsage({
+            prompt_tokens: 2_000,
+            completion_tokens: 100,
+            prompt_tokens_details: { cached_tokens: 0 },
+        });
+        const totals = { ...zeroTotals, turns: 2, turnsWithUsage: 2, turnsWithSnapshot: 2 };
+
+        const unknown = await open([recordOf("a", 1, zero), recordOf("b", 3, omitted)], totals, {
+            tab: "diff",
+            targetRequestId: "b",
+        });
+        expect(unknown.querySelector("[data-inspector-cache-unknown]")?.getAttribute("title")).toBe(
+            pi.cacheReadNotReported,
+        );
+        expect(unknown.textContent).not.toContain(`${pi.cacheRead}: 0`);
+        // The same body as the baseline, yet no count: not called a miss.
+        expect(unknown.querySelector("[data-cache-diagnosis]")?.getAttribute("data-cache-diagnosis")).toBe(
+            "prefix_matched",
+        );
+
+        const reported = await open([recordOf("a", 1, omitted), recordOf("b", 3, zero)], totals, {
+            tab: "diff",
+            targetRequestId: "b",
+        });
+        expect(reported.querySelector("[data-inspector-cache-unknown]")).toBeNull();
+        expect(reported.textContent).toContain(`${pi.cacheRead}: 0 (0%)`);
+        expect(reported.querySelector("[data-cache-diagnosis]")?.getAttribute("data-cache-diagnosis")).toBe(
+            "ttl_or_provider_miss",
+        );
+    });
+
+    it("shows a 0 read stored before the mark as unknown, and draws a write-only request's parts once each", async () => {
+        // As earlier parsers stored usage: no mark, so its 0 may be a count the provider left out.
+        const legacy = JSON.parse(
+            JSON.stringify({
+                inputTokens: 2_000,
+                uncachedInputTokens: 2_000,
+                cacheReadTokens: 0,
+                outputTokens: 100,
+                totalTokens: 2_100,
+                calls: 1,
+                source: "provider",
+            }),
+        ) as NonNullable<PromptSnapshotRecord["usage"]>;
+        const totals = { ...zeroTotals, turns: 2, turnsWithUsage: 2, turnsWithSnapshot: 2 };
+        const old = await open([recordOf("a", 1, legacy), recordOf("b", 3, legacy)], totals, {
+            tab: "diff",
+            targetRequestId: "b",
+        });
+        expect(old.querySelector("[data-inspector-cache-unknown]")).not.toBeNull();
+        expect(old.textContent).not.toContain(`${pi.cacheRead}: 0`);
+        const diagnosis = old.querySelector("[data-cache-diagnosis]");
+        expect(diagnosis?.getAttribute("data-cache-diagnosis")).toBe("prefix_matched");
+        expect(diagnosis?.textContent).toContain(pi.causePrefixMatched);
+
+        const written = parseAnthropicUsage({
+            input_tokens: 100,
+            cache_creation_input_tokens: 900,
+            output_tokens: 100,
+        })!;
+        const target = await open([recordOf("a", 1, legacy), recordOf("b", 3, written)], totals, {
+            tab: "diff",
+            targetRequestId: "b",
+        });
+        const widths = [...target.querySelector("[data-inspector-input-unknown]")!.parentElement!.children].map(
+            (part) => (part as HTMLElement).style.width,
+        );
+        // Unknown input 100, write 900, output 100 of 1,100: the write is not counted again in the input.
+        expect(widths.map((width) => Math.round(Number.parseFloat(width) * 11))).toEqual([100, 900, 100]);
+    });
+});
+
 describe("PromptCacheInspectorModal's snapshot list", () => {
     /** The server's snapshots by chat, one per chat until cleared. */
     let stored: Map<string, PromptSnapshotSummary[]>;
@@ -907,6 +1265,7 @@ describe("PromptCacheInspectorModal's snapshot list", () => {
             totals: {
                 turns: items.length,
                 turnsWithUsage: 0,
+                turnsWithCacheReport: 0,
                 turnsWithSnapshot: items.length,
                 inputTokens: 0,
                 uncachedInputTokens: 0,

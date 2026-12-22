@@ -24,6 +24,7 @@ import {
 import SideChatList from "src/lib/SideBars/SideChatList.svelte";
 import AlertComp from "./AlertComp.svelte";
 import { language } from "src/lang";
+import { parseOpenAIUsage } from "../../../shared/llm/usage.ts";
 import { startPopupEditorSession, closePopupEditorSession, popUpEditorStore } from "src/ts/popupEditorSession.svelte";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as sourcemap from "src/ts/sourcemap";
@@ -711,6 +712,32 @@ describe("requestdata per-reply memory and cache diagnostics", () => {
                 (12_000).toLocaleString(),
                 (1_200).toLocaleString(),
             ),
+        );
+    });
+
+    it("shows cache reads as unknown when the provider reported usage without a cache count", async () => {
+        const pi = language.promptInspector;
+        alertRequestData({
+            idx: 3,
+            chatRef: { chaId: "char-1", chatId: "chat-1" },
+            message: { chatId: "m-reply", role: "char", data: "Hello", time: 1_000 },
+            genInfo: {
+                model: "gpt-x",
+                generationId: "gen-1",
+                requestId: "req-43",
+                inputTokens: 2_000,
+                outputTokens: 100,
+                maxContext: 20_000,
+                usage: parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 100 })!,
+                context: baseContext(),
+            },
+        });
+        await showAlert();
+        const panel = dialogPanel();
+        expect(panel.querySelector("[data-geninfo-cache-read]")?.textContent?.trim()).toBe(pi.unknownFigure);
+        expect(panel.querySelector("[data-geninfo-provider-usage]")?.textContent).toContain(pi.inputTokens);
+        expect(panel.querySelector("[data-geninfo-provider-cache]")?.textContent?.trim()).toBe(
+            pi.providerCacheSummary((2_000).toLocaleString(), pi.unknownFigure),
         );
     });
 

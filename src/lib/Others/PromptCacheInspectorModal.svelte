@@ -27,7 +27,7 @@
     } from "src/ts/promptInspector.svelte";
     import { countTokensBatchInScope, jobTokenScope } from "src/ts/tokenizer";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
-    import { cacheHitRate } from "../../../shared/llm/usage.ts";
+    import { cacheHitRate, reportsCacheRead } from "../../../shared/llm/usage.ts";
     import {
         analyzePromptCacheDiff,
         chunkTokenTexts,
@@ -47,6 +47,8 @@
         PromptSnapshotSummary,
     } from "../../../shared/promptSnapshots.ts";
     import { selectTokenizer, type TabTokenScope } from "../../../shared/tokenizerChoice.ts";
+    import DynamicSectionDetails from "./DynamicSectionDetails.svelte";
+    import { dynamicSectionRows } from "./dynamicSectionRows";
 
     /**
      * Unified Prompt & Cache Inspector modal:
@@ -646,6 +648,14 @@
         }
     }
 
+    /**
+     * The input of a usage without a cache read count that is not drawn as written to cache: only the writes
+     * are known apart, so the rest is input of unknown cache state.
+     */
+    function unknownInputOf(usage: NonNullable<PromptSnapshotSummary["usage"]>): number {
+        return Math.max(0, usage.inputTokens - (usage.cacheWriteTokens ?? 0));
+    }
+
     function cacheToneClass(rate: number | null): string {
         if (rate === null) return "text-textcolor2";
         if (rate >= 0.7) return "text-emerald-400";
@@ -684,10 +694,13 @@
         };
     }
 
-    function formatCachePlacementDetails(cp: PromptSnapshotCachePlacement | null | undefined): string[] {
+    /** One fact of a request's placement, with what it means: memory, lorebook and provider cache are different things. */
+    type PlacementPart = { text: string; help?: string };
+
+    function formatCachePlacementDetails(cp: PromptSnapshotCachePlacement | null | undefined): PlacementPart[] {
         if (!cp) return [];
         const pi = language.promptInspector;
-        const parts: string[] = [];
+        const parts: PlacementPart[] = [];
 
         if (cp.memory) {
             const placement = cp.memory.placement;
@@ -715,15 +728,18 @@
                         longTermText = pi.diagUnavailable;
                         break;
                 }
-                parts.push(
-                    longTermText.startsWith(pi.diagLongTerm) ? longTermText : `${pi.diagLongTerm}: ${longTermText}`,
-                );
+                parts.push({
+                    text: longTermText.startsWith(pi.diagLongTerm)
+                        ? longTermText
+                        : `${pi.diagLongTerm}: ${longTermText}`,
+                    help: pi.diagLongTermHelp,
+                });
             }
             if (placement?.action !== "unsplit") {
                 if (cp.memory.dynamicTokens !== undefined && cp.memory.dynamicTokens > 0) {
-                    parts.push(pi.dynamicMemoryTokens(fmtNum(cp.memory.dynamicTokens)));
+                    parts.push({ text: pi.dynamicMemoryTokens(fmtNum(cp.memory.dynamicTokens)) });
                 } else if (cp.memory.dynamicTokens === undefined && placement?.midTermIncluded !== undefined) {
-                    parts.push(pi.dynamicMemoryUnknown);
+                    parts.push({ text: pi.dynamicMemoryUnknown });
                 }
             }
         }
@@ -735,24 +751,33 @@
                     : !cp.lore.reason
                       ? pi.loreSnapshotReused
                       : pi.loreSnapshotReasons[cp.lore.reason];
-            parts.push(`${pi.diagLorebook}: ${loreText}`);
+            parts.push({ text: `${pi.diagLorebook}: ${loreText}`, help: pi.diagLorebookHelp });
             if (cp.lore.tail > 0) {
-                parts.push(pi.dynamicLoreTokens(fmtNum(cp.lore.tail)));
+                parts.push({ text: pi.dynamicLoreTokens(fmtNum(cp.lore.tail)) });
             }
         } else if (cp.memory) {
-            parts.push(`${pi.diagLorebook}: ${pi.loreCacheOff}`);
+            parts.push({ text: `${pi.diagLorebook}: ${pi.loreCacheOff}`, help: pi.diagLorebookHelp });
         }
 
         if (parts.length === 0 && cp.preservation === "none") {
-            parts.push(pi.preservationNoDynamicDetail);
+            parts.push({ text: pi.preservationNoDynamicDetail });
         }
 
         return parts;
     }
 
+    /** What the request did with its dynamic section, and the compaction's effect, for a one-line summary. */
+    function dynamicSectionSummary(cp: PromptSnapshotCachePlacement | null | undefined): string[] {
+        if (!cp?.dynamic?.section) return [];
+        const title = language.dynamicSectionReport.title;
+        return dynamicSectionRows(cp.dynamic)
+            .filter((row) => row.key === "action" || row.key === "compaction")
+            .map((row) => `${title}: ${row.value}`);
+    }
+
     function preservationTooltip(cp: PromptSnapshotCachePlacement | null | undefined): string {
         const meta = preservationBadgeMeta(cp);
-        const details = formatCachePlacementDetails(cp);
+        const details = [...formatCachePlacementDetails(cp).map(({ text }) => text), ...dynamicSectionSummary(cp)];
         return details.length > 0 ? `${meta.label} · ${details.join(" · ")}` : meta.label;
     }
 
@@ -880,10 +905,22 @@
                         <div class="rounded-lg border border-darkborderc bg-bgcolor p-3">
                             <div class="text-xs text-textcolor2">{language.promptInspector.cacheSaved}</div>
                             <div class="mt-1 text-xl font-bold tabular-nums text-emerald-400">
-                                {totals.savedUsd > 0 ? `-${formatUsd(totals.savedUsd)}` : "$0.00"}
+                                {totals.savedUsd > 0
+                                    ? `-${formatUsd(totals.savedUsd)}`
+                                    : totals.turnsWithCacheReport > 0
+                                      ? "$0.00"
+                                      : "—"}
                             </div>
-                            <div class="mt-1 text-xs text-textcolor2">
-                                {language.promptInspector.cacheRead}: {fmtNum(totals.cacheReadTokens)}
+                            <div class="mt-1 text-xs text-textcolor2" data-overview-cache-read>
+                                {language.promptInspector.cacheRead}: {totals.turnsWithCacheReport > 0
+                                    ? fmtNum(totals.cacheReadTokens)
+                                    : language.promptInspector.unknownFigure}
+                                {#if totals.turnsWithCacheReport > 0 && totals.turnsWithCacheReport < totals.turns}
+                                    · {language.promptInspector.usageCoverage(
+                                        totals.turnsWithCacheReport,
+                                        totals.turns,
+                                    )}
+                                {/if}
                             </div>
                         </div>
                         <div class="rounded-lg border border-darkborderc bg-bgcolor p-3">
@@ -900,14 +937,25 @@
                         </div>
                         <div class="rounded-lg border border-darkborderc bg-bgcolor p-3">
                             <div class="text-xs text-textcolor2">{language.promptInspector.totalTokens}</div>
-                            <div class="mt-1 text-xl font-bold tabular-nums">{fmtNum(totals.totalTokens)}</div>
-                            <div class="mt-1 flex flex-wrap gap-x-2 text-xs text-textcolor2 tabular-nums">
-                                <span>In {fmtNum(totals.inputTokens)}</span>
-                                {#if totals.reasoningTokens > 0}
-                                    <span class="text-violet-400">Think {fmtNum(totals.reasoningTokens)}</span>
-                                {/if}
-                                <span>Out {fmtNum(totals.outputTokens)}</span>
+                            <div class="mt-1 text-xl font-bold tabular-nums" data-overview-total-tokens>
+                                {totals.turnsWithUsage > 0
+                                    ? fmtNum(totals.totalTokens)
+                                    : language.promptInspector.unknownFigure}
                             </div>
+                            {#if totals.turnsWithUsage > 0}
+                                <div class="mt-1 flex flex-wrap gap-x-2 text-xs text-textcolor2 tabular-nums">
+                                    <span>In {fmtNum(totals.inputTokens)}</span>
+                                    {#if totals.reasoningTokens > 0}
+                                        <span class="text-violet-400">Think {fmtNum(totals.reasoningTokens)}</span>
+                                    {/if}
+                                    <span>Out {fmtNum(totals.outputTokens)}</span>
+                                </div>
+                                {#if totals.turnsWithUsage < totals.turns}
+                                    <div class="mt-0.5 text-xs text-textcolor2" data-overview-usage-coverage>
+                                        {language.promptInspector.usageCoverage(totals.turnsWithUsage, totals.turns)}
+                                    </div>
+                                {/if}
+                            {/if}
                         </div>
                     </div>
 
@@ -936,10 +984,15 @@
                                 {@const totalT = u?.totalTokens ?? 0}
                                 {@const heightPct =
                                     totalT > 0 ? Math.max(8, Math.round((totalT / maxTurnTokens) * 100)) : 8}
+                                {@const cacheKnown = reportsCacheRead(u)}
                                 {@const cachedPct =
-                                    totalT > 0 && u ? Math.round((u.cacheReadTokens / totalT) * 100) : 0}
+                                    totalT > 0 && u && cacheKnown ? Math.round((u.cacheReadTokens / totalT) * 100) : 0}
                                 {@const uncachedPct =
-                                    totalT > 0 && u ? Math.round((u.uncachedInputTokens / totalT) * 100) : 0}
+                                    totalT > 0 && u && cacheKnown
+                                        ? Math.round((u.uncachedInputTokens / totalT) * 100)
+                                        : 0}
+                                {@const inputUnknownPct =
+                                    totalT > 0 && u && !cacheKnown ? Math.round((unknownInputOf(u) / totalT) * 100) : 0}
                                 {@const thinkPct =
                                     totalT > 0 && u ? Math.round(((u.reasoningTokens ?? 0) / totalT) * 100) : 0}
                                 <button
@@ -957,6 +1010,14 @@
                                         {/if}
                                         {#if uncachedPct > 0}
                                             <div class="w-full bg-amber-500/80" style:height="{uncachedPct}%"></div>
+                                        {/if}
+                                        {#if inputUnknownPct > 0}
+                                            <!-- Input whose cache reads the provider did not report. -->
+                                            <div
+                                                class="w-full bg-neutral-400/70"
+                                                style:height="{inputUnknownPct}%"
+                                                data-timeline-cache-unknown
+                                            ></div>
                                         {/if}
                                         {#if thinkPct > 0}
                                             <div class="w-full bg-violet-500/80" style:height="{thinkPct}%"></div>
@@ -1002,6 +1063,18 @@
                                                         data-overview-preservation={badge.state}
                                                     >
                                                         {badge.shortLabel}
+                                                    </span>
+                                                {/if}
+                                                {#if item.cachePlacement?.dynamic?.section?.action === "rebuild"}
+                                                    <span
+                                                        class="rounded-sm border border-darkborderc px-1.5 py-px text-[10px] font-medium leading-tight text-textcolor"
+                                                        title={dynamicSectionSummary(item.cachePlacement).join(" · ")}
+                                                        data-overview-compacted={item.cachePlacement.dynamic.section
+                                                            .reason === "compact"
+                                                            ? "manual"
+                                                            : "automatic"}
+                                                    >
+                                                        {language.dynamicSectionReport.compactedShort}
                                                     </span>
                                                 {/if}
                                             </div>
@@ -1117,10 +1190,26 @@
                                     >
                                         {baseMeta.label}
                                     </span>
-                                    {#if baseDetails.length > 0}
-                                        <span class="min-w-0 leading-snug">{baseDetails.join(" · ")}</span>
-                                    {/if}
+                                    {#each baseDetails as part, partIdx (partIdx)}
+                                        <span class="min-w-0 leading-snug" title={part.help}
+                                            >{partIdx > 0 ? "· " : ""}{part.text}</span
+                                        >
+                                    {/each}
                                 </div>
+                                {#if baselineSummary.cachePlacement?.dynamic}
+                                    <div
+                                        class="mt-1 rounded-md border border-darkborderc/60 bg-darkbutton/40 p-2"
+                                        data-inspector-dynamic="baseline"
+                                    >
+                                        <div class="mb-1 text-[11px] font-semibold text-textcolor">
+                                            {language.dynamicSectionReport.title}
+                                        </div>
+                                        <DynamicSectionDetails
+                                            figures={baselineSummary.cachePlacement.dynamic}
+                                            totals
+                                        />
+                                    </div>
+                                {/if}
                             {/if}
                         </div>
 
@@ -1163,32 +1252,69 @@
                                     >
                                         {targetMeta.label}
                                     </span>
-                                    {#if targetDetails.length > 0}
-                                        <span class="min-w-0 leading-snug">{targetDetails.join(" · ")}</span>
-                                    {/if}
+                                    {#each targetDetails as part, partIdx (partIdx)}
+                                        <span class="min-w-0 leading-snug" title={part.help}
+                                            >{partIdx > 0 ? "· " : ""}{part.text}</span
+                                        >
+                                    {/each}
                                 </div>
+                                {#if targetSummary.cachePlacement?.dynamic}
+                                    <div
+                                        class="mt-1 rounded-md border border-darkborderc/60 bg-darkbutton/40 p-2"
+                                        data-inspector-dynamic="target"
+                                    >
+                                        <div class="mb-1 text-[11px] font-semibold text-textcolor">
+                                            {language.dynamicSectionReport.title}
+                                        </div>
+                                        <DynamicSectionDetails figures={targetSummary.cachePlacement.dynamic} totals />
+                                    </div>
+                                {/if}
                             {/if}
                         </div>
                     </div>
 
                     <!-- Target Usage & Cost Bar -->
-                    {#if targetSummary?.usage}
+                    {#if targetSummary && !targetSummary.usage}
+                        <div
+                            class="rounded-lg border border-darkborderc bg-bgcolor p-3 text-xs text-textcolor2"
+                            data-inspector-usage-missing
+                        >
+                            {language.promptInspector.usageMissing}
+                        </div>
+                    {:else if targetSummary?.usage}
                         {@const u = targetSummary.usage}
                         {@const total = Math.max(1, u.totalTokens)}
                         {@const hit = cacheHitRate(u)}
                         <div class="rounded-lg border border-darkborderc bg-bgcolor p-3">
                             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
                                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
-                                    <span class="font-semibold {cacheToneClass(hit)}">
-                                        {language.promptInspector.cacheRead}: {fmtNum(u.cacheReadTokens)} ({fmtPct(
-                                            hit,
-                                        )})
-                                    </span>
-                                    <span class="text-amber-400">
-                                        {language.promptInspector.uncachedInput}: {fmtNum(u.uncachedInputTokens)}
-                                    </span>
+                                    {#if reportsCacheRead(u)}
+                                        <span
+                                            class="font-semibold {cacheToneClass(hit)}"
+                                            title={language.promptInspector.providerCacheHelp}
+                                        >
+                                            {language.promptInspector.cacheRead}: {fmtNum(u.cacheReadTokens)} ({fmtPct(
+                                                hit,
+                                            )})
+                                        </span>
+                                        <span class="text-amber-400">
+                                            {language.promptInspector.uncachedInput}: {fmtNum(u.uncachedInputTokens)}
+                                        </span>
+                                    {:else}
+                                        <span
+                                            class="font-semibold text-textcolor2"
+                                            title={language.promptInspector.cacheReadNotReported}
+                                            data-inspector-cache-unknown
+                                        >
+                                            {language.promptInspector.cacheRead}: {language.promptInspector
+                                                .unknownFigure}
+                                        </span>
+                                        <span class="text-textcolor2">
+                                            {language.promptInspector.inputTokens}: {fmtNum(u.inputTokens)}
+                                        </span>
+                                    {/if}
                                     {#if u.cacheWriteTokens}
-                                        <span class="text-sky-400">
+                                        <span class="text-sky-400" title={language.promptInspector.providerCacheHelp}>
                                             {language.promptInspector.cacheWrite}: {fmtNum(u.cacheWriteTokens)}
                                         </span>
                                     {/if}
@@ -1213,17 +1339,25 @@
                                 </div>
                             </div>
                             <div class="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-darkbg">
-                                {#if u.cacheReadTokens > 0}
+                                {#if !reportsCacheRead(u)}
                                     <div
-                                        class="h-full bg-emerald-500"
-                                        style:width="{(u.cacheReadTokens / total) * 100}%"
+                                        class="h-full bg-neutral-400"
+                                        style:width="{(unknownInputOf(u) / total) * 100}%"
+                                        data-inspector-input-unknown
                                     ></div>
-                                {/if}
-                                {#if u.uncachedInputTokens > 0}
-                                    <div
-                                        class="h-full bg-amber-500"
-                                        style:width="{(u.uncachedInputTokens / total) * 100}%"
-                                    ></div>
+                                {:else}
+                                    {#if u.cacheReadTokens > 0}
+                                        <div
+                                            class="h-full bg-emerald-500"
+                                            style:width="{(u.cacheReadTokens / total) * 100}%"
+                                        ></div>
+                                    {/if}
+                                    {#if u.uncachedInputTokens > 0}
+                                        <div
+                                            class="h-full bg-amber-500"
+                                            style:width="{(u.uncachedInputTokens / total) * 100}%"
+                                        ></div>
+                                    {/if}
                                 {/if}
                                 {#if u.cacheWriteTokens}
                                     <div
@@ -1317,6 +1451,7 @@
                                     type="button"
                                     class="shrink-0 rounded-md border border-current/30 px-2.5 py-1 text-xs font-medium hover:bg-white/10"
                                     onclick={jumpToFirstBreak}
+                                    title={language.promptInspector.firstBreakHelp}
                                 >
                                     {language.promptInspector.jumpToBreak}
                                 </button>
