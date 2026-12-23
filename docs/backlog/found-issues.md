@@ -33,7 +33,7 @@ Words the entries use:
 - [CBS rendering](#cbs-rendering): 5
 - [Characters and modules](#characters-and-modules): 9
 - [Chat pipeline](#chat-pipeline): 1
-- [Chat screen](#chat-screen): 11
+- [Chat screen](#chat-screen): 10
 - [Client chat store](#client-chat-store): 2
 - [Client job channel](#client-job-channel): 1
 - [Diagnostics](#diagnostics): 3
@@ -386,23 +386,6 @@ empty. Read from code.
 
 **Suggested handling:** keep the reroll flag in the queue entry. Test a reroll confirmed while the chat is
 behind, followed by a refresh that leaves the stored list unchanged.
-
-### A writer run after a reply makes the compaction preview stale
-
-The preview's stamp includes the chat's Structured Memory revision (`chatSourcesFingerprint`,
-`server/src/prompt/dynamicSources.ts:41-51`), and `POST /api/dynamic-section` refuses a stamp whose sources moved
-(`server/src/routes/dynamicSection.ts:181`). The memory writer that a send hands off to writes its run row after the reply,
-which moves the revision although no item of the section changed. Reproduced in
-`server/src/tests/promptRunner.dynamicSectionScenario.test.ts` with the preset's default cadence: the revision went from
-`:2` to `:3` between the preview and the confirmation (a failed run, no records), and the `expiry` confirmation got 409
-`stale`. The test now sets the cadence to `manual`.
-
-**Why it matters:** a person who opens the meter right after a reply, while the writer runs, previews and confirms,
-gets "changed since the preview" and must read the preview again, on every turn the writer records.
-
-**Suggested handling:** compare the memory records the section is made from (pages, events, threads, facts, trash)
-rather than the whole revision, or have the panel re-read the preview once on a `stale` refusal when the candidate's
-figures are unchanged. Test a writer run that writes only its run between a preview and its confirmation.
 
 ## Client chat store
 

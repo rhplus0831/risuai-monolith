@@ -175,9 +175,11 @@ the in-memory [section store](structured-memory/read.md#dynamic-section-placemen
   figures). A failed send keeps it. `expiry` schedules a compaction for the first send after `committedAt + cacheTtlMs`
   (`requested: "expiry"`). That send, any new base of the chat first, or a cancellation (`DELETE`) ends the schedule.
 - The preview's `stamp` is the store's stamp with `chatSourcesFingerprint` (`server/src/prompt/dynamicSources.ts`): the
-  chat row, its Structured Memory revision and the lore sources. Any commit, compaction, schedule change or write to one
-  of them makes a late or second confirmation 409 `stale`. While a job holds the chat, `POST` and `DELETE` get `busy`,
-  since a send that took the schedule carries it out. Refusals show inline; failures use `alertError`.
+  chat row (ignoring display-only memory receipt patches), its prompt-relevant Structured Memory records (pages
+  including trash, events, threads and facts, ignoring `memory_runs` logs) and the lore sources. Any commit, compaction,
+  schedule change or write to one of them makes a late or second confirmation 409 `stale`. While a job holds the chat,
+  `POST` and `DELETE` get `busy`, since a send that took the schedule carries it out. Refusals show inline; failures use
+  `alertError`.
 - A send records `loreSourcesFingerprint` (character, modules, enabled modules, personas, lorebook settings) at its
   start with its candidate. When they differ now, the preview marks `sourcesChanged` and `now` is refused.
 - The panel notes each state it reads for its report (`noteDynamicCompaction`). The meter then shows the next send's

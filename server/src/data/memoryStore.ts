@@ -1750,6 +1750,52 @@ export function createMemoryTables(
 
     const chapters = createChapterTables(db, selectChat, revisionToken);
 
+    // Tracks mutations to memory records that enter the prompt (pages including trash, events, threads, facts)
+    // without moving on `memory_runs` log writes or display-only chapters. Kept in TEMP so rollbacks undo it
+    // atomically and the persisted snapshot schema is untouched.
+    db.exec(`CREATE TEMP TABLE IF NOT EXISTS memory_record_versions (chatSeq INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        CREATE TEMP TABLE IF NOT EXISTS memory_record_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        ${(["memory_pages", "memory_events", "memory_threads", "memory_facts"] as const)
+            .map(
+                (table) => `
+        CREATE TEMP TRIGGER IF NOT EXISTS ${table}_record_ver_insert AFTER INSERT ON main.${table} BEGIN
+            INSERT INTO memory_record_versions VALUES(new.chatSeq, 1)
+                ON CONFLICT(chatSeq) DO UPDATE SET revision = revision + 1;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS ${table}_record_ver_update AFTER UPDATE ON main.${table} BEGIN
+            INSERT INTO memory_record_versions VALUES(new.chatSeq, 1)
+                ON CONFLICT(chatSeq) DO UPDATE SET revision = revision + 1;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS ${table}_record_ver_delete AFTER DELETE ON main.${table} BEGIN
+            INSERT INTO memory_record_versions VALUES(old.chatSeq, 1)
+                ON CONFLICT(chatSeq) DO UPDATE SET revision = revision + 1;
+        END;`,
+            )
+            .join("")}
+        CREATE TEMP TRIGGER IF NOT EXISTS memory_record_ver_chat_delete AFTER DELETE ON main.chats BEGIN
+            DELETE FROM memory_record_versions WHERE chatSeq = old.seq;
+        END;`);
+    const recordDataVersion = db.prepare("PRAGMA data_version");
+    const getSeenRecordDataVersion = db.prepare("SELECT value FROM memory_record_meta WHERE key = 'data_version'");
+    const setSeenRecordDataVersion = db.prepare(
+        "INSERT INTO memory_record_meta (key, value) VALUES ('data_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    );
+    setSeenRecordDataVersion.run(Number(recordDataVersion.get()?.data_version));
+    const selectRecordVersion = db.prepare("SELECT revision FROM memory_record_versions WHERE chatSeq = ?");
+    const pruneStaleRecordVersions = db.prepare(
+        "DELETE FROM memory_record_versions WHERE chatSeq NOT IN (SELECT seq FROM chats)",
+    );
+    function recordRevisionOf(seq: number): string {
+        const current = Number(recordDataVersion.get()?.data_version);
+        const seen = Number(getSeenRecordDataVersion.get()?.value ?? -1);
+        if (current !== seen) {
+            pruneStaleRecordVersions.run();
+            setSeenRecordDataVersion.run(current);
+        }
+        const revision = (selectRecordVersion.get(seq) as { revision: number } | undefined)?.revision ?? 0;
+        return `${tokens.token(seq, revision)}:${current}`;
+    }
+
     return {
         /**
          * The table of contents, returning no record's body. SQLite reads event JSON for the pending
@@ -1821,6 +1867,16 @@ export function createMemoryTables(
                 ? tokens.token(chat.seq, revisionOf(chat.seq)) +
                       (options?.chapters ? `:${chapters.revision(chat.seq)}` : "")
                 : null;
+        },
+
+        /**
+         * A revision token covering only the chat's prompt-relevant memory records (pages including trash,
+         * events, threads, facts) and never moving for run log writes (`memory_runs`) or display chapters.
+         * Null for a missing chat.
+         */
+        readRecordRevision(characterId: string, chatId: string): string | null {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            return chat ? recordRevisionOf(chat.seq) : null;
         },
 
         /**

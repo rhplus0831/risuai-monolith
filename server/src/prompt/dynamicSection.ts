@@ -135,6 +135,17 @@ export type DynamicSection = {
  */
 export type DynamicRenderer = (items: readonly DynamicNamedItem[]) => readonly DynamicEntry[];
 
+/**
+ * Optional guidance placed at the start of a patch (before `<Update N>`, after `DYNAMIC_UPDATE_GUIDANCE`
+ * on the first patch) given the base, the earlier patches, and this patch's changes. Must be pure, like
+ * `DynamicRenderer`: `verifyDynamicSection` checks stored patches against it.
+ */
+export type DynamicPatchLead = (arg: {
+    base: DynamicSection["base"];
+    previous: readonly DynamicPatch[];
+    changes: readonly DynamicChange[];
+}) => string | undefined;
+
 /** Counts a plain text's tokens, without what a message around it costs. */
 export type DynamicTokenCounter = (text: string) => number | Promise<number>;
 
@@ -299,11 +310,17 @@ export function dynamicChangeBlock(change: DynamicChange): string {
     return isRemoval(change) ? `Removed: [${change.name}]` : `Updated: ${dynamicItemBlock(change)}`;
 }
 
-/** The entry of the patch numbered `ordinal`. Only the first patch after a base carries the guidance. */
-export function renderDynamicPatch(ordinal: number, changes: readonly DynamicChange[]): DynamicEntry {
+/**
+ * The entry of the patch numbered `ordinal`. Only the first patch after a base carries the update
+ * guidance; an optional `lead` (such as a precedence rule for the first memory entry) stands right
+ * before `<Update N>`.
+ */
+export function renderDynamicPatch(ordinal: number, changes: readonly DynamicChange[], lead?: string): DynamicEntry {
     const blocks = changes.map(dynamicChangeBlock);
     const body = [`<Update ${ordinal}>`, blocks.join("\n\n"), `</Update ${ordinal}>`].join("\n");
-    return { role: PATCH_ROLE, content: ordinal === 1 ? `${DYNAMIC_UPDATE_GUIDANCE}\n\n${body}` : body };
+    const extra = lead?.trim();
+    const parts = [...(ordinal === 1 ? [DYNAMIC_UPDATE_GUIDANCE] : []), ...(extra ? [extra] : []), body];
+    return { role: PATCH_ROLE, content: parts.join("\n\n") };
 }
 
 /** A section with `items` as its base, named afresh, and no patch: the initial composition. */
@@ -382,9 +399,9 @@ export function diffDynamicItems(latest: readonly DynamicItem[], next: readonly 
 export function appendDynamicPatch(
     section: DynamicSection,
     changes: readonly DynamicChangeInput[],
-    options: { requestId?: string } = {},
+    options: { requestId?: string; patchLead?: DynamicPatchLead } = {},
 ): DynamicSection {
-    const { requestId } = options;
+    const { requestId, patchLead } = options;
     const last = section.patches.at(-1);
     const joining =
         last !== undefined &&
@@ -413,11 +430,12 @@ export function appendDynamicPatch(
         return joining ? { ...section, patches: kept } : section;
     }
     const ordinal = kept.length + 1;
+    const lead = patchLead?.({ base: section.base, previous: kept, changes: resolved });
     const patch: DynamicPatch = {
         ordinal,
         ...(requestId !== undefined ? { requestId } : {}),
         changes: resolved,
-        entry: renderDynamicPatch(ordinal, resolved),
+        entry: renderDynamicPatch(ordinal, resolved, lead),
     };
     return { ...section, patches: [...kept, patch] };
 }
@@ -445,7 +463,11 @@ export function rebuildDynamicSection(
  * name per key and one key per name, a base `render` reproduces entry for entry, and patches numbered
  * from 1 whose entries render again.
  */
-export function verifyDynamicSection(section: DynamicSection, render: DynamicRenderer): boolean {
+export function verifyDynamicSection(
+    section: DynamicSection,
+    render: DynamicRenderer,
+    options: { patchLead?: DynamicPatchLead } = {},
+): boolean {
     if (section.version !== DYNAMIC_SECTION_VERSION) {
         return false;
     }
@@ -474,13 +496,19 @@ export function verifyDynamicSection(section: DynamicSection, render: DynamicRen
     if (!sameEntries(section.base.entries, sentEntries(render(section.base.items)))) {
         return false;
     }
-    return section.patches.every(
-        (patch, i) =>
+    return section.patches.every((patch, i) => {
+        const lead = options.patchLead?.({
+            base: section.base,
+            previous: section.patches.slice(0, i),
+            changes: patch.changes,
+        });
+        return (
             patch.ordinal === i + 1 &&
             patch.changes.length > 0 &&
             patch.changes.every((change) => claims(change.key, change.name)) &&
-            sameEntries([patch.entry], [renderDynamicPatch(patch.ordinal, patch.changes)]),
-    );
+            sameEntries([patch.entry], [renderDynamicPatch(patch.ordinal, patch.changes, lead)])
+        );
+    });
 }
 
 /** The entries the section transmits: the base, then each patch, as new objects. */
@@ -627,6 +655,7 @@ export async function planDynamicSection(arg: {
     items: readonly DynamicItem[];
     rebuildItems?: readonly DynamicItem[];
     render: DynamicRenderer;
+    patchLead?: DynamicPatchLead;
     requestId?: string;
     /** The send's time (ms), compared with `committed.committedAt`. */
     now: number;
@@ -668,11 +697,12 @@ export async function planDynamicSection(arg: {
     if (!committed) {
         return composed("initial");
     }
-    if (!verifyDynamicSection(committed, render)) {
+    if (!verifyDynamicSection(committed, render, { patchLead: arg.patchLead })) {
         return composed("unreproducible");
     }
     const candidate = appendDynamicPatch(committed, diffDynamicItems(latestDynamicItems(committed), arg.items), {
         requestId: arg.requestId,
+        patchLead: arg.patchLead,
     });
     const { policy } = arg;
     const rebuilt = rebuildItems

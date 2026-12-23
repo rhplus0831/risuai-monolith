@@ -6,15 +6,19 @@ import {
     type DynamicCompactionPreview,
     type DynamicSectionUsage,
 } from "../../../shared/dynamicCompaction.ts";
+import * as resourceStores from "../data/resourceStore.ts";
 import * as dynamicSection from "../prompt/dynamicSection.ts";
+import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
 // The compaction routes through the whole app: auth, the epoch, the chat's stored revision and the jobs that
 // hold it, against the app's own section store, which a commit fills as a send's would.
 
 const created = vi.spyOn(dynamicSection, "createDynamicSectionStore");
+const createdStore = vi.spyOn(resourceStores, "createResourceStore");
 let s: ResourceTestClient;
 let sections: dynamicSection.DynamicSectionStore;
+let store: resourceStores.ResourceStore;
 const chaId = "c-one";
 const chatId = "k-one";
 const start = Date.UTC(2026, 0, 1);
@@ -38,7 +42,9 @@ beforeAll(async () => {
     vi.useFakeTimers({ now: start, toFake: ["Date"] });
     s = await createResourceTestClient();
     sections = created.mock.results.at(-1)!.value;
+    store = createdStore.mock.results.at(-1)!.value;
     created.mockRestore();
+    createdStore.mockRestore();
     await s.readEpoch();
     const seeded = await s.json("/api/resources/batch", {
         ops: [{ kind: "characters", id: chaId, baseRevision: null, data: { chaId } }],
@@ -353,5 +359,111 @@ describe("dynamic section compaction routes", () => {
             expect(await answer(response, 400), init.method).toEqual({ error: "No auth header" });
         }
         expect(status()).toEqual(before);
+    });
+
+    it.each(["now", "expiry"] as const)(
+        "accepts %s once when only memory run logs or display receipts changed since the preview",
+        async (when) => {
+            commit();
+            const first = (await preview()) as Extract<DynamicCompactionPreview, { held: true }>;
+            writeMemory(store, chaId, chatId, {
+                runs: [{ ...memoryRecords([`failed-run-${when}`]).runs[0], result: "failed" }],
+            });
+            store.memory.appendRun(chaId, chatId, store.epoch(), {
+                ...memoryRecords([`aux-run-${when}`]).runs[0],
+                kind: "chapter",
+                result: "recorded",
+                input: undefined,
+                patchInput: undefined,
+            });
+            const receiptPatch = await s.json("/api/resources/batch", {
+                chats: [
+                    {
+                        characterId: chaId,
+                        chatId,
+                        baseRevision: await revision(),
+                        ops: [
+                            {
+                                op: "patchMessage",
+                                id: "u",
+                                set: { generationInfo: { memory: { state: "failed", runId: `failed-run-${when}` } } },
+                            } as ChatOp,
+                        ],
+                    },
+                ],
+            });
+            expect(receiptPatch.status, await receiptPatch.text()).toBe(200);
+            expect((await preview()) as Extract<DynamicCompactionPreview, { held: true }>).toEqual(first);
+
+            const confirmed = await answer(await confirm({ stamp: first.stamp, when }), 200);
+            expect(confirmed.outcome).toBe(when === "now" ? "compacted" : "scheduled");
+            // A second confirmation with the same stamp is still refused as stale.
+            expect(await answer(await confirm({ stamp: first.stamp, when }), 409)).toMatchObject({ reason: "stale" });
+        },
+    );
+
+    it("refuses a stamp when a memory record body is replaced with same-length text or a page is trashed", async () => {
+        const seeded = memoryRecords(["ada"], "Ada");
+        const basePage = {
+            ...seeded.pages[0],
+            sections: [
+                {
+                    heading: "currentState",
+                    body: "Trusts him",
+                    updatedAt: 1,
+                    provenance: [],
+                    sources: [],
+                    locked: false,
+                },
+            ],
+        };
+        writeMemory(store, chaId, chatId, { pages: [basePage] });
+        commit();
+        const first = (await preview()) as Extract<DynamicCompactionPreview, { held: true }>;
+        // Exact same character and token length ("Trusts him" -> "Doubts him").
+        writeMemory(store, chaId, chatId, {
+            pages: [
+                {
+                    ...basePage,
+                    sections: [
+                        {
+                            heading: "currentState",
+                            body: "Doubts him",
+                            updatedAt: 1,
+                            provenance: [],
+                            sources: [],
+                            locked: false,
+                        },
+                    ],
+                },
+            ],
+        });
+        for (const when of ["now", "expiry"] as const) {
+            expect(await answer(await confirm({ stamp: first.stamp, when }), 409)).toMatchObject({ reason: "stale" });
+        }
+
+        // Trashing a page also invalidates the stamp.
+        const second = (await preview()) as Extract<DynamicCompactionPreview, { held: true }>;
+        writeMemory(store, chaId, chatId, { pages: [{ ...basePage, trashedAt: 10 }] });
+        expect(await answer(await confirm({ stamp: second.stamp, when: "now" }), 409)).toMatchObject({
+            reason: "stale",
+        });
+
+        // A non-receipt message patch (changing another generationInfo field) still invalidates the stamp.
+        const third = (await preview()) as Extract<DynamicCompactionPreview, { held: true }>;
+        const patched = await s.json("/api/resources/batch", {
+            chats: [
+                {
+                    characterId: chaId,
+                    chatId,
+                    baseRevision: await revision(),
+                    ops: [{ op: "patchMessage", id: "u", set: { generationInfo: { model: "other" } } } as ChatOp],
+                },
+            ],
+        });
+        expect(patched.status, await patched.text()).toBe(200);
+        expect(await answer(await confirm({ stamp: third.stamp, when: "now" }), 409)).toMatchObject({
+            reason: "stale",
+        });
     });
 });

@@ -87,6 +87,7 @@ import {
     loreDynamicSelection,
     type LoreDynamicSelection,
     retainedLoreDynamicItems,
+    retainedLoreSourceText,
 } from "./loreDynamicItems.ts";
 import {
     composeLoreSnapshot,
@@ -1778,13 +1779,20 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
      * snapshot's card, by section key. A requested compaction drops them, so it renders none.
      */
     const keptLore = new Map<string, string>();
+    const keptLoreChanged = new Map<string, string>();
     if (dynamicOptions?.committed && !dynamicOptions.compact) {
         const kept = retainedLoreDynamicItems(dynamicOptions.committed, dynamicLoreSelection());
         if (kept.length > 0) {
             const keys = loreDynamicKeys(lorepmt.scanned);
-            for (const { key } of kept) {
-                const { text } = lorepmt.scanned[keys.indexOf(key)];
-                keptLore.set(key, parse(resolvePosition(text), { chatRef: chatTarget, chara: currentChar }));
+            for (const item of kept) {
+                const text = retainedLoreSourceText(item, lorepmt.scanned, keys);
+                if (text === undefined) continue;
+                const rendered = parse(resolvePosition(text), { chatRef: chatTarget, chara: currentChar });
+                keptLore.set(item.key, rendered);
+                const trimmed = rendered.trim();
+                if (trimmed !== "" && trimmed !== item.text) {
+                    keptLoreChanged.set(item.key, trimmed);
+                }
             }
         }
     }
@@ -2413,6 +2421,18 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let dynamicOff = false;
     const countTextTokens = async (text: string) =>
         Math.max(0, (await tokenizeChat({ role: "system", content: text })) - chatAdditonalTokens);
+    let keptLoreTokens: Map<string, number> | undefined;
+    const retainedLoreTokens = async (): Promise<ReadonlyMap<string, number> | undefined> => {
+        if (keptLoreChanged.size === 0) return undefined;
+        if (!keptLoreTokens) {
+            keptLoreTokens = new Map(
+                await Promise.all(
+                    [...keptLoreChanged].map(async ([key, text]) => [key, await countTextTokens(text)] as const),
+                ),
+            );
+        }
+        return keptLoreTokens;
+    };
     /**
      * Plans the section with everything as it is now. `frontChanged`: what stands in front of the `dynamic`
      * card is not what the last send had there, as far as is known.
@@ -2426,6 +2446,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const selected = structuredSelection;
         const snapshot = lorePlaced?.snapshot;
         const cardSlots = snapshot && snapshot.reasons.size === 0 ? (snapshot.previous?.slots ?? []) : [];
+        const retainedTokens = await retainedLoreTokens();
         const planned = await planDynamicPlacement({
             options: dynamicOptions,
             requestId: input.generationId,
@@ -2445,6 +2466,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     .filter(({ entry }) => snapshot!.renderedRetained.has(entry))
                     .reduce((sum, { tokens }) => sum + tokens, 0),
                 retained: keptLore,
+                ...(retainedTokens ? { retainedTokens } : {}),
             },
             ...(dynamicCompact ? { rebuild: "context" } : frontChanged ? { rebuild: "prefixChanged" } : {}),
             tokenizer: { tokenizeChat },

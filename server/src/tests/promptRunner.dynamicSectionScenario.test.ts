@@ -14,6 +14,8 @@ import {
     api,
     batch,
     bodies,
+    cleanupOnce,
+    deferred,
     job,
     patchPreset,
     patchProviders,
@@ -21,7 +23,9 @@ import {
     profileId,
     providerState,
     runnerStore,
+    readChat,
     seedCharacter,
+    server,
     single,
 } from "./promptRunnerHarness.ts";
 
@@ -302,4 +306,158 @@ describe("a Structured Memory chat with lore, compacted by hand between sends", 
         expect(after.section).toMatchObject({ action: "reuse", patches: 0 });
         expect(after.sent).toEqual(expired.sent);
     });
+});
+
+it("accepts a compaction schedule if only a failed writer run was logged", async () => {
+    const id = await seed();
+    await send(id, "rain");
+    writeMemory(runnerStore, id, "k", { pages: [ada("Distrusts him")] });
+    await send(id, "rain");
+    const read = await preview(id);
+    writeMemory(runnerStore, id, "k", { runs: [{ ...memoryRecords(["test-failed-run"]).runs[0], result: "failed" }] });
+    expect((await preview(id)).estimate).toEqual(read.estimate);
+    const result = await confirm(id, read.stamp, "expiry");
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+});
+
+it("accepts immediate compaction once after a failed writer run log, and rejects same-length memory edits", async () => {
+    const id = await seed();
+    await send(id, "rain");
+    writeMemory(runnerStore, id, "k", { pages: [ada("Distrusts him")] });
+    await send(id, "rain");
+    const read = await preview(id);
+    writeMemory(runnerStore, id, "k", { runs: [{ ...memoryRecords(["test-failed-now"]).runs[0], result: "failed" }] });
+    const first = await confirm(id, read.stamp, "now");
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    // Duplicate confirmation with the same stamp is still refused.
+    expect((await confirm(id, read.stamp, "now")).status).toBe(409);
+
+    // Same-length body replacement ("Distrusts him" -> "Suspects  him") still invalidates the preview.
+    await send(id, "rain");
+    writeMemory(runnerStore, id, "k", { pages: [ada("Mistrusts him")] });
+    await send(id, "rain");
+    const beforeEdit = await preview(id);
+    writeMemory(runnerStore, id, "k", { pages: [ada("Suspects  him")] });
+    const stale = await confirm(id, beforeEdit.stamp, "now");
+    expect(stale.status, JSON.stringify(stale.body)).toBe(409);
+    expect(stale.body).toMatchObject({ reason: "stale" });
+});
+
+it("accepts confirmation under default automatic cadence when the background writer fails and writes its receipt", async () => {
+    const setCadence = async (cadence: "everyTurn" | "manual") => {
+        const presets = await single("hypaV3Presets");
+        const { items, selectedId } = presets.data;
+        const res = await batch({
+            ops: [
+                {
+                    kind: "hypaV3Presets",
+                    id: "main",
+                    baseRevision: presets.revision,
+                    data: {
+                        ...presets.data,
+                        items: items.map((item: any) =>
+                            item.id === selectedId
+                                ? {
+                                      ...item,
+                                      settings: {
+                                          ...item.settings,
+                                          structured: { ...item.settings.structured, cadence },
+                                      },
+                                  }
+                                : item,
+                        ),
+                    },
+                },
+            ],
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+    };
+    await setCadence("everyTurn");
+    try {
+        for (const when of ["expiry", "now"] as const) {
+            const id = await seed();
+            await send(id, "rain");
+            writeMemory(runnerStore, id, "k", { pages: [ada("Distrusts him")] });
+
+            // Hold the background writer's LLM call after send #2 so preview runs before it fails.
+            const writerArrived = deferred<void>();
+            const releaseWriter = deferred<void>();
+            const resume = cleanupOnce(() => releaseWriter.resolve());
+            let calls = 0;
+            providerState.onRequest = async () => {
+                calls += 1;
+                if (calls === 2) {
+                    writerArrived.resolve();
+                    await releaseWriter.promise;
+                }
+            };
+            await send(id, "rain");
+            await writerArrived.promise;
+            const read = await preview(id);
+            const chatRevBefore = (await readChat(id)).revision;
+            const runsBefore = runnerStore.memory.readContents(id, "k")!.runs.length;
+            providerState.onRequest = null;
+            resume();
+            await server.context.memoryTasks!.drain();
+
+            const runsAfter = runnerStore.memory.readContents(id, "k")!.runs;
+            expect(runsAfter.length).toBeGreaterThanOrEqual(runsBefore);
+            expect(runsAfter.some((run) => run.result === "failed")).toBe(true);
+            // The failed writer also patched its display receipt onto the confirmed reply.
+            expect((await readChat(id)).revision).not.toBe(chatRevBefore);
+
+            const result = await confirm(id, read.stamp, when);
+            expect(result.status, `${when}: ${JSON.stringify(result.body)}`).toBe(200);
+            expect((await confirm(id, read.stamp, when)).status).toBe(409);
+        }
+    } finally {
+        providerState.onRequest = null;
+        await setCadence("manual");
+    }
+});
+
+it.each(["delete", "disable"])("does not send withdrawn injected lore after %s", async (mode) => {
+    await patchPreset("modelProfiles", profileId, {
+        dynamicCompaction: { patchCount: 20, itemChanges: 5, stalePercent: 20, patchTokens: 10000 },
+    });
+    const extra = { ...lore("@@inject_lore Cloud\nWITHDRAWN_LINE", "rain"), id: "extra", comment: "Extra" };
+    const id = await seedCharacter({
+        name: "Ada",
+        messages: [{ role: "user", chatId: "u", data: "first" }],
+        chat: { memoryEnabled: true, memoryMode: "structuredMemory" },
+        extra: { globalLore: [...LORE, extra], loreSettings: { scanDepth: 1, tokenBudget: 500 } },
+    });
+    writeMemory(runnerStore, id, "k", { pages: [ada("Trusts him"), page("ben", "Ben"), page("cole", "Cole"), scene] });
+    await send(id, "rain");
+    expect(texts().join(" ")).toContain("WITHDRAWN_LINE");
+    const read = await api("/api/resources/read", {
+        method: "POST",
+        body: JSON.stringify({ refs: [{ kind: "characters", id }] }),
+    });
+    const [stored] = read.body.items;
+    const result =
+        mode === "delete"
+            ? await batch({
+                  ops: [
+                      {
+                          kind: "characters",
+                          id,
+                          baseRevision: stored.revision,
+                          data: { ...stored.data, globalLore: LORE },
+                      },
+                  ],
+              })
+            : await batch({
+                  chats: [
+                      {
+                          characterId: id,
+                          chatId: "k",
+                          baseRevision: (await readChat(id)).revision,
+                          ops: [{ op: "meta", set: { loreOverrides: [{ entry: extra, off: true }] } }],
+                      },
+                  ],
+              });
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+    await send(id, "rain");
+    expect(texts().join(" ")).not.toContain("WITHDRAWN_LINE");
 });

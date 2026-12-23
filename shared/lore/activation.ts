@@ -85,10 +85,27 @@ export type LoreScanned = Pick<
     text: string;
 };
 
+/** One `@@inject_lore` edit that modified a target `LoreActive`'s prompt. */
+export type LoreInjectedSource = {
+    /** The index in `LoreActivation.scanned` of the injector entry. */
+    entry: number;
+    /** Whether the injector's own rules allow keeping its text while it is off (`LoreActive.cacheable`). */
+    cacheable: boolean;
+    /** The injector's `LoreActive.tokens` (the lore budget's unit). */
+    tokens: number;
+    operation: "append" | "prepend" | "replace";
+    param: string;
+};
+
 /** An activated lore prompt with placement, budget cost, ordering, and optional injection instructions. */
 export type LoreActive = {
     /** The index in `LoreActivation.scanned` of the entry this prompt came from. */
     entry: number;
+    /**
+     * `@@inject_lore` entries that edited `prompt` on this activation, in the order they ran. Absent
+     * when none edited it.
+     */
+    injected?: LoreInjectedSource[];
     /**
      * The entry is active whatever the chat says: it is always active (a `child` standing in for its
      * linked entry counts) or carries `@@activate`. An entry that `@@keep_activate_after_match` keeps
@@ -898,7 +915,9 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
         });
         if (foundLoreIndex !== -1) {
             const foundLore = activesResorted[foundLoreIndex];
-            switch (lore.inject!.operation) {
+            const { operation, param } = lore.inject!;
+            let applied = true;
+            switch (operation) {
                 case "append": {
                     foundLore.prompt += " " + lore.prompt;
                     break;
@@ -908,9 +927,19 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                     break;
                 }
                 case "replace": {
-                    foundLore.prompt = foundLore.prompt.replace(lore.inject!.param, () => lore.prompt);
+                    applied = foundLore.prompt.includes(param);
+                    foundLore.prompt = foundLore.prompt.replace(param, () => lore.prompt);
                     break;
                 }
+            }
+            if (applied) {
+                (foundLore.injected ??= []).push({
+                    entry: lore.entry,
+                    cacheable: lore.cacheable,
+                    tokens: lore.tokens,
+                    operation,
+                    param,
+                });
             }
         }
     }

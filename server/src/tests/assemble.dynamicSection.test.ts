@@ -4,6 +4,7 @@ import type { DynamicCompactionPolicy } from "../../../shared/dynamicCompaction.
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
 import type { MemoryPage, MemoryRelationship, MemoryThread } from "../../../shared/structuredMemory.ts";
+import { RULE_HEADER } from "../prompt/memory/structured/card.ts";
 import { dynamicFrontHash } from "../prompt/dynamicPlacement.ts";
 import { DYNAMIC_UPDATE_GUIDANCE, dynamicSectionEntries } from "../prompt/dynamicSection.ts";
 import type { Entry } from "./assembleHarness.ts";
@@ -1368,5 +1369,170 @@ describe("what a send hands over to commit", () => {
             }
         }
         expect(left).toBeGreaterThan(0);
+    });
+});
+
+describe("changes after the first dynamic lore snapshot", () => {
+    const target = loreEntry("Background".repeat(60), { id: "a", comment: "target" });
+    const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
+
+    it("gives the memory precedence rule when the first memory follows lore alone", async () => {
+        const h = placementHarness({ template: SECTION_FIRST, lore: [target], section: {}, loreCacheMode: "split" });
+        const a = await h.send("fog");
+        expect(a.section).toBeDefined();
+        expect(a.texts.join(" ")).not.toContain(RULE_HEADER);
+        const loreBase = a.texts[0];
+
+        h.setThreads([thread("Investigate warehouse")]);
+        const sent = await h.send("fog");
+        const full = sent.texts.join(" ");
+        expect(full).toContain("Investigate warehouse");
+        expect(full).toContain(RULE_HEADER);
+        expect(occurrences(full, RULE_HEADER)).toBe(1);
+        expect(full.indexOf(RULE_HEADER)).toBeLessThan(full.indexOf("Investigate warehouse"));
+        expect(full).toContain(DYNAMIC_UPDATE_GUIDANCE);
+        // Preserves the previous lore-only prefix without rebuilding it.
+        expect(sent.sectionReport).toMatchObject({ action: "append", patches: 1 });
+        expect(sent.texts[0]).toBe(loreBase);
+
+        // Reuse and subsequent memory updates keep the rule once without duplicating it.
+        const reused = await h.send("fog");
+        expect(reused.sectionReport).toMatchObject({ action: "reuse", patches: 1 });
+        expect(occurrences(reused.texts.join(" "), RULE_HEADER)).toBe(1);
+
+        h.setThreads([thread("Investigate warehouse", "t1"), thread("Inspect pier", "t2")]);
+        const second = await h.send("fog");
+        expect(second.sectionReport).toMatchObject({ action: "append", patches: 2 });
+        expect(occurrences(second.texts.join(" "), RULE_HEADER)).toBe(1);
+
+        // After compaction, the rebuilt base still carries the rule once and follow-up patches do not duplicate it.
+        const compacted = await h.send("fog", { compact: true });
+        expect(compacted.sectionReport).toMatchObject({ action: "rebuild", reason: "compact", patches: 0 });
+        expect(occurrences(compacted.texts.join(" "), RULE_HEADER)).toBe(1);
+        expect(compacted.texts.join(" ").indexOf(RULE_HEADER)).toBeLessThan(
+            compacted.texts.join(" ").indexOf("Investigate warehouse"),
+        );
+
+        h.setThreads([
+            thread("Investigate warehouse", "t1"),
+            thread("Inspect pier", "t2"),
+            thread("Check lighthouse", "t3"),
+        ]);
+        const afterCompact = await h.send("fog");
+        expect(afterCompact.sectionReport).toMatchObject({ action: "append", patches: 1 });
+        expect(occurrences(afterCompact.texts.join(" "), RULE_HEADER)).toBe(1);
+    });
+
+    it("adds the rule once on a later patch after lore-only patches, and skips it when long-term memory already carries it", async () => {
+        const extra = loreEntry("Harbor fog".repeat(10), { id: "b", key: "rain", comment: "extra" });
+        const h = placementHarness({
+            template: SECTION_FIRST,
+            lore: [target, extra],
+            section: {},
+            loreCacheMode: "split",
+        });
+        const first = await h.send("fog");
+        expect(first.texts.join(" ")).not.toContain(RULE_HEADER);
+
+        const lorePatch = await h.send("fog rain");
+        expect(lorePatch.sectionReport).toMatchObject({ action: "append", patches: 1 });
+        expect(lorePatch.texts.join(" ")).not.toContain(RULE_HEADER);
+        expect(occurrences(lorePatch.texts.join(" "), DYNAMIC_UPDATE_GUIDANCE)).toBe(1);
+
+        h.setThreads([thread("Investigate warehouse")]);
+        const memoryPatch = await h.send("fog rain");
+        expect(memoryPatch.sectionReport).toMatchObject({ action: "append", patches: 2 });
+        expect(memoryPatch.texts.slice(0, 2)).toEqual(lorePatch.texts.slice(0, 2));
+        const joined = memoryPatch.texts.join(" ");
+        expect(occurrences(joined, RULE_HEADER)).toBe(1);
+        expect(occurrences(joined, DYNAMIC_UPDATE_GUIDANCE)).toBe(1);
+        expect(joined.indexOf(RULE_HEADER)).toBeLessThan(joined.indexOf("Investigate warehouse"));
+
+        // When long-term memory already carries RULE_HEADER, adding the first dynamic memory item does not repeat it.
+        const keeper = charPage("ada", "Ada", "Keeps the harbor archive", "always");
+        const withLongTerm = placementHarness({
+            template: SECTION_FIRST,
+            lore: [target],
+            pages: [keeper],
+            section: {},
+            loreCacheMode: "split",
+        });
+        const ltFirst = await withLongTerm.send("fog");
+        expect(occurrences(ltFirst.texts.join(" "), RULE_HEADER)).toBe(1);
+        withLongTerm.setThreads([thread("Investigate warehouse")]);
+        const ltNext = await withLongTerm.send("fog");
+        expect(ltNext.sectionReport).toMatchObject({ action: "append", patches: 1 });
+        expect(occurrences(ltNext.texts.join(" "), RULE_HEADER)).toBe(1);
+    });
+
+    it("counts the added rule header tokens in a mixed patch toward memory rather than lore", async () => {
+        const extra = loreEntry("Rain notes", { id: "b", key: "rain", comment: "extra" });
+        const h = placementHarness({
+            template: SECTION_FIRST,
+            lore: [target, extra],
+            section: {},
+            loreCacheMode: "split",
+        });
+        await h.send("fog");
+        h.setThreads([thread("Investigate warehouse")]);
+        const sent = await h.send("fog rain");
+        expect(sent.sectionReport).toMatchObject({ action: "append", patches: 1 });
+        const patch = sent.texts.find((text) => text.includes("<Update 1>"))!;
+        expect(patch).toContain(RULE_HEADER);
+        const loreBlock = "Updated: [Lore (2)]\nRain notes";
+        expect(sent.report.lore.cache?.tail).toBe(sent.texts[0].length + 3 + loreBlock.length);
+        // The memory report's dynamic total includes the full patch minus the lore block (hence RULE_HEADER too).
+        const point = sent.texts.find((text) => /^Current point:/.test(text))!;
+        expect(sent.report.memory?.dynamic).toBe(patch.length + 3 - loreBlock.length + point.length + 3);
+    });
+
+    it("counts superseded lore text against the lore budget", async () => {
+        // 600 + 140 fits. Sending the old and new versions together costs 880 before labels.
+        const prev = "W".repeat(140);
+        const next = "Y".repeat(140);
+        const h = placementHarness({
+            template: SECTION_FIRST,
+            lore: [target, loreEntry(prev, { id: "new" })],
+            section: {},
+            loreCacheMode: "split",
+            memory: false,
+            loreBookToken: 750,
+        });
+        const first = await h.send("fog");
+        expect(first.texts.join(" ")).toContain(prev);
+        h.setLore([target, loreEntry(next, { id: "new" })]);
+        const sent = await h.send("fog");
+        expect(sent.sectionReport).toMatchObject({ action: "rebuild", reason: "budget" });
+        expect(sent.texts.join(" ")).toContain(next);
+        expect(sent.texts.join(" ")).not.toContain(prev);
+    });
+
+    it("avoids rebuilding when superseded lore fits the budget exactly, and rebuilds on the next replacement", async () => {
+        const v1 = "W".repeat(140);
+        const v2 = "Y".repeat(140);
+        const v3 = "Z".repeat(140);
+        // Budget 880 fits 600 + 140 (v1) + 140 (v2) exactly, even with auto-compaction disabled.
+        const h = placementHarness({
+            template: SECTION_FIRST,
+            lore: [target, loreEntry(v1, { id: "new" })],
+            section: UNLIMITED,
+            loreCacheMode: "split",
+            memory: false,
+            loreBookToken: 880,
+        });
+        await h.send("fog");
+        h.setLore([target, loreEntry(v2, { id: "new" })]);
+        const fits = await h.send("fog");
+        expect(fits.sectionReport).toMatchObject({ action: "append", patches: 1 });
+        expect(fits.texts.join(" ")).toContain(v1);
+        expect(fits.texts.join(" ")).toContain(v2);
+
+        // Next replacement would transmit 600 + 140 + 140 + 140 = 1020 > 880, so it compacts before sending.
+        h.setLore([target, loreEntry(v3, { id: "new" })]);
+        const over = await h.send("fog");
+        expect(over.sectionReport).toMatchObject({ action: "rebuild", reason: "budget", patches: 0 });
+        expect(over.texts.join(" ")).toContain(v3);
+        expect(over.texts.join(" ")).not.toContain(v1);
+        expect(over.texts.join(" ")).not.toContain(v2);
     });
 });

@@ -35,8 +35,10 @@ export function loreSourcesFingerprint(store: Pick<ResourceStore, "listRevisions
 }
 
 /**
- * Everything a confirmation compares with its preview besides the section store: the chat row, the chat's
- * Structured Memory records and the lore sources. Any write to one of them between the two refuses it.
+ * Everything a confirmation compares with its preview besides the section store: the chat row (ignoring
+ * display-only memory receipt patches), the chat's prompt-relevant Structured Memory records (pages
+ * including trash, events, threads, facts — never run logs), and the lore sources. Any write to one of
+ * them between the two refuses it.
  */
 export function chatSourcesFingerprint(
     store: Pick<ResourceStore, "listRevisions" | "chatRevision" | "memory">,
@@ -44,8 +46,8 @@ export function chatSourcesFingerprint(
     chatId: string,
 ): string {
     return digest([
-        store.chatRevision(characterId, chatId) ?? "",
-        store.memory.readRevision(characterId, chatId) ?? "",
+        store.chatRevision(characterId, chatId, { ignoreMemoryReceipts: true }) ?? "",
+        store.memory.readRecordRevision(characterId, chatId) ?? "",
         loreSourcesFingerprint(store, characterId),
     ]);
 }

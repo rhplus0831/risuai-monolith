@@ -3273,6 +3273,10 @@ export function createResourceStore(options: {
                 assertOpen();
                 return memoryTables.readRevision(...args);
             },
+            readRecordRevision(...args: Parameters<typeof memoryTables.readRecordRevision>) {
+                assertOpen();
+                return memoryTables.readRecordRevision(...args);
+            },
             readKinds(...args: Parameters<typeof memoryTables.readKinds>) {
                 assertOpen();
                 return memoryTables.readKinds(...args);
@@ -4010,9 +4014,9 @@ export function createResourceStore(options: {
         },
 
         /** A chat's revision token, or null when it does not exist (its messages are not read). */
-        chatRevision(characterId: string, id: string): string | null {
+        chatRevision(characterId: string, id: string, options?: { ignoreMemoryReceipts?: true }): string | null {
             assertOpen();
-            return chatTables.chatRevision(characterId, id);
+            return chatTables.chatRevision(characterId, id, options);
         },
 
         /** Server retention candidates carry both the exact revision and the scanned trash mark. */

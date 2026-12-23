@@ -29,6 +29,7 @@ import { itemTag, lineHash } from "./memory/structured/card.ts";
 import {
     isMemoryDynamicItem,
     MEMORY_ONGOING_GROUP,
+    memoryDynamicPatchLead,
     type MemoryDynamicSelection,
     planMemoryDynamicUpdate,
     shownMemoryTags,
@@ -189,10 +190,12 @@ export async function planDynamicPlacement(arg: {
         ...(rebuild ? [{ items: [], rebuildItems: [], rebuild }] : []),
     ]);
     const policy = options.policy(memory !== undefined);
+    const rule = !memory || memory.selection.stable === "";
     const plan = await planDynamicSection({
         ...merged,
         committed,
-        render: sharedDynamicRenderer({ rule: !memory || memory.selection.stable === "" }),
+        render: sharedDynamicRenderer({ rule }),
+        patchLead: memoryDynamicPatchLead({ rule }),
         requestId: arg.requestId,
         now: options.now,
         ttlMs: options.ttlMs,

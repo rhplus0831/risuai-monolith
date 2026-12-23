@@ -1957,6 +1957,35 @@ export function createChatTables(
     const setChatMeta = db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?");
     const setChatSchema = db.prepare("UPDATE chats SET schemaVersion = ? WHERE seq = ? AND schemaVersion != ?");
     const bumpChat = db.prepare("UPDATE chats SET revision = revision + ? WHERE seq = ?");
+    // Counts display-only memory receipt patches (`generationInfo.memory`) applied on this connection so
+    // callers like dynamic-section compaction can distinguish real chat changes from writer receipts.
+    db.exec(`CREATE TEMP TABLE IF NOT EXISTS chat_receipt_skips (chatSeq INTEGER PRIMARY KEY, skipped INTEGER NOT NULL);
+        CREATE TEMP TRIGGER IF NOT EXISTS chat_receipt_skips_delete AFTER DELETE ON main.chats BEGIN
+            DELETE FROM chat_receipt_skips WHERE chatSeq = old.seq;
+        END;`);
+    const selectReceiptSkips = db.prepare("SELECT skipped FROM chat_receipt_skips WHERE chatSeq = ?");
+    const addReceiptSkips = db.prepare(
+        "INSERT INTO chat_receipt_skips (chatSeq, skipped) VALUES (?, ?) " +
+            "ON CONFLICT(chatSeq) DO UPDATE SET skipped = skipped + excluded.skipped",
+    );
+    const isReceiptOnlyPatch = (
+        existing: Record<string, unknown>,
+        op: { set: Record<string, unknown>; unset: string[] },
+    ): boolean => {
+        if (op.unset.length !== 0) return false;
+        const keys = Object.keys(op.set);
+        if (keys.length !== 1 || keys[0] !== "generationInfo") return false;
+        if (!isPlainObject(op.set.generationInfo)) return false;
+        const hasPrevMemory =
+            isPlainObject(existing.generationInfo) && Object.hasOwn(existing.generationInfo, "memory");
+        const hasNextMemory = Object.hasOwn(op.set.generationInfo, "memory");
+        if (!hasPrevMemory && !hasNextMemory) return false;
+        const prev = isPlainObject(existing.generationInfo) ? { ...existing.generationInfo } : {};
+        const next = { ...op.set.generationInfo };
+        delete prev.memory;
+        delete next.memory;
+        return sameJson(prev, next);
+    };
     // Compare-and-set: a row an older writer left behind stays stale and never turns fresh with old text.
     const advanceSummary = db.prepare("UPDATE chatSummaries SET revision = ? WHERE chatSeq = ? AND revision = ?");
     const upsertSummary = db.prepare(UPSERT_CHAT_SUMMARY_SQL);
@@ -3201,6 +3230,7 @@ export function createChatTables(
         const oocAnswerRefusals = new Set<"missing" | "answered">();
         const refusedMeta: NonNullable<ChatGroupResult["refusedMeta"]> = [];
         let applied = 0;
+        let receiptOnlyOps = 0;
         let messageIds: string[] | undefined;
         let messageIdsRenamed = false;
         const checkpoints: CheckpointOutcome[] = [];
@@ -3619,6 +3649,7 @@ export function createChatTables(
                     /** Whether the op changes role, data, or normalized speaker in the message's memory evidence. */
                     let rewrites: boolean;
                     let speakerChanged = false;
+                    let receiptOnly = false;
                     if (op.op === "setMessage") {
                         // The whole row, also on a stale revision: fields the sender has not seen are
                         // replaced (`patchMessage` changes only the fields it names).
@@ -3643,6 +3674,7 @@ export function createChatTables(
                         // Onto the row as stored: the fields it does not name (`data` another tab
                         // wrote, the stored translation) stay. Checked again as a whole message.
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
+                        receiptOnly = isReceiptOnlyPatch(message, op);
                         const { role, data } = message;
                         const speaker = memorySourceSpeaker(message);
                         for (const key of op.unset) {
@@ -3722,6 +3754,9 @@ export function createChatTables(
                     if (rewrites && jobToken === undefined && (op.op === "patchMessage" || !op.generation)) {
                         rewrittenIds.add(id);
                         if (speakerChanged) speakerChangedIds.add(id);
+                    }
+                    if (receiptOnly && !candidateWrites.get(id)?.cleaned) {
+                        receiptOnlyOps += 1;
                     }
                     applied += 1;
                     break;
@@ -3929,6 +3964,9 @@ export function createChatTables(
             next = nextRevision(row.revision, applied);
             if (applied > 0) {
                 bumpChat.run(applied, row.seq);
+                if (receiptOnlyOps > 0) {
+                    addReceiptSkips.run(row.seq, receiptOnlyOps);
+                }
                 // Also carries a row this group's own metadata write left at `row.revision`.
                 advanceSummary.run(next, row.seq, row.revision);
             }
@@ -4184,9 +4222,13 @@ export function createChatTables(
         },
 
         /** The chat's revision token, or null when it does not exist (no metadata or messages read). */
-        chatRevision(characterId: string, id: string): string | null {
+        chatRevision(characterId: string, id: string, options?: { ignoreMemoryReceipts?: true }): string | null {
             const row = selectChatRevision.get(characterId, id) as Pick<ChatRow, "seq" | "revision"> | undefined;
-            return row ? tokens.token(row.seq, row.revision) : null;
+            if (!row) return null;
+            const skipped = options?.ignoreMemoryReceipts
+                ? ((selectReceiptSkips.get(row.seq) as { skipped: number } | undefined)?.skipped ?? 0)
+                : 0;
+            return tokens.token(row.seq, row.revision - skipped);
         },
 
         /**

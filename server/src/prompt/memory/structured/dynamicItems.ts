@@ -22,10 +22,12 @@ import {
     appendDynamicPatch,
     composeDynamicSection,
     diffDynamicItems,
+    type DynamicChange,
     type DynamicEntry,
     type DynamicItem,
     dynamicItemBlock,
     type DynamicNamedItem,
+    type DynamicPatchLead,
     type DynamicRenderer,
     type DynamicRequiredRebuild,
     type DynamicSection,
@@ -853,6 +855,26 @@ export function renderMemoryDynamicBase(
         }));
 }
 
+const hasMemoryAddition = (changes: readonly DynamicChange[]) =>
+    changes.some((change) => !("removed" in change && change.removed) && isMemoryDynamicItem(change));
+
+/**
+ * Supplies `RULE_HEADER` before `<Update N>` on the first patch that introduces Structured Memory when
+ * `rule` is true (no long-term part already carries it) and neither the base nor an earlier patch has
+ * shown memory yet. Keeps a lore-only base intact without repeating or omitting the rule.
+ */
+export function memoryDynamicPatchLead({ rule }: { rule: boolean }): DynamicPatchLead {
+    return ({ base, previous, changes }) => {
+        if (!rule || !hasMemoryAddition(changes)) {
+            return undefined;
+        }
+        if (base.items.some(isMemoryDynamicItem) || previous.some((patch) => hasMemoryAddition(patch.changes))) {
+            return undefined;
+        }
+        return RULE_HEADER;
+    };
+}
+
 /** What Structured Memory asks of the section on one send, in `planDynamicSection`'s terms. */
 export type MemoryDynamicUpdate = {
     type: "update";
@@ -912,7 +934,9 @@ export async function planMemoryDynamicUpdate({
     maximum: number;
 }): Promise<MemoryDynamicUpdate | RequiredOverLimit> {
     const { pieces, longTermKeys, stable, currentPoint = "", records } = selection;
-    const render: DynamicRenderer = (items) => renderMemoryDynamicBase(items, { rule: stable === "" });
+    const rule = stable === "";
+    const render: DynamicRenderer = (items) => renderMemoryDynamicBase(items, { rule });
+    const patchLead = memoryDynamicPatchLead({ rule });
     const tokensOf = async (texts: readonly string[]) => {
         const counts = await Promise.all(
             texts.filter((text) => text !== "").map((text) => cardTextTokens(tokenizer, text)),
@@ -925,9 +949,11 @@ export async function planMemoryDynamicUpdate({
         around +
         (await tokensOf([
             ...render(base.items.filter(isMemoryDynamicItem)).map(({ content }) => content),
-            ...patches.flatMap(({ ordinal, changes }) => {
+            ...patches.flatMap(({ ordinal, changes }, index) => {
                 const own = changes.filter(isMemoryDynamicItem);
-                return own.length > 0 ? [renderDynamicPatch(ordinal, own).content] : [];
+                if (own.length === 0) return [];
+                const lead = patchLead({ base, previous: patches.slice(0, index), changes: own });
+                return [renderDynamicPatch(ordinal, own, lead).content];
             }),
         ]));
 
@@ -986,7 +1012,7 @@ export async function planMemoryDynamicUpdate({
         ...[...selected.values()].filter(({ key }) => !latest.has(key)),
     ];
     const changes = diffDynamicItems([...latest.values()], items);
-    if ((await spentWith(appendDynamicPatch(committed, changes))) > maximum) return rebuilt("budget");
+    if ((await spentWith(appendDynamicPatch(committed, changes, { patchLead }))) > maximum) return rebuilt("budget");
     return { type: "update", items, rebuildItems: fresh };
 }
 

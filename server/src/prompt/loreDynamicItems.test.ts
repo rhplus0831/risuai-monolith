@@ -21,6 +21,7 @@ import {
     loreDynamicSelection,
     planLoreDynamicUpdate,
     retainedLoreDynamicItems,
+    retainedLoreSourceText,
     sharedDynamicRenderer,
 } from "./loreDynamicItems.ts";
 import {
@@ -36,7 +37,11 @@ import {
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import type { MemoryPage, MemoryRelationship } from "../../../shared/structuredMemory.ts";
 import type { MemoryTokenizer } from "./memory/host.ts";
-import { MEMORY_ONGOING_GROUP, planMemoryDynamicUpdate } from "./memory/structured/dynamicItems.ts";
+import {
+    MEMORY_ONGOING_GROUP,
+    memoryDynamicPatchLead,
+    planMemoryDynamicUpdate,
+} from "./memory/structured/dynamicItems.ts";
 import { changeRelationship, type PageChanges } from "./memory/structured/pages.ts";
 import type { PlacementSnapshot } from "./memory/structured/placementState.ts";
 import { type MemoryRecords, readEntries, selectMemory } from "./memory/structured/step.ts";
@@ -160,10 +165,13 @@ function chatSession() {
                 rendered,
                 moved: split.moved,
             });
+            const keys = loreDynamicKeys(activation.scanned);
             const retained = new Map(
-                options.retained
-                    ? retainedLoreDynamicItems(committed, selection).map(({ key }) => [key, options.retained!(key)])
-                    : [],
+                retainedLoreDynamicItems(committed, selection).flatMap((item) => {
+                    if (options.retained) return [[item.key, options.retained(item.key)] as const];
+                    const text = retainedLoreSourceText(item, activation.scanned, keys);
+                    return text === undefined ? [] : [[item.key, text] as const];
+                }),
             );
             const update = planLoreDynamicUpdate({ committed, selection, budget: activation.budget, retained });
             const memory = typeof options.memory === "function" ? await options.memory(committed) : options.memory;
@@ -171,6 +179,7 @@ function chatSession() {
                 committed,
                 ...mergeDynamicUpdates([...(memory ? [memory] : []), update]),
                 render: options.rule ? sharedDynamicRenderer({ rule: true }) : render,
+                patchLead: memoryDynamicPatchLead({ rule: Boolean(options.rule) }),
                 requestId: `request-${turn}`,
                 now: turn,
                 ttlMs: 0,
@@ -608,6 +617,142 @@ describe("lorebook items in the dynamic section", () => {
             expect(key).not.toMatch(/Bare lore|X lore|another|note/);
             expect(isLoreDynamicItem({ key })).toBe(true);
         }
+    });
+
+    it.each([
+        ["append", "@@inject_lore target\nWITHDRAWN_LINE", "Cloud base", "Cloud base WITHDRAWN_LINE"],
+        [
+            "prepend",
+            "@@inject_lore target\n@@inject_prepend\nWITHDRAWN_LINE",
+            "Cloud base",
+            "WITHDRAWN_LINE Cloud base",
+        ],
+        [
+            "replace",
+            "@@inject_lore target\n@@inject_replace slot\nWITHDRAWN_LINE",
+            "Cloud slot",
+            "Cloud WITHDRAWN_LINE",
+        ],
+    ] as const)(
+        "revokes %s @@inject_lore text after delete or chat disable in base and earlier patches, while keeping normal reuse",
+        async (op, injectorContent, targetContent, combined) => {
+            const target = entry("target", "rain", targetContent, { comment: "target" });
+            const injector = entry("inj", "storm", injectorContent, { comment: "inj" });
+
+            for (const where of ["base", "patch", "supersededPatch"] as const) {
+                for (const withdrawal of ["delete", "disable"] as const) {
+                    const chat = chatSession();
+                    if (where !== "base") {
+                        await chat.send({ says: "rain", lore: [FIXED, target, injector] });
+                    }
+                    const injected = await chat.send({ says: "rain storm", lore: [FIXED, target, injector] });
+                    expect(sent(injected), `${op}/${where}/${withdrawal}`).toContain(combined);
+
+                    // Unchanged turn reuses the section without adding a patch.
+                    const steady = await chat.send({ says: "rain storm", lore: [FIXED, target, injector] });
+                    expect(steady.action, `${op}/${where}/${withdrawal}`).toBe("reuse");
+
+                    // Temporary keyword miss keeps the injected text intact without patching.
+                    const off = await chat.send({ says: "quiet", lore: [FIXED, target, injector] });
+                    expect(off.action, `${op}/${where}/${withdrawal}`).toBe("reuse");
+                    expect(sent(off), `${op}/${where}/${withdrawal}`).toContain(combined);
+
+                    if (where === "supersededPatch") {
+                        // Injector stops matching on a later turn, leaving WITHDRAWN_LINE in an earlier patch.
+                        const later = await chat.send({ says: "rain", lore: [FIXED, target, injector] });
+                        expect(later.action).toBe("append");
+                        expect(sent(later)).toContain("WITHDRAWN_LINE");
+                    }
+
+                    const withdrawn = await chat.send({
+                        says: "rain",
+                        lore: withdrawal === "delete" ? [FIXED, target] : [FIXED, target, injector],
+                        overrides: withdrawal === "disable" ? [{ entry: injector, off: true }] : [],
+                    });
+                    expect(withdrawn, `${op}/${where}/${withdrawal}`).toMatchObject({
+                        action: "rebuild",
+                        reason: "revoked",
+                    });
+                    expect(sent(withdrawn), `${op}/${where}/${withdrawal}`).not.toContain("WITHDRAWN_LINE");
+                    expect(sent(withdrawn), `${op}/${where}/${withdrawal}`).toContain(targetContent);
+                    expect(withdrawn.section.patches, `${op}/${where}/${withdrawal}`).toEqual([]);
+                }
+            }
+        },
+    );
+
+    it("counts superseded and removed lore versions once each against the lore budget without over-rebuilding", async () => {
+        const a = entry("a", "fog", "A".repeat(60));
+        const v1 = entry("b", "fog", "1".repeat(20));
+        const v2 = entry("b", "fog", "2".repeat(20));
+        const v3 = entry("b", "fog", "3".repeat(20));
+        const c = entry("c", "mist", "C".repeat(15));
+
+        // Exact fit: 60 (a) + 20 (v1 superseded) + 20 (v2 active) = 100 fits budget 100 without rebuilding.
+        const chat = chatSession();
+        const first = await chat.send({ says: "fog", lore: [a, v1], tokenBudget: 100 });
+        expect(first.action).toBe("compose");
+        const second = await chat.send({ says: "fog", lore: [a, v2], tokenBudget: 100 });
+        expect(second.action).toBe("append");
+        expect(sent(second)).toContain("1".repeat(20));
+        expect(sent(second)).toContain("2".repeat(20));
+
+        // Consecutive replacement: 60 + 20 (v1) + 20 (v2) + 20 (v3) = 120 > 100 rebuilds to latest 80.
+        const third = await chat.send({ says: "fog", lore: [a, v3], tokenBudget: 100 });
+        expect(third).toMatchObject({ action: "rebuild", reason: "budget" });
+        expect(sent(third)).toContain("3".repeat(20));
+        expect(sent(third)).not.toContain("1".repeat(20));
+        expect(sent(third)).not.toContain("2".repeat(20));
+
+        // Reverting back to v1 (v3 -> v2 -> v3) counts every carried version once (60 + 20 + 20 + 20 = 120).
+        await chat.send({ says: "fog", lore: [a, v2], tokenBudget: 100 });
+        const reverted = await chat.send({ says: "fog", lore: [a, v3], tokenBudget: 100 });
+        expect(reverted).toMatchObject({ action: "rebuild", reason: "budget" });
+        expect(sent(reverted)).not.toContain("2".repeat(20));
+
+        // After a replacement, keyword deactivation still counts both versions (v3 superseded + v2 kept).
+        const offChat = chatSession();
+        const bKeyed1 = entry("b", "rain", "1".repeat(20));
+        const bKeyed2 = entry("b", "rain", "2".repeat(20));
+        await offChat.send({ says: "fog rain", lore: [a, bKeyed1], tokenBudget: 105 });
+        const replaced = await offChat.send({ says: "fog rain", lore: [a, bKeyed2], tokenBudget: 105 });
+        expect(replaced.action).toBe("append");
+        // b is now off: 60 (a) + 20 (b1) + 20 (b2) = 100 <= 105 -> reuses.
+        const quiet = await offChat.send({ says: "fog", lore: [a, bKeyed2, c], tokenBudget: 105 });
+        expect(quiet.action).toBe("reuse");
+        // Adding c (15): 60 + 15 + 20 (b1) + 20 (b2) = 115 > 105 -> rebuilds to active a + c (75).
+        const added = await offChat.send({ says: "fog mist", lore: [a, bKeyed2, c], tokenBudget: 105 });
+        expect(added).toMatchObject({ action: "rebuild", reason: "budget" });
+        expect(sent(added)).toContain("C".repeat(15));
+        expect(sent(added)).not.toContain("1".repeat(20));
+        expect(sent(added)).not.toContain("2".repeat(20));
+
+        // Non-cacheable entry marked Removed still sits in base and counts against budget.
+        const gated = entry("g", "rain", "@@exclude_keys storm\n" + "G".repeat(20));
+        const gatedChat = chatSession();
+        await gatedChat.send({ says: "fog rain", lore: [a, gated, c], tokenBudget: 90 });
+        // storm removes gated (20 still in base) and mist activates c (15): 60 + 15 + 20 = 95 > 90 -> rebuilds.
+        const overGated = await gatedChat.send({ says: "fog storm mist", lore: [a, gated, c], tokenBudget: 90 });
+        expect(overGated).toMatchObject({ action: "rebuild", reason: "budget" });
+        expect(sent(overGated)).not.toContain("G".repeat(20));
+        expect(sent(overGated)).toContain("C".repeat(15));
+    });
+
+    it("does not count memory items in a shared base or mixed patch against the lore budget", async () => {
+        const a = entry("a", "fog", "A".repeat(60));
+        const v1 = entry("b", "fog", "1".repeat(20));
+        const v2 = entry("b", "fog", "2".repeat(20));
+        const hugeMemory1 = memoryUpdate("M".repeat(500));
+        const hugeMemory2 = memoryUpdate("N".repeat(500));
+
+        const chat = chatSession();
+        const first = await chat.send({ says: "fog", lore: [a, v1], memory: hugeMemory1, tokenBudget: 100 });
+        expect(first.action).toBe("compose");
+        // 60 + 20 + 20 = 100 fits despite 1,000 tokens of memory in base + mixed patch.
+        const second = await chat.send({ says: "fog", lore: [a, v2], memory: hugeMemory2, tokenBudget: 100 });
+        expect(second.action).toBe("append");
+        expect(sent(second)).toContain("M".repeat(500));
+        expect(sent(second)).toContain("N".repeat(500));
     });
 });
 

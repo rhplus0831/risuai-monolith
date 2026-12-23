@@ -1184,12 +1184,24 @@ describe("@@inject_lore", () => {
                 lore("append", "x", "@@inject_lore target\nappended"),
                 lore("prepend", "x", "@@inject_lore target\n@@inject_prepend\nprepended"),
                 lore("replace", "x", "@@inject_lore target\n@@inject_replace text\nreplaced"),
+                lore("unmatched", "x", "@@inject_lore target\n@@inject_replace absent\nunused"),
                 lore("missing", "x", "@@inject_lore nowhere\nlost"),
             ],
             [user("x")],
         );
         expect(result.actives.map((a) => [a.source, a.prompt])).toEqual([
             ["target", "prepended base replaced appended"],
+        ]);
+        expect(
+            result.actives[0].injected?.map(({ entry, operation, param }) => [
+                result.scanned[entry].comment,
+                operation,
+                param,
+            ]),
+        ).toEqual([
+            ["append", "append", ""],
+            ["prepend", "prepend", ""],
+            ["replace", "replace", "text"],
         ]);
     });
 

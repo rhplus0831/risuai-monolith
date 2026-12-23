@@ -21,14 +21,18 @@ import { createResourceStore } from "../../../data/resourceStore.ts";
 import { writeMemory } from "../../../tests/memoryFixtures.ts";
 import {
     commitDynamicSection,
+    composeDynamicSection,
     dynamicItemBlock,
     type DynamicNamedItem,
     type DynamicSection,
     planDynamicSection,
+    renderDynamicPatch,
 } from "../../dynamicSection.ts";
 import type { MemoryTokenizer } from "../host.ts";
+import { RULE_HEADER } from "./card.ts";
 import {
     isMemoryDynamicItem,
+    memoryDynamicPatchLead,
     planMemoryDynamicUpdate,
     renderMemoryDynamicBase,
     shownMemoryTags,
@@ -1603,5 +1607,62 @@ describe("a section shared with other text", () => {
         expect(update.rebuild).toBeUndefined();
         expect(update.items.some(({ key }) => key === lore.key)).toBe(false);
         expect(update.items).toHaveLength(own.length);
+    });
+
+    it("counts the first-memory patch's RULE_HEADER against the memory maximum after a lore-only base", async () => {
+        const chat = conversation({
+            records: {
+                pages: [],
+                threads: [
+                    {
+                        id: "t1",
+                        title: "Investigate warehouse",
+                        state: "open",
+                        who: [],
+                        openedBy: "e1",
+                    },
+                ],
+            },
+        });
+        const first = await chat.send();
+        expect(first.selection.stable).toBe("");
+        const loreItem = { key: "lore:a", label: "Lore", text: "Harbor background", group: "lore:stays:r" };
+        const loreOnly = commitDynamicSection(
+            composeDynamicSection([loreItem], (items) => [
+                { role: "system", content: items.map(dynamicItemBlock).join("\n\n") },
+            ]),
+            1,
+        );
+        const memItem = first.selection.pieces[0].item;
+        const namedMem: DynamicNamedItem = { ...memItem, name: memItem.label };
+        const pointTokens = first.selection.currentPoint?.length ?? 0;
+        const withoutRule = pointTokens + renderDynamicPatch(1, [namedMem]).content.length;
+        const withRule = pointTokens + renderDynamicPatch(1, [namedMem], RULE_HEADER).content.length;
+        expect(withRule).toBeGreaterThan(withoutRule);
+
+        // Fitting only without RULE_HEADER triggers a budget rebuild; fitting with RULE_HEADER allows appending.
+        const tight = await planMemoryDynamicUpdate({
+            committed: loreOnly,
+            selection: first.selection,
+            tokenizer: characters,
+            maximum: withRule - 1,
+        });
+        expect(tight).toMatchObject({ type: "update", rebuild: "budget" });
+
+        const enough = await planMemoryDynamicUpdate({
+            committed: loreOnly,
+            selection: first.selection,
+            tokenizer: characters,
+            maximum: withRule,
+        });
+        expect(enough).toMatchObject({ type: "update" });
+        expect("rebuild" in enough ? enough.rebuild : undefined).toBeUndefined();
+        expect(
+            memoryDynamicPatchLead({ rule: true })({
+                base: loreOnly.base,
+                previous: [],
+                changes: [namedMem],
+            }),
+        ).toBe(RULE_HEADER);
     });
 });

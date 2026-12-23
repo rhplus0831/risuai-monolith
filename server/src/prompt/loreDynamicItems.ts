@@ -39,12 +39,15 @@ import {
  *   order, comment or key changes nothing.
  * - Text that may not be sent any more needs a new base, since a patch cannot take back what the
  *   section already sent: an entry a person deleted, turned off for the chat, or left without a way
- *   to activate is no longer examined (`revoked`). That covers replaced and removed versions too.
- *   Placement that no longer applies, by the setting or the template, takes all lore out the same way.
+ *   to activate is no longer examined (`revoked`). That covers replaced and removed versions and
+ *   `@@inject_lore` sources that edited a sent version too. Placement that no longer applies, by the
+ *   setting or the template, takes all lore out the same way.
  * - An entry the prompt now sends elsewhere, in the card or at a position, would be sent twice
  *   (`promoted`).
- * - The entries the section keeps while they are off count against the lore budget with the active
- *   ones and with the slots a snapshot card keeps. Past it the section is rebuilt (`budget`).
+ * - Every lore version the section would still transmit on this send — kept off entries, superseded
+ *   earlier versions, and removed versions still sitting in the base or earlier patches — counts once
+ *   against the lore budget with the active entries and with the slots a snapshot card keeps. Past it
+ *   the section is rebuilt (`budget`).
  * - A new base takes the entries active on this send alone (`rebuildItems`).
  */
 
@@ -105,18 +108,28 @@ export function loreDynamicKeys(scanned: readonly LoreScanned[]): string[] {
     );
 }
 
+/** One `@@inject_lore` source recorded with a sent dynamic lore item version. */
+export type LoreDynamicInjection = {
+    /** The injector entry's `loreDynamicKeys` key. */
+    key: string;
+    operation: "append" | "prepend" | "replace";
+    param: string;
+};
+
 /** An active entry this send puts in the dynamic section. */
 export type LoreDynamicEntry = {
     /** The entry's `loreDynamicKeys` key. */
     key: string;
-    /** The entry's `loreEntryRules`. */
+    /** The entry's effective rules hash (including any `@@inject_lore` sources). */
     rules: string;
     /** The text assembly rendered for it. */
     text: string;
-    /** The entry's `LoreActive.tokens` (the lore budget's unit). */
+    /** The entry's `LoreActive.tokens` plus any applied `@@inject_lore` sources' tokens (the lore budget's unit). */
     tokens: number;
-    /** `LoreActive.cacheable`: whether the text may stay while the entry is off. */
+    /** `LoreActive.cacheable` (and every applied `@@inject_lore` source's): whether the text may stay while off. */
     cacheable: boolean;
+    /** `@@inject_lore` sources that modified this active entry, in the order they ran. */
+    injections?: readonly LoreDynamicInjection[];
 };
 
 /**
@@ -146,12 +159,29 @@ export type LoreDynamicSelection = {
  * `rendered` that placement took out of the card. An active that is not among `placed`, such as one
  * at a position, is sent elsewhere like one the card kept.
  */
+function loreVersionRules(
+    key: string,
+    injections: readonly LoreDynamicInjection[],
+    rules: ReadonlyMap<string, string>,
+): string | undefined {
+    const own = rules.get(key);
+    if (own === undefined) return undefined;
+    if (injections.length === 0) return own;
+    const parts: string[] = [own];
+    for (const inj of injections) {
+        const injRules = rules.get(inj.key);
+        if (injRules === undefined) return undefined;
+        parts.push(inj.key, inj.operation, inj.param, injRules);
+    }
+    return lineHash(JSON.stringify(parts));
+}
+
 export function loreDynamicSelection(arg: {
     /** `loreCachePlacement(...) !== null` for the template in effect. */
     applies: boolean;
     scanned: readonly LoreScanned[];
     actives: readonly Pick<LoreActive, "entry">[];
-    placed: readonly Pick<LoreActive, "entry" | "cacheable" | "tokens">[];
+    placed: readonly Pick<LoreActive, "entry" | "cacheable" | "tokens" | "injected">[];
     rendered: readonly OpenAIChat[];
     moved: readonly OpenAIChat[];
 }): LoreDynamicSelection {
@@ -167,12 +197,24 @@ export function loreDynamicSelection(arg: {
             return;
         }
         taken.add(key);
+        const injections: LoreDynamicInjection[] = [];
+        let cacheable = active.cacheable;
+        let tokens = active.tokens;
+        for (const inj of active.injected ?? []) {
+            const injKey = keys[inj.entry];
+            if (injKey !== undefined) {
+                injections.push({ key: injKey, operation: inj.operation, param: inj.param });
+            }
+            cacheable &&= inj.cacheable;
+            tokens += inj.tokens;
+        }
         entries.push({
             key,
-            rules: rules.get(key)!,
+            rules: loreVersionRules(key, injections, rules)!,
             text: chat.content,
-            tokens: active.tokens,
-            cacheable: active.cacheable,
+            tokens,
+            cacheable,
+            ...(injections.length > 0 ? { injections } : {}),
         });
     });
     const activated = new Set(arg.actives.map((active) => keys[active.entry]));
@@ -185,8 +227,9 @@ export function loreDynamicSelection(arg: {
     return { applies: arg.applies, entries, states, rules };
 }
 
-/** What a sent version records of its entry (`DynamicItem.sources`): its tokens. */
+/** What a sent version records of its entry (`DynamicItem.sources`): its tokens and any `@@inject_lore` sources. */
 const sentAs = (entry: Pick<LoreDynamicEntry, "tokens">) => JSON.stringify(["lore", entry.tokens]);
+const sentFrom = (inj: LoreDynamicInjection) => JSON.stringify(["loreInject", inj.key, inj.operation, inj.param]);
 
 function recordedTokens(item: DynamicItem): number {
     for (const source of item.sources ?? []) {
@@ -203,22 +246,100 @@ function recordedTokens(item: DynamicItem): number {
     return 0;
 }
 
+function replaceRecordedTokens(sources: readonly string[] | undefined, tokens: number): string[] {
+    const next = sentAs({ tokens: Math.max(0, tokens) });
+    let replaced = false;
+    const out = (sources ?? []).map((source) => {
+        try {
+            const parsed: unknown = JSON.parse(source);
+            if (!replaced && Array.isArray(parsed) && parsed[0] === "lore") {
+                replaced = true;
+                return next;
+            }
+        } catch {
+            // Preserve unrelated source entries.
+        }
+        return source;
+    });
+    return replaced ? out : [next, ...out];
+}
+
+function recordedInjections(item: Pick<DynamicItem, "sources">): LoreDynamicInjection[] {
+    const injections: LoreDynamicInjection[] = [];
+    for (const source of item.sources ?? []) {
+        try {
+            const parsed: unknown = JSON.parse(source);
+            if (
+                Array.isArray(parsed) &&
+                parsed[0] === "loreInject" &&
+                typeof parsed[1] === "string" &&
+                (parsed[2] === "append" || parsed[2] === "prepend" || parsed[2] === "replace") &&
+                typeof parsed[3] === "string"
+            ) {
+                injections.push({ key: parsed[1], operation: parsed[2], param: parsed[3] });
+            }
+        } catch {
+            // Not this module's record.
+        }
+    }
+    return injections;
+}
+
 const entryItem = (entry: LoreDynamicEntry): DynamicItem => ({
     key: entry.key,
     label: LORE_LABEL,
     text: entry.text,
     group: loreGroup(entry.cacheable, entry.rules),
-    sources: [sentAs(entry)],
+    sources: [sentAs(entry), ...(entry.injections ?? []).map(sentFrom)],
 });
 
 /**
- * Whether a held item whose entry is off stays: its rules allowed that when it last activated, and
- * they are still the entry's. An entry whose content, mode or always-active switch changed while it
- * is off has rules nothing evaluated yet, and maybe text the section never sent.
+ * Whether a held item whose entry is off stays: its rules (and those of any `@@inject_lore` sources
+ * baked into it) allowed that when it last activated, and they are still the entries'. An entry whose
+ * content, mode or always-active switch changed while it is off has rules nothing evaluated yet, and
+ * maybe text the section never sent.
  */
 function staysWhileOff(item: DynamicItem, selection: Pick<LoreDynamicSelection, "states" | "rules">): boolean {
-    const rules = selection.rules.get(item.key);
-    return selection.states.get(item.key) === "off" && rules !== undefined && item.group === loreGroup(true, rules);
+    if (selection.states.get(item.key) !== "off") {
+        return false;
+    }
+    const injections = recordedInjections(item);
+    if (injections.some((inj) => selection.states.get(inj.key) !== "off")) {
+        return false;
+    }
+    const rules = loreVersionRules(item.key, injections, selection.rules);
+    return rules !== undefined && item.group === loreGroup(true, rules);
+}
+
+/**
+ * Reconstructs the pre-CBS text of a retained off lore item from `scanned`, replaying any
+ * `@@inject_lore` edits that produced the kept version. Returns undefined if any source entry is gone.
+ */
+export function retainedLoreSourceText(
+    item: Pick<DynamicItem, "key" | "sources">,
+    scanned: readonly LoreScanned[],
+    keys: readonly string[],
+): string | undefined {
+    const baseIndex = keys.indexOf(item.key);
+    if (baseIndex === -1) return undefined;
+    let text = scanned[baseIndex].text;
+    for (const inj of recordedInjections(item)) {
+        const injIndex = keys.indexOf(inj.key);
+        if (injIndex === -1) return undefined;
+        const part = scanned[injIndex].text;
+        switch (inj.operation) {
+            case "append":
+                text += " " + part;
+                break;
+            case "prepend":
+                text = part + " " + text;
+                break;
+            case "replace":
+                text = text.replace(inj.param, () => part);
+                break;
+        }
+    }
+    return text;
 }
 
 /**
@@ -276,6 +397,8 @@ export function planLoreDynamicUpdate(arg: {
     budget: Pick<LoreBudget, "used" | "limit">;
     cardRetainedTokens?: number;
     retained?: ReadonlyMap<string, string>;
+    /** Token counts for retained off entries whose current rendering differs from the committed text. */
+    retainedTokens?: ReadonlyMap<string, number>;
 }): DynamicOwnerUpdate {
     const { committed, selection } = arg;
     const fresh = selection.applies ? selection.entries.map(entryItem) : [];
@@ -294,21 +417,26 @@ export function planLoreDynamicUpdate(arg: {
     }
     const active = new Map(fresh.map((item) => [item.key, item]));
     const stateOf = (key: string) => (active.has(key) ? "active" : (selection.states.get(key) ?? "gone"));
-    // A removal patch would leave the text in front of it, and a replaced version is still sent too.
-    if (versions.some(({ key }) => stateOf(key) === "gone")) {
+    const versionKeys = (item: DynamicItem) => [item.key, ...recordedInjections(item).map((inj) => inj.key)];
+    // A removal or replacement patch would leave withdrawn text in front of it, including text injected into it.
+    if (versions.some((item) => versionKeys(item).some((key) => stateOf(key) === "gone"))) {
         return rebuilt("revoked");
     }
-    if (versions.some(({ key }) => stateOf(key) === "elsewhere")) {
+    if (versions.some((item) => versionKeys(item).some((key) => stateOf(key) === "elsewhere"))) {
         return rebuilt("promoted");
     }
 
     const latest = latestDynamicItems(committed).filter(isLoreDynamicItem);
-    const held = new Set(latest.map((item) => item.key));
+    const latestByKey = new Map(latest.map((item) => [item.key, item]));
+    const keptInPlace = new Set<string>();
     const items: DynamicItem[] = [];
-    let retainedTokens = 0;
+    let patchedRetainedTokens = 0;
     for (const item of latest) {
         const now = active.get(item.key);
         if (now) {
+            if (item.text === now.text.trim() && item.group === now.group) {
+                keptInPlace.add(item.key);
+            }
             items.push(now);
             continue;
         }
@@ -316,16 +444,39 @@ export function planLoreDynamicUpdate(arg: {
             continue;
         }
         const text = arg.retained?.get(item.key) ?? item.text;
-        if (text.trim() === "") {
+        const trimmed = text.trim();
+        if (trimmed === "") {
             continue;
         }
-        retainedTokens += recordedTokens(item);
-        items.push({ ...item, text });
+        if (trimmed !== item.text) {
+            const tokens = Math.max(0, arg.retainedTokens?.get(item.key) ?? recordedTokens(item));
+            patchedRetainedTokens += tokens;
+            items.push({ ...item, text: trimmed, sources: replaceRecordedTokens(item.sources, tokens) });
+        } else {
+            items.push(item);
+        }
     }
+
+    // Count every lore version that remains in `committed` (superseded, removed, or off) once,
+    // skipping only the latest version of an active item whose text and group are unchanged (already
+    // counted in `arg.budget.used`).
+    const lastVersionIndex = new Map<string, number>();
+    versions.forEach((version, index) => {
+        if (latestByKey.has(version.key)) {
+            lastVersionIndex.set(version.key, index);
+        }
+    });
+    let carriedTokens = patchedRetainedTokens;
+    versions.forEach((version, index) => {
+        if (keptInPlace.has(version.key) && lastVersionIndex.get(version.key) === index) {
+            return;
+        }
+        carriedTokens += recordedTokens(version);
+    });
     const cardRetainedTokens = Math.max(0, arg.cardRetainedTokens ?? 0);
-    if (arg.budget.used + cardRetainedTokens + retainedTokens > arg.budget.limit) {
+    if (arg.budget.used + cardRetainedTokens + carriedTokens > arg.budget.limit) {
         return rebuilt("budget");
     }
-    items.push(...fresh.filter((item) => !held.has(item.key)));
+    items.push(...fresh.filter((item) => !latestByKey.has(item.key)));
     return { items, rebuildItems: fresh };
 }
