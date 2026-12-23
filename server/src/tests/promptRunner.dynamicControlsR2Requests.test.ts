@@ -1,17 +1,14 @@
 // @vitest-environment node
 // Fixed cases of the second hunt for requests other than an ordinary send. All of them pass on the unmutated product.
-// Each drives a state that seeds reach seldom or never. Where a case asserts on the recorded request beside the
-// judge's verdicts, the judge does not look at that part of the request.
+// Each drives a state that seeds reach seldom or never.
 //   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsR2Requests.test.ts
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";
 import { runSequence } from "./dynamicDevice/driver.ts";
 import { judge } from "./dynamicDevice/judge.ts";
-import { isWarm } from "./dynamicDevice/recorder.ts";
 import type { Action, CheckVerdict, LoreSeed, Outcome, RequestKind, World } from "./dynamicDevice/types.ts";
 import * as harness from "./promptRunnerHarness.ts";
-import { type ProviderAnswer, type ProviderRecord, providerState } from "./promptRunnerHarness.ts";
 
 const lore = (slot: `L${number}`, marker: string, keyword: string): LoreSeed => ({
     slot,
@@ -52,38 +49,12 @@ const failed = ({ judgement }: Run) =>
         });
 const of = ({ trace }: Run, kind: RequestKind) => trace.requests.filter((record) => record.kind === kind);
 
-const respond = Object.getOwnPropertyDescriptor(providerState, "respond")!;
-/** Changes what the driver's provider answers; the driver installs its own answers when a sequence starts. */
-function answering(change: (record: ProviderRecord, answer: ProviderAnswer | undefined) => ProviderAnswer | undefined) {
-    let own: typeof providerState.respond = null;
-    Object.defineProperty(providerState, "respond", {
-        configurable: true,
-        get: () => (record: ProviderRecord) => change(record, own?.(record)),
-        set: (next: typeof providerState.respond) => (own = next),
-    });
-}
-afterEach(() => Object.defineProperty(providerState, "respond", respond));
-
 describe("second hunt: requests other than an ordinary send", () => {
     it("another main connection starts its own section while the auxiliary one stays (R-01)", async () => {
-        // The driver points the main and the auxiliary slot at the new connection together.
-        const patchPreset = harness.patchPreset;
-        const spy = vi
-            .spyOn(harness, "patchPreset")
-            .mockImplementation((kind, id, patch) =>
-                patchPreset(
-                    kind,
-                    id,
-                    "subSlot" in patch ? { ...patch, subSlot: { profileId: harness.profileId } } : patch,
-                ),
-            );
-        try {
-            const run = await play(world(), [send("L1"), send("L2"), { type: "connection", to: "B" }, send("L2")]);
-            expect(failed(run)).toEqual([]);
-            expect(of(run, "send").map(({ report }) => report?.action)).toEqual(["compose", "append", "compose"]);
-        } finally {
-            spy.mockRestore();
-        }
+        const start = world({ auxiliaryStays: true });
+        const run = await play(start, [send("L1"), send("L2"), { type: "connection", to: "B" }, send("L2")]);
+        expect(failed(run)).toEqual([]);
+        expect(of(run, "send").map(({ report }) => report?.action)).toEqual(["compose", "append", "compose"]);
     });
 
     it("a preview after the cache's end shows the compaction a person scheduled (Q-01, R-10)", async () => {
@@ -156,22 +127,18 @@ describe("second hunt: requests other than an ordinary send", () => {
         expect(entries.at(-1)?.text).not.toContain("(step 1)");
     });
 
-    it("a warm request the provider refuses is the last one of its registration (Q-16)", async () => {
-        answering((record, answer) => (isWarm(record) ? { status: 500, json: { error: { message: "no" } } } : answer));
-        // Longer, the judge would demand a second warm request: it does not know that one was refused.
-        const run = await play(WARMED, [send("L1"), wait(10)]);
-        expect(failed(run)).toEqual([]);
-        expect(of(run, "warm")).toHaveLength(1);
-    });
+    it.each(["refused", "unproductive"] as const)(
+        "a warm request whose answer is %s is the last one of its registration (Q-16)",
+        async (warm) => {
+            const run = await play(WARMED, [send("L1"), { type: "advance", ms: 30 * 60_000, warm }, wait(30)]);
+            expect(failed(run)).toEqual([]);
+            expect(run.judgement.required).toHaveLength(1);
+            expect(of(run, "warm")).toHaveLength(1);
+        },
+    );
 
-    it("a reply that read the cache and wrote nothing to it is warmed (Q-16)", async () => {
-        answering((_record, answer) => {
-            const json = answer?.json as { usage?: Record<string, number> } | undefined;
-            return json?.usage
-                ? { ...answer, json: { ...json, usage: { ...json.usage, cache_creation_input_tokens: 0 } } }
-                : answer;
-        });
-        const run = await play(WARMED, [send("L1"), wait(6)]);
+    it.each(["cacheRead", "cacheWrite"] as const)("a reply that reports a %s alone is warmed (Q-16)", async (reply) => {
+        const run = await play(WARMED, [{ type: "send", keywords: ["L1"], reply }, wait(6)]);
         expect(failed(run)).toEqual([]);
         expect(of(run, "warm")).toHaveLength(1);
     });

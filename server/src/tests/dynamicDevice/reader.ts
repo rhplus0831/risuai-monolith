@@ -13,6 +13,8 @@ export const PRECEDENCE_SENTENCE =
 
 /** What the driver adds to the user message of the `send` action at this index, so that a message can be told apart. */
 export const messageTag = (action: number) => `(step ${action + 1})`;
+/** The same for the question of the `ooc` action at this index. */
+export const questionTag = (action: number) => `(question ${action + 1})`;
 export const CURRENT_POINT = "Current point:";
 
 /**
@@ -182,7 +184,13 @@ export type SectionFigures = {
     /** The same when a text that came back is counted once for both copies. */
     staleDistinctTokens: number;
     loreTokens: number;
+    /** The items that changed `itemChanges` times. */
+    changedMost: ItemPlace[];
+    /** For each owner's items in order of appearance, the block that brought them: 0 is the base. */
+    broughtBy: Record<ItemPlace["owner"], number[]>;
 };
+/** An item by its owner and its place among that owner's items, in order of first appearance. */
+type ItemPlace = { owner: "lore" | "memory"; item: number };
 
 /** The section's figures counted by hand from its text: one character is one token. */
 export function measureSection(parsed: ParsedSection): SectionFigures {
@@ -195,6 +203,8 @@ export function measureSection(parsed: ParsedSection): SectionFigures {
         staleTokens: 0,
         staleDistinctTokens: 0,
         loreTokens: 0,
+        changedMost: [],
+        broughtBy: { lore: [], memory: [] },
     };
     parsed.entries.forEach((entry, index) => {
         if (updateEntries.has(index)) figures.patchTokens += entry.text.length;
@@ -216,11 +226,16 @@ export function measureSection(parsed: ParsedSection): SectionFigures {
     }
     const shown = new Map<string, string>();
     const changes = new Map<string, number>();
+    const brought = new Map<string, number>();
     const stale = new Map<string, Set<string>>();
     for (const block of parsed.base) {
         shown.set(block.name, block.body ?? "");
         changes.set(block.name, 0);
+        brought.set(block.name, 0);
     }
+    parsed.updates.forEach(({ blocks }, index) => {
+        for (const { name } of blocks) if (!brought.has(name)) brought.set(name, index + 1);
+    });
     for (const block of parsed.updates.flatMap((update) => update.blocks)) {
         changes.set(block.name, changes.has(block.name) ? changes.get(block.name)! + 1 : 0);
         const old = shown.get(block.name);
@@ -232,6 +247,12 @@ export function measureSection(parsed: ParsedSection): SectionFigures {
         else shown.set(block.name, block.body);
     }
     figures.itemChanges = Math.max(0, ...changes.values());
+    for (const [name, times] of changes) {
+        const owner = LORE_NAME.test(name) ? "lore" : "memory";
+        figures.broughtBy[owner].push(brought.get(name)!);
+        const item = figures.broughtBy[owner].length;
+        if (times === figures.itemChanges && times > 0) figures.changedMost.push({ owner, item });
+    }
     for (const texts of stale.values()) for (const text of texts) figures.staleDistinctTokens += text.length;
     return figures;
 }
@@ -240,7 +261,7 @@ export function measureSection(parsed: ParsedSection): SectionFigures {
 // Which versions a request holds
 
 /** Pieces of a request small enough that two versions of one item do not stand in the same one. */
-export type Pieces = { all: string[]; front: string[]; section: string[]; names: string[] };
+export type Pieces = { all: string[]; front: string[]; section: string[]; chat: string[]; names: string[] };
 
 /** Cuts a text at every `[name]` line and tag line; the name lines themselves are left out. */
 function pieces(text: string): string[] {
@@ -275,6 +296,10 @@ export function requestPieces(record: RequestRecord): Pieces {
         ],
         front: front.flatMap((entry) => pieces(entry.text)),
         section: section.flatMap((entry) => pieces(entry.text)),
+        // Without a section nothing tells where the front ends, so an entry counts for both places.
+        chat: (record.section ? record.entries.slice(record.section.to) : record.entries).flatMap((entry) =>
+            pieces(entry.text),
+        ),
         names: section.flatMap((entry) => entry.text.split("\n").filter((line) => NAME.test(line))),
     };
 }
@@ -298,7 +323,7 @@ export function holdsVersion(
     found: Pieces,
     version: ModelVersion,
     registry: Registry,
-    place?: "section" | "front",
+    place?: "section" | "front" | "chat",
 ): boolean {
     const siblings = registry.get(version.item) ?? [];
     if (version.title === "names") {
@@ -333,7 +358,22 @@ export function readItems(parsed: ParsedSection, registry: Registry): Map<ItemId
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Cache warm requests
+// Cache markers and cache warm requests
+
+const blocksOf = (content: unknown): Record<string, unknown>[] =>
+    (Array.isArray(content) ? content : []).filter((block) => typeof block === "object" && block !== null);
+
+/** Whether a Claude request carries a cache marker at all. */
+export const isMarked = ({ body }: RequestRecord) => JSON.stringify(body ?? null).includes('"cache_control"');
+
+/** Whether the newest tool result of a Claude request carries a cache marker; null where it has no tool result. */
+export function marksToolResult({ body }: RequestRecord): boolean | null {
+    const { messages } = body as { messages?: { content?: unknown }[] };
+    const results = (messages ?? [])
+        .flatMap(({ content }) => blocksOf(content))
+        .filter(({ type }) => type === "tool_result");
+    return results.length > 0 ? "cache_control" in results.at(-1)! : null;
+}
 
 /** What a warm request may end with in place of the messages it cut away. It carries no item. */
 const WARM_CLOSING = "Continue.";

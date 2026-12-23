@@ -1,8 +1,9 @@
 // @vitest-environment node
 // Seeded sequences of user actions against the listening test server, each request judged by the written rules.
-// Without a variable it runs three pinned seeds. DYNAMIC_SEED=4711 runs one seed, DYNAMIC_SEEDS=4000-4199 a range,
+// Without a variable it runs the pinned seeds. DYNAMIC_SEED=4711 runs one seed, DYNAMIC_SEEDS=4000-4199 a range,
 // DYNAMIC_CASE=<absolute path> a stored failure. DYNAMIC_TIER=2 lets a seed draw the second tier's actions too, which
-// makes it another sequence. DYNAMIC_CAP=0 leaves failures as long as they are, for a run that expects many. Failures and a summary named after the run go to DYNAMIC_OUT. Start it with
+// makes it another sequence. DYNAMIC_CAP=0 leaves failures as long as they are, for a run that expects many. Failures
+// and a summary named after the run go to DYNAMIC_OUT. Start it with
 //   DYNAMIC_SEED=4711 pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicSweep.test.ts
 import path from "node:path";
 import { afterAll, it } from "vitest";

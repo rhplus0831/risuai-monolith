@@ -2,9 +2,11 @@
 // signature: check, rule and request kind. Runs are counted, never timed, so the result does not depend on load.
 import { project } from "./generator.ts";
 import type {
+    Action,
     CheckVerdict,
     Judgement,
     JudgeTrace,
+    RequestKind,
     RunOptions,
     RunSequence,
     Sequence,
@@ -32,7 +34,53 @@ export type KnownDefect = {
     item?: RegExp;
     /** The type of the action the verdict points at. */
     causes?: readonly string[];
+    /** What the verdict expected. */
+    expected?: RegExp;
+    /** What else the actions have to hold. `at`: the action of the judged request. */
+    when?: (verdict: CheckVerdict, sequence: Sequence, at: number) => boolean;
+    /**
+     * The defect changes what is stored, so the figures and rebuilds of later requests follow from it: failing cache
+     * and token verdicts from its first request on are counted with it.
+     */
+    lasting?: true;
 };
+
+const ROUND_KINDS = ["send", "reroll", "continue", "autoContinue", "retry", "toolFollowUp", "preview"] as const;
+const PAST_KINDS = ["ooc", "oocPreview"] as const;
+const everyKind = <T>(kinds: readonly RequestKind[], make: (kind: RequestKind) => T) => kinds.map(make);
+
+/** The entries that share the stored id of `slot` through the actions of a sequence, itself left out. */
+function sharesId({ world, actions }: Sequence, slot: string): boolean {
+    const ids = new Map<string, string>(world.lore.map((entry) => [entry.slot, entry.id]));
+    for (const action of actions) {
+        if (action.type === "loreTwin" && action.sameId) ids.set(action.slot, ids.get(action.like) ?? "");
+        if (action.type === "loreRecreate") ids.set(action.slot, action.id);
+    }
+    return [...ids].some(([other, id]) => other !== slot && id === ids.get(slot));
+}
+
+/** Whether a variable a person set was put back by a second reroll before the action `at`, while nothing set it again. */
+function undoneVariable({ actions }: Sequence, at: number, item: string | undefined, { lore }: World): boolean {
+    let set: string | undefined;
+    let again = false;
+    let undone: string | undefined;
+    for (const action of actions.slice(0, at + 1)) {
+        if (action.type === "setVar") {
+            [set, again, undone] = [action.name, false, undefined];
+        } else if (action.type === "send") set = undefined;
+        else if (set && (action.type === "reroll" || action.type === "continue")) {
+            if (again && action.type === "reroll") undone = set;
+            again = true;
+        }
+    }
+    if (!undone) return false;
+    const text = `{{getvar::${undone}}}`;
+    const texts = [
+        ...lore.filter(({ slot }) => slot === item).map((entry) => entry.text),
+        ...actions.flatMap((action) => (action.type === "loreEdit" && action.slot === item ? [action.text] : [])),
+    ];
+    return texts.some((one) => one.includes(text));
+}
 
 /** Each has its own fixed case among the acceptance cases, which fails when the defect is gone. */
 export const KNOWN_DEFECTS: readonly KnownDefect[] = [
@@ -79,12 +127,94 @@ export const KNOWN_DEFECTS: readonly KnownDefect[] = [
         signature: { check: "scope", rule: "Q-04", kind } as const,
         item: /^L\d/,
     })),
+    // server/src/prompt/loreDynamicItems.ts, about line 104: the other entry takes over the key of the one that is off.
+    ...(["L-12", "L-22"] as const).flatMap((rule) =>
+        everyKind([...ROUND_KINDS, ...PAST_KINDS], (kind) => ({
+            name: "lore switched off in the chat whose id another entry has",
+            signature: { check: "scope", rule, kind } as const,
+            item: /^L\d/,
+            causes: ["loreOff"],
+            when: ({ action }: CheckVerdict, sequence: Sequence) => {
+                const cause = sequence.actions[action];
+                return cause?.type === "loreOff" && sharesId(sequence, cause.slot);
+            },
+        })),
+    ),
+    // server/src/prompt/memory/structured/dynamicItems.ts, about line 997: marked removed, it counts as accounted for.
+    ...everyKind([...ROUND_KINDS, ...PAST_KINDS], (kind) => ({
+        name: "a memory the writer removed, a person restored and then deleted",
+        signature: { check: "scope", rule: "M-09", kind } as const,
+        causes: ["recordDelete"],
+        when: ({ action, item }: CheckVerdict, { actions }: Sequence) =>
+            actions.slice(0, action).some((one) => one.type === "writerDrop" && one.item === item),
+    })),
+    // The same: with another reason beside it, the new base is made and the withdrawal is not named.
+    ...everyKind(ROUND_KINDS, (kind) => ({
+        name: "a memory the writer removed, a person restored and then deleted",
+        signature: { check: "cache", rule: "R-17", kind } as const,
+        causes: ["recordDelete"],
+        expected: /^revoked$/,
+        when: ({ action }: CheckVerdict, { actions }: Sequence) => {
+            const gone = actions[action];
+            return actions
+                .slice(0, action)
+                .some((one) => one.type === "writerDrop" && gone.type === "recordDelete" && one.item === gone.item);
+        },
+    })),
+    // server/src/prompt/runner.ts, about lines 1431-1434: the second reroll takes the person's value for the reply's.
+    ...(["scope", "meaning", "cache"] as const).flatMap((check) =>
+        (["L-07", "L-25", "L-05", "L-24", "L-08", "L-21", "L-27", "L-06"] as const).flatMap((rule) =>
+            everyKind(ROUND_KINDS, (kind) => ({
+                name: "a chat variable set back by the second reroll",
+                signature: { check, rule, kind } as const,
+                lasting: true as const,
+                when: ({ item }: CheckVerdict, sequence: Sequence, at: number) =>
+                    undoneVariable(sequence, at, item, sequence.world),
+            })),
+        ),
+    ),
+    // server/src/prompt/dynamicSection.ts, about line 1022: any commit under another connection drops the schedule.
+    ...everyKind(ROUND_KINDS, (kind) => ({
+        name: "a compaction scheduled for the cache's end that a send on another connection cancelled",
+        signature: { check: "cache", rule: "R-10", kind } as const,
+        causes: ["compact"],
+        expected: /, after a send on another connection\)$/,
+    })),
+    // server/src/prompt/dynamicSection.ts, about line 1061: the newest section left is the other connection's.
+    ...everyKind(ROUND_KINDS, (kind) => ({
+        name: "a compaction panel that shows another connection's section after a send without one",
+        signature: { check: "tokens", rule: "R-01", kind } as const,
+        expected: /^no held section/,
+        when: (_verdict: CheckVerdict, { actions }: Sequence, at: number) =>
+            actions.slice(0, at).some(({ type }) => type === "connection"),
+    })),
 ];
 
-const explains = (known: KnownDefect, verdict: CheckVerdict, { actions }: Sequence) =>
+const explains = (known: KnownDefect, verdict: CheckVerdict, sequence: Sequence, { requests }: Trace) =>
     sameSignature(known.signature, signatureOf(verdict)) &&
     (!known.item || known.item.test(verdict.item ?? "")) &&
-    (!known.causes || known.causes.includes(actions[verdict.action]?.type));
+    (!known.causes || known.causes.includes(sequence.actions[verdict.action]?.type)) &&
+    (!known.expected || known.expected.test(String(verdict.expected))) &&
+    (!known.when ||
+        known.when(verdict, sequence, requests.find(({ seq }) => seq === verdict.seq)?.action ?? verdict.action));
+
+/** The known defects behind a run's failing verdicts, one for each verdict it explains. */
+function explained(known: readonly KnownDefect[], run: Run, sequence: Sequence): Map<CheckVerdict, KnownDefect> {
+    const all = failing(run);
+    const out = new Map<CheckVerdict, KnownDefect>();
+    for (const verdict of all) {
+        const defect = known.find((one) => explains(one, verdict, sequence, run.trace));
+        if (defect) out.set(verdict, defect);
+    }
+    const lasting = [...out].filter(([{ seq }, defect]) => defect.lasting && seq !== null);
+    const [from, defect] = lasting.sort(([a], [b]) => a.seq! - b.seq!)[0] ?? [];
+    for (const verdict of defect ? all : []) {
+        const follows =
+            verdict.seq !== null && verdict.seq >= from!.seq! && ["cache", "tokens"].includes(verdict.check);
+        if (follows && !out.has(verdict)) out.set(verdict, defect!);
+    }
+    return out;
+}
 
 /**
  * The fresh pair compares the last send with itself, so it is made only when nothing follows that send: an action
@@ -133,8 +263,9 @@ export async function runCase(
     let verdict: CheckVerdict | undefined;
     // What a request holds or lacks names a defect better than the figures and rebuilds that follow from it.
     const rank = ({ check }: CheckVerdict) => ["scope", "meaning", "cache", "tokens"].indexOf(check);
+    const explanations = explained(known, run, sequence);
     for (const failed of failing(run)) {
-        const defect = known.find((one) => explains(one, failed, sequence));
+        const defect = explanations.get(failed);
         if (defect) hits.push(defect.name);
         else if (!verdict || rank(failed) < rank(verdict)) verdict = failed;
     }
@@ -142,11 +273,10 @@ export async function runCase(
 
     const signature = signatureOf(verdict);
     // `known` may cover part of this signature: only a verdict it does not explain counts as the failure.
-    const matches = (result: Run, candidate: Sequence) =>
-        failing(result).find(
-            (one) =>
-                sameSignature(signatureOf(one), signature) && !known.some((defect) => explains(defect, one, candidate)),
-        );
+    const matches = (result: Run, candidate: Sequence) => {
+        const explanations = explained(known, result, candidate);
+        return failing(result).find((one) => sameSignature(signatureOf(one), signature) && !explanations.has(one));
+    };
     const seen = new Map<string, Signature>();
     const note = (other: Run) => {
         for (const one of failing(other).map(signatureOf)) {
@@ -207,6 +337,8 @@ async function shrink(
         try {
             run = await execute(candidate);
         } catch (error) {
+            // The test ran out of time and another sequence runs now: going on would end that one in turn.
+            if ((error as Error).name === "SupersededError") throw error;
             best.deviceErrors.push(String(error));
             return false;
         }
@@ -290,6 +422,13 @@ function* smaller(sequence: Sequence): Generator<Sequence> {
     const { policy } = world;
     for (const limit of ["patchCount", "itemChanges", "stalePercent", "patchTokens"] as const) {
         if (policy[limit] !== null) yield over({ ...world, policy: { ...policy, [limit]: null } });
+    }
+    for (const field of ["auxiliaryStays", "loreBudget"] as const) {
+        if (world[field] !== undefined) yield over({ ...world, [field]: undefined });
+    }
+    for (const [at, action] of actions.entries()) {
+        const { warm, at: place, ...plain } = action as Action & { warm?: unknown; at?: unknown };
+        if (warm || place) yield project({ world, actions: actions.with(at, plain as Action) }, () => true);
     }
     if (policy.onCacheExpiry) yield over({ ...world, policy: { ...policy, onCacheExpiry: false } });
 }

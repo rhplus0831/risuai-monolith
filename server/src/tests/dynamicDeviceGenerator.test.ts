@@ -73,7 +73,8 @@ describe("generated sequences", () => {
         expect(new Set(generated.map(({ world, actions }) => JSON.stringify({ world, actions }))).size).toBe(200);
     });
 
-    it("sends three to six times with at most two changes before each, and ends with a send", () => {
+    it("sends three to six times with at most two changes before each, or three in a pattern, and ends with a send", () => {
+        let patterns = 0;
         for (const { seed, actions } of generated) {
             const sends = actions.flatMap(({ type }, index) => (type === "send" ? [index] : []));
             expect(sends.length, `seed ${seed}`).toBeGreaterThanOrEqual(3);
@@ -84,9 +85,11 @@ describe("generated sequences", () => {
                 const between = actions.slice(sends[i] + 1, at);
                 const last = between.at(-1);
                 const changes = between.length - (last && repairs(last) ? 1 : 0);
-                expect(changes, `seed ${seed} before action ${at}`).toBeLessThanOrEqual(2);
+                expect(changes, `seed ${seed} before action ${at}`).toBeLessThanOrEqual(3);
+                if (changes === 3) patterns += 1;
             });
         }
+        expect(patterns).toBeGreaterThan(0);
     });
 
     it("produces every action of the first tier and none of the second", () => {
@@ -94,8 +97,9 @@ describe("generated sequences", () => {
         expect([...typesOf(generated)].sort()).toEqual([...weighted, "send"].sort());
         for (const { world, actions } of generated) {
             for (const action of actions) {
-                // An answer without cache use matters to the cache warmer alone.
-                if (action.type === "send" && !(world.warming && action.reply === "uncached")) {
+                // What an answer reports of the cache matters to the cache warmer alone.
+                const usage = action.type === "send" && /^(uncached|cacheRead|cacheWrite)$/.test(action.reply);
+                if (action.type === "send" && !(world.warming && usage)) {
                     expect(action.reply).toBe("ok");
                 }
                 if (action.type === "ooc") expect(action.via).toBe("preview");
@@ -157,7 +161,7 @@ describe("generated sequences", () => {
                 if (entry.injectInto) {
                     const target = world.lore.find(({ slot }) => slot === entry.injectInto);
                     expect(target).toMatchObject({ activation: { keyword: expect.any(String) } });
-                    expect(target?.injectInto ?? target?.fleeting ?? entry.fleeting ?? entry.reads).toBeUndefined();
+                    expect(target?.injectInto ?? target?.fleeting ?? entry.reads).toBeUndefined();
                 }
                 expect(entry.reads !== undefined).toBe(entry.text.includes("{{getvar::"));
             }

@@ -23,13 +23,29 @@ const ORIGIN_HEADER = "x-device-origin";
 const WARM_HEADER = "x-device-warm";
 const origins = new AsyncLocalStorage<Origin | null>();
 let askingOoc = false;
+/** Every job that reached a request entry, and those a sequence that ended in a device error left behind. */
+const startedJobs = new Set<string>();
+const abandonedJobs = new Set<string>();
+
+/** Gives up every job made so far: what they still send belongs to no sequence and is neither answered nor recorded. */
+export function abandonJobs(...more: string[]) {
+    for (const id of [...startedJobs, ...more]) abandonedJobs.add(id);
+}
+const originOf = ({ headers }: ProviderRecord): Origin | null => {
+    const header = headers[ORIGIN_HEADER];
+    return typeof header === "string" ? JSON.parse(header) : null;
+};
+export const isAbandoned = (record: ProviderRecord) => abandonedJobs.has(originOf(record)?.jobId ?? "");
 
 /** Wraps the current server's two request entries. A restart needs it again. */
 export function labelRequests() {
     const llm = server.context.llmRequests;
     const { runInJob, start } = llm;
-    llm.runInJob = (spec) =>
-        origins.run({ via: "runInJob", jobId: spec.jobId, source: spec.source, mode: spec.mode }, () => runInJob(spec));
+    llm.runInJob = (spec) => {
+        if (spec.jobId) startedJobs.add(spec.jobId);
+        const origin: Origin = { via: "runInJob", jobId: spec.jobId, source: spec.source, mode: spec.mode };
+        return origins.run(origin, () => runInJob(spec));
+    };
     llm.start = (...args) =>
         origins.run({ via: "start", ...(askingOoc ? { ooc: true as const } : {}) }, () => start(...args));
 }
@@ -130,21 +146,33 @@ const TRANSPORT =
     /^(host|connection|content-length|transfer-encoding|accept.*|user-agent|sec-fetch-.*|x-device-.*|content-type)$/;
 const CONTINUE = "[Continue the last response]";
 
-export type Collecting = { action: number; kind: RequestKind; anchor?: number; fresh?: true };
-/** The records of one sequence. `front` grows with the texts that are sent in front of the section. */
-export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: string) => "A" | "B") {
+/** `jobId`: the job the driver made for the action. A generation of any other job is not the sequence's. */
+export type Collecting = { action: number; kind: RequestKind; anchor?: number; fresh?: true; jobId?: string };
+const MARKERS = /Mk[0-9a-z]{4}x/g;
+/**
+ * The records of one sequence. `front` grows with the texts that are sent in front of the section. `own` holds every
+ * marker of the sequence: a text with another one is not its own, so nothing about that request can be judged.
+ */
+export function createRecorder(
+    front: ReadonlySet<string>,
+    connectionOf: (url: string) => "A" | "B",
+    own: ReadonlySet<string>,
+) {
     const records: RequestRecord[] = [];
     const jobs = new Set<string>();
     let taken = requests.length;
 
-    const kindOf = (record: ProviderRecord, own: RequestKind): RequestKind => {
+    const kindOf = (record: ProviderRecord, own: RequestKind, ownJob?: string): RequestKind => {
         if (isWarm(record)) return "warm";
-        const header = record.headers[ORIGIN_HEADER];
-        if (typeof header !== "string") return "unlabelled";
-        const { via, jobId = "", source, mode, ooc } = JSON.parse(header) as Origin;
+        const origin = originOf(record);
+        if (!origin) return "unlabelled";
+        const { via, jobId = "", source, mode, ooc } = origin;
         if (via === "start") return ooc ? "ooc" : "unlabelled";
         if (source === "memory" || mode === "memory") return "memoryWriter";
         if (mode === "translate" || source === "translate" || source === "translation") return "translation";
+        if (ownJob !== undefined && jobId !== ownJob) {
+            throw new DeviceError("a request of a job this sequence did not make", { jobId, ownJob });
+        }
         if (!jobs.has(jobId)) {
             jobs.add(jobId);
             return own;
@@ -156,6 +184,12 @@ export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: s
         return JSON.stringify(last?.content ?? "").includes(CONTINUE) ? "autoContinue" : "retry";
     };
     const add = (record: Omit<RequestRecord, "seq" | "entries" | "section">, prompt: unknown): RequestRecord => {
+        const foreign = (JSON.stringify([prompt, record.url, record.headers]).match(MARKERS) ?? []).filter(
+            (marker) => !own.has(marker),
+        );
+        if (foreign.length > 0) {
+            throw new DeviceError("a request holds text of another sequence", [record.kind, [...new Set(foreign)]]);
+        }
         const entries = entriesOf(prompt);
         const made = { ...record, seq: records.length, entries, section: sectionRange(entries, front) };
         records.push(made);
@@ -164,12 +198,13 @@ export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: s
     return {
         records,
         /** Takes the requests that arrived since the last call. Returns the ones of the action itself. */
-        collect({ action, kind, anchor, fresh }: Collecting): RequestRecord[] {
+        collect({ action, kind, anchor, fresh, jobId }: Collecting): RequestRecord[] {
             const arrived = requests.slice(taken);
             taken = requests.length;
             const own: RequestRecord[] = [];
             for (const record of arrived) {
-                const named = kindOf(record, kind);
+                if (isAbandoned(record)) continue;
+                const named = kindOf(record, kind, jobId);
                 if (named === "unlabelled") {
                     throw new DeviceError("a request without an origin", { url: record.url, headers: record.headers });
                 }

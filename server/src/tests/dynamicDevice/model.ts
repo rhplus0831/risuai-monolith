@@ -11,12 +11,15 @@ import {
     extendsSection,
     GUIDANCE_SENTENCE,
     holdsVersion,
+    isMarked,
     measureSection,
     messageTag,
     type ModelVersion,
     type ParsedSection,
     parseSection,
     PRECEDENCE_SENTENCE,
+    questionTag,
+    versionOf,
     readItems,
     type Registry,
     requestPieces,
@@ -71,7 +74,12 @@ export type RequestFacts = {
     repeats: RequestRecord | null;
     /** A cache warm request: the registered request it repeats. */
     registered: RequestRecord | null;
+    /** The compaction a person has pending for this section, however it was asked for. */
+    asked: "now" | "expiry" | null;
 };
+
+/** An action the app refused although no rule lets it. */
+export type Refusal = { action: number; rule: RuleId; expected: string; observed: string };
 
 export type ModelResult = {
     expectations: Expectation[];
@@ -80,6 +88,7 @@ export type ModelResult = {
     registry: Registry;
     /** Waits long enough for a warm request that may not come: the action that forbids it, once for each. */
     silences: number[];
+    refusals: Refusal[];
 };
 
 type Cause = Expectation["causes"][number];
@@ -125,12 +134,16 @@ type LoreItem = Common & {
     home: "character" | "module";
     id: string;
     comment: string;
-    renamed: boolean;
     keyword: string | null;
     always: boolean;
     /** Its author's rules forbid keeping it while it is off (L-06). */
     fleeting: boolean;
-    injectInto?: LoreSlot;
+    /** The comment its text is injected into (`@@inject_lore`): the target is found by its name, not by its slot. */
+    into?: string;
+    /** The names it had before. */
+    formerly: string[];
+    /** Its text is sent behind the chat, at a position, while it is active (L-20). */
+    atDepth: boolean;
     reads?: string;
     /** The text's index in each character version; null when that version lacks the entry. */
     at: { A: number | null; B: number | null };
@@ -145,6 +158,8 @@ type MemoryItem = Common & {
     label?: string;
     to?: PageSlot;
     hidden?: Withdrawal;
+    /** The memory writer took it off its page (M-10). */
+    dropped?: Touch;
     /** For an event: the send its source belongs to. */
     source?: number;
 };
@@ -174,7 +189,10 @@ type Connection = {
     front: Map<ItemId, { version: Version; because: number }>;
     /** Why there is no section to continue, once one was lost. */
     lost: number;
-    compact: { when: "now" | "expiry"; because: number; sure: boolean } | null;
+    /** `across`: a send on another connection came after it, and made no new base. */
+    compact: { when: "now" | "expiry"; because: number; sure: boolean; across?: true } | null;
+    /** What a compaction made now would hold: the versions active on the last send. */
+    candidate: ReadonlySet<Version>;
     /** A page title changed since the base was composed. */
     renamed: boolean;
     /** An action whose effect on the section is an open question. */
@@ -191,7 +209,9 @@ type View = {
     undecided: { gap: GapId; because: number } | null;
     /** A rule allows the item and none demands it. */
     optional: Touch | null;
+    /** Sent outside the section, if at all: in the card, or behind the chat. */
     front: boolean;
+    place: "section" | "front" | "chat";
     active: boolean;
     current: Version | null;
 };
@@ -222,6 +242,7 @@ const freshConnection = (because: number): Connection => ({
     front: new Map(),
     lost: because,
     compact: null,
+    candidate: new Set(),
     renamed: false,
     maybeRevoked: null,
     maybeLost: null,
@@ -242,16 +263,23 @@ const FURTHER: Partial<Record<string, string>> = {
 const FURTHER_RULES: Partial<Record<string, RuleId>> = { autoContinue: "Q-10", retry: "Q-11", toolFollowUp: "Q-09" };
 const ROUNDS = new Set(["send", "reroll", "continue", "autoContinue", "toolFollowUp", "retry"]);
 
+const isDropped = (item: Item) => item.kind === "memory" && item.dropped !== undefined;
+
 class Model {
     readonly registry = new Map<ItemId, Version[]>();
     readonly required: RequiredRequest[] = [];
     readonly silences: number[] = [];
+    readonly refusals: Refusal[] = [];
     private readonly items = new Map<ItemId, Item>();
     private readonly pages = new Map<PageSlot, Page>();
     private readonly vars: Record<string, string>;
     private readonly connections = { A: freshConnection(-1), B: freshConnection(-1) };
     private connection: "A" | "B" = "A";
     private lastCommitted: "A" | "B" = "A";
+    private committedAt = 0;
+    /** Something a compaction made now would read from the lorebook changed since the last committed send. */
+    private sourcesChanged = false;
+    private trashed: { chat: boolean; character: boolean } = { chat: false, character: false };
     private character: { at: "A" | "B"; because: number } = { at: "A", because: -1 };
     private module: Withdrawal | null = null;
     private warming: { on: boolean; because: number };
@@ -295,11 +323,12 @@ class Model {
                 home: seed.home,
                 id: seed.id,
                 comment: seed.comment,
-                renamed: false,
                 keyword: seed.activation === "always" ? null : seed.activation.keyword,
                 always: seed.activation === "always",
                 fleeting: seed.fleeting ?? false,
-                injectInto: seed.injectInto,
+                into: world.lore.find(({ slot }) => slot === seed.injectInto)?.comment,
+                formerly: [],
+                atDepth: false,
                 reads: seed.reads,
                 texts,
                 at: { A: 0, B: other === undefined ? 0 : other ? 1 : null },
@@ -412,8 +441,42 @@ class Model {
     /** The other live entries with this entry's stored id: such an entry is keyed by its fields (L-09). */
     private twins(item: LoreItem): LoreItem[] {
         return this.loreItems().filter(
-            (other) => other !== item && !other.deleted && other.at[this.character.at] !== null && other.id === item.id,
+            (other) =>
+                other !== item &&
+                !other.deleted &&
+                other.at[this.character.at] !== null &&
+                // The lore of a module that is off is not read at all.
+                !(other.home === "module" && this.module) &&
+                other.id === item.id,
         );
+    }
+
+    /** The entries this one's text goes into by their name now, and those that hold it from before. */
+    private targetsOf(source: LoreItem): LoreItem[] {
+        if (source.into === undefined) return [];
+        return this.loreItems().filter(
+            (item) =>
+                item !== source &&
+                (item.comment === source.into ||
+                    (this.registry.get(item.item) ?? []).some(({ sources }) =>
+                        sources.some((ref) => ref.startsWith(`${source.item}#`)),
+                    )),
+        );
+    }
+
+    /** Whether the rules of the entry or of a text injected into this version forbid keeping it while off (L-06, L-23). */
+    private fleets(item: LoreItem, version: Version | null | undefined): boolean {
+        return (
+            item.fleeting || Boolean(version?.sources.some((ref) => this.lore(ref.split("#")[0] as LoreSlot)?.fleeting))
+        );
+    }
+
+    /** An entry's stored key changes though nothing about it did (G9): so does that of the text it left elsewhere. */
+    private rekeyed(item: LoreItem, because: number) {
+        for (const one of [item, ...this.targetsOf(item)]) {
+            this.markGap(one.item, "G9");
+            this.maybeRevoke(one.item, because);
+        }
     }
 
     private pageWithdrawal(slot: PageSlot | null | undefined): Withdrawal | null {
@@ -462,8 +525,7 @@ class Model {
     }
 
     private touchTargets(source: LoreItem, rule: RuleId, because: number) {
-        const target = source.injectInto && this.lore(source.injectInto);
-        if (target) target.touch = { rule, because };
+        for (const target of this.targetsOf(source)) target.touch = { rule, because };
     }
 
     private taint(items: Item[], touch: Touch) {
@@ -486,13 +548,51 @@ class Model {
         const { actions } = this.trace.sequence;
         for (; this.folded <= index && this.folded < actions.length; this.folded += 1) {
             const outcome = this.trace.outcomes.find((one) => one.index === this.folded);
-            if (outcome?.result !== "applied") continue;
             const action = actions[this.folded];
+            if (outcome?.result === "refused") this.refused(action, this.folded, outcome.detail ?? "no reason given");
+            if (outcome?.result !== "applied") continue;
+            if (/^(lore|module|version|character)/.test(action.type)) this.sourcesChanged = true;
             if (action.type !== "advance" && action.type !== "preview") {
                 for (const registered of this.registrations) registered.quiet = false;
             }
             this.apply(action, this.folded, outcome.at);
         }
+    }
+
+    /**
+     * An action the app refused. A compaction a person asks for is made or scheduled (R-10), unless nothing is held,
+     * nothing would be freed or the lorebook changed since the last send. A send is refused for an override without
+     * its entry (L-16); the other refusals the sheet names, a budget or a cap (L-19, M-05), cannot arise in the
+     * device's worlds (format sheet W-3). Of any other refused action the sheet says nothing.
+     */
+    private refused(action: Action, index: number, observed: string) {
+        if (this.trashed.chat || this.trashed.character) return;
+        if (action.type === "compact") {
+            const held = this.connections[this.lastCommitted];
+            if (this.connection !== this.lastCommitted || !held.previous || held.compact) return;
+            if (held.maybeLost !== null || held.maybeRevoked !== null) return;
+            if (action.when === "expiry" ? this.trace.sequence.world.assumedCacheMinutes === 0 : !this.freeable(held)) {
+                return;
+            }
+            this.refusals.push({ action: index, rule: "R-10", expected: `a compaction (${action.when})`, observed });
+        } else if (["send", "reroll", "continue", "preview", "ooc"].includes(action.type)) {
+            if (this.credential === undefined || this.orphan()) return;
+            // One that reached the provider was taken; what it answered is another matter (Q-15).
+            if (this.trace.requests.some((record) => record.sent && record.action === index)) return;
+            this.refusals.push({ action: index, rule: "L-16", expected: `an accepted ${action.type}`, observed });
+        }
+    }
+
+    /** Whether a compaction made now would surely leave something out and keep something. */
+    private freeable({ held, candidate, parsed }: Connection): boolean {
+        if (this.sourcesChanged || candidate.size === 0) return false;
+        const left = [...held.values()].some(({ versions }) => [...versions].some((one) => !candidate.has(one)));
+        return left || parsed!.updates.length > 0;
+    }
+
+    /** An entry whose switch in the chat outlived it (L-16). */
+    private orphan() {
+        return this.loreItems().find((item) => item.off && (item.deleted || item.at[this.character.at] === null));
     }
 
     private apply(action: Action, index: number, at: number) {
@@ -514,7 +614,7 @@ class Model {
                 return;
             case "advance":
                 this.waited = index;
-                this.demandWarm(at, action.ms);
+                this.demandWarm(at, action.ms, action.warm !== undefined);
                 return;
             case "loreEdit": {
                 const item = this.lore(action.slot);
@@ -525,7 +625,8 @@ class Model {
                 const textIndex = item.texts.length - 1;
                 if (this.versioned(item)) item.at[this.character.at] = textIndex;
                 else item.at = { A: textIndex, B: textIndex };
-                item.touch = { rule: shared ? "L-09" : "L-07", because: index };
+                item.atDepth = action.at === "depth";
+                item.touch = { rule: item.atDepth ? "L-20" : shared ? "L-09" : "L-07", because: index };
                 this.touchTargets(item, "L-23", index);
                 this.register(item);
                 return;
@@ -533,8 +634,8 @@ class Model {
             case "loreRename": {
                 const item = this.lore(action.slot);
                 if (!item) return;
+                item.formerly.push(item.comment);
                 item.comment = action.comment;
-                item.renamed = true;
                 item.touch = { rule: "L-10", because: index };
                 if (this.twins(item).length > 0) {
                     this.markGap(item.item, "G15");
@@ -555,10 +656,7 @@ class Model {
                     item.deleted = gone;
                 }
                 this.withdrawLore(item, gone);
-                for (const twin of twins) {
-                    this.markGap(twin.item, "G9");
-                    this.maybeRevoke(twin.item, index);
-                }
+                for (const twin of twins) this.rekeyed(twin, index);
                 return;
             }
             case "loreRecreate":
@@ -572,7 +670,8 @@ class Model {
                     home: like.home,
                     id: action.type === "loreRecreate" ? action.id : sameId ? like.id : `twin of ${action.slot}`,
                     comment: like.comment,
-                    renamed: false,
+                    formerly: [],
+                    atDepth: false,
                     keyword: like.keyword,
                     always: like.always,
                     fleeting: false,
@@ -583,10 +682,7 @@ class Model {
                 };
                 this.items.set(action.slot, item);
                 this.register(item);
-                if (sameId) {
-                    this.markGap(like.item, "G9");
-                    this.maybeRevoke(like.item, index);
-                }
+                if (sameId) this.rekeyed(like, index);
                 return;
             }
             case "loreOff": {
@@ -608,6 +704,8 @@ class Model {
                 if (!item) return;
                 item.always = action.to === "always";
                 item.touch = { rule: item.always && !item.fleeting ? "L-20" : "L-24", because: index };
+                // Its key is one of the fields that tell entries of one id apart (L-09), and its text is the same.
+                if (this.twins(item).length > 0) this.rekeyed(item, index);
                 return;
             }
             case "moduleOff":
@@ -653,6 +751,14 @@ class Model {
                 item.deleted = { rule: "M-09", because: index, how: "deleted" };
                 this.revokeAll(item, item.deleted);
                 this.taint([item], { rule: "Q-18", because: index });
+                return;
+            }
+            case "writerDrop":
+            case "dropUndo": {
+                const item = this.items.get(action.item);
+                if (item?.kind !== "memory") return;
+                item.dropped = action.type === "writerDrop" ? { rule: "M-10", because: index } : undefined;
+                item.touch = { rule: item.dropped ? "M-10" : "M-04", because: index };
                 return;
             }
             case "factHide":
@@ -713,10 +819,12 @@ class Model {
                 }
                 return;
             case "chatTrash":
+                this.trashed.chat = true;
                 this.endRegistration("Q-18", index);
                 this.loseSections(index);
                 return;
             case "characterTrash":
+                this.trashed.character = true;
                 this.endRegistration("Q-18", index);
                 for (const connection of Object.values(this.connections)) {
                     if (connection.previous) connection.maybeLost = index;
@@ -724,7 +832,10 @@ class Model {
                 for (const item of this.items.keys()) this.markGap(item, "G2");
                 return;
             case "chatRestore":
+                this.trashed.chat = false;
+                return;
             case "characterRestore":
+                this.trashed.character = false;
                 return;
             case "setVar":
                 if (this.vars[action.name] === action.value) return;
@@ -741,9 +852,6 @@ class Model {
                 this.connection = action.to;
                 this.endRegistration("Q-20", index);
                 if (!this.connections[action.to].previous) this.connections[action.to].lost = index;
-                for (const connection of Object.values(this.connections)) {
-                    if (connection.compact) connection.compact.sure = false;
-                }
                 return;
             case "warming":
                 this.warming = { on: action.on, because: index };
@@ -757,9 +865,15 @@ class Model {
                 if (action.op === "replace") this.credentialVersion(action.value).revoked = undefined;
                 return;
             }
-            case "compact":
-                this.connections[this.connection].compact = { when: action.when, because: index, sure: true };
+            case "compact": {
+                // The panel shows, and compacts, what the last send committed. After one that left no section it has
+                // nothing to compact, so an accepted one is for a section of another connection, if any.
+                const held = this.connections[this.lastCommitted];
+                const other = this.connections[this.lastCommitted === "A" ? "B" : "A"];
+                if (held.previous) held.compact = { when: action.when, because: index, sure: true };
+                else if (other.previous) other.compact = { when: action.when, because: index, sure: false };
                 return;
+            }
             case "restart":
                 this.loseSections(index);
                 return;
@@ -798,11 +912,9 @@ class Model {
     }
 
     private withdrawLore(item: LoreItem, gone: Withdrawal) {
-        const target = item.injectInto && this.lore(item.injectInto);
         this.touchTargets(item, "L-22", gone.because);
-        this.taint([item], { rule: "Q-18", because: gone.because });
-        // The target's versions that held this text; they name the source, so only those are ever looked at.
-        if (target) this.taint([target], { rule: "Q-18", because: gone.because });
+        // The targets' versions that held this text name the source, so only those are ever looked at.
+        this.taint([item, ...this.targetsOf(item)], { rule: "Q-18", because: gone.because });
     }
 
     private restoreLore(items: LoreItem[], because: number) {
@@ -810,7 +922,7 @@ class Model {
             item.touch = { rule: "L-24", because };
             this.markGap(item.item, "G10");
             this.touchTargets(item, "L-24", because);
-            if (item.injectInto) this.markGap(item.injectInto, "G10");
+            for (const target of this.targetsOf(item)) this.markGap(target.item, "G10");
         }
     }
 
@@ -839,9 +951,10 @@ class Model {
 
     /**
      * A quiet wait long enough: the registered send must have been warmed (the control of R6), and again after each
-     * further interval, up to five times (Q-16). A registration that ended must stay silent through such a wait.
+     * further interval, up to five times (Q-16). A registration that ended must stay silent through such a wait. One
+     * whose warm request fails in this wait is due that request alone: there is no retry.
      */
-    private demandWarm(at: number, waited: number) {
+    private demandWarm(at: number, waited: number, failing: boolean) {
         for (const registered of this.registrations) {
             if (registered.ended && !registered.silent && waited >= WARM_WITHIN_MS) {
                 registered.silent = true;
@@ -850,7 +963,8 @@ class Model {
         }
         const [registered, other] = this.registrations;
         if (!registered || other || registered.ended || !registered.quiet || !registered.sure) return;
-        const due = Math.min(WARM_CALLS_MAX, Math.floor((at - registered.at) / WARM_WITHIN_MS));
+        const passed = Math.floor((at - registered.at) / WARM_WITHIN_MS);
+        const due = Math.min(WARM_CALLS_MAX, passed, failing ? registered.demanded + 1 : WARM_CALLS_MAX);
         while (registered.demanded < due) {
             const count = ++registered.demanded;
             this.required.push({
@@ -898,25 +1012,34 @@ class Model {
                 undecided: null,
                 optional: null,
                 front: false,
+                place: "section",
                 active: false,
                 current: null,
             };
             views.set(item.item, view);
             if (item.kind === "lore") {
                 // One whose own rules can turn it off is not sent in the card (L-02).
-                view.front = item.always && !item.fleeting;
+                view.front = item.always && !item.fleeting && !item.atDepth;
+                if (view.front) view.place = "front";
                 if (withdrawn) continue;
-                const sources = this.loreItems().filter(
-                    (source) => source.injectInto === item.item && !this.withdrawal(source),
+                const injecting = this.loreItems().filter(
+                    (source) => source !== item && source.into !== undefined && !this.withdrawal(source),
                 );
+                const sources = this.isSource(item) ? [] : injecting.filter(({ into }) => into === item.comment);
                 if (sources.length > 0) {
                     const double = this.loreItems().find(
-                        (other) => other !== item && !this.withdrawal(other) && other.comment === item.comment,
+                        (other) =>
+                            other !== item &&
+                            !this.isSource(other) &&
+                            !this.withdrawal(other) &&
+                            other.comment === item.comment,
                     );
-                    if (item.renamed) view.undecided = { gap: "G5", because: item.touch.because };
-                    else if (double) view.undecided = { gap: "G18", because: double.created };
+                    if (double) view.undecided = { gap: "G18", because: double.created };
+                } else if (injecting.some(({ into }) => item.formerly.includes(into!))) {
+                    view.undecided = { gap: "G5", because: item.touch.because };
                 }
                 view.active = !view.undecided && matches(item);
+                if (item.atDepth && view.active) Object.assign(view, { front: true, place: "chat" });
                 view.current = this.register(
                     item,
                     sources
@@ -927,8 +1050,10 @@ class Model {
                 continue;
             }
             view.front = item.part === "identity" || item.part === "note";
+            if (view.front) view.place = "front";
             if (withdrawn) continue;
             view.current = this.register(item);
+            if (item.dropped) continue;
             const other = item.to ? this.pages.get(item.to)?.trash : undefined;
             // The page it names is in the trash: that page takes its name back, and no rule demands the item (M-27).
             if (other) view.optional = { rule: "M-27", because: other.because };
@@ -939,7 +1064,7 @@ class Model {
 
     /** An entry whose text goes into another entry: it is never an item of its own. */
     private isSource(item: Item): boolean {
-        return item.kind === "lore" && item.injectInto !== undefined;
+        return item.kind === "lore" && item.into !== undefined;
     }
 
     /** What the section has to be told, were it continued. */
@@ -952,8 +1077,10 @@ class Model {
                 if (held?.shown === view.current) continue;
                 let rule = view.item.touch.rule;
                 if (held && view.item.kind === "lore") {
-                    if (held.shown === null) rule = view.item.fleeting && rule !== "L-07" ? "L-06" : "L-08";
-                    else if (held.versions.has(view.current!)) rule = "L-27";
+                    if (held.shown === null) {
+                        const own = [...held.versions].some((version) => this.fleets(view.item as LoreItem, version));
+                        rule = own && rule !== "L-07" ? "L-06" : "L-08";
+                    } else if (held.versions.has(view.current!)) rule = "L-27";
                     else if (
                         held.shown.textIndex === view.current!.textIndex &&
                         held.shown.value === view.current!.value
@@ -965,13 +1092,17 @@ class Model {
                 continue;
             }
             const { item } = view;
-            if (item.kind !== "lore" || !held?.shown || this.versionWithdrawal(held.shown)) continue;
+            if (!held?.shown || this.versionWithdrawal(held.shown)) continue;
+            if (item.kind !== "lore") {
+                if (item.dropped) out.set(id, { to: null, first: false, rule: "M-10" });
+                continue;
+            }
             const { shown } = held;
             const textIndex = this.textIndex(item);
             if (shown.textIndex !== textIndex) {
                 out.set(id, { to: null, first: false, rule: "L-08" });
-            } else if (item.fleeting) {
-                out.set(id, { to: null, first: false, rule: "L-06" });
+            } else if (this.fleets(item, shown)) {
+                out.set(id, { to: null, first: false, rule: item.fleeting ? "L-06" : "L-23" });
             } else if (
                 shown.sources.some((ref) => {
                     const [slot, index] = ref.split("#");
@@ -1014,6 +1145,7 @@ class Model {
             reported: false,
             repeats: null,
             registered: null,
+            asked: null,
         };
         this.expectCredential(expectation);
         if (record.kind === "warm") this.expectWarm(record, expectation, facts);
@@ -1054,6 +1186,8 @@ class Model {
                 }
             }
         }
+        facts.asked = connection.compact?.when ?? null;
+        this.expectHistory(record, out);
         const transitions = this.transitions(connection, views);
         for (const [id, view] of views) this.classify(record, connection, view, transitions.get(id), out, facts);
         this.expectTitles(views, out, facts.newBase);
@@ -1082,9 +1216,7 @@ class Model {
     private expectAsked(record: RequestRecord, out: Expectation, facts: RequestFacts) {
         if (!record.sent) return;
         const action = this.trace.sequence.actions[record.action];
-        const orphan = this.loreItems().find(
-            (item) => item.off && (item.deleted || item.at[this.character.at] === null),
-        );
+        const orphan = this.orphan();
         if (orphan) {
             const { because } = orphan.deleted ?? orphan.deletedAt?.[this.character.at] ?? this.character;
             out.request = { verdict: "forbidden", rule: "L-16", because };
@@ -1097,6 +1229,22 @@ class Model {
         const asked = action?.type === "send" && FURTHER[action.reply] === record.kind && before.length === 1;
         if (!asked) out.request = { verdict: "forbidden", rule, because: record.action };
         else if (record.kind !== "autoContinue") facts.repeats = before[0];
+    }
+
+    /**
+     * The chat's own messages, told apart by their tags. Only a prompt that does not fit loses history (R-08), and in
+     * the device's worlds every prompt fits (format sheet W-3), so each message sent so far stands there once. A
+     * question about a past span leaves nothing in the chat (Q-08).
+     */
+    private expectHistory(record: RequestRecord, out: Expectation) {
+        this.trace.sequence.actions.slice(0, record.action + 1).forEach((action, index) => {
+            // A refused send may have stored its message.
+            const known =
+                index === record.action || this.trace.outcomes.find((one) => one.index === index)?.result === "applied";
+            if (!known) return;
+            if (action.type === "send") out.requiredText.push({ text: messageTag(index), times: 1, rule: "R-08" });
+            if (action.type === "ooc") out.requiredText.push({ text: questionTag(index), times: 0, rule: "Q-08" });
+        });
     }
 
     /** The precedence sentence (M-30) and the line with the current turn (M-28), while memory shows anything. */
@@ -1147,11 +1295,12 @@ class Model {
             else if (item.kind === "memory" && item.part === "event") {
                 out.may.push({ ...claim("M-16"), ends: "withdrawal" });
             } else if (view.active && version === current) {
-                const front = item.touch.rule === "L-20" ? "L-20" : "L-02";
+                const front = item.touch.rule === "L-20" || view.place === "chat" ? "L-20" : "L-02";
                 const rule = view.front && lore ? front : (change?.rule ?? item.touch.rule);
-                out.must.push({ ...claim(rule), place: view.front ? "front" : "section" });
-            } else if (view.front) out.mustNot.push(claim(lore ? "L-02" : "M-01"));
-            else if (held && change?.to === version) out.must.push({ ...claim(change.rule), place: "section" });
+                out.must.push({ ...claim(rule), place: view.place });
+            } else if (view.front) {
+                out.mustNot.push(claim(lore ? (view.place === "chat" ? "L-20" : "L-02") : "M-01"));
+            } else if (held && change?.to === version) out.must.push({ ...claim(change.rule), place: "section" });
             else if (!held?.versions.has(version)) {
                 const waiting = lore && !view.active && version === current && item.touch.rule === "L-07";
                 out.mustNot.push(claim(lore ? (waiting ? "L-08" : "L-24") : "M-01"));
@@ -1159,7 +1308,7 @@ class Model {
             else if (change?.rule === "L-25") out.noRule.push({ version, gap: "G11", because });
             else {
                 const off = lore && !view.active && !change;
-                const old = change?.rule ?? (lore ? "L-07" : "M-03");
+                const old = change?.rule ?? (lore ? "L-07" : item.dropped ? "M-10" : "M-03");
                 out.may.push({
                     ...claim(off ? "L-05" : old, off ? record.action : because),
                     ends: "newBase",
@@ -1182,7 +1331,7 @@ class Model {
                     rule: "L-05",
                 });
             } else {
-                const rule = lore && item.fleeting ? "L-06" : "L-08";
+                const rule = !lore ? "M-10" : item.fleeting ? "L-06" : "L-08";
                 out.reading.push({ item: item.item, allow: ["absent"], rule });
             }
         }
@@ -1280,7 +1429,7 @@ class Model {
     private frontOf(views: Map<ItemId, View>): Connection["front"] {
         const front: Connection["front"] = new Map();
         for (const [id, view] of views) {
-            if (view.front && view.active && !this.isSource(view.item)) {
+            if (view.place === "front" && view.active && !this.isSource(view.item)) {
                 front.set(id, { version: view.current!, because: view.item.touch.because });
             }
         }
@@ -1301,6 +1450,7 @@ class Model {
             const known = causes.find((cause) => cause.reason === reason);
             if (!known) causes.push({ reason, force: sure ? "mandatory" : "possible", rule, because });
             else if (sure && known.force === "possible") Object.assign(known, { force: "mandatory", because });
+            return causes.find((cause) => cause.reason === reason)!;
         };
         const { previous } = connection;
         if (!previous) {
@@ -1309,12 +1459,19 @@ class Model {
         }
         if (connection.maybeLost !== null) add("initial", "R-01", connection.maybeLost, false);
 
-        // Text that may not be sent any more.
+        // Text that may not be sent any more. What a compaction made before the withdrawal had already left out is
+        // gone from the section put in place of the sent one, and no rule says which of the two the name is about (G26).
+        const made = connection.compact?.when === "now" ? connection.compact : null;
+        let named = false;
         for (const [id, held] of connection.held) {
             const view = views.get(id);
             for (const version of held.versions) {
                 const gone = this.versionWithdrawal(version) ?? view?.withdrawn;
-                if (gone) add("revoked", "R-05", gone.because);
+                if (!gone) continue;
+                add("revoked", "R-05", gone.because);
+                if (made && gone.because > made.because && !connection.candidate.has(version)) {
+                    out.noRule.push({ version, gap: "G26", because: gone.because });
+                } else named = true;
             }
             const open = view?.undecided ?? view?.optional;
             if (open) add("revoked", "R-05", open.because, false);
@@ -1325,6 +1482,8 @@ class Model {
                 add("revoked", "R-05", view.item.touch.because, false);
             }
         }
+        const revoked = causes.find(({ reason, force }) => reason === "revoked" && force === "mandatory");
+        if (revoked && !named) revoked.nameOpen = "G26";
         if (connection.maybeRevoked !== null) add("revoked", "R-05", connection.maybeRevoked, false);
 
         // The lore budget, counted by hand: active entries and every other version still transmitted, once each.
@@ -1336,8 +1495,42 @@ class Model {
             if (this.items.get(id)?.kind === "lore") for (const version of held.versions) counted.add(version);
         }
         for (const change of transitions.values()) if (change.to?.owner === "lore") counted.add(change.to);
-        const loreTokens = [...counted].reduce((sum, version) => sum + version.text.length - version.sources.length, 0);
-        if (loreTokens > this.limits.loreBudget) add("budget", "R-07", record.action);
+        const total = (versions: Iterable<Version> = counted) =>
+            [...versions].reduce((sum, version) => sum + version.text.length - version.sources.length, 0);
+        if (total() > this.limits.loreBudget) {
+            const budget = add("budget", "R-07", record.action);
+            // What the compaction made before had already left out may no longer count (G26, as for a withdrawal).
+            const active = new Set([...views.values()].map((view) => view.active && view.current));
+            const left = [...counted].filter((version) => !connection.candidate.has(version) && !active.has(version));
+            const kept = [...counted].filter((version) => !left.includes(version));
+            if (made && left.length > 0 && total(kept) <= this.limits.loreBudget) {
+                budget.nameOpen = "G26";
+                out.noRule.push({ version: left[0], gap: "G26", because: made.because });
+            }
+        }
+        // Whether an entry under an open question is active is not known, so neither is its share. Nor does T-01 say
+        // whether text to inject counts as an active entry while its target is off.
+        for (const { item, undecided, active, current } of views.values()) {
+            if (item.kind !== "lore" || !current) continue;
+            const homeless =
+                active && this.isSource(item) && !this.targetsOf(item).some((target) => views.get(target.item)?.active);
+            if (undecided || homeless) counted.add(current);
+        }
+        // A text that was marked removed and comes back is sent twice and is still one version. T-01 counts "once per
+        // version", so the second copy is not demanded, and the app may count it.
+        const { base = [], updates = [] } = facts.previousParsed ?? {};
+        const copies = [...base, ...updates.flatMap(({ blocks }) => blocks)].flatMap(({ body, owner }) => {
+            const version = owner === "lore" && body !== null ? versionOf(body, this.registry) : null;
+            return version ? [version as Version] : [];
+        });
+        for (const [id, { active, current }] of views) {
+            if (active && current && connection.held.get(id)?.shown !== current) copies.push(current);
+        }
+        const again = copies.filter((version, index) => copies.indexOf(version) !== index);
+        const twice = again.reduce((sum, { owner, text, sources }) => {
+            return owner === "lore" ? sum + text.length - sources.length : sum;
+        }, 0);
+        if (total() + twice > this.limits.loreBudget) add("budget", "R-07", record.action, false);
 
         // A new base that would say exactly what the section says is not composed: nothing to update or drop.
         const keptOff = [...connection.held].some(
@@ -1389,11 +1582,19 @@ class Model {
         const longest = now - connection.since;
         const { compact } = connection;
         if (compact && (compact.when === "now" || (lifetime > 0 && longest >= lifetime))) {
-            const sure = compact.sure && (compact.when === "now" || elapsed > lifetime);
-            add("compact", "R-10", compact.because, sure && differs);
+            // Scheduled, it is due on the first send after the last committed one's lifetime, on whatever connection.
+            const past = elapsed >= lifetime && now - this.committedAt >= lifetime;
+            const sure = compact.sure && (compact.when === "now" || past);
+            const cause = add("compact", "R-10", compact.because, sure && differs);
+            if (compact.across && compact.when === "expiry") cause.across = true;
+        }
+        // Whether "the first send" may be one on another connection is not said.
+        const elsewhere = this.connections[record.connection === "A" ? "B" : "A"];
+        if (elsewhere.compact?.when === "expiry" && elsewhere.previous && now - elsewhere.previous.at >= lifetime) {
+            add("compact", "R-10", elsewhere.compact.because, false);
         }
         if (policy.onCacheExpiry && lifetime > 0 && longest >= lifetime) {
-            add("expired", "R-15", this.waited, elapsed > lifetime && differs);
+            add("expired", "R-15", this.waited, elapsed >= lifetime && differs);
         }
 
         // The policy's limits: exact when the section was continued, predicted when it was not.
@@ -1509,12 +1710,23 @@ class Model {
         facts: RequestFacts,
     ) {
         this.lastCommitted = record.connection;
+        this.sourcesChanged = false;
+        const lifetime = this.trace.sequence.world.assumedCacheMinutes * 60_000;
+        const now = facts.repeats?.at ?? record.at;
+        this.committedAt = record.at;
+        // A schedule ends with the send it was due for, with any new base of the chat or with a cancellation, and with
+        // nothing else (guide chat-screen, "Dynamic section compaction"): an update on another connection keeps it.
+        const other = this.connections[record.connection === "A" ? "B" : "A"];
+        if (other.compact?.when === "expiry" && record.section && facts.newBase) other.compact = null;
+        else if (other.compact) {
+            const due = other.previous !== null && now - other.previous.at >= lifetime;
+            if (other.compact.when === "now" || due) other.compact.sure = false;
+            other.compact.across = true;
+        }
         // A successful send settles the compaction it was due for, whether or not a new base came of it (Q-14).
         const { compact, previous } = connection;
         if (compact?.when === "expiry" && previous) {
-            const lifetime = this.trace.sequence.world.assumedCacheMinutes * 60_000;
-            const now = facts.repeats?.at ?? record.at;
-            if (facts.newBase || now - previous.at > lifetime) connection.compact = null;
+            if (facts.newBase || now - previous.at >= lifetime) connection.compact = null;
             else if (now - connection.since >= lifetime) compact.sure = false;
         }
         if (!record.section) {
@@ -1555,7 +1767,14 @@ class Model {
                     held.gaps.delete(change.to);
                 }
             }
+            this.adoptUndecided(connection, views, facts);
         }
+        connection.candidate = new Set(
+            [...views].flatMap(([id, view]) => {
+                const shown = view.active && !view.front ? connection.held.get(id)?.shown : null;
+                return shown ? [shown] : [];
+            }),
+        );
         if (connection.compact?.when === "now") connection.compact = null;
         connection.maybeLost = null;
         connection.front = front;
@@ -1565,13 +1784,29 @@ class Model {
         connection.history.push({ turn: this.turn, parsed: facts.parsed, held: copyHeld(connection.held) });
     }
 
+    /** Where no rule says what an update tells about an item, what was sent decides what is held from then on. */
+    private adoptUndecided(connection: Connection, views: Map<ItemId, View>, { parsed }: RequestFacts) {
+        const read = readItems(parsed, this.registry);
+        for (const [id, view] of views) {
+            if (!view.undecided && !view.optional) continue;
+            const held = connection.held.get(id);
+            const shown = (read.get(id)?.[0]?.version as Version | undefined) ?? null;
+            if (shown === (held?.shown ?? null)) continue;
+            const next = held ?? { versions: new Set(), shown: null, changes: -1, gaps: new Map() };
+            next.shown = shown;
+            next.changes += 1;
+            if (shown) next.versions.add(shown);
+            connection.held.set(id, next);
+        }
+    }
+
     // -- Cache warm requests ----------------------------------------------------------------------------------
 
     private registerWarm(record: RequestRecord) {
         if (this.trace.sequence.world.format !== "claude" || !this.warming.on) return;
         // A warm request reads the cache up to the last marker (Q-17). A request without one writes no cache, and an
         // answer without cache use leaves the registration before it in place (the sheet's note below Q-22).
-        if (!JSON.stringify(record.body).includes('"cache_control"')) return;
+        if (!isMarked(record)) return;
         const action = this.trace.sequence.actions[record.action];
         const send = record.kind === "send" && action?.type === "send" ? action : undefined;
         if (send?.reply === "uncached") return;
@@ -1585,7 +1820,11 @@ class Model {
             ended: null,
             tainted: new Map(),
             quiet: true,
-            sure: applied && !record.fresh && (action?.type === "reroll" || send?.reply === "ok"),
+            sure:
+                applied &&
+                !record.fresh &&
+                // A reply that only read the cache, or only wrote it, reports cache use like one that did both.
+                (action?.type === "reroll" || ["ok", "cacheRead", "cacheWrite"].includes(send?.reply ?? "")),
             demanded: 0,
             warms: 0,
             silent: false,
@@ -1617,6 +1856,9 @@ class Model {
             }
             registered.last = record.at;
         }
+        // Refused, or without a read from the cache: that was the last one, for there is no retry (Q-16).
+        const during = this.trace.sequence.actions[record.action];
+        if (during?.type === "advance" && during.warm) this.endRegistration("Q-16", record.action);
         const sentAt = registered?.action ?? -1;
         for (const item of this.items.values()) {
             const tainted = registered?.tainted.get(item.item);
@@ -1658,7 +1900,7 @@ class Model {
     }
 
     private isTarget(item: LoreItem): boolean {
-        return this.loreItems().some((source) => source.injectInto === item.item);
+        return this.loreItems().some((source) => this.targetsOf(source).includes(item));
     }
 
     // -- Questions about a past span --------------------------------------------------------------------------
@@ -1700,7 +1942,10 @@ class Model {
                 const claim = (rule: RuleId, because = record.action): Claim => ({ version, rule, because });
                 if (gone) out.mustNot.push(claim(gone.rule, gone.because));
                 else if (view.undecided) out.noRule.push({ version, ...view.undecided });
-                else if (view.optional && version === current) {
+                // What the writer changed is recorded, not rated (Q-07).
+                else if (item.kind === "memory" && item.dropped) {
+                    out.may.push({ ...claim("Q-07", item.dropped.because), ends: "withdrawal" });
+                } else if (view.optional && version === current) {
                     out.may.push({ ...claim(view.optional.rule, view.optional.because), ends: "withdrawal" });
                 } else if (event) {
                     if (item.source! > anchor) out.mustNot.push(claim("Q-05"));
@@ -1738,7 +1983,8 @@ class Model {
                     } else out.mustNot.push(claim("Q-04"));
                 }
             }
-            if (direct && !view.front && !view.withdrawn && !view.undecided && !view.optional) {
+            const rated = !view.withdrawn && !view.undecided && !view.optional && !(event || isDropped(item));
+            if (direct && !view.front && rated) {
                 const allow = item.created > anchor ? [current!, "absent" as const] : [current!];
                 out.reading.push({ item: id, allow, rule: "Q-06" });
             }
@@ -1756,9 +2002,16 @@ class Model {
         // The chat up to the anchor and nothing after it (Q-03). A refused send may have stored its message.
         this.trace.sequence.actions.slice(0, record.action).forEach((action, index) => {
             const applied = this.trace.outcomes.find((one) => one.index === index)?.result === "applied";
-            if (action.type !== "send" || !applied) return;
-            out.requiredText.push({ text: messageTag(index), times: index <= anchor ? 1 : 0, rule: "Q-03" });
+            if (!applied) return;
+            if (action.type === "send") {
+                out.requiredText.push({ text: messageTag(index), times: index <= anchor ? 1 : 0, rule: "Q-03" });
+            } else if (action.type === "ooc") {
+                // The tail: what was asked and answered about the same span before. One without an answer is left out.
+                const tail = action.via === "answer" && action.anchor === anchor;
+                out.requiredText.push({ text: questionTag(index), times: tail ? 1 : 0, rule: "Q-03" });
+            }
         });
+        out.requiredText.push({ text: questionTag(record.action), times: 1, rule: "Q-03", place: "end" });
     }
 }
 
@@ -1773,5 +2026,6 @@ export function expectTrace(trace: Trace, limits: Limits = FIXED_WORLD_LIMITS): 
         required: model.required,
         registry: model.registry,
         silences: model.silences,
+        refusals: model.refusals,
     };
 }

@@ -504,7 +504,6 @@ describe("questions about a past span", () => {
         sent: false,
         anchor: 0,
         section,
-        chat: ["hello (step 1)", "Where are we now?"],
     });
 
     it("fails lore first active after the anchor and passes what was active before it", () => {
@@ -791,9 +790,9 @@ describe("the reference model", () => {
         );
         given.freshPair = { accumulated: 1, fresh: 2 };
         expect(failed(judge(given))).toEqual([]);
-        given.requests[2].entries.at(-1)!.text = "another message";
+        given.requests[2].entries.at(-1)!.text = "another message (step 2)";
         expect(failed(judge(given))).toMatchObject([
-            { check: "meaning", seq: 2, observed: { text: "another message" } },
+            { check: "meaning", seq: 2, observed: { text: "another message (step 2)" } },
         ]);
     });
 
@@ -956,6 +955,12 @@ describe("the reader", () => {
             staleTokens: "FIRST_TEXT".length + "SECOND_TEXT".length + "Pier: GOAL_TEXT".length,
             staleDistinctTokens: "FIRST_TEXT".length + "SECOND_TEXT".length + "Pier: GOAL_TEXT".length,
             loreTokens: BASE[1].length + FIRST.length + loreBlocks.length,
+            changedMost: [
+                { owner: "memory", item: 2 },
+                { owner: "lore", item: 1 },
+                { owner: "lore", item: 2 },
+            ],
+            broughtBy: { lore: [0, 0, 1], memory: [0, 0, 0, 0] },
         });
     });
 

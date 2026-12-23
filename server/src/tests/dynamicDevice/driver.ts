@@ -11,7 +11,9 @@ import type { ContextReport } from "../../../../shared/contextReport.ts";
 import type { loreBook } from "../../../../shared/database.ts";
 import type { GenerationPreviewResult } from "../../../../shared/jobs.ts";
 import { LLMFormat } from "../../../../shared/llm.ts";
+import type { MemoryPage } from "../../../../shared/structuredMemory.ts";
 import { messageSourceHash } from "../../data/memoryStore.ts";
+import { changeEntry, type PageChanges } from "../../prompt/memory/structured/pages.ts";
 import { memoryRecords, writeMemory } from "../memoryFixtures.ts";
 import * as harness from "../promptRunnerHarness.ts";
 import {
@@ -30,18 +32,21 @@ import {
     single,
 } from "../promptRunnerHarness.ts";
 import {
+    abandonJobs,
     asOoc,
     type Collecting,
     createRecorder,
     DeviceError,
     installObserver,
+    isAbandoned,
     isWarm,
     labelRequests,
+    type Recorder,
     renewObserver,
     settleWarmRequests,
     stampFetch,
 } from "./recorder.ts";
-import { messageTag } from "./reader.ts";
+import { messageTag, questionTag } from "./reader.ts";
 import type {
     Action,
     ActionType,
@@ -53,8 +58,10 @@ import type {
     RecordSeed,
     ReplyScript,
     RequestRecord,
+    RunOptions,
     RunSequence,
     Sequence,
+    WarmAnswer,
 } from "./types.ts";
 
 /** The character of the last sequence, for a fixed case that goes on by itself after it. */
@@ -64,13 +71,16 @@ export { DeviceError } from "./recorder.ts";
 
 /** Where the first sequence starts. Time only moves forward, ten minutes from each sequence to the next. */
 export const DEVICE_START = Date.UTC(2030, 0, 1);
-/** What the chat says, before the message's own tag, when a send names no keyword, what the provider answers, and what an OOC question asks. */
+/** What the chat says, before the message's own tag, when a send names no keyword, and what an OOC question asks. */
 export const QUIET = "quiet";
-export const REPLY = "Reply.";
+/** What the provider answers to the n-th request of a sequence: a rerolled reply is another text. */
+const replyText = (n: number) => `Reply ${n}.`;
 export const QUESTION = "Where are we now?";
 const TICK = 20_000;
 const MINUTE = 60_000;
-const REAL_WAIT = 20_000;
+const REAL_WAIT = 30_000;
+/** How long, in real time, what a failed sequence left running may take to end. */
+const RECOVERY_WAIT = 20_000;
 const CONNECTION_B = "device-connection-b";
 const CREDENTIAL = "device-key";
 const MODULE = "device-module";
@@ -204,11 +214,13 @@ type Lore = {
     comment: string;
     live: boolean;
     off: boolean;
+    /** The text carries `@@depth 0`. */
+    atDepth?: boolean;
     /** The entry's keyword while a person has it always active. */
     keyword?: string;
 };
 type Page = { id: string; live: boolean };
-type Memory = { page: PageSlot; part: RecordSeed["part"]; id?: string; live: boolean };
+type Memory = { page: PageSlot; part: RecordSeed["part"]; label?: string; id?: string; live: boolean };
 
 const providerOrigin = () => new URL(harness.providerUrl).origin;
 const connectionUrl = (which: "A" | "B") =>
@@ -222,14 +234,28 @@ async function setKey(value: string) {
         ? api(path, { method: "PUT", body: JSON.stringify({ value, baseRevision }) })
         : api(`${path}?baseRevision=${encodeURIComponent(baseRevision)}`, { method: "DELETE" });
 }
-const selectConnection = (which: "A" | "B") => {
-    const slot = { profileId: which === "A" ? profileId : CONNECTION_B };
-    return patchPreset("modelPresets", modelPresetId, { mainSlot: slot, subSlot: slot });
+const selectConnection = (which: "A" | "B", auxiliaryStays = false) => {
+    const slot = (id: "A" | "B") => ({ profileId: id === "A" ? profileId : CONNECTION_B });
+    const subSlot = slot(auxiliaryStays ? "A" : which);
+    return patchPreset("modelPresets", modelPresetId, { mainSlot: slot(which), subSlot });
 };
+/** Every marker a sequence can put into a request. */
+const markersOf = (sequence: Sequence) => new Set(JSON.stringify(sequence).match(/Mk[0-9a-z]{4}x/g) ?? []);
+
+/** Requests that commit no section of the chat. */
+const NO_ROUND: ReadonlySet<string> = new Set(["warm", "ooc", "memoryWriter", "translation"]);
+
+/** A test that ran out of time goes on by itself while the next one runs: its sequence has to end there. */
+class SupersededError extends DeviceError {
+    constructor() {
+        super("another sequence was started before this one ended");
+        this.name = "SupersededError";
+    }
+}
 
 class Run {
     private readonly front = new Set<string>();
-    private readonly recorder = createRecorder(this.front, connectionOf);
+    private readonly recorder: Recorder;
     private readonly lore = new Map<LoreSlot, Lore>();
     private readonly pages = new Map<PageSlot, Page>();
     private readonly memory = new Map<ItemId, Memory>();
@@ -250,6 +276,11 @@ class Run {
     /** A variable was set after the last send: a second reroll restores the value from before the reply. */
     private variableSet = false;
     private script: ReplyScript = "ok";
+    private warmAnswer: WarmAnswer | undefined;
+    /** Replies the provider has given, warm requests left out. */
+    private replied = 0;
+    /** Another sequence was started before this one ended: it may do nothing more. */
+    superseded = false;
     /** Virtual time the next first answer takes. */
     private takesMs = 0;
     /** The request whose report each stored reply holds. A reroll keeps the reply's id. */
@@ -257,9 +288,12 @@ class Run {
     private answers = 0;
 
     private readonly sequence: Sequence;
+    private readonly jobLimitMs: number;
 
-    constructor(sequence: Sequence) {
+    constructor(sequence: Sequence, { jobLimitMs = REAL_WAIT }: RunOptions) {
         this.sequence = sequence;
+        this.jobLimitMs = jobLimitMs;
+        this.recorder = createRecorder(this.front, connectionOf, markersOf(sequence));
         const { world, actions } = sequence;
         this.uses = (script) => actions.some((action) => action.type === "send" && action.reply === script);
         this.claude = world.format === "claude";
@@ -393,10 +427,14 @@ class Run {
         this.lore.set(seed.slot, { seed, text: seed.text, comment: seed.comment, live: true, off: false });
         if (seed.activation === "always") this.front.add(seed.marker);
     }
-    private content({ seed, text }: Lore): string {
+    private content({ seed, text, atDepth }: Lore): string {
         const target = seed.injectInto && this.lore.get(seed.injectInto);
-        if (target) return `@@inject_lore ${target.seed.comment}\n${text}`;
-        return seed.fleeting ? `@@activate_only_after 1\n${text}` : text;
+        const rules = [
+            ...(target ? [`@@inject_lore ${target.seed.comment}`] : []),
+            ...(seed.fleeting ? ["@@activate_only_after 1"] : []),
+            ...(atDepth ? ["@@depth 0"] : []),
+        ];
+        return [...rules, text].join("\n");
     }
     private entry(lore: Lore): loreBook {
         const { id, activation } = lore.seed;
@@ -568,7 +606,7 @@ class Run {
 
     // Memory
 
-    private async memoryRoute(route: "edits" | "page-tools", body: Record<string, unknown>) {
+    private async memoryRoute(route: "edits" | "page-tools" | "revert", body: Record<string, unknown>) {
         const url = `/api/memory/structured/${this.characterId}/k`;
         const { revision } = (await api(url)).body ?? {};
         return api(`${url}/${route}`, { method: "POST", body: JSON.stringify({ revision, ...body }) });
@@ -576,8 +614,8 @@ class Run {
     private edit(edit: Record<string, unknown>) {
         return this.memoryRoute("edits", { edit });
     }
-    private remember(page: PageSlot, { item, part, marker }: RecordSeed, id?: string) {
-        this.memory.set(item, { page, part, live: true, ...(id ? { id } : {}) });
+    private remember(page: PageSlot, { item, part, marker, label }: RecordSeed, id?: string) {
+        this.memory.set(item, { page, part, label, live: true, ...(id ? { id } : {}) });
         if (part === "identity" || part === "note") this.front.add(marker);
     }
     private headingOf(part: RecordSeed["part"]) {
@@ -646,6 +684,48 @@ class Run {
         if (!record?.live || record.part !== "fact") return skipped(`${item} is not a fact`);
         return answered(await this.edit({ kind: "factSuppress", factId: record.id, suppressed }));
     }
+    private storedPage(pageId: string): MemoryPage {
+        const stored = harness.runnerStore.memory.readRecord(this.characterId, "k", "pages", pageId);
+        if (!stored) throw new DeviceError(`page ${pageId} is not stored`);
+        return stored.data as MemoryPage;
+    }
+    /** The writer's removal of a list entry, made with its own page function: the device runs no writer. */
+    private writerDrop(item: ItemId): Step {
+        const record = this.memory.get(item);
+        const page = record && this.pages.get(record.page);
+        if (!record?.live || !page?.live) return skipped(`${item} is not on a live page`);
+        if (record.part !== "goal" && record.part !== "condition") return skipped(`${item} is no list entry`);
+        const slot = record.part === "goal" ? "goals" : "condition";
+        const target = { slot, label: record.label ?? "" } as MemoryPage["entries"] extends (infer E)[] | undefined
+            ? E
+            : never;
+        const changes: PageChanges = new Map();
+        let ids = 0;
+        const stamp = {
+            eventId: "drop",
+            sources: [],
+            at: Date.now(),
+            newId: () => `${item}-drop-${Date.now()}-${++ids}`,
+        };
+        changeEntry(changes, this.storedPage(page.id), { target, text: null, kind: "delete" }, stamp);
+        const pages = [...changes.values()].map((change) => change.page);
+        if (pages.length === 0) throw new DeviceError(`the writer's removal of ${item} changed nothing`);
+        writeMemory(harness.runnerStore, this.characterId, "k", { pages });
+        record.live = false;
+        return { result: "applied", detail: "seeded state" };
+    }
+    private async dropUndo(item: ItemId): Promise<Step> {
+        const record = this.memory.get(item);
+        const page = record && this.pages.get(record.page);
+        if (!record || record.live || !page?.live) return skipped(`${item} was not dropped from a live page`);
+        const drop = this.storedPage(page.id).history.findLast(({ id }) => id.startsWith(`${item}-drop-`));
+        if (!drop) return skipped(`the writer did not drop ${item}`);
+        const step = answered(await this.memoryRoute("revert", { pageId: page.id, historyId: drop.id }));
+        if (step.result !== "applied") return step;
+        record.live = true;
+        record.id = this.storedPage(page.id).entries?.find(({ label }) => label === record.label)?.id;
+        return step;
+    }
     private async pageTool(slot: PageSlot, kind: "rename" | "trash" | "untrash", title?: string): Promise<Step> {
         const page = this.pages.get(slot);
         if (!page || page.live === (kind === "untrash")) return skipped(`${slot} cannot take ${kind}`);
@@ -659,6 +739,7 @@ class Run {
 
     /** The provider's answers: a warm request always reads the cache, a scripted send follows its script. */
     private readonly respond = (record: harness.ProviderRecord): ProviderAnswer => {
+        if (isAbandoned(record)) return { status: 500, json: { error: { message: "abandoned" } } };
         // Without a marker a provider keeps nothing, so the answer reports no cache use.
         const cached = JSON.stringify(record.body).includes('"cache_control"');
         const text = (content: string): ProviderAnswer =>
@@ -667,7 +748,12 @@ class Run {
                 : this.claude
                   ? claudeAnswer(content, cached ? undefined : { input_tokens: 5, output_tokens: 3 })
                   : { json: { choices: [{ message: { role: "assistant", content } }] } };
-        if (isWarm(record)) return text(REPLY);
+        if (isWarm(record)) {
+            if (this.warmAnswer === "refused") return { status: 500, json: { error: { message: "no" } } };
+            if (this.warmAnswer === "unproductive") return claudeAnswer("Warm.", { input_tokens: 5, output_tokens: 3 });
+            return text("Warm.");
+        }
+        const REPLY = replyText(++this.replied);
         const first = this.answers++ === 0;
         if (first && this.takesMs > 0) vi.setSystemTime(Date.now() + this.takesMs);
         if (!first) return text(this.script === "unpunctuated" ? " ending at last." : REPLY);
@@ -677,6 +763,17 @@ class Run {
             case "uncached":
                 if (!this.claude) return text(REPLY);
                 return claudeAnswer(REPLY, { input_tokens: 5, output_tokens: 3 });
+            case "cacheRead":
+            case "cacheWrite": {
+                if (!this.claude || !cached) return text(REPLY);
+                const read = this.script === "cacheRead";
+                return claudeAnswer(REPLY, {
+                    input_tokens: 5,
+                    output_tokens: 3,
+                    cache_creation_input_tokens: read ? 0 : 128,
+                    cache_read_input_tokens: read ? 64 : 0,
+                });
+            }
             case "unpunctuated":
                 return text("The door creaked open without");
             case "rejected":
@@ -699,13 +796,18 @@ class Run {
 
     private async job(kind: string, extra: Record<string, unknown>) {
         await this.readRevision();
-        const options = { realFallbackMs: REAL_WAIT, chatRevision: this.chatRevision };
+        const options = { realFallbackMs: this.jobLimitMs, chatRevision: this.chatRevision };
         const { status, body, terminal } = await job(kind, this.characterId, extra, options);
         if (status !== 200) return { step: answered({ status, body }) };
-        if (!terminal) throw new DeviceError(`a ${kind} job never ended`);
-        if (terminal.type === "error") return { step: refused(`${terminal.status} ${terminal.message}`) };
-        if (terminal.stopped) return { step: refused("the job ended without a send") };
-        return { step: applied, terminal };
+        const { jobId } = body as { jobId: string };
+        if (!terminal) {
+            abandonJobs(jobId);
+            const asked = harness.requests.filter((record) => JSON.stringify(record.headers).includes(jobId)).length;
+            throw new DeviceError(`a ${kind} job never ended`, { providerRequests: asked });
+        }
+        if (terminal.type === "error") return { step: refused(`${terminal.status} ${terminal.message}`), jobId };
+        if (terminal.stopped) return { step: refused("the job ended without a send"), jobId };
+        return { step: applied, terminal, jobId };
     }
     /** Runs one sending job, records its requests, and gives the last one the report stored with the reply. */
     private async send(
@@ -717,9 +819,9 @@ class Run {
         this.script = script;
         this.answers = 0;
         this.takesMs = takesMs;
-        const { step, terminal } = await this.job(collecting.kind, extra);
+        const { step, terminal, jobId } = await this.job(collecting.kind, extra);
         this.takesMs = 0;
-        const own = this.recorder.collect(collecting);
+        const own = this.recorder.collect({ ...collecting, jobId });
         const last = own.at(-1);
         if (!terminal) return { step };
         if (!last) throw new DeviceError(`a ${collecting.kind} ended well without a request`, terminal);
@@ -758,8 +860,10 @@ class Run {
     private async ooc({ anchor, via }: Extract<Action, { type: "ooc" }>, action: number): Promise<Step> {
         const anchorMessageId = this.replies.get(anchor);
         if (!anchorMessageId) return skipped(`action ${anchor} left no reply`);
-        const id = `q${action}`;
-        const exchange = { id, segment: "device", anchorMessageId, question: QUESTION, time: Date.now() };
+        // Exchanges of one moment are ordered by their ids. Each segment has one anchor, as the panel makes them.
+        const id = `q${String(action).padStart(4, "0")}`;
+        const question = `${QUESTION} ${questionTag(action)}`;
+        const exchange = { id, segment: `device-${anchor}`, anchorMessageId, question, time: Date.now() };
         const asked = await this.chatMeta({ merge: { oocLog: { [id]: exchange } } });
         if (asked.result !== "applied") return asked;
         if (via === "preview") return this.preview({ action, kind: "oocPreview", anchor }, { oocExchangeId: id });
@@ -806,15 +910,23 @@ class Run {
         const own = this.recorder.collect({ action, kind: "ooc", anchor });
         if (status !== 200) return refused(`HTTP ${status} ${text.slice(0, 200)}`);
         if (!own.length) throw new DeviceError("an OOC answer made no request", text.slice(0, 500));
-        return applied;
+        // The panel stores the answer it read, so a later question of the segment follows it.
+        const answer = replyText(this.replied);
+        return this.chatMeta({ merge: { oocLog: { [id]: { ...exchange, answer } } } });
     }
+    /** Reads the compaction preview and confirms it. */
     private async compact(when: "now" | "expiry"): Promise<Step> {
         const url = `${DYNAMIC_COMPACTION_PATH}/${this.characterId}/k`;
         const read = await api(url);
         if (read.status !== 200) return answered(read);
         const preview = read.body as DynamicCompactionPreview;
         // The figures are those of the last committed send, so they stand with its request.
-        const described = this.recorder.records.findLast(({ sent, report, kind }) => sent && report && kind !== "ooc");
+        const described = this.recorder.records.findLast(
+            ({ sent, kind, action }) =>
+                sent &&
+                !NO_ROUND.has(kind) &&
+                this.outcomes.some((one) => one.index === action && one.result === "applied"),
+        );
         if (described) described.preview = preview;
         if (!preview.held) return refused("none");
         const body = { characterId: this.characterId, chatId: "k", stamp: preview.stamp, when };
@@ -854,6 +966,7 @@ class Run {
     }
 
     private async perform(action: Action, index: number): Promise<Step> {
+        if (this.superseded) throw new SupersededError();
         switch (action.type) {
             case "send": {
                 const words = action.keywords.flatMap((slot) => {
@@ -886,16 +999,19 @@ class Run {
             case "ooc":
                 return this.ooc(action, index);
             case "advance":
+                this.warmAnswer = action.warm;
                 await moveClock(action.ms);
+                this.warmAnswer = undefined;
                 return applied;
             case "loreEdit": {
                 const lore = this.editable(action.slot);
                 if ("result" in lore) return lore;
-                const next = { ...lore, text: action.text };
+                const next = { ...lore, text: action.text, atDepth: action.at === "depth" };
                 const step = await this.writeLore(lore, (stored) => [{ ...stored, content: this.content(next) }]);
                 if (step.result === "applied") {
                     lore.text = action.text;
-                    if (lore.seed.activation === "always") this.front.add(action.marker);
+                    lore.atDepth = next.atDepth;
+                    if (lore.seed.activation === "always" && !next.atDepth) this.front.add(action.marker);
                 }
                 return step;
             }
@@ -976,7 +1092,7 @@ class Run {
                 return this.chatMeta({ merge: { scriptstate: { [`$${action.name}`]: action.value } } });
             case "connection":
                 if (this.connection === action.to) return skipped(`the connection is already ${action.to}`);
-                await selectConnection(action.to);
+                await selectConnection(action.to, this.sequence.world.auxiliaryStays);
                 this.connection = action.to;
                 return applied;
             case "warming":
@@ -990,6 +1106,10 @@ class Run {
                 return this.restart();
             case "seedEvent":
                 return this.seedEvent(action);
+            case "writerDrop":
+                return this.writerDrop(action.item);
+            case "dropUndo":
+                return this.dropUndo(action.item);
         }
     }
 
@@ -1046,17 +1166,61 @@ async function endSequence() {
 }
 
 /**
+ * After a device error: gives up every job made so far and boots a new server, so that nothing the failed sequence
+ * left running reaches the next one. A job's time to end is on the fake clock, which moves on meanwhile.
+ */
+async function recover() {
+    abandonJobs();
+    providerState.respond = () => ({ status: 500, json: { error: { message: "abandoned" } } });
+    let state: "open" | "done" | "failed" = "open";
+    let reason: unknown;
+    const ended = freshServer().then(
+        () => (state = "done"),
+        (error) => {
+            state = "failed";
+            reason = error;
+        },
+    );
+    const until = performance.now() + RECOVERY_WAIT;
+    while (state === "open" && performance.now() < until) {
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (state === "open") throw new DeviceError("the server of a failed sequence never ended");
+    await ended;
+    if (reason) throw reason;
+    await endSequence();
+}
+
+let current: { run: Run; ended: Promise<unknown> } | null = null;
+/** Set when a server could not be put right: no later sequence can be trusted. */
+let broken: unknown;
+
+/**
  * Runs one sequence. The fresh pair is left out when an applied action other than a preview or an OOC question
  * followed the last send: the request composed anew would then answer to another state than the one it is compared
  * with. Throws `DeviceError` when the device itself failed.
  */
 export const runSequence: RunSequence = async (sequence, options = {}) => {
-    const run = new Run(sequence);
+    while (current) {
+        current.run.superseded = true;
+        await current.ended;
+    }
+    if (broken) throw new DeviceError("an earlier sequence could not be ended", String(broken));
+    const run = new Run(sequence, options);
+    let release!: (value?: unknown) => void;
+    current = { run, ended: new Promise((resolve) => (release = resolve)) };
     try {
         await run.seed();
         await run.play();
-        return await run.finish(options.freshPair ?? true);
-    } finally {
+        const trace = await run.finish(options.freshPair ?? true);
         await endSequence();
+        return trace;
+    } catch (error) {
+        await recover().catch((failure) => (broken = failure));
+        throw error;
+    } finally {
+        current = null;
+        release();
     }
 };

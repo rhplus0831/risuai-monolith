@@ -1,8 +1,7 @@
 // @vitest-environment node
 // Fixed sequences for the lore items of the dynamic section that the second round of mutations found the generated ones
 // to miss: a kept entry rendered anew (its injected text, its share of the lore budget), what a preview's scan reads,
-// and two things the device's world cannot say (an injecting entry with rules of its own, an entry at a position), which
-// are asserted on the recorded requests because the reference model does not know them.
+// an injecting entry with rules of its own, and an entry sent at a position.
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";
@@ -114,22 +113,23 @@ describe("the name of a new base", () => {
     });
 });
 
-describe("what the device's world cannot say, asserted on the requests alone", () => {
+describe("an entry's decorators", () => {
     it("marks a target removed when the entry injected into it may not be kept while off", async () => {
-        const source: LoreSeed = { ...second, text: `@@activate_only_after 1\n${second.text}`, injectInto: "L1" };
+        const source: LoreSeed = { ...second, fleeting: true, injectInto: "L1" };
         const run = await play(world([first, source]), send("L1", "L2"), send());
+        expect(failed(run)).toEqual([]);
         expect(texts(run)[0]).toMatch(new RegExp(`${FIRST} calm\\s+${SECOND} grey`));
         expect(texts(run)[1]).toContain("Removed: [Lore]");
     });
 
     it("drops an entry from the section once the prompt sends it at a position (L-20)", async () => {
-        const text = "@@depth 0\nMk0003x north";
         const run = await play(
             world([first, second]),
             send("L1", "L2"),
-            { type: "loreEdit", slot: "L1", text, marker: "Mk0003x" },
+            { type: "loreEdit", slot: "L1", text: "Mk0003x north", marker: "Mk0003x", at: "depth" },
             send("L1", "L2"),
         );
+        expect(failed(run)).toEqual([]);
         expect(reasons(run)).toEqual(["initial", "promoted"]);
         expect(texts(run)[1]).toContain("Mk0003x north");
         expect(texts(run)[1]).not.toContain(FIRST);

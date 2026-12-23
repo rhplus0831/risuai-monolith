@@ -4,12 +4,14 @@
 //   (`revoked`) or reads it as current;
 // - an item that is missing altogether is the scope check's, not the meaning check's.
 
-import type { RequestFacts } from "./model.ts";
+import type { Refusal, RequestFacts } from "./model.ts";
 import {
     CURRENT_POINT,
     extendsSection,
     holdsVersion,
+    isMarked,
     markedEntries,
+    marksToolResult,
     measureSection,
     type ModelVersion,
     readItems,
@@ -54,6 +56,8 @@ function verdicts(check: CheckName, record: RequestRecord, findings: Finding[]):
 const said = (version: ItemVersion) => `${version.item} v${version.version} (${version.marker})`;
 const pointed = (record: RequestRecord, because: number) => (because >= 0 ? because : record.action);
 
+const PLACES = ["front", "section", "chat"] as const;
+
 export function checkScope({ record, expectation, registry }: Judged): CheckVerdict[] {
     const found = requestPieces(record);
     const findings: Finding[] = [];
@@ -86,9 +90,9 @@ export function checkScope({ record, expectation, registry }: Judged): CheckVerd
                 expected: `${said(claim.version)} in the ${claim.place ?? "request"}`,
                 observed: holds(claim) ? "it stands elsewhere" : "it is missing",
             });
-        } else if (claim.place && holds(claim, claim.place === "front" ? "section" : "front")) {
+        } else if (record.section && claim.place && PLACES.some((one) => one !== claim.place && holds(claim, one))) {
             // The format sheet gives every item one place.
-            const other = claim.place === "front" ? "in the section" : "in front";
+            const other = claim.place !== "section" ? "in the section" : "outside it";
             findings.push({
                 ...about,
                 expected: `${said(claim.version)} in the ${claim.place} alone`,
@@ -111,9 +115,12 @@ export function checkScope({ record, expectation, registry }: Judged): CheckVerd
         const { from, to } = record.section ?? { from: record.entries.length, to: record.entries.length };
         const count = (entries: Entry[]) => entries.reduce((sum, entry) => sum + entry.text.split(text).length - 1, 0);
         const all = count(record.entries);
-        const there = place
-            ? count(place === "front" ? record.entries.slice(0, from) : record.entries.slice(from, to))
-            : all;
+        const parts = {
+            front: record.entries.slice(0, from),
+            section: record.entries.slice(from, to),
+            end: record.entries.slice(-1),
+        };
+        const there = place ? count(parts[place]) : all;
         if (all !== times || there !== times) {
             findings.push({
                 rule,
@@ -277,10 +284,18 @@ export function checkTokens({ record, expectation, facts, registry, trace }: Jud
             before.staleDistinctTokens,
         );
     }
+    if (report) findings.push(...checkPolicy(record, expectation, facts, trace));
     // The compaction preview describes the section the next send would continue; a compaction already made between
-    // sends has figures of its own.
-    const preview = record.preview;
-    const committed = report && record.section ? facts.parsed : facts.previousParsed;
+    // sends has figures of its own. A send that left no section stored none (R-01), so there is nothing to describe.
+    const preview = facts.reported ? record.preview : undefined;
+    const committed = record.section ? facts.parsed : null;
+    if (preview?.held && !committed) {
+        findings.push({
+            rule: "R-01",
+            expected: "no held section after a send without one",
+            observed: preview.estimate,
+        });
+    }
     const compacted = trace.sequence.actions.some(
         (action, index) => action.type === "compact" && index <= record.action,
     );
@@ -295,6 +310,61 @@ export function checkTokens({ record, expectation, facts, registry, trace }: Jud
     return verdicts("tokens", record, findings);
 }
 
+/**
+ * The rest of the report, field by field as `shared/contextReport.ts` describes it (the format sheet refers to it):
+ * the policy and the lifetime the send went by, when its request started, which limits it reached, which of a
+ * person's compactions it carried out, and whose items changed most.
+ */
+function checkPolicy(record: RequestRecord, expectation: Expectation, facts: RequestFacts, trace: Trace): Finding[] {
+    const findings: Finding[] = [];
+    const report = record.report!;
+    const { world } = trace.sequence;
+    const compare = (field: string, rule: RuleId, observed: unknown, expected: unknown) => {
+        if (JSON.stringify(observed) === JSON.stringify(expected)) return;
+        findings.push({ rule, expected: { [field]: expected }, observed: { [field]: observed ?? null } });
+    };
+    if (report.policy) {
+        const { patchCount, itemChanges, stalePercent, patchTokens, onCacheExpiry } = report.policy;
+        const observed = { patchCount, itemChanges, stalePercent, patchTokens, onCacheExpiry };
+        const { policy } = world;
+        compare("policy", "R-16", observed, {
+            patchCount: policy.patchCount,
+            itemChanges: policy.itemChanges,
+            stalePercent: policy.stalePercent,
+            patchTokens: policy.patchTokens,
+            onCacheExpiry: policy.onCacheExpiry,
+        });
+    }
+    if (report.cacheTtlMs !== undefined) {
+        compare("cacheTtlMs", "R-15", report.cacheTtlMs, world.assumedCacheMinutes * 60_000);
+    }
+    // After a retry or a tool call the sheet does not say which request of the send counts (R-15).
+    if (record.sent && report.sentAt !== undefined && report.sentAt !== facts.repeats?.at) {
+        compare("sentAt", "R-15", report.sentAt, record.at);
+    }
+    const { reason, reached = [] } = report;
+    for (const one of reached) {
+        // The reason itself is the cache check's.
+        if (one === reason || expectation.causes.some((cause) => cause.reason === one)) continue;
+        findings.push({ rule: REASON_RULES[one], expected: `${one} not reached`, observed: { reached } });
+    }
+    if (reason && LIMIT_REASONS.has(reason) && !(reached as readonly string[]).includes(reason)) {
+        findings.push({ rule: REASON_RULES[reason], expected: { reached: [reason] }, observed: { reached } });
+    }
+    if (reason === "compact" && facts.asked) compare("requested", "R-10", report.requested, facts.asked);
+    if (record.section && report.changedMost) {
+        const { itemChanges, changedMost, broughtBy } = measureSection(facts.parsed);
+        // Items of one block appear at once, and their order within it is not stated: only the block is compared.
+        const placed = (items: readonly { owner: "lore" | "memory"; item: number }[]) =>
+            items.map(({ owner, item }) => `${owner} of block ${broughtBy[owner][item - 1]}`).sort();
+        if (report.itemChanges === itemChanges) {
+            compare("changedMost", "R-13", placed(report.changedMost), placed(changedMost));
+        }
+    }
+    return findings;
+}
+
+const LIMIT_REASONS = new Set(["expired", "patchCount", "itemChanges", "stalePercent", "patchTokens"]);
 const REASON_RULES: Record<string, RuleId> = {
     initial: "R-01",
     unreproducible: "R-03",
@@ -313,6 +383,18 @@ const REASON_RULES: Record<string, RuleId> = {
 };
 /** The order a report names required rebuilds in (R-17). */
 const REQUIRED_ORDER = ["revoked", "promoted", "budget", "context", "prefixChanged"];
+
+/** Marks a schedule that a send on another connection came between: the known defect is told apart by it. */
+export const ACROSS = ", after a send on another connection";
+
+/**
+ * A new base that says what the section already said is the same bytes. For changed text in front and for the
+ * cache's end the sheet has it skipped then (R-09, R-15), and a limit is reached only by a section with updates
+ * (R-12 to R-14), whose new base differs. For a first base, one that could not be rendered and a compaction a person
+ * asked for it says nothing of the kind.
+ */
+const sameBase = ({ parsed }: RequestFacts, reason: string | undefined) =>
+    parsed.updates.length === 0 && reason !== undefined && ["initial", "unreproducible", "compact"].includes(reason);
 
 /** Causes whose missing rebuild leaves text where it may not stand, which the scope check says. */
 const OF_SCOPE = new Set(["revoked", "promoted"]);
@@ -366,7 +448,8 @@ export function checkCache({ record, expectation, facts, registry, trace }: Judg
         const late =
             first !== undefined &&
             (REQUIRED_ORDER.indexOf(reason) > REQUIRED_ORDER.indexOf(first) ||
-                (reason === "compact" && first !== "prefixChanged"));
+                (reason === "compact" &&
+                    required.some(({ reason: one, nameOpen }) => one !== "prefixChanged" && !nameOpen)));
         // The sheet names three reasons that take the name over a person's compaction (R-10); a section that is lost
         // or cannot be rendered comes before all of them. For one put off until the cache's end it does not say
         // whether changed text in front takes the name too, so only a compaction asked for now is judged.
@@ -377,8 +460,10 @@ export function checkCache({ record, expectation, facts, registry, trace }: Judg
         const over = ["initial", "unreproducible", "compact", "revoked", "promoted", "budget"].includes(reason);
         if (!causes.some((cause) => cause.reason === reason)) {
             findings.push({ rule: REASON_RULES[reason], expected: offered, observed: reason });
-        } else if (late) findings.push({ rule: "R-17", expected: first, observed: reason });
-        else if (asked && !over) findings.push({ rule: "R-10", expected: "compact", observed: reason });
+        } else if (late) {
+            const { because } = required.find((cause) => cause.reason === first)!;
+            findings.push({ rule: "R-17", action: pointed(record, because), expected: first, observed: reason });
+        } else if (asked && !over) findings.push({ rule: "R-10", expected: "compact", observed: reason });
     } else if (reason && !facts.newBase && causes.length === 0) {
         findings.push({ rule: REASON_RULES[reason], expected: "no rebuild", observed: reason });
     }
@@ -388,7 +473,7 @@ export function checkCache({ record, expectation, facts, registry, trace }: Judg
             findings.push({
                 rule: due.rule,
                 action: pointed(record, due.because),
-                expected: `a new base (${due.reason})`,
+                expected: `a new base (${due.reason}${due.across ? ACROSS : ""})`,
                 observed: "the previous section continued",
             });
         }
@@ -396,8 +481,12 @@ export function checkCache({ record, expectation, facts, registry, trace }: Judg
         if (more === 1) findings.push(...checkUpdate(expectation, facts, registry));
         const expected = more > 0 ? "append" : "reuse";
         if (more > 1) findings.push({ expected: "at most one more update", observed: `${more} more` });
-        else if (report && report.action !== expected && !(more === 0 && composed && causes.length > 0)) {
-            findings.push({ expected, observed: report.action });
+        else if (report && report.action !== expected && !(more === 0 && composed && sameBase(facts, reason))) {
+            findings.push({
+                rule: reason && REASON_RULES[reason],
+                expected,
+                observed: `${report.action}${reason ? ` (${reason})` : ""}`,
+            });
         }
     }
     if (facts.repeats) {
@@ -410,6 +499,14 @@ export function checkCache({ record, expectation, facts, registry, trace }: Judg
                 rule: record.kind === "retry" ? "Q-11" : "Q-09",
                 expected: `the prompt of request ${facts.repeats.seq}${record.kind === "retry" ? "" : " with more after it"}`,
                 observed: same ? `${added} more entries` : "another prompt",
+            });
+        }
+        // "Only the cache marker moves": a request that had one carries it on the newest tool result (Q-09).
+        if (record.kind === "toolFollowUp" && isMarked(facts.repeats) && marksToolResult(record) === false) {
+            findings.push({
+                rule: "Q-09",
+                expected: "the cache marker on the newest tool result",
+                observed: "no marker there",
             });
         }
     }
@@ -482,6 +579,10 @@ export function checkRequired(required: RequiredRequest, trace: Trace): CheckVer
         observed: came ? `at ${came.at - from!.at} ms` : count === 1 ? "none" : "fewer",
     };
 }
+
+/** Actions the app refused although no rule lets it. */
+export const checkRefusals = (refusals: Refusal[]): CheckVerdict[] =>
+    refusals.map((refusal) => ({ check: "cache", pass: false, seq: null, kind: "action", ...refusal }));
 
 /** Outside the section, the request composed anew is the accumulated one (contract, decision 6). */
 export function checkFreshPair(trace: Trace): CheckVerdict[] {
@@ -582,6 +683,8 @@ export const DECIDING_RULES: Record<ActionType, RuleId | null> = {
     compact: "R-10",
     restart: "R-01",
     seedEvent: "Q-05",
+    writerDrop: "M-10",
+    dropUndo: "M-04",
 };
 
 /** The counts rule of R2, over one or many judged traces: action types a rule decides that never got a verdict. */

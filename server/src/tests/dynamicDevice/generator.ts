@@ -21,7 +21,7 @@ import type {
 } from "./types.ts";
 
 /** Raised with every change that gives a seed another sequence. */
-export const GENERATOR_VERSION = 3;
+export const GENERATOR_VERSION = 4;
 
 export const FACTS_PER_PAGE = 8;
 /** Records a chat may hold at once, so that required memory stays well under its cap of 1,500 characters. */
@@ -71,6 +71,8 @@ export const TIER_1: Readonly<ActionWeights> = {
     characterRestore: 0,
     restart: 0,
     seedEvent: 0,
+    writerDrop: 0,
+    dropUndo: 0,
 };
 
 /**
@@ -88,6 +90,8 @@ export const TIER_2: Readonly<Partial<ActionWeights>> = {
     chatTrash: 2,
     characterTrash: 2,
     restart: 2,
+    writerDrop: 3,
+    dropUndo: 14,
 };
 
 export type GeneratorOptions = {
@@ -199,8 +203,16 @@ type LoreState = {
     in: Set<Version>;
     off: boolean;
     marker: string;
+    /** Its text stands behind the chat, not in the section. */
+    atDepth?: boolean;
 };
-type RecordState = RecordSeed & { page: PageSlot; hidden: boolean; deleted: boolean };
+type RecordState = RecordSeed & {
+    page: PageSlot;
+    hidden: boolean;
+    deleted: boolean;
+    /** The memory writer took it off its page. */
+    dropped: boolean;
+};
 type PageState = { slot: PageSlot; kind: PageSeed["kind"]; mode: "always" | "never"; trashed: boolean };
 /** What a connection's section roughly holds: enough to know whether a compaction can be asked for. */
 type Section = { items: Map<string, string>; freeable: boolean };
@@ -228,6 +240,8 @@ export class Tracker {
     #idle = 0;
     #loreTouched = false;
     #compaction: "now" | "expiry" | null = null;
+    /** The connection of the last committed section: the one a compaction is about. */
+    #committedOn: "A" | "B" = "A";
     #last: ActionType | null = null;
     #deleted: ItemId | undefined;
     #count = 0;
@@ -277,7 +291,7 @@ export class Tracker {
     /** A record a person can act on now, its page and a relationship's other page included. */
     record(item: ItemId): RecordState | undefined {
         const record = this.records.get(item);
-        if (!record || record.deleted || !this.usable(record.page)) return undefined;
+        if (!record || record.deleted || record.dropped || !this.usable(record.page)) return undefined;
         return record.part === "relationship" && !this.usable(record.to) ? undefined : record;
     }
     /** Whether the chat takes requests: nothing of it is in the trash and the connection has its credential. */
@@ -299,6 +313,19 @@ export class Tracker {
     get emptied(): PageSlot | undefined {
         const last = this.#last === "recordDelete" ? this.#deleted : undefined;
         return last && this.records.get(last)?.part === "currentState" ? this.records.get(last)!.page : undefined;
+    }
+    /** The record the last action put back on its page: a person may delete it before the next send. */
+    get undone(): ItemId | undefined {
+        return this.#last === "dropUndo" ? this.#deleted : undefined;
+    }
+    /** An entry whose text could be sent at a position: its activation, its id and its lore budget decide nothing. */
+    placeable(slot: LoreSlot): boolean {
+        const entry = this.live(slot);
+        const injected = this.world.lore.some(
+            ({ slot: source, injectInto }) => injectInto && (source === slot || injectInto === slot),
+        );
+        const plain = entry?.keyword && entry.root === slot && !entry.fleeting && !injected;
+        return Boolean(plain) && !this.world.versionB && !this.world.loreBudget && this.#sharing(slot).length === 0;
     }
     /** Whether the section of the current connection holds what an action is about. */
     holds(action: Action): boolean {
@@ -387,6 +414,7 @@ export class Tracker {
                     entry.keyword === always &&
                     !this.world.versionB &&
                     !entry.fleeting &&
+                    !entry.atDepth &&
                     !injected
                 );
             }
@@ -405,7 +433,12 @@ export class Tracker {
             }
             case "loreTwin":
                 return (
-                    !this.lore.has(action.slot) && this.live(action.like)?.off === false && !this.#frozen(action.like)
+                    !this.lore.has(action.slot) &&
+                    this.live(action.like)?.off === false &&
+                    !this.lore.get(action.like)?.atDepth &&
+                    // One more entry could be more than a generated lore budget holds at once.
+                    !this.world.loreBudget &&
+                    !this.#frozen(action.like)
                 );
             case "moduleOff":
                 return this.module === "on" && this.#moduleLore();
@@ -427,6 +460,12 @@ export class Tracker {
                 const part = this.record(action.item)?.part;
                 return part !== undefined && part !== "note";
             }
+            case "writerDrop":
+                return sent && ["goal", "condition"].includes(this.record(action.item)?.part ?? "");
+            case "dropUndo": {
+                const record = this.records.get(action.item);
+                return record?.dropped === true && this.memory && this.usable(record.page) !== undefined;
+            }
             case "factHide":
                 return this.record(action.item)?.part === "fact" && !this.record(action.item)!.hidden;
             case "factShow":
@@ -445,7 +484,7 @@ export class Tracker {
                 return [...this.lore.values()].some((entry) => entry.reads === action.name && this.sendable(entry));
             case "compact": {
                 const section = this.#sections[this.connection];
-                if (!section || this.#compaction) return false;
+                if (!section || this.#compaction || this.connection !== this.#committedOn) return false;
                 return action.when === "expiry" || (section.freeable && !this.#loreTouched);
             }
         }
@@ -475,6 +514,7 @@ export class Tracker {
                 const entry = this.live(action.slot)!;
                 entry.marker = action.marker;
                 entry.reads = readsOf(action.text);
+                entry.atDepth = action.at === "depth";
                 break;
             }
             case "loreDelete": {
@@ -525,6 +565,11 @@ export class Tracker {
                 break;
             case "recordDelete":
                 this.records.get(action.item)!.deleted = true;
+                this.#deleted = action.item;
+                break;
+            case "writerDrop":
+            case "dropUndo":
+                this.records.get(action.item)!.dropped = action.type === "writerDrop";
                 this.#deleted = action.item;
                 break;
             case "factHide":
@@ -583,7 +628,7 @@ export class Tracker {
     #moduleLore = () => [...this.lore.values()].some(({ home, slot }) => home === "module" && this.live(slot));
 
     #addRecord(page: PageSlot, record: RecordSeed) {
-        this.records.set(record.item, { ...record, page, hidden: false, deleted: false });
+        this.records.set(record.item, { ...record, page, hidden: false, deleted: false, dropped: false });
     }
 
     #canAdd(slot: PageSlot, { item, part, to }: RecordSeed) {
@@ -606,7 +651,7 @@ export class Tracker {
         const now = new Map<string, string>();
         const allowed = new Set<string>();
         for (const entry of this.lore.values()) {
-            if (!entry.keyword || !this.sendable(entry)) continue;
+            if (!entry.keyword || entry.atDepth || !this.sendable(entry)) continue;
             allowed.add(entry.slot);
             if (this.#newest.includes(entry.root)) {
                 now.set(entry.slot, entry.reads ? `${entry.marker} ${this.vars[entry.reads]}` : entry.marker);
@@ -633,6 +678,7 @@ export class Tracker {
             this.#sections[this.connection] = now.size ? { items: now, freeable: false } : null;
         }
         if (this.#compaction === "now" || expired) this.#compaction = null;
+        this.#committedOn = this.connection;
         this.#idle = 0;
         this.#loreTouched = false;
     }
@@ -667,7 +713,8 @@ function candidates(state: Tracker): Action[] {
         { type: "compact", when: "expiry" },
         { type: "memorySwitch", on: !state.memory },
     ];
-    const waits = new Set([2 * CLOCK_STEP, WARM_WAIT, state.assumedLifetime + CLOCK_STEP]);
+    // Exactly the lifetime counts as past it (R-15).
+    const waits = new Set([2 * CLOCK_STEP, WARM_WAIT, state.assumedLifetime, state.assumedLifetime + CLOCK_STEP]);
     if (world.warming) waits.add(LONG_WAIT);
     // With automatic cache refresh, a wait too short for a warm request shows nothing.
     for (const ms of waits) if (!world.warming || ms >= WARM_WAIT) all.push({ type: "advance", ms });
@@ -692,6 +739,8 @@ function candidates(state: Tracker): Action[] {
             { type: "recordDelete", item },
             { type: "factHide", item },
             { type: "factShow", item },
+            { type: "writerDrop", item },
+            { type: "dropUndo", item },
         );
     }
     for (const { slot: page, mode } of state.pages.values()) {
@@ -758,6 +807,8 @@ function choose(state: Tracker, roll: () => number, weights: ActionWeights, oocA
     const { emptied } = state;
     const rewrite = all.find((action) => action.type === "recordAdd" && action.record.item === `${emptied}.state`);
     if (rewrite && roll() < 0.6) return rewrite;
+    const undone = all.find((action) => action.type === "recordDelete" && action.item === state.undone);
+    if (undone && roll() < 0.5) return undone;
     const byType = new Map<ActionType, Action[]>();
     for (const action of all) byType.set(action.type, [...(byType.get(action.type) ?? []), action]);
     const rows = [...byType.keys()].flatMap((type) =>
@@ -770,11 +821,17 @@ function choose(state: Tracker, roll: () => number, weights: ActionWeights, oocA
     const action = type && pickOf(held.length > 0 && roll() < 0.7 ? held : targets, roll());
     if (action?.type === "ooc" && roll() < oocAnswers) return { ...action, via: "answer" };
     if (action?.type === "loreTwin" && roll() < 0.4) return { ...action, sameId: true };
+    if (action?.type === "loreEdit" && state.placeable(action.slot) && roll() < 0.15) return { ...action, at: "depth" };
+    if (action?.type === "advance" && state.warming && action.ms >= WARM_WAIT && roll() < 0.2) {
+        return { ...action, warm: roll() < 0.5 ? "refused" : "unproductive" };
+    }
     return action;
 }
 
+type Send = Extract<Action, { type: "send" }>;
+
 /** A message names most entries it can activate, and now and then one that is off or gone: that one must stay out. */
-function sendAction(state: Tracker, roll: () => number, replies: Partial<Record<ReplyScript, number>>): Action {
+function sendAction(state: Tracker, roll: () => number, replies: Partial<Record<ReplyScript, number>>): Send {
     const keywords = state.world.lore
         .filter(({ slot, activation }) => {
             const chance = roll();
@@ -784,8 +841,80 @@ function sendAction(state: Tracker, roll: () => number, replies: Partial<Record<
         })
         .map(({ slot }) => slot);
     let reply = weighted(Object.entries(replies) as [ReplyScript, number][], roll()) ?? "ok";
-    if (reply === "ok" && state.world.warming && roll() < 0.06) reply = "uncached";
+    if (reply === "ok" && state.world.warming) {
+        const usage = roll();
+        if (usage < 0.18) reply = usage < 0.06 ? "uncached" : usage < 0.12 ? "cacheRead" : "cacheWrite";
+    }
     return { type: "send", keywords, reply, ...(roll() < 0.12 && { takesMs: SLOW_REPLY }) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Patterns that chance alone almost never draws: several steps in a row that only together show a defect
+
+/** What one round of a pattern does before its message, and the keywords of the message. */
+type PatternRound = { actions: Action[]; keywords: LoreSlot[] };
+type Pattern = "none" | "memoryJoins" | "manyChanges" | "removedName" | "rendersAnew" | "scheduleAcross";
+
+/** The rounds a pattern takes over from the first one on; undefined where the world has not what it needs. */
+function patternRound(pattern: Pattern, state: Tracker, round: number): PatternRound | undefined {
+    const { world } = state;
+    const free = world.lore.filter(
+        ({ slot, activation, injectInto }) =>
+            activation !== "always" && !injectInto && !world.lore.some((other) => other.injectInto === slot),
+    );
+    const [first, second] = free.map(({ slot }) => slot);
+    if (!first) return undefined;
+    const edit = (slot: LoreSlot): Action => ({ type: "loreEdit", slot, ...BLANK });
+    const person = [...state.pages.values()].find(({ kind }) => kind === "character")?.slot;
+    const item: ItemId = `${person}.state`;
+    const reword: Action = { type: "recordEdit", item, ...BLANK };
+    switch (pattern) {
+        case "none":
+            return undefined;
+        // A base of lore only, the first memory in an update, and that memory changed in a later one (M-30).
+        case "memoryJoins": {
+            if (!person || round < 1 || round > 4) return undefined;
+            const hide = [...state.pages.keys()].map((page): Action => ({ type: "pageMode", page, mode: "never" }));
+            const show: Action = { type: "pageMode", page: person, mode: "always" };
+            return { actions: [hide, [show], [reword], [reword]][round - 1], keywords: [first] };
+        }
+        // Three changes of one record or entry between two sends (M-09, L-07).
+        case "manyChanges": {
+            if (round !== 2) return undefined;
+            if (!person) return { actions: [edit(first), edit(first), edit(first)], keywords: [first] };
+            const again: RecordSeed = { item, part: "currentState", ...BLANK };
+            const anew: Action = { type: "recordAdd", page: person, record: again };
+            return { actions: [reword, { type: "recordDelete", item }, anew], keywords: [first] };
+        }
+        // An entry no send has carried yet, after another one was marked removed (L-17).
+        case "removedName":
+            if (!second || round > 2) return undefined;
+            return [
+                { actions: [], keywords: [first] },
+                { actions: [edit(first)], keywords: [] },
+                { actions: [], keywords: [second] },
+            ][round];
+        // A kept entry whose variable changes while it is off, under a lore budget that both texts outgrow (T-01).
+        case "rendersAnew": {
+            const reader = world.lore.find(({ reads }) => reads);
+            if (!reader || round > 1) return undefined;
+            if (round === 0) return { actions: [], keywords: free.map(({ slot }) => slot) };
+            return { actions: [{ type: "setVar", name: reader.reads!, value: "" }], keywords: [] };
+        }
+        // A compaction scheduled on one connection, and an update sent on the other before it is due (R-10).
+        case "scheduleAcross": {
+            const to = (which: "A" | "B"): Action => ({ type: "connection", to: which });
+            const wait: Action = { type: "advance", ms: Math.max(state.assumedLifetime + CLOCK_STEP, WARM_WAIT) };
+            const actions = [
+                [],
+                [to("B")],
+                [to("A"), edit(first)],
+                [{ type: "compact", when: "expiry" }, to("B")] as Action[],
+                [to("A"), wait],
+            ][round];
+            return actions && { actions, keywords: [first] };
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -839,7 +968,23 @@ const worldArbitrary = fc.record({
     injected: share(25),
     /** The first keyword entry may not be kept while it is off. */
     fleeting: share(15),
+    /** Nor may the text the injecting entry leaves in its target. */
+    fleetingSource: share(30),
+    /** A change of the connection moves the main model alone. */
+    auxiliaryStays: share(50),
+    /** The lore budget: what it holds above all entries at once; above 60, no budget near the content. */
+    spare: fc.integer({ min: 0, max: 300 }),
+    pattern: fc.oneof(
+        { weight: 15, arbitrary: fc.constant<Pattern>("none") },
+        {
+            weight: 8,
+            arbitrary: fc.constantFrom<Pattern[]>("memoryJoins", "manyChanges", "removedName", "rendersAnew"),
+        },
+        { weight: 1, arbitrary: fc.constant<Pattern>("scheduleAcross") },
+    ),
 });
+/** The longest text `Mint` makes: a marker and two words. A variable's value adds a space and a marker. */
+const LONGEST_TEXT = 7 + 2 * (1 + Math.max(...FILLER.map(({ length }) => length)));
 type WorldDraw = typeof worldArbitrary extends fc.Arbitrary<infer T> ? T : never;
 
 function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World {
@@ -864,7 +1009,7 @@ function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World 
             ...mint.text(reads),
             ...(reads && { reads }),
             ...(injectInto && { injectInto }),
-            ...(fleeting && !injectInto && { fleeting }),
+            ...((injectInto ? draw.fleetingSource : fleeting) && { fleeting: true }),
         });
     }
     const pages: PageSeed[] = draw.characters.map((character, i) => {
@@ -901,6 +1046,13 @@ function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World 
     if (draw.versionB && weights.versionSwitch > 0 && other && !lore.some(({ injectInto }) => injectInto)) {
         world.versionB = { [other.slot]: mint.text(), ...(missing && { [missing.slot]: null }) };
     }
+    if (draw.auxiliaryStays) world.auxiliaryStays = true;
+    // A budget no set of active entries can exceed, so that only what the section still carries does (R-07).
+    const tight = draw.pattern === "rendersAnew" && lore.some(({ reads }) => reads);
+    if (draw.spare <= 60 || tight) {
+        const most = lore.reduce((sum, { reads }) => sum + LONGEST_TEXT + (reads ? 8 : 0), 0);
+        world.loreBudget = most + (tight ? draw.spare % 16 : draw.spare);
+    }
     return world;
 }
 
@@ -915,7 +1067,8 @@ const roundsArbitrary = fc.array(
 );
 
 /**
- * Three to six sends with up to two changes before each but the first, ending with a send. A chat left unable to
+ * Three to six sends with up to two changes before each but the first, ending with a send; a round of a pattern has the
+ * changes the pattern asks for. A chat left unable to
  * send (its credential deleted, or itself in the trash) gets the one action that repairs it on top of the two.
  */
 export function sequenceArbitrary(options: GeneratorOptions = {}): fc.Arbitrary<Sequence> {
@@ -932,20 +1085,39 @@ export function sequenceArbitrary(options: GeneratorOptions = {}): fc.Arbitrary<
                 state.apply(action);
             };
             rounds.forEach(({ changes, rolls, send }, round) => {
-                for (const roll of round === 0 ? [] : rolls.slice(0, changes)) {
+                const scripted = patternRound(draw.pattern, state, round);
+                for (const action of scripted?.actions ?? []) {
+                    if (state.applies(action)) push(filled(action, state, mint));
+                }
+                for (const roll of round === 0 || scripted ? [] : rolls.slice(0, changes)) {
                     const action = choose(state, spin(roll), weights, options.oocAnswers ?? 0);
                     if (action) push(filled(action, state, mint));
                 }
                 for (let repair = state.repair(); repair; repair = state.repair()) push(filled(repair, state, mint));
-                push(sendAction(state, spin(send), replies));
+                const message = sendAction(state, spin(send), replies);
+                push(scripted ? { ...message, keywords: scripted.keywords } : message);
             });
             return { world, actions };
         }),
     );
 }
 
-export const sequenceOf = (seed: number, options?: GeneratorOptions): Sequence =>
-    fc.sample(sequenceArbitrary(options), { seed, numRuns: 1 })[0];
+/** Markers set aside for one sequence. No sequence comes near it. */
+const MARKERS_EACH = 128;
+const MARKERS_ALL = 36 ** 4;
+
+/**
+ * The sequence of a seed. Its markers are its own among those of the 13,000 seeds around it, so that a text left over
+ * from another sequence of the same run cannot pass for one of this one.
+ */
+export function sequenceOf(seed: number, options?: GeneratorOptions): Sequence {
+    const [sequence] = fc.sample(sequenceArbitrary(options), { seed, numRuns: 1 });
+    const first = (seed * MARKERS_EACH) % (MARKERS_ALL - (MARKERS_ALL % MARKERS_EACH));
+    const own = JSON.stringify(sequence).replace(/Mk([0-9a-z]{4})x/g, (_all, digits: string) => {
+        return `Mk${(first + parseInt(digits, 36)).toString(36).padStart(4, "0")}x`;
+    });
+    return JSON.parse(own);
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // What is left of a sequence when parts of it go
@@ -981,10 +1153,10 @@ export function project(
 export type Selection = { seeds: number[] } | { casePath: string };
 
 /**
- * Three seeds that between them cover both formats, warming, lore, memory and a wait past the warm interval, chosen
- * among the first 200 for the number of planted product defects they notice.
+ * Seeds that between them cover both formats, warming, lore, memory and a wait past the warm interval, chosen among
+ * the first 200 for the number of planted product defects they notice. Another generator version needs others.
  */
-export const PINNED_SEEDS: readonly number[] = [28, 29, 111];
+export const PINNED_SEEDS: readonly number[] = [11, 99, 112, 114, 117];
 
 export function selectionOf(env: Record<string, string | undefined>): Selection {
     const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS } = env;

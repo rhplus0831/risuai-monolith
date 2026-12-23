@@ -676,6 +676,7 @@ export const GAPS = {
     G23: "A renamed page keeps its old title in item names until the next rebuild: is that acceptable when the person renamed it to remove a name?",
     G24: "If lore that was active at an OOC anchor was edited afterwards, does a question about that span send the new text?",
     G25: "May an OOC answer replace the main chat's cache warm registration?",
+    G26: "Compact now, then a withdrawal of text the compaction already left out, or a lore budget exceeded only with that text: does the report name `compact`, or `revoked` or `budget`? (R-17 does not say which section counts as stored between the two.)",
 } as const;
 
 export type GapId = keyof typeof GAPS;

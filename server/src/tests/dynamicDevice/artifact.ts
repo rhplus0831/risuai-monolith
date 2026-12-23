@@ -67,7 +67,8 @@ function worldSteps({ world }: Sequence): string[] {
         `Start: ${world.format === "claude" ? "Claude" : "OpenAI"} format, automatic cache refresh ` +
             `${world.warming ? "on" : "off"}, assumed cache lifetime ${world.assumedCacheMinutes} min, compaction ` +
             `limits: ${joined(limits) || "none"}, compaction after the cache expires ${policy.onCacheExpiry ? "on" : "off"}` +
-            `${world.loreBudget === undefined ? "" : `, lore budget ${world.loreBudget} characters`}.`,
+            `${world.loreBudget === undefined ? "" : `, lore budget ${world.loreBudget} characters`}` +
+            `${world.auxiliaryStays ? ", the auxiliary model always on connection A" : ""}.`,
         ...world.lore.map(loreText),
         ...world.pages.map(pageText),
         ...Object.entries(world.vars).map(([name, value]) => `Start: chat variable ${name} is ${quoted(value)}.`),
@@ -85,6 +86,13 @@ const REPLIES = {
     http500: " The provider answers HTTP 500 once.",
     toolCall: " The model calls a tool first.",
     uncached: " The provider reports no cache use.",
+    cacheRead: " The provider reports a cache read and no write.",
+    cacheWrite: " The provider reports a cache write and no read.",
+} as const;
+
+const WARM_ANSWERS = {
+    refused: " The provider answers cache warm requests with HTTP 500.",
+    unproductive: " The provider answers cache warm requests without a read from the cache.",
 } as const;
 
 function stepOf(action: Action, number: (index: number) => string): string {
@@ -106,9 +114,9 @@ function stepOf(action: Action, number: (index: number) => string): string {
         case "ooc":
             return `${action.via === "answer" ? "Ask" : "Preview"} an OOC question about the chat up to the reply of ${number(action.anchor)}.`;
         case "advance":
-            return `Wait ${duration(action.ms)}.`;
+            return `Wait ${duration(action.ms)}.${action.warm ? WARM_ANSWERS[action.warm] : ""}`;
         case "loreEdit":
-            return `Lorebook: change the text of ${action.slot} to ${quoted(action.text)}.`;
+            return `Lorebook: change the text of ${action.slot} to ${quoted(action.text)}${action.at ? " with @@depth 0" : ""}.`;
         case "loreRename":
             return `Lorebook: rename ${action.slot} to ${quoted(action.comment)}.`;
         case "loreDelete":
@@ -175,6 +183,10 @@ function stepOf(action: Action, number: (index: number) => string): string {
             return `Dynamic section: compact ${action.when === "now" ? "now" : "after the cache expires"}.`;
         case "restart":
             return "Restart the server.";
+        case "writerDrop":
+            return `Seeded state, not a user action: the memory writer removes ${action.item} from its page.`;
+        case "dropUndo":
+            return `Memory: undo the writer's removal of ${action.item} in the page's history.`;
         case "seedEvent":
             return `Seeded state, not a user action: event ${action.item} recorded from the reply of ${number(action.sourceAction)}: ${quoted(action.text)}.`;
     }
@@ -271,6 +283,7 @@ export function createSummary() {
     const causeUse: Tally = {};
     const known: Record<string, number> = {};
     const failures: string[] = [];
+    const open: Record<string, number> = {};
     const classed: ClassCounts = [];
     const applied = new Set<ActionType>();
     let sequences = 0;
@@ -294,6 +307,9 @@ export function createSummary() {
                 add(causeUse, reason, "offered", offered);
                 add(causeUse, reason, "used", used);
             }
+            for (const { gap } of judgement.expectations.flatMap(({ noRule }) => noRule)) {
+                open[gap] = (open[gap] ?? 0) + 1;
+            }
             for (const name of hits) known[name] = (known[name] ?? 0) + 1;
         },
         fail(file: string) {
@@ -307,6 +323,8 @@ export function createSummary() {
             // Applied action types a rule decides that produced no MUST and no MUST NOT: none in a wide sweep.
             undecided: undecidedTypes(classed, applied),
             causeUse,
+            // Cells no rule decides, by open question (`GAPS` in rules.ts).
+            open,
             known,
             failures,
         }),

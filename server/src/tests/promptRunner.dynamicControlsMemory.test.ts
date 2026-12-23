@@ -64,12 +64,9 @@ it("gives the memory precedence sentence with the first memory item that joins a
     expect(joined).toHaveLength(2);
     expect(joined[0]).toBe(before[0]);
     expect(joined[1]).toContain("<Update 1>\nUpdated: [Ingrid: currentState]\nMk0011x");
-    // What the judge demands by M-30, so that a pass is a verdict and not a cell nobody looked at.
-    expect(run.judgement.expectations.map(({ requiredText }) => requiredText.map(({ rule }) => rule))).toEqual([
-        [],
-        ["M-30"],
-        ["M-30"],
-    ]);
+    // What the judge demands by M-30 beside the chat's messages (R-08), so that a pass is a verdict and not a cell nobody looked at.
+    const demanded = run.judgement.expectations.map(({ requiredText }) => requiredText.map(({ rule }) => rule));
+    expect(demanded.map((rules) => rules.filter((rule) => rule !== "R-08"))).toEqual([[], ["M-30"], ["M-30"]]);
     expect(failed(run)).toEqual([]);
 });
 

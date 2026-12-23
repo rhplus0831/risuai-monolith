@@ -74,8 +74,7 @@ const failed = ({ judgement }: Run) =>
         .filter(({ pass }) => !pass)
         .map(({ check, rule, kind, item }): Partial<CheckVerdict> => ({ check, rule, kind, item }));
 
-// dynamicItems.ts, `changes.slice(from)` in `sectionStands`. The generator makes at most two changes between two
-// sends, and this takes three.
+// dynamicItems.ts, `changes.slice(from)` in `sectionStands`. It takes three changes between two sends.
 it("sends no copy of a current state a person reworded, then deleted, then wrote anew before the next send", async () => {
     const run = await play(
         send,
@@ -94,8 +93,7 @@ it("sends no copy of a current state a person reworded, then deleted, then wrote
     expect(again).toContain("Mk0013x");
 });
 
-// dynamicPlacement.ts, `ownerOf` in `reportDynamicSection`. No check of the device reads `changedMost`, so the case
-// looks at the stored report itself.
+// dynamicPlacement.ts, `ownerOf` in `reportDynamicSection`.
 it("names the memory as what changed most where a memory alone was reworded", async () => {
     const run = await play(send, reword("Mk0012x"), send);
     expect(failed(run)).toEqual([]);

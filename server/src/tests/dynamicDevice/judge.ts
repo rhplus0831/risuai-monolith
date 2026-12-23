@@ -5,6 +5,7 @@ import {
     checkCache,
     checkFreshPair,
     checkMeaning,
+    checkRefusals,
     checkRequired,
     checkScope,
     checkTokens,
@@ -18,7 +19,7 @@ import type { JudgeTrace, Judgement, Trace } from "./types.ts";
 export function judgeWith(trace: Trace, limits: Limits): Judgement {
     const unknown = trace.requests.find((record) => record.kind === "unlabelled");
     if (unknown) throw new Error(`device error: request ${unknown.seq} (${unknown.url}) has no known origin`);
-    const { expectations, facts, required, registry, silences } = expectTrace(trace, limits);
+    const { expectations, facts, required, registry, silences, refusals } = expectTrace(trace, limits);
     const records = [...trace.requests].sort((a, b) => a.seq - b.seq);
     return {
         expectations,
@@ -29,6 +30,7 @@ export function judgeWith(trace: Trace, limits: Limits): Judgement {
                 return [checkScope, checkMeaning, checkTokens, checkCache].flatMap((check) => check(judged));
             }),
             ...required.map((one) => checkRequired(one, trace)),
+            ...checkRefusals(refusals),
             ...checkFreshPair(trace),
         ],
         counts: countClaims(trace, expectations, required, silences),

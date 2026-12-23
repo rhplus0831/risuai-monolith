@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Fixed sequences for the dynamic section test device. The acceptance set shows that the device sees what is known
-// of the base commit: the known defects (`KNOWN_DEFECTS` in `shrink.ts`), each reported under its rule, and four
+// of the base commit: the known defects (`KNOWN_DEFECTS` in `shrink.ts`), each reported under its rule, and five
 // behaviors it has to accept. The first group describes defects, so they fail once those are fixed: the set runs only when asked for.
 //   DYNAMIC_ACCEPTANCE=1 pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicCases.test.ts
 import { describe, expect, it } from "vitest";
@@ -135,7 +135,94 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("acceptance on the base c
         });
     });
 
+    // Defects this audit confirmed at the base commit. Each case names the product line behind it.
+    describe("reports what the sections keep", () => {
+        const verdicts = (run: Run) => failed(run).map(({ check, rule, kind, item }) => [check, rule, kind, item]);
+        /** The sweep takes every one of the verdicts for a known defect, and names which. */
+        async function explained(run: Run) {
+            const { known, failure } = await runCase(run.trace.sequence, async () => run, { cap: 0 });
+            expect(failure).toBeNull();
+            return [...new Set(known)];
+        }
+        const twin: Action = {
+            type: "loreTwin",
+            slot: "L3",
+            like: "L1",
+            sameId: true,
+            text: "Mk0003x north",
+            marker: "Mk0003x",
+        };
+        const off = (slot: `L${number}`): Action => ({ type: "loreOff", slot });
+
+        // server/src/prompt/loreDynamicItems.ts, about line 104.
+        it("lore switched off in the chat whose id another entry took (L-12)", async () => {
+            const run = await play(world(), send("L1"), twin, off("L1"), send("L1"));
+            expect(verdicts(run)).toContainEqual(["scope", "L-12", "send", "L1"]);
+            expect(JSON.stringify(run.trace.requests[1].entries)).toContain("Mk0001x");
+            expect(await explained(run)).toEqual(["lore switched off in the chat whose id another entry has"]);
+        });
+
+        // server/src/prompt/memory/structured/dynamicItems.ts, about line 997.
+        it("a goal the writer dropped and a person restored and deleted before the next send (M-09)", async () => {
+            const goal = { item: "P1.goal.1", part: "goal", label: "Pier", text: "Mk0012x calm", marker: "Mk0012x" };
+            const start = world({ pages: [{ ...PAGE, records: [...PAGE.records, goal as RecordSeed] }] });
+            const about = (type: "writerDrop" | "dropUndo" | "recordDelete"): Action => ({ type, item: goal.item });
+            const steps = [about("writerDrop"), send(), about("dropUndo"), about("recordDelete"), send()];
+            const run = await play(start, send(), ...steps);
+            expect(run.trace.requests[1].report).toMatchObject({ action: "append", patches: 1 });
+            expect(verdicts(run)).toContainEqual(["scope", "M-09", "send", "P1.goal.1"]);
+            expect(await explained(run)).toEqual(["a memory the writer removed, a person restored and then deleted"]);
+        });
+
+        // server/src/prompt/runner.ts, about lines 1431-1434.
+        it("a chat variable set back by the second reroll (L-07)", async () => {
+            const moody = { ...lore("L1", "Mk0001x", "zephyr"), text: "Mk0001x calm {{getvar::mood}}", reads: "mood" };
+            const start = world({ lore: [moody], vars: { mood: "Mk0005x" } });
+            const set: Action = { type: "setVar", name: "mood", value: "Mk0006x" };
+            const run = await play(start, send("L1"), set, { type: "reroll" }, { type: "reroll" });
+            expect(verdicts(run)).toContainEqual(["meaning", "L-07", "reroll", "L1"]);
+            expect(await explained(run)).toEqual(["a chat variable set back by the second reroll"]);
+        });
+
+        const reword: Action = { type: "loreEdit", slot: "L1", text: "Mk0003x north", marker: "Mk0003x" };
+        const to = (which: "A" | "B"): Action => ({ type: "connection", to: which });
+        const atExpiry: Action = { type: "compact", when: "expiry" };
+
+        // server/src/prompt/dynamicSection.ts, about line 1022. The guide chat-screen, "Dynamic section compaction",
+        // names what ends a schedule, and an update on another connection is none of it.
+        it("a scheduled compaction that a send on another connection cancelled (R-10)", async () => {
+            const both = [send("L1"), to("B"), send("L1"), to("A"), reword, send("L1")];
+            const run = await play(world(), ...both, atExpiry, to("B"), send("L1"), to("A"), WAIT, send("L1"));
+            expect(run.trace.requests[3].report).toMatchObject({ action: "append" });
+            expect(verdicts(run)).toEqual([["cache", "R-10", "send", undefined]]);
+            expect(await explained(run)).toEqual([
+                "a compaction scheduled for the cache's end that a send on another connection cancelled",
+            ]);
+        });
+
+        // server/src/prompt/dynamicSection.ts, about line 1061.
+        it("a compaction panel with another connection's section after a send that left none (R-01)", async () => {
+            const hide: Action = { type: "pageMode", page: "P1", mode: "never" };
+            const steps = [send(), to("B"), send("L1"), hide, to("A"), send(), atExpiry];
+            const run = await play(world({ pages: [PAGE] }), ...steps);
+            expect(run.trace.requests[2].section).toBeNull();
+            expect(verdicts(run)).toEqual([["tokens", "R-01", "send", undefined]]);
+            expect(await explained(run)).toEqual([
+                "a compaction panel that shows another connection's section after a send without one",
+            ]);
+        });
+    });
+
     describe("accepts", () => {
+        it("a schedule that a new base on another connection ended", async () => {
+            const reword: Action = { type: "loreEdit", slot: "L1", text: "Mk0003x north", marker: "Mk0003x" };
+            const to = (which: "A" | "B"): Action => ({ type: "connection", to: which });
+            const start = [send("L1"), reword, send("L1"), { type: "compact", when: "expiry" }] as Action[];
+            const run = await play(world(), ...start, to("B"), send("L1"), to("A"), WAIT, send("L1"));
+            expect(run.trace.requests[2].report).toMatchObject({ action: "compose" });
+            expect(failed(run)).toEqual([]);
+        });
+
         it("a warm request with nothing changed, which it also demands", async () => {
             const run = await play(WARMED, send("L1"), WAIT);
             only(run, "warm");

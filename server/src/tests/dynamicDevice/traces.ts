@@ -2,7 +2,7 @@
 // would make of them, with the figures it would report. No server and no product code.
 import { expect, it } from "vitest";
 import { judgeWith } from "./judge.ts";
-import { GUIDANCE_SENTENCE as GUIDANCE, PRECEDENCE_SENTENCE as PRECEDENCE } from "./reader.ts";
+import { GUIDANCE_SENTENCE as GUIDANCE, messageTag, PRECEDENCE_SENTENCE as PRECEDENCE, questionTag } from "./reader.ts";
 import type {
     Action,
     CheckName,
@@ -98,7 +98,7 @@ export type Recorded = {
     section?: string[];
     report?: Partial<NonNullable<RequestRecord["report"]>> & { action: "compose" | "append" | "reuse" | "rebuild" };
     at?: number;
-    /** The chat's messages. */
+    /** The chat's messages; given by the builder, one with its step tag for each send so far, where absent. */
     chat?: string[];
     /** The line with the current turn; given by the builder where memory shows anything. */
     point?: string | null;
@@ -152,6 +152,8 @@ export function request(seq: number, given: Recorded): RequestRecord {
     return record;
 }
 
+const LIMITS = ["expired", "patchCount", "itemChanges", "stalePercent", "patchTokens"];
+
 export function trace(
     start: World,
     actions: Action[],
@@ -165,7 +167,28 @@ export function trace(
         requests: requests.map((given, seq) => {
             const memory = [...(given.front ?? []), ...(given.section ?? [])].some((text) => text.includes(PRECEDENCE));
             const turn = actions.slice(0, given.action + 1).filter(({ type }) => type === "send").length;
-            return request(seq, { point: memory ? `Current point: Turn ${turn}.` : null, ...given });
+            const past = given.kind === "ooc" || given.kind === "oocPreview";
+            const last = past ? (given.anchor ?? -1) : given.action;
+            const chat = actions.flatMap(({ type }, index) =>
+                type === "send" && index <= last ? [`hello ${messageTag(index)}`] : [],
+            );
+            if (past) chat.push(`Where are we now? ${questionTag(given.action)}`);
+            // What a right report says of its reason, unless the row says otherwise.
+            const reason = given.report?.reason;
+            const asked = actions.slice(0, given.action).findLast((action) => action.type === "compact")?.when;
+            const about =
+                reason === "compact"
+                    ? { requested: asked }
+                    : reason && LIMITS.includes(reason)
+                      ? { reached: [reason] as NonNullable<RequestRecord["report"]>["reached"] }
+                      : {};
+            const report = given.report && { ...about, ...given.report };
+            return request(seq, {
+                ...(chat.length > 0 && given.kind !== "warm" && { chat }),
+                point: memory ? `Current point: Turn ${turn}.` : null,
+                ...given,
+                report,
+            });
         }),
     };
 }

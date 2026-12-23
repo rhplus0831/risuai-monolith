@@ -41,7 +41,8 @@ export type LoreSeed = {
     injectInto?: LoreSlot;
     /**
      * The entry carries `@@activate_only_after 1`, which every chat of the device satisfies: its keyword alone
-     * decides whether it is active, and its author's rules forbid keeping its text while it is off (L-06).
+     * decides whether it is active, and its author's rules forbid keeping its text while it is off (L-06). On an
+     * entry that is injected into another the same holds for the text it leaves there (the quote under L-23).
      */
     fleeting?: true;
     /**
@@ -80,6 +81,11 @@ export type World = {
     format: "openai" | "claude";
     /** Automatic cache refresh (the providers setting `claudeRetrivalCaching`). */
     warming: boolean;
+    /**
+     * A `connection` action moves the main model alone, and the auxiliary one stays on connection A. Absent, both
+     * move together. It holds for the whole sequence, so that a section belongs to one main model either way (R-01).
+     */
+    auxiliaryStays?: true;
     /** The connection's compaction policy. `null` turns a limit off. */
     policy: {
         patchCount: number | null;
@@ -89,7 +95,10 @@ export type World = {
         onCacheExpiry: boolean;
     };
     assumedCacheMinutes: number;
-    /** The character's lore budget, in characters. Fixed cases alone set it; absent, it is far above the content. */
+    /**
+     * The character's lore budget, in characters. Absent, it is far above the content. A generated one is above
+     * what can be active at once, so that it decides a rebuild (R-07) and never which entry is sent (L-18).
+     */
     loreBudget?: number;
     lore: LoreSeed[];
     pages: PageSeed[];
@@ -121,7 +130,17 @@ export type ReplyScript =
     /** A tool call, then a complete reply to the follow-up. */
     | "toolCall"
     /** A complete reply that reports no cache use, as for a prompt too short to be cached. */
-    | "uncached";
+    | "uncached"
+    /** A complete reply that reports cache tokens read and none written. */
+    | "cacheRead"
+    /** A complete reply that reports cache tokens written and none read. */
+    | "cacheWrite";
+
+/**
+ * What the fake provider answers to a cache warm request. `refused`: HTTP 500. `unproductive`: a complete answer that
+ * read nothing from the cache. Either ends the registration (Q-16: no retry).
+ */
+export type WarmAnswer = "refused" | "unproductive";
 
 /**
  * One step of a sequence. Actions that create text carry it, marker included, so the reference model never has to
@@ -136,9 +155,11 @@ export type Action =
     | { type: "preview" }
     /** A question about a past span. `anchor` is the index of the `send` action whose reply ends the span. */
     | { type: "ooc"; anchor: number; via: "preview" | "answer" }
-    | { type: "advance"; ms: number }
+    /** `warm`: how the provider answers the cache warm requests of this wait. Absent: each reads the cache. */
+    | { type: "advance"; ms: number; warm?: WarmAnswer }
     // Lore
-    | { type: "loreEdit"; slot: LoreSlot; text: string; marker: string }
+    /** `at`: the new text carries `@@depth 0`, so the prompt sends the entry behind the chat, not in the section (L-20). */
+    | { type: "loreEdit"; slot: LoreSlot; text: string; marker: string; at?: "depth" }
     | { type: "loreRename"; slot: LoreSlot; comment: string }
     | { type: "loreDelete"; slot: LoreSlot }
     /** A new entry with the comment, activation and home of the deleted entry in `like`. */
@@ -172,7 +193,11 @@ export type Action =
     | { type: "compact"; when: "now" | "expiry" }
     | { type: "restart" }
     /** State no person-facing route creates. It is seeded, not a user action, and artifacts say so. */
-    | { type: "seedEvent"; item: ItemId; sourceAction: number; text: string; marker: string };
+    | { type: "seedEvent"; item: ItemId; sourceAction: number; text: string; marker: string }
+    /** The memory writer drops a goal or a condition (M-10). Seeded the same way: the device runs no writer. */
+    | { type: "writerDrop"; item: ItemId }
+    /** A person undoes that removal in the page's history. */
+    | { type: "dropUndo"; item: ItemId };
 
 export type ActionType = Action["type"];
 
@@ -209,6 +234,8 @@ export type RequestKind =
     | "preview"
     /** Assembled by an OOC preview and never sent. */
     | "oocPreview"
+    /** No request: the verdict is about the app's answer to an action. */
+    | "action"
     /** Nothing identified it. A trace that holds one is a device error. */
     | "unlabelled";
 
@@ -286,7 +313,7 @@ export type Claim = {
     /** Index of the action that made the claim what it is, or -1 for the world's first state. */
     because: number;
     /** For a `must`: where the version has to be. Absent: anywhere in the request. */
-    place?: "section" | "front";
+    place?: "section" | "front" | "chat";
     /**
      * For a `may`: what ends it. `newBase`: the next request whose section is composed anew. `withdrawal`: an
      * action of the list. `unbounded`: nothing does (a gap; counted).
@@ -311,15 +338,27 @@ export type Expectation = {
      * no longer applies). `absent`: the item may resolve to nothing.
      */
     reading: { item: ItemId; allow: (ItemVersion | "absent")[]; rule: RuleId }[];
-    /** Texts that must stand a given number of times, such as the memory precedence rule, and where. */
-    requiredText: { text: string; times: number; rule: RuleId; place?: "section" | "front" }[];
+    /**
+     * Texts that must stand a given number of times, such as the memory precedence rule, and where. `end`: in the
+     * last entry. A step tag of the chat's history is one of them.
+     */
+    requiredText: { text: string; times: number; rule: RuleId; place?: "section" | "front" | "end" }[];
     /** How often the `Current point:` line has to stand behind the section, and the turn it has to name. */
     currentPoint?: { times: 0 | 1; turn?: number; rule: RuleId };
     /**
      * Why the section may be, or has to be, composed anew on this request. With none, it must extend the
      * previous committed section of the same connection.
      */
-    causes: { reason: DynamicRebuildReason; force: "mandatory" | "possible"; rule: RuleId; because: number }[];
+    causes: {
+        reason: DynamicRebuildReason;
+        force: "mandatory" | "possible";
+        rule: RuleId;
+        because: number;
+        /** The cause is a person's compaction, and a send on another connection came after it. */
+        across?: true;
+        /** No rule says whether this cause names the rebuild over a compaction made before it. */
+        nameOpen?: GapId;
+    }[];
 };
 
 /** A request that has to exist, such as the warm request of a control. `count`: that many of them (default 1). */
@@ -376,6 +415,8 @@ export type Judgement = {
 export type RunOptions = {
     /** Make the fresh pair at the end (default true). It replaces the last reply, so it ends the sequence. */
     freshPair?: boolean;
+    /** Real time a job may take before the run ends in a device error, in ms (default 30 s). */
+    jobLimitMs?: number;
 };
 
 /** The driver: runs a sequence against the listening server and records every request. Never judges. */

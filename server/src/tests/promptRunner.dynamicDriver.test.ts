@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
-import { runSequence } from "./dynamicDevice/driver.ts";
+import { DeviceError, runSequence } from "./dynamicDevice/driver.ts";
+import { sequenceOf } from "./dynamicDevice/generator.ts";
+import { providerState } from "./promptRunnerHarness.ts";
 import type { Action, LoreSeed, PageSeed, RequestRecord, Sequence, Trace, World } from "./dynamicDevice/types.ts";
 
 // The device's driver on fixed sequences, without its reference model: each kind of action shows in the next
@@ -417,6 +419,61 @@ it("gives a sequence the same requests alone and after others", async () => {
         await runSequence({ world: world(fields), actions: dirty });
     }
     expect(view(await runSequence(sequence))).toEqual(alone);
+});
+
+const comparable = ({ requests }: Trace) =>
+    requests.map(({ at, report, laterReport: _again, ...request }) => {
+        const { sentAt: _start, ...figures } = report ?? {};
+        return { ...request, at: at - requests[0].at, report: figures };
+    });
+
+it("leaves nothing of a sequence behind that ended with a job that never did", async () => {
+    const next: Sequence = {
+        world: world({ ...CLAUDE, lore: [LORE[0], { ...LORE[1], text: "Mk0202x other", marker: "Mk0202x" }] }),
+        actions: [send("L2"), WAIT, send("L2")],
+    };
+    const alone = comparable(await runSequence(next));
+    let release = () => {};
+    const hung = new Promise<void>((resolve) => (release = resolve));
+    providerState.onRequest = () => hung;
+    try {
+        const stuck = runSequence({ world: world(MEMORY), actions: [send("L2"), send("L3")] }, { jobLimitMs: 300 });
+        await expect(stuck).rejects.toThrow(DeviceError);
+    } finally {
+        providerState.onRequest = null;
+        // The provider answers the abandoned request while the next sequence runs.
+        setImmediate(() => release());
+    }
+    expect(comparable(await runSequence(next))).toEqual(alone);
+});
+
+it("ends a sequence that is still running when another one starts", async () => {
+    const next: Sequence = { world: world(), actions: [send("L2"), send("L3")] };
+    const alone = comparable(await runSequence(next));
+    const first = runSequence({ world: world(MEMORY), actions: [send("L2"), send("L3"), send("L2")] });
+    const outcome = first.then(
+        () => "ended",
+        (error) => (error as Error).name,
+    );
+    expect(comparable(await runSequence(next))).toEqual(alone);
+    expect(await outcome).toBe("SupersededError");
+});
+
+it("takes a text of another sequence for its own error, not for a product's", async () => {
+    // The variable completes a marker that the sequence itself does not hold, as a leftover of another one would.
+    const foreign = { ...LORE[1], text: "Mk0002x Mk0{{getvar::mood}}x", reads: "mood" };
+    const start = world({ lore: [foreign], vars: { mood: "777" } });
+    await expect(runSequence({ world: start, actions: [send("L2")] })).rejects.toThrow(DeviceError);
+});
+
+it("gives the sequences of one run markers of their own", () => {
+    const seen = new Map<string, number>();
+    for (let seed = 0; seed < 400; seed++) {
+        for (const marker of new Set(JSON.stringify(sequenceOf(seed)).match(/Mk[0-9a-z]{4}x/g))) {
+            expect(seen.get(marker), `${marker} of seed ${seed}`).toBeUndefined();
+            seen.set(marker, seed);
+        }
+    }
 });
 
 it("cuts the section at the start of a prompt with nothing in front", async () => {

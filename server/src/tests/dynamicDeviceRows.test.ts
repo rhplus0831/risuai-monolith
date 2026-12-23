@@ -774,15 +774,23 @@ const REQUESTS: Row[] = [
         name: "a retry with another prompt",
         check: "cache",
         rule: "Q-11",
-        wrong: trace(plain, [reply("rejected")], [firstTry, again("retry", { chat: ["hello again"] })]),
+        wrong: trace(plain, [reply("rejected")], [firstTry, again("retry", { chat: ["hello again (step 1)"] })]),
         right: trace(plain, [reply("rejected")], [firstTry, again("retry")]),
     },
     {
         name: "a tool follow-up that drops what its first request said",
         check: "cache",
         rule: "Q-09",
-        wrong: trace(plain, [reply("toolCall")], [firstTry, again("toolFollowUp", { chat: ["the result"] })]),
-        right: trace(plain, [reply("toolCall")], [firstTry, again("toolFollowUp", { chat: ["hello", "the result"] })]),
+        wrong: trace(
+            plain,
+            [reply("toolCall")],
+            [firstTry, again("toolFollowUp", { chat: ["another (step 1)", "the result"] })],
+        ),
+        right: trace(
+            plain,
+            [reply("toolCall")],
+            [firstTry, again("toolFollowUp", { chat: ["hello (step 1)", "the result"] })],
+        ),
     },
     {
         name: "a send with a switch left behind by a deleted entry",
@@ -943,7 +951,8 @@ const WARM: Row[] = [
 ];
 
 const ask: Action = { type: "ooc", anchor: 0, via: "preview" };
-const question = (action: number, section: string[], chat = ["hello (step 1)", "Where are we now?"]): Recorded => ({
+const asked = (action: number) => `Where are we now? (question ${action + 1})`;
+const question = (action: number, section: string[], chat = ["hello (step 1)", asked(action)]): Recorded => ({
     action,
     kind: "oocPreview",
     sent: false,
@@ -958,7 +967,7 @@ const PAST: Row[] = [
         "Q-03",
         [plain, [send("L1"), send("L1"), ask]],
         [first, { action: 1, section: [loreBase(APPLE)], report: reuse }],
-        question(2, [loreBase(APPLE)], ["hello (step 1)", "hello (step 2)", "Where are we now?"]),
+        question(2, [loreBase(APPLE)], ["hello (step 1)", "hello (step 2)", asked(2)]),
         question(2, [loreBase(APPLE)]),
     ),
     row(
