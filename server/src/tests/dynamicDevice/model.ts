@@ -690,6 +690,8 @@ class Model {
                 if (!item) return;
                 item.off = { rule: "L-12", because: index, how: "off" };
                 this.withdrawLore(item, item.off);
+                // To the others of its id it goes as a deleted one does (G9), and comes back below.
+                for (const twin of this.twins(item)) this.rekeyed(twin, index);
                 return;
             }
             case "loreOn": {
@@ -697,6 +699,7 @@ class Model {
                 if (!item) return;
                 item.off = undefined;
                 this.restoreLore([item], index);
+                for (const twin of this.twins(item)) this.rekeyed(twin, index);
                 return;
             }
             case "loreActivation": {
