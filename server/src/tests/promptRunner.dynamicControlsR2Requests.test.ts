@@ -119,6 +119,24 @@ describe("second hunt: requests other than an ordinary send", () => {
         expect(replies("continue")).toHaveLength(replies("send").length + 1);
     });
 
+    it("a streamed Continue stores the report of its own request (T-08)", async () => {
+        // The driver switches streaming off when it seeds a world.
+        const patchProviders = harness.patchProviders;
+        const spy = vi
+            .spyOn(harness, "patchProviders")
+            .mockImplementation((patch) =>
+                patchProviders("useStreaming" in patch ? { ...patch, useStreaming: true } : patch),
+            );
+        try {
+            const run = await play(world(), [send("L1"), edit, { type: "continue" }]);
+            expect(failed(run)).toEqual([]);
+            expect((of(run, "continue")[0].body as { stream?: boolean }).stream).toBe(true);
+            expect(of(run, "continue")[0].report?.action).toBe("append");
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it("a question about a past span leaves out lore switched off in the chat (L-12)", async () => {
         const start = world({ lore: [{ ...lore("L1", "Mk0001x", "zephyr"), activation: "always" }] });
         const run = await play(start, [
