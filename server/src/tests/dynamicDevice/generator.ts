@@ -1140,13 +1140,20 @@ export function withMessageEdits(sequence: Sequence, seed: number): Sequence {
     const actions: Action[] = [];
     sequence.actions.forEach((action, index) => {
         if (action.type === "send" && sends.length > 0 && roll() < 0.45) {
-            const send = roll() < 0.6 ? sends.at(-1)! : pickOf(sends, roll());
             const what = roll();
-            if (what < 0.5 && sends.length > 1) {
+            const send = roll() < 0.6 ? sends.at(-1)! : pickOf(sends, roll());
+            if (what < 0.4 && sends.length > 1) {
                 actions.push({ type: "messageDelete", send });
                 sends.splice(sends.indexOf(send), 1);
-            } else actions.push({ type: "messageEdit", send, part: what < 0.85 ? "message" : "reply" });
-            if (roll() < 0.4) actions.push({ type: "reroll" });
+                if (roll() < 0.4) actions.push({ type: "reroll" });
+            } else if (what < 0.7 || sends.length < 2) {
+                actions.push({ type: "messageEdit", send, part: "message" });
+                if (roll() < 0.4) actions.push({ type: "reroll" });
+            } else {
+                // The newest message in front of the card on a reroll: nothing else there tells the change.
+                actions.push({ type: "messageEdit", send: sends.at(-2)!, part: "reply" });
+                if (roll() < 0.8) actions.push({ type: "reroll" });
+            }
         }
         moved.set(index, actions.length);
         if (action.type === "send") sends.push(actions.length);
