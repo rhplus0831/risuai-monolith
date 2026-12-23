@@ -79,6 +79,7 @@ const world = (extra: Partial<World> = {}): World => ({
     lore: [lore("L1", APPLE), lore("L2", PEAR)],
     pages: [],
     vars: {},
+    credential: "fake-key-1",
     ...extra,
 });
 
@@ -476,6 +477,17 @@ describe("cache warm requests", () => {
         );
         expect(judgement.required).toEqual([]);
         expect(failed(judgement)).toMatchObject([{ check: "scope", rule, kind: "warm", action: 1 }]);
+    });
+
+    it("reads the closing message of a cut body as part of no request, and any other text as another prompt", () => {
+        const closing = (text: string, role: Entry["role"] = "user") => {
+            const made = cut(trace(claude, [send("L1", "L2"), wait], [both, warm(1, 280_000)], { 1: 320_000 }));
+            made.requests[1].entries.push({ role, text });
+            return failed(judge(made));
+        };
+        expect(closing("Continue.")).toEqual([]);
+        expect(closing("Continue.", "system")).toMatchObject([{ check: "cache", rule: "Q-17", kind: "warm" }]);
+        expect(closing("Continue the story.")).toMatchObject([{ check: "cache", rule: "Q-17", kind: "warm" }]);
     });
 
     it("lists one sent after an edit as undecided and one after a keyword mismatch as allowed", () => {

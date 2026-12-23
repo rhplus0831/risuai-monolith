@@ -292,11 +292,3 @@ export function readItems(parsed: ParsedSection, registry: Registry): Map<ItemId
     }
     return out;
 }
-
-/** The credential a request carried, wherever its provider format puts it. */
-export function credentialOf(record: RequestRecord): string | undefined {
-    for (const [name, value] of Object.entries(record.headers)) {
-        if (/^(x-api-key|authorization|x-goog-api-key)$/i.test(name) && value) return value.replace(/^Bearer /i, "");
-    }
-    return undefined;
-}

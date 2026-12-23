@@ -60,8 +60,6 @@ export { DeviceError } from "./recorder.ts";
 
 /** Where the first sequence starts. Time only moves forward, ten minutes from each sequence to the next. */
 export const DEVICE_START = Date.UTC(2030, 0, 1);
-/** The credential both connections use until a `credential` action: the world has no field for it. */
-export const INITIAL_KEY = "Mkkey0x";
 /** What the chat says when a send names no keyword, what the provider answers, and what an OOC question asks. */
 export const QUIET = "quiet";
 export const REPLY = "Reply.";
@@ -267,7 +265,7 @@ class Run {
             modules: () => modules,
         });
         await selectConnection("A");
-        const key = await setKey(INITIAL_KEY);
+        const key = await setKey(world.credential);
         if (key.status !== 200) throw fail("the credential", key);
         await patchProviders({
             useStreaming: false,
@@ -360,9 +358,8 @@ class Run {
         if (seed.activation === "always") this.front.add(seed.marker);
     }
     private content({ seed, text }: Lore): string {
-        const read = seed.reads && !text.includes("{{getvar::") ? `${text} {{getvar::${seed.reads}}}` : text;
         const target = seed.injectInto && this.lore.get(seed.injectInto);
-        return target ? `@@inject_lore ${target.seed.comment}\n${read}` : read;
+        return target ? `@@inject_lore ${target.seed.comment}\n${text}` : text;
     }
     private entry(lore: Lore): loreBook {
         const { id, activation } = lore.seed;

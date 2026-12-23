@@ -21,7 +21,7 @@ import type {
 } from "./types.ts";
 
 /** Raised with every change that gives a seed another sequence. */
-export const GENERATOR_VERSION = 1;
+export const GENERATOR_VERSION = 2;
 
 export const FACTS_PER_PAGE = 8;
 /** Records a chat may hold at once, so that required memory stays well under its cap of 1,500 characters. */
@@ -772,6 +772,7 @@ function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World 
         lore,
         pages,
         vars: lore.some(({ reads }) => reads) ? { mood: mint.marker() } : {},
+        credential: mint.marker(),
     };
     const [other, missing] = lore.filter(({ home, activation }) => home === "character" && activation !== "always");
     if (draw.versionB && weights.versionSwitch > 0 && other) {

@@ -335,6 +335,7 @@ const world: World = {
         },
     ],
     vars: {},
+    credential: "Mk0009x",
 };
 const send = (...keywords: `L${number}`[]): Action => ({ type: "send", keywords, reply: "ok" });
 

@@ -39,7 +39,10 @@ export type LoreSeed = {
     marker: string;
     /** This entry's text is injected into the entry of that slot (`@@inject_lore`). */
     injectInto?: LoreSlot;
-    /** The text reads this chat variable through CBS, so its rendering carries the variable's value. */
+    /**
+     * The text reads this chat variable, so its rendering carries the variable's value. The text holds the call
+     * itself, `{{getvar::NAME}}`, here and in every later edit that still reads it.
+     */
     reads?: string;
 };
 
@@ -85,6 +88,8 @@ export type World = {
     pages: PageSeed[];
     /** Chat variables at the start. Values are markers. */
     vars: Record<string, string>;
+    /** The key of the one credential both connections use, until a `credential` action. A marker, never a real key. */
+    credential: string;
     /**
      * A second character version, by slot: the entry's text there, or `null` when that version lacks the entry.
      * Slots not named are the same in both versions.
@@ -125,9 +130,9 @@ export type Action =
     | { type: "loreEdit"; slot: LoreSlot; text: string; marker: string }
     | { type: "loreRename"; slot: LoreSlot; comment: string }
     | { type: "loreDelete"; slot: LoreSlot }
-    /** A new entry with the comment of the deleted entry in `like`. */
+    /** A new entry with the comment, activation and home of the deleted entry in `like`. */
     | { type: "loreRecreate"; slot: LoreSlot; like: LoreSlot; id: string; text: string; marker: string }
-    /** A second entry with the comment of the live entry in `like`. `sameId` also gives it that entry's id. */
+    /** A second entry with the comment, activation and home of the live entry in `like`. `sameId` also gives it that entry's id. */
     | { type: "loreTwin"; slot: LoreSlot; like: LoreSlot; sameId: boolean; text: string; marker: string }
     | { type: "loreOff" | "loreOn"; slot: LoreSlot }
     | { type: "moduleOff" | "moduleOn" | "moduleRemove" }
@@ -214,7 +219,10 @@ export type RequestRecord = {
     section: { from: number; to: number } | null;
     /** The dynamic section part of the context report stored with the reply. */
     report?: ContextDynamicSection;
-    /** The compaction preview, when the action asked for one. */
+    /**
+     * The compaction preview a later `compact` action read, just before it confirmed. That action makes no request:
+     * the preview stands with the last committed one before it, whose section its `sent` figures describe.
+     */
     preview?: DynamicCompactionPreview;
     /** For the OOC kinds: the `anchor` of the action. */
     anchor?: number;
@@ -228,7 +236,10 @@ export type Trace = {
     requests: RequestRecord[];
     /**
      * `seq` of the last ordinary send and of the same request composed anew, after every server-side store of
-     * sections and placements was emptied. Absent when the driver was asked not to make the pair.
+     * sections and placements was emptied (`accumulated` can be a reroll). Absent when the driver was asked not to
+     * make the pair, and when the two would answer to different states: an applied action other than a preview or an
+     * OOC question followed the last send or reroll, that send's reply was `unpunctuated` or `toolCall`, or the
+     * reroll followed a `setVar`.
      */
     freshPair?: { accumulated: number; fresh: number };
 };
@@ -241,7 +252,11 @@ export type ItemVersion = {
     /** 1 for the first text; one more for each edit, re-creation or new rendering. */
     version: number;
     owner: "lore" | "memory" | "credential";
-    /** A token unique to this version in the whole sequence. No marker contains another. */
+    /**
+     * A token unique to this version in the whole sequence. No marker contains another. A version that differs from
+     * its siblings by a variable's value, an injected text or another page's title is told apart by several strings
+     * together, which the reader keeps beside the marker.
+     */
     marker: string;
     text: string;
 };
@@ -305,6 +320,10 @@ export type CheckVerdict = {
     observed?: unknown;
 };
 
+/**
+ * A mandatory cause and a required request count as a `must`, a possible cause as a `may` and a forbidden request as
+ * a `mustNot`, each by its `because`: actions such as `warming` or `compact` decide nothing else.
+ */
 export type ClassCounts = {
     type: ActionType | "world";
     must: number;

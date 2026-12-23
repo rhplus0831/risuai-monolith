@@ -16,6 +16,7 @@ const lore = (slot: `L${number}`, marker: string, keyword?: string): LoreSeed =>
     marker,
 });
 const LORE = [lore("L1", "Mk0001x"), lore("L2", "Mk0002x", "rain"), lore("L3", "Mk0003x", "hail")];
+const READS_MOOD: LoreSeed = { ...LORE[1], text: `${LORE[1].text} {{getvar::mood}}`, reads: "mood" };
 const PAGES: PageSeed[] = [
     {
         slot: "P1",
@@ -52,6 +53,7 @@ const world = (fields: Partial<World> = {}): World => ({
     lore: LORE,
     pages: [],
     vars: {},
+    credential: "Mk8000x",
     ...fields,
 });
 const send = (...keywords: `L${number}`[]): Action => ({ type: "send", keywords, reply: "ok" });
@@ -218,7 +220,7 @@ const rows: Row[] = [
     },
     {
         name: "setVar",
-        fields: { lore: [LORE[0], { ...LORE[1], reads: "mood" }], vars: { mood: "Mk5001x" } },
+        fields: { lore: [LORE[0], READS_MOOD], vars: { mood: "Mk5001x" } },
         actions: [{ type: "setVar", name: "mood", value: "Mk5002x" }],
         has: ["Mk0002x text Mk5001x", "Updated: [Lore]\nMk0002x text Mk5002x"],
         report: { action: "append" },
@@ -358,7 +360,7 @@ it("warms nothing with automatic refresh off from the start, and refuses a send 
     expect(trace.outcomes.map(({ result }) => result)).toEqual([...Array(9).fill("applied"), "refused"]);
     const ordinary = trace.requests.filter(({ kind }) => kind !== "warm");
     expect(ordinary.map(({ headers, connection }) => [headers["x-api-key"], connection])).toEqual([
-        ["Mkkey0x", "A"],
+        ["Mk8000x", "A"],
         ["Mk8001x", "A"],
         ["Mk8001x", "B"],
         ["Mk8001x", "B"],
@@ -628,7 +630,7 @@ it("puts the chat and the character in the trash and back", async () => {
 });
 it("makes no pair from a reroll after a variable changed", async () => {
     const trace = await play([send("L2"), { type: "setVar", name: "mood", value: "Mk5002x" }, { type: "reroll" }], {
-        lore: [LORE[0], { ...LORE[1], reads: "mood" }],
+        lore: [LORE[0], READS_MOOD],
         vars: { mood: "Mk5001x" },
     });
     expect(sectionText(trace.requests[1])).toContain("Mk5002x");

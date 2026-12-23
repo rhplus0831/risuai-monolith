@@ -253,14 +253,20 @@ export function checkCache({ record, expectation, facts, trace }: Judged): Check
     return verdicts("cache", record, findings);
 }
 
+/** What a warm request may end with in place of the messages it cut away. It carries no item. */
+const WARM_CLOSING = "Continue.";
+
 /** A warm body is a request sent before, cut after its last cache marker (Q-17). */
 function checkWarmBody(record: RequestRecord, trace: Trace): CheckVerdict[] {
+    const last = record.entries.at(-1);
+    const closed = last?.role === "user" && last.text === WARM_CLOSING;
+    const kept = closed ? record.entries.slice(0, -1) : record.entries;
     const known = trace.requests.some(
         (other) =>
             other.seq < record.seq &&
             other.sent &&
             other.kind !== "warm" &&
-            extendsSection(record.entries, other.entries),
+            extendsSection(kept, other.entries),
     );
     return verdicts(
         "cache",

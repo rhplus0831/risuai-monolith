@@ -7,7 +7,6 @@
 // *shown* when it is the item's latest one there; `null` shown means the item was marked removed.
 
 import {
-    credentialOf,
     extendsSection,
     GUIDANCE_SENTENCE,
     holdsVersion,
@@ -82,7 +81,6 @@ type Version = ModelVersion & {
     /** The text as the section shows it, its label included. */
     body: string;
     revoked?: Withdrawal;
-    connection?: "A" | "B";
 };
 
 type Common = {
@@ -203,7 +201,8 @@ class Model {
     private module: Withdrawal | null = null;
     private warming: { on: boolean; because: number };
     private registration: Registration | null = null;
-    private readonly credentials: { A?: string; B?: string } = {};
+    /** The key both connections use now; undefined once deleted. */
+    private credential: string | undefined;
     private folded = 0;
     /** Index of the last send, whose exchange the newest messages belong to. */
     private turn = -1;
@@ -221,6 +220,8 @@ class Model {
         const { world } = trace.sequence;
         this.vars = { ...world.vars };
         this.warming = { on: world.warming, because: -1 };
+        this.credential = world.credential;
+        this.credentialVersion(world.credential);
         for (const seed of world.lore) {
             const other = world.versionB?.[seed.slot];
             const texts: Text[] = [{ text: seed.text, marker: seed.marker }];
@@ -475,7 +476,7 @@ class Model {
                 const item: LoreItem = {
                     kind: "lore",
                     item: action.slot,
-                    home: "character",
+                    home: like.home,
                     id: action.type === "loreRecreate" ? action.id : sameId ? like.id : `twin of ${action.slot}`,
                     comment: like.comment,
                     renamed: false,
@@ -634,10 +635,10 @@ class Model {
                 if (!action.on) this.endRegistration("Q-20", index);
                 return;
             case "credential": {
-                const old = this.credentials[this.connection];
+                const old = this.credential;
                 this.endRegistration("Q-20", index);
                 if (old) this.credentialVersion(old).revoked = { rule: "Q-20", because: index, how: "credential" };
-                this.credentials[this.connection] = action.op === "replace" ? action.value : undefined;
+                this.credential = action.op === "replace" ? action.value : undefined;
                 if (action.op === "replace") this.credentialVersion(action.value).revoked = undefined;
                 return;
             }
@@ -701,7 +702,7 @@ class Model {
     private credentialVersion(value: string): Version {
         const versions = this.registry.get("KEY") ?? [];
         this.registry.set("KEY", versions);
-        let version = versions.find((one) => one.marker === value && one.connection === this.connection);
+        let version = versions.find((one) => one.marker === value);
         if (!version) {
             version = {
                 item: "KEY",
@@ -715,7 +716,6 @@ class Model {
                 sources: [],
                 value: "",
                 body: value,
-                connection: this.connection,
             };
             versions.push(version);
         }
@@ -840,17 +840,6 @@ class Model {
     expect(record: RequestRecord): { expectation: Expectation; facts: RequestFacts } {
         this.foldTo(record.action);
         if (record.fresh) this.loseSections(record.action);
-        if (record.sent) {
-            const key = credentialOf(record);
-            if (
-                key &&
-                key.length >= 6 &&
-                !this.credentials[record.connection] &&
-                record.connection === this.connection
-            ) {
-                this.credentials[record.connection] = key;
-            }
-        }
         const connection = this.connections[record.connection];
         const parsed = parseSection(sectionEntries(record));
         const expectation: Expectation = {
@@ -872,7 +861,7 @@ class Model {
             active: new Set(),
             emptied: connection.emptied,
         };
-        this.expectCredential(record, expectation);
+        this.expectCredential(expectation);
         if (record.kind === "warm") this.expectWarm(expectation);
         else if (record.kind === "memoryWriter" || record.kind === "translation") this.expectWithdrawn(expectation);
         else if (record.kind === "ooc" || record.kind === "oocPreview") {
@@ -887,9 +876,9 @@ class Model {
         if (this.registration) this.registration.quiet = false;
     }
 
-    private expectCredential(record: RequestRecord, out: Expectation) {
+    private expectCredential(out: Expectation) {
         for (const version of this.registry.get("KEY") ?? []) {
-            if (version.revoked && version.connection === record.connection) {
+            if (version.revoked) {
                 out.mustNot.push({ version, rule: version.revoked.rule, because: version.revoked.because });
             }
         }
