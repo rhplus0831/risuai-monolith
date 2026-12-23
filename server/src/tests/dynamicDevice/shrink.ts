@@ -140,6 +140,17 @@ export const KNOWN_DEFECTS: readonly KnownDefect[] = [
             },
         })),
     ),
+    // The same: where changed text in front makes the new base anyway, the withdrawal is not named.
+    ...everyKind(ROUND_KINDS, (kind) => ({
+        name: "lore switched off in the chat whose id another entry has",
+        signature: { check: "cache", rule: "R-17", kind } as const,
+        causes: ["loreOff"],
+        expected: /^revoked$/,
+        when: ({ action }: CheckVerdict, sequence: Sequence) => {
+            const cause = sequence.actions[action];
+            return cause?.type === "loreOff" && sharesId(sequence, cause.slot);
+        },
+    })),
     // server/src/prompt/memory/structured/dynamicItems.ts, about line 997: marked removed, it counts as accounted for.
     ...everyKind([...ROUND_KINDS, ...PAST_KINDS], (kind) => ({
         name: "a memory the writer removed, a person restored and then deleted",

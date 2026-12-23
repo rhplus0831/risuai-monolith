@@ -966,6 +966,11 @@ class Model {
         if (last) last.reply = `reply ${last.send} of ${index}`;
     }
 
+    /** Whether history may be left out for want of room. */
+    private get tight() {
+        return this.trace.sequence.world.maxContext !== undefined;
+    }
+
     private get shipped() {
         return this.trace.sequence.world.layout === "shipped";
     }
@@ -1297,6 +1302,7 @@ class Model {
         if (this.shipped && this.messagesTouched >= 0) {
             out.notJudged = [{ gap: "G29", because: this.messagesTouched }];
         }
+        if (this.tight) out.notJudged = [...(out.notJudged ?? []), { gap: "G31", because: record.action }];
         this.expectHistory(record, out);
         const transitions = this.transitions(connection, views);
         for (const [id, view] of views) this.classify(record, connection, view, transitions.get(id), out, facts);
@@ -1372,6 +1378,8 @@ class Model {
             if (!known) return;
             if (action.type === "send") {
                 const exchange = this.exchanges.find(({ send }) => send === index);
+                // Nor which messages a small context leaves out (G31): only the one being answered is sure.
+                if (this.tight && this.placeOf(record, index) === "front") return;
                 // No rule says what a deleted message leaves behind (G29).
                 if (!exchange && index !== record.action) return;
                 const place = this.shipped && record.section && { place: this.placeOf(record, index) };
@@ -1706,9 +1714,12 @@ class Model {
         );
         const reordered = placed.some((page, index) => placed.indexOf(page) !== index);
         const touched = this.messagesTouched > previous.action ? this.messagesTouched : record.action;
-        const known = this.shipped && chat.unsure.length + connection.chat.unsure.length === 0;
+        const known = this.shipped && !this.tight && chat.unsure.length + connection.chat.unsure.length === 0;
         facts.chatStays = known ? same(chat.ids, connection.chat.ids) : null;
-        if (!same(chat.ids, connection.chat.ids)) {
+        if (this.tight) {
+            add("prefixChanged", "R-09", record.action, false);
+            add("context", "R-08", record.action, false);
+        } else if (!same(chat.ids, connection.chat.ids)) {
             // With nothing to say anew the section is not composed again, whatever stands in front (R-09).
             if (differs || open || reordered) add("prefixChanged", "R-09", touched, differs);
             if (!differs && reordered) out.notJudged = [...(out.notJudged ?? []), { gap: "G30", because: touched }];

@@ -681,6 +681,7 @@ export const GAPS = {
     G28: "Changed text in front of the card and a compaction put off until the cache's end fall on one send: does the report name `prefixChanged` or `compact`? (R-10 names three reasons that take the name over a compaction and is silent on this one.)",
     G29: "A message of the chat was edited or deleted: may its old text still stand anywhere in a later request, and what does the reply's own history owe to it? (No row speaks of the chat's messages but R-08 with W-3.)",
     G30: "Two facts about one page change places in a new base with each message, because the search ranks them by the newest message: is a section whose new base would hold the same items in another order one that a new base would repeat (R-09)?",
+    G31: "The context is too small for the chat: which messages are left out in front of the card, and does a section whose own growth pushes one more of them out count as standing behind changed text (R-08, R-09)?",
 } as const;
 
 export type GapId = keyof typeof GAPS;

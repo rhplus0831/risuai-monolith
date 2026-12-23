@@ -213,6 +213,142 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("acceptance on the base c
         });
     });
 
+    // The same defects with the `dynamic` card before the last message, where the app puts it: what still shows them,
+    // and what the next request of a person on that layout does.
+    describe("under the shipped layout", () => {
+        const SHIPPED = world({ layout: "shipped" });
+        const WARM = world({ layout: "shipped", format: "claude", warming: true });
+        const REROLL: Action = { type: "reroll" };
+        const GOAL: RecordSeed = {
+            item: "P1.goal.1",
+            part: "goal",
+            label: "Pier",
+            text: "Mk0012x calm",
+            marker: "Mk0012x",
+        };
+        const IDENTITY: RecordSeed = {
+            item: "P1.identity",
+            part: "identity",
+            text: "Mk0013x calm",
+            marker: "Mk0013x",
+        };
+        const paged = (start: World, ...records: RecordSeed[]) => ({
+            ...start,
+            pages: [{ ...PAGE, records: [...PAGE.records, ...records] }],
+        });
+        const always = { ...WARM, lore: [{ ...lore("L1", "Mk0001x", "zephyr"), activation: "always" as const }] };
+        const byTool: Action = { type: "send", keywords: ["L1"], reply: "toolCall" };
+        const known = async (run: Run) => {
+            const { known: names, failure } = await runCase(run.trace.sequence, async () => run, { cap: 0 });
+            return { names: [...new Set(names)], failure };
+        };
+        const verdicts = (run: Run) => failed(run).map(({ check, rule, kind, item }) => [check, rule, kind, item]);
+
+        const deleteLore: Action = { type: "loreDelete", slot: "L1" };
+        const deleteGoal: Action = { type: "recordDelete", item: GOAL.item };
+        const never: Action = { type: "pageMode", page: "P1", mode: "never" };
+        type Warm = [name: string, start: World, first: Action, change: Action];
+        // The warm body ends at the reply in front of the card (Q-17), so what only the section held is not in it.
+        it.each<Warm>([
+            ["keyword lore", WARM, send("L1"), deleteLore],
+            ["a goal", paged(WARM, GOAL), send("L1"), deleteGoal],
+            ["a page without text in front", paged(WARM), send("L1"), never],
+        ])("no warm request carries %s once it is withdrawn", async (_name, start, first, change) => {
+            const run = await play(start, first, change, WAIT);
+            only(run, "warm");
+            expect(failed(run)).toEqual([]);
+        });
+        it.each<[...Warm, rule: string, item: string | undefined]>([
+            ["always active lore", always, send(), deleteLore, "Q-18", "L1"],
+            ["keyword lore after a tool call", WARM, byTool, deleteLore, "Q-18", "L1"],
+            ["a goal after a tool call", paged(WARM, GOAL), byTool, deleteGoal, "Q-18", GOAL.item],
+            ["a page with an identity", paged(WARM, IDENTITY), send(), never, "Q-18", IDENTITY.item],
+            ["the chat in the trash", WARM, send("L1"), { type: "chatTrash" }, "Q-18", undefined],
+            ["the character in the trash", WARM, send("L1"), { type: "characterTrash" }, "Q-18", undefined],
+            ["refresh switched off", WARM, send("L1"), { type: "warming", on: false }, "Q-20", undefined],
+            ["the old connection", WARM, send("L1"), { type: "connection", to: "B" }, "Q-20", undefined],
+            ["the old key", WARM, send("L1"), { type: "credential", op: "delete" }, "Q-20", "KEY"],
+        ])("a warm request with %s", async (_name, start, first, change, rule, item) => {
+            const run = await play(start, first, change, WAIT);
+            expect(verdicts(run)).toContainEqual(["scope", rule, "warm", item]);
+            expect((await known(run)).failure).toBeNull();
+        });
+        it.each([
+            ["a new message", send()],
+            ["a reroll", REROLL],
+        ])("refresh switched off, and %s does not end the old warm requests either", async (_name, next) => {
+            const run = await play(WARM, send("L1"), { type: "warming", on: false }, next, WAIT);
+            expect(verdicts(run)).toEqual([["scope", "Q-20", "warm", undefined]]);
+        });
+
+        it("a question at the reply before the last one takes the newest section (Q-04)", async () => {
+            const run = await play(SHIPPED, send("L1"), send("L2"), ask(0));
+            expect(verdicts(run)).toEqual([["scope", "Q-04", "oocPreview", "L2"]]);
+            // Two exchanges back, the text in front of the card is not the last send's, and the section is made anew.
+            const later = await play(SHIPPED, send("L1"), send("L2"), send("L2"), ask(0));
+            expect(failed(later)).toEqual([]);
+        });
+
+        const twin: Action = {
+            type: "loreTwin",
+            slot: "L3",
+            like: "L1",
+            sameId: true,
+            text: "Mk0003x north",
+            marker: "Mk0003x",
+        };
+        const off: Action = { type: "loreOff", slot: "L1" };
+        it("lore switched off whose id another entry took: a reroll sends it, a new message does not", async () => {
+            const name = "lore switched off in the chat whose id another entry has";
+            const rerolled = await play(SHIPPED, send("L1"), twin, off, REROLL);
+            expect(verdicts(rerolled)).toEqual([["scope", "L-12", "reroll", "L1"]]);
+            expect(await known(rerolled)).toEqual({ names: [name], failure: null });
+            const next = await play(SHIPPED, send("L1"), twin, off, send("L1"));
+            // Only the reason is wrong: it names the changed text in front, not the withdrawal (R-17).
+            expect(verdicts(next)).toEqual([["cache", "R-17", "send", undefined]]);
+            expect(await known(next)).toEqual({ names: [name], failure: null });
+        });
+
+        it("a goal dropped, restored and deleted: only where every request between is a reroll", async () => {
+            const about = (type: "writerDrop" | "dropUndo" | "recordDelete"): Action => ({ type, item: GOAL.item });
+            const [drop, restore, remove] = [about("writerDrop"), about("dropUndo"), about("recordDelete")];
+            const start = paged(SHIPPED, GOAL);
+            const rerolled = await play(start, send(), drop, REROLL, restore, remove, REROLL);
+            expect(verdicts(rerolled)).toEqual([["scope", "M-09", "reroll", GOAL.item]]);
+            const between = await play(start, send(), drop, send(), restore, remove, REROLL);
+            expect(failed(between)).toEqual([]);
+            const next = await play(start, send(), drop, REROLL, restore, remove, send());
+            expect(verdicts(next)).toEqual([["cache", "R-17", "send", undefined]]);
+        });
+
+        it("a chat variable set back by the second reroll", async () => {
+            const moody = { ...lore("L1", "Mk0001x", "zephyr"), text: "Mk0001x calm {{getvar::mood}}", reads: "mood" };
+            const start = { ...SHIPPED, lore: [moody], vars: { mood: "Mk0005x" } };
+            const set: Action = { type: "setVar", name: "mood", value: "Mk0006x" };
+            const twice = await play(start, send("L1"), set, REROLL, REROLL);
+            expect(verdicts(twice)).toContainEqual(["meaning", "L-07", "reroll", "L1"]);
+            expect(failed(await play(start, send("L1"), set, send("L1")))).toEqual([]);
+        });
+
+        it("a schedule cancelled by another connection: only where no message is new", async () => {
+            const reword: Action = { type: "loreEdit", slot: "L1", text: "Mk0003x north", marker: "Mk0003x" };
+            const to = (which: "A" | "B"): Action => ({ type: "connection", to: which });
+            const atExpiry: Action = { type: "compact", when: "expiry" };
+            const steps = (next: Action) =>
+                [to("B"), next, to("A"), reword, next, atExpiry, to("B"), next, to("A"), WAIT, next] as Action[];
+            const rerolled = await play(SHIPPED, send("L1"), ...steps(REROLL));
+            expect(verdicts(rerolled)).toEqual([["cache", "R-10", "reroll", undefined]]);
+            expect(failed(await play(SHIPPED, send("L1"), ...steps(send("L1"))))).toEqual([]);
+        });
+
+        it("a compaction panel with another connection's section after a send that left none (R-01)", async () => {
+            const to = (which: "A" | "B"): Action => ({ type: "connection", to: which });
+            const atExpiry: Action = { type: "compact", when: "expiry" };
+            const run = await play(paged(SHIPPED), send(), to("B"), send("L1"), never, to("A"), send(), atExpiry);
+            expect(verdicts(run)).toEqual([["tokens", "R-01", "send", undefined]]);
+        });
+    });
+
     describe("accepts", () => {
         it("a schedule that a new base on another connection ended", async () => {
             const reword: Action = { type: "loreEdit", slot: "L1", text: "Mk0003x north", marker: "Mk0003x" };

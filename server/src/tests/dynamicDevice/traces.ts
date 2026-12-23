@@ -95,6 +95,8 @@ export type Recorded = {
     action: number;
     kind?: RequestKind;
     front?: string[];
+    /** Under the shipped layout, the chat's messages in front of the card; given by the builder where absent. */
+    before?: Entry[];
     section?: string[];
     report?: Partial<NonNullable<RequestRecord["report"]>> & { action: "compose" | "append" | "reuse" | "rebuild" };
     at?: number;
@@ -113,11 +115,14 @@ export const system = (text: string): Entry => ({ role: "system", text });
 /** The figures a correct app would report are given by hand where they are not a plain sum of the entries. */
 export function request(seq: number, given: Recorded): RequestRecord {
     const front = given.front ?? [HOUSE];
+    const before = given.before ?? [];
     const section = given.section ?? [];
+    const start = front.length + before.length;
     const updates = section.filter((text) => text.includes("<Update "));
     const sum = (texts: string[]) => texts.reduce((total, text) => total + text.length, 0);
     const entries = [
         ...front.map(system),
+        ...before,
         ...section.map(system),
         ...(given.point ? [system(given.point)] : []),
         ...(given.chat ?? ["hello"]).map((text) => ({ role: "user" as const, text })),
@@ -141,7 +146,7 @@ export function request(seq: number, given: Recorded): RequestRecord {
         headers: given.headers ?? {},
         body: { messages: entries.map(({ role, text }) => ({ role, content: text })), ...given.body },
         entries,
-        section: section.length > 0 ? { from: front.length, to: front.length + section.length } : null,
+        section: section.length > 0 ? { from: start, to: start + section.length } : null,
         anchor: given.anchor,
         fresh: given.fresh,
         ...(given.meter && { meter: given.meter }),
@@ -150,6 +155,22 @@ export function request(seq: number, given: Recorded): RequestRecord {
         ...(report && given.later && { laterReport: { ...report, ...given.later } }),
     };
     return record;
+}
+
+/** The chat of a right request under the shipped layout: all but its last message in front of the card. */
+function shippedChat(actions: Action[], { action, kind = "send" }: Recorded): Pick<Recorded, "before" | "chat"> {
+    const texts = actions.slice(0, action + 1).flatMap(({ type }, index): Entry[] =>
+        type === "send"
+            ? [
+                  { role: "user", text: `hello ${messageTag(index)}` },
+                  { role: "assistant", text: `answer to ${index}` },
+              ]
+            : [],
+    );
+    // The message being answered has no reply yet; a Continue and a preview end with one.
+    if (kind !== "continue" && kind !== "preview") texts.pop();
+    const last = texts.pop()!;
+    return { before: [{ role: "assistant", text: "greeting" }, ...texts], chat: [last.text] };
 }
 
 const LIMITS = ["expired", "patchCount", "itemChanges", "stalePercent", "patchTokens"];
@@ -169,6 +190,8 @@ export function trace(
             const turn = actions.slice(0, given.action + 1).filter(({ type }) => type === "send").length;
             const past = given.kind === "ooc" || given.kind === "oocPreview";
             const last = past ? (given.anchor ?? -1) : given.action;
+            const shipped =
+                start.layout === "shipped" && given.kind !== "warm" ? shippedChat(actions, given) : undefined;
             const chat = actions.flatMap(({ type }, index) =>
                 type === "send" && index <= last ? [`hello ${messageTag(index)}`] : [],
             );
@@ -185,6 +208,7 @@ export function trace(
             const report = given.report && { ...about, ...given.report };
             return request(seq, {
                 ...(chat.length > 0 && given.kind !== "warm" && { chat }),
+                ...shipped,
                 point: memory ? `Current point: Turn ${turn}.` : null,
                 ...given,
                 report,

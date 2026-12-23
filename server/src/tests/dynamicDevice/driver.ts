@@ -313,12 +313,7 @@ class Run {
     constructor(sequence: Sequence, { jobLimitMs = REAL_WAIT }: RunOptions) {
         this.sequence = sequence;
         this.jobLimitMs = jobLimitMs;
-        this.recorder = createRecorder(
-            this.front,
-            connectionOf,
-            markersOf(sequence),
-            sequence.world.layout ?? "front",
-        );
+        this.recorder = createRecorder(this.front, connectionOf, markersOf(sequence), sequence.world.layout ?? "front");
         const { world, actions } = sequence;
         this.uses = (script) => actions.some((action) => action.type === "send" && action.reply === script);
         this.claude = world.format === "claude";
@@ -344,7 +339,7 @@ class Run {
             customProxyRequestModel: which === "A" ? "m" : "m-b",
             customAPIFormat: this.claude ? LLMFormat.Anthropic : LLMFormat.OpenAICompatible,
             credentialId: CREDENTIAL,
-            maxContext: 200_000,
+            maxContext: world.maxContext ?? 200_000,
             assumedCacheMinutes: world.assumedCacheMinutes,
             dynamicCompaction: world.policy,
         });

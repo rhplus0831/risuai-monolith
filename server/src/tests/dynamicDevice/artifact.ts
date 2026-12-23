@@ -68,6 +68,7 @@ function worldSteps({ world }: Sequence): string[] {
             `${world.warming ? "on" : "off"}, assumed cache lifetime ${world.assumedCacheMinutes} min, compaction ` +
             `limits: ${joined(limits) || "none"}, compaction after the cache expires ${policy.onCacheExpiry ? "on" : "off"}` +
             `${world.loreBudget === undefined ? "" : `, lore budget ${world.loreBudget} characters`}` +
+            `${world.maxContext === undefined ? "" : `, context size ${world.maxContext} characters`}` +
             `${world.auxiliaryStays ? ", the auxiliary model always on connection A" : ""}.`,
         ...(world.layout === "shipped"
             ? ["Start: the `dynamic` card stands before the last message, where the app's Insert action puts it."]

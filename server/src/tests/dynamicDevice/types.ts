@@ -109,6 +109,11 @@ export type World = {
      * what can be active at once, so that it decides a rebuild (R-07) and never which entry is sent (L-18).
      */
     loreBudget?: number;
+    /**
+     * The connection's context size, in characters. Absent, it is far above the content. A tight one leaves history out,
+     * and no row says which messages, so little of such a world is judged: fixed cases alone set it.
+     */
+    maxContext?: number;
     lore: LoreSeed[];
     pages: PageSeed[];
     /** Chat variables at the start. Values are markers. */
