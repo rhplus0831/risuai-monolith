@@ -461,7 +461,7 @@ function cut(given: Trace): Trace {
 describe("what a request leaves behind", () => {
     const wait: Action = { type: "advance", ms: 320_000 };
     const added = (report: Recorded["report"]): Recorded => ({
-        action: 2,
+        action: 3,
         at: 400_000,
         section: [loreBase(APPLE), `${PRECEDENCE}\n\n${adaFacts}`],
         report,
@@ -471,8 +471,10 @@ describe("what a request leaves behind", () => {
         const start = world({ pages: [page("P1", "Ada", [])], policy: { ...NO_LIMITS, onCacheExpiry: true } });
         const add: Action = { type: "recordAdd", page: "P1", record: state("P1.state", CALM) };
         const run = (policy: World["policy"], report: Recorded["report"]) =>
-            judge(trace({ ...start, policy }, [send("L1"), add, send("L1")], [first, added(report)]));
-        expect(failed(run(start.policy, { action: "rebuild", reason: "expired" }))).toEqual([]);
+            judge(trace({ ...start, policy }, [send("L1"), add, wait, send("L1")], [first, added(report)]));
+        const expired = run(start.policy, { action: "rebuild", reason: "expired" });
+        expect(failed(expired)).toEqual([]);
+        expect(expired.expectations[1].causes).toMatchObject([{ reason: "expired", force: "mandatory", because: 2 }]);
         // Without a cause the new entry had to come as an update.
         expect(failed(run(NO_LIMITS, { action: "append" }))).toMatchObject([{ check: "cache" }]);
     });

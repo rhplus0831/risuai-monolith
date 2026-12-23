@@ -204,6 +204,8 @@ class Model {
     private folded = 0;
     /** Index of the last send, whose exchange the newest messages belong to. */
     private turn = -1;
+    /** Index of the last wait: only that makes time pass. */
+    private waited = -1;
     private keywords: LoreSlot[] = [];
     private scan: { action: number; keywords: LoreSlot[] } = { action: -1, keywords: [] };
     /** Which versions were active on which exchange. */
@@ -439,6 +441,7 @@ class Model {
             case "ooc":
                 return;
             case "advance":
+                this.waited = index;
                 this.demandWarm(at);
                 return;
             case "loreEdit": {
@@ -1124,7 +1127,7 @@ class Model {
             add("compact", "R-10", compact.because, sure && differs);
         }
         if (policy.onCacheExpiry && lifetime > 0 && elapsed >= lifetime) {
-            add("expired", "R-15", record.action, elapsed > lifetime && differs);
+            add("expired", "R-15", this.waited, elapsed > lifetime && differs);
         }
 
         // The policy's limits: exact when the section was continued, predicted when it was not.
