@@ -649,7 +649,8 @@ function boost(type: ActionType, state: Tracker): number {
 }
 
 function choose(state: Tracker, roll: () => number, weights: ActionWeights, oocAnswers: number): Action | undefined {
-    const byType = Map.groupBy(candidates(state), ({ type }) => type);
+    const byType = new Map<ActionType, Action[]>();
+    for (const action of candidates(state)) byType.set(action.type, [...(byType.get(action.type) ?? []), action]);
     const rows = [...byType.keys()].flatMap((type) =>
         type === "send" ? [] : [[type, weights[type] * boost(type, state)] as const],
     );
@@ -704,6 +705,8 @@ const characterArbitrary = fc.record({
     relationship: share(50),
 });
 
+type CharacterDraw = typeof characterArbitrary extends fc.Arbitrary<infer T> ? T : never;
+
 const worldArbitrary = fc.record({
     claude: share(30),
     warming: share(85),
@@ -714,7 +717,7 @@ const worldArbitrary = fc.record({
     /** The entry that reads the chat variable; past the last one, none does. */
     reads: fc.integer({ min: 0, max: 7 }),
     characters: fc.oneof(
-        { weight: 1, arbitrary: fc.constant([]) },
+        { weight: 1, arbitrary: fc.constant<CharacterDraw[]>([]) },
         { weight: 4, arbitrary: fc.array(characterArbitrary, { minLength: 1, maxLength: 2, size: "max" }) },
     ),
     note: share(35),

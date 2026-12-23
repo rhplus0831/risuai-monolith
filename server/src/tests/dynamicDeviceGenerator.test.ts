@@ -48,7 +48,7 @@ const typesOf = (sequences: readonly Sequence[]) =>
 const versionsOf = ({ world, actions }: Sequence): { marker: string; text: string }[] => [
     ...world.lore,
     ...world.pages.flatMap(({ records }) => records),
-    ...actions.flatMap((action) => {
+    ...actions.flatMap((action): { marker: string; text: string }[] => {
         if (action.type === "recordAdd") return [action.record];
         return "marker" in action ? [action] : [];
     }),
