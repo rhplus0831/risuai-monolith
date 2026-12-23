@@ -198,9 +198,11 @@ export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: s
         /** A prompt a preview job assembled and nobody sent. */
         assembled(
             record: { action: number; kind: "preview" | "oocPreview"; connection: "A" | "B"; anchor?: number },
-            result: { messages: unknown[] },
+            result: { messages: object[] },
             report: ContextDynamicSection | undefined,
         ): RequestRecord {
+            // `memo` is the stored message's random id: it is not part of the prompt.
+            const messages = result.messages.map((message) => ({ ...message, memo: undefined }));
             return add(
                 {
                     ...record,
@@ -208,10 +210,10 @@ export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: s
                     at: Date.now(),
                     url: "",
                     headers: {},
-                    body: { messages: result.messages },
+                    body: { messages },
                     ...(report ? { report } : {}),
                 },
-                result,
+                { messages },
             );
         },
     };

@@ -140,6 +140,38 @@ async function moveClock(ms: number) {
     }
 }
 
+// An OOC answer always streams. Whole frames at once: no timer of the provider waits on the fake clock.
+const frame = (data: unknown, event?: string) =>
+    `${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`;
+const openaiStream = (content: string) => [frame({ choices: [{ delta: { content } }] }), frame("[DONE]")];
+const claudeStream = (text: string) => {
+    const { usage, ...message } = claudeAnswer(text).json as Record<string, any>;
+    return [
+        { type: "message_start", message: { ...message, content: [], stop_reason: null, usage } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: usage.output_tokens } },
+        { type: "message_stop" },
+    ].map((data) => frame(data, data.type));
+};
+
+/**
+ * Waits for a streamed route answer. The HTTP adapter lets a zero-delay timer pass between a stream's first chunks,
+ * so the timers due now are run, without moving the clock, until the answer is whole.
+ */
+async function whileStreaming<T>(run: () => Promise<T>): Promise<T> {
+    let open = true;
+    const answer = run().finally(() => (open = false));
+    // A failure is reported by the return below; this keeps it handled until then.
+    answer.catch(() => {});
+    while (open) {
+        await vi.advanceTimersByTimeAsync(0);
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    return answer;
+}
+
 type Step = Omit<Outcome, "index" | "at">;
 const applied: Step = { result: "applied" };
 const skipped = (detail: string): Step => ({ result: "skipped", detail });
@@ -189,10 +221,15 @@ class Run {
     private version: { at: "A" | "B"; id: string } | null = null;
     /** The request the fresh pair would repeat, while nothing happened since that it could read. */
     private repeatable: RequestRecord | null = null;
+    /** A variable was set after the last send: a second reroll restores the value from before the reply. */
+    private variableSet = false;
     private script: ReplyScript = "ok";
     private answers = 0;
 
-    constructor(private readonly sequence: Sequence) {
+    private readonly sequence: Sequence;
+
+    constructor(sequence: Sequence) {
+        this.sequence = sequence;
         const { world, actions } = sequence;
         this.uses = (script) => actions.some((action) => action.type === "send" && action.reply === script);
         this.claude = world.format === "claude";
@@ -207,7 +244,9 @@ class Run {
             ...(world.lore.some(({ home }) => home === "module")
                 ? [{ id: MODULE, name: "Device module", description: "", lorebook: this.entries("module") }]
                 : []),
-            ...(this.uses("toolCall") ? [{ id: TOOLS, name: "Dice", description: "", mcp: { url: "internal:dice" } }] : []),
+            ...(this.uses("toolCall")
+                ? [{ id: TOOLS, name: "Dice", description: "", mcp: { url: "internal:dice" } }]
+                : []),
         ];
         const connection = (base: any, which: "A" | "B") => ({
             ...base,
@@ -244,7 +283,7 @@ class Run {
     }
 
     async seed() {
-        const { world, actions } = this.sequence;
+        const { world } = this.sequence;
         for (const seed of world.lore) this.addLore(seed);
         await this.settings();
         const usesModule = world.lore.some(({ home }) => home === "module");
@@ -260,7 +299,6 @@ class Run {
         });
         await this.readRevision();
         if (world.versionB) await this.seedVersion(world.versionB);
-        else if (actions.some(({ type }) => type === "versionSwitch")) this.version = null;
         const rest: [PageSlot, RecordSeed][] = [];
         for (const { slot, title, kind, records } of world.pages) {
             const first = records.find(({ part }) => part === "currentState" || part === "identity" || part === "note");
@@ -383,14 +421,16 @@ class Run {
         if (lore.seed.home === "module" && this.module === "none") return skipped("the module is gone");
         if (lore.seed.home === "character" && this.trashed.character) return skipped("the character is in the trash");
         // The chat reads a frozen snapshot: an edit of the current card would not reach it.
-        if (lore.seed.home === "character" && this.version?.at === "B") return skipped("version B is a frozen snapshot");
+        if (lore.seed.home === "character" && this.version?.at === "B")
+            return skipped("version B is a frozen snapshot");
         return lore;
     }
     private async like(slot: LoreSlot, from: LoreSlot, id: string, text: string, marker: string): Promise<Step> {
         const model = this.lore.get(from);
         if (!model || this.lore.has(slot)) return skipped(`${slot} cannot be made like ${from}`);
         if (model.seed.home === "module" && this.module === "none") return skipped("the module is gone");
-        if (model.seed.home === "character" && this.version?.at === "B") return skipped("version B is a frozen snapshot");
+        if (model.seed.home === "character" && this.version?.at === "B")
+            return skipped("version B is a frozen snapshot");
         const { activation, home } = model.seed;
         const seed: LoreSeed = { slot, id, comment: model.comment, home, activation, text, marker };
         const lore: Lore = { seed, text, comment: model.comment, live: true, off: false };
@@ -401,7 +441,8 @@ class Run {
     private async switchLore(slot: LoreSlot, off: boolean): Promise<Step> {
         const lore = this.lore.get(slot);
         if (!lore?.live && off) return skipped(`${slot} does not exist`);
-        if (!lore || lore.seed.home === "module") return skipped("only the character's own lore has a switch in the chat");
+        if (!lore || lore.seed.home === "module")
+            return skipped("only the character's own lore has a switch in the chat");
         if (lore.off === off) return skipped(`${slot} is already ${off ? "off" : "on"}`);
         const chat = await this.chat();
         if (!chat) return skipped("the chat cannot be read");
@@ -563,9 +604,11 @@ class Run {
     /** The provider's answers: a warm request always reads the cache, a scripted send follows its script. */
     private readonly respond = (record: harness.ProviderRecord): ProviderAnswer => {
         const text = (content: string): ProviderAnswer =>
-            this.claude
-                ? claudeAnswer(content)
-                : { json: { choices: [{ message: { role: "assistant", content } }] } };
+            record.body.stream
+                ? { sse: this.claude ? claudeStream(content) : openaiStream(content) }
+                : this.claude
+                  ? claudeAnswer(content)
+                  : { json: { choices: [{ message: { role: "assistant", content } }] } };
         if (isWarm(record)) return text(REPLY);
         const first = this.answers++ === 0;
         if (!first) return text(this.script === "unpunctuated" ? " ending at last." : REPLY);
@@ -679,18 +722,20 @@ class Run {
                 },
             },
         };
-        const { status, text } = await asOoc(async () => {
-            const res = await fetch(`${harness.base}/api/ooc/answer`, {
-                method: "POST",
-                headers: {
-                    "risu-auth": await harness.signer.jwt(),
-                    "x-resource-epoch": harness.epoch,
-                    "content-type": "application/json",
-                },
-                body: JSON.stringify(body),
-            });
-            return { status: res.status, text: await res.text() };
-        });
+        const { status, text } = await asOoc(() =>
+            whileStreaming(async () => {
+                const res = await fetch(`${harness.base}/api/ooc/answer`, {
+                    method: "POST",
+                    headers: {
+                        "risu-auth": await harness.signer.jwt(),
+                        "x-resource-epoch": harness.epoch,
+                        "content-type": "application/json",
+                    },
+                    body: JSON.stringify(body),
+                });
+                return { status: res.status, text: await res.text() };
+            }),
+        );
         const own = this.recorder.collect({ action, kind: "ooc", anchor });
         if (status !== 200) return refused(`HTTP ${status} ${text.slice(0, 200)}`);
         if (!own.length) throw new DeviceError("an OOC answer made no request", text.slice(0, 500));
@@ -751,15 +796,20 @@ class Run {
                     return activation && activation !== "always" ? [activation.keyword] : [];
                 });
                 const input = words.join(" ") || QUIET;
-                const { step, last, replyId } = await this.send({ action: index, kind: "send" }, { input }, action.reply);
+                const { step, last, replyId } = await this.send(
+                    { action: index, kind: "send" },
+                    { input },
+                    action.reply,
+                );
                 if (replyId) this.replies.set(index, replyId);
                 const whole = action.reply !== "unpunctuated" && action.reply !== "toolCall";
+                this.variableSet = false;
                 this.repeatable = whole ? (last ?? null) : null;
                 return step;
             }
             case "reroll": {
                 const { step, last } = await this.reroll({ action: index, kind: "reroll" });
-                if (step.result !== "skipped") this.repeatable = last ?? null;
+                if (step.result !== "skipped") this.repeatable = this.variableSet ? null : (last ?? null);
                 return step;
             }
             case "continue":
@@ -851,6 +901,7 @@ class Run {
             case "characterRestore":
                 return this.trashCharacter(action.type === "characterTrash" ? "trash" : "restore");
             case "setVar":
+                this.variableSet = true;
                 return this.chatMeta({ merge: { scriptstate: { [`$${action.name}`]: action.value } } });
             case "connection":
                 if (this.connection === action.to) return skipped(`the connection is already ${action.to}`);
