@@ -1,0 +1,367 @@
+// The contract of the dynamic section test device: seeded sequences of user actions run against the listening
+// test server, every request the fake provider receives recorded, and each judged against expectations that come
+// from written rules and from the list of actions alone.
+//
+// Three parts share these types and nothing else:
+// - the driver and recorder run a `Sequence` and return a `Trace`;
+// - the reference model and the checks turn a `Trace` into a `Judgement` without calling product code;
+// - the generator produces sequences, shrinks a failing one and writes a `FailureArtifact`.
+//
+// Types only: this file imports no values.
+
+import type { ContextDynamicSection } from "../../../../shared/contextReport.ts";
+import type { DynamicCompactionPreview, DynamicRebuildReason } from "../../../../shared/dynamicCompaction.ts";
+import type { GapId, RuleId } from "./rules.ts";
+
+// ---------------------------------------------------------------------------------------------------------------
+// The world a sequence starts from
+
+/** A lore entry's place in the world. Stable for the whole sequence, so removing an action renames nothing. */
+export type LoreSlot = `L${number}`;
+/** A memory page's place in the world. */
+export type PageSlot = `P${number}`;
+/**
+ * What a version belongs to: a lore entry (`"L2"`), a memory record (`"P1.state"`, `"P1.goal.2"`,
+ * `"P1.fact.1"`, `"P1.rel.P2"`, `"P3.note"`), or the connection's credential (`"KEY"`).
+ */
+export type ItemId = string;
+
+export type LoreSeed = {
+    slot: LoreSlot;
+    /** The entry's stored id: unique unless a `loreTwin` action says otherwise. */
+    id: string;
+    /** The entry's comment (its name in the editor). It is never sent. */
+    comment: string;
+    home: "character" | "module";
+    /** `always`: active on every send. A keyword: active exactly when the message the scan reads contains it. */
+    activation: "always" | { keyword: string };
+    text: string;
+    marker: string;
+    /** This entry's text is injected into the entry of that slot (`@@inject_lore`). */
+    injectInto?: LoreSlot;
+    /** The text reads this chat variable through CBS, so its rendering carries the variable's value. */
+    reads?: string;
+};
+
+export type RecordSeed = {
+    item: ItemId;
+    /**
+     * `identity` and `note` are sent in front of the section; the others in it. `relationship` joins two pages
+     * that are both `always`.
+     */
+    part: "currentState" | "goal" | "condition" | "fact" | "relationship" | "identity" | "note";
+    /** An entry's label (`goal`, `condition`): the section shows `label: text`. */
+    label?: string;
+    /** A relationship's other page. */
+    to?: PageSlot;
+    text: string;
+    marker: string;
+};
+
+export type PageSeed = {
+    slot: PageSlot;
+    title: string;
+    kind: "character" | "note";
+    /** Generated pages are `always`: only then does "this record must be sent" follow from the actions alone. */
+    mode: "always";
+    records: RecordSeed[];
+};
+
+export type World = {
+    /** The main connection's provider format. Cache warm requests exist only with `claude`. */
+    format: "openai" | "claude";
+    /** Automatic cache refresh (the providers setting `claudeRetrivalCaching`). */
+    warming: boolean;
+    /** The connection's compaction policy. `null` turns a limit off. */
+    policy: {
+        patchCount: number | null;
+        itemChanges: number | null;
+        stalePercent: number | null;
+        patchTokens: number | null;
+        onCacheExpiry: boolean;
+    };
+    assumedCacheMinutes: number;
+    lore: LoreSeed[];
+    pages: PageSeed[];
+    /** Chat variables at the start. Values are markers. */
+    vars: Record<string, string>;
+    /**
+     * A second character version, by slot: the entry's text there, or `null` when that version lacks the entry.
+     * Slots not named are the same in both versions.
+     */
+    versionB?: Partial<Record<LoreSlot, { text: string; marker: string } | null>>;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Actions
+
+/** What the fake provider answers to a send. */
+export type ReplyScript =
+    /** A complete reply. */
+    | "ok"
+    /** A reply with no closing punctuation: with automatic Continue on, another round follows. */
+    | "unpunctuated"
+    /** A reply the app rejects, so it asks again (a retry). */
+    | "rejected"
+    /** One HTTP 500, then a complete reply. */
+    | "http500"
+    /** A tool call, then a complete reply to the follow-up. */
+    | "toolCall";
+
+/**
+ * One step of a sequence. Actions that create text carry it, marker included, so the reference model never has to
+ * derive a text. An action whose precondition does not hold is skipped by the driver and recorded as such.
+ */
+export type Action =
+    // Requests
+    | { type: "send"; keywords: LoreSlot[]; reply: ReplyScript }
+    | { type: "reroll" }
+    | { type: "continue" }
+    | { type: "preview" }
+    /** A question about a past span. `anchor` is the index of the `send` action whose reply ends the span. */
+    | { type: "ooc"; anchor: number; via: "preview" | "answer" }
+    | { type: "advance"; ms: number }
+    // Lore
+    | { type: "loreEdit"; slot: LoreSlot; text: string; marker: string }
+    | { type: "loreRename"; slot: LoreSlot; comment: string }
+    | { type: "loreDelete"; slot: LoreSlot }
+    /** A new entry with the comment of the deleted entry in `like`. */
+    | { type: "loreRecreate"; slot: LoreSlot; like: LoreSlot; id: string; text: string; marker: string }
+    /** A second entry with the comment of the live entry in `like`. `sameId` also gives it that entry's id. */
+    | { type: "loreTwin"; slot: LoreSlot; like: LoreSlot; sameId: boolean; text: string; marker: string }
+    | { type: "loreOff" | "loreOn"; slot: LoreSlot }
+    | { type: "moduleOff" | "moduleOn" | "moduleRemove" }
+    | { type: "versionSwitch"; to: "A" | "B" }
+    // Memory
+    | { type: "recordAdd"; page: PageSlot; record: RecordSeed }
+    | { type: "recordEdit"; item: ItemId; text: string; marker: string }
+    | { type: "recordDelete"; item: ItemId }
+    | { type: "factHide" | "factShow"; item: ItemId }
+    | { type: "pageMode"; page: PageSlot; mode: "always" | "never" }
+    | { type: "pageRename"; page: PageSlot; title: string }
+    | { type: "pageTrash" | "pageRestore"; page: PageSlot }
+    // The chat and what its items read
+    | { type: "chatTrash" | "chatRestore" }
+    | { type: "characterTrash" | "characterRestore" }
+    | { type: "setVar"; name: string; value: string }
+    // Connection, credential and cache
+    | { type: "connection"; to: "A" | "B" }
+    | { type: "warming"; on: boolean }
+    | { type: "credential"; op: "replace"; value: string }
+    | { type: "credential"; op: "delete" }
+    | { type: "compact"; when: "now" | "expiry" }
+    | { type: "restart" }
+    /** State no person-facing route creates. It is seeded, not a user action, and artifacts say so. */
+    | { type: "seedEvent"; item: ItemId; sourceAction: number; text: string; marker: string };
+
+export type ActionType = Action["type"];
+
+export type Sequence = { world: World; actions: Action[] };
+
+export type Outcome = {
+    /** Index of the action. */
+    index: number;
+    /**
+     * `applied`: done. `refused`: the product refused it (the detail says how). `skipped`: its precondition did
+     * not hold. `unsupported`: the driver cannot drive it yet.
+     */
+    result: "applied" | "refused" | "skipped" | "unsupported";
+    /** Virtual time when it finished, in ms. */
+    at: number;
+    detail?: string;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// What was recorded
+
+export type RequestKind =
+    | "send"
+    | "reroll"
+    | "continue"
+    | "autoContinue"
+    | "toolFollowUp"
+    | "retry"
+    | "ooc"
+    | "warm"
+    | "memoryWriter"
+    | "translation"
+    /** Assembled by a preview job and never sent. */
+    | "preview"
+    /** Assembled by an OOC preview and never sent. */
+    | "oocPreview"
+    /** Nothing identified it. A trace that holds one is a device error. */
+    | "unlabelled";
+
+/** One piece of the prompt in order, whatever the provider format (a Claude `system` block is an entry too). */
+export type Entry = { role: "system" | "user" | "assistant"; text: string };
+
+export type RequestRecord = {
+    /** Order within the trace, from 0. */
+    seq: number;
+    /** Index of the action during which, or after which, the request was made. */
+    action: number;
+    kind: RequestKind;
+    /** False for `preview` and `oocPreview`. */
+    sent: boolean;
+    /** Virtual time of the call, in ms. */
+    at: number;
+    connection: "A" | "B";
+    url: string;
+    headers: Record<string, string>;
+    body: unknown;
+    entries: Entry[];
+    /** `entries[from]` up to but not including `entries[to]` are the dynamic section. Null when there is none. */
+    section: { from: number; to: number } | null;
+    /** The dynamic section part of the context report stored with the reply. */
+    report?: ContextDynamicSection;
+    /** The compaction preview, when the action asked for one. */
+    preview?: DynamicCompactionPreview;
+    /** For the OOC kinds: the `anchor` of the action. */
+    anchor?: number;
+    /** The request of the freshly composed path (see `Trace.freshPair`). */
+    fresh?: boolean;
+};
+
+export type Trace = {
+    sequence: Sequence;
+    outcomes: Outcome[];
+    requests: RequestRecord[];
+    /**
+     * `seq` of the last ordinary send and of the same request composed anew, after every server-side store of
+     * sections and placements was emptied. Absent when the driver was asked not to make the pair.
+     */
+    freshPair?: { accumulated: number; fresh: number };
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// What was expected
+
+export type ItemVersion = {
+    item: ItemId;
+    /** 1 for the first text; one more for each edit, re-creation or new rendering. */
+    version: number;
+    owner: "lore" | "memory" | "credential";
+    /** A token unique to this version in the whole sequence. No marker contains another. */
+    marker: string;
+    text: string;
+};
+
+export type Claim = {
+    version: ItemVersion;
+    rule: RuleId;
+    /** Index of the action that made the claim what it is, or -1 for the world's first state. */
+    because: number;
+    /** For a `must`: where the version has to be. Absent: anywhere in the request. */
+    place?: "section" | "front";
+    /**
+     * For a `may`: what ends it. `newBase`: the next request whose section is composed anew. `withdrawal`: an
+     * action of the list. `unbounded`: nothing does (a gap; counted).
+     */
+    ends?: "newBase" | "withdrawal" | "unbounded";
+};
+
+export type Expectation = {
+    /** The request it is about. */
+    seq: number;
+    /** Whether a request of this kind may exist at this point at all. */
+    request: { verdict: "allowed" | "forbidden"; rule?: RuleId; because?: number };
+    must: Claim[];
+    may: Claim[];
+    /** Absent from the whole request: body, URL and headers. */
+    mustNot: Claim[];
+    /** Versions no decision and no written rule classes. Counted and listed, never rated. */
+    noRule: { version: ItemVersion; gap: GapId; because: number }[];
+    /**
+     * What the model should read as current for each item, when the section is resolved the way the guidance
+     * text says (by displayed name; the latest explicit update replaces earlier versions; an entry marked removed
+     * no longer applies). `absent`: the item may resolve to nothing.
+     */
+    reading: { item: ItemId; allow: (ItemVersion | "absent")[]; rule: RuleId }[];
+    /** Fixed sentences that must stand a given number of times, such as the memory precedence rule. */
+    requiredText: { text: string; times: number; rule: RuleId }[];
+    /**
+     * Why the section may be, or has to be, composed anew on this request. With none, it must extend the
+     * previous committed section of the same connection.
+     */
+    causes: { reason: DynamicRebuildReason; force: "mandatory" | "possible"; rule: RuleId; because: number }[];
+};
+
+/** A request that has to exist, such as the warm request of a control. */
+export type RequiredRequest = { afterAction: number; kind: RequestKind; rule: RuleId; withinMs: number };
+
+export type CheckName = "scope" | "meaning" | "tokens" | "cache";
+
+export type CheckVerdict = {
+    check: CheckName;
+    pass: boolean;
+    /** The request judged, or null for a required request that never came. */
+    seq: number | null;
+    kind: RequestKind;
+    /** Index of the action the verdict points at. */
+    action: number;
+    rule?: RuleId;
+    item?: ItemId;
+    expected?: unknown;
+    observed?: unknown;
+};
+
+export type ClassCounts = {
+    type: ActionType | "world";
+    must: number;
+    may: number;
+    mustNot: number;
+    noRule: number;
+}[];
+
+export type Judgement = {
+    expectations: Expectation[];
+    required: RequiredRequest[];
+    /** Every verdict, passing ones included. */
+    verdicts: CheckVerdict[];
+    /** How many claims of each class each kind of action produced (by `Claim.because`). */
+    counts: ClassCounts;
+    /** How often each rebuild cause was offered and how often a request used it. */
+    causeUse: { reason: DynamicRebuildReason; offered: number; used: number }[];
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// The three parts
+
+export type RunOptions = {
+    /** Make the fresh pair at the end (default true). It replaces the last reply, so it ends the sequence. */
+    freshPair?: boolean;
+};
+
+/** The driver: runs a sequence against the listening server and records every request. Never judges. */
+export type RunSequence = (sequence: Sequence, options?: RunOptions) => Promise<Trace>;
+
+/** The reference model with its checks. Pure: it imports no product module and makes no request. */
+export type JudgeTrace = (trace: Trace) => Judgement;
+
+// ---------------------------------------------------------------------------------------------------------------
+// A failure a person can act on
+
+/** What makes two failures "the same" while a sequence is shrunk. */
+export type Signature = { check: CheckName; rule: RuleId | null; kind: RequestKind };
+
+export type FailureArtifact = {
+    generatorVersion: number;
+    /** The commit the sequence ran on. */
+    commit: string;
+    seed: number;
+    signature: Signature;
+    sequence: Sequence;
+    /** The actions as sentences a person could follow, in order, seeded state marked as such. */
+    steps: string[];
+    verdict: CheckVerdict;
+    /** The request the verdict is about, and the one before it on the same connection. */
+    request: RequestRecord | null;
+    previous: RequestRecord | null;
+    /** Other failing signatures seen on the way, which shrinking did not follow. */
+    alsoSeen: Signature[];
+    shrink: { runs: number; capped: boolean };
+    /** Whether the unshrunk sequence failed again with the same signature when run a second time. */
+    reproduced: boolean;
+    /** The command that reruns the shrunk sequence. */
+    rerun: string;
+};
