@@ -189,6 +189,8 @@ export let rootDir = "";
 export let server: ReturnType<typeof createTestServer>;
 export let transformers: localModels.TransformersService;
 let node: http.Server;
+/** The fake provider's chat completions URL, which the seeded connection calls. */
+export let providerUrl = "";
 export let base = "";
 export let epoch = "";
 export let signer: Awaited<ReturnType<typeof createSigner>>;
@@ -448,6 +450,8 @@ export type JobOptions = {
     answerCallback?: (event: any) => Record<string, unknown> | Promise<Record<string, unknown>>;
     hooks?: typeof NO_GENERATION_HOOKS;
     presetId?: string;
+    /** Names this chat revision instead of reading the chat first (a chat in the trash). */
+    chatRevision?: string;
     /** The fallback that ends the wait for a terminal runs on the real clock, after this long. */
     realFallbackMs?: number;
 };
@@ -458,7 +462,7 @@ export async function job(
     extra: Record<string, unknown> = {},
     options: JobOptions = {},
 ): Promise<{ status: number; body: any; events: any[]; terminal: GenerationTerminalEvent | undefined }> {
-    const chat = await readChat(chaId);
+    const chatRevision = options.chatRevision ?? (await readChat(chaId)).revision;
     // The provider waits for this job's owner socket: the gate is set before the job is admitted,
     // whose runner may reach the provider before the create's answer arrives here.
     let opened!: () => void;
@@ -497,7 +501,7 @@ export async function job(
                     personaId,
                     selectedPersonaId: personaId,
                     input: "",
-                    chatRevision: chat.revision,
+                    chatRevision,
                     ...extra,
                 },
             }),
@@ -602,7 +606,7 @@ beforeAll(async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
     allowListenerOrigin(provider);
-    const providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
     rootDir = mkdtempSync(path.join(os.tmpdir(), "risu-prompt-runner-"));
     mkdirSync(path.join(rootDir, "dist"));
     writeFileSync(path.join(rootDir, "dist", "index.html"), "<!doctype html><html><head></head><body></body></html>");

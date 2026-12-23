@@ -1,0 +1,219 @@
+// The recorder of the dynamic section test device: names every request the fake provider receives, brings both
+// provider formats to one list of entries, and cuts the dynamic section out by its place. It judges nothing.
+//
+// A request carries its origin as one private header, set around the server's two request entries and written by a
+// wrapper of the global `fetch`. A cache warm request starts from a timer, outside any origin, so it gets its own
+// header from the `fetchImpl` the observer is built with. Both are taken out of the record again.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { vi } from "vitest";
+import type { ContextDynamicSection } from "../../../../shared/contextReport.ts";
+import * as warmer from "../../llm/claudeObserver.ts";
+import { type ProviderRecord, requests, server } from "../promptRunnerHarness.ts";
+import type { Entry, RequestKind, RequestRecord } from "./types.ts";
+
+/** The device cannot trust what it recorded, or a job never ended. Never a finding about the product. */
+export class DeviceError extends Error {
+    constructor(message: string, detail?: unknown) {
+        super(`Device error: ${message}${detail === undefined ? "" : ` ${JSON.stringify(detail).slice(0, 1500)}`}`);
+        this.name = "DeviceError";
+    }
+}
+
+type Origin = { via: "runInJob" | "start"; jobId?: string; source?: string; mode?: string; ooc?: true };
+const ORIGIN_HEADER = "x-device-origin";
+const WARM_HEADER = "x-device-warm";
+const origins = new AsyncLocalStorage<Origin | null>();
+let askingOoc = false;
+
+/** Wraps the current server's two request entries. A restart needs it again. */
+export function labelRequests() {
+    const llm = server.context.llmRequests;
+    const { runInJob, start } = llm;
+    llm.runInJob = (spec) =>
+        origins.run({ via: "runInJob", jobId: spec.jobId, source: spec.source, mode: spec.mode }, () => runInJob(spec));
+    llm.start = (...args) =>
+        origins.run({ via: "start", ...(askingOoc ? { ooc: true as const } : {}) }, () => start(...args));
+}
+/** Runs the driver's own OOC call: `start` serves other routes too, so only this makes a request an OOC answer. */
+export async function asOoc<T>(run: () => Promise<T>): Promise<T> {
+    askingOoc = true;
+    try {
+        return await run();
+    } finally {
+        askingOoc = false;
+    }
+}
+/** Stamps every fetch made inside an origin with it and with the time of the call. */
+export function stampFetch() {
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        const origin = origins.getStore();
+        if (!origin) return realFetch(input, init);
+        const headers = new Headers(init?.headers);
+        headers.set(ORIGIN_HEADER, JSON.stringify({ ...origin, at: Date.now() }));
+        return realFetch(input, { ...init, headers });
+    });
+}
+
+/** The warm requests on their way: a timer starts them inside an advance, the provider answers after it. */
+const warming = new Set<Promise<unknown>>();
+export async function settleWarmRequests() {
+    while (warming.size) await Promise.all(warming);
+}
+const createObserver = warmer.createClaudeObserver;
+const buildObserver = () =>
+    createObserver({
+        now: () => Date.now(),
+        fetchImpl: (input, init) => {
+            const headers = new Headers(init?.headers);
+            headers.set(WARM_HEADER, String(Date.now()));
+            const answered = origins.run(null, () => fetch(input, { ...init, headers }));
+            const settled = answered.then(
+                () => {},
+                () => {},
+            );
+            warming.add(settled);
+            void settled.then(() => warming.delete(settled));
+            return answered;
+        },
+    });
+let observer: warmer.ClaudeObserver | undefined;
+/** Drops the registration and the check interval, so the next one starts its own on the current clock. */
+export function renewObserver() {
+    observer?.dispose();
+    observer = buildObserver();
+}
+/** To be called before the harness boots a server. A server's observer hands on to the one of the sequence. */
+export function installObserver() {
+    vi.spyOn(warmer, "createClaudeObserver").mockImplementation(() => {
+        renewObserver();
+        return {
+            register: (arg) => observer!.register(arg),
+            reset: () => observer!.reset(),
+            dispose: () => observer!.dispose(),
+        };
+    });
+}
+export const isWarm = (record: ProviderRecord) => record.headers[WARM_HEADER] !== undefined;
+
+const roleOf = (role: string): Entry["role"] =>
+    role === "assistant" || role === "char" ? "assistant" : role === "system" ? "system" : "user";
+const textOf = (block: any): string => (typeof block?.text === "string" ? block.text : JSON.stringify(block));
+/** Every text of a prompt in order; Claude's `system` blocks come first, and each block is an entry. */
+export function entriesOf(body: any): Entry[] {
+    const flat = (role: string, content: any): Entry[] =>
+        (Array.isArray(content) ? content.map(textOf) : content ? [String(content)] : []).map((text: string) => ({
+            role: roleOf(role),
+            text,
+        }));
+    return [...flat("system", body.system), ...(body.messages ?? []).flatMap((m: any) => flat(m.role, m.content))];
+}
+/**
+ * The section by place: behind the leading entries that carry a text sent in front (`front`: the markers of fixed
+ * lore, identities and notes), up to the memory's `Current point:` or the chat's first message.
+ */
+export function sectionRange(entries: readonly Entry[], front: ReadonlySet<string>): RequestRecord["section"] {
+    const inFront = ({ role, text }: Entry) => role === "system" && [...front].some((marker) => text.includes(marker));
+    let from = 0;
+    while (from < entries.length && inFront(entries[from])) from += 1;
+    let to = from;
+    while (to < entries.length && entries[to].role === "system" && !entries[to].text.startsWith("Current point:")) {
+        to += 1;
+    }
+    return to > from ? { from, to } : null;
+}
+
+/** Headers of the transport, which say nothing about the request and differ between runs. */
+const TRANSPORT =
+    /^(host|connection|content-length|transfer-encoding|accept.*|user-agent|sec-fetch-.*|x-device-.*|content-type)$/;
+const CONTINUE = "[Continue the last response]";
+
+export type Collecting = { action: number; kind: RequestKind; anchor?: number; fresh?: true };
+/** The records of one sequence. `front` grows with the texts that are sent in front of the section. */
+export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: string) => "A" | "B") {
+    const records: RequestRecord[] = [];
+    const jobs = new Set<string>();
+    let taken = requests.length;
+
+    const kindOf = (record: ProviderRecord, own: RequestKind): RequestKind => {
+        if (isWarm(record)) return "warm";
+        const header = record.headers[ORIGIN_HEADER];
+        if (typeof header !== "string") return "unlabelled";
+        const { via, jobId = "", source, mode, ooc } = JSON.parse(header) as Origin;
+        if (via === "start") return ooc ? "ooc" : "unlabelled";
+        if (source === "memory" || mode === "memory") return "memoryWriter";
+        if (mode === "translate" || source === "translate" || source === "translation") return "translation";
+        if (!jobs.has(jobId)) {
+            jobs.add(jobId);
+            return own;
+        }
+        const last = record.body.messages?.at(-1);
+        if (last?.role === "tool" || JSON.stringify(last?.content ?? "").includes('"tool_result"')) {
+            return "toolFollowUp";
+        }
+        return JSON.stringify(last?.content ?? "").includes(CONTINUE) ? "autoContinue" : "retry";
+    };
+    const add = (record: Omit<RequestRecord, "seq" | "entries" | "section">, prompt: unknown): RequestRecord => {
+        const entries = entriesOf(prompt);
+        const made = { ...record, seq: records.length, entries, section: sectionRange(entries, front) };
+        records.push(made);
+        return made;
+    };
+    return {
+        records,
+        /** Takes the requests that arrived since the last call. Returns the ones of the action itself. */
+        collect({ action, kind, anchor, fresh }: Collecting): RequestRecord[] {
+            const arrived = requests.slice(taken);
+            taken = requests.length;
+            const own: RequestRecord[] = [];
+            for (const record of arrived) {
+                const named = kindOf(record, kind);
+                if (named === "unlabelled") {
+                    throw new DeviceError("a request without an origin", { url: record.url, headers: record.headers });
+                }
+                const { [ORIGIN_HEADER]: origin, [WARM_HEADER]: warm } = record.headers;
+                const added = add(
+                    {
+                        action,
+                        kind: named,
+                        sent: true,
+                        at: warm ? Number(warm) : JSON.parse(String(origin)).at,
+                        connection: connectionOf(record.url),
+                        url: record.url,
+                        headers: Object.fromEntries(
+                            Object.entries(record.headers)
+                                .filter(([name]) => !TRANSPORT.test(name))
+                                .map(([name, value]) => [name, String(value)]),
+                        ),
+                        body: record.body,
+                        ...(anchor === undefined || named !== "ooc" ? {} : { anchor }),
+                        ...(fresh && named !== "warm" ? { fresh } : {}),
+                    },
+                    record.body,
+                );
+                if (!["warm", "memoryWriter", "translation"].includes(named)) own.push(added);
+            }
+            return own;
+        },
+        /** A prompt a preview job assembled and nobody sent. */
+        assembled(
+            record: { action: number; kind: "preview" | "oocPreview"; connection: "A" | "B"; anchor?: number },
+            result: { messages: unknown[] },
+            report: ContextDynamicSection | undefined,
+        ): RequestRecord {
+            return add(
+                {
+                    ...record,
+                    sent: false,
+                    at: Date.now(),
+                    url: "",
+                    headers: {},
+                    body: { messages: result.messages },
+                    ...(report ? { report } : {}),
+                },
+                result,
+            );
+        },
+    };
+}
+export type Recorder = ReturnType<typeof createRecorder>;
