@@ -96,6 +96,13 @@ export type GeneratorOptions = {
     oocAnswers?: number;
 };
 
+/** A sequence that draws from both tiers (`DYNAMIC_TIER=2`). */
+export const BOTH_TIERS: Readonly<GeneratorOptions> = {
+    weights: TIER_2,
+    replies: { ok: 6, unpunctuated: 1, rejected: 1, http500: 1, toolCall: 1 },
+    oocAnswers: 0.5,
+};
+
 // ---------------------------------------------------------------------------------------------------------------
 // Names and texts. Matching a keyword ignores case and spaces, so no keyword may arise from two joined words.
 
@@ -320,20 +327,29 @@ export class Tracker {
                 return sent;
             case "loreEdit":
             case "loreRename":
-                return this.live(action.slot) !== undefined;
+                return this.live(action.slot) !== undefined && !this.#frozen(action.slot);
             // An entry deleted while the chat has it switched off leaves an override without its entry, and every
             // later send is refused.
             case "loreDelete":
+                return this.live(action.slot)?.off === false && !this.#frozen(action.slot);
+            // The chat has a switch for the character's own entries only.
             case "loreOff":
-                return this.live(action.slot)?.off === false;
+                return this.live(action.slot)?.off === false && this.lore.get(action.slot)?.home === "character";
             case "loreOn":
                 return this.live(action.slot)?.off === true;
             case "loreRecreate": {
                 const like = this.lore.get(action.like);
-                return !this.lore.has(action.slot) && like !== undefined && !like.in.has(this.version);
+                return (
+                    !this.lore.has(action.slot) &&
+                    like !== undefined &&
+                    !like.in.has(this.version) &&
+                    !this.#frozen(action.like)
+                );
             }
             case "loreTwin":
-                return !this.lore.has(action.slot) && this.live(action.like)?.off === false;
+                return (
+                    !this.lore.has(action.slot) && this.live(action.like)?.off === false && !this.#frozen(action.like)
+                );
             case "moduleOff":
                 return this.module === "on" && this.#moduleLore();
             case "moduleOn":
@@ -404,9 +420,12 @@ export class Tracker {
                 entry.reads = readsOf(action.text);
                 break;
             }
-            case "loreDelete":
-                this.lore.get(action.slot)!.in.delete(this.version);
+            case "loreDelete": {
+                const entry = this.lore.get(action.slot)!;
+                if (entry.home === "module") entry.in.clear();
+                else entry.in.delete(this.version);
                 break;
+            }
             case "loreRecreate":
             case "loreTwin": {
                 const like = this.lore.get(action.like)!;
@@ -415,7 +434,7 @@ export class Tracker {
                     slot: action.slot,
                     id: action.type === "loreRecreate" ? action.id : action.sameId ? like.id : `lore-${action.slot}`,
                     reads: readsOf(action.text),
-                    in: new Set([this.version]),
+                    in: new Set(like.home === "module" ? ["A", "B"] : [this.version]),
                     off: false,
                     marker: action.marker,
                 });
@@ -484,6 +503,8 @@ export class Tracker {
         if (/^(lore|module|version)/.test(action.type)) this.#loreTouched = true;
     }
 
+    /** Character version B is a snapshot of the start: its entries cannot be changed. */
+    #frozen = (slot: LoreSlot) => this.version === "B" && this.lore.get(slot)?.home === "character";
     #moduleLore = () => [...this.lore.values()].some(({ home, slot }) => home === "module" && this.live(slot));
 
     #addRecord(page: PageSlot, record: RecordSeed) {
@@ -858,7 +879,7 @@ export function project(
 export type Selection = { seeds: number[] } | { casePath: string };
 
 /** Three seeds that between them cover both formats, warming, lore, memory and a wait past the warm interval. */
-export const PINNED_SEEDS: readonly number[] = [2, 11, 29];
+export const PINNED_SEEDS: readonly number[] = [11, 29, 135];
 
 export function selectionOf(env: Record<string, string | undefined>): Selection {
     const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS } = env;

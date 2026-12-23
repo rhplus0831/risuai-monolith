@@ -1,12 +1,13 @@
 // @vitest-environment node
 // Seeded sequences of user actions against the listening test server, each request judged by the written rules.
 // Without a variable it runs three pinned seeds. DYNAMIC_SEED=4711 runs one seed, DYNAMIC_SEEDS=4000-4199 a range,
-// DYNAMIC_CASE=<absolute path> a stored failure. Failures and a summary go to DYNAMIC_OUT. Start it with
+// DYNAMIC_CASE=<absolute path> a stored failure. DYNAMIC_TIER=2 lets a seed draw the second tier's actions too, which
+// makes it another sequence. Failures and a summary go to DYNAMIC_OUT. Start it with
 //   DYNAMIC_SEED=4711 pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicSweep.test.ts
 import path from "node:path";
 import { afterAll, it } from "vitest";
 // The generator comes first: fast-check keeps the timers it finds when it loads.
-import { selectionOf, sequenceOf } from "./dynamicDevice/generator.ts";
+import { BOTH_TIERS, selectionOf, sequenceOf } from "./dynamicDevice/generator.ts";
 import {
     buildArtifact,
     createSummary,
@@ -25,6 +26,7 @@ const selection = selectionOf(process.env);
 const out = outputDirectory(process.env);
 const execute = executeWith(runSequence, judge);
 const summary = createSummary();
+const tiers = process.env.DYNAMIC_TIER === "2" ? BOTH_TIERS : undefined;
 
 async function check(seed: number, sequence: Sequence, name: string, options?: Parameters<typeof runCase>[2]) {
     const result = await runCase(sequence, execute, options);
@@ -44,7 +46,7 @@ if ("casePath" in selection) {
         await check(seed, sequence, `rerun-${path.basename(selection.casePath, ".json")}`, { known: [], cap: 0 });
     });
 } else {
-    it.each(selection.seeds)("seed %i", (seed) => check(seed, sequenceOf(seed), `seed-${seed}`));
+    it.each(selection.seeds)("seed %i", (seed) => check(seed, sequenceOf(seed, tiers), `seed-${seed}`));
 }
 
 afterAll(() => writeJson(path.join(out, "summary.json"), summary.result()));

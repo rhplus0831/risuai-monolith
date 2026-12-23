@@ -147,6 +147,16 @@ export function extendsSection(previous: Entry[], current: Entry[]): boolean {
     );
 }
 
+/** Whether `current` is `previous` with nothing but more updates after it. A new base can begin with the old one. */
+export function continuesSection(previous: ParsedSection, current: ParsedSection): boolean {
+    const { entries, updates } = current;
+    return (
+        extendsSection(previous.entries, entries) &&
+        entries.length - previous.entries.length ===
+            updates.filter(({ entry }) => entry >= previous.entries.length).length
+    );
+}
+
 export type SectionFigures = {
     patches: number;
     itemChanges: number;

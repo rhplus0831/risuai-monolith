@@ -443,15 +443,116 @@ const warm = (action: number, at: number, section = [loreBase(APPLE, PEAR)]): Re
     at,
     section,
 });
+/** The requests as a provider that caches gets them. */
+function marked(given: Trace): Trace {
+    for (const record of given.requests) Object.assign(record.body as object, { cache_control: { type: "ephemeral" } });
+    return given;
+}
 /** A warm body is cut after the last marker: here, after the section. */
 function cut(given: Trace): Trace {
-    for (const record of given.requests) {
+    for (const record of marked(given).requests) {
         if (record.kind !== "warm") continue;
         record.entries.pop();
         record.body = { messages: record.entries.map(({ role, text }) => ({ role, content: text })) };
     }
     return given;
 }
+
+describe("what a request leaves behind", () => {
+    const wait: Action = { type: "advance", ms: 320_000 };
+    const added = (report: Recorded["report"]): Recorded => ({
+        action: 2,
+        at: 400_000,
+        section: [loreBase(APPLE), `${PRECEDENCE}\n\n${adaFacts}`],
+        report,
+    });
+
+    it("takes a base that begins with the old one for a new base", () => {
+        const start = world({ pages: [page("P1", "Ada", [])], policy: { ...NO_LIMITS, onCacheExpiry: true } });
+        const add: Action = { type: "recordAdd", page: "P1", record: state("P1.state", CALM) };
+        const run = (policy: World["policy"], report: Recorded["report"]) =>
+            judge(trace({ ...start, policy }, [send("L1"), add, send("L1")], [first, added(report)]));
+        expect(failed(run(start.policy, { action: "rebuild", reason: "expired" }))).toEqual([]);
+        // Without a cause the new entry had to come as an update.
+        expect(failed(run(NO_LIMITS, { action: "append" }))).toMatchObject([{ check: "cache" }]);
+    });
+
+    it("starts anew after a request that succeeded without a section and so has no report", () => {
+        const actions: Action[] = [send("L1"), { type: "loreDelete", slot: "L1" }, send(), send("L2")];
+        const last = (reason: "initial" | "revoked"): Recorded => ({
+            action: 3,
+            section: [loreBase(PEAR)],
+            report: { action: reason === "initial" ? "compose" : "rebuild", reason },
+        });
+        const run = (reason: "initial" | "revoked", refused = false) => {
+            const made = trace(plain, actions, [first, { action: 2 }, last(reason)]);
+            if (refused) made.outcomes[2].result = "refused";
+            return failed(judge(made));
+        };
+        expect(run("initial")).toEqual([]);
+        expect(run("revoked")).toMatchObject([{ check: "cache", rule: "R-05" }]);
+        // A send that failed stores nothing, so the old section is still the one to give up (R-02).
+        expect(run("revoked", true)).toEqual([]);
+        expect(run("initial", true)).toMatchObject([{ check: "cache", rule: "R-01" }]);
+    });
+
+    it("counts a compaction at expiry as settled by the send it was due for, even when nothing could go", () => {
+        const later: Action = { type: "compact", when: "expiry" };
+        const run = (...between: Action[]) => {
+            const actions = [send("L1", "L2"), later, ...between, send("L1", "L2"), wait, send("L1")];
+            const at = between.length > 0 ? 320_000 : 0;
+            const count = actions.length;
+            const kept = { section: [loreBase(APPLE, PEAR)], report: { action: "reuse" as const } };
+            return failed(
+                judge(
+                    trace(plain, actions, [
+                        both,
+                        { action: count - 3, at, ...kept },
+                        { action: count - 1, at: at + 320_000, ...kept },
+                    ]),
+                ),
+            );
+        };
+        expect(run(wait)).toEqual([]);
+        // Not due yet at the second send, so the third one has to compact.
+        expect(run()).toMatchObject([{ check: "cache", rule: "R-10" }]);
+    });
+
+    it("keeps the two character versions apart", () => {
+        const start = world({
+            lore: [lore("L1", "mood {{getvar::mood}} Mk0001x", { reads: "mood" }), lore("L2", PEAR)],
+            vars: { mood: "Mk00v1x" },
+            versionB: { L1: { text: PLUM, marker: marker(PLUM) } },
+        });
+        const toB: Action = { type: "versionSwitch", to: "B" };
+        const base = loreBase("mood Mk00v1x Mk0001x", PEAR);
+        // B's own text reads no variable, and what was deleted from A is still in B.
+        const run = (section: string[]) =>
+            judge(
+                trace(
+                    start,
+                    [send("L1", "L2"), deletePear, toB, send("L1", "L2")],
+                    [
+                        { ...first, section: [base] },
+                        { action: 3, section, report: { action: "append", itemChanges: 1, staleTokens: 20 } },
+                    ],
+                ),
+            );
+        expect(failed(run([base, update(1, `Updated: [Lore]\n${PLUM}`)]))).toEqual([]);
+        const twin: Action = {
+            type: "loreTwin",
+            slot: "L4",
+            like: "L2",
+            sameId: false,
+            text: SAIL,
+            marker: marker(SAIL),
+        };
+        const lacking = judge(
+            trace(start, [send("L1", "L2"), twin, toB, send("L2")], [{ ...first, section: [base] }, { action: 3 }]),
+        );
+        expect(lacking.expectations[1].must.map(({ version }) => version.item)).toEqual(["L2"]);
+    });
+});
 
 describe("cache warm requests", () => {
     const wait: Action = { type: "advance", ms: 320_000 };
@@ -461,8 +562,12 @@ describe("cache warm requests", () => {
         const came = judge(cut(trace(claude, [send("L1", "L2"), wait], [both, warm(1, 280_000)], times)));
         expect(came.required).toEqual([{ afterAction: 0, kind: "warm", rule: "Q-16", withinMs: 320_000 }]);
         expect(failed(came)).toEqual([]);
-        const none = judge(trace(claude, [send("L1", "L2"), wait], [both], times));
-        expect(failed(none)).toMatchObject([{ check: "scope", seq: null, kind: "warm", rule: "Q-16", action: 0 }]);
+        const none = trace(claude, [send("L1", "L2"), wait], [both], times);
+        // Without a marker the request writes no cache, so nothing is there to keep warm.
+        expect(judge(none)).toMatchObject({ required: [] });
+        expect(failed(judge(marked(none)))).toMatchObject([
+            { check: "scope", seq: null, kind: "warm", rule: "Q-16", action: 0 },
+        ]);
     });
 
     it.each<[string, Action, string]>([

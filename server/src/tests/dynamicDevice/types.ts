@@ -92,7 +92,8 @@ export type World = {
     credential: string;
     /**
      * A second character version, by slot: the entry's text there, or `null` when that version lacks the entry.
-     * Slots not named are the same in both versions.
+     * Slots not named are the same in both versions. It is a snapshot taken at the start: what an action changes in
+     * the character's lore while A is active does not reach B, and B's own entries cannot be changed.
      */
     versionB?: Partial<Record<LoreSlot, { text: string; marker: string } | null>>;
 };

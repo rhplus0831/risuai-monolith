@@ -7,7 +7,7 @@
 // *shown* when it is the item's latest one there; `null` shown means the item was marked removed.
 
 import {
-    extendsSection,
+    continuesSection,
     GUIDANCE_SENTENCE,
     holdsVersion,
     measureSection,
@@ -53,8 +53,6 @@ export type RequestFacts = {
     newBase: boolean;
     /** Section items that are active on this request: what else the section reads as current is kept while off. */
     active: ReadonlySet<ItemId>;
-    /** The last committed section left nothing behind, so why the next one is composed is not written down. */
-    emptied: boolean;
 };
 
 export type ModelResult = {
@@ -102,6 +100,8 @@ type LoreItem = Common & {
     reads?: string;
     /** The text's index in each character version; null when that version lacks the entry. */
     at: { A: number | null; B: number | null };
+    /** Deleted from one character version alone. */
+    deletedAt?: Partial<Record<"A" | "B", Withdrawal>>;
     off?: Withdrawal;
 };
 type MemoryItem = Common & {
@@ -138,7 +138,6 @@ type Connection = {
     front: Map<ItemId, { version: Version; because: number }>;
     /** Why there is no section to continue, once one was lost. */
     lost: number;
-    emptied: boolean;
     compact: { when: "now" | "expiry"; because: number; sure: boolean } | null;
     /** A page title changed since the base was composed. */
     renamed: boolean;
@@ -178,7 +177,6 @@ const freshConnection = (because: number): Connection => ({
     held: new Map(),
     front: new Map(),
     lost: because,
-    emptied: false,
     compact: null,
     renamed: false,
     maybeRevoked: null,
@@ -278,6 +276,16 @@ class Model {
         if (because >= 0) this.register(item);
     }
 
+    /** Whether the entry is stored once per character version: a change then reaches the active version alone. */
+    private versioned(item: Pick<LoreItem, "home">): boolean {
+        return item.home === "character" && this.trace.sequence.world.versionB !== undefined;
+    }
+
+    /** The chat variable this text of the entry reads. */
+    private readBy(item: LoreItem, textIndex: number): string | undefined {
+        return item.reads && item.texts[textIndex].text.includes(`{{getvar::${item.reads}}}`) ? item.reads : undefined;
+    }
+
     private textIndex(item: Item): number | null {
         return item.kind === "lore" ? item.at[this.character.at] : item.texts.length - 1;
     }
@@ -291,9 +299,10 @@ class Model {
         let body: string;
         const needles = [source.marker];
         if (item.kind === "lore") {
-            if (item.reads) {
-                value = this.vars[item.reads] ?? "";
-                text = text.replaceAll(`{{getvar::${item.reads}}}`, value);
+            const reads = this.readBy(item, textIndex);
+            if (reads) {
+                value = this.vars[reads] ?? "";
+                text = text.replaceAll(`{{getvar::${reads}}}`, value);
                 if (value) needles.push(value);
             }
             for (const ref of sources) {
@@ -335,7 +344,9 @@ class Model {
 
     /** The other live entries with this entry's stored id: such an entry is keyed by its fields (L-09). */
     private twins(item: LoreItem): LoreItem[] {
-        return this.loreItems().filter((other) => other !== item && !other.deleted && other.id === item.id);
+        return this.loreItems().filter(
+            (other) => other !== item && !other.deleted && other.at[this.character.at] !== null && other.id === item.id,
+        );
     }
 
     private pageWithdrawal(slot: PageSlot | null | undefined): Withdrawal | null {
@@ -349,6 +360,8 @@ class Model {
             if (item.off) return item.off;
             if (item.home === "module" && this.module) return this.module;
             if (item.at[this.character.at] === null) {
+                const deleted = item.deletedAt?.[this.character.at];
+                if (deleted) return deleted;
                 return { rule: "L-15", because: this.character.because, how: "version" };
             }
             return null;
@@ -435,8 +448,8 @@ class Model {
                 if (shared) this.revokeAll(item, { rule: "L-09", because: index, how: "rekeyed" });
                 item.texts.push({ text: action.text, marker: action.marker });
                 const textIndex = item.texts.length - 1;
-                if (item.at.A === item.at.B) item.at = { A: textIndex, B: textIndex };
-                else item.at[this.character.at] = textIndex;
+                if (this.versioned(item)) item.at[this.character.at] = textIndex;
+                else item.at = { A: textIndex, B: textIndex };
                 item.touch = { rule: shared ? "L-09" : "L-07", because: index };
                 this.touchTargets(item, "L-23", index);
                 this.register(item);
@@ -459,8 +472,13 @@ class Model {
                 if (!item) return;
                 const twins = this.twins(item);
                 const gone: Withdrawal = { rule: "L-11", because: index, how: "deleted" };
-                this.revokeAll(item, gone);
-                item.deleted = gone;
+                if (this.versioned(item)) {
+                    item.at[this.character.at] = null;
+                    item.deletedAt = { ...item.deletedAt, [this.character.at]: gone };
+                } else {
+                    this.revokeAll(item, gone);
+                    item.deleted = gone;
+                }
                 this.withdrawLore(item, gone);
                 for (const twin of twins) {
                     this.markGap(twin.item, "G9");
@@ -482,7 +500,7 @@ class Model {
                     renamed: false,
                     keyword: like.keyword,
                     texts: [{ text: action.text, marker: action.marker }],
-                    at: { A: 0, B: 0 },
+                    at: this.versioned(like) ? { A: null, B: null, [this.character.at]: 0 } : { A: 0, B: 0 },
                     touch: { rule: action.type === "loreTwin" ? "L-17" : "L-24", because: index },
                     created: index,
                 };
@@ -616,7 +634,8 @@ class Model {
                 if (this.vars[action.name] === action.value) return;
                 this.vars[action.name] = action.value;
                 for (const item of this.loreItems()) {
-                    if (item.reads !== action.name || item.deleted) continue;
+                    const textIndex = this.textIndex(item);
+                    if (item.deleted || textIndex === null || this.readBy(item, textIndex) !== action.name) continue;
                     item.touch = { rule: "L-07", because: index };
                     this.register(item);
                 }
@@ -830,7 +849,7 @@ class Model {
                 })
             ) {
                 out.set(id, { to: null, first: false, rule: "L-23" });
-            } else if (item.reads && shown.value !== (this.vars[item.reads] ?? "")) {
+            } else if (this.readBy(item, textIndex) && shown.value !== (this.vars[item.reads!] ?? "")) {
                 out.set(id, { to: this.register(item, shown.sources, textIndex), first: false, rule: "L-25" });
             }
         }
@@ -857,9 +876,8 @@ class Model {
             previous: connection.previous,
             parsed,
             previousParsed: connection.parsed,
-            newBase: !connection.previous || !extendsSection(connection.parsed!.entries, parsed.entries),
+            newBase: !connection.previous || !continuesSection(connection.parsed!, parsed),
             active: new Set(),
-            emptied: connection.emptied,
         };
         this.expectCredential(expectation);
         if (record.kind === "warm") this.expectWarm(expectation);
@@ -1184,9 +1202,16 @@ class Model {
     private commits(record: RequestRecord): boolean {
         if (!record.sent || PREPARED_ONLY.has(record.kind)) return false;
         if (record.report) return true;
+        const next = this.trace.requests.find(
+            (other) =>
+                other.seq > record.seq && other.action === record.action && ROUNDS.has(other.kind) && !other.fresh,
+        );
         // An automatic Continue is planned from what the round before it committed (Q-10).
-        const next = this.trace.requests.find((other) => other.seq === record.seq + 1);
-        return record.section !== null && next?.kind === "autoContinue" && next.action === record.action;
+        if (next?.kind === "autoContinue") return true;
+        // The report is absent when a request has no section (format sheet). A send that succeeded without one drops
+        // the stored section (R-01); the attempts before the last request of an action are not known to have.
+        const applied = this.trace.outcomes.find((one) => one.index === record.action)?.result === "applied";
+        return record.section === null && !next && applied;
     }
 
     private commit(
@@ -1198,8 +1223,16 @@ class Model {
         facts: RequestFacts,
     ) {
         this.lastCommitted = record.connection;
+        // A successful send settles the compaction it was due for, whether or not a new base came of it (Q-14).
+        const { compact, previous } = connection;
+        if (compact?.when === "expiry" && previous) {
+            const over = record.at - previous.at - this.trace.sequence.world.assumedCacheMinutes * 60_000;
+            if (facts.newBase || over > 0) connection.compact = null;
+            else if (over === 0) compact.sure = false;
+        }
         if (!record.section) {
-            this.connections[record.connection] = { ...freshConnection(record.action), emptied: true };
+            if (!connection.previous) return;
+            this.connections[record.connection] = freshConnection(record.action);
             return;
         }
         if (facts.newBase) {
@@ -1218,7 +1251,6 @@ class Model {
             }
             connection.renamed = false;
             connection.maybeRevoked = null;
-            if (connection.compact?.when === "expiry") connection.compact = null;
         } else {
             for (const [id, change] of transitions) {
                 const held = connection.held.get(id) ?? {
@@ -1238,7 +1270,6 @@ class Model {
         }
         if (connection.compact?.when === "now") connection.compact = null;
         connection.maybeLost = null;
-        connection.emptied = false;
         connection.front = front;
         connection.previous = record;
         connection.parsed = facts.parsed;
@@ -1248,6 +1279,9 @@ class Model {
 
     private registerWarm(record: RequestRecord) {
         if (this.trace.sequence.world.format !== "claude" || !this.warming.on) return;
+        // A warm request reads the cache up to the last marker (Q-17). A request without one writes no cache, and an
+        // answer without cache use leaves the registration before it in place (the sheet's note below Q-22).
+        if (!JSON.stringify(record.body).includes('"cache_control"')) return;
         const action = this.trace.sequence.actions[record.action];
         const applied = this.trace.outcomes.find((one) => one.index === record.action)?.result === "applied";
         this.registration = {

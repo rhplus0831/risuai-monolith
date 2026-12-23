@@ -210,7 +210,7 @@ export function checkCache({ record, expectation, facts, trace }: Judged): Check
     const offered = causes.map((cause) => `${cause.reason} (${cause.force}, action ${cause.because})`);
     const composed = report?.action === "compose" || report?.action === "rebuild";
     if (facts.newBase && record.section) {
-        if (causes.length === 0 && !facts.emptied) {
+        if (causes.length === 0) {
             findings.push({
                 rule: reason && REASON_RULES[reason],
                 expected: "the previous section, byte for byte, with at most one more update",
@@ -220,7 +220,7 @@ export function checkCache({ record, expectation, facts, trace }: Judged): Check
             findings.push({ expected: "compose or rebuild", observed: report.action });
         }
     }
-    if (reason && causes.length > 0 && !facts.emptied) {
+    if (reason && causes.length > 0) {
         const required = causes.filter((cause) => cause.force === "mandatory" && REQUIRED_ORDER.includes(cause.reason));
         const first = REQUIRED_ORDER.find((name) => required.some((cause) => cause.reason === name));
         const late =
@@ -262,11 +262,7 @@ function checkWarmBody(record: RequestRecord, trace: Trace): CheckVerdict[] {
     const closed = last?.role === "user" && last.text === WARM_CLOSING;
     const kept = closed ? record.entries.slice(0, -1) : record.entries;
     const known = trace.requests.some(
-        (other) =>
-            other.seq < record.seq &&
-            other.sent &&
-            other.kind !== "warm" &&
-            extendsSection(kept, other.entries),
+        (other) => other.seq < record.seq && other.sent && other.kind !== "warm" && extendsSection(kept, other.entries),
     );
     return verdicts(
         "cache",

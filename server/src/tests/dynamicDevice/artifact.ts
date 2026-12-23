@@ -3,10 +3,20 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { undecidedTypes } from "./checks.ts";
 import { GENERATOR_VERSION } from "./generator.ts";
 import { RULES } from "./rules.ts";
 import type { CaseResult, Failure } from "./shrink.ts";
-import type { Action, FailureArtifact, LoreSeed, PageSeed, RecordSeed, Sequence } from "./types.ts";
+import type {
+    Action,
+    ActionType,
+    ClassCounts,
+    FailureArtifact,
+    LoreSeed,
+    PageSeed,
+    RecordSeed,
+    Sequence,
+} from "./types.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../../..");
 export const SWEEP_FILE = "server/src/tests/promptRunner.dynamicSweep.test.ts";
@@ -243,6 +253,8 @@ export function createSummary() {
     const causeUse: Tally = {};
     const known: Record<string, number> = {};
     const failures: string[] = [];
+    const classed: ClassCounts = [];
+    const applied = new Set<ActionType>();
     let sequences = 0;
     const add = (tally: Tally, row: string, column: string, by = 1) => {
         tally[row] ??= {};
@@ -251,7 +263,12 @@ export function createSummary() {
     return {
         add({ run: { trace, judgement }, known: hits }: CaseResult) {
             sequences++;
-            for (const { index, result } of trace.outcomes) add(outcomes, trace.sequence.actions[index].type, result);
+            for (const { index, result } of trace.outcomes) {
+                const { type } = trace.sequence.actions[index];
+                add(outcomes, type, result);
+                if (result === "applied") applied.add(type);
+            }
+            classed.push(...judgement.counts);
             for (const { type, ...classes } of judgement.counts) {
                 for (const [name, by] of Object.entries(classes)) add(counts, type, name, by);
             }
@@ -264,6 +281,16 @@ export function createSummary() {
         fail(file: string) {
             failures.push(file);
         },
-        result: () => ({ generatorVersion: GENERATOR_VERSION, sequences, outcomes, counts, causeUse, known, failures }),
+        result: () => ({
+            generatorVersion: GENERATOR_VERSION,
+            sequences,
+            outcomes,
+            counts,
+            // Applied action types a rule decides that produced no MUST and no MUST NOT: none in a wide sweep.
+            undecided: undecidedTypes(classed, applied),
+            causeUse,
+            known,
+            failures,
+        }),
     };
 }

@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import {
     FACTS_PER_PAGE,
     MARKER,
+    BOTH_TIERS,
     PINNED_SEEDS,
     RECORDS_MAX,
     TIER_1,
@@ -99,8 +100,7 @@ describe("generated sequences", () => {
     });
 
     it("produces the second tier once its weights are switched on", () => {
-        const options = { weights: TIER_2, replies: { ok: 3, rejected: 1 }, oocAnswers: 0.5 };
-        const sequences = SEEDS.map((seed) => sequenceOf(seed, options));
+        const sequences = SEEDS.map((seed) => sequenceOf(seed, BOTH_TIERS));
         const every = Object.keys(TIER_1).filter((type) => type !== "seedEvent");
         expect([...typesOf(sequences)].sort()).toEqual([...every, "send"].sort());
         const actions = sequences.flatMap((sequence) => sequence.actions);

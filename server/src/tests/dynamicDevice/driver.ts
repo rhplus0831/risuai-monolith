@@ -600,11 +600,13 @@ class Run {
 
     /** The provider's answers: a warm request always reads the cache, a scripted send follows its script. */
     private readonly respond = (record: harness.ProviderRecord): ProviderAnswer => {
+        // Without a marker a provider keeps nothing, so the answer reports no cache use.
+        const cached = JSON.stringify(record.body).includes('"cache_control"');
         const text = (content: string): ProviderAnswer =>
             record.body.stream
                 ? { sse: this.claude ? claudeStream(content) : openaiStream(content) }
                 : this.claude
-                  ? claudeAnswer(content)
+                  ? claudeAnswer(content, cached ? undefined : { input_tokens: 5, output_tokens: 3 })
                   : { json: { choices: [{ message: { role: "assistant", content } }] } };
         if (isWarm(record)) return text(REPLY);
         const first = this.answers++ === 0;
