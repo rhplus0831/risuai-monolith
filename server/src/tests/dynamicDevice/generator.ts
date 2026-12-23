@@ -1,0 +1,870 @@
+// Seeded sequences for the dynamic section test device. One seed is one sequence: a start world and a plain list of
+// actions over stable slots, so an action can be taken out without renaming what stays.
+//
+// `Tracker` follows which entries are live, off or deleted, which pages exist, what an entry reads and which
+// requests were made. The generator offers only actions the tracker accepts, and shrinking replays what is left
+// through it (`project`). It decides what is worth doing, never what a request should hold: that is the reference
+// model's work.
+import fc from "fast-check";
+import type {
+    Action,
+    ActionType,
+    ItemId,
+    LoreSeed,
+    LoreSlot,
+    PageSeed,
+    PageSlot,
+    RecordSeed,
+    ReplyScript,
+    Sequence,
+    World,
+} from "./types.ts";
+
+/** Raised with every change that gives a seed another sequence. */
+export const GENERATOR_VERSION = 1;
+
+export const FACTS_PER_PAGE = 8;
+/** Records a chat may hold at once, so that required memory stays well under its cap of 1,500 characters. */
+export const RECORDS_MAX = 14;
+export const MARKER = /Mk[0-9a-z]{4}x/;
+
+/** How often each action is drawn where it applies. Zero: never. */
+export type ActionWeights = Record<Exclude<ActionType, "send">, number>;
+
+/** What the driver has to support: the first tier of the build contract. */
+export const TIER_1: Readonly<ActionWeights> = {
+    reroll: 3,
+    preview: 3,
+    advance: 4,
+    ooc: 3,
+    loreEdit: 5,
+    loreRename: 2,
+    loreDelete: 4,
+    loreOff: 4,
+    loreOn: 16,
+    recordAdd: 4,
+    recordEdit: 5,
+    recordDelete: 4,
+    factHide: 4,
+    factShow: 24,
+    pageMode: 5,
+    pageRename: 2,
+    pageTrash: 3,
+    pageRestore: 20,
+    setVar: 10,
+    connection: 2,
+    warming: 8,
+    credential: 2,
+    compact: 6,
+    continue: 0,
+    loreRecreate: 0,
+    loreTwin: 0,
+    moduleOff: 0,
+    moduleOn: 0,
+    moduleRemove: 0,
+    versionSwitch: 0,
+    chatTrash: 0,
+    chatRestore: 0,
+    characterTrash: 0,
+    characterRestore: 0,
+    restart: 0,
+    seedEvent: 0,
+};
+
+/**
+ * Weights for the second tier, to be switched on type by type once the driver supports it. `seedEvent` stays at
+ * zero: events are outside the decidable vocabulary.
+ */
+export const TIER_2: Readonly<Partial<ActionWeights>> = {
+    continue: 3,
+    loreRecreate: 8,
+    loreTwin: 2,
+    moduleOff: 5,
+    moduleOn: 9,
+    moduleRemove: 2,
+    versionSwitch: 4,
+    chatTrash: 2,
+    characterTrash: 2,
+    restart: 2,
+};
+
+export type GeneratorOptions = {
+    weights?: Partial<ActionWeights>;
+    /** How often each reply is scripted. Only `ok` belongs to the first tier. */
+    replies?: Partial<Record<ReplyScript, number>>;
+    /** Share of the questions about a past span that are sent rather than previewed. */
+    oocAnswers?: number;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Names and texts. Matching a keyword ignores case and spaces, so no keyword may arise from two joined words.
+
+const KEYWORDS = ["zephyr", "quokka", "vortex", "jukebox"];
+const FILLER = ["calm", "grey", "north", "small", "old", "plain", "wide", "soft"];
+const TITLES =
+    "Ingrid Tobias Noemi Caspar Linnea Edmund Rosalie Hector Matilda Osric Pernille Silas Beatrix Lorcan Helga Dorian".split(
+        " ",
+    );
+const LABELS =
+    "Pier Tower Boat Gate Mill Barn Well Oven Loft Yard Cave Dock Shed Pond Ford Moor Fens Glen Nook Apse Cove Dell".split(
+        " ",
+    );
+
+const MINUTE = 60_000;
+/** The virtual clock moves in these steps. */
+export const CLOCK_STEP = 20_000;
+/** Past the moment the first cache warm request leaves (280 s), with margin. */
+export const WARM_WAIT = 5 * MINUTE + CLOCK_STEP;
+
+/** One drawn integer as a stream of numbers in [0, 1) (mulberry32). */
+function spin(seed: number): () => number {
+    let a = seed | 0;
+    return () => {
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+}
+const pickOf = <T>(items: readonly T[], roll: number): T => items[Math.floor(roll * items.length)];
+
+function weighted<T>(rows: readonly (readonly [T, number])[], roll: number): T | undefined {
+    let left = roll * rows.reduce((sum, [, weight]) => sum + weight, 0);
+    for (const [value, weight] of rows) {
+        left -= weight;
+        if (left < 0) return value;
+    }
+    return undefined;
+}
+
+/** Hands out markers, texts, titles and labels, each once per sequence. */
+class Mint {
+    #markers = 0;
+    #titles = 0;
+    #labels = 0;
+    marker() {
+        return `Mk${(++this.#markers).toString(36).padStart(4, "0")}x`;
+    }
+    text(reads?: string) {
+        const marker = this.marker();
+        const n = this.#markers;
+        const words = `${FILLER[n % FILLER.length]} ${FILLER[(n * 3 + 1) % FILLER.length]}`;
+        return { marker, text: reads ? `${marker} ${words} {{getvar::${reads}}}` : `${marker} ${words}` };
+    }
+    title() {
+        return numbered(TITLES, this.#titles++);
+    }
+    label() {
+        return numbered(LABELS, this.#labels++);
+    }
+}
+const numbered = (pool: readonly string[], n: number) =>
+    n < pool.length ? pool[n] : `${pool[n % pool.length]}${"abcdefgh"[Math.floor(n / pool.length) - 1]}`;
+
+/** The chat variable a text reads, if any. */
+export const readsOf = (text: string) => /\{\{getvar::(\w+)\}\}/.exec(text)?.[1];
+
+// ---------------------------------------------------------------------------------------------------------------
+// The state an action's precondition is checked against
+
+type Version = "A" | "B";
+type LoreState = {
+    slot: LoreSlot;
+    /** The world entry whose keyword activates it: itself, or the entry it was made like. */
+    root: LoreSlot;
+    id: string;
+    keyword: boolean;
+    home: LoreSeed["home"];
+    reads?: string;
+    /** The character versions that hold it. */
+    in: Set<Version>;
+    off: boolean;
+    marker: string;
+};
+type RecordState = RecordSeed & { page: PageSlot; hidden: boolean; deleted: boolean };
+type PageState = { slot: PageSlot; kind: PageSeed["kind"]; mode: "always" | "never"; trashed: boolean };
+/** What a connection's section roughly holds: enough to know whether a compaction can be asked for. */
+type Section = { items: Map<string, string>; freeable: boolean };
+
+const IN_FRONT: readonly RecordSeed["part"][] = ["identity", "note"];
+
+export class Tracker {
+    readonly world: World;
+    readonly lore = new Map<LoreSlot, LoreState>();
+    readonly pages = new Map<PageSlot, PageState>();
+    readonly records = new Map<ItemId, RecordState>();
+    readonly vars: Record<string, string>;
+    version: Version = "A";
+    module: "on" | "off" | "removed" = "on";
+    chatTrashed = false;
+    characterTrashed = false;
+    connection: "A" | "B" = "A";
+    warming: boolean;
+    credential = true;
+    /** The indexes of the `send` actions so far. */
+    readonly sends: number[] = [];
+    readonly #sections: Record<"A" | "B", Section | null> = { A: null, B: null };
+    #newest: readonly LoreSlot[] = [];
+    #idle = 0;
+    #loreTouched = false;
+    #compaction: "now" | "expiry" | null = null;
+    #last: ActionType | null = null;
+    #count = 0;
+
+    constructor(world: World) {
+        this.world = world;
+        this.vars = { ...world.vars };
+        this.warming = world.warming;
+        for (const seed of world.lore) {
+            const { slot, id, home, marker } = seed;
+            const inB = world.versionB?.[slot] !== null;
+            this.lore.set(slot, {
+                slot,
+                root: slot,
+                id,
+                keyword: seed.activation !== "always",
+                home,
+                reads: readsOf(seed.text),
+                in: new Set(inB ? ["A", "B"] : ["A"]),
+                off: false,
+                marker,
+            });
+        }
+        for (const { slot, kind, records } of world.pages) {
+            this.pages.set(slot, { slot, kind, mode: "always", trashed: false });
+            for (const record of records) this.#addRecord(slot, record);
+        }
+    }
+
+    // Reading the state
+
+    live(slot: LoreSlot): LoreState | undefined {
+        const entry = this.lore.get(slot);
+        if (!entry?.in.has(this.version)) return undefined;
+        return entry.home === "module" && this.module === "removed" ? undefined : entry;
+    }
+    /** Whether an entry is sent when its keyword is in the message. */
+    sendable(entry: LoreState) {
+        return this.live(entry.slot) !== undefined && !entry.off && (entry.home !== "module" || this.module === "on");
+    }
+    usable(slot: PageSlot | undefined): PageState | undefined {
+        const page = slot && this.pages.get(slot);
+        return page && page.mode === "always" && !page.trashed ? page : undefined;
+    }
+    /** A record a person can act on now, its page and a relationship's other page included. */
+    record(item: ItemId): RecordState | undefined {
+        const record = this.records.get(item);
+        if (!record || record.deleted || !this.usable(record.page)) return undefined;
+        return record.part === "relationship" && !this.usable(record.to) ? undefined : record;
+    }
+    /** Whether the chat takes requests: nothing of it is in the trash and the connection has its credential. */
+    get open() {
+        return !this.chatTrashed && !this.characterTrashed && this.credential;
+    }
+    /** Whether the last action made a request that commits a section, so nothing changed since. */
+    get requested() {
+        return this.#last === "send" || this.#last === "reroll" || this.#last === "continue";
+    }
+    get assumedLifetime() {
+        return this.world.assumedCacheMinutes * MINUTE;
+    }
+    /** Whether the section of the current connection holds what an action is about. */
+    holds(action: Action): boolean {
+        const items = this.#sections[this.connection]?.items;
+        if (!items) return false;
+        if ("page" in action) return [...items.keys()].some((item) => item.startsWith(`${action.page}.`));
+        if ("item" in action) return items.has(action.item);
+        return "slot" in action && items.has(action.slot);
+    }
+    /** The action the chat needs before it can take the next send, if any. */
+    repair(): Action | undefined {
+        if (this.characterTrashed) return { type: "characterRestore" };
+        if (this.chatTrashed) return { type: "chatRestore" };
+        if (!this.credential) return { type: "credential", op: "replace", value: "" };
+        return undefined;
+    }
+
+    /** Whether an action would do something, and the product would take it. */
+    applies(action: Action): boolean {
+        const sent = this.sends.length > 0;
+        const trashed = this.chatTrashed || this.characterTrashed;
+        switch (action.type) {
+            case "characterRestore":
+                return this.characterTrashed;
+            case "chatRestore":
+                return this.chatTrashed && !this.characterTrashed;
+            case "advance":
+                return sent && this.#last !== "advance";
+            case "warming":
+                return this.world.format === "claude" && this.warming !== action.on;
+            case "credential":
+                return action.op === "replace" || this.credential;
+            case "connection":
+                return this.connection !== action.to;
+            case "seedEvent":
+                return this.sends.includes(action.sourceAction);
+        }
+        if (trashed) return false;
+        switch (action.type) {
+            case "send":
+                return this.open;
+            case "reroll":
+            case "continue":
+            case "preview":
+                return this.open && sent;
+            case "ooc":
+                return this.open && this.sends.includes(action.anchor);
+            case "restart":
+            case "chatTrash":
+            case "characterTrash":
+                return sent;
+            case "loreEdit":
+            case "loreRename":
+                return this.live(action.slot) !== undefined;
+            // An entry deleted while the chat has it switched off leaves an override without its entry, and every
+            // later send is refused.
+            case "loreDelete":
+            case "loreOff":
+                return this.live(action.slot)?.off === false;
+            case "loreOn":
+                return this.live(action.slot)?.off === true;
+            case "loreRecreate": {
+                const like = this.lore.get(action.like);
+                return !this.lore.has(action.slot) && like !== undefined && !like.in.has(this.version);
+            }
+            case "loreTwin":
+                return !this.lore.has(action.slot) && this.live(action.like)?.off === false;
+            case "moduleOff":
+                return this.module === "on" && this.#moduleLore();
+            case "moduleOn":
+                return this.module === "off" && this.#moduleLore();
+            case "moduleRemove":
+                return this.module !== "removed" && this.#moduleLore();
+            case "versionSwitch":
+                return (
+                    this.world.versionB !== undefined &&
+                    this.version !== action.to &&
+                    ![...this.lore.values()].some(({ off }) => off)
+                );
+            case "recordAdd":
+                return this.#canAdd(action.page, action.record);
+            case "recordEdit":
+                return this.record(action.item) !== undefined;
+            case "recordDelete": {
+                const part = this.record(action.item)?.part;
+                return part === "goal" || part === "condition" || part === "fact" || part === "relationship";
+            }
+            case "factHide":
+                return this.record(action.item)?.part === "fact" && !this.record(action.item)!.hidden;
+            case "factShow":
+                return this.record(action.item)?.hidden === true;
+            case "pageMode": {
+                const page = this.pages.get(action.page);
+                return page !== undefined && !page.trashed && page.mode !== action.mode;
+            }
+            case "pageRename":
+                return this.usable(action.page) !== undefined;
+            case "pageTrash":
+                return this.pages.get(action.page)?.trashed === false;
+            case "pageRestore":
+                return this.pages.get(action.page)?.trashed === true;
+            case "setVar":
+                return [...this.lore.values()].some((entry) => entry.reads === action.name && this.sendable(entry));
+            case "compact": {
+                const section = this.#sections[this.connection];
+                if (!section || this.#compaction) return false;
+                return action.when === "expiry" || (section.freeable && !this.#loreTouched);
+            }
+        }
+    }
+
+    /** Takes over an action that applies. */
+    apply(action: Action): void {
+        const index = this.#count++;
+        this.#last = action.type;
+        switch (action.type) {
+            case "send":
+                this.sends.push(index);
+                this.#newest = action.keywords;
+                this.#commit();
+                break;
+            case "reroll":
+                this.#commit();
+                break;
+            case "continue":
+                this.#newest = [];
+                this.#commit();
+                break;
+            case "advance":
+                this.#idle += action.ms;
+                break;
+            case "loreEdit": {
+                const entry = this.live(action.slot)!;
+                entry.marker = action.marker;
+                entry.reads = readsOf(action.text);
+                break;
+            }
+            case "loreDelete":
+                this.lore.get(action.slot)!.in.delete(this.version);
+                break;
+            case "loreRecreate":
+            case "loreTwin": {
+                const like = this.lore.get(action.like)!;
+                this.lore.set(action.slot, {
+                    ...like,
+                    slot: action.slot,
+                    id: action.type === "loreRecreate" ? action.id : action.sameId ? like.id : `lore-${action.slot}`,
+                    reads: readsOf(action.text),
+                    in: new Set([this.version]),
+                    off: false,
+                    marker: action.marker,
+                });
+                break;
+            }
+            case "loreOff":
+            case "loreOn":
+                this.lore.get(action.slot)!.off = action.type === "loreOff";
+                break;
+            case "moduleOff":
+            case "moduleOn":
+            case "moduleRemove":
+                this.module = ({ moduleOff: "off", moduleOn: "on", moduleRemove: "removed" } as const)[action.type];
+                break;
+            case "versionSwitch":
+                this.version = action.to;
+                break;
+            case "recordAdd":
+                this.#addRecord(action.page, action.record);
+                break;
+            case "recordEdit":
+                Object.assign(this.records.get(action.item)!, { text: action.text, marker: action.marker });
+                break;
+            case "recordDelete":
+                this.records.get(action.item)!.deleted = true;
+                break;
+            case "factHide":
+            case "factShow":
+                this.records.get(action.item)!.hidden = action.type === "factHide";
+                break;
+            case "pageMode":
+                this.pages.get(action.page)!.mode = action.mode;
+                break;
+            case "pageTrash":
+            case "pageRestore":
+                this.pages.get(action.page)!.trashed = action.type === "pageTrash";
+                break;
+            case "chatTrash":
+            case "chatRestore":
+                this.chatTrashed = action.type === "chatTrash";
+                this.#forgetSections();
+                break;
+            case "characterTrash":
+            case "characterRestore":
+                this.characterTrashed = action.type === "characterTrash";
+                break;
+            case "restart":
+                this.#forgetSections();
+                break;
+            case "setVar":
+                this.vars[action.name] = action.value;
+                break;
+            case "connection":
+                this.connection = action.to;
+                break;
+            case "warming":
+                this.warming = action.on;
+                break;
+            case "credential":
+                this.credential = action.op === "replace";
+                break;
+            case "compact":
+                this.#compaction = action.when;
+                break;
+        }
+        if (/^(lore|module|version)/.test(action.type)) this.#loreTouched = true;
+    }
+
+    #moduleLore = () => [...this.lore.values()].some(({ home, slot }) => home === "module" && this.live(slot));
+
+    #addRecord(page: PageSlot, record: RecordSeed) {
+        this.records.set(record.item, { ...record, page, hidden: false, deleted: false });
+    }
+
+    #canAdd(slot: PageSlot, { item, part, to }: RecordSeed) {
+        const page = this.usable(slot);
+        const old = this.records.get(item);
+        const standing = [...this.records.values()].filter(({ deleted }) => !deleted);
+        if (page?.kind !== "character" || (old && !old.deleted) || standing.length >= RECORDS_MAX) return false;
+        if (part === "relationship") return to !== slot && this.usable(to)?.kind === "character";
+        return part !== "fact" || standing.filter((r) => r.page === slot && r.part === "fact").length < FACTS_PER_PAGE;
+    }
+
+    #forgetSections() {
+        this.#sections.A = this.#sections.B = null;
+        this.#compaction = null;
+    }
+
+    /** A request that commits a section went out. */
+    #commit() {
+        const now = new Map<string, string>();
+        const allowed = new Set<string>();
+        for (const entry of this.lore.values()) {
+            if (!entry.keyword || !this.sendable(entry)) continue;
+            allowed.add(entry.slot);
+            if (this.#newest.includes(entry.root)) {
+                now.set(entry.slot, entry.reads ? `${entry.marker} ${this.vars[entry.reads]}` : entry.marker);
+            }
+        }
+        for (const { item, part, hidden, marker } of this.records.values()) {
+            if (IN_FRONT.includes(part) || hidden || !this.record(item)) continue;
+            allowed.add(item);
+            now.set(item, marker);
+        }
+        const expired = this.#idle >= this.assumedLifetime;
+        const held = this.#sections[this.connection];
+        const continues =
+            held &&
+            this.#compaction !== "now" &&
+            !(expired && (this.#compaction || this.world.policy.onCacheExpiry)) &&
+            [...held.items.keys()].every((item) => allowed.has(item));
+        if (continues) {
+            const changed = [...now].some(([item, marker]) => held.items.get(item) !== marker);
+            const keptOff = [...held.items.keys()].some((item) => !now.has(item));
+            held.freeable ||= changed || keptOff;
+            for (const [item, marker] of now) held.items.set(item, marker);
+        } else {
+            this.#sections[this.connection] = now.size ? { items: now, freeable: false } : null;
+        }
+        if (this.#compaction === "now" || expired) this.#compaction = null;
+        this.#idle = 0;
+        this.#loreTouched = false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Choosing an action
+
+const BLANK = { text: "", marker: "" };
+
+/** Every action the state could take next, texts and names still blank. */
+function candidates(state: Tracker): Action[] {
+    const { world } = state;
+    const all: Action[] = [
+        { type: "reroll" },
+        { type: "continue" },
+        { type: "preview" },
+        { type: "restart" },
+        { type: "moduleOff" },
+        { type: "moduleOn" },
+        { type: "moduleRemove" },
+        { type: "chatTrash" },
+        { type: "chatRestore" },
+        { type: "characterTrash" },
+        { type: "characterRestore" },
+        { type: "versionSwitch", to: state.version === "A" ? "B" : "A" },
+        { type: "connection", to: state.connection === "A" ? "B" : "A" },
+        { type: "warming", on: !state.warming },
+        { type: "credential", op: "replace", value: "" },
+        { type: "credential", op: "delete" },
+        { type: "compact", when: "now" },
+        { type: "compact", when: "expiry" },
+    ];
+    const waits = new Set([2 * CLOCK_STEP, WARM_WAIT, state.assumedLifetime + CLOCK_STEP]);
+    // With automatic cache refresh, a wait too short for a warm request shows nothing.
+    for (const ms of waits) if (!world.warming || ms >= WARM_WAIT) all.push({ type: "advance", ms });
+    for (const anchor of state.sends) all.push({ type: "ooc", anchor, via: "preview" });
+    for (const name of Object.keys(world.vars)) all.push({ type: "setVar", name, value: "" });
+    const nextLore: LoreSlot = `L${state.lore.size + 1}`;
+    for (const slot of state.lore.keys()) {
+        all.push(
+            { type: "loreEdit", slot, ...BLANK },
+            { type: "loreRename", slot, comment: "" },
+            { type: "loreDelete", slot },
+            { type: "loreOff", slot },
+            { type: "loreOn", slot },
+            { type: "loreRecreate", slot: nextLore, like: slot, id: `lore-${nextLore}`, ...BLANK },
+            { type: "loreTwin", slot: nextLore, like: slot, sameId: false, ...BLANK },
+        );
+    }
+    for (const { item } of state.records.values()) {
+        all.push(
+            { type: "recordEdit", item, ...BLANK },
+            { type: "recordDelete", item },
+            { type: "factHide", item },
+            { type: "factShow", item },
+        );
+    }
+    for (const { slot: page, mode } of state.pages.values()) {
+        all.push(
+            { type: "pageMode", page, mode: mode === "always" ? "never" : "always" },
+            { type: "pageRename", page, title: "" },
+            { type: "pageTrash", page },
+            { type: "pageRestore", page },
+            { type: "recordAdd", page, record: { item: `${page}.identity`, part: "identity", ...BLANK } },
+        );
+        for (const part of ["goal", "condition", "fact"] as const) {
+            // A deleted record's number is not used again.
+            const used = [...state.records.values()].filter((r) => r.page === page && r.part === part).length;
+            all.push({ type: "recordAdd", page, record: { item: `${page}.${part}.${used + 1}`, part, ...BLANK } });
+        }
+        for (const to of state.pages.keys()) {
+            const record: RecordSeed = { item: `${page}.rel.${to}`, part: "relationship", to, ...BLANK };
+            all.push({ type: "recordAdd", page, record });
+        }
+    }
+    return all.filter((action) => state.applies(action));
+}
+
+/** Gives a chosen action its text, name or value. */
+function filled(action: Action, state: Tracker, mint: Mint): Action {
+    switch (action.type) {
+        case "loreEdit":
+            return { ...action, ...mint.text(state.lore.get(action.slot)?.reads) };
+        case "loreRecreate":
+        case "loreTwin":
+        case "recordEdit":
+            return { ...action, ...mint.text() };
+        case "recordAdd":
+            return { ...action, record: labelled({ ...action.record, ...mint.text() }, mint) };
+        case "loreRename":
+            return { ...action, comment: `Entry ${mint.label()}` };
+        case "pageRename":
+            return { ...action, title: mint.title() };
+        case "setVar":
+            return { ...action, value: mint.marker() };
+        case "credential":
+            return action.op === "replace" ? { ...action, value: mint.marker() } : action;
+        default:
+            return action;
+    }
+}
+const labelled = (record: RecordSeed, mint: Mint): RecordSeed =>
+    record.part === "goal" || record.part === "condition" ? { ...record, label: mint.label() } : record;
+
+/** How much more often an action is drawn where it tells the most. */
+function boost(type: ActionType, state: Tracker): number {
+    // Only time brings a cache warm request, so a change is worth little there without a wait after it.
+    if (type === "advance" && state.world.warming) return state.requested ? 4 : 12;
+    return 1;
+}
+
+function choose(state: Tracker, roll: () => number, weights: ActionWeights, oocAnswers: number): Action | undefined {
+    const byType = Map.groupBy(candidates(state), ({ type }) => type);
+    const rows = [...byType.keys()].flatMap((type) =>
+        type === "send" ? [] : [[type, weights[type] * boost(type, state)] as const],
+    );
+    const type = weighted(rows, roll());
+    const targets = (type && byType.get(type)) ?? [];
+    // A change to what was already sent tells more than one to what never was.
+    const held = targets.filter((action) => state.holds(action));
+    const action = type && pickOf(held.length > 0 && roll() < 0.7 ? held : targets, roll());
+    if (action?.type === "ooc" && roll() < oocAnswers) return { ...action, via: "answer" };
+    if (action?.type === "loreTwin" && roll() < 0.2) return { ...action, sameId: true };
+    return action;
+}
+
+/** A message names most entries it can activate, and now and then one that is off or gone: that one must stay out. */
+function sendAction(state: Tracker, roll: () => number, replies: Partial<Record<ReplyScript, number>>): Action {
+    const keywords = state.world.lore
+        .filter(({ slot, activation }) => {
+            const chance = roll();
+            if (activation === "always") return false;
+            const reachable = [...state.lore.values()].some((entry) => entry.root === slot && state.sendable(entry));
+            return chance < (reachable ? 0.6 : 0.3);
+        })
+        .map(({ slot }) => slot);
+    const reply = weighted(Object.entries(replies) as [ReplyScript, number][], roll()) ?? "ok";
+    return { type: "send", keywords, reply };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The arbitraries. Biased values would favor the ends of every range, and one seed runs once.
+
+const roll32 = fc.integer({ min: 0, max: 0xffff_ffff });
+const share = (percent: number) => fc.integer({ min: 0, max: 99 }).map((n) => n < percent);
+const LIMITS_OFF = { patchCount: null, itemChanges: null, stalePercent: null, patchTokens: null };
+
+const policyArbitrary: fc.Arbitrary<World["policy"]> = fc
+    .record({
+        limits: fc.oneof(
+            { weight: 5, arbitrary: fc.constant({}) },
+            { weight: 2, arbitrary: fc.constantFrom(2, 3).map((patchCount) => ({ patchCount })) },
+            { weight: 2, arbitrary: fc.constantFrom(1, 2).map((itemChanges) => ({ itemChanges })) },
+            { weight: 1, arbitrary: fc.constantFrom(20, 40).map((stalePercent) => ({ stalePercent })) },
+        ),
+        onCacheExpiry: fc.boolean(),
+    })
+    .map(({ limits, onCacheExpiry }) => ({ ...LIMITS_OFF, ...limits, onCacheExpiry }));
+
+const characterArbitrary = fc.record({
+    identity: share(25),
+    goals: fc.integer({ min: 0, max: 2 }),
+    condition: share(40),
+    facts: fc.integer({ min: 0, max: 2 }),
+    relationship: share(50),
+});
+
+const worldArbitrary = fc.record({
+    claude: share(30),
+    warming: share(85),
+    policy: policyArbitrary,
+    assumedCacheMinutes: fc.constantFrom(2, 5, 10),
+    always: share(50),
+    keywords: fc.integer({ min: 1, max: 3 }),
+    /** The entry that reads the chat variable; past the last one, none does. */
+    reads: fc.integer({ min: 0, max: 7 }),
+    characters: fc.oneof(
+        { weight: 1, arbitrary: fc.constant([]) },
+        { weight: 4, arbitrary: fc.array(characterArbitrary, { minLength: 1, maxLength: 2, size: "max" }) },
+    ),
+    note: share(35),
+    moduleEntry: share(60),
+    versionB: share(60),
+});
+type WorldDraw = typeof worldArbitrary extends fc.Arbitrary<infer T> ? T : never;
+
+function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World {
+    const lore: LoreSeed[] = [];
+    const count = draw.keywords + (draw.always ? 1 : 0);
+    const withModule = draw.moduleEntry && weights.moduleOff + weights.moduleRemove > 0;
+    for (let i = 0; i < count; i++) {
+        const slot: LoreSlot = `L${i + 1}`;
+        const always = draw.always && i === 0;
+        const reads = draw.reads === i ? "mood" : undefined;
+        lore.push({
+            slot,
+            id: `lore-${slot}`,
+            comment: `Entry ${mint.label()}`,
+            home: withModule && i === count - 1 ? "module" : "character",
+            activation: always ? "always" : { keyword: KEYWORDS[i] },
+            ...mint.text(reads),
+            ...(reads && { reads }),
+        });
+    }
+    const pages: PageSeed[] = draw.characters.map((character, i) => {
+        const slot: PageSlot = `P${i + 1}`;
+        const record = (name: string, part: RecordSeed["part"], to?: PageSlot): RecordSeed =>
+            labelled({ item: `${slot}.${name}`, part, ...(to && { to }), ...mint.text() }, mint);
+        const records = [record("state", "currentState")];
+        if (character.identity) records.push(record("identity", "identity"));
+        for (let n = 1; n <= character.goals; n++) records.push(record(`goal.${n}`, "goal"));
+        if (character.condition) records.push(record("condition.1", "condition"));
+        for (let n = 1; n <= character.facts; n++) records.push(record(`fact.${n}`, "fact"));
+        const other: PageSlot = i === 0 ? "P2" : "P1";
+        if (character.relationship && draw.characters.length === 2) {
+            records.push(record(`rel.${other}`, "relationship", other));
+        }
+        return { slot, title: mint.title(), kind: "character", mode: "always", records };
+    });
+    if (draw.note) {
+        const slot: PageSlot = `P${pages.length + 1}`;
+        const records: RecordSeed[] = [{ item: `${slot}.note`, part: "note", ...mint.text() }];
+        pages.push({ slot, title: mint.title(), kind: "note", mode: "always", records });
+    }
+    const world: World = {
+        format: draw.claude ? "claude" : "openai",
+        warming: draw.claude && draw.warming,
+        policy: draw.policy,
+        assumedCacheMinutes: draw.assumedCacheMinutes,
+        lore,
+        pages,
+        vars: lore.some(({ reads }) => reads) ? { mood: mint.marker() } : {},
+    };
+    const [other, missing] = lore.filter(({ home, activation }) => home === "character" && activation !== "always");
+    if (draw.versionB && weights.versionSwitch > 0 && other) {
+        world.versionB = { [other.slot]: mint.text(), ...(missing && { [missing.slot]: null }) };
+    }
+    return world;
+}
+
+const roundsArbitrary = fc.array(
+    fc.record({
+        // Two changes meet more often than none, because most rules are about a change before a request.
+        changes: fc.constantFrom(0, 1, 1, 2, 2, 2),
+        rolls: fc.tuple(roll32, roll32),
+        send: roll32,
+    }),
+    { minLength: 3, maxLength: 6, size: "max" },
+);
+
+/**
+ * Three to six sends with up to two changes before each but the first, ending with a send. A chat left unable to
+ * send (its credential deleted, or itself in the trash) gets the one action that repairs it on top of the two.
+ */
+export function sequenceArbitrary(options: GeneratorOptions = {}): fc.Arbitrary<Sequence> {
+    const weights: ActionWeights = { ...TIER_1, ...options.weights };
+    const replies = options.replies ?? { ok: 1 };
+    return fc.noBias(
+        fc.record({ rounds: roundsArbitrary, world: worldArbitrary }).map(({ rounds, world: draw }) => {
+            const mint = new Mint();
+            const world = buildWorld(draw, mint, weights);
+            const state = new Tracker(world);
+            const actions: Action[] = [];
+            const push = (action: Action) => {
+                actions.push(action);
+                state.apply(action);
+            };
+            rounds.forEach(({ changes, rolls, send }, round) => {
+                for (const roll of round === 0 ? [] : rolls.slice(0, changes)) {
+                    const action = choose(state, spin(roll), weights, options.oocAnswers ?? 0);
+                    if (action) push(filled(action, state, mint));
+                }
+                for (let repair = state.repair(); repair; repair = state.repair()) push(filled(repair, state, mint));
+                push(sendAction(state, spin(send), replies));
+            });
+            return { world, actions };
+        }),
+    );
+}
+
+export const sequenceOf = (seed: number, options?: GeneratorOptions): Sequence =>
+    fc.sample(sequenceArbitrary(options), { seed, numRuns: 1 })[0];
+
+// ---------------------------------------------------------------------------------------------------------------
+// What is left of a sequence when parts of it go
+
+/**
+ * The sequence with only the actions `keep` accepts, over `world`. Anchors follow their send to its new index, and
+ * an action goes too when what it needs went: its anchor, its entry, the switch it turns back.
+ */
+export function project(
+    sequence: Sequence,
+    keep: (action: Action, index: number) => boolean,
+    world: World = sequence.world,
+): Sequence {
+    const slots = new Set(world.lore.map(({ slot }) => slot));
+    const state = new Tracker(world);
+    const moved = new Map<number, number>();
+    const actions: Action[] = [];
+    sequence.actions.forEach((original, index) => {
+        if (!keep(original, index)) return;
+        let action = original;
+        if (action.type === "send") action = { ...action, keywords: action.keywords.filter((slot) => slots.has(slot)) };
+        if (action.type === "ooc") action = { ...action, anchor: moved.get(action.anchor) ?? -1 };
+        if (action.type === "seedEvent") action = { ...action, sourceAction: moved.get(action.sourceAction) ?? -1 };
+        if (!state.applies(action)) return;
+        moved.set(index, actions.length);
+        actions.push(action);
+        state.apply(action);
+    });
+    return { world, actions };
+}
+
+/** Which seeds or which stored case a run was asked for. */
+export type Selection = { seeds: number[] } | { casePath: string };
+
+/** Three seeds that between them cover both formats, warming, lore, memory and a wait past the warm interval. */
+export const PINNED_SEEDS: readonly number[] = [2, 11, 29];
+
+export function selectionOf(env: Record<string, string | undefined>): Selection {
+    const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS } = env;
+    if (DYNAMIC_CASE) return { casePath: DYNAMIC_CASE };
+    if (!DYNAMIC_SEED && !DYNAMIC_SEEDS) return { seeds: [...PINNED_SEEDS] };
+    const range = /^(\d+)(?:-(\d+))?$/.exec(DYNAMIC_SEED || DYNAMIC_SEEDS || "");
+    const first = Number(range?.[1]);
+    const last = Number(range?.[2] ?? first);
+    if (!range || last < first || last > 0x7fff_ffff) {
+        throw new Error("DYNAMIC_SEED takes one number, such as 4711, and DYNAMIC_SEEDS a range, such as 4000-4199");
+    }
+    return { seeds: Array.from({ length: last - first + 1 }, (_, i) => first + i) };
+}
