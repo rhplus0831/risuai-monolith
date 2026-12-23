@@ -193,6 +193,8 @@ type LoreState = {
     home: LoreSeed["home"];
     reads?: string;
     fleeting?: true;
+    /** No send was made since it came to share an entry's id. */
+    unsent?: boolean;
     /** The character versions that hold it. */
     in: Set<Version>;
     off: boolean;
@@ -355,10 +357,19 @@ export class Tracker {
             // An entry deleted while the chat has it switched off leaves an override without its entry, and every
             // later send is refused.
             case "loreDelete":
-                return this.live(action.slot)?.off === false && !this.#frozen(action.slot);
+                return (
+                    this.live(action.slot)?.off === false &&
+                    !this.#frozen(action.slot) &&
+                    // With its id left to an entry no send has seen, it reads as edited, not as deleted (G10).
+                    !this.#sharing(action.slot).some(({ unsent }) => unsent)
+                );
             // The chat has a switch for the character's own entries only.
             case "loreOff":
-                return this.live(action.slot)?.off === false && this.lore.get(action.slot)?.home === "character";
+                return (
+                    this.live(action.slot)?.off === false &&
+                    this.lore.get(action.slot)?.home === "character" &&
+                    this.#first(action.slot)
+                );
             case "loreOn":
                 return this.live(action.slot)?.off === true;
             // Not in a world with a second version, whose frozen entries keep the activation of the start, and not
@@ -481,6 +492,7 @@ export class Tracker {
                     id: action.type === "loreRecreate" ? action.id : action.sameId ? like.id : `lore-${action.slot}`,
                     reads: readsOf(action.text),
                     fleeting: undefined,
+                    unsent: action.type === "loreTwin" && action.sameId,
                     in: new Set(like.home === "module" ? ["A", "B"] : [this.version]),
                     off: false,
                     marker: action.marker,
@@ -559,6 +571,15 @@ export class Tracker {
 
     /** Character version B is a snapshot of the start: its entries cannot be changed. */
     #frozen = (slot: LoreSlot) => this.version === "B" && this.lore.get(slot)?.home === "character";
+    #sharing = (slot: LoreSlot) => {
+        const id = this.lore.get(slot)?.id;
+        return [...this.lore.values()].filter((one) => one.slot !== slot && one.id === id && this.live(one.slot));
+    };
+    /** Whether the chat's switch reaches this entry: it applies to the first of those that share an id. */
+    #first = (slot: LoreSlot) => {
+        const order = [...this.lore.keys()];
+        return this.#sharing(slot).every((other) => order.indexOf(slot) < order.indexOf(other.slot));
+    };
     #moduleLore = () => [...this.lore.values()].some(({ home, slot }) => home === "module" && this.live(slot));
 
     #addRecord(page: PageSlot, record: RecordSeed) {
@@ -581,6 +602,7 @@ export class Tracker {
 
     /** A request that commits a section went out. */
     #commit() {
+        for (const entry of this.lore.values()) entry.unsent = false;
         const now = new Map<string, string>();
         const allowed = new Set<string>();
         for (const entry of this.lore.values()) {

@@ -478,6 +478,8 @@ class Run {
         if (!lore || lore.seed.home === "module")
             return skipped("only the character's own lore has a switch in the chat");
         if (lore.off === off) return skipped(`${slot} is already ${off ? "off" : "on"}`);
+        const first = [...this.lore.values()].find((one) => one.live && one.seed.id === lore.seed.id);
+        if (off && first !== lore) return skipped(`the switch reaches only the first entry with the id of ${slot}`);
         const chat = await this.chat();
         if (!chat) return skipped("the chat cannot be read");
         const kept = (chat.data.loreOverrides ?? []).filter((override: any) => override.entry.id !== lore.seed.id);
