@@ -72,3 +72,36 @@ it("gives the memory precedence sentence with the first memory item that joins a
     ]);
     expect(failed(run)).toEqual([]);
 });
+
+// dynamicItems.ts, `byPerson.some(leaves)` in `sectionStands`. The generator never deletes a current state, so no
+// seed reaches this.
+it("sends no copy of a current state a person deleted, though they wrote another before the next send", async () => {
+    const run = await play(
+        send,
+        { type: "recordDelete", item: "P1.state" },
+        {
+            type: "recordAdd",
+            page: "P1",
+            record: { item: "P1.state", part: "currentState", text: "Mk0012x calm", marker: "Mk0012x" },
+        },
+        send,
+    );
+    expect(failed(run)).toEqual([]);
+    const again = run.trace.requests[1];
+    expect(JSON.stringify(again.entries)).not.toContain("Mk0011x");
+    expect(sectionOf(again).join("\n")).toContain("[Ingrid: currentState]\nMk0012x");
+    expect(again.report).toMatchObject({ action: "rebuild", reason: "revoked" });
+});
+
+// dynamicPlacement.ts, the condition of `currentPoint` in `planDynamicPlacement`. The judge has no check for M-28,
+// so the case reads the requests itself.
+it("gives the current turn once behind the section, and no older one, while memory shows anything", async () => {
+    const run = await play(send, send, { type: "preview" });
+    expect(failed(run)).toEqual([]);
+    const points = run.trace.requests.map(({ entries, section }) =>
+        entries.flatMap(({ text }, index) => (text.startsWith("Current point:") ? [[index - section!.to, text]] : [])),
+    );
+    expect(points.slice(0, 2)).toEqual([[[0, "Current point: Turn 1."]], [[0, "Current point: Turn 2."]]]);
+    // The preview is taken after the second reply.
+    expect(points[2]).toEqual([[0, expect.stringMatching(/^Current point: Turn \d\.$/)]]);
+});
