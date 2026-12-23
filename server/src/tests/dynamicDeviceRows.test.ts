@@ -1001,6 +1001,29 @@ describe("wrong requests fail one check and their correct pair none", () => {
         expect(failed(judge(given))).toEqual([]);
     });
 
+    it("takes a message to hold the keyword an entry had when it was sent", () => {
+        const twin: Action = {
+            type: "loreTwin",
+            slot: "L4",
+            like: "L1",
+            sameId: false,
+            text: PLUM,
+            marker: marker(PLUM),
+        };
+        const always: Action = { type: "loreActivation", slot: "L1", to: "always" };
+        const after = (actions: Action[], section?: string[]): Recorded => ({
+            action: actions.length - 1,
+            front: [APPLE],
+            ...(section && { section, report: composed }),
+        });
+        const silent = [twin, always, send("L1")];
+        expect(failed(judge(trace(plain, silent, [after(silent)])))).toEqual([]);
+        const spoken = [twin, send("L1"), always, { type: "restart" }, { type: "reroll" }] as Action[];
+        const before: Recorded = { action: 1, section: [loreBase(APPLE, PLUM)], report: composed };
+        const rerolled: Recorded = { ...after(spoken, [loreBase(PLUM)]), kind: "reroll" };
+        expect(failed(judge(trace(plain, spoken, [before, rerolled])))).toEqual([]);
+    });
+
     it("judges a tool follow-up as of the request it repeats, however long that took (Q-09)", () => {
         const slow = (at: number) =>
             trace(

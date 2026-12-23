@@ -499,7 +499,7 @@ class Model {
         switch (action.type) {
             case "send":
                 this.turn = index;
-                this.keywords = action.keywords;
+                this.keywords = this.named(action.keywords);
                 return;
             case "reroll":
                 // The reply leaves the prompt, and with it the only source of an event recorded from it (M-17).
@@ -865,6 +865,11 @@ class Model {
 
     // -- One request ------------------------------------------------------------------------------------------
 
+    /** The entries whose keyword a message sent now holds: one that is always active has none to give. */
+    private named(slots: LoreSlot[]): LoreSlot[] {
+        return slots.filter((slot) => !this.lore(slot)?.always);
+    }
+
     /** The keywords of the newest message the request's activation reads (format sheet W-2). */
     private scanned(record: RequestRecord): LoreSlot[] {
         const action = this.trace.sequence.actions[record.action];
@@ -875,7 +880,7 @@ class Model {
         let keywords: LoreSlot[] = [];
         if (record.kind === "reroll" || record.fresh) keywords = this.keywords;
         else if (record.kind === "send" || record.kind === "retry" || record.kind === "toolFollowUp") {
-            keywords = action?.type === "send" ? action.keywords : this.keywords;
+            keywords = action?.type === "send" ? this.named(action.keywords) : this.keywords;
         }
         this.scan = { action: record.action, keywords };
         return keywords;
