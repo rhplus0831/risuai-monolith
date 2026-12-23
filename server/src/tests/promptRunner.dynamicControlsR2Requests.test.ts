@@ -3,13 +3,14 @@
 // Each drives a state that seeds reach seldom or never. Where a case asserts on the recorded request beside the
 // judge's verdicts, the judge does not look at that part of the request.
 //   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsR2Requests.test.ts
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";
 import { runSequence } from "./dynamicDevice/driver.ts";
 import { judge } from "./dynamicDevice/judge.ts";
 import { isWarm } from "./dynamicDevice/recorder.ts";
 import type { Action, CheckVerdict, LoreSeed, Outcome, RequestKind, World } from "./dynamicDevice/types.ts";
+import * as harness from "./promptRunnerHarness.ts";
 import { type ProviderAnswer, type ProviderRecord, providerState } from "./promptRunnerHarness.ts";
 
 const lore = (slot: `L${number}`, marker: string, keyword: string): LoreSeed => ({
@@ -64,6 +65,27 @@ function answering(change: (record: ProviderRecord, answer: ProviderAnswer | und
 afterEach(() => Object.defineProperty(providerState, "respond", respond));
 
 describe("second hunt: requests other than an ordinary send", () => {
+    it("another main connection starts its own section while the auxiliary one stays (R-01)", async () => {
+        // The driver points the main and the auxiliary slot at the new connection together.
+        const patchPreset = harness.patchPreset;
+        const spy = vi
+            .spyOn(harness, "patchPreset")
+            .mockImplementation((kind, id, patch) =>
+                patchPreset(
+                    kind,
+                    id,
+                    "subSlot" in patch ? { ...patch, subSlot: { profileId: harness.profileId } } : patch,
+                ),
+            );
+        try {
+            const run = await play(world(), [send("L1"), send("L2"), { type: "connection", to: "B" }, send("L2")]);
+            expect(failed(run)).toEqual([]);
+            expect(of(run, "send").map(({ report }) => report?.action)).toEqual(["compose", "append", "compose"]);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it("a preview after the cache's end shows the compaction a person scheduled (Q-01, R-10)", async () => {
         const run = await play(world(), [
             send("L1"),
