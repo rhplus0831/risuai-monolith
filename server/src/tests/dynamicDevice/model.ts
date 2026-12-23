@@ -117,7 +117,14 @@ type MemoryItem = Common & {
     source?: number;
 };
 type Item = LoreItem | MemoryItem;
-type Page = { slot: PageSlot; title: string; titles: string[]; renamed?: number; never?: Withdrawal; trash?: Withdrawal };
+type Page = {
+    slot: PageSlot;
+    title: string;
+    titles: string[];
+    renamed?: number;
+    never?: Withdrawal;
+    trash?: Withdrawal;
+};
 
 type Held = {
     versions: Set<Version>;
@@ -205,10 +212,12 @@ class Model {
     /** Which versions were active on which exchange. */
     private readonly activations: { turn: number; item: ItemId; version: Version }[] = [];
 
-    constructor(
-        private readonly trace: Trace,
-        private readonly limits: Limits,
-    ) {
+    private readonly trace: Trace;
+    private readonly limits: Limits;
+
+    constructor(trace: Trace, limits: Limits) {
+        this.trace = trace;
+        this.limits = limits;
         const { world } = trace.sequence;
         this.vars = { ...world.vars };
         this.warming = { on: world.warming, because: -1 };
@@ -507,7 +516,10 @@ class Model {
                 return;
             case "moduleOn":
                 this.module = null;
-                this.restoreLore(this.loreItems().filter((item) => item.home === "module"), index);
+                this.restoreLore(
+                    this.loreItems().filter((item) => item.home === "module"),
+                    index,
+                );
                 return;
             case "versionSwitch": {
                 if (action.to === this.character.at) return;
@@ -779,7 +791,7 @@ class Model {
     }
 
     /** An entry whose text goes into another entry: it is never an item of its own. */
-    private isSource(item: Item): item is LoreItem {
+    private isSource(item: Item): boolean {
         return item.kind === "lore" && item.injectInto !== undefined;
     }
 
@@ -795,7 +807,10 @@ class Model {
                 if (held && view.item.kind === "lore") {
                     if (held.shown === null) rule = "L-08";
                     else if (held.versions.has(view.current!)) rule = "L-27";
-                    else if (held.shown.textIndex === view.current!.textIndex && held.shown.value === view.current!.value) {
+                    else if (
+                        held.shown.textIndex === view.current!.textIndex &&
+                        held.shown.value === view.current!.value
+                    ) {
                         if (rule !== "L-22" && rule !== "L-23") rule = "L-21";
                     }
                 }
@@ -827,7 +842,12 @@ class Model {
         if (record.fresh) this.loseSections(record.action);
         if (record.sent) {
             const key = credentialOf(record);
-            if (key && key.length >= 6 && !this.credentials[record.connection] && record.connection === this.connection) {
+            if (
+                key &&
+                key.length >= 6 &&
+                !this.credentials[record.connection] &&
+                record.connection === this.connection
+            ) {
                 this.credentials[record.connection] = key;
             }
         }
@@ -857,13 +877,13 @@ class Model {
         else if (record.kind === "memoryWriter" || record.kind === "translation") this.expectWithdrawn(expectation);
         else if (record.kind === "ooc" || record.kind === "oocPreview") {
             this.expectOoc(record, expectation, facts);
-            if (record.kind === "ooc" && record.sent) this.register25();
+            if (record.kind === "ooc" && record.sent) this.disturbRegistration();
         } else this.expectRound(record, connection, expectation, facts);
         return { expectation, facts };
     }
 
     /** An OOC answer may or may not take the registration (G25), so nothing is demanded of it any more. */
-    private register25() {
+    private disturbRegistration() {
         if (this.registration) this.registration.quiet = false;
     }
 
@@ -1050,10 +1070,7 @@ class Model {
             if (this.items.get(id)?.kind === "lore") for (const version of held.versions) counted.add(version);
         }
         for (const change of transitions.values()) if (change.to?.owner === "lore") counted.add(change.to);
-        const loreTokens = [...counted].reduce(
-            (sum, version) => sum + version.text.length - version.sources.length,
-            0,
-        );
+        const loreTokens = [...counted].reduce((sum, version) => sum + version.text.length - version.sources.length, 0);
         if (loreTokens > this.limits.loreBudget) add("budget", "R-07", record.action);
 
         // A new base that would say exactly what the section says is not composed: nothing to update or drop.
@@ -1118,7 +1135,8 @@ class Model {
         const distinct = (100 * usage.staleDistinctTokens) / (usage.baseTokens + usage.patchTokens);
         // Where a text came back, the sheet does not say whether both copies count: only a limit both readings
         // reach is due.
-        const agreed = policy.stalePercent === null || (percent >= policy.stalePercent) === (distinct >= policy.stalePercent);
+        const agreed =
+            policy.stalePercent === null || percent >= policy.stalePercent === distinct >= policy.stalePercent;
         if (agreed) reached("stalePercent", "R-14", percent, policy.stalePercent, 2);
         else add("stalePercent", "R-14", record.action, false);
         reached("patchTokens", "R-14", usage.patchTokens, policy.patchTokens, 40);
@@ -1214,7 +1232,12 @@ class Model {
             if (connection.compact?.when === "expiry") connection.compact = null;
         } else {
             for (const [id, change] of transitions) {
-                const held = connection.held.get(id) ?? { versions: new Set(), shown: null, changes: -1, gaps: new Map() };
+                const held = connection.held.get(id) ?? {
+                    versions: new Set(),
+                    shown: null,
+                    changes: -1,
+                    gaps: new Map(),
+                };
                 connection.held.set(id, held);
                 held.shown = change.to;
                 held.changes += 1;
@@ -1245,7 +1268,10 @@ class Model {
             ended: null,
             tainted: new Map(),
             quiet: true,
-            sure: applied && !record.fresh && (action?.type === "reroll" || (action?.type === "send" && action.reply === "ok")),
+            sure:
+                applied &&
+                !record.fresh &&
+                (action?.type === "reroll" || (action?.type === "send" && action.reply === "ok")),
             demanded: false,
             warms: 0,
         };
@@ -1273,16 +1299,22 @@ class Model {
                     const { because } = gone;
                     if (gone.how === "deleted" || gone.how === "off" || gone.how === "never") {
                         // The private page is the other one: whether its name alone counts is not decided.
-                        const named = gone.how === "never" && item.kind === "memory" && item.page !== null &&
+                        const named =
+                            gone.how === "never" &&
+                            item.kind === "memory" &&
+                            item.page !== null &&
                             !this.pages.get(item.page)?.never;
                         if (named) out.noRule.push({ version, gap: "G22", because });
                         else out.mustNot.push({ version, rule: "Q-18", because });
                     } else {
                         const gap: GapId =
-                            gone.how === "module" ? "G8"
-                            : gone.how === "version" ? "G19"
-                            : gone.how === "rekeyed" ? "G13"
-                            : "G22";
+                            gone.how === "module"
+                                ? "G8"
+                                : gone.how === "version"
+                                  ? "G19"
+                                  : gone.how === "rekeyed"
+                                    ? "G13"
+                                    : "G22";
                         out.noRule.push({ version, gap, because });
                     }
                 } else if (tainted && (item.kind !== "lore" || !this.isTarget(item) || version.sources.length > 0)) {

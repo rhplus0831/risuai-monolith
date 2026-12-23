@@ -52,7 +52,11 @@ const lore = (slot: `L${number}`, text: string, extra: Partial<World["lore"][num
 });
 const marker = (text: string) => /Mk[0-9a-z]{4}x/.exec(text)![0];
 const state = (item: string, text: string) => ({ item, part: "currentState" as const, text, marker: marker(text) });
-const page = (slot: `P${number}`, title: string, records: World["pages"][number]["records"]): World["pages"][number] => ({
+const page = (
+    slot: `P${number}`,
+    title: string,
+    records: World["pages"][number]["records"],
+): World["pages"][number] => ({
     slot,
     title,
     kind: "character",
@@ -381,18 +385,12 @@ const ROWS: Row[] = [
         [{ action: 0, section: [`${PRECEDENCE}\n\n${adaFacts}`], report: composed }],
         {
             action: 2,
-            section: [
-                `${PRECEDENCE}\n\n${adaFacts}`,
-                update(1, `Updated: [Ada: fact]\n${ANGRY}`),
-            ],
+            section: [`${PRECEDENCE}\n\n${adaFacts}`, update(1, `Updated: [Ada: fact]\n${ANGRY}`)],
             report: { action: "append" },
         },
         {
             action: 2,
-            section: [
-                `${PRECEDENCE}\n\n${adaFacts}`,
-                update(1, `Updated: [Ada: currentState]\n${ANGRY}`),
-            ],
+            section: [`${PRECEDENCE}\n\n${adaFacts}`, update(1, `Updated: [Ada: currentState]\n${ANGRY}`)],
             report: { action: "append", itemChanges: 1, staleTokens: CALM.length },
         },
     ),
@@ -419,7 +417,15 @@ describe("wrong inputs fail one check and their correct pair none", () => {
                 trace(
                     start,
                     [send("L1", "L2"), { type: "advance", ms }, send("L1")],
-                    [both, { action: 2, at: ms, section: [loreBase(APPLE)], report: { action: "rebuild", reason: "expired" } }],
+                    [
+                        both,
+                        {
+                            action: 2,
+                            at: ms,
+                            section: [loreBase(APPLE)],
+                            report: { action: "rebuild", reason: "expired" },
+                        },
+                    ],
                 ),
             );
         expect(failedChecks(at(299_000))).toEqual(["cache"]);
@@ -486,7 +492,12 @@ describe("cache warm requests", () => {
             judge(
                 trace(plain, actions, [
                     { ...first, headers: { authorization: "Bearer fake-key-1" } },
-                    { action: 2, section: [loreBase(APPLE)], report: { action: "reuse" }, headers: { authorization: `Bearer ${key}` } },
+                    {
+                        action: 2,
+                        section: [loreBase(APPLE)],
+                        report: { action: "reuse" },
+                        headers: { authorization: `Bearer ${key}` },
+                    },
                 ]),
             );
         expect(failed(run("fake-key-1"))).toMatchObject([{ check: "scope", rule: "Q-20", item: "KEY" }]);
@@ -496,7 +507,13 @@ describe("cache warm requests", () => {
 
 describe("questions about a past span", () => {
     const ask: Action = { type: "ooc", anchor: 0, via: "preview" };
-    const question = (section: string[], action = 2): Recorded => ({ action, kind: "oocPreview", sent: false, anchor: 0, section });
+    const question = (section: string[], action = 2): Recorded => ({
+        action,
+        kind: "oocPreview",
+        sent: false,
+        anchor: 0,
+        section,
+    });
 
     it("fails lore first active after the anchor and passes what was active before it", () => {
         const actions = [send("L1"), send("L1", "L2"), ask];
@@ -532,20 +549,27 @@ describe("questions about a past span", () => {
 describe("the reference model", () => {
     it("keeps lore whose keyword stopped matching allowed until the next new base", () => {
         const { expectations } = judge(
-            trace(plain, [send("L1", "L2"), send("L1")], [
-                both,
-                { action: 1, section: [loreBase(APPLE, PEAR)], report: { action: "reuse" } },
-            ]),
+            trace(
+                plain,
+                [send("L1", "L2"), send("L1")],
+                [both, { action: 1, section: [loreBase(APPLE, PEAR)], report: { action: "reuse" } }],
+            ),
         );
-        expect(expectations[1].may).toMatchObject([{ rule: "L-05", because: 1, ends: "newBase", version: { item: "L2" } }]);
-        expect(expectations[1].reading).toMatchObject([{ item: "L1" }, { item: "L2", allow: [{ version: 1 }, "absent"] }]);
+        expect(expectations[1].may).toMatchObject([
+            { rule: "L-05", because: 1, ends: "newBase", version: { item: "L2" } },
+        ]);
+        expect(expectations[1].reading).toMatchObject([
+            { item: "L1" },
+            { item: "L2", allow: [{ version: 1 }, "absent"] },
+        ]);
     });
 
     it("changes nothing for an action that was not applied", () => {
-        const given = trace(plain, [send("L1", "L2"), deletePear, send("L1", "L2")], [
-            both,
-            { action: 2, section: [loreBase(APPLE, PEAR)], report: { action: "reuse" } },
-        ]);
+        const given = trace(
+            plain,
+            [send("L1", "L2"), deletePear, send("L1", "L2")],
+            [both, { action: 2, section: [loreBase(APPLE, PEAR)], report: { action: "reuse" } }],
+        );
         given.outcomes[1].result = "refused";
         expect(failed(judge(given))).toEqual([]);
         given.outcomes[1].result = "applied";
@@ -575,7 +599,11 @@ describe("the reference model", () => {
                         report: { action: "append", itemChanges: 1, staleTokens: APPLE.length },
                     },
                     { action: 4, connection: "B", section: [loreBase(APPLE_2)], report: composed },
-                    { action: 6, section: continued, report: { action: "reuse", itemChanges: 1, staleTokens: APPLE.length } },
+                    {
+                        action: 6,
+                        section: continued,
+                        report: { action: "reuse", itemChanges: 1, staleTokens: APPLE.length },
+                    },
                 ],
             ),
         );
@@ -594,24 +622,31 @@ describe("the reference model", () => {
         const old: Recorded = { action: 0, section: [`${PRECEDENCE}\n\n${adaFacts}`], report: composed };
         const rebuilt = { action: "rebuild", reason: "unreproducible" } as const;
         const known = judge(
-            trace(withPages, [send(), add, send()], [
-                old,
-                { action: 2, front: [`${PRECEDENCE}\n\n${note}`, HOUSE], section: [adaFacts], report: rebuilt },
-            ]),
+            trace(
+                withPages,
+                [send(), add, send()],
+                [old, { action: 2, front: [`${PRECEDENCE}\n\n${note}`, HOUSE], section: [adaFacts], report: rebuilt }],
+            ),
         );
         expect(failed(known)).toEqual([]);
         expect(known.expectations[1].noRule).toMatchObject([{ gap: "G17", because: 1 }]);
         const unknown = judge(
-            trace(withPages, [send(), editState, send()], [
-                old,
-                {
-                    action: 2,
-                    section: [`${PRECEDENCE}\n\n${facts("[Ada: currentState]", ANGRY)}`],
-                    report: rebuilt,
-                },
-            ]),
+            trace(
+                withPages,
+                [send(), editState, send()],
+                [
+                    old,
+                    {
+                        action: 2,
+                        section: [`${PRECEDENCE}\n\n${facts("[Ada: currentState]", ANGRY)}`],
+                        report: rebuilt,
+                    },
+                ],
+            ),
         );
-        expect(failed(unknown)).toMatchObject([{ check: "cache", rule: "R-03", observed: "a new base (unreproducible)" }]);
+        expect(failed(unknown)).toMatchObject([
+            { check: "cache", rule: "R-03", observed: "a new base (unreproducible)" },
+        ]);
     });
 
     it("follows a chat variable an entry reads, active and kept while off", () => {
@@ -630,7 +665,9 @@ describe("the reference model", () => {
             report: { action: "append", itemChanges: 1, staleTokens: old.length, offLoreTokens: fresh.length },
         });
         expect(failed(right)).toEqual([]);
-        expect(right.expectations[1].must).toMatchObject([{ rule: "L-25", because: 1, version: { marker: "Mk00v2x" } }]);
+        expect(right.expectations[1].must).toMatchObject([
+            { rule: "L-25", because: 1, version: { marker: "Mk00v2x" } },
+        ]);
         expect(right.expectations[1].noRule).toMatchObject([{ gap: "G11" }]);
         const wrong = run({ action: 2, section: [loreBase(old)], report: { action: "reuse" } });
         expect(failed(wrong)).toMatchObject([{ check: "scope", rule: "L-25" }]);
@@ -638,7 +675,13 @@ describe("the reference model", () => {
 
     it("keeps a renamed page's old title in names until a new base and demands the new one in texts", () => {
         const kin = "kin Mk00r1x";
-        const link = { item: "P1.rel.P2", part: "relationship" as const, to: "P2" as const, text: kin, marker: marker(kin) };
+        const link = {
+            item: "P1.rel.P2",
+            part: "relationship" as const,
+            to: "P2" as const,
+            text: kin,
+            marker: marker(kin),
+        };
         const start = world({ pages: [page("P1", "Ada", [link]), page("P2", "Cole", [state("P2.state", CALM)])] });
         const base = (title: string) => [
             `${PRECEDENCE}\n\nOngoing details:\n[Ada: relationship with ${title}]\n${title}: ${kin}`,
@@ -654,7 +697,9 @@ describe("the reference model", () => {
             report: { action: "append", itemChanges: 1, staleTokens: `Cole: ${kin}`.length },
         });
         expect(failed(continued)).toEqual([]);
-        expect(continued.expectations[1].noRule).toMatchObject([{ gap: "G23", version: { item: "P2.title", text: "Cole" } }]);
+        expect(continued.expectations[1].noRule).toMatchObject([
+            { gap: "G23", version: { item: "P2.title", text: "Cole" } },
+        ]);
         const stale = run([send(), rename, send()], { action: 2, section: base("Cole"), report: { action: "reuse" } });
         expect(failed(stale)).toMatchObject([{ check: "scope", rule: "M-15", item: "P1.rel.P2" }]);
         const anew = (title: string) =>
@@ -676,23 +721,41 @@ describe("the reference model", () => {
         const start = world({ pages: [page("P1", "Ada", [state("P1.state", CALM), fact])] });
         const withFact = [`${PRECEDENCE}\n\n${adaFacts}\n[Ada: fact]\nfact: "${text}"`];
         const without = [`${PRECEDENCE}\n\n${adaFacts}`];
-        const actions: Action[] = [send(), { type: "factHide", item: "P1.fact.1" }, send(), { type: "factShow", item: "P1.fact.1" }, send()];
+        const actions: Action[] = [
+            send(),
+            { type: "factHide", item: "P1.fact.1" },
+            send(),
+            { type: "factShow", item: "P1.fact.1" },
+            send(),
+        ];
         const old: Recorded = { action: 0, section: withFact, report: composed };
         const hidden: Recorded = { action: 2, section: without, report: { action: "rebuild", reason: "revoked" } };
         const shown = [...without, update(1, `Updated: [Ada: fact]\nfact: "${text}"`)];
-        expect(failed(judge(trace(start, actions, [old, hidden, { action: 4, section: shown, report: { action: "append" } }])))).toEqual([]);
-        expect(failed(judge(trace(start, actions, [old, { ...hidden, section: withFact, report: { action: "reuse" } }])))).toMatchObject([
-            { check: "scope", rule: "M-06", action: 1 },
-        ]);
-        expect(failed(judge(trace(start, actions, [old, hidden, { action: 4, section: without, report: { action: "reuse" } }])))).toMatchObject([
-            { check: "scope", rule: "M-07", action: 3 },
-        ]);
+        expect(
+            failed(
+                judge(
+                    trace(start, actions, [old, hidden, { action: 4, section: shown, report: { action: "append" } }]),
+                ),
+            ),
+        ).toEqual([]);
+        expect(
+            failed(judge(trace(start, actions, [old, { ...hidden, section: withFact, report: { action: "reuse" } }]))),
+        ).toMatchObject([{ check: "scope", rule: "M-06", action: 1 }]);
+        expect(
+            failed(
+                judge(
+                    trace(start, actions, [old, hidden, { action: 4, section: without, report: { action: "reuse" } }]),
+                ),
+            ),
+        ).toMatchObject([{ check: "scope", rule: "M-07", action: 3 }]);
     });
 
     it("lists copies sent before a withdrawal that was undone as undecided, and withdraws a disabled module's lore", () => {
         const start = world({ lore: [lore("L1", APPLE, { home: "module" })] });
         const reused: Recorded = { action: 3, section: [loreBase(APPLE)], report: { action: "reuse" } };
-        const undone = judge(trace(start, [send("L1"), { type: "moduleOff" }, { type: "moduleOn" }, send()], [first, reused]));
+        const undone = judge(
+            trace(start, [send("L1"), { type: "moduleOff" }, { type: "moduleOn" }, send()], [first, reused]),
+        );
         expect(failed(undone)).toEqual([]);
         expect(undone.expectations[1].noRule).toMatchObject([{ gap: "G10", version: { item: "L1" } }]);
         const off = judge(trace(start, [send("L1"), { type: "moduleOff" }, send()], [first, { ...reused, action: 2 }]));
@@ -700,7 +763,9 @@ describe("the reference model", () => {
     });
 
     it("demands a rebuild when an always-active entry in front changes and the section has updates", () => {
-        const start = world({ lore: [lore("L1", APPLE), lore("L2", PEAR), lore("L3", HOUSE, { activation: "always" })] });
+        const start = world({
+            lore: [lore("L1", APPLE), lore("L2", PEAR), lore("L3", HOUSE, { activation: "always" })],
+        });
         const mansion = "mansion Mk0013x";
         const actions: Action[] = [
             send("L1"),
@@ -708,24 +773,40 @@ describe("the reference model", () => {
             { type: "loreEdit", slot: "L3", text: mansion, marker: marker(mansion) },
             send("L1", "L2"),
         ];
-        const before: Recorded[] = [first, { action: 1, section: [loreBase(APPLE), pearUpdate], report: { action: "append" } }];
-        const run = (last: Recorded) => failed(judge(trace(start, actions, [...before, { ...last, front: [mansion] }])));
-        expect(run({ action: 3, section: [loreBase(APPLE, PEAR)], report: { action: "rebuild", reason: "prefixChanged" } })).toEqual([]);
+        const before: Recorded[] = [
+            first,
+            { action: 1, section: [loreBase(APPLE), pearUpdate], report: { action: "append" } },
+        ];
+        const run = (last: Recorded) =>
+            failed(judge(trace(start, actions, [...before, { ...last, front: [mansion] }])));
+        expect(
+            run({
+                action: 3,
+                section: [loreBase(APPLE, PEAR)],
+                report: { action: "rebuild", reason: "prefixChanged" },
+            }),
+        ).toEqual([]);
         expect(run({ action: 3, section: [loreBase(APPLE), pearUpdate], report: { action: "reuse" } })).toMatchObject([
             { check: "cache", rule: "R-09", action: 2 },
         ]);
     });
 
     it("compares the fresh pair outside the section", () => {
-        const given = trace(plain, [send("L1", "L2"), send("L1")], [
-            both,
-            { action: 1, section: [loreBase(APPLE, PEAR)], report: { action: "reuse" } },
-            { action: 1, kind: "reroll", fresh: true, section: [loreBase(APPLE)], report: composed },
-        ]);
+        const given = trace(
+            plain,
+            [send("L1", "L2"), send("L1")],
+            [
+                both,
+                { action: 1, section: [loreBase(APPLE, PEAR)], report: { action: "reuse" } },
+                { action: 1, kind: "reroll", fresh: true, section: [loreBase(APPLE)], report: composed },
+            ],
+        );
         given.freshPair = { accumulated: 1, fresh: 2 };
         expect(failed(judge(given))).toEqual([]);
         given.requests[2].entries.at(-1)!.text = "another message";
-        expect(failed(judge(given))).toMatchObject([{ check: "meaning", seq: 2, observed: { text: "another message" } }]);
+        expect(failed(judge(given))).toMatchObject([
+            { check: "meaning", seq: 2, observed: { text: "another message" } },
+        ]);
     });
 
     it("refuses a trace with a request nothing identified", () => {
@@ -738,7 +819,13 @@ describe("the reference model", () => {
 describe("the counts rule", () => {
     const goal = { item: "P1.goal.1", part: "goal" as const, label: "Pier", text: SAIL, marker: marker(SAIL) };
     const fact = { item: "P1.fact.1", part: "fact" as const, text: "tall Mk00f1x", marker: "Mk00f1x" };
-    const link = { item: "P1.rel.P2", part: "relationship" as const, to: "P2" as const, text: "kin Mk00r1x", marker: "Mk00r1x" };
+    const link = {
+        item: "P1.rel.P2",
+        part: "relationship" as const,
+        to: "P2" as const,
+        text: "kin Mk00r1x",
+        marker: "Mk00r1x",
+    };
     const rich = world({
         format: "claude",
         warming: true,
@@ -748,7 +835,10 @@ describe("the counts rule", () => {
             lore("L3", "mood {{getvar::mood}} Mk0003x", { reads: "mood" }),
             lore("L5", "mod Mk0005x", { home: "module" }),
         ],
-        pages: [page("P1", "Ada", [state("P1.state", CALM), goal, fact, link]), page("P2", "Cole", [state("P2.state", "cold Mk00c1x")])],
+        pages: [
+            page("P1", "Ada", [state("P1.state", CALM), goal, fact, link]),
+            page("P2", "Cole", [state("P2.state", "cold Mk00c1x")]),
+        ],
         vars: { mood: "Mk00v1x" },
     });
     const all = ["L1", "L2", "L3", "L5"] as const;
@@ -764,7 +854,13 @@ describe("the counts rule", () => {
         [{ type: "moduleOff" }],
         [{ type: "moduleOff" }, send(...all), { type: "moduleOn" }],
         [{ type: "moduleRemove" }],
-        [{ type: "recordAdd", page: "P2", record: { ...goal, item: "P2.goal.1", text: "row Mk00g2x", marker: "Mk00g2x" } }],
+        [
+            {
+                type: "recordAdd",
+                page: "P2",
+                record: { ...goal, item: "P2.goal.1", text: "row Mk00g2x", marker: "Mk00g2x" },
+            },
+        ],
         [editState],
         [{ type: "recordDelete", item: "P1.goal.1" }],
         [{ type: "factHide", item: "P1.fact.1" }],
@@ -798,7 +894,12 @@ describe("the counts rule", () => {
     const exercised = new Set<ActionType>(runs.flatMap((run) => run.sequence.actions.map((action) => action.type)));
 
     it("finds a MUST or a MUST NOT behind every action a rule decides", () => {
-        expect(undecidedTypes(runs.flatMap((run) => judge(run).counts), exercised)).toEqual([]);
+        expect(
+            undecidedTypes(
+                runs.flatMap((run) => judge(run).counts),
+                exercised,
+            ),
+        ).toEqual([]);
     });
 
     it("fails a model that answers MAY for everything", () => {
@@ -808,7 +909,10 @@ describe("the counts rule", () => {
                 request: { verdict: "allowed" as const },
                 must: [],
                 mustNot: [],
-                may: [...one.must, ...one.may, ...one.mustNot].map((claim) => ({ ...claim, ends: "unbounded" as const })),
+                may: [...one.must, ...one.may, ...one.mustNot].map((claim) => ({
+                    ...claim,
+                    ends: "unbounded" as const,
+                })),
                 causes: one.causes.map((cause) => ({ ...cause, force: "possible" as const })),
             }));
             return countClaims(run, expectations, []);
@@ -874,7 +978,9 @@ describe("the reader", () => {
             "the guidance sentence stands 0 times with 1 updates",
         ]);
         expect(problems(BASE[1], FIRST.replace("</Update 1>", ""))).toEqual(["update 1 is not closed"]);
-        expect(problems(BASE[1], update(1, "Removed: [Lore (9)]"))).toEqual(["[Lore (9)] is removed but was never sent"]);
+        expect(problems(BASE[1], update(1, "Removed: [Lore (9)]"))).toEqual([
+            "[Lore (9)] is removed but was never sent",
+        ]);
         expect(problems("a stray line")).toEqual(["a line outside every entry: a stray line"]);
     });
 

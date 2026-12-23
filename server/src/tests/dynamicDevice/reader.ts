@@ -43,7 +43,12 @@ export type ParsedSection = {
 const NAME = /^(Updated: |Removed: )?\[(.+)\]$/;
 const LORE_NAME = /^Lore(?: \(\d+\))?$/;
 const UPDATE_OPEN = /^<Update (\d+)>$/;
-const HEADINGS = new Set(["Ongoing details:", "Current facts:", "<Active Lorebook Entries>", "</Active Lorebook Entries>"]);
+const HEADINGS = new Set([
+    "Ongoing details:",
+    "Current facts:",
+    "<Active Lorebook Entries>",
+    "</Active Lorebook Entries>",
+]);
 
 export function sectionEntries(record: RequestRecord): Entry[] {
     return record.section ? record.entries.slice(record.section.from, record.section.to) : [];
@@ -177,7 +182,9 @@ export function measureSection(parsed: ParsedSection): SectionFigures {
         if (lore.length === 0) continue;
         const whole = parsed.entries[update.entry].text.length;
         const own = lore
-            .map((block) => (block.body === null ? `Removed: [${block.name}]` : `Updated: [${block.name}]\n${block.body}`))
+            .map((block) =>
+                block.body === null ? `Removed: [${block.name}]` : `Updated: [${block.name}]\n${block.body}`,
+            )
             .join("\n\n").length;
         figures.loreTokens += lore.length === update.blocks.length ? whole : Math.min(whole, own);
     }

@@ -142,7 +142,9 @@ export function checkTokens({ record, expectation, facts, registry, trace }: Jud
             if (readings[0].version.owner !== "lore" || facts.active.has(item)) continue;
             for (const { body } of readings) off += body.length;
         }
-        const undecided = expectation.noRule.some(({ version, gap }) => version.owner === "lore" && /^G(5|18)$/.test(gap));
+        const undecided = expectation.noRule.some(
+            ({ version, gap }) => version.owner === "lore" && /^G(5|18)$/.test(gap),
+        );
         if (!undecided) compare("offLoreTokens", "T-06", report.offLoreTokens, off);
     }
     if (report?.before && facts.previousParsed) {
@@ -150,13 +152,21 @@ export function checkTokens({ record, expectation, facts, registry, trace }: Jud
         compare("before.patches", "R-12", report.before.patches, before.patches);
         compare("before.baseTokens", "T-07", report.before.baseTokens, before.baseTokens);
         compare("before.patchTokens", "T-07", report.before.patchTokens, before.patchTokens);
-        compare("before.staleTokens", "T-06", report.before.staleTokens, before.staleTokens, before.staleDistinctTokens);
+        compare(
+            "before.staleTokens",
+            "T-06",
+            report.before.staleTokens,
+            before.staleTokens,
+            before.staleDistinctTokens,
+        );
     }
     // The compaction preview describes the section the next send would continue; a compaction already made between
     // sends has figures of its own.
     const preview = record.preview;
     const committed = report && record.section ? facts.parsed : facts.previousParsed;
-    const compacted = trace.sequence.actions.some((action, index) => action.type === "compact" && index <= record.action);
+    const compacted = trace.sequence.actions.some(
+        (action, index) => action.type === "compact" && index <= record.action,
+    );
     if (preview?.held && preview.estimate && !preview.manual && !compacted && committed) {
         const own = measureSection(committed);
         const { sent } = preview.estimate;
@@ -247,7 +257,10 @@ export function checkCache({ record, expectation, facts, trace }: Judged): Check
 function checkWarmBody(record: RequestRecord, trace: Trace): CheckVerdict[] {
     const known = trace.requests.some(
         (other) =>
-            other.seq < record.seq && other.sent && other.kind !== "warm" && extendsSection(record.entries, other.entries),
+            other.seq < record.seq &&
+            other.sent &&
+            other.kind !== "warm" &&
+            extendsSection(record.entries, other.entries),
     );
     return verdicts(
         "cache",
@@ -293,7 +306,11 @@ export function checkFreshPair(trace: Trace): CheckVerdict[] {
     const at = Array.from({ length: Math.max(left.length, right.length) }, (_, index) => index).find(
         (index) => left[index]?.text !== right[index]?.text || left[index]?.role !== right[index]?.role,
     );
-    return verdicts("meaning", f, at === undefined ? [] : [{ expected: left[at] ?? null, observed: right[at] ?? null }]);
+    return verdicts(
+        "meaning",
+        f,
+        at === undefined ? [] : [{ expected: left[at] ?? null, observed: right[at] ?? null }],
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
