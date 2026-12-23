@@ -1376,10 +1376,12 @@ class Model {
         // A person's compaction and the assumed end of the cache.
         const { policy, assumedCacheMinutes } = this.trace.sequence.world;
         const lifetime = assumedCacheMinutes * 60_000;
-        const elapsed = record.at - previous.at;
+        // A retry and a tool follow-up are judged as of the assembly of the request they repeat (Q-09, Q-11).
+        const now = facts.repeats?.at ?? record.at;
+        const elapsed = now - previous.at;
         // The sheet counts from the start of "the last successful send's request". After a retry or a tool call that
         // is the first or the last request of the send: between the two an expiry is allowed, not due.
-        const longest = record.at - connection.since;
+        const longest = now - connection.since;
         const { compact } = connection;
         if (compact && (compact.when === "now" || (lifetime > 0 && longest >= lifetime))) {
             const sure = compact.sure && (compact.when === "now" || elapsed > lifetime);
@@ -1506,8 +1508,9 @@ class Model {
         const { compact, previous } = connection;
         if (compact?.when === "expiry" && previous) {
             const lifetime = this.trace.sequence.world.assumedCacheMinutes * 60_000;
-            if (facts.newBase || record.at - previous.at > lifetime) connection.compact = null;
-            else if (record.at - connection.since >= lifetime) compact.sure = false;
+            const now = facts.repeats?.at ?? record.at;
+            if (facts.newBase || now - previous.at > lifetime) connection.compact = null;
+            else if (now - connection.since >= lifetime) compact.sure = false;
         }
         if (!record.section) {
             if (!connection.previous) return;

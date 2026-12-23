@@ -1001,6 +1001,27 @@ describe("wrong requests fail one check and their correct pair none", () => {
         expect(failed(judge(given))).toEqual([]);
     });
 
+    it("judges a tool follow-up as of the request it repeats, however long that took (Q-09)", () => {
+        const slow = (at: number) =>
+            trace(
+                limits({ onCacheExpiry: true }),
+                [send("L1", "L2"), reply("toolCall")],
+                [
+                    both,
+                    { action: 1, at, section: [loreBase(APPLE, PEAR)] },
+                    {
+                        action: 1,
+                        at: at + 200_000,
+                        kind: "toolFollowUp",
+                        section: [loreBase(APPLE, PEAR)],
+                        report: reuse,
+                    },
+                ],
+            );
+        expect(failed(judge(slow(200_000)))).toEqual([]);
+        expect(failed(judge(slow(301_000)))).toMatchObject([{ rule: "R-15" }, { rule: "R-15" }]);
+    });
+
     it("counts a wait without a forbidden warm request as decided", () => {
         const off: Action = { type: "warming", on: false };
         const judgement = judge(claudeBody(trace(claude, [send("L1", "L2"), off, wait], [both], { 2: 322_000 })));
