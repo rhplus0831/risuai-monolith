@@ -40,10 +40,32 @@ const WORLD: World = {
 const send: Action = { type: "send", keywords: ["L1"], reply: "ok" };
 const reword = (marker: string): Action => ({ type: "recordEdit", item: "P1.state", text: `${marker} calm`, marker });
 
+/** A second page, and a relationship of the first with it. */
+const PAIR: World = {
+    ...WORLD,
+    pages: [
+        {
+            ...WORLD.pages[0],
+            records: [
+                ...WORLD.pages[0].records,
+                { item: "P1.rel.P2", part: "relationship", to: "P2", text: "Mk0021x calm", marker: "Mk0021x" },
+            ],
+        },
+        {
+            slot: "P2",
+            title: "Tobias",
+            kind: "character",
+            mode: "always",
+            records: [{ item: "P2.state", part: "currentState", text: "Mk0031x calm", marker: "Mk0031x" }],
+        },
+    ],
+};
+
 const execute = executeWith(runSequence, judge);
 /** Runs a list whose every action has to apply. */
-async function play(...actions: Action[]) {
-    const run = await execute({ world: WORLD, actions });
+const play = (...actions: Action[]) => playIn(WORLD, ...actions);
+async function playIn(world: World, ...actions: Action[]) {
+    const run = await execute({ world, actions });
     expect(run.trace.outcomes.filter(({ result }) => result !== "applied")).toEqual([]);
     return run;
 }
@@ -79,4 +101,34 @@ it("names the memory as what changed most where a memory alone was reworded", as
     expect(failed(run)).toEqual([]);
     const { report } = run.trace.requests[1];
     expect(report).toMatchObject({ itemChanges: 1, changedMost: [{ owner: "memory", item: 1 }] });
+});
+
+// dynamicItems.ts, `absence(...)` of a relationship in `pageState`. Seeds 0-199 delete one only where something else
+// composes the section anew as well.
+it("sends no copy of a relationship a person deleted, where nothing else asks for a new base", async () => {
+    const run = await playIn(PAIR, send, { type: "recordDelete", item: "P1.rel.P2" }, send);
+    expect(failed(run)).toEqual([]);
+    const [before, after] = run.trace.requests.map(({ entries }) => JSON.stringify(entries));
+    expect(before).toContain("Mk0021x");
+    expect(after).not.toContain("Mk0021x");
+});
+
+// dynamicItems.ts, `previous.some(...)` in `memoryDynamicPatchLead`: a base of lore only, memory in one update, and a
+// change to it in the next.
+it("gives the memory precedence sentence once, though a second update changes the memory that joined", async () => {
+    const mode = (to: "always" | "never"): Action => ({ type: "pageMode", page: "P1", mode: to });
+    const run = await play(mode("never"), send, mode("always"), send, reword("Mk0012x"), send);
+    expect(failed(run)).toEqual([]);
+    const { entries, report } = run.trace.requests[2];
+    expect(report).toMatchObject({ action: "append", patches: 2 });
+    expect(JSON.stringify(entries).split("These records are authoritative")).toHaveLength(2);
+});
+
+// dynamicItems.ts, the titles `relationshipPart` reads the other page's name from.
+it("sends a relationship under the new title once a person renamed the other page", async () => {
+    const run = await playIn(PAIR, send, { type: "pageRename", page: "P2", title: "Noemi" }, send);
+    expect(failed(run)).toEqual([]);
+    const { entries, report } = run.trace.requests[1];
+    expect(report).toMatchObject({ action: "append", patches: 1 });
+    expect(entries.map(({ text }) => text).join("\n")).toContain("Noemi: Mk0021x calm");
 });
