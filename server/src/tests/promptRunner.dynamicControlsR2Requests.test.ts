@@ -111,6 +111,25 @@ describe("second hunt: requests other than an ordinary send", () => {
         expect(run.trace.requests.map(({ report }) => report?.patches)).toEqual([0, 1, 2, 0]);
     });
 
+    it("a Continue carries the reply it continues (Q-10)", async () => {
+        const run = await play(world(), [send("L1"), { type: "continue" }]);
+        expect(failed(run)).toEqual([]);
+        // The greeting stands in both.
+        const replies = (kind: RequestKind) => of(run, kind)[0].entries.filter(({ role }) => role === "assistant");
+        expect(replies("continue")).toHaveLength(replies("send").length + 1);
+    });
+
+    it("a question about a past span leaves out lore switched off in the chat (L-12)", async () => {
+        const start = world({ lore: [{ ...lore("L1", "Mk0001x", "zephyr"), activation: "always" }] });
+        const run = await play(start, [
+            send(),
+            { type: "loreOff", slot: "L1" },
+            { type: "ooc", anchor: 0, via: "preview" },
+        ]);
+        expect(failed(run)).toEqual([]);
+        expect(JSON.stringify(of(run, "oocPreview")[0].entries)).not.toContain("Mk0001x");
+    });
+
     it("a question about a past span ends with the question (Q-03)", async () => {
         const run = await play(world(), [send("L1"), { type: "ooc", anchor: 0, via: "preview" }]);
         expect(failed(run)).toEqual([]);
