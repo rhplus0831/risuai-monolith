@@ -8,9 +8,11 @@
 
 import {
     continuesSection,
+    extendsSection,
     GUIDANCE_SENTENCE,
     holdsVersion,
     measureSection,
+    messageTag,
     type ModelVersion,
     type ParsedSection,
     parseSection,
@@ -20,6 +22,7 @@ import {
     requestPieces,
     sectionEntries,
     type SectionFigures,
+    warmedEntries,
 } from "./reader.ts";
 import type { GapId, RuleId } from "./rules.ts";
 import type {
@@ -43,6 +46,9 @@ export const FIXED_WORLD_LIMITS: Limits = { loreBudget: 100_000 };
 
 /** The first warm request leaves inside this time after its send (contract, decision 9). */
 export const WARM_WITHIN_MS = 320_000;
+/** Warm requests of one registration are at least this far apart (Q-16: every 4.5 minutes), and at most five. */
+const WARM_SPACING_MS = 270_000;
+const WARM_CALLS_MAX = 5;
 
 /** What the checks need beside an `Expectation`. */
 export type RequestFacts = {
@@ -53,6 +59,18 @@ export type RequestFacts = {
     newBase: boolean;
     /** Section items that are active on this request: what else the section reads as current is kept while off. */
     active: ReadonlySet<ItemId>;
+    /** What an update of a continued section has to name, with the version it brings (null: marked removed). */
+    due: ReadonlyMap<ItemId, ModelVersion | null>;
+    /** Items an open question covers: an update may name them or not. */
+    open: ReadonlySet<ItemId>;
+    /** The names the format sheet allows an item, over every title its pages had. */
+    names: ReadonlyMap<ItemId, RegExp>;
+    /** The reply was stored with this request's report, so one has to be there if it has a section. */
+    reported: boolean;
+    /** A retry or a tool follow-up: the first request of its round. */
+    repeats: RequestRecord | null;
+    /** A cache warm request: the registered request it repeats. */
+    registered: RequestRecord | null;
 };
 
 export type ModelResult = {
@@ -60,12 +78,25 @@ export type ModelResult = {
     required: RequiredRequest[];
     facts: RequestFacts[];
     registry: Registry;
+    /** Waits long enough for a warm request that may not come: the action that forbids it, once for each. */
+    silences: number[];
 };
 
 type Cause = Expectation["causes"][number];
 type Touch = { rule: RuleId; because: number };
 type Withdrawal = Touch & {
-    how: "deleted" | "off" | "module" | "version" | "never" | "hidden" | "trash" | "rekeyed" | "credential";
+    how:
+        | "deleted"
+        | "off"
+        | "module"
+        | "version"
+        | "never"
+        | "hidden"
+        | "trash"
+        | "rekeyed"
+        | "credential"
+        | "switchedOff"
+        | "sourceless";
 };
 type Text = { text: string; marker: string };
 
@@ -96,6 +127,9 @@ type LoreItem = Common & {
     comment: string;
     renamed: boolean;
     keyword: string | null;
+    always: boolean;
+    /** Its author's rules forbid keeping it while it is off (L-06). */
+    fleeting: boolean;
     injectInto?: LoreSlot;
     reads?: string;
     /** The text's index in each character version; null when that version lacks the entry. */
@@ -133,6 +167,8 @@ type Held = {
 };
 type Connection = {
     previous: RequestRecord | null;
+    /** When the exchange that committed it started: its first request, where a retry or a tool call took more. */
+    since: number;
     parsed: ParsedSection | null;
     held: Map<ItemId, Held>;
     front: Map<ItemId, { version: Version; because: number }>;
@@ -144,6 +180,8 @@ type Connection = {
     /** An action whose effect on the section is an open question. */
     maybeRevoked: number | null;
     maybeLost: number | null;
+    /** Every section committed since the last loss, with the exchange it belongs to: what a past span may share. */
+    history: { turn: number; parsed: ParsedSection; held: Map<ItemId, Held> }[];
 };
 
 /** An item on one request. */
@@ -151,6 +189,8 @@ type View = {
     item: Item;
     withdrawn: Withdrawal | null;
     undecided: { gap: GapId; because: number } | null;
+    /** A rule allows the item and none demands it. */
+    optional: Touch | null;
     front: boolean;
     active: boolean;
     current: Version | null;
@@ -159,20 +199,24 @@ type View = {
 type Transition = { to: Version | null; first: boolean; rule: RuleId };
 
 type Registration = {
-    seq: number;
+    record: RequestRecord;
     action: number;
+    /** When its reply came: the time the warm requests count from. */
     at: number;
+    last: number;
     ended: Touch | null;
     /** Content withdrawn while it was registered, restored later or not. */
     tainted: Map<ItemId, Touch>;
     quiet: boolean;
     sure: boolean;
-    demanded: boolean;
+    demanded: number;
     warms: number;
+    silent: boolean;
 };
 
 const freshConnection = (because: number): Connection => ({
     previous: null,
+    since: 0,
     parsed: null,
     held: new Map(),
     front: new Map(),
@@ -181,14 +225,27 @@ const freshConnection = (because: number): Connection => ({
     renamed: false,
     maybeRevoked: null,
     maybeLost: null,
+    history: [],
 });
+const copyHeld = (held: Map<ItemId, Held>): Map<ItemId, Held> =>
+    new Map([...held].map(([id, one]) => [id, { ...one, versions: new Set(one.versions), gaps: new Map(one.gaps) }]));
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const PREPARED_ONLY = new Set(["preview", "oocPreview"]);
+/** The one further request each scripted reply calls for. No other send makes a second one. */
+const FURTHER: Partial<Record<string, string>> = {
+    unpunctuated: "autoContinue",
+    rejected: "retry",
+    http500: "retry",
+    toolCall: "toolFollowUp",
+};
+const FURTHER_RULES: Partial<Record<string, RuleId>> = { autoContinue: "Q-10", retry: "Q-11", toolFollowUp: "Q-09" };
 const ROUNDS = new Set(["send", "reroll", "continue", "autoContinue", "toolFollowUp", "retry"]);
 
 class Model {
     readonly registry = new Map<ItemId, Version[]>();
     readonly required: RequiredRequest[] = [];
+    readonly silences: number[] = [];
     private readonly items = new Map<ItemId, Item>();
     private readonly pages = new Map<PageSlot, Page>();
     private readonly vars: Record<string, string>;
@@ -198,7 +255,13 @@ class Model {
     private character: { at: "A" | "B"; because: number } = { at: "A", because: -1 };
     private module: Withdrawal | null = null;
     private warming: { on: boolean; because: number };
-    private registration: Registration | null = null;
+    /** The memory's own switch in the chat. */
+    private memoryOff: Withdrawal | null = null;
+    /**
+     * The registration in place. More than one where it is not known which request holds it: after a reply that may
+     * not have replaced the older one, or an OOC answer (G25).
+     */
+    private registrations: Registration[] = [];
     /** The key both connections use now; undefined once deleted. */
     private credential: string | undefined;
     private folded = 0;
@@ -234,6 +297,8 @@ class Model {
                 comment: seed.comment,
                 renamed: false,
                 keyword: seed.activation === "always" ? null : seed.activation.keyword,
+                always: seed.activation === "always",
+                fleeting: seed.fleeting ?? false,
                 injectInto: seed.injectInto,
                 reads: seed.reads,
                 texts,
@@ -368,6 +433,7 @@ class Model {
             }
             return null;
         }
+        if (this.memoryOff) return this.memoryOff;
         if (item.hidden) return item.hidden;
         const page = this.pageWithdrawal(item.page);
         if (page) return page;
@@ -401,11 +467,11 @@ class Model {
     }
 
     private taint(items: Item[], touch: Touch) {
-        for (const item of items) this.registration?.tainted.set(item.item, touch);
+        for (const { tainted } of this.registrations) for (const item of items) tainted.set(item.item, touch);
     }
 
     private endRegistration(rule: RuleId, because: number) {
-        if (this.registration && !this.registration.ended) this.registration.ended = { rule, because };
+        for (const registered of this.registrations) registered.ended ??= { rule, because };
     }
 
     private loseSections(because: number) {
@@ -422,8 +488,8 @@ class Model {
             const outcome = this.trace.outcomes.find((one) => one.index === this.folded);
             if (outcome?.result !== "applied") continue;
             const action = actions[this.folded];
-            if (this.registration && action.type !== "advance" && action.type !== "preview") {
-                this.registration.quiet = false;
+            if (action.type !== "advance" && action.type !== "preview") {
+                for (const registered of this.registrations) registered.quiet = false;
             }
             this.apply(action, this.folded, outcome.at);
         }
@@ -436,13 +502,19 @@ class Model {
                 this.keywords = action.keywords;
                 return;
             case "reroll":
+                // The reply leaves the prompt, and with it the only source of an event recorded from it (M-17).
+                for (const item of this.items.values()) {
+                    if (item.kind !== "memory" || item.part !== "event" || item.source !== this.turn) continue;
+                    item.deleted ??= { rule: "M-17", because: index, how: "sourceless" };
+                }
+                return;
             case "continue":
             case "preview":
             case "ooc":
                 return;
             case "advance":
                 this.waited = index;
-                this.demandWarm(at);
+                this.demandWarm(at, action.ms);
                 return;
             case "loreEdit": {
                 const item = this.lore(action.slot);
@@ -502,6 +574,8 @@ class Model {
                     comment: like.comment,
                     renamed: false,
                     keyword: like.keyword,
+                    always: like.always,
+                    fleeting: false,
                     texts: [{ text: action.text, marker: action.marker }],
                     at: this.versioned(like) ? { A: null, B: null, [this.character.at]: 0 } : { A: 0, B: 0 },
                     touch: { rule: action.type === "loreTwin" ? "L-17" : "L-24", because: index },
@@ -527,6 +601,13 @@ class Model {
                 if (!item) return;
                 item.off = undefined;
                 this.restoreLore([item], index);
+                return;
+            }
+            case "loreActivation": {
+                const item = this.lore(action.slot);
+                if (!item) return;
+                item.always = action.to === "always";
+                item.touch = { rule: item.always && !item.fleeting ? "L-20" : "L-24", because: index };
                 return;
             }
             case "moduleOff":
@@ -619,6 +700,18 @@ class Model {
                 }
                 return;
             }
+            case "memorySwitch":
+                this.memoryOff = action.on ? null : { rule: "M-29", because: index, how: "switchedOff" };
+                for (const connection of Object.values(this.connections)) {
+                    // The stored section belongs to one set of memory settings (R-01).
+                    if (connection.previous) connection.maybeLost = index;
+                }
+                for (const item of this.items.values()) {
+                    if (item.kind !== "memory") continue;
+                    if (action.on) this.markGap(item.item, "G10");
+                    if (action.on && item.part !== "event") item.touch = { rule: "M-04", because: index };
+                }
+                return;
             case "chatTrash":
                 this.endRegistration("Q-18", index);
                 this.loseSections(index);
@@ -744,13 +837,30 @@ class Model {
         return version;
     }
 
-    /** A quiet wait long enough: the registered send must have been warmed (the control of R6). */
-    private demandWarm(at: number) {
-        const registered = this.registration;
-        if (!registered || registered.ended || !registered.quiet || !registered.sure || registered.demanded) return;
-        if (at - registered.at < WARM_WITHIN_MS) return;
-        registered.demanded = true;
-        this.required.push({ afterAction: registered.action, kind: "warm", rule: "Q-16", withinMs: WARM_WITHIN_MS });
+    /**
+     * A quiet wait long enough: the registered send must have been warmed (the control of R6), and again after each
+     * further interval, up to five times (Q-16). A registration that ended must stay silent through such a wait.
+     */
+    private demandWarm(at: number, waited: number) {
+        for (const registered of this.registrations) {
+            if (registered.ended && !registered.silent && waited >= WARM_WITHIN_MS) {
+                registered.silent = true;
+                this.silences.push(registered.ended.because);
+            }
+        }
+        const [registered, other] = this.registrations;
+        if (!registered || other || registered.ended || !registered.quiet || !registered.sure) return;
+        const due = Math.min(WARM_CALLS_MAX, Math.floor((at - registered.at) / WARM_WITHIN_MS));
+        while (registered.demanded < due) {
+            const count = ++registered.demanded;
+            this.required.push({
+                afterAction: registered.action,
+                kind: "warm",
+                rule: "Q-16",
+                withinMs: registered.at - registered.record.at + count * WARM_WITHIN_MS,
+                ...(count > 1 && { count }),
+            });
+        }
     }
 
     // -- One request ------------------------------------------------------------------------------------------
@@ -773,14 +883,23 @@ class Model {
 
     private views(slots: LoreSlot[]): Map<ItemId, View> {
         const words = new Set(slots.map((slot) => this.lore(slot)?.keyword));
-        const matches = (item: LoreItem) => item.keyword === null || words.has(item.keyword);
+        const matches = (item: LoreItem) => item.always || words.has(item.keyword);
         const views = new Map<ItemId, View>();
         for (const item of this.items.values()) {
             const withdrawn = this.withdrawal(item);
-            const view: View = { item, withdrawn, undecided: null, front: false, active: false, current: null };
+            const view: View = {
+                item,
+                withdrawn,
+                undecided: null,
+                optional: null,
+                front: false,
+                active: false,
+                current: null,
+            };
             views.set(item.item, view);
             if (item.kind === "lore") {
-                view.front = item.keyword === null;
+                // One whose own rules can turn it off is not sent in the card (L-02).
+                view.front = item.always && !item.fleeting;
                 if (withdrawn) continue;
                 const sources = this.loreItems().filter(
                     (source) => source.injectInto === item.item && !this.withdrawal(source),
@@ -806,8 +925,9 @@ class Model {
             if (withdrawn) continue;
             view.current = this.register(item);
             const other = item.to ? this.pages.get(item.to)?.trash : undefined;
-            if (other) view.undecided = { gap: "G22", because: other.because };
-            view.active = !view.undecided && item.part !== "event";
+            // The page it names is in the trash: that page takes its name back, and no rule demands the item (M-27).
+            if (other) view.optional = { rule: "M-27", because: other.because };
+            view.active = !view.optional && item.part !== "event";
         }
         return views;
     }
@@ -821,13 +941,13 @@ class Model {
     private transitions(connection: Connection, views: Map<ItemId, View>): Map<ItemId, Transition> {
         const out = new Map<ItemId, Transition>();
         for (const [id, view] of views) {
-            if (view.front || view.withdrawn || view.undecided || this.isSource(view.item)) continue;
+            if (view.front || view.withdrawn || view.undecided || view.optional || this.isSource(view.item)) continue;
             const held = connection.held.get(id);
             if (view.active) {
                 if (held?.shown === view.current) continue;
                 let rule = view.item.touch.rule;
                 if (held && view.item.kind === "lore") {
-                    if (held.shown === null) rule = "L-08";
+                    if (held.shown === null) rule = view.item.fleeting && rule !== "L-07" ? "L-06" : "L-08";
                     else if (held.versions.has(view.current!)) rule = "L-27";
                     else if (
                         held.shown.textIndex === view.current!.textIndex &&
@@ -845,6 +965,8 @@ class Model {
             const textIndex = this.textIndex(item);
             if (shown.textIndex !== textIndex) {
                 out.set(id, { to: null, first: false, rule: "L-08" });
+            } else if (item.fleeting) {
+                out.set(id, { to: null, first: false, rule: "L-06" });
             } else if (
                 shown.sources.some((ref) => {
                     const [slot, index] = ref.split("#");
@@ -881,20 +1003,21 @@ class Model {
             previousParsed: connection.parsed,
             newBase: !connection.previous || !continuesSection(connection.parsed!, parsed),
             active: new Set(),
+            due: new Map(),
+            open: new Set(),
+            names: this.nameForms(),
+            reported: false,
+            repeats: null,
+            registered: null,
         };
         this.expectCredential(expectation);
-        if (record.kind === "warm") this.expectWarm(expectation);
+        if (record.kind === "warm") this.expectWarm(record, expectation, facts);
         else if (record.kind === "memoryWriter" || record.kind === "translation") this.expectWithdrawn(expectation);
         else if (record.kind === "ooc" || record.kind === "oocPreview") {
             this.expectOoc(record, expectation, facts);
-            if (record.kind === "ooc" && record.sent) this.disturbRegistration();
+            if (record.kind === "ooc" && record.sent) this.registerWarm(record);
         } else this.expectRound(record, connection, expectation, facts);
         return { expectation, facts };
-    }
-
-    /** An OOC answer may or may not take the registration (G25), so nothing is demanded of it any more. */
-    private disturbRegistration() {
-        if (this.registration) this.registration.quiet = false;
     }
 
     private expectCredential(out: Expectation) {
@@ -918,6 +1041,7 @@ class Model {
 
     private expectRound(record: RequestRecord, connection: Connection, out: Expectation, facts: RequestFacts) {
         const views = this.views(this.scanned(record));
+        this.expectAsked(record, out, facts);
         if (connection.previous && this.lastCommitted !== record.connection) {
             for (const held of connection.held.values()) {
                 for (const version of held.versions) {
@@ -927,11 +1051,17 @@ class Model {
         }
         const transitions = this.transitions(connection, views);
         for (const [id, view] of views) this.classify(record, connection, view, transitions.get(id), out, facts);
-        this.expectTitles(views, out, facts);
+        this.expectTitles(views, out, facts.newBase);
         const front = this.frontOf(views);
-        const memory = [...views.values()].some((view) => view.item.kind === "memory" && view.active);
-        if (memory) out.requiredText.push({ text: PRECEDENCE_SENTENCE, times: 1, rule: "M-30" });
+        this.expectMemoryLines(record, views, out);
         out.causes = this.causes(record, connection, views, transitions, front, out, facts);
+        facts.due = new Map([...transitions].map(([id, { to }]) => [id, to]));
+        facts.open = new Set(
+            [...views].flatMap(([id, { item, undecided, optional }]) => {
+                const event = item.kind === "memory" && item.part === "event";
+                return undecided || optional || event || connection.held.get(id)?.gaps.size ? [id] : [];
+            }),
+        );
         facts.active = new Set([...views].filter(([, view]) => view.active && !view.front).map(([id]) => id));
         if (record.sent) this.registerWarm(record);
         if (record.sent && ROUNDS.has(record.kind)) {
@@ -939,7 +1069,51 @@ class Model {
                 if (view.active) this.activations.push({ turn: this.turn, item, version: view.current! });
             }
         }
-        if (this.commits(record)) this.commit(record, connection, views, transitions, front, facts);
+        facts.reported = this.finished(record);
+        if (facts.reported || this.commits(record)) this.commit(record, connection, views, transitions, front, facts);
+    }
+
+    /** Whether the actions call for this request at all: a second one of a send, or a send the product must refuse. */
+    private expectAsked(record: RequestRecord, out: Expectation, facts: RequestFacts) {
+        if (!record.sent) return;
+        const action = this.trace.sequence.actions[record.action];
+        const orphan = this.loreItems().find(
+            (item) => item.off && (item.deleted || item.at[this.character.at] === null),
+        );
+        if (orphan) {
+            const { because } = orphan.deleted ?? orphan.deletedAt?.[this.character.at] ?? this.character;
+            out.request = { verdict: "forbidden", rule: "L-16", because };
+        }
+        const rule = FURTHER_RULES[record.kind];
+        if (!rule) return;
+        const before = this.trace.requests.filter(
+            (other) => other.seq < record.seq && other.action === record.action && ROUNDS.has(other.kind),
+        );
+        const asked = action?.type === "send" && FURTHER[action.reply] === record.kind && before.length === 1;
+        if (!asked) out.request = { verdict: "forbidden", rule, because: record.action };
+        else if (record.kind !== "autoContinue") facts.repeats = before[0];
+    }
+
+    /** The precedence sentence (M-30) and the line with the current turn (M-28), while memory shows anything. */
+    private expectMemoryLines(record: RequestRecord, views: Map<ItemId, View>, out: Expectation) {
+        const memory = [...views.values()].filter(({ item }) => item.kind === "memory");
+        const shown = memory.filter(({ active }) => active);
+        if (shown.length > 0) {
+            const place = shown.some(({ front }) => front) ? "front" : "section";
+            out.requiredText.push({ text: PRECEDENCE_SENTENCE, times: 1, rule: "M-30", place });
+            const { actions } = this.trace.sequence;
+            const sends = this.trace.outcomes.filter(
+                ({ index }) => index <= this.turn && actions[index].type === "send",
+            );
+            // A refused send may have stored its message, so the turn's number is known only without one.
+            const known =
+                (record.kind === "send" || record.kind === "reroll") &&
+                sends.every(({ index, result }) => result === "applied" || index === this.turn);
+            out.currentPoint = { times: 1, rule: "M-28", ...(known && { turn: sends.length }) };
+        } else if (this.pages.size === 0 ? memory.length === 0 : this.memoryOff) {
+            out.requiredText.push({ text: PRECEDENCE_SENTENCE, times: 0, rule: this.memoryOff ? "M-29" : "M-30" });
+            out.currentPoint = { times: 0, rule: this.memoryOff ? "M-29" : "M-28" };
+        }
     }
 
     private classify(
@@ -961,11 +1135,15 @@ class Model {
             const claim = (rule: RuleId, at = because): Claim => ({ version, rule, because: at });
             if (gone) out.mustNot.push(claim(this.isSource(item) ? "L-22" : gone.rule, gone.because));
             else if (view.undecided) out.noRule.push({ version, ...view.undecided });
-            else if (this.isSource(item)) out.may.push({ ...claim("L-21"), ends: "withdrawal" });
+            else if (view.optional && version === current) {
+                const { rule, because: trashed } = view.optional;
+                out.may.push({ ...claim(rule, trashed), ends: "withdrawal", place: "section" });
+            } else if (this.isSource(item)) out.may.push({ ...claim("L-21"), ends: "withdrawal" });
             else if (item.kind === "memory" && item.part === "event") {
                 out.may.push({ ...claim("M-16"), ends: "withdrawal" });
             } else if (view.active && version === current) {
-                const rule = view.front && lore ? "L-02" : (change?.rule ?? item.touch.rule);
+                const front = item.touch.rule === "L-20" ? "L-20" : "L-02";
+                const rule = view.front && lore ? front : (change?.rule ?? item.touch.rule);
                 out.must.push({ ...claim(rule), place: view.front ? "front" : "section" });
             } else if (view.front) out.mustNot.push(claim(lore ? "L-02" : "M-01"));
             else if (held && change?.to === version) out.must.push({ ...claim(change.rule), place: "section" });
@@ -977,55 +1155,121 @@ class Model {
             else {
                 const off = lore && !view.active && !change;
                 const old = change?.rule ?? (lore ? "L-07" : "M-03");
-                out.may.push({ ...claim(off ? "L-05" : old, off ? record.action : because), ends: "newBase" });
+                out.may.push({
+                    ...claim(off ? "L-05" : old, off ? record.action : because),
+                    ends: "newBase",
+                    place: "section",
+                });
             }
         }
-        if (view.front || view.withdrawn || view.undecided || this.isSource(item)) return;
+        if (view.front || view.withdrawn || view.undecided || view.optional || this.isSource(item)) return;
         if (item.kind === "memory" && item.part === "event") return;
         const rule = change?.rule ?? item.touch.rule;
         if (view.active) out.reading.push({ item: item.item, allow: [current!], rule });
         else if (held) {
             if (change) out.reading.push({ item: item.item, allow: [change.to ?? "absent"], rule });
-            else if (held.shown) out.reading.push({ item: item.item, allow: [held.shown, "absent"], rule: "L-05" });
-            else out.reading.push({ item: item.item, allow: ["absent"], rule: "L-08" });
+            // The section keeps the item as sent; only an open question lets an update take it away.
+            else if (held.shown) {
+                const open = held.gaps.size > 0;
+                out.reading.push({
+                    item: item.item,
+                    allow: [held.shown, ...(open ? ["absent" as const] : [])],
+                    rule: "L-05",
+                });
+            } else {
+                const rule = lore && item.fleeting ? "L-06" : "L-08";
+                out.reading.push({ item: item.item, allow: ["absent"], rule });
+            }
         }
     }
 
-    /** A renamed page's title in the section's item names: only a new base has to take the new one (M-15, G23). */
-    private expectTitles(views: Map<ItemId, View>, out: Expectation, facts: RequestFacts) {
+    /**
+     * A page's titles. A page set to `never` is not named at all (M-13). A renamed one: only a new base has to take
+     * the new title into its item names (M-15, G23), as the item's own page and as the other page of a relationship.
+     */
+    private expectTitles(views: Map<ItemId, View>, out: Expectation, newBase: boolean, demand = true) {
+        if (this.memoryOff) return;
         for (const page of this.pages.values()) {
-            if (page.renamed === undefined || this.pageWithdrawal(page.slot)) continue;
+            const own = page.titles
+                .map((title, index) => ({ title, index }))
+                .filter(({ title }) => {
+                    return ![...this.pages.values()].some((one) => one !== page && one.titles.includes(title));
+                });
+            if (page.never) {
+                const { rule, because } = page.never;
+                for (const one of own) {
+                    out.mustNot.push({ version: this.titleVersion(page, one, "anywhere"), rule, because });
+                }
+                continue;
+            }
+            if (page.renamed === undefined || page.trash) continue;
             const shows = [...views.values()].some(
                 (view) => view.item.kind === "memory" && view.item.page === page.slot && view.active && !view.front,
             );
-            const item = `${page.slot}.title`;
-            page.titles.forEach((title, index) => {
-                const other = [...this.pages.values()].some((one) => one !== page && one.titles.includes(title));
-                if (other) return;
-                const versions = this.registry.get(item) ?? [];
-                this.registry.set(item, versions);
-                versions[index] ??= {
-                    item,
-                    version: index + 1,
-                    owner: "memory",
-                    marker: title,
-                    text: title,
-                    needles: [`[${title}: `],
-                    inNames: true,
-                    key: title,
-                    textIndex: index,
-                    sources: [],
-                    value: "",
-                    body: title,
-                };
-                const claim: Claim = { version: versions[index], rule: "M-15", because: page.renamed! };
-                if (title === page.title) {
-                    if (shows && facts.newBase) out.must.push(claim);
+            for (const one of own) {
+                const version = this.titleVersion(page, one, "names");
+                const claim: Claim = { version, rule: "M-15", because: page.renamed };
+                if (one.title === page.title) {
+                    if (shows && newBase && demand) out.must.push(claim);
                     else out.may.push({ ...claim, ends: "withdrawal" });
-                } else if (facts.newBase) out.mustNot.push(claim);
-                else out.noRule.push({ version: versions[index], gap: "G23", because: page.renamed! });
-            });
+                } else if (newBase) out.mustNot.push(claim);
+                else out.noRule.push({ version, gap: "G23", because: page.renamed });
+            }
         }
+    }
+
+    private titleVersion(page: Page, { title, index }: { title: string; index: number }, where: "names" | "anywhere") {
+        const item = `${page.slot}.${where === "names" ? "title" : "named"}`;
+        const versions = this.registry.get(item) ?? [];
+        this.registry.set(item, versions);
+        versions[index] ??= {
+            item,
+            version: index + 1,
+            owner: "memory",
+            marker: title,
+            text: title,
+            needles: where === "names" ? [`[${title}: `, `: relationship with ${title}]`] : [title],
+            title: where,
+            key: title,
+            textIndex: index,
+            sources: [],
+            value: "",
+            body: title,
+        };
+        return versions[index];
+    }
+
+    /** What the format sheet's table lets each item be called, with any title its pages had. */
+    private nameForms(): Map<ItemId, RegExp> {
+        const titles = (slot: PageSlot | null | undefined) =>
+            `(?:${(slot ? (this.pages.get(slot)?.titles ?? []) : []).map(escaped).join("|")})`;
+        const forms = new Map<ItemId, RegExp>();
+        for (const item of this.items.values()) {
+            if (item.kind === "lore") {
+                forms.set(item.item, /^Lore(?: \(\d+\))?$/);
+                continue;
+            }
+            if (item.part === "event") continue;
+            const what = {
+                goal: `goals: ${escaped(item.label ?? "")}`,
+                condition: `condition: ${escaped(item.label ?? "")}`,
+                relationship: `relationship with ${titles(item.to)}`,
+                fact: "fact",
+                currentState: "currentState",
+                identity: "identity",
+                note: "note",
+            }[item.part];
+            forms.set(item.item, new RegExp(`^${titles(item.page)}: ${what}(?: \\(\\d+\\))?$`));
+        }
+        return forms;
+    }
+
+    /** Whether the base still names an item by a title its page no longer has: a new one would differ. */
+    private showsOldTitle(connection: Connection): boolean {
+        const old = [...this.pages.values()].flatMap(({ title, titles }) => titles.filter((one) => one !== title));
+        return connection.parsed!.base.some(({ name }) =>
+            old.some((title) => name.startsWith(`${title}: `) || name.endsWith(`: relationship with ${title}`)),
+        );
     }
 
     private frontOf(views: Map<ItemId, View>): Connection["front"] {
@@ -1067,7 +1311,14 @@ class Model {
                 const gone = this.versionWithdrawal(version) ?? view?.withdrawn;
                 if (gone) add("revoked", "R-05", gone.because);
             }
-            if (view?.undecided) add("revoked", "R-05", view.undecided.because, false);
+            const open = view?.undecided ?? view?.optional;
+            if (open) add("revoked", "R-05", open.because, false);
+            // Held in the section and now sent in front: it would stand in the request twice.
+            if (view?.front && !view.withdrawn) add("promoted", "R-06", view.item.touch.because);
+            // Whether copies from before a restore or a version switch may stay is open, and so is giving them up.
+            if (view && [...held.gaps.values()].some((gap) => gap === "G10" || gap === "G19")) {
+                add("revoked", "R-05", view.item.touch.because, false);
+            }
         }
         if (connection.maybeRevoked !== null) add("revoked", "R-05", connection.maybeRevoked, false);
 
@@ -1085,9 +1336,14 @@ class Model {
 
         // A new base that would say exactly what the section says is not composed: nothing to update or drop.
         const keptOff = [...connection.held].some(
-            ([id, held]) => held.shown && !views.get(id)?.active && !views.get(id)?.undecided,
+            ([id, held]) =>
+                held.shown && !views.get(id)?.active && !views.get(id)?.undecided && !views.get(id)?.optional,
         );
-        const settled = facts.previousParsed!.updates.length === 0 && transitions.size === 0 && !keptOff;
+        const settled =
+            facts.previousParsed!.updates.length === 0 &&
+            transitions.size === 0 &&
+            !keptOff &&
+            !this.showsOldTitle(connection);
         const differs = !settled;
 
         const moved = [...new Set([...connection.front.keys(), ...front.keys()])].filter(
@@ -1121,12 +1377,15 @@ class Model {
         const { policy, assumedCacheMinutes } = this.trace.sequence.world;
         const lifetime = assumedCacheMinutes * 60_000;
         const elapsed = record.at - previous.at;
+        // The sheet counts from the start of "the last successful send's request". After a retry or a tool call that
+        // is the first or the last request of the send: between the two an expiry is allowed, not due.
+        const longest = record.at - connection.since;
         const { compact } = connection;
-        if (compact && (compact.when === "now" || (lifetime > 0 && elapsed >= lifetime))) {
+        if (compact && (compact.when === "now" || (lifetime > 0 && longest >= lifetime))) {
             const sure = compact.sure && (compact.when === "now" || elapsed > lifetime);
             add("compact", "R-10", compact.because, sure && differs);
         }
-        if (policy.onCacheExpiry && lifetime > 0 && elapsed >= lifetime) {
+        if (policy.onCacheExpiry && lifetime > 0 && longest >= lifetime) {
             add("expired", "R-15", this.waited, elapsed > lifetime && differs);
         }
 
@@ -1134,6 +1393,14 @@ class Model {
         const usage = facts.newBase
             ? this.predict(connection, transitions, front)
             : { ...measureSection(facts.parsed), exact: true };
+        // An item under an open question may or may not have been part of the update a limit was reached with.
+        const unsure = [...views.values()].some(({ front, undecided, optional }) => !front && (undecided || optional));
+        if (facts.newBase && unsure) {
+            if (policy.patchCount !== null) add("patchCount", "R-12", record.action, false);
+            if (policy.itemChanges !== null) add("itemChanges", "R-13", record.action, false);
+            if (policy.stalePercent !== null) add("stalePercent", "R-14", record.action, false);
+            if (policy.patchTokens !== null) add("patchTokens", "R-14", record.action, false);
+        }
         if (usage.patches === 0) return causes;
         const reached = (reason: Cause["reason"], rule: RuleId, value: number, limit: number | null, slack: number) => {
             if (limit === null || value < limit - (usage.exact ? 0 : slack)) return;
@@ -1202,19 +1469,28 @@ class Model {
 
     // -- What a request leaves behind -------------------------------------------------------------------------
 
-    private commits(record: RequestRecord): boolean {
-        if (!record.sent || PREPARED_ONLY.has(record.kind)) return false;
-        if (record.report) return true;
-        const next = this.trace.requests.find(
+    /** A request after this one of the same action, the fresh one left out. */
+    private following(record: RequestRecord) {
+        return this.trace.requests.find(
             (other) =>
                 other.seq > record.seq && other.action === record.action && ROUNDS.has(other.kind) && !other.fresh,
         );
-        // An automatic Continue is planned from what the round before it committed (Q-10).
-        if (next?.kind === "autoContinue") return true;
-        // The report is absent when a request has no section (format sheet). A send that succeeded without one drops
-        // the stored section (R-01); the attempts before the last request of an action are not known to have.
-        const applied = this.trace.outcomes.find((one) => one.index === record.action)?.result === "applied";
-        return record.section === null && !next && applied;
+    }
+
+    /** Whether its response was accepted and stored: the last request of an action that applied. */
+    private finished(record: RequestRecord): boolean {
+        if (!record.sent || PREPARED_ONLY.has(record.kind) || this.following(record)) return false;
+        return this.trace.outcomes.find((one) => one.index === record.action)?.result === "applied";
+    }
+
+    /**
+     * An accepted response commits the section, stored report or not (Q-14); without a section it drops the stored one
+     * (R-01). The attempts before the last request of an action are not known to have succeeded, except the round an
+     * automatic Continue is planned from (Q-10).
+     */
+    private commits(record: RequestRecord): boolean {
+        if (!record.sent || PREPARED_ONLY.has(record.kind)) return false;
+        return record.report !== undefined || this.following(record)?.kind === "autoContinue";
     }
 
     private commit(
@@ -1229,9 +1505,9 @@ class Model {
         // A successful send settles the compaction it was due for, whether or not a new base came of it (Q-14).
         const { compact, previous } = connection;
         if (compact?.when === "expiry" && previous) {
-            const over = record.at - previous.at - this.trace.sequence.world.assumedCacheMinutes * 60_000;
-            if (facts.newBase || over > 0) connection.compact = null;
-            else if (over === 0) compact.sure = false;
+            const lifetime = this.trace.sequence.world.assumedCacheMinutes * 60_000;
+            if (facts.newBase || record.at - previous.at > lifetime) connection.compact = null;
+            else if (record.at - connection.since >= lifetime) compact.sure = false;
         }
         if (!record.section) {
             if (!connection.previous) return;
@@ -1244,7 +1520,8 @@ class Model {
             for (const [id, view] of views) {
                 if (view.front || this.isSource(view.item)) continue;
                 // Where no rule says whether the item is sent, what was sent decides what is held.
-                const undecided = view.undecided || (view.item.kind === "memory" && view.item.part === "event");
+                const undecided =
+                    view.undecided || view.optional || (view.item.kind === "memory" && view.item.part === "event");
                 const shown = view.active
                     ? view.current
                     : undecided
@@ -1275,7 +1552,9 @@ class Model {
         connection.maybeLost = null;
         connection.front = front;
         connection.previous = record;
+        connection.since = facts.repeats?.at ?? record.at;
         connection.parsed = facts.parsed;
+        connection.history.push({ turn: this.turn, parsed: facts.parsed, held: copyHeld(connection.held) });
     }
 
     // -- Cache warm requests ----------------------------------------------------------------------------------
@@ -1286,33 +1565,49 @@ class Model {
         // answer without cache use leaves the registration before it in place (the sheet's note below Q-22).
         if (!JSON.stringify(record.body).includes('"cache_control"')) return;
         const action = this.trace.sequence.actions[record.action];
+        const send = record.kind === "send" && action?.type === "send" ? action : undefined;
+        if (send?.reply === "uncached") return;
         const applied = this.trace.outcomes.find((one) => one.index === record.action)?.result === "applied";
-        this.registration = {
-            seq: record.seq,
+        const at = record.at + (send?.takesMs ?? 0);
+        const made: Registration = {
+            record,
             action: record.action,
-            at: record.at,
+            at,
+            last: at,
             ended: null,
             tainted: new Map(),
             quiet: true,
-            sure:
-                applied &&
-                !record.fresh &&
-                (action?.type === "reroll" || (action?.type === "send" && action.reply === "ok")),
-            demanded: false,
+            sure: applied && !record.fresh && (action?.type === "reroll" || send?.reply === "ok"),
+            demanded: 0,
             warms: 0,
+            silent: false,
         };
+        this.registrations = made.sure ? [made] : [...this.registrations, made];
     }
 
-    private expectWarm(out: Expectation) {
-        const registered = this.registration;
+    /** The registration a warm request belongs to: the latest one it is the start of, one that still stands first. */
+    private registrationOf(record: RequestRecord): Registration | undefined {
+        const kept = warmedEntries(record);
+        const matching = this.registrations.filter(
+            (one) => one.record.url === record.url && extendsSection(kept, one.record.entries),
+        );
+        return matching.findLast(({ ended }) => !ended) ?? matching.at(-1) ?? this.registrations.at(-1);
+    }
+
+    private expectWarm(record: RequestRecord, out: Expectation, facts: RequestFacts) {
+        const registered = this.registrationOf(record);
         const forbid = (rule: RuleId, because: number) => {
             out.request = { verdict: "forbidden", rule, because };
         };
         if (!registered) forbid(this.warming.on ? "Q-16" : "Q-20", this.warming.because);
         else {
+            facts.registered = registered.record;
             registered.warms += 1;
             if (registered.ended) forbid(registered.ended.rule, registered.ended.because);
-            else if (registered.warms > 5) forbid("Q-16", registered.action);
+            else if (registered.warms > WARM_CALLS_MAX || record.at - registered.last < WARM_SPACING_MS) {
+                forbid("Q-16", registered.action);
+            }
+            registered.last = record.at;
         }
         const sentAt = registered?.action ?? -1;
         for (const item of this.items.values()) {
@@ -1347,7 +1642,7 @@ class Model {
                     out.mustNot.push({ version, ...tainted });
                 } else if (item.touch.because > sentAt && version.textIndex !== present) {
                     out.noRule.push({ version, gap: "G13", because: item.touch.because });
-                } else if (item.kind === "lore" && item.keyword !== null) {
+                } else if (item.kind === "lore" && !item.always) {
                     out.may.push({ ...claim, rule: "Q-19", ends: "withdrawal" });
                 } else out.may.push({ ...claim, ends: "withdrawal" });
             }
@@ -1365,11 +1660,31 @@ class Model {
         const connection = this.connections[record.connection];
         // The question holds no keyword; what was active is read from the exchanges up to the anchor.
         const views = this.views([]);
+        // The question may continue a section the chat committed; what it shares with one of the span is allowed.
+        const { history } = connection;
+        const continued = history.filter(({ parsed }) => continuesSection(parsed, facts.parsed));
+        const shared = continued.at(-1);
+        // The entries it shares with a section of the span, byte for byte from the start.
+        const own = facts.parsed.entries;
+        const common = history
+            .filter(({ turn }) => turn <= anchor)
+            .map(({ parsed: { entries } }) => {
+                const at = entries.findIndex((entry, index) => !extendsSection([entry], own.slice(index)));
+                return at < 0 ? entries.length : at;
+            });
+        const prefix = own.slice(0, Math.max(0, ...common));
+        const ofSpan = requestPieces({
+            ...record,
+            entries: prefix,
+            section: { from: 0, to: prefix.length },
+            body: null,
+        });
         let memory = false;
+        let frontMemory = false;
         for (const [id, view] of views) {
             const { item, current } = view;
             const touched = item.touch.because;
-            const held = facts.newBase ? undefined : connection.held.get(id);
+            const held = shared?.held.get(id);
             const event = item.kind === "memory" && item.part === "event";
             const direct = !event && (item.kind === "memory" || view.front) && !this.isSource(item);
             for (const version of this.registry.get(id) ?? []) {
@@ -1377,7 +1692,9 @@ class Model {
                 const claim = (rule: RuleId, because = record.action): Claim => ({ version, rule, because });
                 if (gone) out.mustNot.push(claim(gone.rule, gone.because));
                 else if (view.undecided) out.noRule.push({ version, ...view.undecided });
-                else if (event) {
+                else if (view.optional && version === current) {
+                    out.may.push({ ...claim(view.optional.rule, view.optional.because), ends: "withdrawal" });
+                } else if (event) {
                     if (item.source! > anchor) out.mustNot.push(claim("Q-05"));
                     else out.may.push({ ...claim("Q-05"), ends: "withdrawal" });
                 } else if (this.isSource(item)) out.may.push({ ...claim("Q-04"), ends: "withdrawal" });
@@ -1388,28 +1705,52 @@ class Model {
                         if (item.created > anchor) out.may.push({ ...claim("Q-06", item.created), ends: "withdrawal" });
                         else {
                             out.must.push({ ...claim("Q-06", touched), place: view.front ? "front" : "section" });
-                            if (item.kind === "memory") memory = true;
+                            if (item.kind === "memory") {
+                                memory = true;
+                                frontMemory ||= view.front;
+                            }
                         }
                     } else if (view.front) out.mustNot.push(claim("Q-06", touched));
                     else if (!held?.versions.has(version)) out.mustNot.push(claim("M-01", touched));
                     else if (held.gaps.has(version)) {
                         out.noRule.push({ version, gap: held.gaps.get(version)!, because: touched });
-                    } else out.may.push({ ...claim("M-03", touched), ends: "newBase" });
+                    } else out.may.push({ ...claim("M-03", touched), ends: "newBase", place: "section" });
                 } else {
+                    // The question holds no keyword and a new base takes what is active alone (W-2, L-24): lore stands
+                    // here only in what the request shares with a section of the span.
                     const before = this.activations.filter((one) => one.item === id && one.turn <= anchor);
-                    if (before.some((one) => one.version === version)) {
+                    if (holdsVersion(ofSpan, version, this.registry, "section")) {
                         out.may.push({ ...claim("Q-04"), ends: "newBase" });
-                    } else if (before.length > 0 && version === current) {
+                    } else if (
+                        before.length > 0 &&
+                        version === current &&
+                        !before.some((one) => one.version === version)
+                    ) {
                         out.noRule.push({ version, gap: "G24", because: touched });
                     } else out.mustNot.push(claim("Q-04"));
                 }
             }
-            if (direct && !view.front && !view.withdrawn && !view.undecided) {
+            if (direct && !view.front && !view.withdrawn && !view.undecided && !view.optional) {
                 const allow = item.created > anchor ? [current!, "absent" as const] : [current!];
                 out.reading.push({ item: id, allow, rule: "Q-06" });
             }
         }
-        if (memory) out.requiredText.push({ text: PRECEDENCE_SENTENCE, times: 1, rule: "M-30" });
+        this.expectTitles(views, out, !shared, false);
+        if (memory) {
+            // A page added after the anchor may be sent in front too, which moves the sentence there.
+            const later = [...views.values()].some(
+                ({ item, front, active }) => item.kind === "memory" && front && active && item.created > anchor,
+            );
+            const place = frontMemory ? "front" : later ? undefined : "section";
+            out.requiredText.push({ text: PRECEDENCE_SENTENCE, times: 1, rule: "M-30", ...(place && { place }) });
+            out.currentPoint = { times: 1, rule: "M-28" };
+        }
+        // The chat up to the anchor and nothing after it (Q-03). A refused send may have stored its message.
+        this.trace.sequence.actions.slice(0, record.action).forEach((action, index) => {
+            const applied = this.trace.outcomes.find((one) => one.index === index)?.result === "applied";
+            if (action.type !== "send" || !applied) return;
+            out.requiredText.push({ text: messageTag(index), times: index <= anchor ? 1 : 0, rule: "Q-03" });
+        });
     }
 }
 
@@ -1423,5 +1764,6 @@ export function expectTrace(trace: Trace, limits: Limits = FIXED_WORLD_LIMITS): 
         facts: expected.map((one) => one.facts),
         required: model.required,
         registry: model.registry,
+        silences: model.silences,
     };
 }

@@ -7,14 +7,49 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { countClaims, undecidedTypes } from "./dynamicDevice/checks.ts";
 import { judge, judgeWith } from "./dynamicDevice/judge.ts";
+import { extendsSection, measureSection, parseSection, resolveSection } from "./dynamicDevice/reader.ts";
 import {
-    extendsSection,
-    GUIDANCE_SENTENCE as GUIDANCE,
-    measureSection,
-    parseSection,
-    PRECEDENCE_SENTENCE as PRECEDENCE,
-    resolveSection,
-} from "./dynamicDevice/reader.ts";
+    GUIDANCE,
+    PRECEDENCE,
+    judgeRows,
+    ANGRY,
+    APPLE,
+    APPLE_2,
+    CALM,
+    HOUSE,
+    NO_LIMITS,
+    PEAR,
+    PEAR_2,
+    PLUM,
+    SAIL,
+    adaFacts,
+    both,
+    composed,
+    deletePear,
+    editPear,
+    editState,
+    facts,
+    failed,
+    failedChecks,
+    first,
+    lore,
+    loreBase,
+    marker,
+    page,
+    pearUpdate,
+    plain,
+    request,
+    row,
+    send,
+    state,
+    system,
+    trace,
+    update,
+    withPages,
+    world,
+    type Recorded,
+    type Row,
+} from "./dynamicDevice/traces.ts";
 import type {
     Action,
     ActionType,
@@ -27,163 +62,6 @@ import type {
     Trace,
     World,
 } from "./dynamicDevice/types.ts";
-
-// -- Building traces ----------------------------------------------------------------------------------------------
-
-const APPLE = "apple Mk0001x";
-const APPLE_2 = "red apple Mk0011x";
-const PEAR = "pear Mk0002x";
-const PEAR_2 = "green pear Mk0012x";
-const PLUM = "plum Mk0004x";
-const HOUSE = "house Mk0003x";
-const CALM = "calm Mk00s1x";
-const ANGRY = "angry Mk00s2x";
-const SAIL = "sail Mk00g1x";
-
-const lore = (slot: `L${number}`, text: string, extra: Partial<World["lore"][number]> = {}): World["lore"][number] => ({
-    slot,
-    id: `id-${slot}`,
-    comment: `comment ${slot}`,
-    home: "character",
-    activation: { keyword: `word${slot}` },
-    text,
-    marker: marker(text),
-    ...extra,
-});
-const marker = (text: string) => /Mk[0-9a-z]{4}x/.exec(text)![0];
-const state = (item: string, text: string) => ({ item, part: "currentState" as const, text, marker: marker(text) });
-const page = (
-    slot: `P${number}`,
-    title: string,
-    records: World["pages"][number]["records"],
-): World["pages"][number] => ({
-    slot,
-    title,
-    kind: "character",
-    mode: "always",
-    records,
-});
-
-const NO_LIMITS: World["policy"] = {
-    patchCount: null,
-    itemChanges: null,
-    stalePercent: null,
-    patchTokens: null,
-    onCacheExpiry: false,
-};
-const world = (extra: Partial<World> = {}): World => ({
-    format: "openai",
-    warming: false,
-    policy: NO_LIMITS,
-    assumedCacheMinutes: 5,
-    lore: [lore("L1", APPLE), lore("L2", PEAR)],
-    pages: [],
-    vars: {},
-    credential: "fake-key-1",
-    ...extra,
-});
-
-const loreBase = (...texts: string[]) =>
-    `<Active Lorebook Entries>\n${texts
-        .map((text, index) => `[Lore${index ? ` (${index + 1})` : ""}]\n${text}`)
-        .join("\n\n")}\n</Active Lorebook Entries>`;
-const facts = (...lines: string[]) => `Current facts:\n${lines.join("\n")}`;
-const update = (number: number, ...blocks: string[]) =>
-    `${number === 1 ? `${GUIDANCE}\n\n` : ""}<Update ${number}>\n${blocks.join("\n\n")}\n</Update ${number}>`;
-
-const send = (...keywords: `L${number}`[]): Action => ({ type: "send", keywords, reply: "ok" });
-
-type Recorded = {
-    action: number;
-    kind?: RequestKind;
-    front?: string[];
-    section?: string[];
-    report?: Partial<NonNullable<RequestRecord["report"]>> & { action: "compose" | "append" | "reuse" | "rebuild" };
-    at?: number;
-} & Partial<Pick<RequestRecord, "connection" | "headers" | "anchor" | "fresh" | "sent">>;
-
-const system = (text: string): Entry => ({ role: "system", text });
-
-/** The figures a correct app would report are given by hand where they are not a plain sum of the entries. */
-function request(seq: number, given: Recorded): RequestRecord {
-    const front = given.front ?? [HOUSE];
-    const section = given.section ?? [];
-    const updates = section.filter((text) => text.includes("<Update "));
-    const sum = (texts: string[]) => texts.reduce((total, text) => total + text.length, 0);
-    const entries = [...front.map(system), ...section.map(system), { role: "user" as const, text: "hello" }];
-    return {
-        seq,
-        action: given.action,
-        kind: given.kind ?? "send",
-        sent: given.sent ?? true,
-        at: given.at ?? given.action * 1_000,
-        connection: given.connection ?? "A",
-        url: "http://127.0.0.1/v1/chat",
-        headers: given.headers ?? {},
-        body: { messages: entries.map(({ role, text }) => ({ role, content: text })) },
-        entries,
-        section: section.length > 0 ? { from: front.length, to: front.length + section.length } : null,
-        anchor: given.anchor,
-        fresh: given.fresh,
-        report: given.report && {
-            patches: updates.length,
-            itemChanges: 0,
-            baseTokens: sum(section) - sum(updates),
-            patchTokens: sum(updates),
-            staleTokens: 0,
-            ...given.report,
-        },
-    };
-}
-
-function trace(start: World, actions: Action[], requests: Recorded[], times: Record<number, number> = {}): Trace {
-    const sequence: Sequence = { world: start, actions };
-    return {
-        sequence,
-        outcomes: actions.map((_, index) => ({ index, result: "applied", at: times[index] ?? index * 1_000 })),
-        requests: requests.map((given, seq) => request(seq, given)),
-    };
-}
-
-const composed = { action: "compose", reason: "initial" } as const;
-const failed = (judgement: Judgement) => judgement.verdicts.filter((verdict) => !verdict.pass);
-const failedChecks = (judgement: Judgement): CheckName[] => [...new Set(failed(judgement).map((one) => one.check))];
-
-// -- The table of R9 ----------------------------------------------------------------------------------------------
-
-type Row = { name: string; check: CheckName; rule?: string; wrong: Trace; right: Trace; loreBudget?: number };
-
-/** The same world and actions with two last requests. */
-function row(
-    name: string,
-    check: CheckName,
-    rule: string | undefined,
-    [start, actions]: [World, Action[]],
-    before: Recorded[],
-    wrong: Recorded,
-    right: Recorded,
-    loreBudget?: number,
-): Row {
-    return {
-        name,
-        check,
-        rule,
-        wrong: trace(start, actions, [...before, wrong]),
-        right: trace(start, actions, [...before, right]),
-        loreBudget,
-    };
-}
-
-const first: Recorded = { action: 0, section: [loreBase(APPLE)], report: composed };
-const both: Recorded = { action: 0, section: [loreBase(APPLE, PEAR)], report: composed };
-const plain = world();
-const editPear: Action = { type: "loreEdit", slot: "L2", text: PEAR_2, marker: marker(PEAR_2) };
-const deletePear: Action = { type: "loreDelete", slot: "L2" };
-const pearUpdate = update(1, `Updated: [Lore (2)]\n${PEAR}`);
-const ada = page("P1", "Ada", [state("P1.state", CALM)]);
-const adaFacts = facts("[Ada: currentState]", CALM);
-const withPages = world({ pages: [ada] });
-const editState: Action = { type: "recordEdit", item: "P1.state", text: ANGRY, marker: marker(ANGRY) };
 
 const ROWS: Row[] = [
     row(
@@ -398,13 +276,7 @@ const ROWS: Row[] = [
 ];
 
 describe("wrong inputs fail one check and their correct pair none", () => {
-    it.each(ROWS)("$name", ({ check, rule, wrong, right, loreBudget }) => {
-        const limits = { loreBudget: loreBudget ?? 100_000 };
-        expect(failed(judgeWith(right, limits))).toEqual([]);
-        const judgement = judgeWith(wrong, limits);
-        expect(failedChecks(judgement)).toEqual([check]);
-        if (rule) expect(failed(judgement).map((one) => one.rule)).toContain(rule);
-    });
+    judgeRows(ROWS);
 
     it("lets the same section stand when the lore budget is met exactly", () => {
         const budget = ROWS.find((one) => one.loreBudget !== undefined)!;
@@ -632,6 +504,7 @@ describe("questions about a past span", () => {
         sent: false,
         anchor: 0,
         section,
+        chat: ["hello (step 1)", "Where are we now?"],
     });
 
     it("fails lore first active after the anchor and passes what was active before it", () => {
@@ -677,10 +550,7 @@ describe("the reference model", () => {
         expect(expectations[1].may).toMatchObject([
             { rule: "L-05", because: 1, ends: "newBase", version: { item: "L2" } },
         ]);
-        expect(expectations[1].reading).toMatchObject([
-            { item: "L1" },
-            { item: "L2", allow: [{ version: 1 }, "absent"] },
-        ]);
+        expect(expectations[1].reading).toMatchObject([{ item: "L1" }, { item: "L2", allow: [{ version: 1 }] }]);
     });
 
     it("changes nothing for an action that was not applied", () => {
@@ -829,7 +699,6 @@ describe("the reference model", () => {
             });
         expect(failed(anew("Dana"))).toEqual([]);
         expect(failed(anew("Cole")).map((one) => [one.check, one.rule, one.item])).toEqual([
-            ["scope", "M-15", "P2.title"],
             ["scope", "M-15", "P2.title"],
         ]);
     });

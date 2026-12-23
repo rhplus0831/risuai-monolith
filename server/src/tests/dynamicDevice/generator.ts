@@ -21,7 +21,7 @@ import type {
 } from "./types.ts";
 
 /** Raised with every change that gives a seed another sequence. */
-export const GENERATOR_VERSION = 2;
+export const GENERATOR_VERSION = 3;
 
 export const FACTS_PER_PAGE = 8;
 /** Records a chat may hold at once, so that required memory stays well under its cap of 1,500 characters. */
@@ -42,6 +42,7 @@ export const TIER_1: Readonly<ActionWeights> = {
     loreDelete: 4,
     loreOff: 4,
     loreOn: 16,
+    loreActivation: 3,
     recordAdd: 4,
     recordEdit: 5,
     recordDelete: 4,
@@ -51,11 +52,12 @@ export const TIER_1: Readonly<ActionWeights> = {
     pageRename: 2,
     pageTrash: 3,
     pageRestore: 20,
+    memorySwitch: 2,
     setVar: 10,
     connection: 2,
     warming: 8,
     credential: 2,
-    compact: 6,
+    compact: 9,
     continue: 0,
     loreRecreate: 0,
     loreTwin: 0,
@@ -78,7 +80,7 @@ export const TIER_1: Readonly<ActionWeights> = {
 export const TIER_2: Readonly<Partial<ActionWeights>> = {
     continue: 3,
     loreRecreate: 8,
-    loreTwin: 2,
+    loreTwin: 4,
     moduleOff: 5,
     moduleOn: 9,
     moduleRemove: 2,
@@ -122,6 +124,11 @@ const MINUTE = 60_000;
 export const CLOCK_STEP = 20_000;
 /** Past the moment the first cache warm request leaves (280 s), with margin. */
 export const WARM_WAIT = 5 * MINUTE + CLOCK_STEP;
+
+/** Long enough for all five warm requests of one registration, and then some. */
+export const LONG_WAIT = 30 * MINUTE;
+/** What a slow reply takes: past the shortest assumed cache lifetime, which counts from the request's start. */
+const SLOW_REPLY = 2 * MINUTE + CLOCK_STEP;
 
 /** One drawn integer as a stream of numbers in [0, 1) (mulberry32). */
 function spin(seed: number): () => number {
@@ -180,9 +187,12 @@ type LoreState = {
     /** The world entry whose keyword activates it: itself, or the entry it was made like. */
     root: LoreSlot;
     id: string;
+    /** Active by a keyword now. `keyed`: has one, though a person may have made it always active. */
     keyword: boolean;
+    keyed: boolean;
     home: LoreSeed["home"];
     reads?: string;
+    fleeting?: true;
     /** The character versions that hold it. */
     in: Set<Version>;
     off: boolean;
@@ -208,6 +218,7 @@ export class Tracker {
     connection: "A" | "B" = "A";
     warming: boolean;
     credential = true;
+    memory = true;
     /** The indexes of the `send` actions so far. */
     readonly sends: number[] = [];
     readonly #sections: Record<"A" | "B", Section | null> = { A: null, B: null };
@@ -216,6 +227,7 @@ export class Tracker {
     #loreTouched = false;
     #compaction: "now" | "expiry" | null = null;
     #last: ActionType | null = null;
+    #deleted: ItemId | undefined;
     #count = 0;
 
     constructor(world: World) {
@@ -230,8 +242,10 @@ export class Tracker {
                 root: slot,
                 id,
                 keyword: seed.activation !== "always",
+                keyed: seed.activation !== "always",
                 home,
                 reads: readsOf(seed.text),
+                fleeting: seed.fleeting,
                 in: new Set(inB ? ["A", "B"] : ["A"]),
                 off: false,
                 marker,
@@ -256,7 +270,7 @@ export class Tracker {
     }
     usable(slot: PageSlot | undefined): PageState | undefined {
         const page = slot && this.pages.get(slot);
-        return page && page.mode === "always" && !page.trashed ? page : undefined;
+        return page && this.memory && page.mode === "always" && !page.trashed ? page : undefined;
     }
     /** A record a person can act on now, its page and a relationship's other page included. */
     record(item: ItemId): RecordState | undefined {
@@ -274,6 +288,15 @@ export class Tracker {
     }
     get assumedLifetime() {
         return this.world.assumedCacheMinutes * MINUTE;
+    }
+    /** Whether the last action asked for a compaction the next send has to carry out. */
+    get compacting() {
+        return this.#last === "compact" && this.#compaction === "now";
+    }
+    /** The page whose current state the last action deleted: a person may write another before the next send. */
+    get emptied(): PageSlot | undefined {
+        const last = this.#last === "recordDelete" ? this.#deleted : undefined;
+        return last && this.records.get(last)?.part === "currentState" ? this.records.get(last)!.page : undefined;
     }
     /** Whether the section of the current connection holds what an action is about. */
     holds(action: Action): boolean {
@@ -312,6 +335,7 @@ export class Tracker {
                 return this.sends.includes(action.sourceAction);
         }
         if (trashed) return false;
+        if (!this.memory && /^(record|fact|page)/.test(action.type)) return false;
         switch (action.type) {
             case "send":
                 return this.open;
@@ -337,11 +361,33 @@ export class Tracker {
                 return this.live(action.slot)?.off === false && this.lore.get(action.slot)?.home === "character";
             case "loreOn":
                 return this.live(action.slot)?.off === true;
+            // Not in a world with a second version, whose frozen entries keep the activation of the start, and not
+            // for an entry another one is injected into or from. An entry with rules of its own stays in the section
+            // when it becomes always active, and the sheet does not say whether its changed rules make an update.
+            case "loreActivation": {
+                const entry = this.live(action.slot);
+                const injected = this.world.lore.some(
+                    ({ slot, injectInto }) => injectInto && (slot === action.slot || injectInto === action.slot),
+                );
+                const always = action.to === "always";
+                return (
+                    entry?.keyed === true &&
+                    entry.root === entry.slot &&
+                    entry.keyword === always &&
+                    !this.world.versionB &&
+                    !entry.fleeting &&
+                    !injected
+                );
+            }
+            case "memorySwitch":
+                return sent && this.world.pages.length > 0 && this.memory !== action.on;
             case "loreRecreate": {
                 const like = this.lore.get(action.like);
                 return (
                     !this.lore.has(action.slot) &&
                     like !== undefined &&
+                    // Text goes into an entry by its name, and no rule says whether a new one of that name gets it.
+                    !this.world.lore.some(({ injectInto }) => injectInto === action.like) &&
                     !like.in.has(this.version) &&
                     !this.#frozen(action.like)
                 );
@@ -368,7 +414,7 @@ export class Tracker {
                 return this.record(action.item) !== undefined;
             case "recordDelete": {
                 const part = this.record(action.item)?.part;
-                return part === "goal" || part === "condition" || part === "fact" || part === "relationship";
+                return part !== undefined && part !== "note";
             }
             case "factHide":
                 return this.record(action.item)?.part === "fact" && !this.record(action.item)!.hidden;
@@ -434,6 +480,7 @@ export class Tracker {
                     slot: action.slot,
                     id: action.type === "loreRecreate" ? action.id : action.sameId ? like.id : `lore-${action.slot}`,
                     reads: readsOf(action.text),
+                    fleeting: undefined,
                     in: new Set(like.home === "module" ? ["A", "B"] : [this.version]),
                     off: false,
                     marker: action.marker,
@@ -443,6 +490,12 @@ export class Tracker {
             case "loreOff":
             case "loreOn":
                 this.lore.get(action.slot)!.off = action.type === "loreOff";
+                break;
+            case "loreActivation":
+                this.lore.get(action.slot)!.keyword = action.to === "keyword";
+                break;
+            case "memorySwitch":
+                this.memory = action.on;
                 break;
             case "moduleOff":
             case "moduleOn":
@@ -460,6 +513,7 @@ export class Tracker {
                 break;
             case "recordDelete":
                 this.records.get(action.item)!.deleted = true;
+                this.#deleted = action.item;
                 break;
             case "factHide":
             case "factShow":
@@ -589,8 +643,10 @@ function candidates(state: Tracker): Action[] {
         { type: "credential", op: "delete" },
         { type: "compact", when: "now" },
         { type: "compact", when: "expiry" },
+        { type: "memorySwitch", on: !state.memory },
     ];
     const waits = new Set([2 * CLOCK_STEP, WARM_WAIT, state.assumedLifetime + CLOCK_STEP]);
+    if (world.warming) waits.add(LONG_WAIT);
     // With automatic cache refresh, a wait too short for a warm request shows nothing.
     for (const ms of waits) if (!world.warming || ms >= WARM_WAIT) all.push({ type: "advance", ms });
     for (const anchor of state.sends) all.push({ type: "ooc", anchor, via: "preview" });
@@ -603,6 +659,7 @@ function candidates(state: Tracker): Action[] {
             { type: "loreDelete", slot },
             { type: "loreOff", slot },
             { type: "loreOn", slot },
+            { type: "loreActivation", slot, to: state.lore.get(slot)!.keyword ? "always" : "keyword" },
             { type: "loreRecreate", slot: nextLore, like: slot, id: `lore-${nextLore}`, ...BLANK },
             { type: "loreTwin", slot: nextLore, like: slot, sameId: false, ...BLANK },
         );
@@ -622,6 +679,7 @@ function candidates(state: Tracker): Action[] {
             { type: "pageTrash", page },
             { type: "pageRestore", page },
             { type: "recordAdd", page, record: { item: `${page}.identity`, part: "identity", ...BLANK } },
+            { type: "recordAdd", page, record: { item: `${page}.state`, part: "currentState", ...BLANK } },
         );
         for (const part of ["goal", "condition", "fact"] as const) {
             // A deleted record's number is not used again.
@@ -666,12 +724,20 @@ const labelled = (record: RecordSeed, mint: Mint): RecordSeed =>
 function boost(type: ActionType, state: Tracker): number {
     // Only time brings a cache warm request, so a change is worth little there without a wait after it.
     if (type === "advance" && state.world.warming) return state.requested ? 4 : 12;
+    // Neither uses the compaction up: the send after it has to carry it out.
+    if (state.compacting && (type === "preview" || type === "ooc")) return 5;
+    // What is put back before the next send reads as never gone; most of the time it should be seen gone first.
+    if (type === "memorySwitch" && !state.memory) return 6;
     return 1;
 }
 
 function choose(state: Tracker, roll: () => number, weights: ActionWeights, oocAnswers: number): Action | undefined {
+    const all = candidates(state);
+    const { emptied } = state;
+    const rewrite = all.find((action) => action.type === "recordAdd" && action.record.item === `${emptied}.state`);
+    if (rewrite && roll() < 0.6) return rewrite;
     const byType = new Map<ActionType, Action[]>();
-    for (const action of candidates(state)) byType.set(action.type, [...(byType.get(action.type) ?? []), action]);
+    for (const action of all) byType.set(action.type, [...(byType.get(action.type) ?? []), action]);
     const rows = [...byType.keys()].flatMap((type) =>
         type === "send" ? [] : [[type, weights[type] * boost(type, state)] as const],
     );
@@ -681,7 +747,7 @@ function choose(state: Tracker, roll: () => number, weights: ActionWeights, oocA
     const held = targets.filter((action) => state.holds(action));
     const action = type && pickOf(held.length > 0 && roll() < 0.7 ? held : targets, roll());
     if (action?.type === "ooc" && roll() < oocAnswers) return { ...action, via: "answer" };
-    if (action?.type === "loreTwin" && roll() < 0.2) return { ...action, sameId: true };
+    if (action?.type === "loreTwin" && roll() < 0.4) return { ...action, sameId: true };
     return action;
 }
 
@@ -695,8 +761,9 @@ function sendAction(state: Tracker, roll: () => number, replies: Partial<Record<
             return chance < (reachable ? 0.6 : 0.3);
         })
         .map(({ slot }) => slot);
-    const reply = weighted(Object.entries(replies) as [ReplyScript, number][], roll()) ?? "ok";
-    return { type: "send", keywords, reply };
+    let reply = weighted(Object.entries(replies) as [ReplyScript, number][], roll()) ?? "ok";
+    if (reply === "ok" && state.world.warming && roll() < 0.06) reply = "uncached";
+    return { type: "send", keywords, reply, ...(roll() < 0.12 && { takesMs: SLOW_REPLY }) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -712,7 +779,9 @@ const policyArbitrary: fc.Arbitrary<World["policy"]> = fc
             { weight: 5, arbitrary: fc.constant({}) },
             { weight: 2, arbitrary: fc.constantFrom(2, 3).map((patchCount) => ({ patchCount })) },
             { weight: 2, arbitrary: fc.constantFrom(1, 2).map((itemChanges) => ({ itemChanges })) },
-            { weight: 1, arbitrary: fc.constantFrom(20, 40).map((stalePercent) => ({ stalePercent })) },
+            // Names, tags and the guidance sentence outweigh the short texts, so that low limits alone are reached.
+            { weight: 2, arbitrary: fc.constantFrom(2, 4, 8).map((stalePercent) => ({ stalePercent })) },
+            { weight: 2, arbitrary: fc.constantFrom(300, 400, 550).map((patchTokens) => ({ patchTokens })) },
         ),
         onCacheExpiry: fc.boolean(),
     })
@@ -744,6 +813,10 @@ const worldArbitrary = fc.record({
     note: share(35),
     moduleEntry: share(60),
     versionB: share(60),
+    /** The last keyword entry goes into the one before it (`@@inject_lore`). */
+    injected: share(25),
+    /** The first keyword entry may not be kept while it is off. */
+    fleeting: share(15),
 });
 type WorldDraw = typeof worldArbitrary extends fc.Arbitrary<infer T> ? T : never;
 
@@ -754,7 +827,12 @@ function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World 
     for (let i = 0; i < count; i++) {
         const slot: LoreSlot = `L${i + 1}`;
         const always = draw.always && i === 0;
-        const reads = draw.reads === i ? "mood" : undefined;
+        const injectInto: LoreSlot | undefined =
+            draw.injected && draw.keywords > 1 && i === count - 1 ? `L${i}` : undefined;
+        const fleeting =
+            draw.fleeting && !always && i === (draw.always ? 1 : 0) && !(draw.injected && draw.keywords === 2);
+        // The driver and the model write an injected text as it is.
+        const reads = draw.reads === i && !injectInto ? "mood" : undefined;
         lore.push({
             slot,
             id: `lore-${slot}`,
@@ -763,6 +841,8 @@ function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World 
             activation: always ? "always" : { keyword: KEYWORDS[i] },
             ...mint.text(reads),
             ...(reads && { reads }),
+            ...(injectInto && { injectInto }),
+            ...(fleeting && !injectInto && { fleeting }),
         });
     }
     const pages: PageSeed[] = draw.characters.map((character, i) => {
@@ -796,7 +876,7 @@ function buildWorld(draw: WorldDraw, mint: Mint, weights: ActionWeights): World 
         credential: mint.marker(),
     };
     const [other, missing] = lore.filter(({ home, activation }) => home === "character" && activation !== "always");
-    if (draw.versionB && weights.versionSwitch > 0 && other) {
+    if (draw.versionB && weights.versionSwitch > 0 && other && !lore.some(({ injectInto }) => injectInto)) {
         world.versionB = { [other.slot]: mint.text(), ...(missing && { [missing.slot]: null }) };
     }
     return world;
@@ -878,8 +958,11 @@ export function project(
 /** Which seeds or which stored case a run was asked for. */
 export type Selection = { seeds: number[] } | { casePath: string };
 
-/** Three seeds that between them cover both formats, warming, lore, memory and a wait past the warm interval. */
-export const PINNED_SEEDS: readonly number[] = [11, 29, 135];
+/**
+ * Three seeds that between them cover both formats, warming, lore, memory and a wait past the warm interval, chosen
+ * among the first 200 for the number of planted product defects they notice.
+ */
+export const PINNED_SEEDS: readonly number[] = [28, 29, 111];
 
 export function selectionOf(env: Record<string, string | undefined>): Selection {
     const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS } = env;

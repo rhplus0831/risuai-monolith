@@ -50,10 +50,11 @@ const PARTS: Record<RecordSeed["part"], string> = {
 const recordText = ({ item, part, label, to, text }: RecordSeed) =>
     `${PARTS[part]} ${item}${label ? ` labelled ${quoted(label)}` : ""}${to ? ` with ${to}` : ""}: ${quoted(text)}`;
 
-const loreText = ({ slot, home, activation, injectInto, text }: LoreSeed) =>
+const loreText = ({ slot, home, activation, injectInto, fleeting, text }: LoreSeed) =>
     `Start: ${home === "module" ? "module lore" : "lorebook"} entry ${slot}, ` +
     `${activation === "always" ? "always active" : `keyword ${quoted(activation.keyword)}`}` +
-    `${injectInto ? `, injected into ${injectInto}` : ""}: ${quoted(text)}.`;
+    `${injectInto ? `, injected into ${injectInto}` : ""}` +
+    `${fleeting ? ", with @@activate_only_after 1" : ""}: ${quoted(text)}.`;
 const pageText = ({ slot, title, kind, records }: PageSeed) =>
     `Start: ${kind} page ${slot} ${quoted(title)}, always in context, with ${records.map(recordText).join("; ")}.`;
 
@@ -65,7 +66,8 @@ function worldSteps({ world }: Sequence): string[] {
     return [
         `Start: ${world.format === "claude" ? "Claude" : "OpenAI"} format, automatic cache refresh ` +
             `${world.warming ? "on" : "off"}, assumed cache lifetime ${world.assumedCacheMinutes} min, compaction ` +
-            `limits: ${joined(limits) || "none"}, compaction after the cache expires ${policy.onCacheExpiry ? "on" : "off"}.`,
+            `limits: ${joined(limits) || "none"}, compaction after the cache expires ${policy.onCacheExpiry ? "on" : "off"}` +
+            `${world.loreBudget === undefined ? "" : `, lore budget ${world.loreBudget} characters`}.`,
         ...world.lore.map(loreText),
         ...world.pages.map(pageText),
         ...Object.entries(world.vars).map(([name, value]) => `Start: chat variable ${name} is ${quoted(value)}.`),
@@ -82,6 +84,7 @@ const REPLIES = {
     rejected: " The app rejects the first reply and asks again.",
     http500: " The provider answers HTTP 500 once.",
     toolCall: " The model calls a tool first.",
+    uncached: " The provider reports no cache use.",
 } as const;
 
 function stepOf(action: Action, number: (index: number) => string): string {
@@ -91,7 +94,8 @@ function stepOf(action: Action, number: (index: number) => string): string {
             const holds = keywords.length
                 ? `containing the keyword${keywords.length > 1 ? "s" : ""} of ${joined(keywords)}`
                 : "without any keyword";
-            return `Send a message ${holds}.${REPLIES[action.reply]}`;
+            const slow = action.takesMs ? ` The reply takes ${duration(action.takesMs)}.` : "";
+            return `Send a message ${holds}.${REPLIES[action.reply]}${slow}`;
         }
         case "reroll":
             return "Reroll the last reply.";
@@ -117,6 +121,10 @@ function stepOf(action: Action, number: (index: number) => string): string {
             return `Chat lorebook: switch ${action.slot} off for this chat.`;
         case "loreOn":
             return `Chat lorebook: switch ${action.slot} back on for this chat.`;
+        case "loreActivation":
+            return action.to === "always"
+                ? `Lorebook: make ${action.slot} always active.`
+                : `Lorebook: give ${action.slot} its keyword back.`;
         case "moduleOff":
             return "Modules: disable the module.";
         case "moduleOn":
@@ -143,6 +151,8 @@ function stepOf(action: Action, number: (index: number) => string): string {
             return `Memory: move page ${action.page} to the trash.`;
         case "pageRestore":
             return `Memory: restore page ${action.page} from the trash.`;
+        case "memorySwitch":
+            return `Chat: switch its memory ${action.on ? "on" : "off"}.`;
         case "chatTrash":
             return "Move the chat to the trash.";
         case "chatRestore":
@@ -242,6 +252,14 @@ export function describeFailure({ signature, steps, verdict, reproduced, shrink,
             : []),
         `Again: ${rerun}`,
     ].join("\n");
+}
+
+/** The summary's file name says what ran, so no run writes over another kind's. */
+export function summaryName(env: Record<string, string | undefined>): string {
+    const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS, DYNAMIC_TIER } = env;
+    if (DYNAMIC_CASE) return `summary-case-${path.basename(DYNAMIC_CASE, ".json")}.json`;
+    const seeds = DYNAMIC_SEED || DYNAMIC_SEEDS;
+    return `summary-tier${DYNAMIC_TIER === "2" ? 2 : 1}-${seeds ? `seeds-${seeds}` : "pinned"}.json`;
 }
 
 type Tally = Record<string, Record<string, number>>;

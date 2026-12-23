@@ -54,6 +54,37 @@ describe("controls of the other requests", () => {
         expect(run.trace.requests.filter(({ kind }) => kind === "warm")).toHaveLength(5);
     });
 
+    it("a send after five warm requests gets five of its own", async () => {
+        const run = await play(WARMED, [send("L1"), wait(40), send("L1"), wait(40)]);
+        expect(failed(run)).toEqual([]);
+        expect(run.judgement.required).toHaveLength(10);
+        expect(run.trace.requests.filter(({ kind }) => kind === "warm")).toHaveLength(10);
+    });
+
+    it("a reply that reports no cache use is not warmed", async () => {
+        const run = await play(WARMED, [{ type: "send", keywords: ["L1"], reply: "uncached" }, wait(10)]);
+        expect(failed(run)).toEqual([]);
+        expect(run.trace.requests.map(({ kind }) => kind)).toEqual(["send"]);
+    });
+
+    it("a question about a past span holds the chat up to its anchor and nothing after it", async () => {
+        const run = await play(world(), [send("L1"), send("L1"), { type: "ooc", anchor: 0, via: "preview" }]);
+        expect(failed(run)).toEqual([]);
+        const question = JSON.stringify(run.trace.requests.find(({ kind }) => kind === "oocPreview")!.entries);
+        expect(question).toContain("(step 1)");
+        expect(question).not.toContain("(step 2)");
+    });
+
+    it("a send is refused while a switch is left without its entry", async () => {
+        const run = await play(
+            world(),
+            [send("L1", "L2"), { type: "loreOff", slot: "L2" }, { type: "loreDelete", slot: "L2" }, send("L1")],
+            ["applied", "applied", "applied", "refused"],
+        );
+        expect(failed(run)).toEqual([]);
+        expect(run.trace.requests.filter(({ kind }) => kind === "send")).toHaveLength(1);
+    });
+
     it("a send refused for its missing credential leaves the committed section as it was", async () => {
         const run = await play(
             world(),

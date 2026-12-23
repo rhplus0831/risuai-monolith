@@ -320,8 +320,8 @@ it("records previews and OOC previews as assembled, not sent", async () => {
         ["reroll", true, undefined],
     ]);
     const chat = trace.requests[3].entries.map(({ text }) => text);
-    expect(chat).toContain("rain");
-    expect(chat).not.toContain("quiet");
+    expect(chat).toContain("rain (step 1)");
+    expect(chat.join()).not.toContain("quiet");
     expect(chat.join()).toContain("Where are we now?");
 });
 
@@ -397,7 +397,7 @@ it("gives a sequence the same requests alone and after others", async () => {
         ],
     };
     const view = ({ requests }: Trace) =>
-        requests.map(({ at, report, ...request }) => {
+        requests.map(({ at, report, laterReport: _again, ...request }) => {
             const { sentAt, ...figures } = report ?? {};
             return { ...request, at: at - requests[0].at, report: figures };
         });
@@ -494,7 +494,7 @@ it.each(["openai", "claude"] as const)("records a Continue and an OOC answer in 
         ["ooc", 0, true, false],
         ["reroll", undefined, true, true],
     ]);
-    expect(trace.requests[3].entries.map(({ text }) => text)).not.toContain("hail");
+    expect(trace.requests[3].entries.map(({ text }) => text).join()).not.toContain("hail");
 });
 
 // The other changes a list can hold: what each send's section holds (true) or lacks (false) of the named markers.

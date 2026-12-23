@@ -18,7 +18,7 @@ import type { JudgeTrace, Judgement, Trace } from "./types.ts";
 export function judgeWith(trace: Trace, limits: Limits): Judgement {
     const unknown = trace.requests.find((record) => record.kind === "unlabelled");
     if (unknown) throw new Error(`device error: request ${unknown.seq} (${unknown.url}) has no known origin`);
-    const { expectations, facts, required, registry } = expectTrace(trace, limits);
+    const { expectations, facts, required, registry, silences } = expectTrace(trace, limits);
     const records = [...trace.requests].sort((a, b) => a.seq - b.seq);
     return {
         expectations,
@@ -31,9 +31,10 @@ export function judgeWith(trace: Trace, limits: Limits): Judgement {
             ...required.map((one) => checkRequired(one, trace)),
             ...checkFreshPair(trace),
         ],
-        counts: countClaims(trace, expectations, required),
+        counts: countClaims(trace, expectations, required, silences),
         causeUse: countCauses(trace, expectations),
     };
 }
 
-export const judge: JudgeTrace = (trace) => judgeWith(trace, FIXED_WORLD_LIMITS);
+export const judge: JudgeTrace = (trace) =>
+    judgeWith(trace, { loreBudget: trace.sequence.world.loreBudget ?? FIXED_WORLD_LIMITS.loreBudget });

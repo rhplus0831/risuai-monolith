@@ -6,7 +6,6 @@
 // header from the `fetchImpl` the observer is built with. Both are taken out of the record again.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { vi } from "vitest";
-import type { ContextDynamicSection } from "../../../../shared/contextReport.ts";
 import * as warmer from "../../llm/claudeObserver.ts";
 import { type ProviderRecord, requests, server } from "../promptRunnerHarness.ts";
 import type { Entry, RequestKind, RequestRecord } from "./types.ts";
@@ -108,12 +107,15 @@ export function entriesOf(body: any): Entry[] {
         }));
     return [...flat("system", body.system), ...(body.messages ?? []).flatMap((m: any) => flat(m.role, m.content))];
 }
+const NAMED_LORE = /^\[Lore(?: \(\d+\))?\]$/m;
 /**
  * The section by place: behind the leading entries that carry a text sent in front (`front`: the markers of fixed
- * lore, identities and notes), up to the memory's `Current point:` or the chat's first message.
+ * lore, identities and notes), up to the memory's `Current point:` or the chat's first message. The section's lore
+ * block names its entries, which the lorebook card never does: it is the section's even with such a text in it.
  */
 export function sectionRange(entries: readonly Entry[], front: ReadonlySet<string>): RequestRecord["section"] {
-    const inFront = ({ role, text }: Entry) => role === "system" && [...front].some((marker) => text.includes(marker));
+    const inFront = ({ role, text }: Entry) =>
+        role === "system" && !NAMED_LORE.test(text) && [...front].some((marker) => text.includes(marker));
     let from = 0;
     while (from < entries.length && inFront(entries[from])) from += 1;
     let to = from;
@@ -199,7 +201,7 @@ export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: s
         assembled(
             record: { action: number; kind: "preview" | "oocPreview"; connection: "A" | "B"; anchor?: number },
             result: { messages: object[] },
-            report: ContextDynamicSection | undefined,
+            reported: Pick<RequestRecord, "report" | "meter">,
         ): RequestRecord {
             // `memo` is the stored message's random id: it is not part of the prompt.
             const messages = result.messages.map((message) => ({ ...message, memo: undefined }));
@@ -211,7 +213,7 @@ export function createRecorder(front: ReadonlySet<string>, connectionOf: (url: s
                     url: "",
                     headers: {},
                     body: { messages },
-                    ...(report ? { report } : {}),
+                    ...reported,
                 },
                 { messages },
             );

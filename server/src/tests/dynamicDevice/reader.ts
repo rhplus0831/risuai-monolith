@@ -11,14 +11,21 @@ export const GUIDANCE_SENTENCE =
 export const PRECEDENCE_SENTENCE =
     "These records are authoritative for the past, and the scene for the present; recent messages win over both.";
 
+/** What the driver adds to the user message of the `send` action at this index, so that a message can be told apart. */
+export const messageTag = (action: number) => `(step ${action + 1})`;
+export const CURRENT_POINT = "Current point:";
+
 /**
  * An item version with what identifies it in a text. Most versions have one marker; a rendering that reads a chat
  * variable, holds an injected text or names another page is told apart only by several strings together.
  */
 export type ModelVersion = ItemVersion & {
     needles: string[];
-    /** The needles are looked for in the section's `[name]` lines, not in texts. */
-    inNames?: boolean;
+    /**
+     * A page's title, not an item's text. `names`: any one of the needles, looked for in the section's `[name]`
+     * lines. `anywhere`: looked for in the whole request.
+     */
+    title?: "names" | "anywhere";
 };
 
 /** Every version of every item, by item. */
@@ -86,7 +93,16 @@ export function parseSection(entries: Entry[]): ParsedSection {
                 if (parsed.updates.length > 0) parsed.problems.push("the guidance sentence stands after an update");
                 continue;
             }
-            if (line === PRECEDENCE_SENTENCE || (!update && HEADINGS.has(line))) {
+            if (line === PRECEDENCE_SENTENCE) {
+                // At the top of the first memory entry of a base, or in front of the first update that holds memory.
+                const later = [...parsed.base, ...parsed.updates.flatMap(({ blocks }) => blocks)];
+                if (block || update || later.some(({ owner }) => owner === "memory")) {
+                    parsed.problems.push("the precedence sentence stands behind what it introduces");
+                }
+                close();
+                continue;
+            }
+            if (!update && HEADINGS.has(line)) {
                 close();
                 continue;
             }
@@ -285,8 +301,23 @@ export function holdsVersion(
     place?: "section" | "front",
 ): boolean {
     const siblings = registry.get(version.item) ?? [];
-    const texts = version.inNames ? found.names : found[place ?? "all"];
+    if (version.title === "names") {
+        return found.names.some((name) => version.needles.some((needle) => name.includes(needle)));
+    }
+    const texts = found[place ?? "all"];
     return texts.some((text) => isVersion(text, version, siblings));
+}
+
+/** The item version a block's text is. An entry that holds another's injected text is the one with more needles. */
+export function versionOf(body: string, registry: Registry): ModelVersion | undefined {
+    let best: ModelVersion | undefined;
+    for (const versions of registry.values()) {
+        for (const version of versions) {
+            if (version.title || !isVersion(body, version, versions)) continue;
+            if (!best || version.needles.length > best.needles.length) best = version;
+        }
+    }
+    return best;
 }
 
 export type Reading = { name: string; body: string; version: ModelVersion };
@@ -295,10 +326,33 @@ export type Reading = { name: string; body: string; version: ModelVersion };
 export function readItems(parsed: ParsedSection, registry: Registry): Map<ItemId, Reading[]> {
     const out = new Map<ItemId, Reading[]>();
     for (const [name, body] of resolveSection(parsed)) {
-        for (const [item, versions] of registry) {
-            const version = versions.find((one) => !one.inNames && isVersion(body, one, versions));
-            if (version) out.set(item, [...(out.get(item) ?? []), { name, body, version }]);
-        }
+        const version = versionOf(body, registry);
+        if (version) out.set(version.item, [...(out.get(version.item) ?? []), { name, body, version }]);
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Cache warm requests
+
+/** What a warm request may end with in place of the messages it cut away. It carries no item. */
+const WARM_CLOSING = "Continue.";
+
+/** A warm request's entries without that closing message. */
+export function warmedEntries({ entries }: RequestRecord): Entry[] {
+    const last = entries.at(-1);
+    return last?.role === "user" && last.text === WARM_CLOSING ? entries.slice(0, -1) : entries;
+}
+
+/** The number of entries up to and including the last one with a cache marker, or null where none has one. */
+export function markedEntries({ body, entries }: RequestRecord): number | null {
+    const { system, messages } = body as { system?: unknown; messages?: { content?: unknown }[] };
+    const blocks = [system, ...(messages ?? []).map(({ content }) => content)].flatMap((content): unknown[] =>
+        Array.isArray(content) ? content : content ? [content] : [],
+    );
+    if (blocks.length !== entries.length) return null;
+    const last = blocks.findLastIndex(
+        (block) => typeof block === "object" && block !== null && "cache_control" in block,
+    );
+    return last < 0 ? null : last + 1;
 }

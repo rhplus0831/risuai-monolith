@@ -2,11 +2,11 @@
 // Fixed control cases for the planning and accounting of the dynamic section. The totals are counted by hand: one
 // character is one token, and every text here is 12 characters long unless a case says otherwise.
 //   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsPlanning.test.ts
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { type Run } from "./dynamicDevice/shrink.ts";
-import { runSequence } from "./dynamicDevice/driver.ts";
-import { judgeWith } from "./dynamicDevice/judge.ts";
+import { lastCharacterId, runSequence } from "./dynamicDevice/driver.ts";
+import { judge } from "./dynamicDevice/judge.ts";
 import type { Action, CheckVerdict, LoreSeed, World } from "./dynamicDevice/types.ts";
 import { DYNAMIC_COMPACTION_PATH, type DynamicCompactionPreview } from "../../../shared/dynamicCompaction.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
@@ -42,39 +42,11 @@ const edit = (slot: `L${number}`, marker: string, text = `${marker} calm`): Acti
     marker,
 });
 
-/** The driver writes this lore budget into every character; `World` has no field for another. */
-const DRIVER_BUDGET = '"tokenBudget":100000';
 /** Runs a list whose every action has to apply, in a character with the given lore budget, and judges it by that. */
 async function play(loreBudget: number, start: World, ...actions: Action[]) {
-    return playSlowly(0, loreBudget, start, ...actions);
-}
-/** The same with a provider that takes `replyMs` of virtual time for each reply. In the driver a reply takes none. */
-async function playSlowly(replyMs: number, loreBudget: number, start: World, ...actions: Action[]) {
-    const real = globalThis.fetch;
-    let written = 0;
-    let replies = 0;
-    let characterId = "";
-    globalThis.fetch = async (input, init) => {
-        if (replyMs > 0 && String(input instanceof Request ? input.url : input) === harness.providerUrl) {
-            replies += 1;
-            const answer = await real(input, init);
-            vi.setSystemTime(Date.now() + replyMs);
-            return answer;
-        }
-        if (typeof init?.body !== "string" || !init.body.includes(DRIVER_BUDGET)) return real(input, init);
-        written += 1;
-        characterId = /"chaId":"([^"]+)"/.exec(init.body)?.[1] ?? "";
-        return real(input, { ...init, body: init.body.replace(DRIVER_BUDGET, `"tokenBudget":${loreBudget}`) });
-    };
-    try {
-        const trace = await runSequence({ world: start, actions }, { freshPair: false });
-        expect(written).toBeGreaterThan(0);
-        if (replyMs > 0) expect(replies).toBe(trace.requests.length);
-        expect(trace.outcomes.filter(({ result }) => result !== "applied")).toEqual([]);
-        return { trace, judgement: judgeWith(trace, { loreBudget }), characterId };
-    } finally {
-        globalThis.fetch = real;
-    }
+    const trace = await runSequence({ world: { ...start, loreBudget }, actions }, { freshPair: false });
+    expect(trace.outcomes.filter(({ result }) => result !== "applied")).toEqual([]);
+    return { trace, judgement: judge(trace) };
 }
 const failed = ({ judgement }: Pick<Run, "judgement">) =>
     judgement.verdicts
@@ -169,11 +141,10 @@ describe("a person's compaction", () => {
 describe("the assumed cache lifetime", () => {
     it("counts from the start of a request whose reply took two minutes (R-15)", async () => {
         // 120 s of reply and 200 s of waiting: 320 s since the request started, past the 300 s assumed.
-        const run = await playSlowly(
-            120_000,
+        const run = await play(
             100_000,
             world({ policy: { ...NO_LIMITS, onCacheExpiry: true } }),
-            send("L1", "L2"),
+            { ...send("L1", "L2"), takesMs: 120_000 } as Action,
             { type: "advance", ms: 200_000 },
             send("L1"),
         );
@@ -187,7 +158,8 @@ describe("the assumed cache lifetime", () => {
 describe("a compaction confirmed after a memory writer run failed", () => {
     it("is accepted, since a failed run changes nothing the preview showed", async () => {
         const run = await play(100_000, world(), send("L1", "L2"), send("L1"));
-        const { characterId } = run;
+        expect(failed(run)).toEqual([]);
+        const characterId = lastCharacterId;
         const chat = { characterId, chatId: "k" };
         const url = `${DYNAMIC_COMPACTION_PATH}/${characterId}/k`;
         const preview = (await harness.api(url)).body as Extract<DynamicCompactionPreview, { held: true }>;

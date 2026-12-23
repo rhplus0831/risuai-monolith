@@ -42,10 +42,38 @@ export const KNOWN_DEFECTS: readonly KnownDefect[] = [
         item: /^L\d/,
     },
     {
-        name: "a warm request after automatic cache refresh was switched off",
-        signature: { check: "scope", rule: "Q-20", kind: "warm" },
-        causes: ["warming"],
+        name: "a warm request after a memory in it was deleted",
+        signature: { check: "scope", rule: "Q-18", kind: "warm" },
+        item: /^P\d/,
+        causes: ["recordDelete"],
     },
+    {
+        name: "a warm request after a page in it was set to never",
+        signature: { check: "scope", rule: "Q-18", kind: "warm" },
+        item: /^P\d/,
+        causes: ["pageMode"],
+    },
+    ...(
+        [
+            ["the chat", "chatTrash"],
+            ["the character", "characterTrash"],
+        ] as const
+    ).map(([what, cause]) => ({
+        name: `a warm request after ${what} was moved to the trash`,
+        signature: { check: "scope", rule: "Q-18", kind: "warm" } as const,
+        causes: [cause],
+    })),
+    ...(
+        [
+            ["automatic cache refresh was switched off", "warming"],
+            ["the connection changed", "connection"],
+            ["the credential was replaced or deleted", "credential"],
+        ] as const
+    ).map(([change, cause]) => ({
+        name: `a warm request after ${change}`,
+        signature: { check: "scope", rule: "Q-20", kind: "warm" } as const,
+        causes: [cause],
+    })),
     ...(["ooc", "oocPreview"] as const).map((kind) => ({
         name: `lore first activated after the anchor (${kind})`,
         signature: { check: "scope", rule: "Q-04", kind } as const,
@@ -103,10 +131,12 @@ export async function runCase(
     const run = await execute(sequence);
     const hits: string[] = [];
     let verdict: CheckVerdict | undefined;
+    // What a request holds or lacks names a defect better than the figures and rebuilds that follow from it.
+    const rank = ({ check }: CheckVerdict) => ["scope", "meaning", "cache", "tokens"].indexOf(check);
     for (const failed of failing(run)) {
         const defect = known.find((one) => explains(one, failed, sequence));
         if (defect) hits.push(defect.name);
-        else verdict ??= failed;
+        else if (!verdict || rank(failed) < rank(verdict)) verdict = failed;
     }
     if (!verdict) return { run, known: hits, failure: null };
 
@@ -247,6 +277,16 @@ function* smaller(sequence: Sequence): Generator<Sequence> {
             yield project({ world, actions: actions.with(at, send) }, () => true);
         }
     }
+    for (const entry of world.lore) {
+        if (!entry.fleeting) continue;
+        const { fleeting: _dropped, ...plain } = entry;
+        yield over({ ...world, lore: world.lore.map((one) => (one === entry ? plain : one)) });
+    }
+    for (const [at, action] of actions.entries()) {
+        if (action.type !== "send" || !action.takesMs) continue;
+        const { takesMs: _dropped, ...prompt } = action;
+        yield project({ world, actions: actions.with(at, prompt) }, () => true);
+    }
     const { policy } = world;
     for (const limit of ["patchCount", "itemChanges", "stalePercent", "patchTokens"] as const) {
         if (policy[limit] !== null) yield over({ ...world, policy: { ...policy, [limit]: null } });
@@ -254,12 +294,19 @@ function* smaller(sequence: Sequence): Generator<Sequence> {
     if (policy.onCacheExpiry) yield over({ ...world, policy: { ...policy, onCacheExpiry: false } });
 }
 
-/** Drops a chat variable no entry reads any more, and the other version's text of an entry that went. */
+/**
+ * Drops what an entry that went leaves behind: a chat variable nobody reads any more, its text in the other version,
+ * and the injection into it.
+ */
 function withVars(world: World): World {
     const { versionB, ...rest } = world;
+    const slots = new Set(world.lore.map(({ slot }) => slot));
+    const lore = world.lore.map(({ injectInto, ...entry }) =>
+        injectInto && slots.has(injectInto) ? { ...entry, injectInto } : entry,
+    );
     const vars = Object.fromEntries(
         Object.entries(world.vars).filter(([name]) => world.lore.some(({ reads }) => reads === name)),
     );
     const other = Object.entries(versionB ?? {}).filter(([slot]) => world.lore.some((entry) => entry.slot === slot));
-    return { ...rest, vars, ...(other.length > 0 && { versionB: Object.fromEntries(other) }) };
+    return { ...rest, lore, vars, ...(other.length > 0 && { versionB: Object.fromEntries(other) }) };
 }

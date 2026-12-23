@@ -40,6 +40,11 @@ export type LoreSeed = {
     /** This entry's text is injected into the entry of that slot (`@@inject_lore`). */
     injectInto?: LoreSlot;
     /**
+     * The entry carries `@@activate_only_after 1`, which every chat of the device satisfies: its keyword alone
+     * decides whether it is active, and its author's rules forbid keeping its text while it is off (L-06).
+     */
+    fleeting?: true;
+    /**
      * The text reads this chat variable, so its rendering carries the variable's value. The text holds the call
      * itself, `{{getvar::NAME}}`, here and in every later edit that still reads it.
      */
@@ -84,6 +89,8 @@ export type World = {
         onCacheExpiry: boolean;
     };
     assumedCacheMinutes: number;
+    /** The character's lore budget, in characters. Fixed cases alone set it; absent, it is far above the content. */
+    loreBudget?: number;
     lore: LoreSeed[];
     pages: PageSeed[];
     /** Chat variables at the start. Values are markers. */
@@ -112,7 +119,9 @@ export type ReplyScript =
     /** One HTTP 500, then a complete reply. */
     | "http500"
     /** A tool call, then a complete reply to the follow-up. */
-    | "toolCall";
+    | "toolCall"
+    /** A complete reply that reports no cache use, as for a prompt too short to be cached. */
+    | "uncached";
 
 /**
  * One step of a sequence. Actions that create text carry it, marker included, so the reference model never has to
@@ -120,7 +129,8 @@ export type ReplyScript =
  */
 export type Action =
     // Requests
-    | { type: "send"; keywords: LoreSlot[]; reply: ReplyScript }
+    /** `takesMs`: how long the provider takes to answer the first request, in virtual time. Absent: none. */
+    | { type: "send"; keywords: LoreSlot[]; reply: ReplyScript; takesMs?: number }
     | { type: "reroll" }
     | { type: "continue" }
     | { type: "preview" }
@@ -136,6 +146,8 @@ export type Action =
     /** A second entry with the comment, activation and home of the live entry in `like`. `sameId` also gives it that entry's id. */
     | { type: "loreTwin"; slot: LoreSlot; like: LoreSlot; sameId: boolean; text: string; marker: string }
     | { type: "loreOff" | "loreOn"; slot: LoreSlot }
+    /** Makes a keyword entry always active, or gives it its keyword back. */
+    | { type: "loreActivation"; slot: LoreSlot; to: "always" | "keyword" }
     | { type: "moduleOff" | "moduleOn" | "moduleRemove" }
     | { type: "versionSwitch"; to: "A" | "B" }
     // Memory
@@ -146,6 +158,8 @@ export type Action =
     | { type: "pageMode"; page: PageSlot; mode: "always" | "never" }
     | { type: "pageRename"; page: PageSlot; title: string }
     | { type: "pageTrash" | "pageRestore"; page: PageSlot }
+    /** The chat's own switch of its memory. */
+    | { type: "memorySwitch"; on: boolean }
     // The chat and what its items read
     | { type: "chatTrash" | "chatRestore" }
     | { type: "characterTrash" | "characterRestore" }
@@ -220,6 +234,10 @@ export type RequestRecord = {
     section: { from: number; to: number } | null;
     /** The dynamic section part of the context report stored with the reply. */
     report?: ContextDynamicSection;
+    /** The same part of the stored report, read again at the end of the sequence while the reply was still there. */
+    laterReport?: ContextDynamicSection;
+    /** What the context meter reads from the report: lore's and memory's share of the `dynamic` card (T-08). */
+    meter?: { lore: number; memory: number | null };
     /**
      * The compaction preview a later `compact` action read, just before it confirmed. That action makes no request:
      * the preview stands with the last committed one before it, whose section its `sent` figures describe.
@@ -293,8 +311,10 @@ export type Expectation = {
      * no longer applies). `absent`: the item may resolve to nothing.
      */
     reading: { item: ItemId; allow: (ItemVersion | "absent")[]; rule: RuleId }[];
-    /** Fixed sentences that must stand a given number of times, such as the memory precedence rule. */
-    requiredText: { text: string; times: number; rule: RuleId }[];
+    /** Texts that must stand a given number of times, such as the memory precedence rule, and where. */
+    requiredText: { text: string; times: number; rule: RuleId; place?: "section" | "front" }[];
+    /** How often the `Current point:` line has to stand behind the section, and the turn it has to name. */
+    currentPoint?: { times: 0 | 1; turn?: number; rule: RuleId };
     /**
      * Why the section may be, or has to be, composed anew on this request. With none, it must extend the
      * previous committed section of the same connection.
@@ -302,8 +322,14 @@ export type Expectation = {
     causes: { reason: DynamicRebuildReason; force: "mandatory" | "possible"; rule: RuleId; because: number }[];
 };
 
-/** A request that has to exist, such as the warm request of a control. */
-export type RequiredRequest = { afterAction: number; kind: RequestKind; rule: RuleId; withinMs: number };
+/** A request that has to exist, such as the warm request of a control. `count`: that many of them (default 1). */
+export type RequiredRequest = {
+    afterAction: number;
+    kind: RequestKind;
+    rule: RuleId;
+    withinMs: number;
+    count?: number;
+};
 
 export type CheckName = "scope" | "meaning" | "tokens" | "cache";
 

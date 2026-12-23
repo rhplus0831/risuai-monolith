@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
     FACTS_PER_PAGE,
+    LONG_WAIT,
     MARKER,
     BOTH_TIERS,
     PINNED_SEEDS,
@@ -91,9 +92,12 @@ describe("generated sequences", () => {
     it("produces every action of the first tier and none of the second", () => {
         const weighted = Object.entries(TIER_1).flatMap(([type, weight]) => (weight > 0 ? [type] : []));
         expect([...typesOf(generated)].sort()).toEqual([...weighted, "send"].sort());
-        for (const { actions } of generated) {
+        for (const { world, actions } of generated) {
             for (const action of actions) {
-                if (action.type === "send") expect(action.reply).toBe("ok");
+                // An answer without cache use matters to the cache warmer alone.
+                if (action.type === "send" && !(world.warming && action.reply === "uncached")) {
+                    expect(action.reply).toBe("ok");
+                }
                 if (action.type === "ooc") expect(action.via).toBe("preview");
             }
         }
@@ -150,7 +154,11 @@ describe("generated sequences", () => {
             expect(world.lore.some(({ activation }) => activation !== "always")).toBe(true);
             for (const entry of world.lore) {
                 expect(entry.home).toBe("character");
-                expect(entry.injectInto).toBeUndefined();
+                if (entry.injectInto) {
+                    const target = world.lore.find(({ slot }) => slot === entry.injectInto);
+                    expect(target).toMatchObject({ activation: { keyword: expect.any(String) } });
+                    expect(target?.injectInto ?? target?.fleeting ?? entry.fleeting ?? entry.reads).toBeUndefined();
+                }
                 expect(entry.reads !== undefined).toBe(entry.text.includes("{{getvar::"));
             }
             const state = new Tracker(world);
@@ -254,6 +262,25 @@ describe("generated sequences", () => {
                 }
             });
         }
+    });
+
+    it("draws every compaction limit, injected lore, a rewritten current state and a wait for all five warm requests", () => {
+        const limits = ["patchCount", "itemChanges", "stalePercent", "patchTokens"] as const;
+        for (const limit of limits) expect(generated.some(({ world }) => world.policy[limit] !== null)).toBe(true);
+        expect(generated.some(({ world }) => world.lore.some(({ injectInto }) => injectInto))).toBe(true);
+        expect(generated.some(({ world }) => world.lore.some(({ fleeting }) => fleeting))).toBe(true);
+        const rewritten = generated.some(({ actions }) =>
+            actions.some(
+                (action, index) =>
+                    action.type === "recordAdd" &&
+                    actions[index - 1].type === "recordDelete" &&
+                    action.record.part === "currentState",
+            ),
+        );
+        expect(rewritten).toBe(true);
+        expect(generated.some(({ actions }) => actions.some((a) => a.type === "advance" && a.ms === LONG_WAIT))).toBe(
+            true,
+        );
     });
 
     it("waits past the first warm request in most sequences with automatic cache refresh", () => {

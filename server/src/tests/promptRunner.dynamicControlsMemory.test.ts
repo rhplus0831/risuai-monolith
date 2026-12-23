@@ -73,8 +73,7 @@ it("gives the memory precedence sentence with the first memory item that joins a
     expect(failed(run)).toEqual([]);
 });
 
-// dynamicItems.ts, `byPerson.some(leaves)` in `sectionStands`. The generator never deletes a current state, so no
-// seed reaches this.
+// dynamicItems.ts, `byPerson.some(leaves)` in `sectionStands`.
 it("sends no copy of a current state a person deleted, though they wrote another before the next send", async () => {
     const run = await play(
         send,
@@ -93,8 +92,8 @@ it("sends no copy of a current state a person deleted, though they wrote another
     expect(again.report).toMatchObject({ action: "rebuild", reason: "revoked" });
 });
 
-// dynamicPlacement.ts, the condition of `currentPoint` in `planDynamicPlacement`. The judge has no check for M-28,
-// so the case reads the requests itself.
+// dynamicPlacement.ts, the condition of `currentPoint` in `planDynamicPlacement`. The judge demands the line (M-28);
+// the case shows what it reads.
 it("gives the current turn once behind the section, and no older one, while memory shows anything", async () => {
     const run = await play(send, send, { type: "preview" });
     expect(failed(run)).toEqual([]);
@@ -104,4 +103,24 @@ it("gives the current turn once behind the section, and no older one, while memo
     expect(points.slice(0, 2)).toEqual([[[0, "Current point: Turn 1."]], [[0, "Current point: Turn 2."]]]);
     // The preview is taken after the second reply.
     expect(points[2]).toEqual([[0, expect.stringMatching(/^Current point: Turn \d\.$/)]]);
+});
+
+// dynamicPlacement.ts, `withoutMemory`: what the section held may not stay once the chat's memory is off.
+it("sends no memory at all once the chat switched it off, and all of it once it is on again", async () => {
+    const memory = (on: boolean): Action => ({ type: "memorySwitch", on });
+    const run = await play(send, memory(false), send, memory(true), send);
+    expect(failed(run)).toEqual([]);
+    const held = run.trace.requests.map(({ body }) => JSON.stringify(body).includes("Mk0011x"));
+    expect(held.slice(0, 3)).toEqual([true, false, true]);
+});
+
+// dynamicPlacement.ts, the split of an update that lore and memory share (T-10): the meter's own figures.
+it("books the memory of a shared update to memory in the context meter", async () => {
+    const edit: Action = { type: "loreEdit", slot: "L1", text: "Mk0002x calm", marker: "Mk0002x" };
+    const run = await play(mode("never"), send, edit, mode("always"), send);
+    expect(failed(run)).toEqual([]);
+    const { meter, report } = run.trace.requests[1];
+    expect(report).toMatchObject({ action: "append", patches: 1 });
+    expect(meter!.memory).toBeGreaterThan(0);
+    expect(meter!.lore).toBeGreaterThanOrEqual(report!.loreTokens!);
 });

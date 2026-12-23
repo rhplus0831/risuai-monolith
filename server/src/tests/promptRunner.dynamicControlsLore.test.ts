@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Fixed sequences for the lore items of the dynamic section, which generated sequences do not reach: text injected
-// from one entry into another (`@@inject_lore`), and the lore budget. Each passes on the unchanged product and fails
+// Fixed sequences for the lore items of the dynamic section that generated sequences reach seldom or never: text
+// injected from one entry into another (`@@inject_lore`), an entry's own rules, its activation, and the lore budget. Each passes on the unchanged product and fails
 // once the rule it names is broken there.
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
@@ -31,6 +31,7 @@ const source: LoreSeed = {
     marker: SOURCE,
     injectInto: "L1",
 };
+const { injectInto: _none, ...plain } = source;
 const world = (...lore: LoreSeed[]): World => ({
     format: "openai",
     warming: false,
@@ -95,6 +96,32 @@ describe("injected lore", () => {
         const run = await play(world(target, source), send("L1", "L2"), edit("L2", "Mk0003x"), send());
         expect(failed(run)).toEqual([]);
         expect(texts(run)[1]).toContain("Removed: [Lore]");
+    });
+});
+
+describe("an entry's own rules and place", () => {
+    it("marks an entry removed when it turns off and its rules forbid keeping it", async () => {
+        const run = await play(world({ ...target, fleeting: true }, plain), send("L1", "L2"), send("L2"), send("L1"));
+        expect(failed(run)).toEqual([]);
+        expect(texts(run)[1]).toMatch(/Removed: \[Lore(?: \(2\))?\]/);
+        expect(run.judgement.expectations[2].must).toContainEqual(
+            expect.objectContaining({ rule: "L-06", version: expect.objectContaining({ item: "L1" }) }),
+        );
+    });
+
+    it("takes an entry out of the section when it becomes always active, and back in with its keyword", async () => {
+        const to = (to: "always" | "keyword"): Action => ({ type: "loreActivation", slot: "L1", to });
+        const run = await play(
+            world(target, plain),
+            send("L1", "L2"),
+            to("always"),
+            send("L2"),
+            to("keyword"),
+            send("L1", "L2"),
+        );
+        expect(failed(run)).toEqual([]);
+        expect(reasons(run).slice(0, 2)).toEqual(["initial", "promoted"]);
+        expect(texts(run).every((text) => text.includes(TARGET))).toBe(true);
     });
 });
 

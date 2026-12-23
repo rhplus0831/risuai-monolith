@@ -41,6 +41,7 @@ import {
     settleWarmRequests,
     stampFetch,
 } from "./recorder.ts";
+import { messageTag } from "./reader.ts";
 import type {
     Action,
     ActionType,
@@ -56,11 +57,14 @@ import type {
     Sequence,
 } from "./types.ts";
 
+/** The character of the last sequence, for a fixed case that goes on by itself after it. */
+export let lastCharacterId = "";
+
 export { DeviceError } from "./recorder.ts";
 
 /** Where the first sequence starts. Time only moves forward, ten minutes from each sequence to the next. */
 export const DEVICE_START = Date.UTC(2030, 0, 1);
-/** What the chat says when a send names no keyword, what the provider answers, and what an OOC question asks. */
+/** What the chat says, before the message's own tag, when a send names no keyword, what the provider answers, and what an OOC question asks. */
 export const QUIET = "quiet";
 export const REPLY = "Reply.";
 export const QUESTION = "Where are we now?";
@@ -80,6 +84,13 @@ const countLength = async (text: string) => text.length;
 function countCharacters() {
     vi.spyOn(harness.runnerTokens, "count").mockImplementation(countLength);
     vi.spyOn(harness.runnerTokens, "countLocal").mockImplementation(countLength);
+}
+
+/** Boots the server again on the device's clock, with the test's counter and labels. */
+async function freshServer() {
+    await harness.restartServer();
+    labelRequests();
+    countCharacters();
 }
 
 const fail = (what: string, res: { status: number; body: unknown }) => new DeviceError(what, [res.status, res.body]);
@@ -115,14 +126,14 @@ beforeAll(async () => {
         }),
         credentials: () => [{ id: CREDENTIAL, name: "Device key", type: "custom" }],
     });
-    countCharacters();
-    labelRequests();
     stampFetch();
     providerState.record = true;
     vi.useFakeTimers({
         now: DEVICE_START,
         toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
     });
+    // The server the harness booted holds the real clock wherever it took `Date.now` at its start.
+    await freshServer();
 }, 60_000);
 afterAll(() => {
     providerState.record = false;
@@ -170,6 +181,15 @@ async function whileStreaming<T>(run: () => Promise<T>): Promise<T> {
     return answer;
 }
 
+/** What a request record keeps of the context report. */
+function reported({ dynamicSection, lore, memory }: ContextReport): Pick<RequestRecord, "report" | "meter"> {
+    const dynamic = memory?.kind === "structuredMemory" ? (memory.dynamic ?? null) : 0;
+    return {
+        ...(dynamicSection ? { report: dynamicSection } : {}),
+        ...(lore.cache ? { meter: { lore: lore.cache.tail, memory: dynamic } } : {}),
+    };
+}
+
 type Step = Omit<Outcome, "index" | "at">;
 const applied: Step = { result: "applied" };
 const skipped = (detail: string): Step => ({ result: "skipped", detail });
@@ -178,7 +198,15 @@ const refused = (detail: string): Step => ({ result: "refused", detail });
 const answered = ({ status, body }: { status: number; body: any }): Step =>
     status === 200 ? applied : refused(`HTTP ${status} ${body?.reason ?? body?.error ?? ""}`.trim());
 
-type Lore = { seed: LoreSeed; text: string; comment: string; live: boolean; off: boolean };
+type Lore = {
+    seed: LoreSeed;
+    text: string;
+    comment: string;
+    live: boolean;
+    off: boolean;
+    /** The entry's keyword while a person has it always active. */
+    keyword?: string;
+};
 type Page = { id: string; live: boolean };
 type Memory = { page: PageSlot; part: RecordSeed["part"]; id?: string; live: boolean };
 
@@ -222,6 +250,10 @@ class Run {
     /** A variable was set after the last send: a second reroll restores the value from before the reply. */
     private variableSet = false;
     private script: ReplyScript = "ok";
+    /** Virtual time the next first answer takes. */
+    private takesMs = 0;
+    /** The request whose report each stored reply holds. A reroll keeps the reply's id. */
+    private readonly reports = new Map<string, RequestRecord>();
     private answers = 0;
 
     private readonly sequence: Sequence;
@@ -293,8 +325,12 @@ class Run {
                 scriptstate: Object.fromEntries(Object.entries(world.vars).map(([name, value]) => [`$${name}`, value])),
                 modules: this.modules(),
             },
-            extra: { globalLore: this.entries("character"), loreSettings: { scanDepth: 1, tokenBudget: 100_000 } },
+            extra: {
+                globalLore: this.entries("character"),
+                loreSettings: { scanDepth: 1, tokenBudget: world.loreBudget ?? 100_000 },
+            },
         });
+        lastCharacterId = this.characterId;
         await this.readRevision();
         if (world.versionB) await this.seedVersion(world.versionB);
         const rest: [PageSlot, RecordSeed][] = [];
@@ -359,7 +395,8 @@ class Run {
     }
     private content({ seed, text }: Lore): string {
         const target = seed.injectInto && this.lore.get(seed.injectInto);
-        return target ? `@@inject_lore ${target.seed.comment}\n${text}` : text;
+        if (target) return `@@inject_lore ${target.seed.comment}\n${text}`;
+        return seed.fleeting ? `@@activate_only_after 1\n${text}` : text;
     }
     private entry(lore: Lore): loreBook {
         const { id, activation } = lore.seed;
@@ -447,6 +484,26 @@ class Run {
         const loreOverrides = off ? [...kept, { entry: this.entry(lore), off: true }] : kept;
         const step = await this.chatMeta({ set: { loreOverrides } });
         if (step.result === "applied") lore.off = off;
+        return step;
+    }
+
+    /** Makes a keyword entry always active or gives it its keyword back, in its stored entry. */
+    private async setActivation(slot: LoreSlot, to: "always" | "keyword"): Promise<Step> {
+        const lore = this.editable(slot);
+        if ("result" in lore) return lore;
+        const { activation } = lore.seed;
+        const always = to === "always";
+        if ((activation === "always") === always) return skipped(`${slot} is already ${to}`);
+        const keyword = activation === "always" ? lore.keyword : activation.keyword;
+        if (keyword === undefined) return skipped(`${slot} never had a keyword`);
+        const step = await this.writeLore(lore, (stored) => [
+            { ...stored, key: always ? "" : keyword, alwaysActive: always },
+        ]);
+        if (step.result === "applied") {
+            lore.keyword = keyword;
+            lore.seed = { ...lore.seed, activation: always ? "always" : { keyword } };
+            if (always && !lore.seed.fleeting) this.front.add(/Mk[0-9a-z]{4}x/.exec(lore.text)![0]);
+        }
         return step;
     }
 
@@ -610,10 +667,14 @@ class Run {
                   : { json: { choices: [{ message: { role: "assistant", content } }] } };
         if (isWarm(record)) return text(REPLY);
         const first = this.answers++ === 0;
+        if (first && this.takesMs > 0) vi.setSystemTime(Date.now() + this.takesMs);
         if (!first) return text(this.script === "unpunctuated" ? " ending at last." : REPLY);
         switch (this.script) {
             case "ok":
                 return text(REPLY);
+            case "uncached":
+                if (!this.claude) return text(REPLY);
+                return claudeAnswer(REPLY, { input_tokens: 5, output_tokens: 3 });
             case "unpunctuated":
                 return text("The door creaked open without");
             case "rejected":
@@ -645,18 +706,26 @@ class Run {
         return { step: applied, terminal };
     }
     /** Runs one sending job, records its requests, and gives the last one the report stored with the reply. */
-    private async send(collecting: Collecting, extra: Record<string, unknown>, script: ReplyScript = "ok") {
+    private async send(
+        collecting: Collecting,
+        extra: Record<string, unknown>,
+        script: ReplyScript = "ok",
+        takesMs = 0,
+    ) {
         this.script = script;
         this.answers = 0;
+        this.takesMs = takesMs;
         const { step, terminal } = await this.job(collecting.kind, extra);
+        this.takesMs = 0;
         const own = this.recorder.collect(collecting);
         const last = own.at(-1);
         if (!terminal) return { step };
         if (!last) throw new DeviceError(`a ${collecting.kind} ended well without a request`, terminal);
         const messages: any[] = (await this.chat())?.data.message ?? [];
         const reply = messages.find(({ chatId }) => chatId === terminal.messageId) ?? messages.at(-1);
-        const report = (reply?.generationInfo?.context as ContextReport | undefined)?.dynamicSection;
-        if (report) last.report = report;
+        const context = reply?.generationInfo?.context as ContextReport | undefined;
+        if (context) Object.assign(last, reported(context));
+        if (reply) this.reports.set(reply.chatId, last);
         return { step, last, replyId: reply?.chatId as string | undefined };
     }
     private async lastReply() {
@@ -680,11 +749,8 @@ class Run {
         this.recorder.collect({ action: record.action, kind: "unlabelled" });
         if (!terminal) return step;
         const result = terminal.result as GenerationPreviewResult;
-        this.recorder.assembled(
-            { ...record, connection: this.connection },
-            result,
-            (result.context as ContextReport | undefined)?.dynamicSection,
-        );
+        const context = result.context as ContextReport | undefined;
+        this.recorder.assembled({ ...record, connection: this.connection }, result, context ? reported(context) : {});
         return step;
     }
     private async ooc({ anchor, via }: Extract<Action, { type: "ooc" }>, action: number): Promise<Step> {
@@ -764,9 +830,7 @@ class Run {
         return { result: "applied", detail: "seeded state" };
     }
     private async restart(): Promise<Step> {
-        await harness.restartServer();
-        labelRequests();
-        countCharacters();
+        await freshServer();
         return applied;
     }
     private async switchModule(to: "on" | "off" | "none"): Promise<Step> {
@@ -794,11 +858,12 @@ class Run {
                     const activation = this.lore.get(slot)?.seed.activation;
                     return activation && activation !== "always" ? [activation.keyword] : [];
                 });
-                const input = words.join(" ") || QUIET;
+                const input = `${words.join(" ") || QUIET} ${messageTag(index)}`;
                 const { step, last, replyId } = await this.send(
                     { action: index, kind: "send" },
                     { input },
                     action.reply,
+                    action.takesMs,
                 );
                 if (replyId) this.replies.set(index, replyId);
                 const whole = action.reply !== "unpunctuated" && action.reply !== "toolCall";
@@ -858,6 +923,8 @@ class Run {
             case "loreOff":
             case "loreOn":
                 return this.switchLore(action.slot, action.type === "loreOff");
+            case "loreActivation":
+                return this.setActivation(action.slot, action.to);
             case "moduleOff":
             case "moduleOn":
                 return this.switchModule(action.type === "moduleOn" ? "on" : "off");
@@ -893,6 +960,9 @@ class Run {
                 return this.pageTool(action.page, "trash");
             case "pageRestore":
                 return this.pageTool(action.page, "untrash");
+            case "memorySwitch":
+                if (!this.hasMemory) return skipped("the chat has no memory");
+                return this.chatMeta({ set: { memoryEnabled: action.on } });
             case "chatTrash":
             case "chatRestore":
                 return this.trashChat(action.type === "chatTrash" ? "trash" : "restore");
@@ -942,7 +1012,17 @@ class Run {
         if (!last) throw new DeviceError("the fresh request of the pair was not made", step);
         return { accumulated: accumulated.seq, fresh: last.seq };
     }
+    /** Reads every report again whose reply is still in the chat: nothing may have changed it since (T-11). */
+    private async readReportsAgain() {
+        const messages: any[] = (await this.chat())?.data.message ?? [];
+        for (const [id, record] of this.reports) {
+            const context = messages.find(({ chatId }) => chatId === id)?.generationInfo?.context;
+            const later = (context as ContextReport | undefined)?.dynamicSection;
+            if (later) record.laterReport = later;
+        }
+    }
     async finish(freshPair: boolean) {
+        await this.readReportsAgain();
         const pair = freshPair ? await this.makePair() : undefined;
         return {
             sequence: this.sequence,

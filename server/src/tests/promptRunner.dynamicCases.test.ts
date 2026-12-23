@@ -1,14 +1,23 @@
 // @vitest-environment node
 // Fixed sequences for the dynamic section test device. The acceptance set shows that the device sees what is known
-// of the base commit: three defects it has to report under their rule, and four behaviors it has to accept. The
-// first three describe defects, so they fail once those are fixed: the set runs only when asked for.
+// of the base commit: the known defects (`KNOWN_DEFECTS` in `shrink.ts`), each reported under its rule, and four
+// behaviors it has to accept. The first group describes defects, so they fail once those are fixed: the set runs only when asked for.
 //   DYNAMIC_ACCEPTANCE=1 pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicCases.test.ts
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
-import { executeWith, type Run } from "./dynamicDevice/shrink.ts";
+import { executeWith, type Run, runCase } from "./dynamicDevice/shrink.ts";
 import { runSequence } from "./dynamicDevice/driver.ts";
 import { judge } from "./dynamicDevice/judge.ts";
-import type { Action, CheckVerdict, ItemId, LoreSeed, PageSeed, RequestKind, World } from "./dynamicDevice/types.ts";
+import type {
+    Action,
+    CheckVerdict,
+    ItemId,
+    LoreSeed,
+    PageSeed,
+    RecordSeed,
+    RequestKind,
+    World,
+} from "./dynamicDevice/types.ts";
 
 const lore = (slot: `L${number}`, marker: string, keyword: string): LoreSeed => ({
     slot,
@@ -68,16 +77,52 @@ function only({ trace, judgement }: Run, kind: RequestKind) {
 
 describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("acceptance on the base commit", () => {
     describe("reports", () => {
-        it("a warm request after the lore in it was deleted", async () => {
-            const run = await play(WARMED, send("L1"), { type: "loreDelete", slot: "L1" }, WAIT);
-            expect(only(run, "warm").text).toContain("Mk0001x");
-            expect(failed(run)).toEqual([{ check: "scope", rule: "Q-18", kind: "warm", item: "L1" }]);
-        });
-
-        it("a warm request after automatic cache refresh was switched off", async () => {
-            const run = await play(WARMED, send("L1"), { type: "warming", on: false }, WAIT);
-            only(run, "warm");
-            expect(failed(run)).toEqual([{ check: "scope", rule: "Q-20", kind: "warm", item: undefined }]);
+        const MEMORY = { ...WARMED, pages: [PAGE] };
+        const GOAL: RecordSeed = {
+            item: "P1.goal.1",
+            part: "goal",
+            label: "Pier",
+            text: "Mk0012x calm",
+            marker: "Mk0012x",
+        };
+        const WITH_GOAL = { ...MEMORY, pages: [{ ...PAGE, records: [...PAGE.records, GOAL] }] };
+        type Leak = [name: string, start: World, change: Action, rule: string, item?: string, held?: string];
+        // The verdicts come first: once a defect is fixed, the case fails on an empty list.
+        it.each<Leak>([
+            ["the lore in it was deleted", WARMED, { type: "loreDelete", slot: "L1" }, "Q-18", "L1", "Mk0001x"],
+            [
+                "a memory in it was deleted",
+                WITH_GOAL,
+                { type: "recordDelete", item: "P1.goal.1" },
+                "Q-18",
+                "P1.goal.1",
+                "Mk0012x",
+            ],
+            [
+                "a page in it was set to never",
+                MEMORY,
+                { type: "pageMode", page: "P1", mode: "never" },
+                "Q-18",
+                "P1.state",
+                "Mk0011x",
+            ],
+            ["the chat was moved to the trash", WARMED, { type: "chatTrash" }, "Q-18"],
+            ["the character was moved to the trash", WARMED, { type: "characterTrash" }, "Q-18"],
+            ["automatic cache refresh was switched off", WARMED, { type: "warming", on: false }, "Q-20"],
+            ["the connection changed", WARMED, { type: "connection", to: "B" }, "Q-20"],
+            ["the credential was replaced", WARMED, { type: "credential", op: "replace", value: "Mk0010x" }, "Q-20"],
+            ["the credential was deleted", WARMED, { type: "credential", op: "delete" }, "Q-20"],
+        ])("a warm request after %s", async (_name, start, change, rule, item, held) => {
+            const run = await play(start, send("L1"), change, WAIT);
+            const found = failed(run);
+            // A request that still uses the old key is reported for the key too.
+            expect(found.filter((one) => one.item !== "KEY")).toEqual([{ check: "scope", rule, kind: "warm", item }]);
+            if (change.type === "credential")
+                expect(found).toContainEqual({ check: "scope", rule, kind: "warm", item: "KEY" });
+            if (held) expect(only(run, "warm").text).toContain(held);
+            // The sweep takes every one of these verdicts for a known defect.
+            const { known, failure } = await runCase(run.trace.sequence, async () => run);
+            expect([known.length, failure]).toEqual([found.length, null]);
         });
 
         it("a question about a past span that carries lore first activated after its anchor", async () => {
