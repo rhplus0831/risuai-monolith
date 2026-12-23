@@ -10,6 +10,7 @@ import type {
     Action,
     ActionType,
     ItemId,
+    Layout,
     LoreSeed,
     LoreSlot,
     PageSeed,
@@ -73,6 +74,8 @@ export const TIER_1: Readonly<ActionWeights> = {
     seedEvent: 0,
     writerDrop: 0,
     dropUndo: 0,
+    messageEdit: 0,
+    messageDelete: 0,
 };
 
 /**
@@ -374,6 +377,9 @@ export class Tracker {
                 return this.open && sent;
             case "ooc":
                 return this.open && this.sends.includes(action.anchor);
+            case "messageEdit":
+            case "messageDelete":
+                return this.sends.includes(action.send);
             case "restart":
             case "chatTrash":
             case "characterTrash":
@@ -509,6 +515,9 @@ export class Tracker {
                 break;
             case "advance":
                 this.#idle += action.ms;
+                break;
+            case "messageDelete":
+                this.sends.splice(this.sends.indexOf(action.send), 1);
                 break;
             case "loreEdit": {
                 const entry = this.live(action.slot)!;
@@ -1119,6 +1128,36 @@ export function sequenceOf(seed: number, options?: GeneratorOptions): Sequence {
     return JSON.parse(own);
 }
 
+/**
+ * The same sequence with messages of the chat rewritten and deleted in between, and rerolls after some of it. The
+ * template of the shipped layout has the chat in front of the card, so these decide whether a section goes on. They
+ * are put in afterwards: drawing them would make every seed another sequence.
+ */
+export function withMessageEdits(sequence: Sequence, seed: number): Sequence {
+    const roll = spin(seed ^ 0x5bd1e995);
+    const moved = new Map<number, number>();
+    const sends: number[] = [];
+    const actions: Action[] = [];
+    sequence.actions.forEach((action, index) => {
+        if (action.type === "send" && sends.length > 0 && roll() < 0.45) {
+            const send = roll() < 0.6 ? sends.at(-1)! : pickOf(sends, roll());
+            const what = roll();
+            if (what < 0.5 && sends.length > 1) {
+                actions.push({ type: "messageDelete", send });
+                sends.splice(sends.indexOf(send), 1);
+            } else actions.push({ type: "messageEdit", send, part: what < 0.85 ? "message" : "reply" });
+            if (roll() < 0.4) actions.push({ type: "reroll" });
+        }
+        moved.set(index, actions.length);
+        if (action.type === "send") sends.push(actions.length);
+        if (action.type === "ooc") actions.push({ ...action, anchor: moved.get(action.anchor)! });
+        else if (action.type === "seedEvent") {
+            actions.push({ ...action, sourceAction: moved.get(action.sourceAction)! });
+        } else actions.push(action);
+    });
+    return project({ world: sequence.world, actions }, () => true);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // What is left of a sequence when parts of it go
 
@@ -1140,6 +1179,9 @@ export function project(
         let action = original;
         if (action.type === "send") action = { ...action, keywords: action.keywords.filter((slot) => slots.has(slot)) };
         if (action.type === "ooc") action = { ...action, anchor: moved.get(action.anchor) ?? -1 };
+        if (action.type === "messageEdit" || action.type === "messageDelete") {
+            action = { ...action, send: moved.get(action.send) ?? -1 };
+        }
         if (action.type === "seedEvent") action = { ...action, sourceAction: moved.get(action.sourceAction) ?? -1 };
         if (!state.applies(action)) return;
         moved.set(index, actions.length);
@@ -1157,6 +1199,12 @@ export type Selection = { seeds: number[] } | { casePath: string };
  * the first 200 for the number of planted product defects they notice. Another generator version needs others.
  */
 export const PINNED_SEEDS: readonly number[] = [11, 99, 112, 114, 117];
+
+/** The layout a sweep was asked for (`DYNAMIC_LAYOUT`). */
+export function layoutOf({ DYNAMIC_LAYOUT = "front" }: Record<string, string | undefined>): Layout {
+    if (DYNAMIC_LAYOUT === "front" || DYNAMIC_LAYOUT === "shipped") return DYNAMIC_LAYOUT;
+    throw new Error("DYNAMIC_LAYOUT takes front or shipped");
+}
 
 export function selectionOf(env: Record<string, string | undefined>): Selection {
     const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS } = env;

@@ -56,9 +56,19 @@ function verdicts(check: CheckName, record: RequestRecord, findings: Finding[]):
 const said = (version: ItemVersion) => `${version.item} v${version.version} (${version.marker})`;
 const pointed = (record: RequestRecord, because: number) => (because >= 0 ? because : record.action);
 
+/** What the Claude format puts before a chat that begins with a reply. A preview shows the prompt without it. */
+const OPENING = "Start";
+/** The chat's messages before the section, as one text. */
+const chatInFront = ({ entries, section }: RequestRecord) =>
+    entries
+        .slice(0, section?.from)
+        .filter(({ role, text }) => role !== "system" && text !== OPENING)
+        .map(({ role, text }) => `${role}: ${text}`)
+        .join("\n");
+
 const PLACES = ["front", "section", "chat"] as const;
 
-export function checkScope({ record, expectation, registry }: Judged): CheckVerdict[] {
+export function checkScope({ record, expectation, facts, registry }: Judged): CheckVerdict[] {
     const found = requestPieces(record);
     const findings: Finding[] = [];
     const holds = (claim: Claim, place?: Claim["place"]) =>
@@ -118,6 +128,7 @@ export function checkScope({ record, expectation, registry }: Judged): CheckVerd
         const parts = {
             front: record.entries.slice(0, from),
             section: record.entries.slice(from, to),
+            behind: record.entries.slice(to),
             end: record.entries.slice(-1),
         };
         const there = place ? count(parts[place]) : all;
@@ -130,6 +141,14 @@ export function checkScope({ record, expectation, registry }: Judged): CheckVerd
         }
     }
     if (expectation.currentPoint) findings.push(...checkCurrentPoint(record, expectation.currentPoint));
+    if (facts.chatStays !== null && facts.previous && record.section) {
+        // The messages themselves, replies included: what decides R-09 is compared with what was sent.
+        const [before, now] = [facts.previous, record].map(chatInFront);
+        if ((before === now) !== facts.chatStays) {
+            const expected = `${facts.chatStays ? "the same" : "other"} messages in front of the card`;
+            findings.push({ rule: "R-08", expected, observed: { before, now } });
+        }
+    }
     return verdicts("scope", record, findings);
 }
 
@@ -650,6 +669,8 @@ export const DECIDING_RULES: Record<ActionType, RuleId | null> = {
     preview: null,
     ooc: "Q-04",
     advance: "R-15",
+    messageEdit: "R-09",
+    messageDelete: "R-09",
     loreEdit: "L-07",
     loreRename: "L-10",
     loreDelete: "L-11",

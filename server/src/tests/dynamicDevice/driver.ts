@@ -46,11 +46,12 @@ import {
     settleWarmRequests,
     stampFetch,
 } from "./recorder.ts";
-import { messageTag, questionTag } from "./reader.ts";
+import { editedTag, messageTag, questionTag } from "./reader.ts";
 import type {
     Action,
     ActionType,
     ItemId,
+    Layout,
     LoreSeed,
     LoreSlot,
     Outcome,
@@ -96,6 +97,30 @@ function countCharacters() {
     vi.spyOn(harness.runnerTokens, "countLocal").mockImplementation(countLength);
 }
 
+/** The prompt template of each layout (format sheet W-1 for `front`). */
+const TEMPLATES: Record<Layout, object[]> = {
+    front: [
+        { type: "memory" },
+        { type: "lorebook" },
+        { type: "dynamic" },
+        { type: "chat", rangeStart: 0, rangeEnd: "end" },
+    ],
+    shipped: [
+        { type: "memory" },
+        { type: "lorebook" },
+        { type: "chat", rangeStart: 0, rangeEnd: -1 },
+        { type: "dynamic" },
+        { type: "chat", rangeStart: -1, rangeEnd: "end" },
+    ],
+};
+/** The layout the stored preset has. */
+let stored: Layout = "front";
+async function useLayout(layout: Layout) {
+    if (layout === stored) return;
+    await patchPreset("presets", presetId, { promptTemplate: TEMPLATES[layout] });
+    stored = layout;
+}
+
 /** Boots the server again on the device's clock, with the test's counter and labels. */
 async function freshServer() {
     await harness.restartServer();
@@ -118,12 +143,7 @@ async function putAll(changes: Record<string, (data: any) => unknown>) {
 beforeAll(async () => {
     await patchPreset("presets", presetId, {
         promptSettings: { trimStartNewChat: true, sendName: false, loreCacheMode: "split" },
-        promptTemplate: [
-            { type: "memory" },
-            { type: "lorebook" },
-            { type: "dynamic" },
-            { type: "chat", rangeStart: 0, rangeEnd: "end" },
-        ],
+        promptTemplate: TEMPLATES.front,
         regex: [],
     });
     await putAll({
@@ -293,7 +313,12 @@ class Run {
     constructor(sequence: Sequence, { jobLimitMs = REAL_WAIT }: RunOptions) {
         this.sequence = sequence;
         this.jobLimitMs = jobLimitMs;
-        this.recorder = createRecorder(this.front, connectionOf, markersOf(sequence));
+        this.recorder = createRecorder(
+            this.front,
+            connectionOf,
+            markersOf(sequence),
+            sequence.world.layout ?? "front",
+        );
         const { world, actions } = sequence;
         this.uses = (script) => actions.some((action) => action.type === "send" && action.reply === script);
         this.claude = world.format === "claude";
@@ -330,6 +355,7 @@ class Run {
             },
             modules: () => modules,
         });
+        await useLayout(world.layout ?? "front");
         await selectConnection("A");
         const key = await setKey(world.credential);
         if (key.status !== 200) throw fail("the credential", key);
@@ -562,17 +588,13 @@ class Run {
     private modules() {
         return [...(this.module === "on" ? [MODULE] : []), ...(this.uses("toolCall") ? [TOOLS] : [])];
     }
-    private async chatMeta(change: Record<string, unknown>): Promise<Step> {
+    private async chatOps(ops: Record<string, unknown>[]): Promise<Step> {
         await this.readRevision();
-        const chats = [
-            {
-                characterId: this.characterId,
-                chatId: "k",
-                baseRevision: this.chatRevision,
-                ops: [{ op: "meta", ...change }],
-            },
-        ];
+        const chats = [{ characterId: this.characterId, chatId: "k", baseRevision: this.chatRevision, ops }];
         return answered(await batch({ chats }));
+    }
+    private chatMeta(change: Record<string, unknown>): Promise<Step> {
+        return this.chatOps([{ op: "meta", ...change }]);
     }
     private async trashChat(action: "trash" | "restore"): Promise<Step> {
         if (this.trashed.chat === (action === "trash")) return skipped(`the chat needs no ${action}`);
@@ -782,13 +804,15 @@ class Run {
                 return { status: 500, json: { error: { message: "upstream broke" } } };
             case "toolCall": {
                 const input = { notation: "1d6" };
+                // The app keeps a tool result under its call id, so two calls of one chat may not share one.
+                const id = `call_${this.replied}`;
                 if (this.claude) {
                     const answer = claudeAnswer("").json as Record<string, unknown>;
-                    const content = [{ type: "tool_use", id: "call_1", name: "rollDice", input }];
+                    const content = [{ type: "tool_use", id, name: "rollDice", input }];
                     return { json: { ...answer, stop_reason: "tool_use", content } };
                 }
                 const call = { name: "rollDice", arguments: JSON.stringify(input) };
-                const tool_calls = [{ id: "call_1", type: "function", function: call }];
+                const tool_calls = [{ id, type: "function", function: call }];
                 return { json: { choices: [{ message: { role: "assistant", content: "", tool_calls } }] } };
             }
         }
@@ -914,6 +938,31 @@ class Run {
         const answer = replyText(this.replied);
         return this.chatMeta({ merge: { oocLog: { [id]: { ...exchange, answer } } } });
     }
+    /** Rewrites one message of an exchange. The person's message keeps its words, so it keeps its keywords. */
+    private async editMessage({ send, part }: Extract<Action, { type: "messageEdit" }>, index: number): Promise<Step> {
+        const [message, reply] = await this.exchange(send);
+        if (!message || !reply) return skipped(`action ${send} left no exchange`);
+        const tag = editedTag(send, index);
+        const data =
+            part === "reply"
+                ? `Rewritten in step ${index + 1}.`
+                : String(message.data).replace(/\(step [^)]*\)/, () => tag);
+        const id = (part === "reply" ? reply : message).chatId;
+        return this.chatOps([{ op: "setText", id, text: data }]);
+    }
+    private async deleteMessage(send: number): Promise<Step> {
+        const [message, reply] = await this.exchange(send);
+        if (!message || !reply) return skipped(`action ${send} left no exchange`);
+        const step = await this.chatOps([{ op: "remove", ids: [message.chatId, reply.chatId] }]);
+        if (step.result === "applied") this.replies.delete(send);
+        return step;
+    }
+    /** The stored message of a send and its reply. */
+    private async exchange(send: number): Promise<any[]> {
+        const messages: any[] = (await this.chat())?.data.message ?? [];
+        const at = messages.findIndex(({ chatId }) => chatId === this.replies.get(send));
+        return at > 0 && messages[at - 1].role === "user" ? messages.slice(at - 1, at + 1) : [];
+    }
     /** Reads the compaction preview and confirms it. */
     private async compact(when: "now" | "expiry"): Promise<Step> {
         const url = `${DYNAMIC_COMPACTION_PATH}/${this.characterId}/k`;
@@ -1003,6 +1052,10 @@ class Run {
                 await moveClock(action.ms);
                 this.warmAnswer = undefined;
                 return applied;
+            case "messageEdit":
+                return this.editMessage(action, index);
+            case "messageDelete":
+                return this.deleteMessage(action.send);
             case "loreEdit": {
                 const lore = this.editable(action.slot);
                 if ("result" in lore) return lore;

@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { vi } from "vitest";
 import * as warmer from "../../llm/claudeObserver.ts";
 import { type ProviderRecord, requests, server } from "../promptRunnerHarness.ts";
-import type { Entry, RequestKind, RequestRecord } from "./types.ts";
+import type { Entry, Layout, RequestKind, RequestRecord } from "./types.ts";
 
 /** The device cannot trust what it recorded, or a job never ended. Never a finding about the product. */
 export class DeviceError extends Error {
@@ -141,6 +141,38 @@ export function sectionRange(entries: readonly Entry[], front: ReadonlySet<strin
     return to > from ? { from, to } : null;
 }
 
+/** How the Claude format carries a system entry that stands behind the first message. */
+const SYSTEM_PREFIX = "System: ";
+/** The entries with such messages named what they are, so that both formats and a preview read alike. */
+export const plainSystem = (entries: Entry[]): Entry[] =>
+    entries.map((entry) =>
+        entry.role === "user" && entry.text.startsWith(SYSTEM_PREFIX)
+            ? { role: "system", text: entry.text.slice(SYSTEM_PREFIX.length) }
+            : entry,
+    );
+const TAGGED = /\((?:step|question) \d+/;
+/**
+ * The section under the shipped layout, by place: the system entries right before the chat's last message, up to the
+ * memory's `Current point:`. That message is the newest one with a tag of the driver, or, on a Continue and on a
+ * preview, the reply behind it. A chat always has its greeting in front of the card.
+ */
+export function shippedRange(entries: readonly Entry[], kind: RequestKind): RequestRecord["section"] {
+    const isSystem = (index: number) => entries[index]?.role === "system";
+    const tagged = entries.findLastIndex(({ role, text }) => role === "user" && TAGGED.test(text));
+    let last = tagged;
+    if (["continue", "autoContinue", "preview"].includes(kind)) {
+        // A reply that used a tool begins with the tool's result.
+        last = tagged + 1;
+        while (isSystem(last)) last += 1;
+        if (last >= entries.length) last = tagged;
+    }
+    let from = last;
+    while (from > 0 && isSystem(from - 1)) from -= 1;
+    let to = from;
+    while (to < last && !entries[to].text.startsWith("Current point:")) to += 1;
+    return to > from ? { from, to } : null;
+}
+
 /** Headers of the transport, which say nothing about the request and differ between runs. */
 const TRANSPORT =
     /^(host|connection|content-length|transfer-encoding|accept.*|user-agent|sec-fetch-.*|x-device-.*|content-type)$/;
@@ -157,6 +189,7 @@ export function createRecorder(
     front: ReadonlySet<string>,
     connectionOf: (url: string) => "A" | "B",
     own: ReadonlySet<string>,
+    layout: Layout = "front",
 ) {
     const records: RequestRecord[] = [];
     const jobs = new Set<string>();
@@ -190,8 +223,10 @@ export function createRecorder(
         if (foreign.length > 0) {
             throw new DeviceError("a request holds text of another sequence", [record.kind, [...new Set(foreign)]]);
         }
-        const entries = entriesOf(prompt);
-        const made = { ...record, seq: records.length, entries, section: sectionRange(entries, front) };
+        const shipped = layout === "shipped";
+        const entries = shipped ? plainSystem(entriesOf(prompt)) : entriesOf(prompt);
+        const section = shipped ? shippedRange(entries, record.kind) : sectionRange(entries, front);
+        const made = { ...record, seq: records.length, entries, section };
         records.push(made);
         return made;
     };

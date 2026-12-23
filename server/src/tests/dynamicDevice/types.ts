@@ -76,7 +76,16 @@ export type PageSeed = {
     records: RecordSeed[];
 };
 
+/**
+ * Where the prompt template puts the `dynamic` card. `front`: before the whole chat (`memory`, `lorebook`, `dynamic`,
+ * `chat 0..end`). `shipped`: before the last message, as the app's own Insert action and its Default Prompt have it
+ * (`memory`, `lorebook`, `chat 0..-1`, `dynamic`, `chat -1..end`).
+ */
+export type Layout = "front" | "shipped";
+
 export type World = {
+    /** Absent: `front`. */
+    layout?: Layout;
     /** The main connection's provider format. Cache warm requests exist only with `claude`. */
     format: "openai" | "claude";
     /** Automatic cache refresh (the providers setting `claudeRetrivalCaching`). */
@@ -157,6 +166,11 @@ export type Action =
     | { type: "ooc"; anchor: number; via: "preview" | "answer" }
     /** `warm`: how the provider answers the cache warm requests of this wait. Absent: each reads the cache. */
     | { type: "advance"; ms: number; warm?: WarmAnswer }
+    // The chat's messages. `send` is the index of the `send` action whose exchange it is.
+    /** Rewrites the message (its keywords stay) or the reply. */
+    | { type: "messageEdit"; send: number; part: "message" | "reply" }
+    /** Deletes the message and its reply. */
+    | { type: "messageDelete"; send: number }
     // Lore
     /** `at`: the new text carries `@@depth 0`, so the prompt sends the entry behind the chat, not in the section (L-20). */
     | { type: "loreEdit"; slot: LoreSlot; text: string; marker: string; at?: "depth" }
@@ -340,9 +354,11 @@ export type Expectation = {
     reading: { item: ItemId; allow: (ItemVersion | "absent")[]; rule: RuleId }[];
     /**
      * Texts that must stand a given number of times, such as the memory precedence rule, and where. `end`: in the
-     * last entry. A step tag of the chat's history is one of them.
+     * last entry; `behind`: after the section. A step tag of the chat's history is one of them.
      */
-    requiredText: { text: string; times: number; rule: RuleId; place?: "section" | "front" | "end" }[];
+    requiredText: { text: string; times: number; rule: RuleId; place?: "section" | "front" | "behind" | "end" }[];
+    /** Questions about this request that no rule answers and that concern no single version. Counted, never rated. */
+    notJudged?: { gap: GapId; because: number }[];
     /** How often the `Current point:` line has to stand behind the section, and the turn it has to name. */
     currentPoint?: { times: 0 | 1; turn?: number; rule: RuleId };
     /**

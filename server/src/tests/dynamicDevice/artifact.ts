@@ -69,6 +69,9 @@ function worldSteps({ world }: Sequence): string[] {
             `limits: ${joined(limits) || "none"}, compaction after the cache expires ${policy.onCacheExpiry ? "on" : "off"}` +
             `${world.loreBudget === undefined ? "" : `, lore budget ${world.loreBudget} characters`}` +
             `${world.auxiliaryStays ? ", the auxiliary model always on connection A" : ""}.`,
+        ...(world.layout === "shipped"
+            ? ["Start: the `dynamic` card stands before the last message, where the app's Insert action puts it."]
+            : []),
         ...world.lore.map(loreText),
         ...world.pages.map(pageText),
         ...Object.entries(world.vars).map(([name, value]) => `Start: chat variable ${name} is ${quoted(value)}.`),
@@ -115,6 +118,10 @@ function stepOf(action: Action, number: (index: number) => string): string {
             return `${action.via === "answer" ? "Ask" : "Preview"} an OOC question about the chat up to the reply of ${number(action.anchor)}.`;
         case "advance":
             return `Wait ${duration(action.ms)}.${action.warm ? WARM_ANSWERS[action.warm] : ""}`;
+        case "messageEdit":
+            return `Edit the ${action.part === "reply" ? "reply" : "message (keep its keywords)"} of ${number(action.send)}.`;
+        case "messageDelete":
+            return `Delete the message of ${number(action.send)} and its reply.`;
         case "loreEdit":
             return `Lorebook: change the text of ${action.slot} to ${quoted(action.text)}${action.at ? " with @@depth 0" : ""}.`;
         case "loreRename":
@@ -269,9 +276,10 @@ export function describeFailure({ signature, steps, verdict, reproduced, shrink,
 /** The summary's file name says what ran, so no run writes over another kind's. */
 export function summaryName(env: Record<string, string | undefined>): string {
     const { DYNAMIC_CASE, DYNAMIC_SEED, DYNAMIC_SEEDS, DYNAMIC_TIER } = env;
+    const world = `${env.DYNAMIC_LAYOUT === "shipped" ? "-shipped" : ""}${env.DYNAMIC_MESSAGES === "1" ? "-messages" : ""}`;
     if (DYNAMIC_CASE) return `summary-case-${path.basename(DYNAMIC_CASE, ".json")}.json`;
     const seeds = DYNAMIC_SEED || DYNAMIC_SEEDS;
-    return `summary-tier${DYNAMIC_TIER === "2" ? 2 : 1}-${seeds ? `seeds-${seeds}` : "pinned"}.json`;
+    return `summary-tier${DYNAMIC_TIER === "2" ? 2 : 1}${world}-${seeds ? `seeds-${seeds}` : "pinned"}.json`;
 }
 
 type Tally = Record<string, Record<string, number>>;
@@ -307,7 +315,7 @@ export function createSummary() {
                 add(causeUse, reason, "offered", offered);
                 add(causeUse, reason, "used", used);
             }
-            for (const { gap } of judgement.expectations.flatMap(({ noRule }) => noRule)) {
+            for (const { gap } of judgement.expectations.flatMap((one) => [...one.noRule, ...(one.notJudged ?? [])])) {
                 open[gap] = (open[gap] ?? 0) + 1;
             }
             for (const name of hits) known[name] = (known[name] ?? 0) + 1;

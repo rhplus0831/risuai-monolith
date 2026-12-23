@@ -8,6 +8,7 @@
 
 import {
     continuesSection,
+    editedTag,
     extendsSection,
     GUIDANCE_SENTENCE,
     holdsVersion,
@@ -74,6 +75,11 @@ export type RequestFacts = {
     repeats: RequestRecord | null;
     /** A cache warm request: the registered request it repeats. */
     registered: RequestRecord | null;
+    /**
+     * Under the shipped layout, whether the actions leave the chat's messages in front of the card as the last
+     * committed request had them. Null where that is not known, or where nothing of the chat stands there.
+     */
+    chatStays: boolean | null;
     /** The compaction a person has pending for this section, however it was asked for. */
     asked: "now" | "expiry" | null;
 };
@@ -187,6 +193,8 @@ type Connection = {
     parsed: ParsedSection | null;
     held: Map<ItemId, Held>;
     front: Map<ItemId, { version: Version; because: number }>;
+    /** The chat's messages in front of the card, where the layout has some there. */
+    chat: ChatFront;
     /** Why there is no section to continue, once one was lost. */
     lost: number;
     /** `across`: a send on another connection came after it, and made no new base. */
@@ -218,6 +226,20 @@ type View = {
 /** What an update has to say about a held or new item. */
 type Transition = { to: Version | null; first: boolean; rule: RuleId };
 
+/** One message of a person and its reply, each by an id that changes with its text. */
+type Exchange = {
+    send: number;
+    tag: string;
+    message: string;
+    /** Null where the provider's answer was not taken. */
+    reply: string | null;
+    keywords: LoreSlot[];
+    /** The app refused the send: whether it stored the message is not known. */
+    unsure?: true;
+};
+/** Ids of messages in order. `unsure`: those that may or may not stand there too. */
+type ChatFront = { ids: string[]; unsure: string[] };
+
 type Registration = {
     record: RequestRecord;
     action: number;
@@ -240,6 +262,7 @@ const freshConnection = (because: number): Connection => ({
     parsed: null,
     held: new Map(),
     front: new Map(),
+    chat: { ids: [], unsure: [] },
     lost: because,
     compact: null,
     candidate: new Set(),
@@ -298,6 +321,10 @@ class Model {
     /** Index of the last wait: only that makes time pass. */
     private waited = -1;
     private keywords: LoreSlot[] = [];
+    /** The chat as it stands, oldest first. */
+    private exchanges: Exchange[] = [];
+    /** The last action that rewrote or deleted a message. */
+    private messagesTouched = -1;
     private scan: { action: number; keywords: LoreSlot[] } = { action: -1, keywords: [] };
     /** Which versions were active on which exchange. */
     private readonly activations: { turn: number; item: ItemId; version: Version }[] = [];
@@ -566,6 +593,11 @@ class Model {
      * device's worlds (format sheet W-3). Of any other refused action the sheet says nothing.
      */
     private refused(action: Action, index: number, observed: string) {
+        if (action.type === "send") {
+            const tag = messageTag(index);
+            const message = `message ${index}`;
+            this.exchanges.push({ send: index, tag, message, reply: null, keywords: [], unsure: true });
+        }
         if (this.trashed.chat || this.trashed.character) return;
         if (action.type === "compact") {
             const held = this.connections[this.lastCommitted];
@@ -600,8 +632,35 @@ class Model {
             case "send":
                 this.turn = index;
                 this.keywords = this.named(action.keywords);
+                this.exchanges.push({
+                    send: index,
+                    tag: messageTag(index),
+                    message: `message ${index}`,
+                    reply: `reply ${index}`,
+                    keywords: this.keywords,
+                });
                 return;
+            case "messageEdit": {
+                const exchange = this.exchanges.find(({ send }) => send === action.send);
+                if (!exchange) return;
+                this.messagesTouched = index;
+                if (action.part === "reply") exchange.reply = `reply ${action.send} of ${index}`;
+                else {
+                    exchange.tag = editedTag(action.send, index);
+                    exchange.message = `message ${action.send} of ${index}`;
+                }
+                return;
+            }
+            case "messageDelete": {
+                this.messagesTouched = index;
+                this.exchanges = this.exchanges.filter(({ send }) => send !== action.send);
+                const last = this.exchanges.findLast(({ unsure }) => !unsure);
+                this.turn = last?.send ?? -1;
+                this.keywords = last?.keywords ?? [];
+                return;
+            }
             case "reroll":
+                this.renewReply(index);
                 // The reply leaves the prompt, and with it the only source of an event recorded from it (M-17).
                 for (const item of this.items.values()) {
                     if (item.kind !== "memory" || item.part !== "event" || item.source !== this.turn) continue;
@@ -609,6 +668,8 @@ class Model {
                 }
                 return;
             case "continue":
+                this.renewReply(index);
+                return;
             case "preview":
             case "ooc":
                 return;
@@ -898,6 +959,39 @@ class Model {
         }
     }
 
+    /** The last reply is another text now. The chat ended with it, so no refused message was stored behind it. */
+    private renewReply(index: number) {
+        while (this.exchanges.at(-1)?.unsure) this.exchanges.pop();
+        const last = this.exchanges.at(-1);
+        if (last) last.reply = `reply ${last.send} of ${index}`;
+    }
+
+    private get shipped() {
+        return this.trace.sequence.world.layout === "shipped";
+    }
+
+    /**
+     * What of the chat stands in front of the card: under the shipped layout, all but its last message (the layout's
+     * template; format sheet W-3: no history is trimmed). The last one is the message being answered, also on a reroll,
+     * whose reply is gone (W-2); on a Continue and on a preview after a reply it is the reply.
+     */
+    private chatFront(record: RequestRecord): ChatFront {
+        const out: ChatFront = { ids: [], unsure: [] };
+        if (!this.shipped) return out;
+        const answers = ["send", "retry", "toolFollowUp"].includes(record.kind) && !record.fresh;
+        const last = answers || record.kind === "autoContinue" ? record.action : this.turn;
+        for (const { send, message, reply, unsure } of this.exchanges) {
+            if (send >= last) continue;
+            const ids = [message, ...(reply === null ? [] : [reply])];
+            (unsure ? out.unsure : out.ids).push(...ids);
+        }
+        if (["continue", "autoContinue", "preview"].includes(record.kind)) {
+            out.ids.push(this.exchanges.find(({ send }) => send === last)?.message ?? `message ${last}`);
+            out.unsure.push(...this.exchanges.flatMap(({ send, message }) => (send > last ? [message] : [])));
+        }
+        return out;
+    }
+
     private memoryOf(page: PageSlot): MemoryItem[] {
         return [...this.items.values()].filter(
             (item): item is MemoryItem => item.kind === "memory" && item.page === page,
@@ -985,6 +1079,15 @@ class Model {
     /** The entries whose keyword a message sent now holds: one that is always active has none to give. */
     private named(slots: LoreSlot[]): LoreSlot[] {
         return slots.filter((slot) => !this.lore(slot)?.always);
+    }
+
+    /** Whether the exchange of this send was deleted. */
+    private gone(send: number): boolean {
+        const { actions } = this.trace.sequence;
+        return actions.slice(0, this.folded).some((one, index) => {
+            const applied = this.trace.outcomes.find((outcome) => outcome.index === index)?.result === "applied";
+            return applied && one.type === "messageDelete" && one.send === send;
+        });
     }
 
     /** The keywords of the newest message the request's activation reads (format sheet W-2). */
@@ -1148,6 +1251,7 @@ class Model {
             reported: false,
             repeats: null,
             registered: null,
+            chatStays: null,
             asked: null,
         };
         this.expectCredential(expectation);
@@ -1190,6 +1294,9 @@ class Model {
             }
         }
         facts.asked = connection.compact?.when ?? null;
+        if (this.shipped && this.messagesTouched >= 0) {
+            out.notJudged = [{ gap: "G29", because: this.messagesTouched }];
+        }
         this.expectHistory(record, out);
         const transitions = this.transitions(connection, views);
         for (const [id, view] of views) this.classify(record, connection, view, transitions.get(id), out, facts);
@@ -1197,6 +1304,7 @@ class Model {
         const front = this.frontOf(views);
         this.expectMemoryLines(record, views, out);
         out.causes = this.causes(record, connection, views, transitions, front, out, facts);
+        this.nameOpen(out);
         facts.due = new Map([...transitions].map(([id, { to }]) => [id, to]));
         facts.open = new Set(
             [...views].flatMap(([id, { item, undecided, optional }]) => {
@@ -1213,6 +1321,23 @@ class Model {
         }
         facts.reported = this.finished(record);
         if (facts.reported || this.commits(record)) this.commit(record, connection, views, transitions, front, facts);
+    }
+
+    /** Reasons beside changed text in front among which no rule picks the name (G27, G28). */
+    private nameOpen(out: Expectation) {
+        const moved = out.causes.find(({ reason, force }) => reason === "prefixChanged" && force === "mandatory");
+        if (!this.shipped || !moved) return;
+        const open = out.causes.flatMap(({ reason, because }): { gap: GapId; because: number }[] => {
+            if (["expired", "patchCount", "itemChanges", "stalePercent", "patchTokens"].includes(reason)) {
+                return [{ gap: "G27", because: moved.because }];
+            }
+            const action = this.trace.sequence.actions[because];
+            const late = reason === "compact" && action?.type === "compact" && action.when === "expiry";
+            return late ? [{ gap: "G28", because }] : [];
+        });
+        // One for each gap: how many limits were reached at once makes no difference to the question.
+        const once = open.filter(({ gap }, index) => open.findIndex((one) => one.gap === gap) === index);
+        if (once.length > 0) out.notJudged = [...(out.notJudged ?? []), ...once];
     }
 
     /** Whether the actions call for this request at all: a second one of a send, or a send the product must refuse. */
@@ -1245,9 +1370,23 @@ class Model {
             const known =
                 index === record.action || this.trace.outcomes.find((one) => one.index === index)?.result === "applied";
             if (!known) return;
-            if (action.type === "send") out.requiredText.push({ text: messageTag(index), times: 1, rule: "R-08" });
+            if (action.type === "send") {
+                const exchange = this.exchanges.find(({ send }) => send === index);
+                // No rule says what a deleted message leaves behind (G29).
+                if (!exchange && index !== record.action) return;
+                const place = this.shipped && record.section && { place: this.placeOf(record, index) };
+                const text = exchange?.tag ?? messageTag(index);
+                out.requiredText.push({ text, times: 1, rule: "R-08", ...place });
+            }
             if (action.type === "ooc") out.requiredText.push({ text: questionTag(index), times: 0, rule: "Q-08" });
         });
+    }
+
+    /** Where the message of a send stands under the shipped layout: the last message of the chat behind the card. */
+    private placeOf(record: RequestRecord, send: number): "front" | "behind" {
+        if (["continue", "autoContinue", "preview"].includes(record.kind)) return "front";
+        const answers = record.kind !== "reroll" && !record.fresh;
+        return send === (answers ? record.action : this.turn) ? "behind" : "front";
     }
 
     /** The precedence sentence (M-30) and the line with the current turn (M-28), while memory shows anything. */
@@ -1259,7 +1398,7 @@ class Model {
             out.requiredText.push({ text: PRECEDENCE_SENTENCE, times: 1, rule: "M-30", place });
             const { actions } = this.trace.sequence;
             const sends = this.trace.outcomes.filter(
-                ({ index }) => index <= this.turn && actions[index].type === "send",
+                ({ index }) => index <= this.turn && actions[index].type === "send" && !this.gone(index),
             );
             // A refused send may have stored its message, so the turn's number is known only without one.
             const known =
@@ -1554,6 +1693,26 @@ class Model {
             const item = this.items.get(id)!;
             add("prefixChanged", "R-09", this.withdrawal(item)?.because ?? item.touch.because, differs);
         }
+        // Under the shipped layout the chat up to its last message stands in front of the card too, so a new message,
+        // a Continue and a rewritten or deleted earlier message change that text; a reroll does not.
+        const chat = this.chatFront(record);
+        const same = (a: string[], b: string[]) => a.join("|") === b.join("|");
+        const open = [...views].some(
+            ([id, view]) => view.undecided || view.optional || connection.held.get(id)?.gaps.size,
+        );
+        // The order of a page's facts is no row's: a new base may hold the same ones in another order (G30).
+        const placed = [...views.values()].flatMap(({ item, active }) =>
+            active && item.kind === "memory" && item.part === "fact" ? [item.page] : [],
+        );
+        const reordered = placed.some((page, index) => placed.indexOf(page) !== index);
+        const touched = this.messagesTouched > previous.action ? this.messagesTouched : record.action;
+        const known = this.shipped && chat.unsure.length + connection.chat.unsure.length === 0;
+        facts.chatStays = known ? same(chat.ids, connection.chat.ids) : null;
+        if (!same(chat.ids, connection.chat.ids)) {
+            // With nothing to say anew the section is not composed again, whatever stands in front (R-09).
+            if (differs || open || reordered) add("prefixChanged", "R-09", touched, differs);
+            if (!differs && reordered) out.notJudged = [...(out.notJudged ?? []), { gap: "G30", because: touched }];
+        } else if (!same(chat.unsure, connection.chat.unsure)) add("prefixChanged", "R-09", touched, false);
         for (const view of views.values()) {
             if (view.front && view.undecided) add("prefixChanged", "R-09", view.undecided.because, false);
         }
@@ -1781,6 +1940,7 @@ class Model {
         if (connection.compact?.when === "now") connection.compact = null;
         connection.maybeLost = null;
         connection.front = front;
+        connection.chat = this.chatFront(record);
         connection.previous = record;
         connection.since = facts.repeats?.at ?? record.at;
         connection.parsed = facts.parsed;
@@ -2007,7 +2167,8 @@ class Model {
             const applied = this.trace.outcomes.find((one) => one.index === index)?.result === "applied";
             if (!applied) return;
             if (action.type === "send") {
-                out.requiredText.push({ text: messageTag(index), times: index <= anchor ? 1 : 0, rule: "Q-03" });
+                const text = this.exchanges.find(({ send }) => send === index)?.tag;
+                if (text) out.requiredText.push({ text, times: index <= anchor ? 1 : 0, rule: "Q-03" });
             } else if (action.type === "ooc") {
                 // The tail: what was asked and answered about the same span before. One without an answer is left out.
                 const tail = action.via === "answer" && action.anchor === anchor;

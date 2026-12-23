@@ -13,6 +13,8 @@ export const PRECEDENCE_SENTENCE =
 
 /** What the driver adds to the user message of the `send` action at this index, so that a message can be told apart. */
 export const messageTag = (action: number) => `(step ${action + 1})`;
+/** The tag of the message of the send `send` once the action `action` rewrote it. It holds no other message's tag. */
+export const editedTag = (send: number, action: number) => `(step ${send + 1}, rewritten in step ${action + 1})`;
 /** The same for the question of the `ooc` action at this index. */
 export const questionTag = (action: number) => `(question ${action + 1})`;
 export const CURRENT_POINT = "Current point:";
