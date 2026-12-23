@@ -113,6 +113,22 @@ describe("the lore budget counts every version still sent once", () => {
         const text = JSON.stringify(run.trace.requests.at(-1)!.entries);
         for (const marker of ["Mk0001x", "Mk0002x"]) expect(text).not.toContain(marker);
     });
+
+    it("still counts a version that an earlier update replaced", async () => {
+        // Three texts of L1 by the third send, one active and two superseded: 36. The second send carries 24.
+        const run = await play(
+            35,
+            world(),
+            send("L1"),
+            edit("L1", "Mk0011x"),
+            send("L1"),
+            edit("L1", "Mk0021x"),
+            send("L1"),
+        );
+        expect(run.trace.requests[1].report).toMatchObject({ action: "append" });
+        expect(failed(run)).toEqual([]);
+        expect(lastReport(run)).toEqual({ action: "rebuild", reason: "budget" });
+    });
 });
 
 const WAIT: Action = { type: "advance", ms: 320_000 };
