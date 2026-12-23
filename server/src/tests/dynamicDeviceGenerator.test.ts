@@ -14,9 +14,11 @@ import {
     TIER_2,
     Tracker,
     WARM_WAIT,
+    layoutOf,
     project,
     selectionOf,
     sequenceOf,
+    withMessageEdits,
 } from "./dynamicDevice/generator.ts";
 import {
     buildArtifact,
@@ -109,11 +111,38 @@ describe("generated sequences", () => {
 
     it("produces the second tier once its weights are switched on", () => {
         const sequences = SEEDS.map((seed) => sequenceOf(seed, BOTH_TIERS));
-        const every = Object.keys(TIER_1).filter((type) => type !== "seedEvent");
+        const every = Object.keys(TIER_1).filter(
+            (type) => !["seedEvent", "messageEdit", "messageDelete"].includes(type),
+        );
         expect([...typesOf(sequences)].sort()).toEqual([...every, "send"].sort());
         const actions = sequences.flatMap((sequence) => sequence.actions);
         expect(actions.some((action) => action.type === "send" && action.reply === "rejected")).toBe(true);
         expect(actions.some((action) => action.type === "ooc" && action.via === "answer")).toBe(true);
+    });
+
+    it("puts edits of the chat's messages between the actions of a seed, each about a message still there", () => {
+        const sequences = SEEDS.map((seed) => withMessageEdits(sequenceOf(seed, BOTH_TIERS), seed));
+        const kinds = typesOf(sequences);
+        expect([kinds.has("messageEdit"), kinds.has("messageDelete")]).toEqual([true, true]);
+        for (const [seed, { actions }] of sequences.entries()) {
+            const live = new Set<number>();
+            actions.forEach((action, index) => {
+                if (action.type === "send") live.add(index);
+                if (action.type === "ooc") expect(live, `seed ${seed}`).toContain(action.anchor);
+                if (action.type !== "messageEdit" && action.type !== "messageDelete") return;
+                expect(live, `seed ${seed}`).toContain(action.send);
+                if (action.type === "messageDelete") live.delete(action.send);
+            });
+            // What the seed draws stays, but for questions about a message that is gone.
+            const drawn = sequenceOf(seed, BOTH_TIERS).actions.filter(({ type }) => type === "send");
+            expect(actions.filter(({ type }) => type === "send")).toEqual(drawn);
+        }
+    });
+
+    it("takes the layout of a sweep from DYNAMIC_LAYOUT", () => {
+        expect(layoutOf({})).toBe("front");
+        expect(layoutOf({ DYNAMIC_LAYOUT: "shipped" })).toBe("shipped");
+        expect(() => layoutOf({ DYNAMIC_LAYOUT: "back" })).toThrow("DYNAMIC_LAYOUT");
     });
 
     it("gives every version its own marker and a short plain text", () => {
@@ -601,5 +630,17 @@ describe("a failure's artifact", () => {
         expect(stepsOf({ world, actions: [send(), seeded] }).at(-1)).toBe(
             '2. Seeded state, not a user action: event event-1 recorded from the reply of step 1: "Mk0009x calm old".',
         );
+        const edits: Action[] = [
+            { type: "messageEdit", send: 0, part: "message" },
+            { type: "messageEdit", send: 0, part: "reply" },
+            { type: "messageDelete", send: 0 },
+        ];
+        const steps = stepsOf({ world: { ...world, layout: "shipped" }, actions: [send(), ...edits] });
+        expect(steps[1]).toMatch(/^Start: the `dynamic` card stands before the last message/);
+        expect(steps.slice(-3)).toEqual([
+            "2. Edit the message (keep its keywords) of step 1.",
+            "3. Edit the reply of step 1.",
+            "4. Delete the message of step 1 and its reply.",
+        ]);
     });
 });
