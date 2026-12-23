@@ -2,7 +2,7 @@
 // Fixed control cases for the planning and accounting of the dynamic section. The totals are counted by hand: one
 // character is one token, and every text here is 12 characters long unless a case says otherwise.
 //   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsPlanning.test.ts
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { type Run } from "./dynamicDevice/shrink.ts";
 import { runSequence } from "./dynamicDevice/driver.ts";
@@ -46,10 +46,21 @@ const edit = (slot: `L${number}`, marker: string, text = `${marker} calm`): Acti
 const DRIVER_BUDGET = '"tokenBudget":100000';
 /** Runs a list whose every action has to apply, in a character with the given lore budget, and judges it by that. */
 async function play(loreBudget: number, start: World, ...actions: Action[]) {
+    return playSlowly(0, loreBudget, start, ...actions);
+}
+/** The same with a provider that takes `replyMs` of virtual time for each reply. In the driver a reply takes none. */
+async function playSlowly(replyMs: number, loreBudget: number, start: World, ...actions: Action[]) {
     const real = globalThis.fetch;
     let written = 0;
+    let replies = 0;
     let characterId = "";
-    globalThis.fetch = (input, init) => {
+    globalThis.fetch = async (input, init) => {
+        if (replyMs > 0 && String(input instanceof Request ? input.url : input) === harness.providerUrl) {
+            replies += 1;
+            const answer = await real(input, init);
+            vi.setSystemTime(Date.now() + replyMs);
+            return answer;
+        }
         if (typeof init?.body !== "string" || !init.body.includes(DRIVER_BUDGET)) return real(input, init);
         written += 1;
         characterId = /"chaId":"([^"]+)"/.exec(init.body)?.[1] ?? "";
@@ -57,7 +68,8 @@ async function play(loreBudget: number, start: World, ...actions: Action[]) {
     };
     try {
         const trace = await runSequence({ world: start, actions }, { freshPair: false });
-        expect(written).toBe(1);
+        expect(written).toBeGreaterThan(0);
+        if (replyMs > 0) expect(replies).toBe(trace.requests.length);
         expect(trace.outcomes.filter(({ result }) => result !== "applied")).toEqual([]);
         return { trace, judgement: judgeWith(trace, { loreBudget }), characterId };
     } finally {
@@ -100,6 +112,57 @@ describe("the lore budget counts every version still sent once", () => {
         expect(lastReport(run)).toEqual({ action: "rebuild", reason: "budget" });
         const text = JSON.stringify(run.trace.requests.at(-1)!.entries);
         for (const marker of ["Mk0001x", "Mk0002x"]) expect(text).not.toContain(marker);
+    });
+});
+
+const WAIT: Action = { type: "advance", ms: 320_000 };
+
+describe("a person's compaction", () => {
+    it("is carried out by the next send although a preview came between (Q-01)", async () => {
+        const run = await play(
+            100_000,
+            world(),
+            send("L1", "L2"),
+            send("L1"),
+            { type: "compact", when: "now" },
+            { type: "preview" },
+            send("L1"),
+        );
+        expect(failed(run)).toEqual([]);
+        expect(lastReport(run)).toEqual({ action: "rebuild", reason: "compact" });
+    });
+
+    it("scheduled for the cache's end is settled by the send after it, even with nothing to leave out (Q-14)", async () => {
+        const run = await play(
+            100_000,
+            world(),
+            send("L1"),
+            { type: "compact", when: "expiry" },
+            WAIT,
+            send("L1"),
+            edit("L1", "Mk0011x"),
+            send("L1"),
+            WAIT,
+            send("L1"),
+        );
+        expect(failed(run)).toEqual([]);
+        expect(lastReport(run)).toEqual({ action: "reuse", reason: undefined });
+    });
+});
+
+describe("the assumed cache lifetime", () => {
+    it("counts from the start of a request whose reply took two minutes (R-15)", async () => {
+        // 120 s of reply and 200 s of waiting: 320 s since the request started, past the 300 s assumed.
+        const run = await playSlowly(
+            120_000,
+            100_000,
+            world({ policy: { ...NO_LIMITS, onCacheExpiry: true } }),
+            send("L1", "L2"),
+            { type: "advance", ms: 200_000 },
+            send("L1"),
+        );
+        expect(failed(run)).toEqual([]);
+        expect(lastReport(run)).toEqual({ action: "rebuild", reason: "expired" });
     });
 });
 
