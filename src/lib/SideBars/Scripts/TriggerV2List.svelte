@@ -2339,13 +2339,14 @@
                 copyEffect();
                 e.preventDefault();
             }
+            // A held key repeats. That may move the selection, but not paste or delete again.
             if (e.key === "v" && e.ctrlKey) {
                 //paste
-                pasteEffect();
+                if (!e.repeat) pasteEffect();
                 e.preventDefault();
             }
             if (e.key === "Delete") {
-                askDeleteEffect();
+                if (!e.repeat) askDeleteEffect();
                 e.preventDefault();
             }
         }
@@ -2381,7 +2382,7 @@
                 e.preventDefault();
             }
             if (e.key === "v" && e.ctrlKey) {
-                pasteTrigger();
+                if (!e.repeat) pasteTrigger();
                 e.preventDefault();
             }
             //Delete is forrbidden due to the fact that misclicks can cause huge data loss

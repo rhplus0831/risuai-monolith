@@ -1066,6 +1066,24 @@ describe("the question before deleting", () => {
     });
 });
 
+it.each<[string, KeyboardEventInit, string, string[], string[]]>([
+    ["Delete", {}, "effect", ["First", "Second"], ["A", "B", "D"]],
+    ["v", { ctrlKey: true }, "effect", ["First", "Second"], ["A", "B", "C", "C", "D"]],
+    ["v", { ctrlKey: true }, "trigger", ["First", "First", "Second"], ["A", "B", "C", "D"]],
+])("acts once while %s %j is held in the %s list", async (key, init, list, names, values) => {
+    const props = openTriggerEditor(
+        noteTrigger("First", note("A"), note("B"), note("C"), note("D")),
+        noteTrigger("Second"),
+    );
+    click(list === "effect" ? effectRows()[2] : button("First")!);
+    press(document.body, "c", { ctrlKey: true });
+    for (const repeat of [false, true, true]) {
+        await confirmed(() => expect(press(document.body, key, { ...init, repeat }).defaultPrevented).toBe(true));
+    }
+    expect(namesOf(props.value)).toEqual(names);
+    expect(valuesOf(props.value[1])).toEqual(values);
+});
+
 describe("returning to the trigger list", () => {
     /** Opens the palette from effect "B" of "Second", then goes back, leaving the delayed restore pending. */
     function returnFromPalette() {
