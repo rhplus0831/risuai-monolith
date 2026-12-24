@@ -1,6 +1,7 @@
 import { auxFetchJson } from "../network/auxFetch";
 import { auxSecretSet } from "../storage/auxSecrets";
 import { resolveDeepLXTarget } from "../../../shared/auxTargets.ts";
+import { parseFlagActions } from "../../../shared/scripts/regex.ts";
 import { hasRegexFields } from "../../../shared/scripts/regexRows.ts";
 import { getModelInfoForMode } from "../model/modellist";
 import { type AnyClientCharacter } from "../storage/characterStore.svelte";
@@ -1553,19 +1554,16 @@ export function applyEdittransRegex(
         const actions: string[] = [];
 
         //parse custom flags, same as processScriptFull
-        flag = flag.replace(/<(.+?)>/g, (v: string, p1: string) => {
-            const meta = p1.split(",").map((v) => v.trim());
-            for (const m of meta) {
-                if (m.startsWith("order ")) {
-                    order = parseInt(m.substring(6));
-                    orderChanged = true;
-                } else {
-                    actions.push(m);
-                }
+        const parsedFlag = parseFlagActions(flag);
+        flag = parsedFlag.flag;
+        for (const m of parsedFlag.actions) {
+            if (m.startsWith("order ")) {
+                order = parseInt(m.substring(6));
+                orderChanged = true;
+            } else {
+                actions.push(m);
             }
-
-            return "";
-        });
+        }
 
         if (actions.includes("move_top") || actions.includes("move_bottom")) {
             flag = flag.replace("g", ""); //temperary fix

@@ -60,14 +60,28 @@ type ParsedScript = {
     actions: string[];
 };
 
-function parseFlagActions(flag: string): { flag: string; actions: string[] } {
+/**
+ * Splits a flag into its native flags and the actions of its `<...>` blocks. A block is never empty and ends at the
+ * next `>` of its line.
+ */
+export function parseFlagActions(flag: string): { flag: string; actions: string[] } {
     const actions: string[] = [];
-    const nativeFlags = flag.replace(/<(.+?)>/g, (_match: string, block: string) => {
-        for (const action of block.split(",")) {
-            actions.push(action.trim());
+    let nativeFlags = "";
+    for (const line of flag.split(/([\n\r\u2028\u2029])/)) {
+        let from = 0;
+        for (let open = line.indexOf("<"); open !== -1; open = line.indexOf("<", from)) {
+            const close = line.indexOf(">", open + 2);
+            // No later "<" of the line is closed either. A stranger's script can hold any number of them, and the
+            // server reads flags outside the worker that has a time limit.
+            if (close === -1) break;
+            for (const action of line.slice(open + 1, close).split(",")) {
+                actions.push(action.trim());
+            }
+            nativeFlags += line.slice(from, open);
+            from = close + 1;
         }
-        return "";
-    });
+        nativeFlags += line.slice(from);
+    }
     return { flag: nativeFlags, actions };
 }
 

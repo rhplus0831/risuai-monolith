@@ -94,6 +94,21 @@ describe("the script loop", () => {
         expect(run("aaa", [script({ in: "a", out: "b", flag: "i" })]).data).toBe("bbb");
     });
 
+    it("reads an action block up to the next > of its line, never closed by the character right after <", () => {
+        const parse = (text: string) => text.replaceAll("{{char}}", "Risu");
+        const matches = (flag: string) =>
+            run("Risu", [script({ in: "{{char}}", out: "x", ableFlag: true, flag })], { parse }).data === "x";
+        for (const flag of ["<cbs>", "<no_end_nl><cbs><", "<\n<cbs>", "<a\u2028<cbs>\n>"]) {
+            expect(matches(flag), JSON.stringify(flag)).toBe(true);
+        }
+        // The actions here are "<cbs" and ">cbs", and a block across a line end is none at all.
+        for (const flag of ["<<cbs>", "<>cbs>", "<\ncbs>", "<c\nbs>"]) {
+            expect(matches(flag), JSON.stringify(flag)).toBe(false);
+        }
+        // Whatever is left of the flag gives the native flags: "gi" around two blocks.
+        expect(run("Aa", [script({ in: "a", out: "b", ableFlag: true, flag: "<x>g<y>i" })]).data).toBe("bb");
+    });
+
     it("expands $n to a newline; quirk: {{data}} in the output stays literal", () => {
         // `outScript.replace(/{{data}}/g, "$&")` inserts the match itself, so nothing changes.
         expect(run("cat dog", [script({ in: "cat", out: "[{{data}}]$n" })]).data).toBe("[{{data}}]\n dog");
@@ -468,6 +483,20 @@ describe("the cache helpers", () => {
 
         expect(run(data, scripts, { parse }).data).toBe("[Risu] met [Risu]");
         expect(regexScriptCacheKey(scripts, data, "editoutput", 0, "c/chat", parse)).toContain('[["Risu",');
+    });
+
+    // Reading the flag again from every "<" takes minutes at this length and fails by Vitest's timeout,
+    // so no clock is read here. The server builds this key on its main thread.
+    it.each([
+        ["no >", "<".repeat(600_000)],
+        ["a > on the next line", "<".repeat(600_000) + "\n>"],
+    ])("reads a flag of 600,000 unclosed < signs in one pass: %s", (_name, flag) => {
+        const parse = vi.fn((text: string) => text);
+        const scripts = [script({ in: "a", out: "b", ableFlag: true, flag })];
+        const key = regexScriptCacheKey(scripts, "text", "editoutput", 0, "c/chat", parse);
+        // Compared as a whole, so that a failure does not print the flag.
+        expect(key === JSON.stringify(["text", "editoutput", "c/chat", 0, [["a", "b", flag, 1, false]]])).toBe(true);
+        expect(parse).not.toHaveBeenCalled();
     });
 
     it("keeps the most recent entries up to its limit and isolates runs", () => {

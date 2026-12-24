@@ -143,6 +143,19 @@ describe("applyEdittransRegex", () => {
         ).toBe("hello there");
     });
 
+    it("reads an action block up to the next > of its line, never closed by the character right after <", () => {
+        const matches = (flag: string) =>
+            apply("Risu", [script({ in: "{{char}}", out: "x", ableFlag: true, flag })]) === "x";
+        for (const flag of ["g<cbs>", "<\n<cbs>", "<cbs><"]) expect(matches(flag), JSON.stringify(flag)).toBe(true);
+        for (const flag of ["<<cbs>", "<>cbs>", "<\ncbs>"]) expect(matches(flag), JSON.stringify(flag)).toBe(false);
+    });
+
+    // Reading the flag again from every "<" takes minutes at this length and fails by Vitest's timeout,
+    // so no clock is read here.
+    it("reads a flag of 600,000 unclosed < signs in one pass", () => {
+        expect(apply("aa", [script({ in: "a", out: "b", ableFlag: true, flag: "<".repeat(600_000) })])).toBe("ba");
+    });
+
     it("returns the text untouched for an empty charArg", () => {
         activePreset.regex = [script({ in: "hello", out: "bye" })];
         expect(applyEdittransRegex("hello", "", alwaysExistChar)).toBe("hello");
