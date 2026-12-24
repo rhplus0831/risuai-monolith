@@ -1,3 +1,11 @@
+<script module lang="ts">
+    /**
+     * The Draft hook's last result per chat key: a Draft with other text holds the user's own words. Module
+     * state, because the screen unmounts for Settings. A page reload empties it, and then any Draft may.
+     */
+    const hookDrafts = new Map<string, string>();
+</script>
+
 <script lang="ts">
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
@@ -1104,11 +1112,32 @@
         );
     }
 
+    /** Whether replacing or dropping this chat's Draft would lose text the hook did not write. */
+    function draftEdited(key: string) {
+        const { draft } = composer.at(key);
+        return draft.trim() !== "" && draft !== hookDrafts.get(key);
+    }
+
+    /** Asks before an edited Draft goes. A yes counts only while the same chat shows the same text. */
+    async function confirmDraftLoss(key: string, question: string) {
+        const revision = composer.textRevision(key);
+        const display = displayGeneration;
+        return (
+            (await alertConfirm(question)) &&
+            chatShown &&
+            chatKey === key &&
+            displayGeneration === display &&
+            composer.textRevision(key) === revision
+        );
+    }
+
     async function runDraftHook(
         ref: ChatRef,
         hook: InputHook,
         submitted?: { input: string; draft: string; revision: number },
     ) {
+        const key = chatKeyOf(ref);
+        if (draftEdited(key) && !(await confirmDraftLoss(key, language.inputHooks.remakeDraftConfirm))) return;
         if (isChatBusy(ref)) {
             alertError(language.chatGenerating);
             return;
@@ -1119,7 +1148,6 @@
             return;
         }
         const { signal, release } = sendAborts.begin(ref);
-        const key = chatKeyOf(ref);
         const revision = submitted?.revision ?? composer.textRevision(key);
         const display = displayGeneration;
         const eligible = () =>
@@ -1144,6 +1172,7 @@
                 return;
             }
             composer.at(key).draft = result;
+            hookDrafts.set(key, result);
             await tick();
             if (chatShown && chatKey === key && displayGeneration === display) focusDraftForReview();
         } catch (error) {
@@ -1176,9 +1205,11 @@
         if (active === inputDraftEle || (idle && !isMobileDevice())) inputEle?.focus();
     }
 
-    /** Drops the reviewed text. The main box keeps the text the hook ran on. */
-    function discardDraft() {
-        if (bindingIncomplete || draftRunning) return;
+    /** Drops the reviewed text, an edited one after a question. The main box keeps the text the hook ran on. */
+    async function discardDraft() {
+        const key = chatKey;
+        if (key === null || bindingIncomplete || draftRunning) return;
+        if (draftEdited(key) && !(await confirmDraftLoss(key, language.inputHooks.discardDraftConfirm))) return;
         composer.draft = "";
         focusMainAfterDraft();
     }

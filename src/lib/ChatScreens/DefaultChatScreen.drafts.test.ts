@@ -769,6 +769,14 @@ function holdHook() {
     return { resolve: (text: string) => resolve(text), reject: (error: Error) => reject(error) };
 }
 
+/** Runs the hook over a Draft typed by hand: says yes to the question and waits for the run to start. */
+async function rerunHook(press: () => void) {
+    const runs = io.runInputHook.mock.calls.length;
+    io.confirm.mockResolvedValueOnce(true);
+    press();
+    await until(() => io.runInputHook.mock.calls.length > runs);
+}
+
 it("disables the side-menu actions and keeps draft Enter quiet while the chat generates", async () => {
     const ui = await mountHookComposer();
     const { followedJobs } = await import("src/ts/process/serverCommands");
@@ -1072,7 +1080,7 @@ it("runs the currently chosen hook without sending, preserves main text, and rel
     // Lookup happens at Send, so edits to the selected hook after mount take effect.
     ui.settings.inputHooks[0].prompt = "Updated prompt";
     const pending = holdHook();
-    ui.click(ui.target.querySelector(".button-icon-send"));
+    await rerunHook(() => ui.click(ui.target.querySelector(".button-icon-send")));
     expect(io.runInputHook).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ id: "draft-hook", prompt: "Updated prompt" }),
         expect.objectContaining({
@@ -1233,7 +1241,7 @@ it("names the hook's run on the main Send, recreates the Draft from the card and
     ui.type("original main");
     ui.enter(ui.draft()!, "edited draft");
     pending = holdHook();
-    ui.click(cardAction(remakeDraft));
+    await rerunHook(() => ui.click(cardAction(remakeDraft)));
     expect(io.runInputHook).toHaveBeenCalledTimes(2);
     expect(io.runInputHook).toHaveBeenLastCalledWith(
         expect.objectContaining({ id: "draft-hook" }),
@@ -1258,6 +1266,81 @@ it("names the hook's run on the main Send, recreates the Draft from the card and
     expect(io.alertError).not.toHaveBeenCalled();
 });
 
+/** A composer over "original main" whose Draft hook just wrote "first draft"; its later runs write "second draft". */
+async function draftedComposer() {
+    const ui = await mountHookComposer();
+    ui.type("original main");
+    const pending = holdHook();
+    ui.sendKey();
+    pending.resolve("first draft");
+    await hookStopped(ui);
+    io.runInputHook.mockResolvedValue("second draft");
+    const cardAction = (label: string) => draftCard(ui).querySelector(`button[aria-label="${label}"]`);
+    return { ...ui, cardAction };
+}
+
+it.each(["main Send", "Recreate Draft", "Discard Draft"] as const)(
+    "asks before %s drops a Draft edited by hand and keeps it on no",
+    async (action) => {
+        const { remakeDraft, discardDraft, remakeDraftConfirm, discardDraftConfirm } = language.inputHooks;
+        const ui = await draftedComposer();
+        const discards = action === "Discard Draft";
+        const press = () =>
+            ui.click(
+                action === "main Send"
+                    ? ui.target.querySelector(".button-icon-send")
+                    : ui.cardAction(discards ? discardDraft : remakeDraft),
+            );
+        ui.enter(ui.draft()!, "first draft in my words");
+        press();
+        await vi.advanceTimersByTimeAsync(20);
+        flushSync();
+        expect(ui.boxes()).toEqual(["original main", "first draft in my words", ""]);
+        expect(io.runInputHook).toHaveBeenCalledTimes(1);
+        expect(io.confirm).toHaveBeenCalledExactlyOnceWith(discards ? discardDraftConfirm : remakeDraftConfirm);
+
+        io.confirm.mockResolvedValueOnce(true);
+        press();
+        const left = discards ? "" : "second draft";
+        await until(() => ui.draft()!.value === left);
+        expect(ui.boxes()).toEqual(["original main", left, ""]);
+        expect(io.confirm).toHaveBeenCalledTimes(2);
+        expect(io.createJob).not.toHaveBeenCalled();
+        expect(io.alertError).not.toHaveBeenCalled();
+    },
+);
+
+it("remakes and discards an untouched Draft at once, also after the screen was left and reopened", async () => {
+    const ui = await draftedComposer();
+    await ui.remount();
+    await until(() => ui.draft()?.value === "first draft");
+    ui.click(ui.cardAction(language.inputHooks.remakeDraft));
+    await until(() => ui.draft()!.value === "second draft");
+    ui.click(ui.cardAction(language.inputHooks.discardDraft));
+    expect(ui.boxes()).toEqual(["original main", "", ""]);
+    expect(io.confirm).not.toHaveBeenCalled();
+});
+
+it("asks about a Draft restored by a page reload and drops a yes given after the chat was switched", async () => {
+    const drafted = await draftedComposer();
+    drafted.hide();
+    await drive(drafted.journal.readComposer(a));
+    // The page no longer knows whether the hook or the user wrote this text.
+    const ui = await mountHookComposer({ reload: true });
+    await until(() => ui.draft()?.value === "first draft");
+    let answer!: (yes: boolean) => void;
+    io.confirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    ui.click(draftCard(ui).querySelector(`button[aria-label="${language.inputHooks.discardDraft}"]`));
+    expect(ui.draft()!.value).toBe("first draft");
+    selectChat("c", "b");
+    flushSync();
+    answer(true);
+    await drive(Promise.resolve());
+    selectChat("c", "a");
+    flushSync();
+    expect(ui.boxes()).toEqual(["original main", "first draft", ""]);
+});
+
 it.each(["empty", "failure", "abort"] as const)(
     "keeps both boxes on a hook %s and reports only the required alert",
     async (outcome) => {
@@ -1269,7 +1352,7 @@ it.each(["empty", "failure", "abort"] as const)(
         ui.enter(ui.translation()!, "existing translation");
         const files = await attachHookAudio(ui);
         const pending = holdHook();
-        ui.sendKey();
+        await rerunHook(() => ui.sendKey());
         if (outcome === "empty") pending.resolve(" \n ");
         if (outcome === "failure") pending.reject(new Error("hook provider failed"));
         if (outcome === "abort") {
@@ -1305,7 +1388,7 @@ it.each(["main", "draft", "chat"] as const)(
         ui.enter(ui.draft()!, "existing draft");
         for (const outcome of ["success", "failure"] as const) {
             const pending = holdHook();
-            ui.sendKey();
+            await rerunHook(() => ui.sendKey());
             if (changed === "chat") {
                 selectChat("c", "b");
                 flushSync();
@@ -1351,7 +1434,7 @@ it("refuses another Send, reroll and Send Draft while a hook runs", async () => 
     ui.type("original main");
     ui.enter(ui.draft()!, "existing draft");
     const pending = holdHook();
-    ui.sendKey();
+    await rerunHook(() => ui.sendKey());
     ui.sendKey();
     expect(ui.sendDraft().disabled).toBe(true);
     ui.sendKey(ui.draft()!);

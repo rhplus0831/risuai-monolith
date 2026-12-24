@@ -2910,6 +2910,8 @@ export const languageEnglish = {
         makeDraft: "Create Draft",
         remakeDraft: "Recreate Draft",
         discardDraft: "Discard Draft",
+        remakeDraftConfirm: "Recreate the Draft?\n\nThe current Draft text will be replaced. This cannot be undone.",
+        discardDraftConfirm: "Discard the Draft?\n\nThis cannot be undone.",
         runningDraft: "Running Draft hook…",
         btwPickerTitle: "Run BTW Hook",
         btwResult: "BTW Result",

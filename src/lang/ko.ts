@@ -2783,6 +2783,9 @@ export const languageKorean = {
         makeDraft: "초안 만들기",
         remakeDraft: "초안 다시 만들기",
         discardDraft: "초안 버리기",
+        remakeDraftConfirm:
+            "초안을 다시 만들까요?\n\n현재 초안 내용이 새 결과로 바뀝니다. 이 작업은 되돌릴 수 없습니다.",
+        discardDraftConfirm: "초안을 버릴까요?\n\n이 작업은 되돌릴 수 없습니다.",
         runningDraft: "초안 훅 실행 중…",
         btwPickerTitle: "BTW 훅 실행",
         btwResult: "BTW 결과",
