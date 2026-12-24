@@ -1037,6 +1037,72 @@ describe("HypaV3Modal's write fence", () => {
         expect(findChat(withData)?.hypaV3Data?.categories).toEqual([{ id: "dock", name: "Harbor" }, categories[1]]);
     });
 
+    describe("deleting a category", () => {
+        const categories = [
+            { id: "dock", name: "Dock" },
+            { id: "empty", name: "" },
+        ];
+        const sorted = () => ({
+            summaries: summaries().map((summary) => ({ ...summary, categoryId: "dock" })),
+            categories: categories.map((category) => ({ ...category })),
+        });
+        const stored = (ref: ChatRef) => {
+            const data = findChat(ref)?.hypaV3Data;
+            return { names: data?.categories?.map(({ name }) => name), of: data?.summaries.map((s) => s.categoryId) };
+        };
+        const untouched = { names: ["Dock", ""], of: ["dock", "dock"] };
+
+        /** Opens the manager and presses Delete on the category shown as `label`; the returned function answers. */
+        function pressDelete(label: string) {
+            const modal = open(withData);
+            buttonWithIcon(modal.target, "tag").click();
+            flushSync();
+            const manager = modal.target.querySelector("h2")!.parentElement!.parentElement!;
+            let answer!: (confirmed: boolean) => void;
+            mocks.alertConfirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+            const row = [...manager.querySelectorAll("div")].find(
+                (div) => div.querySelector(":scope > button")?.textContent?.trim() === label,
+            )!;
+            buttonWithIcon(row, "trash-2").click();
+            flushSync();
+            return async (confirmed: boolean) => {
+                answer(confirmed);
+                await tick();
+                flushSync();
+            };
+        }
+
+        it.each([
+            { answer: false, expected: untouched },
+            { answer: true, expected: { names: [""], of: [undefined, undefined] } },
+        ])("asks first, with its name and the number of its summaries (answer: $answer)", async (row) => {
+            setChatMeta(withData, { hypaV3Data: sorted() });
+            const answer = pressDelete("Dock (2)");
+            expect(stored(withData)).toEqual(untouched);
+            expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Dock[^]*2/));
+            await answer(row.answer);
+            expect(stored(withData)).toEqual(row.expected);
+        });
+
+        it("deletes a category without a name and without summaries at once", () => {
+            setChatMeta(withData, { hypaV3Data: sorted() });
+            pressDelete("(0)");
+            expect(mocks.alertConfirm).not.toHaveBeenCalled();
+            expect(stored(withData)).toEqual({ names: ["Dock"], of: ["dock", "dock"] });
+        });
+
+        it("leaves another chat alone that holds the same category and was selected during the question", async () => {
+            setChatMeta(withData, { hypaV3Data: sorted() });
+            setChatMeta(withoutData, { hypaV3Data: sorted() });
+            const answer = pressDelete("Dock (2)");
+            selectChat(withoutData.chaId, withoutData.chatId);
+            flushSync();
+            await answer(true);
+            expect(stored(withData)).toEqual(untouched);
+            expect(stored(withoutData)).toEqual(untouched);
+        });
+    });
+
     it("writes an edit through the chat module and preserves existing legacy selections", () => {
         setChatMeta(withData, { hypaV3Data: { summaries: summaries(), lastSelectedSummaries: [1] } });
         chatWork.mockClear();

@@ -3228,6 +3228,10 @@ export const languageEnglish = {
         categoryName: "Category name",
         noCategoriesYet: "No categories yet.",
         addNewCategoryHint: "Click the + button above to add one.",
+        deleteCategoryConfirm: (name: string, count: number) =>
+            count === 0
+                ? `Delete the category “${name}”?`
+                : `Delete the category “${name}”?\n\nIts ${count === 1 ? "summary becomes" : `${count} summaries become`} unclassified. This cannot be undone.`,
     },
     hypaV3Progress: {
         gapQuestion: (tokens: number, calls: number) =>

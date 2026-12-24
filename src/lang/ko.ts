@@ -3094,6 +3094,10 @@ export const languageKorean = {
         categoryName: "카테고리 이름",
         noCategoriesYet: "등록된 카테고리가 없습니다.",
         addNewCategoryHint: "위의 + 버튼을 눌러 카테고리를 추가해 보세요.",
+        deleteCategoryConfirm: (name: string, count: number) =>
+            count === 0
+                ? `“${name}” 카테고리를 삭제할까요?`
+                : `“${name}” 카테고리를 삭제할까요?\n\n이 카테고리의 요약본 ${count}개가 미분류로 바뀌며, 되돌릴 수 없습니다.`,
     },
     hypaV3Progress: {
         gapQuestion: (tokens: number, calls: number) =>

@@ -2,13 +2,16 @@
     import type { SerializableHypaV3Data } from "src/ts/process/memory/hypav3";
     import { PlusIcon, XIcon, SquarePenIcon, Trash2Icon, CheckIcon } from "@lucide/svelte";
     import { language } from "src/lang";
+    import { alertConfirm } from "src/ts/alert";
+    import { currentChatRef } from "src/ts/storage/chatStore.svelte";
     import type { Category, CategoryManagerState, SearchState, FilterState } from "./types";
     import { createCategoryId } from "./utils";
 
     /**
      * The category manager: adds, renames, and deletes the copy's `categories` (the modal saves the
-     * copy). Deleting a category moves its summaries to unclassified and resets a filter that named
-     * it; the unclassified category (id `""`) is never deleted.
+     * copy). Deleting a category asks first unless it has neither a name nor summaries. It moves its
+     * summaries to unclassified and resets a filter that named it; the unclassified category (id `""`)
+     * is never deleted.
      */
 
     interface Props {
@@ -89,8 +92,18 @@
         hypaV3Data.categories = (hypaV3Data.categories || []).map((c) => (c.id === id ? { ...c, name } : c));
     }
 
-    function deleteCategory(id: string) {
+    async function deleteCategory({ id, name }: Category) {
         if (id === "") return;
+
+        const count = hypaV3Data.summaries.filter((summary) => summary.categoryId === id).length;
+        if (name || count > 0) {
+            const ref = currentChatRef();
+            if (!(await alertConfirm(language.hypaV3Modal.deleteCategoryConfirm(name, count)))) return;
+            // The copy can be another chat's by now, and a branched chat holds the same category ids.
+            const current = currentChatRef();
+            if (current?.chaId !== ref?.chaId || current?.chatId !== ref?.chatId) return;
+            if (!hypaV3Data.categories?.some((category) => category.id === id)) return;
+        }
 
         for (const summary of hypaV3Data.summaries) {
             if (summary.categoryId === id) {
@@ -211,7 +224,7 @@
                                 <button
                                     disabled={readOnly}
                                     class="disabled:opacity-50 disabled:cursor-not-allowed p-1.5 text-red-400 hover:text-red-300 transition-colors"
-                                    onclick={() => deleteCategory(category.id)}
+                                    onclick={() => deleteCategory(category)}
                                 >
                                     <Trash2Icon class="w-4 h-4" />
                                 </button>
