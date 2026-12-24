@@ -218,7 +218,8 @@ export function backupRefusedNote(refused: string[], intro = language.backupRefu
 }
 
 /**
- * Discarded/refused flush warnings precede missing assets, or accompany success when none are missing.
+ * Discarded/refused flush warnings and the note that the file has no API keys precede missing assets, or
+ * accompany success when none are missing.
  * A discarded edit was replaced by another writer's server copy; a key absent from the inventory is
  * "Unknown Asset". `src/ts/alert.ts` keeps reload notices in a separate store.
  */
@@ -229,14 +230,18 @@ function reportMissing(
     discarded: string[],
     refused: string[],
 ) {
-    const saveNote = [discarded.length > 0 ? language.backupDiscardedChanges : "", backupRefusedNote(refused)]
+    const saveNote = [
+        discarded.length > 0 ? language.backupDiscardedChanges : "",
+        backupRefusedNote(refused),
+        language.backupNoKeys,
+    ]
         .filter(Boolean)
         .join("\n\n");
     if (missing.length === 0) {
-        alertNormal(saveNote ? `Success\n\n${saveNote}` : "Success");
+        alertNormal(`Success\n\n${saveNote}`);
         return;
     }
-    let message = saveNote ? `${saveNote}\n\n${intro}` : intro;
+    let message = `${saveNote}\n\n${intro}`;
     for (const key of missing) {
         const assetInfo = assetMap.get(key);
         if (assetInfo) {
@@ -527,7 +532,7 @@ export function LoadLocalBackup() {
             }
             alertStore.set({
                 type: "wait",
-                msg: "Success, Refreshing your app.",
+                msg: `Success, Refreshing your app.\n\n${language.backupKeysCleared}`,
             });
             location.reload();
         };

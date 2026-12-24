@@ -12,13 +12,17 @@
     import { openSetting } from "src/ts/setting/settingJump.svelte";
     import type { SettingHit } from "src/ts/setting/searchIndex";
     import { STORAGE_SETTINGS_MENU } from "src/ts/settingsMenu";
+
+    /** Not for the RisuAI-compatible backup, which can hold the API keys and asks about them itself. */
+    const confirmLocalBackup = () =>
+        alertConfirm([language.backupConfirm, language.backupNoKeys, language.backupKeepPrivate].join("\n\n"));
 </script>
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.backups}</h2>
 
 <Button
     onclick={async () => {
-        if (await alertConfirm(language.backupConfirm)) {
+        if (await confirmLocalBackup()) {
             SaveLocalBackup();
         }
     }}
@@ -29,7 +33,7 @@
 
 <Button
     onclick={async () => {
-        if (await alertConfirm(language.backupConfirm)) {
+        if (await confirmLocalBackup()) {
             SavePartialLocalBackup();
         }
     }}
@@ -51,7 +55,10 @@
 
 <Button
     onclick={async () => {
-        if ((await alertConfirm(language.backupLoadConfirm)) && (await alertConfirm(language.backupLoadConfirm2))) {
+        if (
+            (await alertConfirm(`${language.backupLoadConfirm}\n\n${language.backupNoKeys}`)) &&
+            (await alertConfirm(language.backupLoadConfirm2))
+        ) {
             LoadLocalBackup();
         }
     }}

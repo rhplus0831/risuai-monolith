@@ -95,6 +95,7 @@ vi.mock("src/lang", () => ({
         partialBackupFirstConfirm: "first?",
         partialBackupImagesMissing: "Missing images",
         partialBackupSecondConfirm: "second?",
+        backupNoKeys: "no API keys in the file",
         imageGeneration: "Image Generation",
         upstreamImport: { roles: { imageReference: "Reference Image" } },
     },
@@ -216,7 +217,7 @@ describe("SavePartialLocalBackup over the real export route", () => {
         });
         expect(records.map((record) => record.name)).toEqual(["manifest.json", "resources.sqlite", "assets/new.png"]);
         expect(archivedImage(bytes)).toBe("assets/new.png");
-        expect(mocks.alerts.alertNormal).toHaveBeenCalledWith("Success");
+        expect(mocks.alerts.alertNormal).toHaveBeenCalledWith("Success\n\nno API keys in the file");
         expect(mocks.alerts.alertMd).not.toHaveBeenCalled();
     });
 

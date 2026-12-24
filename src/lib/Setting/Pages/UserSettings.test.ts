@@ -81,3 +81,39 @@ it("opens Storage's snapshots section from Backups without confirming or restori
     expect(alertConfirm).not.toHaveBeenCalled();
     expect(restoreBackup).not.toHaveBeenCalled();
 });
+
+/** Presses the page's button with this label, and returns the question it asks first. */
+async function questionOf(label: string): Promise<string> {
+    mounted = mount(UserSettings, { target });
+    flushSync();
+    const button = [...target.querySelectorAll("button")].find((element) => element.textContent?.trim() === label);
+    expect(button, label).toBeDefined();
+    button!.click();
+    await tick();
+    expect(alertConfirm).toHaveBeenCalledTimes(1);
+    return vi.mocked(alertConfirm).mock.calls[0][0];
+}
+
+it.each([
+    ["saving", language.saveBackupLocal],
+    ["saving a partial one", language.savePartialLocalBackup],
+    ["loading", language.loadBackupLocal],
+])(
+    "says before %s that a local backup has no API keys and that loading it clears the server's",
+    async (_action, label) => {
+        const question = await questionOf(label);
+        expect(question).toMatch(/has no API keys/);
+        expect(question).toMatch(/clears the API keys on the server/);
+    },
+);
+
+it.each([language.saveBackupLocal, language.savePartialLocalBackup])(
+    "%s: says that other parts of the file can still hold keys",
+    async (label) => {
+        expect(await questionOf(label)).toMatch(/can still hold keys, such as .*plugin settings and data/);
+    },
+);
+
+it("does not call a RisuAI-compatible backup key-free, since it can hold the keys", async () => {
+    expect(await questionOf(language.upstreamExport.button)).not.toMatch(/API keys/);
+});

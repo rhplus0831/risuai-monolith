@@ -82,6 +82,8 @@ vi.mock("src/lang", () => ({
         partialBackupFirstConfirm: "first?",
         partialBackupImagesMissing: "Missing images",
         partialBackupSecondConfirm: "second?",
+        backupNoKeys: "no API keys in the file",
+        backupKeysCleared: "the server's API keys were cleared",
         backupDiscardedChanges: "changes replaced",
         backupRefusedChanges: "Refused local changes were left out of the backup.",
         uploadRefusedByProxy: "a proxy refused the file's size",
@@ -480,7 +482,7 @@ describe("SaveLocalBackup", () => {
         expect(writer.close).toHaveBeenCalledTimes(1);
         expect(writer.abort).not.toHaveBeenCalled();
         expect(stream.cancelled).not.toHaveBeenCalled();
-        expect(alerts.alertNormal).toHaveBeenCalledWith("Success");
+        expect(alerts.alertNormal).toHaveBeenCalledWith("Success\n\nno API keys in the file");
         expect(alerts.alertError).not.toHaveBeenCalled();
     });
 
@@ -553,7 +555,7 @@ describe("SaveLocalBackup", () => {
         ).response;
         await SaveLocalBackup();
         expect(alerts.alertNormal).toHaveBeenCalledTimes(1);
-        expect(alerts.alertNormal).toHaveBeenCalledWith("Success\n\nchanges replaced");
+        expect(alerts.alertNormal).toHaveBeenCalledWith("Success\n\nchanges replaced\n\nno API keys in the file");
         expect(alerts.alertError).not.toHaveBeenCalled();
     });
 
@@ -563,7 +565,7 @@ describe("SaveLocalBackup", () => {
         await SaveLocalBackup();
         expect(alerts.alertNormal).not.toHaveBeenCalled();
         const report = alerts.alertMd.mock.calls[0][0] as string;
-        expect(report.startsWith("changes replaced\n\nBackup Successful")).toBe(true);
+        expect(report.startsWith("changes replaced\n\nno API keys in the file\n\nBackup Successful")).toBe(true);
         expect(report).toContain("**happy** (from *Alice*)");
     });
 
@@ -942,7 +944,7 @@ describe("SavePartialLocalBackup", () => {
         flush.mockResolvedValueOnce({ discarded: ["characters/alice"], refused: [] });
         exportResponse.current = streamed(archive({ partial: true, assets: ["assets/alice.png"] }), 32).response;
         await SavePartialLocalBackup();
-        expect(alerts.alertNormal).toHaveBeenCalledWith("Success\n\nchanges replaced");
+        expect(alerts.alertNormal).toHaveBeenCalledWith("Success\n\nchanges replaced\n\nno API keys in the file");
         expect(alerts.alertMd).not.toHaveBeenCalled();
     });
 
@@ -1028,7 +1030,10 @@ describe("LoadLocalBackup", () => {
         expect(new Uint8Array(await new Response(requests[0].init.body as Blob).arrayBuffer())).toEqual(
             new Uint8Array(await file.arrayBuffer()),
         );
-        expect(alerts.alertStore.set).toHaveBeenCalledWith({ type: "wait", msg: "Success, Refreshing your app." });
+        expect(alerts.alertStore.set).toHaveBeenCalledWith({
+            type: "wait",
+            msg: "Success, Refreshing your app.\n\nthe server's API keys were cleared",
+        });
         expect((location as any).reload).toHaveBeenCalled();
         expect(alerts.alertError).not.toHaveBeenCalled();
         expect(alerts.alertUpstreamImportReport).not.toHaveBeenCalled();
