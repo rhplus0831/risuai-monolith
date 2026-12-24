@@ -729,6 +729,7 @@
     const importTriggers = () => {
         const owner = popupEditorContext;
         const list = recordValueIdentity(value);
+        const isGone = () => destroyed || !Object.is(owner, popupEditorContext) || list !== recordValueIdentity(value);
         const input = document.createElement("input");
         input.type = "file";
         input.accept = ".json";
@@ -738,7 +739,7 @@
 
             try {
                 const text = await file.text();
-                if (destroyed || !Object.is(owner, popupEditorContext) || list !== recordValueIdentity(value)) return;
+                if (isGone()) return;
                 const importedTriggers = JSON.parse(text);
 
                 if (
@@ -760,13 +761,17 @@
                     return;
                 }
 
+                // The access belongs to the list, so every trigger added to it gets the same.
+                if (lowLevelAble && importedTriggers.length > 0) {
+                    const confirmed = await alertConfirm(language.triggerImportLowLevelWarning);
+                    if (!confirmed || isGone()) return;
+                }
+
                 for (const trigger of importedTriggers) {
                     value.push(trigger);
                 }
             } catch {
-                if (!destroyed && Object.is(owner, popupEditorContext) && list === recordValueIdentity(value)) {
-                    alertError(language.errors.noData);
-                }
+                if (!isGone()) alertError(language.errors.noData);
             }
         };
 

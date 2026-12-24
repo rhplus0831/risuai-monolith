@@ -2717,6 +2717,8 @@ export const languageKorean = {
         "이 작업은 되돌릴 수 없습니다.",
     triggerElseRemoveConfirm: (count: number) =>
         `Else(아닐 경우) 부분을 빼고 저장할까요?\n\n그 안에 있는 효과 ${count}개가 삭제됩니다.\n\n이 작업은 되돌릴 수 없습니다.`,
+    triggerImportLowLevelWarning:
+        "이 트리거 목록에는 AI 모델 호출과 저장소에 직접 접근하는 저수준 접근(Low Level Access) 권한이 있습니다. 파일에서 가져온 트리거도 이 권한을 함께 얻게 됩니다.\n\n그래도 가져올까요?",
     triggerLegacyUnsupported:
         "이 트리거 목록은 더 이상 지원되지 않는 구버전(V1) 형식이며 실행 시 무시됩니다. V2 또는 Lua로 전환하면 새 목록으로 대체됩니다.",
     codeMode: "코드",

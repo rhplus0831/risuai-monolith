@@ -219,7 +219,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - Keep the editor and runtime on `displayAllowList` and `requestAllowList` from `shared/triggers.ts`. See
   `checkSupported` and `effectRunsIn`.
 - Enforce low-level access in the UI and at runtime. Derive `trigger.lowLevelAccess` from the owning character or
-  module. Lua edit hooks always run with `lowLevelAccess:false`. For Lua `request`, `declareBuiltins` returns `nil`
+  module. Adding triggers from outside to an owner with that access asks first: `applyModule`, and the V2 editor's file
+  import. Lua edit hooks always run with `lowLevelAccess:false`. For Lua `request`, `declareBuiltins` returns `nil`
   without a grant, before the worker pool calls `serverLuaRequest`.
 - `v2Command` must pass the initiating trigger's grant and nesting depth to the server's `processMultiCommand`. Without
   the owner's grant, `/speak` preserves the pipe and skips provider work. Later commands still run.

@@ -2851,6 +2851,8 @@ export const languageEnglish = {
         "This cannot be undone.",
     triggerElseRemoveConfirm: (count: number) =>
         `Save without Else?\n\n${count === 1 ? "The 1 effect" : `The ${count} effects`} in it will be deleted.\n\nThis cannot be undone.`,
+    triggerImportLowLevelWarning:
+        "This trigger list has Low Level Access. The triggers in this file will get it too, allowing direct AI model calls and storage access.\n\nImport them anyway?",
     triggerLegacyUnsupported:
         "This trigger list uses a legacy format that is no longer supported, and its legacy effects are ignored. Switching to V2 or Lua replaces this list.",
     codeMode: "Code",

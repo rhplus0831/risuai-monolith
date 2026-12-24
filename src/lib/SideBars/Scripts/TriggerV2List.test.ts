@@ -29,6 +29,7 @@ afterEach(async () => {
     instance = null;
     target.remove();
     for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
+    vi.mocked(alertConfirm).mockReset();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
@@ -39,6 +40,7 @@ function click(node: HTMLButtonElement) {
     flushSync();
 }
 
+type EditorProps = { value: triggerscript[]; popupEditorContext?: unknown; lowLevelAble?: boolean };
 function openTriggerEditor(...triggers: triggerscript[]) {
     vi.useFakeTimers();
     installFlatDatabase({ characters: [] });
@@ -48,9 +50,7 @@ function openTriggerEditor(...triggers: triggerscript[]) {
         conditions: [],
         effect: [{ type: "v2Header", code: "", indent: 0 }],
     };
-    const props = reactiveProps<{ value: triggerscript[]; popupEditorContext?: unknown }>({
-        value: [header, ...triggers],
-    });
+    const props = reactiveProps<EditorProps>({ value: [header, ...triggers] });
     target = document.createElement("div");
     document.body.append(target);
     instance = mount(TriggerV2List, { target, props });
@@ -78,7 +78,7 @@ const inputWith = (value: string) =>
 
 /** Runs `act`, then lets it finish after an answer that is already given. */
 async function settled(act: () => unknown) {
-    act();
+    await act();
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
 }
@@ -150,6 +150,52 @@ it("loads well-formed effects, keeps unknown names, and preserves the closing ro
     const rows = document.querySelectorAll<HTMLButtonElement>("button.text-purple-500");
     expect(rows[1].textContent).toContain("futureEffect");
     expect(rows[2].querySelector("div")!.style.marginLeft).toBe("1rem");
+});
+
+describe("a trigger file for a list with Low Level Access", () => {
+    const lua = { comment: "Lua", type: "start", conditions: [], effect: [{ type: "triggerlua", code: "" }] };
+    const existing = noteTrigger("Existing");
+    function openWithAccess() {
+        const props = openTriggerEditor(existing);
+        props.lowLevelAble = true;
+        flushSync();
+        return props;
+    }
+
+    it("gives its triggers that access only after a yes", async () => {
+        const props = openWithAccess();
+        await settled(() => uploadTriggers([lua, lua]));
+        expect.soft(props.value.slice(1)).toEqual([existing]);
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.triggerImportLowLevelWarning);
+
+        await confirmed(() => uploadTriggers([lua, lua]));
+        expect(props.value.slice(1)).toEqual([existing, lua, lua]);
+    });
+
+    it("needs no question when it is empty or the list has no such access", async () => {
+        const props = openWithAccess();
+        await settled(() => uploadTriggers([]));
+        props.lowLevelAble = false;
+        flushSync();
+        await settled(() => uploadTriggers([lua]));
+        expect(alertConfirm).not.toHaveBeenCalled();
+        expect(props.value.slice(1)).toEqual([existing, lua]);
+    });
+
+    it.each<[string, (props: EditorProps) => unknown]>([
+        ["another device replaced the list", (props) => (props.value = received(existing))],
+        ["another character is shown", (props) => (props.popupEditorContext = "other")],
+        ["the editor is gone", () => unmount(instance!).then(() => (instance = null))],
+    ])("is left out when %s before the answer", async (_, change) => {
+        const props = openWithAccess();
+        vi.mocked(alertConfirm).mockImplementationOnce(async () => {
+            await change(props);
+            return true;
+        });
+        await settled(() => uploadTriggers([lua]));
+        expect(alertConfirm).toHaveBeenCalledOnce();
+        expect(props.value.slice(1)).toEqual([existing]);
+    });
 });
 
 it("uses zero spacing for a stored closing row with a malformed indent without rewriting it", () => {
