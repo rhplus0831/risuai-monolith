@@ -1981,7 +1981,7 @@ export const languageEnglish = {
         },
         examples: "e.g.",
         warning:
-            "Restoring replaces all server data (characters, chats, presets, personas, modules, and settings). Active replies on all devices stop, and open tabs reload.\n\nA safety snapshot is taken first, so you can undo this from Storage > Snapshots.",
+            "Restoring replaces all server data (characters, chats, presets, personas, modules, and settings). Active replies on all devices stop, and open tabs reload.\n\nA safety snapshot is taken first, so you can undo this from Storage > Snapshots. It is deleted after 20 newer snapshots. Pin it there to keep it.",
         restore: "Restore",
         cancel: "Cancel",
         phases: {

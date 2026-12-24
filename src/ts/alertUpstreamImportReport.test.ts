@@ -1,3 +1,4 @@
+import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpstreamImportReport } from "../../shared/upstreamBackup.ts";
@@ -9,7 +10,10 @@ import { createAlertQueue, type AlertQueue } from "./alertQueue";
 // confirmation opened meanwhile waits its turn instead of answering it. The real module over the real
 // alert queue, a fresh one per test so a dialog one test leaves open never reaches the next.
 
-const { alertStore } = vi.hoisted(() => ({ alertStore: { current: null as unknown as AlertQueue } }));
+const { alertStore, language } = vi.hoisted(() => ({
+    alertStore: { current: null as unknown as AlertQueue },
+    language: { errors: {} } as { errors: object; upstreamImport?: unknown },
+}));
 
 vi.mock("./stores.svelte", async () =>
     (await import("src/ts/tests/storesMock")).createStoresMock({
@@ -17,8 +21,11 @@ vi.mock("./stores.svelte", async () =>
     }),
 );
 vi.mock("./storage/database.svelte", () => ({ getDatabase: () => ({}) }));
-vi.mock("../lang", () => ({ language: { errors: {} } }));
+vi.mock("../lang", () => ({ language }));
 
+import UpstreamImportReportDialog from "src/lib/Setting/Pages/UpstreamImportReport.svelte";
+import { languageEnglish } from "../lang/en";
+import { languageKorean } from "../lang/ko";
 import { alertConfirm, alertUpstreamImportReport, upstreamImportReportStore } from "./alert";
 
 const report: UpstreamImportReport = {
@@ -91,6 +98,27 @@ describe("alertUpstreamImportReport", () => {
         alertStore.current.set({ type: "none", msg: "yes" });
         expect(await answered(other)).toBe(true);
     });
+
+    it.each([
+        ["English", languageEnglish],
+        ["Korean", languageKorean],
+    ])(
+        "says in %s when the safety snapshot is deleted, and names the page and the button that keep it",
+        (_name, lang) => {
+            language.upstreamImport = lang.upstreamImport;
+            void alertUpstreamImportReport(report);
+            const target = document.createElement("div");
+            const dialog = mount(UpstreamImportReportDialog, { target });
+            flushSync();
+            const shown = target.textContent;
+            void unmount(dialog);
+
+            expect(shown).toContain(`${lang.storagePage.navLabel} > ${lang.storagePage.snapshots.title}`);
+            // The server keeps the newest 20 snapshots that are not pinned (`server/src/data/snapshots.ts`).
+            expect(shown).toMatch(/\b20\b/);
+            expect(shown).toContain(lang.storage.pin);
+        },
+    );
 
     it("resolves false when the dialog is cancelled before it is answered", async () => {
         const pending = alertUpstreamImportReport(report);

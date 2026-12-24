@@ -158,6 +158,22 @@ describe("snapshot files", () => {
         expect(manager.list().map((s) => s.id)).toEqual([ids[3], ids[2]]);
     });
 
+    it("deletes an unpinned snapshot after 20 newer ones, as the restore warning in `src/lang` says", async () => {
+        const { manager, backups } = setup();
+        // Files stand in for the first 19 snapshots, since taking one is real disk work.
+        const ids = Array.from({ length: 19 }, (_, i) => `resources-20261020T${120_000_000 + i}Z-00000000`);
+        for (const id of ids) writeFileSync(path.join(backups, `${id}.sqlite`), "");
+        const kept = () => manager.list().some(({ id }) => id === ids[0]);
+
+        vi.setSystemTime(Date.UTC(2026, 9, 21));
+        await manager.snapshotNow();
+        expect(kept()).toBe(true);
+        vi.setSystemTime(Date.UTC(2026, 9, 22));
+        await manager.snapshotNow();
+        expect(kept()).toBe(false);
+        expect(manager.list()).toHaveLength(20);
+    });
+
     it("never prunes the snapshot just taken when the clock jumps backward or keep is zero", async () => {
         const { manager, backups } = setup({ keep: 2 });
         vi.setSystemTime(Date.UTC(2030, 0, 2));
