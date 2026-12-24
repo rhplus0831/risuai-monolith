@@ -686,11 +686,24 @@ async function translateMain(
         throw markTransient(new Error("Google Translate returned an unexpected response"), arg.signal);
     }
 
-    const result = translations
-        .join("")
-        .replace(/\* ([^*]+)\*/g, "*$1*")
-        .replace(/\*([^*]+) \*/g, "*$1*");
-    return result;
+    return closeUpAsterisks(translations.join(""));
+}
+
+/**
+ * Google can put spaces inside a pair of asterisks, and Markdown then no longer reads it as emphasis. Takes them
+ * out of pairs that open after a space and close before one or punctuation, within one paragraph or list item.
+ * An asterisk with a space at a line start is a list item when the others after it pair up without it.
+ */
+function closeUpAsterisks(text: string): string {
+    return text
+        .split(/^(?=[ \t>]*(?:\* |$))/m)
+        .map((part) => {
+            const paired = (part.match(/\*+/g)?.length ?? 0) % 2 === 0;
+            const bullet = paired ? "" : (/^[ \t>]*\* /.exec(part)?.[0] ?? "");
+            const pair = /(^|\s)(\*{1,3}) *([^*\s](?:[^*]*[^*\s])?) *\2(?![^\s\p{P}\p{S}]|\*)/gmu;
+            return bullet + part.slice(bullet.length).replace(pair, "$1$2$3$2");
+        })
+        .join("");
 }
 
 /** TTS's English-to-Japanese adapter; bypasses the pair cache and forwards cancellation to `runTranslator`. */
