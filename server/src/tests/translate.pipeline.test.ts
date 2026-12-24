@@ -396,6 +396,24 @@ describe("createTranslationRunner over a fake request layer", () => {
         await until(() => runner.workingCount() === 0);
     });
 
+    it("translates a reply around its own reasoning blocks: they stay out of the requests and as they are in the stored text", async () => {
+        const { runner } = build();
+        const reasoning = "<Thoughts>\nplan\n\nmore plan\n</Thoughts>";
+        chatBatch([{ op: "append", messages: [m("x", `${reasoning}\n\nHello`, "char")], anchor: { end: true } }]);
+        // The model gives back everything it was sent, tags included, after reasoning of its own.
+        fake.answer = async (spec) => ({
+            type: "success",
+            result: `<think>mine</think>\n${spec.arg.formated.at(-1)!.content}`.replace("Hello", "안녕"),
+        });
+        expect(await runner.translate(req("x"))).toMatchObject({
+            ok: true,
+            outcome: "applied",
+            translation: { text: `${reasoning}\n\n안녕` },
+        });
+        expect(message("x").translation?.text).toBe(`${reasoning}\n\n안녕`);
+        expect(calls.map((call) => call.arg.formated.at(-1)?.content)).toEqual(["Hello"]);
+    });
+
     // A preset on Exclude Chain-of-Thought strips the reasoning blocks from the whole source once,
     // before the As-Is run or the line cut, and from each history entry's source and fresh
     // translation after the freshness check; a source left blank stores an empty translation without
@@ -446,17 +464,26 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(message("x").translation?.text).toBe("o2\n\no4\n\n\n{{img::pic}}\no6");
         expect(runner.workingCount()).toBe(0);
 
-        // The flag is read from the stored preset: without it the same source goes as it is.
+        // The flag is read from the stored preset: without it the source's blocks stay in the stored text,
+        // and the text around them is sent.
         patch("translatorPresets", {
             items: [createTranslatorPreset("Ex", { id: "ex", steps: EX_STEPS })],
             selectedId: "ex",
         });
         calls.length = 0;
-        expect(await runner.translate(req("x", { force: true }))).toMatchObject({ ok: true, outcome: "applied" });
+        fake.answer = async () => ({
+            type: "success",
+            result: calls.length === 1 ? marked(["d1", "d2", "d3", "d4"]) : marked(["o1", "o2", "o3", "o4"]),
+        });
+        expect(await runner.translate(req("x", { force: true }))).toMatchObject({
+            ok: true,
+            outcome: "applied",
+            translation: {
+                text: "o1<think>x</think>o2\n<Thoughts>\nhidden\n\n{{img::h}}\n</Thoughts>\no3\n\n\n{{img::pic}}\no4",
+            },
+        });
         expect(contents()).toHaveLength(2);
-        expect(contents()[0]).toBe(
-            `A ${marked([`${NONIDEM}\n<Thoughts>\nhidden`, "</Thoughts>\nfirst\nsecond", "third"])}`,
-        );
+        expect(contents()[0]).toBe(`A ${marked(["<thi", "nk>secret</think>visible", "first\nsecond", "third"])}`);
     });
 
     it("with Send Text As-Is sends the stripped source whole and trimmed in one run and stores the reply as it is; a source without an opening tag goes as it is", async () => {

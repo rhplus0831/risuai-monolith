@@ -120,9 +120,10 @@ language see [settings-i18n](settings-i18n.md).
   `fillTranslatorSlots`, `translatorHistorySlotCounts`, `buildTranslatorStepMessages`, `parseTranslatorChatML`,
   `stripTranslatorReasoning`, `translatorPipelineSignature`, `runTranslatorPipeline`, `isProtectedTranslationLine`,
   `translateProtectingLines`.
-- The server runner and `runTranslator` batch LLM chunks around protected lines unless Send Text As-Is is on. See
-  `translateProtectingLines` for bounds and per-chunk fallback on bad or blank frames. The LLM branch of `translateHTML`
-  always takes the whole input. Send Text As-Is bypasses its style placeholders.
+- The server runner and `runTranslator` batch LLM chunks around protected lines and the source's own reasoning blocks,
+  which stay in the result as they are, unless Send Text As-Is is on. See `translateProtectingLines` for bounds and
+  per-chunk fallback on bad or blank frames. The LLM branch of `translateHTML` always takes the whole input. Send Text
+  As-Is bypasses its style placeholders.
 - `shared/translation/historySlots.ts`: bounded source/translation history; `translatorHistoryCount`,
   `translatorHistoryMaxTokens`, `collectTranslatorHistory`, `translatorHistoryBlock`, `buildTranslatorHistory`. See
   [Coupling](#coupling) for the history consumers.

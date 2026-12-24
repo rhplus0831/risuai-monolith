@@ -406,6 +406,33 @@ describe("translateProtectingLines", () => {
         expect(never).not.toHaveBeenCalled();
     });
 
+    it("keeps the text's own reasoning blocks and the whitespace around them out of the requests, wherever they stand", async () => {
+        upper.mockClear();
+        const blocks = [
+            "<Thoughts>\nplan <think>x</think>\n\n{{img::x}}\nmore\n</Thoughts>\n\n",
+            " <THINK a='b'>y</think>  ",
+            "\n<think>end</think>",
+        ];
+        await expect(
+            translateProtectingLines(`${blocks[0]}first${blocks[1]}second\n\nthird${blocks[2]}`, upper),
+        ).resolves.toBe(`${blocks[0]}FIRST${blocks[1]}SECOND\n\nTHIRD${blocks[2]}`);
+        expect(upper.mock.calls).toEqual([[marked(["first", "second", "third"])]]);
+
+        upper.mockClear();
+        await expect(translateProtectingLines(blocks[0], upper)).resolves.toBe(blocks[0].trim());
+        expect(upper).not.toHaveBeenCalled();
+    });
+
+    it("translates the text after a reasoning tag that is never closed", async () => {
+        await expect(translateProtectingLines("<think>cut off\n\nHello", upper)).resolves.toBe(
+            "<think>CUT OFF\n\nHELLO",
+        );
+        // The tag the reasoning only mentions leaves the block's own one open.
+        await expect(
+            translateProtectingLines("<Thoughts>use <Thoughts> here</Thoughts>\n\nHello", upper),
+        ).resolves.toBe("<Thoughts>USE <Thoughts> here</Thoughts>\n\nHELLO");
+    });
+
     it("treats only an exactly empty line as a separator: a whitespace-only line and a CRLF blank line stay inside their chunk", async () => {
         upper.mockClear();
         await expect(translateProtectingLines("a\n \nb", upper)).resolves.toBe("A\n \nB");

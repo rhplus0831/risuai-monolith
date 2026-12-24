@@ -368,7 +368,9 @@ export async function runTranslator(
         if (cached !== null) return cached;
     }
 
-    const translateLines = llm ? translateProtectingLines : translateUnbatchedLines;
+    const translateLines: typeof translateUnbatchedLines = llm
+        ? (lines, translateChunk) => translateProtectingLines(lines, translateChunk, undefined, excludeThoughts)
+        : translateUnbatchedLines;
     const stopped = Symbol("stopped");
     let batched = false;
     try {

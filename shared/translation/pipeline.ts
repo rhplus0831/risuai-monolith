@@ -244,6 +244,29 @@ export function stripTranslatorReasoning(text: string): string {
 }
 
 /**
+ * Where `text` holds reasoning of its own: its outermost complete `<Thoughts>` and `<think>` blocks, with the
+ * tags paired as the message row pairs them (`parseThoughtsAndTools` in `src/ts/parser/parser.svelte.ts`), and
+ * the tag alone where a block is never closed, so the text after it is still translated.
+ */
+function reasoningSpans(text: string): { start: number; end: number }[] {
+    const opened: { start: number; end: number }[] = [];
+    const blocks: { start: number; end: number }[] = [];
+    for (const match of text.matchAll(REASONING_TAG_PATTERN)) {
+        if (!match[0].endsWith(">")) break;
+        const end = match.index + match[0].length;
+        if (match[1] !== "/") {
+            opened.push({ start: match.index, end });
+            continue;
+        }
+        const opening = opened.pop();
+        if (!opening) continue;
+        while (blocks.length && blocks[blocks.length - 1].start > opening.start) blocks.pop();
+        blocks.push({ start: opening.start, end });
+    }
+    return [...blocks, ...opened].sort((a, b) => a.start - b.start);
+}
+
+/**
  * Whether a source line is kept out of translation when a preset does not send its text as is
  * (`translateProtectingLines`): an exactly empty line, or an asset line (`{{img`, `{{raw`, `{{video` at
  * its start, or `{{audio` … `}}` as the whole line). Case-sensitive, as the tab's `runTranslator`.
@@ -266,6 +289,10 @@ export function isProtectedTranslationLine(line: string): boolean {
  * each one is followed by an empty chunk, so the parts joined with `\n` put an extra blank line
  * between two protected lines in a row (`{{img::a}}\n{{img::b}}` gets one, three newlines become
  * four). A blank or whitespace-only chunk is kept without a call. The whole result is trimmed.
+ * The text's own reasoning (`reasoningSpans`) is kept as it is too, with the whitespace around it:
+ * when a model gives its tags back, the strip of the model's reasoning would take the chunk with it.
+ * `stripped`: the caller removed the reasoning already (Exclude Chain-of-Thought), and that is done
+ * once, so whatever still looks like it is text.
  * Bounded groups use indexed anchors to share a request. Invalid framing falls back to individual
  * chunks; transport errors end the run. The batches are planned before the first request, and
  * `onBatch` hears each one's position (`index` from 1) right before its first request; a batch's
@@ -275,16 +302,33 @@ export async function translateProtectingLines(
     text: string,
     translateChunk: (chunk: string) => Promise<string>,
     onBatch?: (index: number, total: number) => void,
+    stripped = false,
 ): Promise<string> {
-    const chunks: { text: string; translatable: boolean }[] = [{ text: "", translatable: true }];
-    for (const line of text.split("\n")) {
-        if (isProtectedTranslationLine(line)) {
-            chunks.push({ text: line, translatable: false }, { text: "", translatable: true });
-            continue;
+    /** `joint`: what stands between the chunk and the one before it. */
+    const chunks: { text: string; translatable: boolean; joint: "" | "\n" }[] = [];
+    const addLines = (lines: string) => {
+        chunks.push({ text: "", translatable: true, joint: "" });
+        for (const line of lines.split("\n")) {
+            if (isProtectedTranslationLine(line)) {
+                chunks.push(
+                    { text: line, translatable: false, joint: "\n" },
+                    { text: "", translatable: true, joint: "\n" },
+                );
+                continue;
+            }
+            const current = chunks[chunks.length - 1];
+            current.text += current.text.length === 0 ? line : `\n${line}`;
         }
-        const current = chunks[chunks.length - 1];
-        current.text += current.text.length === 0 ? line : `\n${line}`;
+    };
+    let from = 0;
+    for (const { start, end } of stripped ? [] : reasoningSpans(text)) {
+        const before = text.slice(from, start).trimEnd();
+        const next = text.length - text.slice(end).trimStart().length;
+        addLines(before);
+        chunks.push({ text: text.slice(from + before.length, next), translatable: false, joint: "" });
+        from = next;
     }
+    addLines(text.slice(from));
 
     const translated = chunks.map((chunk) => chunk.text);
     const pending = chunks.flatMap((chunk, index) => {
@@ -358,7 +402,10 @@ export async function translateProtectingLines(
         onBatch?.(index + 1, batches.length);
         await translateBatch(planned);
     }
-    return translated.join("\n").trim();
+    return translated
+        .map((part, index) => chunks[index].joint + part)
+        .join("")
+        .trim();
 }
 
 /** What decides a pipeline's result besides its input: the steps that run, by their request fields. */

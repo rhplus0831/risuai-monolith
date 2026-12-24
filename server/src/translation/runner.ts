@@ -47,8 +47,9 @@ import type { TokenCounter } from "../prompt/tokens.ts";
 /**
  * Stored-message translation, admitted through `server/src/routes/translate.ts` or a send hand-off.
  * Send Text As-Is runs the whole source once; otherwise `shared/translation/pipeline.ts` protects
- * empty/asset lines and runs batches sequentially. Multi-chunk batches frame up to 6000 characters of
- * chunk text in one request, with per-chunk fallback if framing fails. Larger chunks run alone.
+ * empty/asset lines and the source's own reasoning, and runs batches sequentially. Multi-chunk
+ * batches frame up to 6000 characters of chunk text in one request, with per-chunk fallback if
+ * framing fails. Larger chunks run alone.
  * Every part shares one deadline, CBS budget and final write. As-Is still uses the pipeline's output reasoning
  * strip. Unlike the tab adapter in `src/ts/translator/translator.ts`, this runner never protects `<risu-style>`
  * with placeholders.
@@ -558,7 +559,7 @@ export function createTranslationRunner(deps: {
                 sink.batch(1, 1);
                 text = await translateText(sourceText);
             } else {
-                text = await translateProtectingLines(sourceText, translateText, sink.batch);
+                text = await translateProtectingLines(sourceText, translateText, sink.batch, excludeThoughts);
             }
         }
 

@@ -1439,10 +1439,12 @@ describe("Exclude Chain-of-Thought", () => {
         // request keeps that chunk's source and the later chunk can still translate.
         settings.translatorPresets.selectedId = "one";
         setExclude(false);
-        const longChunk = "<think>r</think>" + "x".repeat(6001);
+        const longChunk = "x".repeat(6001);
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "old way" });
         succeed("W");
-        await expect(runTranslator(`${longChunk}\n\nWorld`, false, "ko", "en")).resolves.toBe(`${longChunk}\n\nW`);
+        await expect(runTranslator(`<think>r</think>${longChunk}\n\nWorld`, false, "ko", "en")).resolves.toBe(
+            `<think>r</think>${longChunk}\n\nW`,
+        );
         expect(contents().slice(9)).toEqual([`Other ${longChunk}`, "Other World"]);
         expect(alerts.alertError).toHaveBeenCalledTimes(4);
         expect(alerts.alertError).toHaveBeenLastCalledWith("old way");
@@ -1506,7 +1508,7 @@ describe("Exclude Chain-of-Thought", () => {
         // Off now: the raw path reads none of them.
         expect(await getLLMCache("second")).toBeNull();
 
-        // Turned on during an off call: the second chunk keeps its block and the off keys.
+        // Turned on during an off call: the text keeps its block, and the chunks the off keys.
         const offSource = "first\n\n<think>b</think>second";
         succeed("Malformed batch");
         request.requestChatData.mockImplementationOnce(async () => {
@@ -1514,21 +1516,21 @@ describe("Exclude Chain-of-Thought", () => {
             return { type: "success", result: "F2" };
         });
         succeed("S2");
-        await expect(runTranslator(offSource, false, "ko", "en")).resolves.toBe("F2\n\nS2");
+        await expect(runTranslator(offSource, false, "ko", "en")).resolves.toBe("F2\n\n<think>b</think>S2");
         expect(contents().slice(3)).toEqual([
-            `Other ${frameSegments("first", "<think>b</think>second")}`,
+            `Other ${frameSegments("first", "second")}`,
             "Other first",
-            "Other <think>b</think>second",
+            "Other second",
         ]);
         expect(await exportLLMCacheAsJSON()).toEqual({
             ...onEntries,
             [keyOf({}, "first")]: "F2",
-            [keyOf({}, "<think>b</think>second")]: "S2",
-            [keyOf(BATCH, offSource)]: "F2\n\nS2",
+            [keyOf({}, "second")]: "S2",
+            [keyOf(BATCH, offSource)]: "F2\n\n<think>b</think>S2",
         });
-        expect(await getLLMCache("<think>b</think>second")).toBeNull();
+        expect(await getLLMCache("second")).toBeNull();
         setExclude(false);
-        expect(await getLLMCache("<think>b</think>second")).toBe("S2");
+        expect(await getLLMCache("second")).toBe("S2");
     });
 
     it("leaves another translator alone: DeepL gets the text with its blocks", async () => {

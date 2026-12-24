@@ -470,7 +470,7 @@ export const languageEnglish = {
             "- `{{slot::out::KEY}}`: output of an earlier step with output key `KEY`",
         translatorSendTextAsIs:
             "When on, sends the full text as one request per step and keeps the reply as returned.\n\n" +
-            "When off, translates paragraph by paragraph while keeping media asset lines (`{{img`, `{{raw`, `{{video`, `{{audio}}`) and `<risu-style>` blocks out of the request. Reasoning blocks are stripped from replies and translation display scripts run either way.",
+            "When off, translates paragraph by paragraph while keeping media asset lines (`{{img`, `{{raw`, `{{video`, `{{audio}}`), reasoning blocks (`<Thoughts>`, `<think>`) and `<risu-style>` blocks out of the request. Reasoning blocks are stripped from replies and translation display scripts run either way.",
         translatorExcludeThoughts:
             "Strips `<Thoughts>` and `<think>` blocks from source text and history slots before sending (replies always strip them regardless of this setting). Messages with nothing left after stripping are skipped.\n\n" +
             "Note: When translating rendered output, `<Thoughts>` blocks are already folded into UI sections and remain translated unless Translate Before HTML Formatting is on.",
