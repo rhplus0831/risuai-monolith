@@ -448,6 +448,8 @@ export type JobOptions = {
     onChunk?: () => void;
     /** Answers a `callback` event (an edit hook): the answer message's fields. */
     answerCallback?: (event: any) => Record<string, unknown> | Promise<Record<string, unknown>>;
+    /** Answers a `question` event (a confirmation) with the returned value. */
+    answerQuestion?: (event: any) => unknown;
     hooks?: typeof NO_GENERATION_HOOKS;
     presetId?: string;
     /** Names this chat revision instead of reading the chat first (a chat in the trash). */
@@ -548,6 +550,10 @@ export async function job(
                         ws.send(
                             JSON.stringify({ type: "answer", id: event.id, ...(await options.answerCallback(event)) }),
                         );
+                    }
+                    if (event.type === "question" && options.answerQuestion) {
+                        const value = options.answerQuestion(event);
+                        ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
                     }
                     if (event.type === "done" || event.type === "error") {
                         resolve();

@@ -335,8 +335,8 @@ the vector cache and the [token count cache](tokenizers.md#state) keep `synchron
   replay base-dependent payloads. A chat written more than once can still carry its latest retained summary and mark.
   Restart and whole-store replacement drop the cache.
 - `patchBases` caches cut records for `writePatch`. Reuse requires identical stored text even after rollback.
-- `chatSourceGeneration` tracks invalidation in this process. The store also holds listeners for `onChatInvalidated` and
-  `onMessagesChanged`.
+- `chatSourceGeneration` tracks invalidation in this process, and `withdrawals` counts withdrawals. The store also holds
+  listeners for `onChatInvalidated`, `onMessagesChanged` and `onWithdrawn`.
 
 ## Coupling
 
@@ -346,6 +346,9 @@ the vector cache and the [token count cache](tokenizers.md#state) keep `synchron
   [backup UI](backup-sync-hub.md) for tab behavior.
 - [Generation jobs](server-generation.md#invariants) write under a job token. `app.ts` connects `onChatInvalidated` to
   `memoryTasks.invalidate`. `server/src/prompt/displayScope.ts` keys its transcript cache by `chatSourceGeneration`.
+- `onWithdrawn` tells the [Claude cache warmer](llm-requests.md#server-request-layer) which requests a committed write
+  may have taken something back from. `server/src/data/withdrawals.ts` lists the records and chat fields that count. A
+  writer that is part of an exchange passes `automatic` to `applyChanges` or `memory.write`, which then report nothing.
 - `onMessagesChanged` sends committed rewrites and retractions to
   [memory reconciliation](structured-memory/lifecycle.md#retraction-and-edits), including speaker changes a legacy
   content hash could miss.

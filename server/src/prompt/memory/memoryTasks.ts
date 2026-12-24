@@ -1000,6 +1000,7 @@ export function createMemoryTasks(deps: {
                     },
                     {
                         epoch: input.epoch,
+                        automatic: true,
                         changes: true,
                         // A committed metadata op may have dropped hypaV3Data. Count only the value
                         // that survived the guard, before publication can end the task.

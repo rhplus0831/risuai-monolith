@@ -70,7 +70,9 @@
   `server/src/llm/shared.ts` owns provider parameters and mirrors the tab's additional parameter syntax.
 - `server/src/llm/claudeObserver.ts` runs one server-wide cache warmer (`createClaudeObserver`) outside generation logs.
   `truncateWarmPayload` stops at the last marker when valid. See `cacheSlots`, `getClaudeCacheControls` and
-  `limitCacheControls` for marker order and limits.
+  `limitCacheControls` for marker order and limits. A [withdrawal](server-resources.md#coupling) that may concern the
+  registered request ends it (`withdraw`), and `registerClaudeObserver` in `server/src/llm/requests.ts` skips a request
+  whose settings were read before one.
 - `server/src/llm/transport.ts` `createTransport` handles HTTP, body interception and exchange capture. Buffered calls
   format once for tab logs and history, skipping summary-only jobs. `server/src/llm/providerFetch.ts` `providerFetch`
   serves the transport (including local and cloud Ollama and Horde). `PROVIDER_RESPONSE_TIMEOUT_MS` sets header and body

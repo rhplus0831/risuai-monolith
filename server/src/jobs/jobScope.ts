@@ -453,7 +453,12 @@ export function loadJobScope(
             selectedCharacterId: context.characterId,
             speakerId: context.speakerChaId ?? null,
         },
-        { selectedCharacterName: `${owner.name}`, speakerName: speaker ? `${speaker.name}` : null },
+        {
+            selectedCharacterName: `${owner.name}`,
+            speakerName: speaker ? `${speaker.name}` : null,
+            withdrawals: store.withdrawals(),
+            characterVersionId: characterVersion.current?.id ?? null,
+        },
     );
 
     return {

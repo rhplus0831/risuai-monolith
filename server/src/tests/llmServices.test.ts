@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Withdrawal } from "../data/withdrawals.ts";
 import { createClaudeObserver, limitCacheControls, yieldingCacheControl } from "../llm/claudeObserver.ts";
 import { collectSecrets, createRedactor, REDACTED, redactHeaderText } from "../llm/redact.ts";
 import { createVertexTokenCache } from "../llm/vertexToken.ts";
@@ -551,6 +552,41 @@ describe("the Claude cache warmer", () => {
                 observer.dispose();
             }
         }
+    });
+
+    /** Whether a request of chat `k` is still warmed after `withdrawal`, which comes while a call is in flight. */
+    async function warmsAfter(withdrawal: Withdrawal, chat: "on the current card" | "on version v" | "unknown") {
+        vi.useFakeTimers();
+        const { observer, calls, advance } = warmer([], { hold: true });
+        const versionId = chat === "on version v" ? "v" : null;
+        observer.register(target, chat === "unknown" ? null : { characterId: "c", chatId: "k", versionId });
+        await advance(5 * 60_000);
+        expect(calls).toHaveLength(1);
+        observer.withdraw(withdrawal);
+        const { aborted } = calls[0].signal;
+        calls[0].release();
+        await advance(5 * 60_000);
+        observer.dispose();
+        return { aborted, calls: calls.length };
+    }
+    it.each([
+        ["every request", {}, "on the current card"],
+        ["its chat", { characterId: "c", chatId: "k" }, "on the current card"],
+        ["its character", { characterId: "c" }, "on version v"],
+        ["the current card", { characterId: "c", versionId: null }, "on the current card"],
+        ["the saved card version its chat is on", { versionId: "v" }, "on version v"],
+        ["another chat, when its own is unknown", { characterId: "c", chatId: "l" }, "unknown"],
+    ] as const)("ends at once when something is taken back from %s", async (_, withdrawal, chat) => {
+        expect(await warmsAfter(withdrawal, chat)).toEqual({ aborted: true, calls: 1 });
+    });
+    it.each([
+        ["another chat of its character", { characterId: "c", chatId: "l" }, "on the current card"],
+        ["another character", { characterId: "d" }, "on the current card"],
+        ["the current card, with its chat on a saved version", { characterId: "c", versionId: null }, "on version v"],
+        ["another saved version", { versionId: "w" }, "on version v"],
+        ["a saved version, with its chat on the current card", { versionId: "v" }, "on the current card"],
+    ] as const)("goes on when something is taken back from %s", async (_, withdrawal, chat) => {
+        expect(await warmsAfter(withdrawal, chat)).toEqual({ aborted: false, calls: 2 });
     });
 
     it("stops without retries on HTTP error, malformed usage, or zero cache reads, and bounds concurrency and replacement", async () => {

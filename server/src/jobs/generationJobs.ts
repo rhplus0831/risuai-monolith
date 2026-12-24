@@ -347,12 +347,16 @@ export type RunningJob = {
      * later rewrite without a generation cannot make the row eligible for stream reconstruction.
      * `rerollAttempt` opens provenance with a begin group or requests rollback with its final write;
      * it reaches the store as an option, separate from the wire ops.
+     *
+     * `byPerson`: a person confirmed this very change, so it may take back something requests carry. A
+     * `command` job's writes are always a person's; any other write is part of the exchange (`automatic`).
      */
     write(
         build: () => JobChanges,
         options?: {
             covers?: readonly { messageId: string; generationId: string; seq: number; raw?: true }[];
             rerollAttempt?: RerollAttemptWrite;
+            byPerson?: true;
         },
     ): JobWriteResult;
     /**
@@ -2618,6 +2622,7 @@ export function createGenerationJobs(options: {
         build: () => JobChanges,
         covers: readonly { messageId: string; generationId: string; seq: number; raw?: true }[] = [],
         rerollAttempt?: RerollAttemptWrite,
+        byPerson = job.kind === "command",
     ): JobWriteResult {
         for (let attempt = 0; ; attempt += 1) {
             assertLive(job);
@@ -2650,6 +2655,7 @@ export function createGenerationJobs(options: {
                     epoch: job.epoch,
                     jobToken: job.token,
                     rerollAttempt,
+                    automatic: !byPerson,
                     changes: true,
                     // After the commit and before the change is published, so the published locks
                     // already show a final write's release and a `begin`'s new owner.
@@ -2913,7 +2919,7 @@ export function createGenerationJobs(options: {
                 try {
                     // Before build/applyChanges: never flush inside another write's transaction.
                     job.pendingFlush?.();
-                    return writeAsJob(job, build, options?.covers, options?.rerollAttempt);
+                    return writeAsJob(job, build, options?.covers, options?.rerollAttempt, options?.byPerson);
                 } catch (error) {
                     // Every job write fails here: a conflict, a refused write, a storage failure.
                     throw markFailure(error, { stage: "persist" });

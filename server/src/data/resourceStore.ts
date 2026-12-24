@@ -146,6 +146,7 @@ import {
     snapshotRunIndexesSql,
     walkMemorySnapshot,
 } from "./memoryStore.ts";
+import { type RecordChange, type Withdrawal, withdrawalOfRecord, withdrawsFromChat } from "./withdrawals.ts";
 
 /**
  * Version of the resource database, kept in `PRAGMA user_version`. Version 2 added the chat tables;
@@ -415,6 +416,8 @@ type ApplyChangesOptions = {
     jobToken?: string;
     /** Job-only attempt control; provenance changes commit or roll back with the chat writes. */
     rerollAttempt?: RerollAttemptWrite;
+    /** Written by an exchange itself, not by a person: it takes nothing back (`server/src/data/withdrawals.ts`). */
+    automatic?: boolean;
     inTransaction?: ApplyChangesTransaction;
     /**
      * A checkpoint load: its `replace` restores a chat's fields as captured, so the projection's field
@@ -1515,6 +1518,11 @@ export function createResourceStore(options: {
     const messageChangeListeners = new Set<(notice: MessagesChanged) => void>();
     /** Notices of committed writes not delivered yet, oldest first. */
     const pendingMessageChanges: MessagesChanged[] = [];
+    /** What the open SQL transaction takes back from requests, kept and dropped as `transactionInvalidations` are. */
+    let transactionWithdrawals: Withdrawal[] | null = null;
+    const withdrawalListeners = new Set<(withdrawal: Withdrawal) => void>();
+    const pendingWithdrawals: Withdrawal[] = [];
+    let withdrawalCount = 0;
     let deliveringInvalidations = false;
     /**
      * Publishing scopes still running, their feed publication included (a feed listener's
@@ -1557,12 +1565,25 @@ export function createResourceStore(options: {
         transactionInvalidations = new Map();
         transactionChanges = new Map();
         transactionMessageChanges = [];
+        transactionWithdrawals = [];
     }
+
+    /** Notes what the open transaction takes back, null for nothing. */
+    function noteWithdrawal(withdrawal: Withdrawal | null) {
+        if (withdrawal) transactionWithdrawals?.push(withdrawal);
+    }
+
+    /** A whole write of a stored record, to be judged before it runs, while the stored value can still be read. */
+    const wholeChange = (kind: ResourceKind, id: string, after: () => unknown): RecordChange => ({
+        type: "whole",
+        before: () => readOne(kind, id)?.data,
+        after,
+    });
 
     /**
      * Commits the open transaction and, in the same synchronous step, advances the source
-     * generation of every chat it invalidated and queues their notices and its message changes
-     * (`deliverInvalidations`). A rebuild outlives this process and its generations, so a source
+     * generation of every chat it invalidated and the withdrawal count, and queues their notices and its
+     * message changes (`deliverInvalidations`). A rebuild outlives this process and its generations, so a source
      * replacement also marks the run in the transaction itself. Final refs and retention pruning commit with the
      * write; only after COMMIT succeeds may the publication carry their newest cursor.
      */
@@ -1588,8 +1609,12 @@ export function createResourceStore(options: {
         transactionChanges = null;
         const invalidated = transactionInvalidations;
         const messageChanges = transactionMessageChanges;
+        const withdrawals = transactionWithdrawals ?? [];
         transactionInvalidations = null;
         transactionMessageChanges = null;
+        transactionWithdrawals = null;
+        withdrawalCount += withdrawals.length;
+        pendingWithdrawals.push(...withdrawals);
         for (const [key, { characterId, id }] of invalidated ?? []) {
             lastSourceGeneration += 1;
             sourceGenerations.set(key, lastSourceGeneration);
@@ -1600,12 +1625,13 @@ export function createResourceStore(options: {
         }
     }
 
-    /** Rolls back the open transaction, if any, dropping its refs, invalidations and message changes. */
+    /** Rolls back the open transaction, if any, dropping its refs, invalidations, message changes and withdrawals. */
     function rollbackTransaction() {
         chatTables.rollbackTransaction();
         transactionChanges = null;
         transactionInvalidations = null;
         transactionMessageChanges = null;
+        transactionWithdrawals = null;
         if (db.isTransaction) {
             db.exec("ROLLBACK");
         }
@@ -1636,9 +1662,12 @@ export function createResourceStore(options: {
         }
         deliveringInvalidations = true;
         try {
-            while (pendingInvalidations.length > 0 || pendingMessageChanges.length > 0) {
-                const invalidation = pendingInvalidations.shift();
-                if (invalidation) {
+            while (pendingWithdrawals.length + pendingInvalidations.length + pendingMessageChanges.length > 0) {
+                const withdrawal = pendingWithdrawals.shift();
+                const invalidation = withdrawal ? undefined : pendingInvalidations.shift();
+                if (withdrawal) {
+                    notifyListeners(withdrawalListeners, withdrawal, "[Withdrawal]");
+                } else if (invalidation) {
                     notifyListeners(invalidationListeners, invalidation, "[ChatInvalidation]");
                 } else {
                     notifyListeners(messageChangeListeners, pendingMessageChanges.shift()!, "[MessagesChanged]");
@@ -2330,6 +2359,7 @@ export function createResourceStore(options: {
             epoch?: string;
             jobToken?: string;
             rerollAttempt?: RerollAttemptWrite;
+            automatic?: boolean;
             inTransaction?: ApplyChangesTransaction;
             restoredFields?: boolean;
         },
@@ -2535,6 +2565,15 @@ export function createResourceStore(options: {
                     : prepared.map((entry, index) => {
                           const { kind, id } = entry.operation;
                           const base = bases[index];
+                          if (base && !options.automatic) {
+                              const change =
+                                  entry.mode === "patch"
+                                      ? entry.patch
+                                      : entry.mode === "write"
+                                        ? wholeChange(kind, id, () => JSON.parse(entry.text))
+                                        : null;
+                              noteWithdrawal(withdrawalOfRecord(kind.name, id, change));
+                          }
                           if (entry.mode === "delete") {
                               remove.run(kind.name, id, base!.seq, base!.revision);
                               if (isCharacterKind(kind)) {
@@ -2597,6 +2636,11 @@ export function createResourceStore(options: {
                 recordInvalidation(chat.characterId, chat.id);
             }
             transactionMessageChanges?.push(...chatOutcome.messageChanges);
+            if (!options.automatic && !options.restoredFields) {
+                for (const group of chatGroups.filter(withdrawsFromChat)) {
+                    noteWithdrawal({ characterId: group.characterId, chatId: group.chatId });
+                }
+            }
             const applied = { results, chats: chatOutcome.results, chatOrders: chatOutcome.orders };
             if (options.inTransaction?.after) {
                 runCheckpointCallback((tx) => options.inTransaction!.after!(applied, tx));
@@ -3240,7 +3284,7 @@ export function createResourceStore(options: {
              * a run, strips the prompts of the chat's runs that no retry can use in the same transaction.
              * A whole-memory clear uses `allowSceneRemoval` to remove the scene and `dropChapters` to
              * delete the chat's chapters in the same transaction. Inheritance copies eligible chapters
-             * from `copyChaptersFromChatId` after writing the memory records.
+             * from `copyChaptersFromChatId` after writing the memory records. `automatic` as in `applyChanges`.
              */
             write(
                 characterId: string,
@@ -3252,12 +3296,13 @@ export function createResourceStore(options: {
                     dropChapters?: boolean;
                     copyChaptersFromChatId?: string;
                     allowSceneRemoval?: boolean;
+                    automatic?: boolean;
                 },
                 changes: MemoryChanges,
             ): string {
                 assertWritable();
                 assertEpochNow(options.epoch);
-                return transactionInScope(() => {
+                return store.transaction(() => {
                     const { revision, wrote } = memoryTables.write(characterId, chatId, options.baseRevision, changes, {
                         pruneRunPrompts: options.pruneRunPrompts,
                         dropChapters: options.dropChapters,
@@ -3270,6 +3315,7 @@ export function createResourceStore(options: {
                     if (wrote || copied > 0) {
                         countWrite();
                     }
+                    if (wrote && !options.automatic) noteWithdrawal({ characterId, chatId });
                     return revision;
                 });
             },
@@ -3565,7 +3611,7 @@ export function createResourceStore(options: {
                 ): string {
                     assertWritable();
                     assertEpochNow(options.epoch);
-                    return transactionInScope(() => {
+                    return store.transaction(() => {
                         const { revision } = memoryTables.rebuild.swap(
                             characterId,
                             chatId,
@@ -3573,6 +3619,7 @@ export function createResourceStore(options: {
                             changes,
                         );
                         countWrite();
+                        noteWithdrawal({ characterId, chatId });
                         return revision;
                     });
                 },
@@ -3919,6 +3966,13 @@ export function createResourceStore(options: {
                         if (!base) {
                             conflict(kind, id);
                         }
+                        noteWithdrawal(
+                            withdrawalOfRecord(
+                                kind.name,
+                                id,
+                                wholeChange(kind, id, () => stored),
+                            ),
+                        );
                         revision = nextRevision(base.revision, 1);
                         if (
                             update.run(kind.schemaVersion, text, kind.name, id, base.seq, base.revision).changes === 0
@@ -3957,6 +4011,7 @@ export function createResourceStore(options: {
                     if (remove.run(kind.name, id, base.seq, base.revision).changes === 0) {
                         conflict(kind, id);
                     }
+                    noteWithdrawal(withdrawalOfRecord(kind.name, id, null));
                     if (isCharacterKind(kind)) {
                         recordCharacterCascade(id, chatTables.deleteCharacter(id));
                         deleteCharacterVersions(id);
@@ -4109,6 +4164,27 @@ export function createResourceStore(options: {
             };
         },
 
+        /**
+         * How many withdrawals have been committed: equal counts mean that nothing a request may carry was taken
+         * back in between (`withdrawals.ts`). Read it in the synchronous step that reads the request's sources.
+         */
+        withdrawals(): number {
+            assertOpen();
+            return withdrawalCount;
+        },
+
+        /**
+         * Calls `listener` with every `Withdrawal` of a committed write, after its change was published and through
+         * the same queue as `onChatInvalidated` (`deliverInvalidations`). Returns the removal.
+         */
+        onWithdrawn(listener: (withdrawal: Withdrawal) => void): () => void {
+            assertOpen();
+            withdrawalListeners.add(listener);
+            return () => {
+                withdrawalListeners.delete(listener);
+            };
+        },
+
         /** A chat's revision token, or null when it does not exist (its messages are not read). */
         chatRevision(characterId: string, id: string, options?: { ignoreMemoryReceipts?: true }): string | null {
             assertOpen();
@@ -4191,6 +4267,7 @@ export function createResourceStore(options: {
                 if (action !== "restore" && (characterHeld(characterId) || chatTables.characterLocked(characterId))) {
                     return refused("generating");
                 }
+                if (action !== "restore") noteWithdrawal({ characterId });
                 if (action === "delete") {
                     remove.run(kind.name, characterId, row.seq, row.revision);
                     recordCharacterCascade(characterId, chatTables.deleteCharacter(characterId));
@@ -4402,6 +4479,7 @@ export function createResourceStore(options: {
                     return conflict("lastActiveChat");
                 }
 
+                if (action !== "restore") noteWithdrawal({ characterId, chatId });
                 let answer: ChatTrashAnswer;
                 if (action === "delete") {
                     answer = readAnswer();
@@ -4701,6 +4779,9 @@ export function createResourceStore(options: {
          * `tx` exposes only save/prune/setFloor/readPolicy/writePolicy/restoreMemory, joins this
          * transaction, and expires when its callback returns. Public store writes from a callback or its
          * asynchronous continuations throw. Callback writes count toward `writeCount` only after COMMIT.
+         *
+         * `options.automatic`: the write is part of an exchange, not a person's change, so it takes nothing
+         * back from the requests built before it (`onWithdrawn`).
          *
          * `options.committed` (a generation job's write): runs once the write has committed, before
          * its change is published, and returns the generation locks of the chats it touched, which

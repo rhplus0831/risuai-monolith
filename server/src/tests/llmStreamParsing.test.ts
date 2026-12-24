@@ -85,6 +85,7 @@ async function start(modelId: string, upstream: (round: number) => Response, opt
     };
     const loaded = loadRequestDb(
         {
+            withdrawals: () => 0,
             readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
                 items: refs.map((ref) => ({
                     kind: ref.kind.name,
@@ -933,6 +934,7 @@ describe("Anthropic stream lifecycle", () => {
         };
         const { db } = loadRequestDb(
             {
+                withdrawals: () => 0,
                 readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
                     items: refs.map((ref) => ({
                         kind: ref.kind.name,

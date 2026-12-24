@@ -700,6 +700,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
 
     type ContextParts = {
         loaded: LoadedRequestDb;
+        chatRef: JobRequestSpec["chatRef"];
         tokenScope: TokenCountScope;
         controller: AbortController;
         /** The request's redactor as it is now (a Vertex token joins it when acquired). */
@@ -826,9 +827,17 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             },
             registerClaudeObserver: (arg) => {
                 // Work that drains after the request ended (maintenance reset the warmer) must
-                // not register the old request and its key again.
-                if (!p.controller.signal.aborted) {
-                    options.claudeObserver.register(arg);
+                // not register the old request and its key again. Nor may a request whose sources
+                // were read before something was taken back: it may still carry it.
+                if (!p.controller.signal.aborted && options.store.withdrawals() === p.loaded.withdrawals) {
+                    options.claudeObserver.register(
+                        arg,
+                        p.chatRef && {
+                            characterId: p.chatRef.chaId,
+                            chatId: p.chatRef.chatId,
+                            versionId: p.loaded.characterVersionId,
+                        },
+                    );
                 }
             },
         };
@@ -925,6 +934,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         let attemptedTool = false;
         const ctx = buildContext({
             loaded: spec.loaded,
+            chatRef: spec.chatRef,
             reportRetry: spec.reportRetry,
             tokenScope: spec.tokenScope,
             controller,
@@ -1322,8 +1332,15 @@ export function createLlmRequests(options: LlmRequestsOptions) {
     function start(
         body: LlmRequestBody,
         signal: AbortSignal,
-        /** OOC runs retries and response checks here and keeps provider fetch logs off the tab stream. */
-        { outerLoop = false, emitFetchLogs = true }: { outerLoop?: boolean; emitFetchLogs?: boolean } = {},
+        /**
+         * OOC runs retries and response checks here and keeps provider fetch logs off the tab stream. `withdrawals`:
+         * the store's count when the caller read what the prompt is made of, before this call reads the settings.
+         */
+        {
+            outerLoop = false,
+            emitFetchLogs = true,
+            withdrawals,
+        }: { outerLoop?: boolean; emitFetchLogs?: boolean; withdrawals?: number } = {},
     ): StartResult {
         if (!accepting) {
             return { ok: false, status: 503, error: "The server is shutting down" };
@@ -1661,7 +1678,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 }
             }
             const ctx = buildContext({
-                loaded,
+                loaded: withdrawals === undefined ? loaded : { ...loaded, withdrawals },
+                chatRef: body.arg.chatRef ?? null,
                 tokenScope,
                 controller,
                 redactor: () => redactor,

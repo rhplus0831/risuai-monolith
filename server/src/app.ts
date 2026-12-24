@@ -676,12 +676,14 @@ export function createServerContext(options: {
             });
     }
     const embeddings = createEmbeddings({ cache: vectorCache, transformers });
+    const claudeObserver = createClaudeObserver();
+    resources.onWithdrawn((withdrawal) => claudeObserver.withdraw(withdrawal));
     const llmRequests = createLlmRequests({
         store: resources,
         kinds: resourceKinds,
         tokens: tokenCounter,
         vertexTokens: createVertexTokenCache(),
-        claudeObserver: createClaudeObserver(),
+        claudeObserver,
         // A job's request to a local Transformers.js model (`LLMFormat.WebLLM`) runs in that process.
         localGeneration: (text, model, config, signal) => transformers.runTextGeneration(text, model, config, signal),
         parentCallback: (jobId, clientId, callbackId, onSettled) =>

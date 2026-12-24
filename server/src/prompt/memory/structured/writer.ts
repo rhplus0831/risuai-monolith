@@ -794,7 +794,12 @@ export function commitWindow(
         revision = store.memory.write(
             chaId,
             chatId,
-            { epoch: input.epoch, baseRevision: arg.baseRevision, ...(settling ? { pruneRunPrompts: true } : {}) },
+            {
+                epoch: input.epoch,
+                baseRevision: arg.baseRevision,
+                automatic: true,
+                ...(settling ? { pruneRunPrompts: true } : {}),
+            },
             changes,
         );
     } catch (error) {

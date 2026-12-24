@@ -1,7 +1,11 @@
+import { concerns, type RequestBasis, type Withdrawal } from "../data/withdrawals.ts";
+
 /**
  * Warms only observed Claude cache hits or writes. One registration owns at most five calls, without retries or
  * overlapping requests. Default cache entries warm every 4.5 minutes; exclusively one-hour entries every 55 minutes.
  * Replacing or forgetting a registration aborts its in-flight request and drops its body and credentials.
+ * A registration also ends with the first change that may take back something it sends: `withdraw`, called for each
+ * notice of the store (`server/src/data/withdrawals.ts`).
  * The server keeps one observer for all tabs; warming requests stay outside generation logs.
  */
 export type ClaudeObserver = ReturnType<typeof createClaudeObserver>;
@@ -127,6 +131,7 @@ export function createClaudeObserver(options: { fetchImpl?: typeof fetch; now?: 
     let payload: any = null;
     let headers: { [key: string]: string } = {};
     let url = "";
+    let basis: RequestBasis | null = null;
 
     /** Forgets the registered request (its body and credentials) and stops every warming attempt. */
     const forget = () => {
@@ -179,7 +184,11 @@ export function createClaudeObserver(options: { fetchImpl?: typeof fetch; now?: 
     };
 
     return {
-        register(arg: { url: string; body: any; headers: { [key: string]: string } }) {
+        /** `standsOn`: the chat the request belongs to. A request of no chat ends with any withdrawal. */
+        register(
+            arg: { url: string; body: any; headers: { [key: string]: string } },
+            standsOn: RequestBasis | null = null,
+        ) {
             if (disposed) return;
             forget();
             const cloned = structuredClone(arg.body);
@@ -199,6 +208,7 @@ export function createClaudeObserver(options: { fetchImpl?: typeof fetch; now?: 
             payload.stream = false;
             headers = { ...arg.headers };
             url = arg.url;
+            basis = standsOn;
             if (!timer) {
                 timer = setInterval(tick, CHECK_INTERVAL_MS);
                 timer.unref?.();
@@ -207,6 +217,10 @@ export function createClaudeObserver(options: { fetchImpl?: typeof fetch; now?: 
         /** Maintenance replaced the settings: the old request (and its key) is not warmed again. */
         reset() {
             forget();
+        },
+        /** Something was taken back: a request that may carry it is not warmed again. */
+        withdraw(withdrawal: Withdrawal) {
+            if (payload && concerns(withdrawal, basis)) forget();
         },
         /** Stops for good: later registrations are ignored. */
         dispose() {

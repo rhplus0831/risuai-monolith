@@ -165,6 +165,7 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
      * One job write of resource records. The ops carry the revisions the handler's patch was computed
      * from (read in the same tick), so a record changed in between conflicts again on the write's retry
      * and is refused, never rebased; a refused value is an answer too. Detached scopes refuse writes.
+     * The tools write only what the person confirmed.
      */
     const write = (
         ctx: HostContext,
@@ -179,7 +180,7 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
             return { ok: true };
         }
         try {
-            job.write(() => ({ ops }));
+            job.write(() => ({ ops }), { byPerson: true });
         } catch (error) {
             if (error instanceof ResourceValidationError) {
                 return { ok: false, error: error.message };

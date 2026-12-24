@@ -755,7 +755,9 @@ function reactToMessageChanges(
         const changes = snapshot
             ? withRetractedEvidence({ memory }, chatRef, withDeletedTailRewound(snapshot, events), snapshot)
             : { events };
-        memory.write(chaId, chatId, { epoch, baseRevision: contents.revision }, changes);
+        // An edited message only marks its events. A deletion takes back what the memory made of the messages.
+        const automatic = retracted.size === 0;
+        memory.write(chaId, chatId, { epoch, baseRevision: contents.revision, automatic }, changes);
     }
 }
 

@@ -99,6 +99,7 @@ export function fakeStore(records: Records): ResourceStore {
             const chat = records.chats?.[`${characterId}/${id}`];
             return chat ? { characterId, id, revision: "r1", name: id, fmIndex: -1, ...chat } : null;
         },
+        withdrawals: () => 0,
     } as unknown as ResourceStore;
 }
 

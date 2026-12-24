@@ -86,6 +86,10 @@ export type LoadedRequestDb = {
     speakerName: string | null;
     /** The effective persona's name. */
     userName: string;
+    /** The store's `withdrawals()` when the settings were read: a later one may have taken back what the request holds. */
+    withdrawals: number;
+    /** The card version the request's chat was pinned to, null for the current card. */
+    characterVersionId: string | null;
 };
 
 /**
@@ -143,11 +147,11 @@ export function loadRequestDb(
         });
     for (const item of store.readRefs(missing).items) records.set(item.kind, item.data);
 
+    const summary =
+        chat && chat.chaId === ids.selectedCharacterId
+            ? (binding?.chat ?? store.chatSummary(chat.chaId, chat.chatId))
+            : null;
     if (!names) {
-        const summary =
-            chat && chat.chaId === ids.selectedCharacterId
-                ? (binding?.chat ?? store.chatSummary(chat.chaId, chat.chatId))
-                : null;
         const selected = ids.selectedCharacterId
             ? store.readCharacterName(ids.selectedCharacterId, summary?.characterVersionId)
             : null;
@@ -163,14 +167,18 @@ export function loadRequestDb(
                       : null,
         };
     }
-    return buildRequestDb((name) => records.get(name), ids, names);
+    return buildRequestDb((name) => records.get(name), ids, {
+        ...names,
+        withdrawals: store.withdrawals(),
+        characterVersionId: (summary ?? binding?.chat)?.characterVersionId ?? null,
+    });
 }
 
 /** Builds fresh request settings from a lookup over captured records. */
 export function buildRequestDb(
     single: (name: string) => unknown,
     ids: RequestScopeIds,
-    names: Pick<LoadedRequestDb, "selectedCharacterName" | "speakerName">,
+    read: Omit<LoadedRequestDb, "db" | "userName">,
 ): LoadedRequestDb {
     const providers = single(RESOURCE_KIND.providers) as Record<string, unknown>;
     const llmSecrets = single(RESOURCE_KIND.llmSecrets) as Record<string, unknown>;
@@ -220,9 +228,8 @@ export function buildRequestDb(
     db.credentials = mergeCredentials(credentials ?? [], llmSecrets);
 
     return {
+        ...read,
         db: db as unknown as RequestDb,
-        selectedCharacterName: names.selectedCharacterName,
-        speakerName: names.speakerName,
         userName: typeof effective.name === "string" ? effective.name : PERSONA_DEFAULTS.name,
     };
 }

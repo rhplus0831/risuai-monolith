@@ -103,7 +103,8 @@ export function installObserver() {
     vi.spyOn(warmer, "createClaudeObserver").mockImplementation(() => {
         renewObserver();
         return {
-            register: (arg) => observer!.register(arg),
+            register: (...args) => observer!.register(...args),
+            withdraw: (withdrawal) => observer!.withdraw(withdrawal),
             reset: () => observer!.reset(),
             dispose: () => observer!.dispose(),
         };

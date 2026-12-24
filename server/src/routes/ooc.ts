@@ -129,6 +129,8 @@ export function registerOocRoutes(
         const epoch = store.epoch();
         const epochMismatch = () => c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
         if (c.req.header(RESOURCE_EPOCH_HEADER) !== epoch) return epochMismatch();
+        // Before the preview reads the chat: what is taken back from here on may still be in its prompt.
+        const withdrawals = store.withdrawals();
         const unavailable = () => {
             c.header("Retry-After", "5");
             return c.json({ error: "The server is not accepting OOC answers now" }, 503);
@@ -237,6 +239,7 @@ export function registerOocRoutes(
             const started = requests.start({ ...body, arg: { ...arg, formated: messages } }, c.req.raw.signal, {
                 outerLoop: true,
                 emitFetchLogs: false,
+                withdrawals,
             });
             if (!started.ok) {
                 if (started.status === 503) c.header("Retry-After", "5");

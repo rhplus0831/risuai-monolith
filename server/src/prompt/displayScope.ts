@@ -581,7 +581,12 @@ export function createDisplayScopeLoader(
                 selectedCharacterId: context.characterId,
                 speakerId: context.speakerChaId ?? null,
             },
-            { selectedCharacterName: `${owner.name}`, speakerName: speaker ? `${speaker.name}` : null },
+            {
+                selectedCharacterName: `${owner.name}`,
+                speakerName: speaker ? `${speaker.name}` : null,
+                withdrawals: store.withdrawals(),
+                characterVersionId: effective.versionId ?? null,
+            },
         );
 
         const revisions = new Map<string, string>();

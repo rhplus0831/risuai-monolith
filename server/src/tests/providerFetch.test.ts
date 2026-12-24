@@ -105,7 +105,7 @@ function ollamaContext(url: string, signal: AbortSignal, firstByte: () => void):
             selectedCharacterId: null,
             speakerId: null,
         },
-        { selectedCharacterName: null, speakerName: null },
+        { selectedCharacterName: null, speakerName: null, withdrawals: 0, characterVersionId: null },
     );
     return {
         db,
