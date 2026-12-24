@@ -765,6 +765,35 @@ describe("structured memory page, entry, and fact retrieval", () => {
         expect(ben).not.toContain("does not know:");
     });
 
+    it("denies no secret that another fact of the same text opens to the character", async () => {
+        const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
+        const secret = (id: string, text: string, holders: string[]) =>
+            memoryFact(
+                id,
+                text,
+                holders.map((pageId) => ({ pageId, stance: "knows" })),
+                { visibility: "secret" },
+            );
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                stage: ["Ada", "Ben"],
+                settings: pageSettings(),
+                pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" })],
+                events: [],
+                facts: [
+                    secret("f-crown", "The crown is fake", ["Ada"]),
+                    secret("f-both", "the crown  is fake", ["Ada", "Ben"]),
+                    secret("f-gate", "The gate is open", ["Ada"]),
+                    memoryFact("f-common", "The gate is open", []),
+                    secret("f-well", "The well is dry", ["Ada"]),
+                ],
+            }),
+        );
+        const ben = items(result, "pages").find(({ id }) => id === "Ben")!.line;
+        expect(ben.split("does not know: ")[1]).toBe('"The well is dry"');
+    });
+
     it("caps unknown secrets with on-stage holders ahead of newer off-stage holders", async () => {
         const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
         const result = await retrieveLanes(

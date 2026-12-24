@@ -1575,6 +1575,11 @@ it("stores what only old events know beside the first facts a backfill records",
         ["e2", 2, id("The mill burned down")],
         ["e1", 2, id("Harbor bridge closed")],
     ]);
+    // An event that names a fact ends the reading of old events, also when the backfill has no such fact.
+    const naming = event("s3", ["u3", "a3"], told("", "unlisted"));
+    expect(rebuildChanges("backfill", live, { pages: [], threads: [], events: [naming] })).toMatchObject({
+        facts: [{ fact: "The mill burned down" }, { fact: "Harbor bridge closed" }],
+    });
     // Without a fact of its own the backfill leaves the events' knowledge where a send reads it.
     expect(rebuildChanges("backfill", live, { pages: [], threads: [], events: [] }, [fold])).toEqual({
         events: [expect.objectContaining({ sources: fold.sources, knowledge: events[1].knowledge })],

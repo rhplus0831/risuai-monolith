@@ -48,7 +48,7 @@ import {
     threadLine,
 } from "./card.ts";
 import { factShown, pageParts, toldRelationshipLines, toldRelationships } from "./dynamicItems.ts";
-import { factVectorText, promptFacts } from "./facts.ts";
+import { factKey, factVectorText, openTexts, promptFacts } from "./facts.ts";
 import {
     type CommittedCharacterLongTerm,
     type ExcludedItem,
@@ -865,11 +865,12 @@ function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<
     const similarity = scoredOnce((fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0);
     const onStage = (fact: MemoryFact) =>
         Number(fact.holders.some(({ pageId }) => reading.titles.has(pageId) && reading.stage.has(pageId)));
+    const open = openTexts(reading.facts, page.id);
     return reading.facts
         .filter(
             (fact) =>
                 fact.visibility === "secret" &&
-                !fact.holders.some(({ pageId }) => pageId === page.id) &&
+                !open.has(factKey(fact.fact)) &&
                 fact.holders.some(({ pageId }) => reading.titles.has(pageId)),
         )
         .toSorted(
@@ -1614,8 +1615,8 @@ export function resolveRetainedCharacterLongTerm(
  * - Knowledge comes from nonblank, unsuppressed `MemoryFact` records. `knownFacts` uses holders
  *   on stage and common facts about a page (`subjectPageId`), with the scene as a fallback for common
  *   facts without holders. Pinned facts rank first, then similarity and recency. For a character on
- *   stage, `unawareFacts` selects secrets with a visible holder other than that character and excludes
- *   secrets the character holds. It prefers on-stage holders, then facts about the character. Both
+ *   stage, `unawareFacts` selects secrets with a visible holder, except those whose text any fact opens to
+ *   that character (`openTexts`). It prefers on-stage holders, then facts about the character. Both
  *   lists belong to the page's line and count against the required cap on an `always` page.
  * - `never` hides a page everywhere: it has no item, its title is in no attendance or private label, its
  *   links are not followed, its names never match relationship lines, and a secret only it holds reaches

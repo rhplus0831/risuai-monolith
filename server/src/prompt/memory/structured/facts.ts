@@ -20,6 +20,14 @@ export function factKey(text: string): string {
     return text.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+/** The texts, by `factKey`, that are no secret to `pageId`: two facts can say the same, and one may tell it. */
+export const openTexts = (facts: readonly MemoryFact[], pageId: string): ReadonlySet<string> =>
+    new Set(
+        facts.flatMap(({ fact, visibility, holders }) =>
+            visibility === "common" || holders.some((holder) => holder.pageId === pageId) ? factKey(fact) : [],
+        ),
+    );
+
 export function factVectorText(
     fact: Pick<MemoryFact, "fact" | "subjectPageId">,
     titles: ReadonlyMap<string, string>,
@@ -177,7 +185,7 @@ const eventPosition = ({ sources }: Pick<MemoryEventWrite, "sources">) =>
 const FACTS_FROM_EVENTS = LIMITS.factsPerChat / 2;
 
 /** What only an item recorded beside a fact list holds. */
-const namesFact = ({ factId, visibility, subjectPageId }: MemoryKnowledge) =>
+export const namesFact = ({ factId, visibility, subjectPageId }: MemoryKnowledge) =>
     factId !== undefined || visibility !== undefined || subjectPageId !== undefined;
 
 /**
@@ -185,7 +193,8 @@ const namesFact = ({ factId, visibility, subjectPageId }: MemoryKnowledge) =>
  * for each text, the events applied in transcript order. A secret is one whose every item gave `knowers`.
  * `pages` includes the trash, since a page can come back. Ids and times follow from the events, so each read
  * answers the same. None once an item shows that the chat had facts, so those a person deleted stay gone.
- * For that, whoever stores the facts stores `events` with them: the ones whose items now name their fact.
+ * For that, whoever stores these or an item naming a fact stores `events` with them: the ones whose items now
+ * name their fact.
  */
 export function factsFromEvents<E extends MemoryEventWrite>(
     stored: readonly E[],
@@ -194,6 +203,13 @@ export function factsFromEvents<E extends MemoryEventWrite>(
     const readable = stored.filter(memoryEventHasReadableFields);
     if (readable.some(({ knowledge }) => knowledge.some(namesFact))) return { facts: [], events: [] };
     const livePages = new Set(pages.filter(({ type }) => type !== "scene").map(({ id }) => id));
+    const scenes = new Set(pages.filter(({ type }) => type === "scene").map(({ id }) => id));
+    // A page gone for good still says who else knew and whether it was a secret, so its items count too.
+    const named = new Set(
+        readable
+            .flatMap(({ knowledge }) => knowledge.flatMap(({ pageId, knowers }) => [pageId, ...(knowers ?? [])]))
+            .filter((id) => !scenes.has(id)),
+    );
     const events = readable.filter(memoryEventCovers).sort((a, b) => eventPosition(a) - eventPosition(b));
     const visibility = ({ knowers }: MemoryKnowledge): MemoryFactVisibility =>
         knowers === undefined ? "common" : "secret";
@@ -208,7 +224,7 @@ export function factsFromEvents<E extends MemoryEventWrite>(
                     sources: storedMemorySources(sources),
                     knowledge: [{ ...item, quote: String(item.quote ?? ""), visibility: visibility(item) }],
                 },
-                livePages,
+                livePages: named,
                 now: place + 1,
                 newId: () => `${id}:${row}`,
             });
@@ -218,6 +234,10 @@ export function factsFromEvents<E extends MemoryEventWrite>(
     const secret = (fact: MemoryFact) => Number(fact.visibility === "secret");
     const kept = new Map(
         [...byText]
+            .flatMap(([key, fact]) => {
+                const holders = fact.holders.filter(({ pageId }) => livePages.has(pageId));
+                return holders.length > 0 ? [[key, { ...fact, holders }] as const] : [];
+            })
             .sort(([, a], [, b]) => secret(b) - secret(a) || b.updatedAt - a.updatedAt)
             .slice(0, FACTS_FROM_EVENTS),
     );
@@ -225,7 +245,7 @@ export function factsFromEvents<E extends MemoryEventWrite>(
         facts: [...kept.values()],
         events: events.flatMap((event) => {
             const knowledge = event.knowledge.map((item) => {
-                const fact = livePages.has(item.pageId) ? kept.get(factKey(item.fact)) : undefined;
+                const fact = named.has(item.pageId) ? kept.get(factKey(item.fact)) : undefined;
                 return fact ? { ...item, visibility: visibility(item), factId: fact.id } : item;
             });
             return knowledge.some(namesFact) ? [{ ...event, knowledge }] : [];

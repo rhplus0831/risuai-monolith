@@ -41,7 +41,7 @@ import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
 import { pruneHeldCandidates, prunePageHistory, withSectionLines } from "./pages.ts";
-import { factKey, factsFromEvents, mergeFactEvidence, mergeFactHolders, withLinkedEvents } from "./facts.ts";
+import { factKey, factsFromEvents, mergeFactEvidence, mergeFactHolders, namesFact, withLinkedEvents } from "./facts.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import {
@@ -870,8 +870,9 @@ export function rebuildChanges(
             ? { facts: live.facts, events: [] }
             : factsFromEvents(live.events, [...live.pages, ...(live.contents?.trash ?? [])]);
         const { facts, redirects } = backfilledFacts(known.facts, staged.facts ?? [], standing);
-        // Once a fact is stored, old events are no longer read for theirs, so those are stored with it.
-        const linked = facts.length > 0 ? known.events : [];
+        // Once an event names a fact, old events are no longer read for theirs, so those are stored with it.
+        const naming = facts.length > 0 || staged.events.some(({ knowledge }) => knowledge.some(namesFact));
+        const linked = naming ? known.events : [];
         const stored = new Map([...(linked.length > 0 ? known.facts : []), ...facts].map((fact) => [fact.id, fact]));
         return {
             events: [

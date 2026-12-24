@@ -987,6 +987,28 @@ describe("structured memory tasks", () => {
             expect(readMemoryRecords(t.store, "c", "k1").facts).toEqual([]);
         });
 
+        it.each([
+            ["is not listed", "first"],
+            ["went with an event taken back during the answer", "first:0"],
+        ])("keeps telling them when the answer names a fact that %s", async (_, factId) => {
+            const t = structuredHarness();
+            const first = oldEvent(t, "first", "The mill is haunted", 0);
+            const second = oldEvent(t, "second", "The mill is haunted", 2);
+            writeMemory(t.store, "c", "k1", { events: [first, second], pages: memoryRecords(["cara", "farm"]).pages });
+            const { request, terminal } = await beginAnalysis(t, writerInput(t, "m7"));
+            expect(t.provider.asked(request)).toContain("[first:0] (secret) The mill is haunted");
+            writeMemory(t.store, "c", "k1", { events: [{ ...first, status: "retracted" }] });
+            const quote = "Char line 6 of the story.";
+            request.answer(
+                JSON.stringify(analysis({ knowledge: [{ pageId: "farm", factId, fact: "", stance: "knows", quote }] })),
+            );
+            await finishRecording(t, terminal);
+            expect(factRecords(t)).toMatchObject([
+                { fact: "The mill is haunted", visibility: "secret", holders: [{ pageId: "cara" }] },
+            ]);
+            expect(readMemoryRecords(t.store, "c", "k1").facts).toEqual(factRecords(t));
+        });
+
         it("stores them beside a re-recorded event, which keeps being replaced once", async () => {
             const t = structuredHarness({ limits: { maxWriterWindows: 1 } });
             const kept = oldEvent(t, "kept", "The gate is shut", 2);

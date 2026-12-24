@@ -215,6 +215,30 @@ it("stores what only old events know with a person's first fact and never brings
     expect(readMemoryRecords(s.store, characterId, chatId).facts).toEqual([]);
 });
 
+it.each([
+    ["as they tell it", "secret", ["ada"]],
+    ["with one more who knows", "secret", ["ada", "ben"]],
+    ["as no secret", "common", []],
+])("takes a person's first fact, %s, for the one of the same text that old events tell", async (_, visibility, ids) => {
+    const s = await server();
+    const knowledge = [
+        { pageId: "ada", fact: "The crown is fake", stance: "knows" as const, quote: "Paste!", knowers: ["ada"] },
+    ];
+    const revision = s.write({
+        pages: [charPage("ada", "Ada"), charPage("ben", "Ben")],
+        events: [{ ...event("old"), knowledge }],
+    });
+    const given = {
+        fact: "The crown is fake",
+        visibility,
+        holders: ids.map((pageId) => ({ pageId, stance: "knows" })),
+    };
+    const { data } = await answer(await s.json(`${base}/edits`, { revision, edit: { kind: "factAdd", ...given } }));
+    expect(data).toMatchObject({ ...given, provenance: ["old"], userCorrected: true });
+    expect((await answer(await s.request(`${base}/facts`))).facts).toEqual([data]);
+    expect(s.store.memory.readRecord(characterId, chatId, "events", "old")!.data.knowledge[0].factId).toBe(data.id);
+});
+
 it("finds facts by query text and pageId, remaps facts on page merge, and clears facts-only chats", async () => {
     const s = await server();
     const ada = charPage("ada", "Ada");

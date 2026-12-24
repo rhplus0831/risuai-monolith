@@ -54,6 +54,7 @@ import {
     stripCardItemTags,
     threadLine,
 } from "./card.ts";
+import { factKey, openTexts } from "./facts.ts";
 import type { LaneItem, LanePart, ReadEntry } from "./lanes.ts";
 import {
     namedPlaces,
@@ -613,7 +614,7 @@ export function memoryDynamicRecords({
                 ? live(factPart(reading, page, fact, knowledgeAt(reading, page, fact, holder.stance)))
                 : ENDED;
         }
-        if (holder || fact.visibility !== "secret") return ENDED;
+        if (fact.visibility !== "secret" || openTexts(reading.facts, first).has(factKey(fact.fact))) return ENDED;
         return fact.holders.some(({ pageId }) => titles.has(pageId)) ? live(unawarePart(reading, page, fact)) : HIDDEN;
     };
 

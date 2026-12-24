@@ -551,6 +551,28 @@ describe("knowledge recorded before a chat kept a fact list", () => {
         ]);
     });
 
+    it("learns from a page gone for good who else knows a secret and what never was one", () => {
+        const { store } = oldChat([
+            [
+                item("Ada", "The crown is fake", { knowers: ["Ada", "Ben"] }),
+                item("Ada", "The gate is open"),
+                item("Ada", "The well is dry", { knowers: ["Ada"] }),
+            ],
+            [
+                item("Cid", "The crown is fake", { knowers: ["Cid"] }),
+                item("Cid", "The gate is open", { knowers: ["Cid"] }),
+            ],
+        ]);
+        writeMemory(store, "c", "k", { remove: { pages: ["Ada"] } });
+        const { facts } = readMemoryRecords(store, "c", "k");
+        expect(
+            facts.map(({ fact, visibility, holders }) => [fact, visibility, holders.map(({ pageId }) => pageId)]),
+        ).toEqual([
+            ["The crown is fake", "secret", ["Ben", "Cid"]],
+            ["The gate is open", "common", ["Cid"]],
+        ]);
+    });
+
     it("keeps what a character in the trash knows, untold until the page is back", async () => {
         const { store, records } = oldChat([[item("Ada", "The crown is fake", { knowers: ["Ada"] })]]);
         const ada = records.pages.find(({ id }) => id === "Ada")!;

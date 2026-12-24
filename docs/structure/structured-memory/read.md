@@ -217,10 +217,10 @@ tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reach
   `entriesPerCharacter` places, which `relatedEntries` also applies per `auto` location, faction, item or concept page.
   Pin, cast link, recent label mention or similarity qualify an entry (ranked by pin, cast link, similarity, recency and
   id). The [writer's cast](writer.md#pages-and-calls) has its own limits.
-- `knownFacts` adds unsuppressed `MemoryFact` records. A subject can show a common fact even if it also holds it
-  offstage. Only on-stage holders show a stance. Holderless common facts fall back to the scene when no subject is in
-  the cast, except for a `never` subject. `unawareFacts` can show an on-stage character's ignorance of a secret only
-  when another holder is visible.
+- `knownFacts` adds unsuppressed facts. A subject can show a common fact that it also holds offstage. Only on-stage
+  holders show a stance. Holderless common facts fall back to the scene when no subject is in the cast, except for a
+  `never` subject. `unawareFacts` denies an on-stage character a secret if another holder is visible and no fact of that
+  text is open to it.
 
 For `CHARACTER_SECTION_SLOTS`, `characterSlots` reports inclusion or `empty`, `filtered`, `cold` or `not-matched`
 without text. Suppressed-only slots have no report. Once the transcript is complete,

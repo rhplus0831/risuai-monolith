@@ -117,7 +117,7 @@ import {
     promptThreads,
     sceneTakenBackLines,
 } from "./prompts.ts";
-import { applyEventFacts, factVectorText, promptFacts, readFacts, withLinkedEvents } from "./facts.ts";
+import { applyEventFacts, factVectorText, namesFact, promptFacts, readFacts, withLinkedEvents } from "./facts.ts";
 import { quoteTags, type QuoteTags } from "./quoteTags.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import { eventVectorTexts } from "./retrieve.ts";
@@ -1756,8 +1756,8 @@ export function createStructuredWriter(
                       newId: randomUUID,
                   })
                 : { facts: [], changed: [], warnings: [], knowledge: admission.event.knowledge };
-            // Once a fact is stored, old events are no longer read for theirs, so those are stored with it.
-            const linked = known && factChanges.changed.length > 0 ? known.events : [];
+            // Once an event names a fact, old events are no longer read for theirs, so those are stored with it.
+            const linked = known && factChanges.knowledge.some(namesFact) ? known.events : [];
             const facts = linked.length > 0 ? factChanges.facts : factChanges.changed;
             const titles = new Map(
                 [...pages, ...plan.created]

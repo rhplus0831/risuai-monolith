@@ -1583,6 +1583,21 @@ describe("knowledge", () => {
         expect(patch).toContain('knows: "The gate code is nine" (private to Ada, also known to Ben)');
         expect(patch).toContain('knows: "The gate code is nine" (private to Ben, also known to Ada)');
     });
+
+    it("takes back that a character lacks a secret once another fact of the same text names them", async () => {
+        const code = fact("f1", "The gate code is nine", {
+            visibility: "secret",
+            holders: [{ pageId: "ada", stance: "knows" }],
+        });
+        const chat = conversation({ records: { pages: cast(), facts: [code], stage: ["ada", "ben"] } });
+        const first = await chat.send();
+        expect(first.sent).toContain('[Ben: unaware]\ndoes not know: "The gate code is nine"');
+        chat.state.records.facts = [
+            code,
+            { ...code, id: "f2", holders: [...code.holders, { pageId: "ben", stance: "knows" }] },
+        ];
+        expect(addedPatch(first, await chat.send())).toContain("Removed: [Ben: unaware]");
+    });
 });
 
 describe("the memory budget", () => {
