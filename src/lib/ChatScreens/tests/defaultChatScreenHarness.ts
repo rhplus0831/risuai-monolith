@@ -1,6 +1,7 @@
 import { get } from "svelte/store";
 import type { DraftJournal } from "src/ts/storage/draftJournal";
 import { expect, vi } from "vitest";
+import { language } from "src/lang";
 import { loreBudgetTerminal } from "src/ts/process/tests/loreBudgetStopFixture";
 import { afterDraftBrowser, driveDraftIO, installDraftBrowser, setDraftClock } from "./draftBrowser";
 import { FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
@@ -246,6 +247,69 @@ export async function mountComposer({
         flushSync();
     };
     return { target, input, type, click, menuItem, menu, hide, journal, remount };
+}
+
+export async function mountHookComposer(options: Parameters<typeof mountComposer>[0] = {}) {
+    const ui = await mountComposer({
+        configureChat: (chat) => {
+            chat.draftHookId = "draft-hook";
+        },
+        ...options,
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.inputHooks = [
+        { id: "draft-hook", name: "Rewrite", type: "draft", prompt: "Rewrite {{content}}", model: { mode: "inherit" } },
+    ];
+    settings.ui.sendWithEnter = true;
+    flushSync();
+    const draft = () => ui.target.querySelector<HTMLTextAreaElement>("#messageInputDraft");
+    const translation = () => ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate");
+    const enter = (node: HTMLTextAreaElement, value: string) => {
+        // Exercise the binding without starting an unrelated translator request.
+        const enabled = settings.memoryTranslateMedia.useAutoTranslateInput;
+        settings.memoryTranslateMedia.useAutoTranslateInput = false;
+        node.value = value;
+        node.dispatchEvent(new Event("input", { bubbles: true }));
+        settings.memoryTranslateMedia.useAutoTranslateInput = enabled;
+        flushSync();
+    };
+    const sendDraft = () =>
+        [...ui.target.querySelectorAll<HTMLButtonElement>("button")].find(
+            (button) => button.textContent.trim() === language.inputHooks.sendDraft,
+        )!;
+    const sendKey = (node = ui.input()) => {
+        node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        flushSync();
+    };
+    const boxes = () => [ui.input().value, draft()?.value ?? "", translation()?.value ?? ""];
+    return { ...ui, settings, draft, translation, enter, sendDraft, sendKey, boxes };
+}
+
+export function holdHook() {
+    let resolve!: (text: string) => void;
+    let reject!: (error: Error) => void;
+    io.runInputHook.mockImplementationOnce(
+        () =>
+            new Promise<string>((yes, no) => {
+                resolve = yes;
+                reject = no;
+            }),
+    );
+    return { resolve: (text: string) => resolve(text), reject: (error: Error) => reject(error) };
+}
+
+export async function attachHookAudio(ui: Awaited<ReturnType<typeof mountComposer>>) {
+    const written = new Promise<void>((resolve) => {
+        io.inlayWritten = resolve;
+    });
+    io.selectFiles.mockResolvedValue([new File([new Uint8Array([1, 2, 3])], "voice.mp3")]);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await written;
+    await until(() => ui.target.querySelector("audio") !== null);
+    io.inlayWritten = null;
+    ui.hide();
+    return (await drive(ui.journal.readComposer(a)))!.files;
 }
 
 export async function useHttpCreation() {

@@ -350,7 +350,7 @@
       "guide": "translation"
     },
     { "match": "src/{App,boot}.test.ts", "guide": "app-shell" },
-    { "match": "src/lib/ChatScreens/DefaultChatScreen.{drafts,generation}.test.ts", "guide": "chat-pipeline" },
+    { "match": "src/lib/ChatScreens/DefaultChatScreen.{btw,drafts,generation}.test.ts", "guide": "chat-pipeline" },
     { "match": "src/lib/ChatScreens/tests/defaultChatScreenHarness.ts", "guide": "chat-pipeline" },
     {
       "match": "src/lib/ChatScreens/PartialEditController.test.ts",

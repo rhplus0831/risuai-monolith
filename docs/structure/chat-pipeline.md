@@ -394,7 +394,7 @@ lore.
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.{drafts,generation,controls},messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
+  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.{btw,drafts,generation,controls},messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
   for the tab.
   `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/{inputHooks,rerollCandidates}.test.ts` for report
   and hook shapes and reroll boundaries.
