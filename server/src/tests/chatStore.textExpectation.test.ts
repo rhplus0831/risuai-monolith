@@ -151,6 +151,34 @@ describe("manual text expectations", () => {
         },
     );
 
+    it("refuses a field patch whose text replaces another one than its writer saw, and takes one of other fields", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const patch = (set: Partial<Message>, held: string): ChatOp => ({
+            op: "patchMessage",
+            id: "c",
+            set,
+            ...(set.data === undefined ? {} : { expectBaseLength: held.length, expectBaseHash: textHash(held) }),
+        });
+        const apply = (...ops: ChatOp[]) => store.applyChanges({ chats: [group("k", base, ops)] });
+        apply({ op: "setText", id: "c", text: "Edited elsewhere" });
+        const before = chat(store, "k");
+        expect(() => apply(patch({ name: "Sent along" }, "C"), patch({ data: "Rewritten" }, "C"))).toThrow(
+            ResourceBatchConflictError,
+        );
+        expect(chat(store, "k")).toEqual(before);
+        apply(
+            patch({ name: "Plugin" }, "C"),
+            patch({ data: "Rewritten" }, "Edited elsewhere"),
+            patch({ data: "Rewritten again", disabled: true }, "Rewritten"),
+        );
+        expect(chat(store, "k")!.data.message[2]).toMatchObject({
+            data: "Rewritten again",
+            name: "Plugin",
+            disabled: true,
+        });
+    });
+
     it.each(["edit", "reroll", "switch back to the first of its rerolls"])(
         "keeps a message whose delete was made before its latest %s",
         (change) => {

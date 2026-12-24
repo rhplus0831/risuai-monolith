@@ -396,6 +396,11 @@ write can have both `applied: true` and conflicts. A token-blocked `setChatToInd
 warning format. Without `options`, setters return `undefined`. Early refusals such as denied `dbWrite` permission
 or a read-only transform also return `undefined`, even with options.
 
+`conflicts` covers only what this tab already knows. Another device can have changed the same text, such as a message
+or the author's note, without this tab having received it. The server then refuses the write when the tab saves it,
+after the setter has returned. The newer text stays, and the user finds the plugin's unsaved changes to that chat
+under **Recovered changes**.
+
 ```javascript
 const chat = await Risuai.getChatFromIndex(0, 0);
 if (chat) {

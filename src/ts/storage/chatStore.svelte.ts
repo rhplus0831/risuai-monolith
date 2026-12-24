@@ -4770,7 +4770,7 @@ function prepareMessagePatch(set: unknown, unset: unknown): MessagePatch | null 
 function applyMessagePatch(ref: ChatRef, chat: Chat, index: number, id: string, patch: MessagePatch) {
     planChatRefusalRelease(ref);
     const row = chat.message[index] as unknown as Record<string, unknown>;
-    const before = fieldsBefore(row, [...Object.keys(patch.set), ...patch.unset]);
+    const before = withoutUnstoredText(ref, id, fieldsBefore(row, [...Object.keys(patch.set), ...patch.unset]));
     let differs = false;
     for (const key of patch.unset) {
         if (Object.hasOwn(row, key)) {

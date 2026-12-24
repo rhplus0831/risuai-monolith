@@ -1,4 +1,4 @@
-import { expectedRemoval, expectedTextEdit } from "./expectedTextEdit";
+import { expectedRemoval, expectedTextEdit, expectedTextPatch } from "./expectedTextEdit";
 import { expectedMetaEdit } from "./expectedMetaEdit";
 import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1799,7 +1799,7 @@ describe("chat save journal", () => {
         const expected = [
             { op: expectedTextEdit("a", "A", "A2"), before: { value: "A" } },
             {
-                op: { op: "patchMessage", id: "a", set: { name: "second", data: "A3", disabled: true }, unset: [] },
+                op: { ...expectedTextPatch("a", "A2", { name: "second", data: "A3", disabled: true }), unset: [] },
                 before: { value: { data: "A2" } },
             },
             {

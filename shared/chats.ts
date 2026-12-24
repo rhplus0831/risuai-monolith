@@ -100,7 +100,7 @@ export type MessageAnchor = { start: true } | { end: true } | { after: string };
  */
 export type MessageGeneration = { id: string; seq: number; final?: boolean };
 
-/** The message an editor or a delete saw, down to its reroll. Omission keeps internal writes unconditional. */
+/** The message that a text edit, a plugin or a delete saw, down to its reroll. Without it a write is unconditional. */
 export type TextEditExpectation = {
     expectBaseLength?: number;
     expectBaseHash?: string;
@@ -219,13 +219,14 @@ export type ChatOp =
      * `setText` without a generation: it closes an open generation fence and carries no generation.
      * It never changes a stored translation (`translation` named in `set` or `unset` is ignored);
      * `chatId` cannot be named, `role` and `data` cannot be unset, and it must name another field.
+     * The expectation names the text that a `data` in `set` replaces.
      */
-    | {
+    | ({
           op: "patchMessage";
           id: string;
           set?: Partial<Omit<Message, "chatId" | "translation">>;
           unset?: Exclude<keyof Message, "chatId" | "translation" | "role" | "data">[];
-      }
+      } & Pick<TextEditExpectation, "expectBaseLength" | "expectBaseHash">)
     /**
      * `retract`: a person confirmed that what cites these messages is retracted. Without it what cites
      * them stays as it is and reads as missing its source. The expectation goes with a single id.

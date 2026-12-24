@@ -1,9 +1,9 @@
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedMetaEdit } from "./expectedMetaEdit";
-import { expectedRemoval, expectedTextEdit } from "./expectedTextEdit";
+import { expectedRemoval, expectedTextEdit, expectedTextPatch } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_META_LIST_KEYS, type ChatOp } from "../../../../shared/chats.ts";
-import type { ChatLoreOverride } from "../../../../shared/database.ts";
+import type { Chat, ChatLoreOverride } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
 import { settleFlush } from "./flushRetry";
@@ -557,7 +557,7 @@ describe("applyChatResult", () => {
             "patchMessage",
             "append",
         ]);
-        expect(work.groups[0].ops[3]).toEqual({ op: "patchMessage", id: "a", set: { data: "A by the hook" } });
+        expect(work.groups[0].ops[3]).toEqual(expectedTextPatch("a", "A", { data: "A by the hook" }));
         expect(server.texts("c", "k")).toEqual(texts(chat.findChat(ref)));
     });
 
@@ -685,6 +685,34 @@ describe("applyChatResult", () => {
         expect(take().groups).toEqual([]);
         expectNoChatWork(chat);
     });
+
+    it.each(["is unsent", "is in flight", "never arrived", "lost its answer"])(
+        "saves a script's next rewrite of a message, its rerolls included, while the one before %s",
+        async (first) => {
+            const { server, chat, ref, take, commit, apply, ack } = await boot();
+            const rewrite = (data: string) => {
+                const baseline = chat.captureChatBaseline(ref);
+                const result: Chat = clone(baseline.chat);
+                const candidates = [data, "Other"].map((text) => ({ id: text, data: text }));
+                Object.assign(result.message[2], { data, candidates, selected: 0 });
+                expect(chat.applyChatResult(baseline, result, [], { strict: true }).conflicts).toEqual([]);
+            };
+            rewrite("Once");
+            const sent = first === "is unsent" ? null : take();
+            rewrite("Twice");
+            if (sent) {
+                const result = first === "never arrived" ? null : apply(sent);
+                if (result && first === "is in flight") ack(sent, result);
+                else {
+                    chat.requeueChatWork(sent, { lost: true });
+                    commit();
+                }
+            }
+            commit();
+            expect(server.texts("c", "k")).toEqual(["A", "B", "Twice"]);
+            expectNoChatWork(chat);
+        },
+    );
 
     it("refuses a result that touches a locked message before changing anything", async () => {
         const { chat, ref, take } = await boot();

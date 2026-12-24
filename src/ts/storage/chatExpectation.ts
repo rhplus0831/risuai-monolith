@@ -14,27 +14,27 @@ const hashesOf = (names: readonly string[], held: Record<string, unknown>): Held
         ? Object.fromEntries(names.map((name) => [name, heldHash(Object.hasOwn(held, name) ? held[name] : undefined)]))
         : undefined;
 
-/**
- * The text and the reroll of a message. Not its `candidatesRevision`: the server also raises that for this tab's
- * own writes (the next message drops the rerolls' snapshots), which the row held here may not show yet.
- */
-function messageExpectation(row: Partial<Message>): TextEditExpectation {
-    if (typeof row.data !== "string") return {};
-    return {
-        expectBaseLength: row.data.length,
-        expectBaseHash: textHash(row.data),
-        expectCandidateId: row.candidates?.[row.selected ?? 0]?.id ?? null,
-    };
-}
+const textExpectation = (text: unknown): TextEditExpectation => ({
+    expectBaseLength: typeof text === "string" ? text.length : undefined,
+    expectBaseHash: typeof text === "string" ? textHash(text) : undefined,
+});
 
 /**
  * What the server must still hold for an op to apply, from the value the op replaced here (`before`). An op
- * without one stays unconditional. The keys of a `meta` come back also when unused, since an unsent one can be
- * folded with a later one and asked again.
+ * without one stays unconditional. Unused keys come back undefined, since an unsent op can be folded with a later
+ * one and asked again.
  */
 export function expectationOf(op: ChatOp, before: JournalBefore | undefined): Expectation {
     const held = before && "value" in before && isPlainObject(before.value) ? before.value : undefined;
-    if (op.op === "remove") return held && op.ids.length === 1 ? messageExpectation(held) : {};
+    // A patch can change the rerolls along with the text, so it names the text alone.
+    if (op.op === "patchMessage") return textExpectation(op.set?.data === undefined ? undefined : held?.data);
+    if (op.op === "remove") {
+        const row: Partial<Message> | undefined = op.ids.length === 1 ? held : undefined;
+        if (typeof row?.data !== "string") return {};
+        // Not `candidatesRevision`: the server also raises that for this tab's own writes (the next message drops
+        // the rerolls' snapshots), which the row held here may not show yet.
+        return { ...textExpectation(row.data), expectCandidateId: row.candidates?.[row.selected ?? 0]?.id ?? null };
+    }
     if (op.op !== "meta") return {};
     if (!held) return { expect: undefined, expectMemos: undefined };
     const fields = [...Object.keys(op.set ?? {}), ...(op.unset ?? [])];

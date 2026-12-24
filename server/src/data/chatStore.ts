@@ -531,7 +531,7 @@ type PreparedOp =
     | ({ op: "setText"; id: string; text: string; generation: Generation | null } & TextEditExpectation)
     | (Extract<ChatOp, { op: "patchText" }> & { generation: null })
     | Extract<ChatOp, { op: "patchLore" }>
-    | { op: "patchMessage"; id: string; set: Record<string, unknown>; unset: string[] }
+    | ({ op: "patchMessage"; id: string; set: Record<string, unknown>; unset: string[] } & TextEditExpectation)
     | ({ op: "remove"; ids: string[]; retract: boolean } & TextEditExpectation)
     | { op: "begin"; id: string; generationId: string }
     | {
@@ -1031,7 +1031,7 @@ function preparePatchMessage(raw: Record<string, unknown>): PreparedOp {
     if (Object.hasOwn(set, "data") && typeof set.data !== "string") {
         throw new ResourceValidationError("message.data must be a string");
     }
-    return { op: "patchMessage", id: raw.id, set, unset: unsetKeys };
+    return { op: "patchMessage", id: raw.id, set, unset: unsetKeys, ...prepareTextExpectation(raw) };
 }
 
 function prepareIdList(value: unknown, what: string): string[] {
@@ -3842,6 +3842,7 @@ export function createChatTables(
                         // Onto the row as stored: the fields it does not name (`data` another tab
                         // wrote, the stored translation) stay. Checked again as a whole message.
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
+                        if (!meetsTextExpectation(message as unknown as Message, op)) conflictHere(row);
                         receiptOnly = isReceiptOnlyPatch(message, op);
                         const { role, data } = message;
                         const speaker = memorySourceSpeaker(message);

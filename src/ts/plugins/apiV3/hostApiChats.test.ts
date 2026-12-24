@@ -108,7 +108,7 @@ import * as permissionStore from "./permissionStore";
 import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
-import { applyBatchText } from "src/ts/storage/resourceClient";
+import { applyBatchText, ResourceConflictError } from "src/ts/storage/resourceClient";
 import * as sync from "src/ts/storage/resourceSync.svelte";
 
 unloadGuestsAfterEach(loadV3Plugins);
@@ -581,6 +581,57 @@ describe("retained plugin chat reads", () => {
             ]);
         },
     );
+
+    it("keeps the text another device saved and this tab has not received, and files the text a plugin wrote over the older one", async () => {
+        fakeSaveClock();
+        vi.spyOn(permissionStore, "recordPermissionGrants").mockResolvedValue(undefined);
+        const server = await StoreBackedServer.create();
+        const target = { characterId: "c", chatId: "k" };
+        const create = { op: "create" as const, chat: liveCharacters()[0].chats[0] };
+        server.store.applyChanges({
+            ops: [{ kind: server.kind("characters"), id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
+            chats: [{ ...target, baseRevision: null, ops: [create] }],
+        });
+        chatStore.acceptRemoteChat(server.chat("c", "k")!);
+        const answer = vi.mocked(applyBatchText).getMockImplementation()!;
+        const filed = vi.fn<(projection: { target: string; layers: object }) => void>();
+        chatStore.chatJournal.setConflictListener(filed);
+        onTestFinished(() => {
+            chatStore.chatJournal.setConflictListener(null);
+            chatStore.seedChats([...reads.chats.values()], []);
+            vi.mocked(applyBatchText).mockImplementation(answer);
+            server.close();
+        });
+        // The chat is saved to a real store; the fixture answers for everything else.
+        vi.mocked(applyBatchText).mockImplementation(async (body, ...rest) => {
+            const { chats }: { chats: ChatGroup[] } = JSON.parse(body);
+            try {
+                if (chats.length) server.chatBatch(chats);
+            } catch (error) {
+                throw new ResourceConflictError((error as ResourceConflictError).conflicts);
+            }
+            return answer(body, ...rest);
+        });
+
+        const api = await makeApi();
+        const copy: Chat = await api.getChatFromIndex(0, 0);
+        const { revision } = server.chat("c", "k")!;
+        server.chatBatch([
+            { ...target, baseRevision: revision, ops: [{ op: "setText", id: "a", text: "Edited there" }] },
+        ]);
+        reads.chats.set("c/k", { characterId: "c", id: "k", ...server.chat("c", "k")! });
+        copy.message[0].data = "Plugin A";
+        // The setter answers before the save, so it cannot name what the server refuses later.
+        expect(await api.setChatToIndex(0, 0, copy, {})).toEqual({ applied: true, conflicts: [] });
+        const result = await settleFlush(sync.flushResources());
+        flush.mockClear();
+
+        expect(server.texts("c", "k")).toEqual(["Edited there", "B"]);
+        expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
+        expect(chatStore.findChat(refK)!.message.map((entry) => entry.data)).toEqual(["Edited there", "B"]);
+        const op = { op: "patchMessage", id: "a", set: { data: "Plugin A" } };
+        expect(filed.mock.calls).toMatchObject([[{ target: "c\0k", layers: { resend: { ops: [op] } } }]]);
+    });
 
     it("removes only messages explicitly omitted from the plugin read, keeping concurrent appends", async () => {
         const api = await makeApi();

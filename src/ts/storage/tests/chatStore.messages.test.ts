@@ -1,7 +1,7 @@
 import { observeMessagePositions } from "./observeMessagePositions";
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedMetaEdit } from "./expectedMetaEdit";
-import { expectedRemoval } from "./expectedTextEdit";
+import { expectedRemoval, expectedTextPatch } from "./expectedTextEdit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageTranslation } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -274,7 +274,7 @@ describe("field patches and entry removals", () => {
         chat.patchMessage(ref, "c", { translation: null }, ["translation"]);
         const { work } = commit();
         expect(work.groups[0].ops).toEqual([
-            { op: "patchMessage", id: "b", set: { data: "B" } },
+            expectedTextPatch("b", "B", { data: "B" }),
             { op: "patchMessage", id: "c", unset: ["disabled"] },
         ]);
         expect(stored(server, "k", "b")).toEqual(m("b", "B"));
@@ -877,38 +877,40 @@ describe("message positions", () => {
         }
     });
 
-    it.each(["a copy that met unsent work", "no copy"])(
-        "deletes a reply that ended with %s, though the server stored another text than it streamed",
-        async (end) => {
-            const { chat, ref, server, commit } = await boot();
-            const generation = { id: "reply", seq: 2, final: true };
-            const streamed = { messageId: "c", generationId: generation.id, text: "Streamed", seq: 1 };
-            chat.applyServerGeneration(ref, { jobId: "J", ...streamed });
-            server.chatBatch([
-                {
-                    characterId: "c",
-                    chatId: "k",
-                    baseRevision: server.chat("c", "k")!.revision,
-                    ops: [
-                        { op: "begin", id: "c", generationId: generation.id },
-                        { op: "setText", id: "c", text: "Changed by an output script", generation },
-                    ],
-                },
-            ]);
-            chat.setChatMeta(ref, { note: "Typed while it ran" });
-            if (end !== "no copy") {
-                const copy = { ...server.chat("c", "k")!, characterId: "c", id: "k" };
-                expect(chat.hydrateChat(copy, { jobId: "J", streaming: [] })).toBe(false);
-            }
-            chat.endServerJob("J");
-            expect(texts(chat.findChat(ref))).toEqual(["A", "B", "Streamed"]);
+    it.each([
+        ["deletes", "a copy that met unsent work"],
+        ["deletes", "no copy"],
+        ["rewrites, for a plugin,", "a copy that met unsent work"],
+    ])("%s a reply that ended with %s, though the server stored another text than it streamed", async (action, end) => {
+        const { chat, ref, server, commit } = await boot();
+        const generation = { id: "reply", seq: 2, final: true };
+        const streamed = { messageId: "c", generationId: generation.id, text: "Streamed", seq: 1 };
+        chat.applyServerGeneration(ref, { jobId: "J", ...streamed });
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: server.chat("c", "k")!.revision,
+                ops: [
+                    { op: "begin", id: "c", generationId: generation.id },
+                    { op: "setText", id: "c", text: "Changed by an output script", generation },
+                ],
+            },
+        ]);
+        chat.setChatMeta(ref, { note: "Typed while it ran" });
+        if (end !== "no copy") {
+            const copy = { ...server.chat("c", "k")!, characterId: "c", id: "k" };
+            expect(chat.hydrateChat(copy, { jobId: "J", streaming: [] })).toBe(false);
+        }
+        chat.endServerJob("J");
+        expect(texts(chat.findChat(ref))).toEqual(["A", "B", "Streamed"]);
 
-            chat.removeMessages(ref, ["c"]);
-            commit();
-            expect(server.texts("c", "k")).toEqual(["A", "B"]);
-            expect(server.chat("c", "k")!.data.note).toBe("Typed while it ran");
-        },
-    );
+        if (action === "deletes") chat.removeMessages(ref, ["c"]);
+        else chat.patchMessage(ref, "c", { data: "Rewritten" });
+        commit();
+        expect(server.texts("c", "k")).toEqual(action === "deletes" ? ["A", "B"] : ["A", "B", "Rewritten"]);
+        expect(server.chat("c", "k")!.data.note).toBe("Typed while it ran");
+    });
 
     it("removes discontiguous ids in one op while preserving survivor order", async () => {
         const { chat, ref, server, take } = await boot();
