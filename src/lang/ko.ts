@@ -1310,6 +1310,12 @@ export const languageKorean = {
     secretSave: "저장",
     secretReplace: "교체",
     secretClear: "지우기",
+    secretClearConfirm: (hint: string, uses: string) =>
+        `저장된 키${hint ? `(…${hint})` : ""}를 지울까요?` +
+        (uses
+            ? `\n\n사용 중인 항목:\n${uses}\n\n키를 다시 입력할 때까지 이 키를 사용하는 요청은 보낼 수 없습니다.`
+            : "") +
+        "\n\n지운 키는 다시 보거나 되돌릴 수 없습니다.",
     ttsGlobalOpenAIKey: "공용 OpenAI 키 사용",
     ttsCustomUrlNeedsKey:
         "이 커스텀 URL에 사용할 이름 지정 API 키를 TTS 설정에서 선택해 주세요. 공용 OpenAI 키는 api.openai.com으로만 전송됩니다.",

@@ -84,6 +84,7 @@ function editorActions(s: Session, touched: Map<SecretRoute, string>) {
                 (response) => new URL(response.url()).pathname === route && response.request().method() === "PUT",
             );
             await editor.getByRole("button", { name: action, exact: true }).click();
+            if (action === "Clear") await page.getByRole("button", { name: "YES", exact: true }).click();
             const response = await written;
             expect(response.status(), route).toBe(200);
             const body = await response.text();

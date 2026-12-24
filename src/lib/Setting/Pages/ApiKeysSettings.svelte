@@ -100,13 +100,16 @@
         secretValue = "";
     }
 
-    async function removeKey(id: string, keyLabel: string) {
-        const uses = credentialsUsing(id)
+    function usesOf(id: string) {
+        return credentialsUsing(id)
             .map((use) => language.sharedApiKeys.usageLabel(language.sharedApiKeys.usageKinds[use.kind], use.name))
             .join("\n");
+    }
+
+    async function removeKey(id: string, keyLabel: string) {
         if (
             await alertConfirm(
-                language.sharedApiKeys.deleteConfirm(keyLabel || language.sharedApiKeys.unnamedKey, uses),
+                language.sharedApiKeys.deleteConfirm(keyLabel || language.sharedApiKeys.unnamedKey, usesOf(id)),
             )
         ) {
             deleteCredential(id);
@@ -311,7 +314,10 @@
                     {#if credential.type === "bedrock"}
                         <p class="text-textcolor2 text-xs">{language.sharedApiKeys.bedrockHint}</p>
                     {/if}
-                    <SecretInput path={{ kind: "entry", field: "credentials", id: credential.id }} />
+                    <SecretInput
+                        path={{ kind: "entry", field: "credentials", id: credential.id }}
+                        uses={() => usesOf(credential.id)}
+                    />
                     {#if uses.length > 0}
                         <div class="flex flex-col gap-1.5 pt-2 mt-1 border-t border-darkborderc/50">
                             <span class="text-textcolor2 text-xs">{language.sharedApiKeys.usedBy}</span>

@@ -162,6 +162,15 @@ describe("ApiKeysSettings", () => {
         expect(bindingsBox.textContent).toContain("Main connection");
         expect(bindingsBox.textContent).toContain("Alice");
 
+        // Clearing the key asks with everything that uses it and queues nothing on no.
+        button(row, language.secretClear).click();
+        await tick();
+        expect(llmSecretState.queue).toEqual([]);
+        expect(alertConfirm).toHaveBeenCalledOnce();
+        const question = vi.mocked(alertConfirm).mock.lastCall![0];
+        for (const part of ["ABCD", "Main connection", "Alice"]) expect(question).toContain(part);
+        vi.mocked(alertConfirm).mockClear();
+
         // Unbind character TTS from the bottom bindings list.
         const charBindingRow = [...bindingsBox.children].find((el) => el.textContent?.includes("Alice"))!;
         button(charBindingRow, language.sharedApiKeys.removeBinding).click();

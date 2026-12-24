@@ -1,5 +1,6 @@
 <script lang="ts">
     import { language } from "src/lang";
+    import { alertConfirm } from "src/ts/alert";
     import { clearSecret, secretStatus, setSecret } from "src/ts/storage/llmSecrets.svelte";
     import { encodeSecretPath, type SecretPath, type WriteOnlyKind } from "../../../../shared/llmSecrets.ts";
     import Button from "./Button.svelte";
@@ -8,8 +9,9 @@
     /**
      * A write-only credential: the stored key's status (set, with its last characters when long
      * enough; not set; saving), a password field whose value replaces it on Enter or the button
-     * (once: the field is emptied when the write is queued), and a clear button. The draft belongs
-     * to `path`: it is dropped when the input is moved to another target.
+     * (once: the field is emptied when the write is queued), and a clear button that asks first,
+     * because the key cannot be read back. The draft belongs to `path`: it is dropped when the
+     * input is moved to another target.
      */
     interface Props {
         path: SecretPath;
@@ -17,11 +19,21 @@
         size?: "sm" | "md" | "lg" | "xl";
         placeholder?: string;
         marginBottom?: boolean;
+        /** What sends this key, one per line; the question before a clear lists it. */
+        uses?: () => string;
         /** Called after a replacement or a clear is queued. */
         onchange?: () => void;
     }
 
-    let { path, kind = "llmSecrets", size = "sm", placeholder = "", marginBottom = false, onchange }: Props = $props();
+    let {
+        path,
+        kind = "llmSecrets",
+        size = "sm",
+        placeholder = "",
+        marginBottom = false,
+        uses,
+        onchange,
+    }: Props = $props();
 
     let draft = $state("");
     const target = $derived(`${kind}/${encodeSecretPath(path, kind)}`);
@@ -45,7 +57,13 @@
         onchange?.();
     }
 
-    function clear() {
+    async function clear() {
+        const asked = target;
+        const hint = status.hint;
+        if (!(await alertConfirm(language.secretClearConfirm(hint, uses?.() ?? "")))) return;
+        // The yes is for the key the question named: not for another field, nor for a key another
+        // device stored meanwhile. A key still being saved had no hint to name.
+        if (target !== asked || !status.set || (hint && status.hint && status.hint !== hint)) return;
         draft = "";
         clearSecret(path, kind);
         onchange?.();

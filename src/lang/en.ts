@@ -1657,6 +1657,10 @@ export const languageEnglish = {
     secretSave: "Save",
     secretReplace: "Replace",
     secretClear: "Clear",
+    secretClearConfirm: (hint: string, uses: string) =>
+        `Clear the stored key${hint ? ` (…${hint})` : ""}?` +
+        (uses ? `\n\nUsed by:\n${uses}\n\nTheir requests will be refused until you enter a key again.` : "") +
+        "\n\nThe key cannot be shown or restored.",
     ttsGlobalOpenAIKey: "Use global OpenAI key",
     ttsCustomUrlNeedsKey:
         "Choose a named API key in TTS settings for this custom URL. The global OpenAI key is only sent to api.openai.com.",
