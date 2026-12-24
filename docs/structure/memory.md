@@ -292,7 +292,8 @@ future prompts. A missing or invalid answer ends the job. See [the memory toggle
 - Memory reads the selected reroll candidate and leaves the in-place carrier out
   ([server generation](server-generation.md#reroll-in-place)).
 - Job and task writes merge HypaV3 summaries against the stored chat (`mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
-  Jobs remove orphaned V3 summaries unless `preserveOrphanedMemory` is on. Tasks prepare without cleanup.
+  Unless `preserveOrphanedMemory` is on, jobs remove a V3 summary without any message left, and one that lost some
+  messages when no summary that stays covers a later message (`cleanOrphanedSummary`). Tasks prepare without cleanup.
 - HypaV3 resumes after the furthest covered message in transcript order, including after nonadjacent merges. The modal
   uses this order to show the next summarization target. With `preserveOrphanedMemory`, it keeps each summary and its
   original ids, resuming at the start of history if no sources survive. Only the stored chat can establish deletion. A

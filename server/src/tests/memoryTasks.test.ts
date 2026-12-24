@@ -1053,10 +1053,14 @@ describe("the start checks", () => {
         ]);
     });
 
-    it.each([false, true])(
-        "resumes after the furthest source of a nonadjacent merge with a deleted boundary (experimental=%s)",
-        async (useExperimentalImpl) => {
-            const t = harness({ hypaSettings: { preserveOrphanedMemory: true, useExperimentalImpl } });
+    it.each([
+        { preserveOrphanedMemory: true, useExperimentalImpl: false },
+        { preserveOrphanedMemory: true, useExperimentalImpl: true },
+        { preserveOrphanedMemory: false, useExperimentalImpl: false },
+    ])(
+        "resumes after the furthest source of a nonadjacent merge with a deleted boundary (preserved=$preserveOrphanedMemory, experimental=$useExperimentalImpl)",
+        async (hypaSettings) => {
+            const t = harness({ hypaSettings });
             const summaries = [
                 { text: "Opening and third pair", chatMemos: [null, "m1", "m4", "m5"], isImportant: false },
                 { text: "Middle pair", chatMemos: ["m2", "m3"], isImportant: true },

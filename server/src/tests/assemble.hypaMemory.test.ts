@@ -192,6 +192,24 @@ it("keeps edited memory in select-only previews when its sources are behind a cu
     expect(host.chat().message).toHaveLength(3);
 });
 
+it("keeps an edited summary in the chat and in the prompt when one of its messages is deleted", async () => {
+    // Seven messages of 60 characters do not fit the context of 400, so both summaries are needed.
+    const { run, chat } = contextAssembly({
+        hypaV3: true,
+        memoryJob: selectOnlyJob,
+        storeMemory: true,
+        template: [{ type: "memory" }, CHAT_CARD],
+        messages: ["m1", "m3", "m4", "m5", "m6", "m7", "m8"].map((chatId) => ({ chatId, data: chatId.repeat(30) })),
+    });
+    const edited = { text: "Edited opening.", chatMemos: [null as never, "m1", "m2"], isImportant: true };
+    const later = { text: "Later.", chatMemos: ["m3", "m4"], isImportant: false };
+    chat.hypaV3Data = { summaries: [edited, later] };
+    const { texts } = await run();
+    expect(chat.hypaV3Data.summaries).toEqual([edited, later]);
+    expect(texts[0]).toContain("Edited opening.");
+    expect(texts.slice(1)).toEqual(["m5", "m6", "m7", "m8"].map((id) => id.repeat(30)));
+});
+
 describe("the context report", () => {
     const EMPTY_SUMMARY_CARD = "<Past Events Summary>\n\n</Past Events Summary>"; // 45 characters
 

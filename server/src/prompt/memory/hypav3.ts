@@ -475,7 +475,7 @@ export async function prepareHypaV3(
     if (lastMemos) {
         // A merge keeps the earliest row and appends the other rows' memos there. Neither
         // the last row nor the last memo in a second merge necessarily ends coverage.
-        let lastMemo = lastMemos.at(-1);
+        let lastMemo = lastStoredMemo(lastMemos, durablePositions);
         if (durablePositions) {
             for (const { chatMemos } of data.summaries) {
                 lastMemo = furthestStoredMemo(chatMemos, durablePositions, lastMemo);
@@ -652,6 +652,14 @@ interface DeferredStep {
     readonly tokenOnly: boolean;
 }
 
+/** The last memo with a stored message, as a kept summary can have lost its last one. Without any, the last memo. */
+function lastStoredMemo(
+    memos: readonly string[],
+    positions: ReadonlyMap<string, number> | undefined,
+): string | undefined {
+    return memos.findLast((memo) => positions?.has(memo)) ?? memos.at(-1);
+}
+
 /** Extend a coverage boundary in transcript order, leaving the saved memo order and identity intact. */
 function furthestStoredMemo(
     memos: Iterable<string>,
@@ -723,7 +731,7 @@ function deferredSteps(
             const at = indexOf.get(memo);
             return at === undefined ? [] : [at];
         });
-        const tail = memos.at(-1);
+        const tail = lastStoredMemo(memos, durablePositions);
         const boundary = durablePositions ? furthestStoredMemo(memos, durablePositions, tail) : tail;
         const last = memos.length > 0 ? indexOf.get(boundary) : undefined;
         const durableEnd = storedCoverageEnd(chats, boundary, durablePositions, durableStart);
@@ -2495,9 +2503,27 @@ function cleanOrphanedSummary(room: HypaV3Room, chats: OpenAIChat[], data: HypaV
     ]) as Set<string>;
 
     // Eligibility can hide some or all sources without invalidating the aggregate memory.
-    data.summaries = data.summaries.filter((summary) => {
-        return isSubset(summary.chatMemos, currentChatMemos);
+    const kept = new Set(data.summaries.filter(({ chatMemos }) => isSubset(chatMemos, currentChatMemos)));
+
+    // Summarizing resumes after the furthest message a kept summary covers. A summary that lost some of
+    // its messages stays when others come before that point, since they would never be summarized again.
+    // Past it they are, so the summary goes: after a rewind it would tell what no longer happened.
+    const positions = new Map<string | undefined, number>(
+        sources.flatMap((memo, index) => (memo ? [[memo, index] as const] : [])),
+    );
+    if (!room.firstMessageDisabled) positions.set(undefined, -1);
+    const spans = data.summaries.map((summary) => {
+        const at = [...summary.chatMemos].flatMap((memo) => positions.get(memo) ?? []);
+        return { summary, first: Math.min(...at), last: Math.max(...at) };
     });
+    let covered = Math.max(...spans.map(({ summary, last }) => (kept.has(summary) ? last : -Infinity)));
+    for (const { summary, first, last } of spans.sort((a, b) => a.first - b.first)) {
+        if (first < covered) {
+            kept.add(summary);
+            covered = Math.max(covered, last);
+        }
+    }
+    data.summaries = data.summaries.filter((summary) => kept.has(summary));
 }
 
 function isSubset(subset: Set<string>, superset: Set<string>): boolean {

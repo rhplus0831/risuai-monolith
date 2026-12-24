@@ -438,6 +438,74 @@ describe("prepare options and lookahead planning", () => {
         expect(prepared.data.summaries[0].text).toBe("Edited");
     });
 
+    // The rows cover m0 to m8. m9 to m13 have no summary yet.
+    const inOrder = [
+        stored(["m0", "m1", "m2"], "First"),
+        stored(["m3", "m4", "m5"], "Second"),
+        stored(["m6", "m7", "m8"], "Third"),
+    ];
+    const merged = [
+        stored(["m0", "m1", "m7", "m8"], "Merged"),
+        stored(["m2", "m3", "m4"], "Second"),
+        stored(["m5", "m6"], "Third"),
+    ];
+    it.each([
+        { gone: "a message of an earlier summary", deleted: [1], rows: inOrder, left: [0, 1, 2], next: "m9" },
+        { gone: "a message of the last summary", deleted: [7], rows: inOrder, left: [0, 1], next: "m6" },
+        {
+            gone: "the end of the story",
+            deleted: [5, 6, 7, 8, 9, 10, 11, 12, 13],
+            rows: inOrder,
+            left: [0],
+            next: "m3",
+        },
+        { gone: "every message of a summary", deleted: [0, 1, 2], rows: inOrder, left: [1, 2], next: "m9" },
+        { gone: "the last message of the last row", deleted: [6], rows: merged, left: [0, 1, 2], next: "m9" },
+        { gone: "the last message of a merged row", deleted: [8], rows: merged, left: [0, 1, 2], next: "m9" },
+        {
+            gone: "messages of a merged and an inner row",
+            deleted: [1, 5],
+            rows: merged,
+            left: [0, 1, 2],
+            next: "m9",
+        },
+    ])(
+        "with $gone deleted, every message left is in a summary or summarized next",
+        async ({ deleted, rows, left, next }) => {
+            const chats = makeChats(14).filter((_, index) => !deleted.includes(index));
+            const scenario = flatScenario("v3-deleted-messages", 50, {
+                chats,
+                room: { message: chats.map((chat) => ({ chatId: chat.memo })), hypaV3Data: { summaries: rows } },
+            });
+            const { prepared } = await setUp(scenario, { prepare: { responseCorrection: false, deferStored: true } });
+            expect(prepared.data.summaries.map(({ text }) => text)).toEqual(left.map((row) => rows[row].text));
+            expect(prepared.coverageAhead).toBe(false);
+            expect(chats[prepared.coverage.startIdx].memo).toBe(next);
+        },
+    );
+
+    it.each([
+        { greeting: "shown", firstMessageDisabled: false, kept: ["Opening", "Later"] },
+        { greeting: "disabled", firstMessageDisabled: true, kept: ["Later"] },
+    ])("a $greeting greeting whose summary lost every message", async ({ firstMessageDisabled, kept }) => {
+        const messages = makeChats(8).slice(2);
+        const scenario = flatScenario("v3-greeting-left", 100, {
+            chats: firstMessageDisabled ? messages : [{ role: "assistant", content: "Greeting" }, ...messages],
+            room: {
+                message: messages.map((chat) => ({ chatId: chat.memo })),
+                firstMessageDisabled,
+                hypaV3Data: {
+                    summaries: [
+                        { ...stored([], "Opening"), chatMemos: [null, "m0", "m1"] },
+                        stored(["m2", "m3"], "Later"),
+                    ],
+                },
+            },
+        });
+        const { prepared } = await setUp(scenario, { prepare: {} });
+        expect(prepared.data.summaries.map(({ text }) => text)).toEqual(kept);
+    });
+
     it("coverageAhead is read off the history entries: an example without a memo never stands for the greeting", async () => {
         // A summary that ends at the greeting (serialized null) and an input whose greeting is gone.
         const room = { hypaV3Data: { summaries: [{ ...stored([], "G"), chatMemos: [null] as never }] } };
@@ -833,6 +901,17 @@ describe("deferred stored summaries", () => {
         const selection = await selectHypaV3(deferred.host, deferred.prepared, emptyHypaV3Execution(deferred.prepared));
         expect(selection.chats[0].content).toContain("Middle");
         expect(selection.chats[0].content).not.toContain("Later");
+    });
+
+    it("a summary that lost its last message comes in after the messages it still has", async () => {
+        // Without m5, 1000 with the budget is 1050: the pairs m0–m1 and m2–m3 and then m4 alone bring it to 1000.
+        const s = scenario("v3-deferred-lost-tail", 1000, 20, 7);
+        const chats = s.chats.filter((chat) => chat.memo !== "m5");
+        const room = { ...s.room, message: chats.map((chat) => ({ chatId: chat.memo })) };
+        const { prepared } = await setUp({ ...s, chats, room }, { prepare: DEFER });
+        expect(prepared.appliedSummaries).toBe(3);
+        expect(chats[prepared.startIdx].memo).toBe("m6");
+        expect(prepared.ledger.current).toBe(1000);
     });
 
     it.each([
