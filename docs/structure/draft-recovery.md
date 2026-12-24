@@ -181,6 +181,9 @@
 - Resends preserve original ops, base and id for `retry: true`. Newer pending work must move to a draft first. A pending
   `selectCandidate` also goes to a draft even on an unchanged chat. Apply reports this click as skipped and leaves the
   current selection alone.
+- An installed resend puts its fields, map entries and lore entries in a chat held at its base revision
+  (`showRecoveredFields`), so an edit typed before it is saved starts from them. Its message edits, list ids and memo
+  pins appear with the read after the acknowledgement.
 - A legacy journaled hard delete can still reach `installRecoveredChat`, together with its character's order. Once boot
   is over, both become drafts instead. The batch route refuses a fresh hard delete with `useTrash` for a retained chat.
   Readback captures abandoned work and restores the chat's server position. See
@@ -335,11 +338,11 @@
   longer matches conflicts on an older base too. The [normal conflict path](resource-sync.md#chat-and-order-conflicts)
   drafts eligible abandoned work. Decision: as above.
 - An `expired` answer quarantines a recovered group's rejected and newer ops. Retry uses those ops and a fresh id
-  because they never entered the mirror. Discard accepts the server; boot drafts the refused layer. Decision: the
-  archive's Durable Drafts entry; no automatic fresh id is D2 (f).
+  because its message edits never entered the mirror. Discard accepts the server; boot drafts the refused layer.
+  Decision: the archive's Durable Drafts entry; no automatic fresh id is D2 (f).
 - A recovered acknowledgement with a chat revision, including a remembered answer, marks the chat stale. Its
-  [idle refresh](live-updates.md#chat-live-updates) follows the held coverage. The mirror can lack recovered edits until
-  then and newer local work can delay the read. Decision: Durable Drafts D2 (a), archive.
+  [idle refresh](live-updates.md#chat-live-updates) follows the held coverage. The mirror can lack recovered message
+  edits until then and newer local work can delay the read. Decision: Durable Drafts D2 (a), archive.
 - An IndexedDB write started in `pagehide` can be lost on unload. The hide flush can protect a page that stays alive
   while hidden. See the [Chrome observation](../reports/measurements/client/durable-drafts-observations-2026-10-29.md)
   for the lifecycle and lack of a `localStorage` fallback. Decision: the archive's Durable Drafts entry.

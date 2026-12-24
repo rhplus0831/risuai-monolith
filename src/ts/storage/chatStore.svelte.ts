@@ -1044,7 +1044,7 @@ function captureChatConflict(
             });
     }
     if (!Object.keys(layers).length) return;
-    // Recovered resends are not installed in the mirror. A loaded server copy cannot stand in for
+    // The mirror lacks the message edits of recovered resends. A loaded server copy cannot stand in for
     // their final local transcript; those gone chats and partial mirrors retain operations for Export only.
     const mirrorHoldsIntent = !groups.some((group) => group.recoveredAt !== undefined) && !refusal?.recovered;
     if (options.gone && !mirrorHoldsIntent && layers.pending) delete layers.pending.createSnapshot;
@@ -6122,7 +6122,43 @@ export function reconcileCharacterChats(
 // Boot
 
 /**
- * Installs classified boot intent under its original identity, without applying resends to the mirror.
+ * Puts a recovered resend's fields, map entries and lore entries in the mirror. An edit writes such a value whole, so
+ * one made on the older value would replace the recovered one. The mirror must hold the revision the resend was made
+ * on: on another one, a different writer may have changed the same value.
+ */
+function showRecoveredFields(ref: ChatRef) {
+    const key = keyOf(ref.chaId, ref.chatId);
+    const resend = pending.get(key)?.resend;
+    const chat = heldChat(ref) as unknown as Record<string, unknown> | undefined;
+    if (!chat || !resend || resend.baseRevision !== chatRevisions.get(key)) return;
+    for (const op of resend.ops) {
+        if (op.op === "patchLore") {
+            const { field, order, set = {} } = op;
+            const stored: unknown[] = Array.isArray(chat[field]) ? chat[field] : [];
+            const entries = new Map(loreEntryNames(field, stored).map((name, index) => [name, stored[index]]));
+            const list = order.map((name) => (Object.hasOwn(set, name) ? set[name] : entries.get(name)));
+            // The server refuses a list that names an entry it does not hold.
+            if (!list.includes(undefined)) chat[field] = clone(list);
+        } else if (op.op === "meta") {
+            for (const field of op.unset ?? []) if (!isProjection(field, chat[field])) delete chat[field];
+            for (const [field, value] of Object.entries(op.set ?? {}))
+                if (!isProjection(field, chat[field])) chat[field] = clone(value);
+            for (const field of Object.keys({ ...op.mergeUnset, ...op.merge })) {
+                const stored = chat[field];
+                const added = op.merge?.[field];
+                if (!isPlainRecord(stored) && !added) continue;
+                const dropped = new Set(op.mergeUnset?.[field]);
+                const kept = isPlainRecord(stored) ? Object.entries(stored).filter(([id]) => !dropped.has(id)) : [];
+                chat[field] = Object.fromEntries([...kept, ...Object.entries(clone(added ?? {}))]);
+            }
+        } else continue;
+        changed(key);
+    }
+}
+
+/**
+ * Installs classified boot intent under its original identity. Of a resend the mirror shows the chat's fields at once
+ * (`showRecoveredFields`), and its message edits with the read after its acknowledgement.
  * Even pending batches may already have reached the server, so they become isolated in-doubt
  * resends with their original id/base and retry identity. src/ts/storage/journalRecovery.ts drafts
  * dependent pending work first. Creates install their original snapshot/id; deletes remove the
@@ -6180,6 +6216,7 @@ export function installRecoveredChat(
             ? { resend: null, recoveredAt: createdAt }
             : { resend: { ...copy, seq, inDoubt: true, recoveredAt: createdAt } }),
     });
+    showRecoveredFields(ref);
     syncSelection(ref.chaId);
     notifyWork();
 }
@@ -7612,8 +7649,8 @@ export function ackChatWork(
                 result.revision !== null
             ) {
                 // A `missing` target changed nothing and is kept as a draft, without a discard:
-                // the idle read removes its local message. Recovered ops were never applied to the
-                // boot mirror, so even a fresh or duplicate acknowledgement needs the whole read.
+                // the idle read removes its local message. Recovered message edits were never applied to
+                // the boot mirror, so even a fresh or duplicate acknowledgement needs the whole read.
                 // Refused selections and whole-chat candidate writes also need that read.
                 staleChats.add(group.key);
             }

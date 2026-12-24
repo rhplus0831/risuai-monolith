@@ -355,6 +355,17 @@ describe("Structured Memory projections in the chat mirror", () => {
         expect(toast).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.projectionWriteRefused);
     });
 
+    it("keeps the projection when recovered work that writes older real memory shows its other fields", async () => {
+        const { chat, ref, projection } = await projectedBoot();
+        const set = { note: "Recovered note", hypaV3Data: plainMemory("Older memory") };
+        chat.installRecoveredChat(
+            ref,
+            { groupId: "recovered", ops: [{ op: "meta", set }], baseRevision: chat.heldChatRevision(ref)! },
+            Date.now(),
+        );
+        expect(chat.findChat(ref)).toMatchObject({ note: "Recovered note", hypaV3Data: projection });
+    });
+
     it("drops carried projections from creates and character installs, notices changed seals, and preserves real new memory", async () => {
         const { chat, ref, projection, toast, server, commit } = await projectedBoot();
         for (const install of [false, true]) {

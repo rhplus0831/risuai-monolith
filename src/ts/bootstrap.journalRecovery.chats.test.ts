@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../shared/chats.ts";
 import type { OocExchange } from "../../shared/ooc.ts";
 import { translationSourceHash } from "../../shared/translation/hash.ts";
-import type { DraftJournal, JournalWrite } from "./storage/draftJournal";
+import type { Chat } from "../../shared/database.ts";
+import type { DeepReadonly } from "../../shared/readonly.ts";
+import type { DraftJournal, JournalChatOp, JournalWrite } from "./storage/draftJournal";
 import { settleFlush } from "./storage/tests/flushRetry";
 import { plain } from "./storage/tests/mutationStoresHarness";
 import { writeEntries } from "./storage/tests/journalWrites";
@@ -1041,22 +1043,22 @@ describe("boot recovery of chat work", () => {
     });
 
     describe("while a chat cannot be read", () => {
-        const pendingEdit = (chatId: string, text: string) => ({
+        const pendingEdit = (
+            chatId: string,
+            text: string,
+            ops: JournalChatOp[] = [{ op: { op: "setText", id: "m", text }, before: { value: "before" } }],
+        ) => ({
             scope: "chat" as const,
             target: `c\0${chatId}`,
             layers: {
-                pending: {
-                    baseRevision: server.chat("c", chatId)!.revision,
-                    groupId: `unsent-${chatId}`,
-                    ops: [{ op: { op: "setText" as const, id: "m", text }, before: { value: "before" } }],
-                },
+                pending: { baseRevision: server.chat("c", chatId)!.revision, groupId: `unsent-${chatId}`, ops },
             },
         });
         const chatRow = async (page: Awaited<ReturnType<typeof openPage>>, chatId = "chat") =>
             (await page.journal.readOwn()).filter(({ target }) => target === `c\0${chatId}`);
 
         /** The page a crash left with unsent edits, where whole reads of "chat" go through `read` first. */
-        async function crashedPage(read: () => Promise<unknown> | void) {
+        async function crashedPage(read: () => Promise<unknown> | void, ops?: JournalChatOp[]) {
             const reached = latch();
             const ui = server.record("ui", "main")!;
             const page = await openPage();
@@ -1065,7 +1067,7 @@ describe("boot recovery of chat work", () => {
             const theme = JSON.stringify({ ...plain(ui.data), theme: "recovered theme" });
             expect(
                 await writeEntries(page.journal, [
-                    { ...pendingEdit("chat", "waiting edit"), epoch, version: page.journal.nextVersion() },
+                    { ...pendingEdit("chat", "waiting edit", ops), epoch, version: page.journal.nextVersion() },
                     { ...pendingEdit("other", "quick edit"), epoch, version: page.journal.nextVersion() },
                     {
                         epoch,
@@ -1156,6 +1158,137 @@ describe("boot recovery of chat work", () => {
                 expect(page.recoveryDrafts.waiting).toBe(0);
             },
         );
+
+        describe("and its waiting change is recovered later", () => {
+            type Page = Awaited<ReturnType<typeof openPage>>;
+            const lore = (comment: string, content: string, id?: string) => ({
+                key: "",
+                secondkey: "",
+                insertorder: 100,
+                comment,
+                content,
+                mode: "normal" as const,
+                alwaysActive: true,
+                selective: false,
+                ...(id ? { id } : {}),
+            });
+            const summary = (text: string) => ({ text, chatMemos: ["m"], isImportant: false });
+            const memo = { text: "stored", createdAt: 1, updatedAt: 1 };
+            /** The change the crash left on the `stored` fields, and the next edit, made from what the page shows. */
+            const changes: Record<
+                "note" | "HypaV3 summary" | "lore entry" | "memo",
+                {
+                    stored: Partial<Chat>;
+                    left: Omit<Extract<ChatOp, { op: "meta" }>, "op">;
+                    type: (page: Page, chat: DeepReadonly<Chat>) => unknown;
+                    saved: object;
+                }
+            > = {
+                note: {
+                    stored: { note: "stored" },
+                    left: { set: { note: "stored, recovered" } },
+                    type: (page, { note }) => page.chat.setChatMeta(ref(), { note: `${note}, typed` }),
+                    saved: { note: "stored, recovered, typed" },
+                },
+                "HypaV3 summary": {
+                    stored: { hypaV3Data: { summaries: [summary("stored"), summary("other")] } },
+                    left: { set: { hypaV3Data: { summaries: [summary("stored, recovered"), summary("other")] } } },
+                    type: (page, { hypaV3Data }) =>
+                        page.chat.setChatMeta(ref(), {
+                            hypaV3Data: { summaries: [hypaV3Data!.summaries[0], summary("other, typed")] },
+                        }),
+                    saved: { hypaV3Data: { summaries: [summary("stored, recovered"), summary("other, typed")] } },
+                },
+                "lore entry": {
+                    stored: { localLore: [lore("Castle", "stored"), lore("Tower", "other")] },
+                    left: { set: { localLore: [lore("Castle", "stored, recovered", "a"), lore("Tower", "other")] } },
+                    type: (page, { localLore }) =>
+                        page.chat.setChatMeta(ref(), { localLore: [localLore[0], lore("Tower", "other, typed", "b")] }),
+                    saved: {
+                        localLore: [lore("Castle", "stored, recovered", "a"), lore("Tower", "other, typed", "b")],
+                    },
+                },
+                memo: {
+                    stored: { memos: { a: memo, b: memo } },
+                    left: { merge: { memos: { a: { ...memo, text: "stored, recovered" } } } },
+                    type: async (_page, { memos }) =>
+                        (await import("./chatMemos")).saveChatMemo(ref(), "a", `${memos!.a.text}, typed`),
+                    saved: { memos: { a: { text: "stored, recovered, typed" }, b: memo } },
+                },
+            };
+
+            /** Types on once the change is on its way to the server; `release` lets it through. */
+            async function typeOn(
+                name: keyof typeof changes,
+                others: JournalChatOp[] = [],
+                first?: (page: Page) => void,
+            ) {
+                const { stored, left, type } = changes[name];
+                seedChats(["chat", "other"]);
+                remoteChat([{ op: "meta", set: stored }]);
+                let reachable = false;
+                const { page } = await crashedPage(() => {
+                    if (!reachable) throw new TypeError("Failed to fetch");
+                }, [...others, { op: { op: "meta", ...left }, before: { value: stored } }]);
+                await boot(page);
+                await flush();
+                reachable = true;
+                await page.chat.ensureChatLoaded(ref());
+                server.holdNextBatch = true;
+                await vi.advanceTimersByTimeAsync(5500);
+                await drain();
+                first?.(page);
+                await type(page, page.chat.findChat(ref())!);
+                return page;
+            }
+            async function release() {
+                server.releaseBatch!();
+                await drain();
+                await flush();
+            }
+
+            it.each(Object.keys(changes) as (keyof typeof changes)[])(
+                "starts the next edit from the recovered %s while that is still being saved",
+                async (name) => {
+                    const page = await typeOn(name);
+                    await release();
+                    expect(server.chat("c", "chat")!.data).toMatchObject(changes[name].saved);
+                    expect(await page.journal.listDrafts()).toEqual([]);
+                    expect(await page.journal.readOwn()).toEqual([]);
+                },
+            );
+
+            it("keeps what was typed on the recovered note in the same draft when the server refuses that", async () => {
+                const page = await typeOn("note", [
+                    { op: expectedTextEdit("m", "before", "waiting edit"), before: { value: "before" } },
+                ]);
+                remoteChat([{ op: "setText", id: "m", text: "remote edit" }]);
+                await release();
+                expect(server.texts("c", "chat")[0]).toBe("remote edit");
+                expect(page.chat.findChat(ref())!.note).toBe("stored");
+                const drafts = await page.journal.listDrafts();
+                expect(drafts).toHaveLength(1);
+                const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+                expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+                expect(server.chat("c", "chat")!.data).toMatchObject(changes.note.saved);
+            });
+
+            it("saves what was typed on the recovered note while a reply that started meanwhile runs", async () => {
+                const page = await typeOn("note", [], ({ chat }) => {
+                    server.lock!.addToken("job");
+                    server.lock!.acquire(
+                        { characterId: "c", chatId: "chat", messageId: "n" },
+                        { jobId: "job", generationId: "reply", token: "job" },
+                    );
+                    const streaming = [{ messageId: "n", generationId: "reply", seq: 0 }];
+                    chat.noteRemoteStreaming([{ characterId: "c", id: "chat", streaming }]);
+                });
+                await release();
+                expect(server.chat("c", "chat")!.data).toMatchObject(changes.note.saved);
+                expect(page.chat.findChat(ref())).toMatchObject(changes.note.saved);
+                expect(await page.journal.listDrafts()).toEqual([]);
+            });
+        });
 
         it("journals edits made after a failed recovery beside the older ones it left", async () => {
             seedChats(["chat", "other"]);
