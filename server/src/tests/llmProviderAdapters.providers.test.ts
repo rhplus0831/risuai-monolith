@@ -499,7 +499,10 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
             });
             expect(recorded.calls).toHaveLength(3);
             expect(recorded.toolCalls).toHaveLength(2);
-            expect(recorded.result).toEqual({ type: "success", result: "done" });
+            expect(recorded.result).toEqual({
+                type: "success",
+                result: "<Thoughts>\nThought 1</Thoughts>\n\n<Thoughts>\nThought 2</Thoughts>\n\ndone",
+            });
             for (const [round, call] of recorded.calls.entries()) {
                 const body = call.body as any;
                 const blocks = body.messages.flatMap((message: any) => message.content);
@@ -1081,6 +1084,142 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
             expect(recorded.chunks).toEqual([]);
         },
     );
+
+    describe("what Claude writes around its tool calls", () => {
+        const call = (id: string) => ({ type: "tool_use", id, name: "rollDice", input: { sides: 6 } });
+        const marker = (id: string) => `<tool_call>${id}rollDice</tool_call>\n\n`;
+        const text = (text: string) => ({ type: "text", text });
+        const thinking = (thinking: string) => ({ type: "thinking", thinking, signature: "signed" });
+        /** One request with a tool, answered with the given blocks (or whole responses) in turn. */
+        const reply = async (
+            answers: (object[] | CannedResponse)[],
+            { arg, preset, providers }: Settings & { arg?: Partial<RequestArgs> } = {},
+        ) => {
+            let requests = 0;
+            const recorded = await run({
+                settings: { preset: { aiModel: "claude-sonnet-4-5-20250929", ...preset }, providers },
+                arg: { ...prompt(), rememberToolUsage: true, ...arg },
+                tools: [ROLL_DICE],
+                toolAnswer: [{ type: "text", text: "4" }],
+                upstream: () => {
+                    const answer = answers[requests++];
+                    return Array.isArray(answer) ? json({ content: answer, stop_reason: "end_turn" }) : answer;
+                },
+            });
+            expect(recorded.calls).toHaveLength(answers.length);
+            return recorded;
+        };
+        const success = (result: string) => ({ type: "success", result });
+
+        it("keeps the text before a call in front of the tool marker and the text after it behind", async () => {
+            const answers = [[text("Let me roll."), call("one")], [text("You rolled a 4.")]];
+            expect((await reply(answers)).result).toEqual(success(`Let me roll.\n\n${marker("one")}You rolled a 4.`));
+            expect((await reply(answers, { arg: { rememberToolUsage: false } })).result).toEqual(
+                success("Let me roll.\n\nYou rolled a 4."),
+            );
+        });
+
+        it("keeps that order over several calls in one answer and over several rounds", async () => {
+            const { result } = await reply([
+                [text("First roll."), call("one"), text("And another.\n\n"), call("two")],
+                [text(" \n"), call("three")],
+                [text("Twelve in all.")],
+            ]);
+            expect(result).toEqual(
+                success(
+                    `First roll.\n\n${marker("one")}And another.\n\n${marker("two")}${marker("three")}Twelve in all.`,
+                ),
+            );
+        });
+
+        it("keeps each round's thinking where it was, and adds no empty block for thinking that is not shown", async () => {
+            const { result } = await reply([
+                [thinking("Plan the roll."), text("Let me roll."), call("one")],
+                [{ type: "redacted_thinking", data: "sealed" }, call("two")],
+                [thinking(""), call("three")],
+                [thinking("Three fours."), text("You rolled 12.")],
+            ]);
+            expect(result).toEqual(
+                success(
+                    `<Thoughts>\nPlan the roll.</Thoughts>\n\nLet me roll.\n\n${marker("one")}` +
+                        `<Thoughts>\n\n{{redacted_thinking}}\n</Thoughts>\n\n${marker("two")}${marker("three")}` +
+                        "<Thoughts>\nThree fours.</Thoughts>\n\nYou rolled 12.",
+                ),
+            );
+        });
+
+        it("leaves a tool round's text and thinking out with simplified tool usage", async () => {
+            const { result } = await reply(
+                [
+                    [thinking("Plan the roll."), text("Let me roll."), call("one")],
+                    [thinking("A four."), text("You rolled a 4.")],
+                ],
+                { providers: { simplifiedToolUse: true } },
+            );
+            expect(result).toEqual(success(`${marker("one")}<Thoughts>\nA four.</Thoughts>\n\nYou rolled a 4.`));
+        });
+
+        it("applies Extract JSON to a tool round's text as to the last answer", async () => {
+            const { result } = await reply(
+                [
+                    [thinking("Plan the roll."), text('{"answer":"Rolling."}'), call("one")],
+                    [thinking("A four."), text('{"answer":"You rolled a 4."}')],
+                ],
+                { arg: { extractJson: "answer" }, preset: { jsonSchemaEnabled: true, jsonSchema: "{}" } },
+            );
+            expect(result).toEqual(success(`Rolling.\n\n${marker("one")}You rolled a 4.`));
+        });
+
+        it("ends the reply without a retry when Claude has nothing to add to a tool's answer", async () => {
+            const { result, alerts } = await reply([[text("Done, I rolled for you."), call("one")], []], {
+                providers: { requestRetrys: 3 },
+            });
+            expect(result).toEqual(success(`Done, I rolled for you.\n\n${marker("one")}`));
+            expect(alerts).toEqual([]);
+
+            // A tool marker alone is no answer, so there the empty one still counts as a failure.
+            const silent = await reply([[call("one")], []]);
+            expect(silent.result).toEqual(success(marker("one")));
+            expect(silent.alerts).toHaveLength(1);
+        });
+
+        it.each([
+            {
+                failure: "a server error",
+                answer: json({ error: { type: "api_error", message: "Internal error" } }, 500),
+                reason: "Internal error",
+            },
+            {
+                failure: "an empty refusal",
+                answer: json({ content: [], stop_reason: "refusal" }),
+                reason: "refusal",
+            },
+        ])("keeps what was collected and names the reason when the follow-up ends in $failure", async (row) => {
+            for (const [blocks, collected] of [
+                [[text("Let me roll."), call("one")], `Let me roll.\n\n${marker("one")}`],
+                [[call("one")], marker("one")],
+            ] as const) {
+                const { result, alerts } = await reply([[...blocks], row.answer]);
+                expect(result).toEqual(success(collected));
+                expect(alerts).toEqual([
+                    expect.stringMatching(
+                        new RegExp(`^Failed to fetch model response after tool execution: .*${row.reason}`),
+                    ),
+                ]);
+            }
+        });
+
+        it("still fails without a retry when the follow-up is refused for good or nothing was collected", async () => {
+            const permanent = json({ error: { type: "invalid_request_error", message: "bad picture" } }, 400);
+            const refused = await reply([[text("Let me roll."), call("one")], permanent]);
+            expect(refused.result).toMatchObject({ type: "fail", noRetry: true });
+            const nothing = await reply([[call("one")], json({ error: { message: "down" } }, 500)], {
+                arg: { rememberToolUsage: false },
+            });
+            expect(nothing.result).toMatchObject({ type: "fail", noRetry: true });
+            expect([...refused.alerts, ...nothing.alerts]).toEqual([]);
+        });
+    });
 
     it("Bedrock: the Signature V4 headers with a frozen clock", async () => {
         const recorded = await run({

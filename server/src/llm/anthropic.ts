@@ -40,10 +40,12 @@ import {
  * Unlike the shared HTTP prefix in `server/src/llm/messages.ts`, HTTP failures here carry provider text/JSON directly.
  * HTTP 529 and failures containing "overload" set `failByServerError`, and permanent failures set `noRetry`, on every
  * route (buffered, streaming handshake, batch submission, Bedrock); once tools execute in a buffered run,
- * follow-up fetches retry transient failures inside the adapter with `toolRetryDelay` backoff and return `noRetry: true`
- * on permanent error, abort, or exhaustion so outer retry loops do not re-run executed tools. SSE error events append
- * a redacted `Error:` message to the answer. Batch errored/expired results error their stream, while polling exceptions
- * are logged and polling continues until its timeout. Body read failures propagate through the HTTP stream.
+ * follow-up fetches retry transient failures inside the adapter with `toolRetryDelay` backoff. When the retries run
+ * out, the reply ends with the text and tool markers collected so far and an alert. A permanent error, an abort, or
+ * exhaustion with nothing collected returns `noRetry: true` so outer retry loops do not re-run executed tools. SSE error
+ * events append a redacted `Error:` message to the answer. Batch errored/expired results error their stream, while
+ * polling exceptions are logged and polling continues until its timeout. Body read failures propagate through the HTTP
+ * stream.
  */
 
 interface Claude3TextBlock {
@@ -1020,6 +1022,36 @@ function claudeBufferedFailure(res: BufferedFetchResult): ClaudeFailResponse | n
     return null;
 }
 
+/** The text of an answer's blocks, with thinking in `<Thoughts>`. Other blocks are left out. */
+function claudeBlockText(contents: any[]): string {
+    let resText = "";
+    let thinking = false;
+    for (const content of contents) {
+        if (content.type === "text") {
+            if (thinking) {
+                resText += "</Thoughts>\n\n";
+                thinking = false;
+            }
+            resText += content.text;
+        }
+        if (content.type === "thinking") {
+            if (!thinking) {
+                resText += "<Thoughts>\n";
+                thinking = true;
+            }
+            resText += content.thinking ?? "";
+        }
+        if (content.type === "redacted_thinking") {
+            if (!thinking) {
+                resText += "<Thoughts>\n";
+                thinking = true;
+            }
+            resText += "\n{{redacted_thinking}}\n";
+        }
+    }
+    return thinking ? resText + "</Thoughts>\n\n" : resText;
+}
+
 async function requestClaudeHTTP(
     replacerURL: string,
     headers: { [key: string]: string },
@@ -1164,6 +1196,20 @@ async function requestClaudeHTTP(
             : undefined,
     };
     let toolsExecuted = false;
+    let wroteText = false;
+    const render = async (contents: any[]) => {
+        const text = claudeBlockText(contents);
+        return arg.extractJson && db.jsonSchemaEnabled ? await extractJSON(text, arg.extractJson, arg.ctx) : text;
+    };
+    /** Adds a tool round's blocks to the reply. Called before each tool, so that they stand before its marker. */
+    const keepRound = async (contents: any[]) => {
+        // With simplified tool usage only the marker stays. Thinking that Claude does not show is an empty block.
+        if (db.simplifiedToolUse) return;
+        const text = (await render(contents.filter((v) => v.type !== "thinking" || v.thinking))).trimEnd();
+        if (!text) return;
+        wroteText ||= contents.some((v) => v.type === "text" && v.text.trim());
+        arg.additionalOutput = `${arg.additionalOutput ?? ""}${text}\n\n`;
+    };
 
     while (true) {
         let res: BufferedFetchResult;
@@ -1199,6 +1245,10 @@ async function requestClaudeHTTP(
                     interceptor: "anthropic_http",
                 });
                 fail = claudeBufferedFailure(res);
+                // Claude may end its turn with an empty answer after a tool's result: its earlier text is the reply.
+                if (wroteText && res.ok && Array.isArray(res.data?.content) && res.data.stop_reason === "end_turn") {
+                    fail = null;
+                }
                 if (!fail || fail.noRetry || arg.abortSignal?.aborted) {
                     break;
                 }
@@ -1211,15 +1261,17 @@ async function requestClaudeHTTP(
             } while (attempt <= db.requestRetrys);
 
             if (fail) {
-                return { ...fail, noRetry: true };
+                if (fail.noRetry || arg.abortSignal?.aborted || !arg.additionalOutput) {
+                    return { ...fail, noRetry: true };
+                }
+                arg.ctx.alertError(`Failed to fetch model response after tool execution: ${fail.result}`);
+                return { type: "success", result: arg.additionalOutput };
             }
         }
 
         const parsedBufferedUsage = parseAnthropicUsage(res.data?.usage);
         if (parsedBufferedUsage) arg.ctx.reportUsage?.(parsedBufferedUsage);
         const contents = res.data.content;
-        let resText = "";
-        let thinking = false;
 
         const hasToolUse = (contents as any[]).some((v) => v.type === "tool_use");
 
@@ -1236,6 +1288,7 @@ async function requestClaudeHTTP(
                 role: "user",
                 content: [],
             };
+            let beforeCall: Claude3ContentBlock[] = [];
 
             for (const content of contents as Claude3ContentBlock[]) {
                 if (messages[messages.length - 1].role !== "assistant") {
@@ -1254,11 +1307,16 @@ async function requestClaudeHTTP(
                 }
 
                 if (content.type === "tool_use") {
+                    await keepRound(beforeCall);
+                    beforeCall = [];
                     response.content.push(await answerTool(arg, content));
+                } else {
+                    beforeCall.push(content);
                 }
 
                 (messages[messages.length - 1] as Claude3Chat).content.push(content);
             }
+            await keepRound(beforeCall);
 
             messages.push(response);
 
@@ -1276,37 +1334,8 @@ async function requestClaudeHTTP(
             toolsExecuted = true;
             continue;
         }
-        for (const content of contents) {
-            if (content.type === "text") {
-                if (thinking) {
-                    resText += "</Thoughts>\n\n";
-                    thinking = false;
-                }
-                resText += content.text;
-            }
-            if (content.type === "thinking") {
-                if (!thinking) {
-                    resText += "<Thoughts>\n";
-                    thinking = true;
-                }
-                resText += content.thinking ?? "";
-            }
-            if (content.type === "redacted_thinking") {
-                if (!thinking) {
-                    resText += "<Thoughts>\n";
-                    thinking = true;
-                }
-                resText += "\n{{redacted_thinking}}\n";
-            }
-        }
-
-        if (thinking) {
-            resText += "</Thoughts>\n\n";
-        }
-
         arg.additionalOutput ??= "";
-        const result =
-            arg.extractJson && db.jsonSchemaEnabled ? await extractJSON(resText, arg.extractJson, arg.ctx) : resText;
+        const result = await render(contents);
         registerCache(res.data.usage);
         return {
             type: "success",

@@ -288,9 +288,9 @@
   aborted before its end reports none.
 - `requestClaudeHTTP`, Gemini (`requestGoogleCloudVertex`), and buffered `requestHTTPResponsesAPI` retry tool follow-ups
   inside the adapter with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on permanent failure (`noRetry`),
-  abort or exhaustion. `requestClaudeHTTP` and `requestHTTPResponsesAPI` return `noRetry` on follow-up failure, while
-  Gemini alerts and returns the tool output collected so far. [Response checks](#response-checks) run separately after a
-  successful follow-up.
+  abort or exhaustion. `requestHTTPResponsesAPI` returns `noRetry` on follow-up failure, while Gemini and, after a
+  transient one, `requestClaudeHTTP` alert and return the output collected so far. [Response checks](#response-checks)
+  run separately after a successful follow-up.
 - Each `createLlmRequests` `start` shares `MAX_STANDALONE_TOOL_CALLS` and `MAX_STANDALONE_GENERATION_POSTS` across
   continuations and retries within that request. Exhaustion terminates it, with `noRetry` before stream delivery.
   `cleanup` calls are free. A job has its own tool budget.
