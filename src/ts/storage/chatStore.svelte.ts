@@ -79,9 +79,11 @@ import {
     journalValueSize,
     MAX_JOURNAL_ENTRY_BYTES,
     orderTarget,
+    replacesChatList,
     type ChatLayerValues,
     type OrderLayerValues,
     type JournalBefore,
+    type JournalBefores,
     type JournalChatOp,
 } from "./draftJournal";
 
@@ -961,9 +963,16 @@ function journalOps(ops: readonly ChatOp[]): JournalChatOp[] {
     );
 }
 
+/** The befores Apply needs to merge a whole list by entry, kept beside ops that stay exactly as sent. */
+function listBefores(ops: readonly ChatOp[]): { befores?: JournalBefores } {
+    const befores = ops.map((op) => (replacesChatList(journalForm(op)) && beforeValues.get(op)) || null);
+    return befores.some((before) => before !== null) ? { befores } : {};
+}
+
 function resendLayer(group: Resend | SentChatGroup): ChatLayerValues["resend"] {
     return clone({
         ops: group.ops.map(journalForm),
+        ...listBefores(group.ops),
         baseRevision: group.baseRevision,
         groupId: group.groupId,
         seq: group.seq,
@@ -1020,6 +1029,7 @@ function captureChatConflict(
             layers.refused = clone({
                 ...refusal,
                 ops: ops.map(journalForm),
+                ...listBefores(ops),
                 delete: !options.fulfilledDelete && refusal.delete,
             });
     }
@@ -1069,7 +1079,8 @@ function captureSentOrder(order: SentChatOrder | undefined) {
  * A chat projects resend (exact ops/base/groupId/sequence/doubt; compact writes retain complete
  * intent as recovery drafts), pending (real unsent ops and their
  * befores, held base, batch id, optional create snapshot/delete), and refused intent; an empty pending
- * shell is not intent. Each pending batch mints its groupId before journaling, shared by normal
+ * shell is not intent. Resend and refused keep only the befores of whole lists (`listBefores`).
+ * Each pending batch mints its groupId before journaling, shared by normal
  * dispatch and whole-batch keepalive so the server remembers the journaled identity.
  * Orders project in-flight/recovering sent, pending latest except the identical quarantined vector,
  * and refused. A lost order answer returns to the current pending vector, never an exact resend.
@@ -1109,6 +1120,7 @@ export const chatJournal = {
                 resend && !compactResend
                     ? clone({
                           ops: resend.ops,
+                          ...listBefores(resend.ops),
                           baseRevision: resend.baseRevision,
                           groupId: resend.groupId,
                           seq: resend.seq,
@@ -1119,13 +1131,19 @@ export const chatJournal = {
             projectedLayer(view, "pending", () => queuedChatLayer(target));
             projectedLayer(view, "refused", () => {
                 const refused = quarantined.get(target);
-                if (refused) return clone({ ...refused, ops: refused.ops.map(journalForm) });
+                if (refused)
+                    return clone({
+                        ...refused,
+                        ops: refused.ops.map(journalForm),
+                        ...listBefores(refused.ops),
+                    });
                 if (resend && compactResend) {
                     // Older journal readers cannot replay these preconditions. Preserve complete
                     // intent for explicit recovery; replacing the wire op with an unconditional
                     // resend could overwrite text or resurrect lore another writer removed.
                     return clone({
                         ops: resend.ops.map(journalForm),
+                        ...listBefores(resend.ops),
                         create: resend.ops.some((op) => op.op === "create"),
                         delete: resend.ops.some((op) => op.op === "delete"),
                         reason: language.chatSaveRefused,
@@ -6045,11 +6063,13 @@ export function reconcileCharacterChats(
  * mirror only after the caller's whole read checked generation locks, and still require another chat.
  * Such a delete is a legacy batch hard delete: the server answers it from a remembered result and
  * otherwise refuses it `useTrash`, since user trash goes through `/api/chat-trash` (`chatTrash.ts`).
+ * `befores` stay with a resend's ops, which can still end as a recovery draft.
  */
 export function installRecoveredChat(
     ref: ChatRef,
     intent: { groupId: string; snapshot: Chat } | Pick<Resend, "groupId" | "ops" | "baseRevision">,
     createdAt: number,
+    befores: JournalBefores = [],
 ) {
     requireCharacter(ref.chaId);
     const key = keyOf(ref.chaId, ref.chatId);
@@ -6070,6 +6090,10 @@ export function installRecoveredChat(
     }
     const copy = clone<typeof intent>(intent);
     const seq = nextSeq();
+    if ("ops" in copy)
+        befores.forEach((before, index) => {
+            if (before) beforeValues.set(copy.ops[index], clone<JournalBefore>(before));
+        });
     if ("snapshot" in copy) {
         settleHypaV3Data(key, copy.snapshot, undefined, copy.snapshot.memoryMode);
         insertChat(ref.chaId, memberIds(ref.chaId).length, copy.snapshot);

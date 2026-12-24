@@ -1692,6 +1692,59 @@ describe("boot recovery of chat work", () => {
         },
     );
 
+    it("applies a lore edit lost with its page without dropping lore another device added", async () => {
+        seedChats();
+        const lore = (id: string, content = id.repeat(200)) => ({ id, key: "", comment: "", content, mode: "normal" });
+        const entries = ["a", "b", "c", "d"].map((id) => lore(id));
+        const setLore = (localLore: unknown) => ({ op: "meta", set: { localLore } }) as ChatOp;
+        remoteChat([setLore(entries)]);
+        const first = await boot();
+        await first.chat.ensureChatLoaded(ref());
+        server.failNext = { status: 0, times: 1, match: batchPath };
+        const edited = [lore("a", "edited"), ...entries.slice(2)];
+        first.chat.setChatMeta(ref(), { localLore: edited });
+        await vi.advanceTimersByTimeAsync(500);
+        await drain();
+        remoteChat([setLore([...entries, lore("added there")])]);
+
+        const second = await reload();
+        expect(second.recoveryDrafts.entries).toHaveLength(1);
+        const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+        expect(await applyRecoveryDraft(second.recoveryDrafts.entries[0])).toEqual({ skipped: [] });
+        expect(server.chat("c", "chat")!.data.localLore).toEqual([...edited, lore("added there")]);
+    });
+
+    it.each(["resend", "pending"] as const)(
+        "keeps what a recovered bookmark edit replaced until its draft is applied (%s)",
+        async (layer) => {
+            seedChats();
+            remoteChat([{ op: "meta", set: { bookmarks: ["m", "n"] } }]);
+            const op = { op: "meta" as const, set: { bookmarks: ["n"] }, unset: [] };
+            const before = { value: { bookmarks: ["m", "n"] } };
+            const batch = { baseRevision: server.chat("c", "chat")!.revision, groupId: "unsent-bookmarks" };
+            const { page } = await stageBootWrite({
+                scope: "chat",
+                target: "c\0chat",
+                layers:
+                    layer === "pending"
+                        ? { pending: { ...batch, ops: [{ op, before }] } }
+                        : { resend: { ...batch, ops: [op], befores: [before], seq: 1, inDoubt: true } },
+            });
+            server.failNext = { status: 400, times: 1, match: batchPath, body: { error: "chats[0] is refused" } };
+            const first = await boot(page);
+            await flush();
+            expect(first.chat.refusedChatItems()).toHaveLength(1);
+            remoteChat([{ op: "meta", set: { bookmarks: ["m", "n", "added there"] } }]);
+
+            io.alertError.mockClear();
+            const second = await reload();
+            expect(second.recoveryDrafts.entries).toHaveLength(1);
+            const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+            expect(await applyRecoveryDraft(second.recoveryDrafts.entries[0])).toEqual({ skipped: [] });
+            expect(server.chat("c", "chat")!.data.bookmarks).toEqual(["n", "added there"]);
+        },
+    );
+
     it("keeps an expired recovered group as refused work and drafts it on the next boot", async () => {
         seedChats();
         const first = await boot();

@@ -886,6 +886,150 @@ describe("recovery drafts", () => {
         },
     );
 
+    describe("a chat field that holds a list of entries", () => {
+        const lore = (id: string | undefined, content = id) => ({
+            ...(id ? { id } : {}),
+            key: "",
+            secondkey: "",
+            insertorder: 100,
+            comment: "",
+            content,
+            mode: "normal",
+            alwaysActive: false,
+            selective: false,
+        });
+        const loreOverrides = {
+            field: "loreOverrides",
+            entry: (id: string, content?: string): unknown => ({ entry: lore(id, content), off: false }),
+        };
+        const lists = [
+            { field: "localLore", entry: (id: string, content?: string): unknown => lore(id, content) },
+            loreOverrides,
+            { field: "bookmarks", entry: (id: string): unknown => id },
+            { field: "modules", entry: (id: string): unknown => id },
+        ];
+        type MetaOp = Extract<ChatOp, { op: "meta" }>;
+        /** Another device's lists, which this page received and the draft's edit never saw. */
+        async function setOnServer(set: Record<string, unknown>) {
+            await h.chat.ensureChatLoaded(refK);
+            const baseRevision = h.fake.chat("c", "k")!.revision;
+            h.fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision, ops: [{ op: "meta", set } as MetaOp] }]);
+            expect(h.chat.hydrateChat(h.fake.chat("c", "k")!)).toBe(true);
+        }
+        const stored = (field: string) => (h.fake.chat("c", "k")!.data as unknown as Record<string, unknown>)[field];
+        async function apply(op: Omit<MetaOp, "op">, before?: Record<string, unknown>, layer = "pending") {
+            const ops: ChatOp[] = [{ op: "meta", ...op } as MetaOp];
+            const value = before && { value: before };
+            const batch = { baseRevision: h.fake.chat("c", "k")!.revision, groupId: "old-page-group" };
+            const layers: Record<string, unknown> = {
+                pending: { ...batch, ops: ops.map((op) => ({ op, ...(value ? { before: value } : {}) })) },
+                resend: { ...batch, ops, befores: [value], seq: 1, inDoubt: true },
+                refused: { ops, befores: [value], create: false, delete: false, reason: "refused" },
+            };
+            const input = { epoch: epoch(), scope: "chat", target: "c\0k", layers: { [layer]: layers[layer] } };
+            return recovery.applyRecoveryDraft(await put(input as DraftInput));
+        }
+
+        it("keeps an entry another device added while this one's edit was refused for it", async () => {
+            const { field, entry } = loreOverrides;
+            const entries = ["a", "b", "c", "d"].map((id) => entry(id, id.repeat(200)));
+            await setOnServer({ [field]: entries });
+            const baseRevision = h.fake.chat("c", "k")!.revision;
+            const added = { op: "meta", set: { [field]: [...entries, entry("added there")] } } as MetaOp;
+            h.fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision, ops: [added] }]);
+            h.chat.setChatMeta(refK, { [field]: [entry("a", "edited"), ...entries.slice(2)] });
+            await h.sync.flushResources();
+            expect(h.chat.findChat(refK)!.loreOverrides).toHaveLength(5);
+
+            await vi.waitFor(async () => expect(await journal.listDrafts()).toHaveLength(1));
+            const [draft] = await journal.listDrafts();
+            expect(await recovery.applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+            expect(stored(field)).toEqual([entry("a", "edited"), ...entries.slice(2), entry("added there")]);
+        });
+
+        it.each([
+            ...lists.map((list) => ({ ...list, layer: "pending" })),
+            { ...loreOverrides, layer: "resend" },
+            { ...loreOverrides, layer: "refused" },
+        ])("applies to $field only what the draft's edit did ($layer)", async ({ field, entry, layer }) => {
+            await setOnServer({
+                [field]: [entry("a"), entry("b", "edited there"), entry("removed"), entry("added there")],
+            });
+            const result = await apply(
+                { set: { [field]: [entry("a", "edited"), entry("b"), entry("added")] } },
+                { [field]: [entry("a"), entry("b"), entry("removed"), entry("removed there")] },
+                layer,
+            );
+            expect(result).toEqual({ skipped: [] });
+            expect(stored(field)).toEqual([
+                entry("a", "edited"),
+                entry("b", "edited there"),
+                entry("added there"),
+                entry("added"),
+            ]);
+            expect(await journal.listDrafts()).toEqual([]);
+        });
+
+        it.each(lists)("keeps entries of $field that a draft without its earlier value does not know", async (list) => {
+            const { field, entry } = list;
+            await setOnServer({ [field]: [entry("a"), entry("b"), entry("added there")] });
+            await apply({ set: { [field]: [entry("a", "edited"), entry("b")] } });
+            expect(stored(field)).toEqual([entry("a", "edited"), entry("b"), entry("added there")]);
+        });
+
+        it("takes the draft's list as it is when nobody else changed it", async () => {
+            const { field, entry } = loreOverrides;
+            const before = { [field]: [entry("a"), entry("b")] };
+            await setOnServer(before);
+            await apply({ set: { [field]: [entry("a"), entry("added"), entry("b")] } }, before);
+            expect(stored(field)).toEqual([entry("a"), entry("added"), entry("b")]);
+        });
+
+        it.each([true, false])("applies a new order before entries added since (earlier value: %s)", async (known) => {
+            const { field, entry } = loreOverrides;
+            const before = [entry("a"), entry("b"), entry("c")];
+            await setOnServer({ [field]: [...before, entry("added there")] });
+            const order = [entry("c"), entry("a"), entry("b")];
+            await apply({ set: { [field]: order } }, known ? { [field]: before } : undefined);
+            expect(stored(field)).toEqual([...order, entry("added there")]);
+        });
+
+        it("tells entries without an id apart by their content", async () => {
+            const entries = (...contents: string[]) => contents.map((content) => lore(undefined, content));
+            await setOnServer({ localLore: entries("one", "two", "two", "added there") });
+            await apply(
+                { set: { localLore: entries("one edited", "two") } },
+                { localLore: entries("one", "two", "two") },
+            );
+            expect(stored("localLore")).toEqual(entries("two", "added there", "one edited"));
+        });
+
+        it("keeps the names of bookmarks added since", async () => {
+            await setOnServer({ bookmarks: ["a", "b", "c"], bookmarkNames: { a: "A", b: "B", c: "added there" } });
+            await apply(
+                { set: { bookmarks: ["b"], bookmarkNames: { b: "B" } } },
+                { bookmarks: ["a", "b"], bookmarkNames: { a: "A", b: "B" } },
+            );
+            expect(stored("bookmarks")).toEqual(["b", "c"]);
+            expect(stored("bookmarkNames")).toEqual({ b: "B", c: "added there" });
+        });
+
+        it("removes from a cleared list only the entries the draft knew", async () => {
+            const { field, entry } = loreOverrides;
+            const before = { [field]: [entry("a"), entry("b")] };
+            await setOnServer({ [field]: [entry("a"), entry("b"), entry("added there")] });
+            await apply({ unset: [field] }, before);
+            expect(stored(field)).toEqual([entry("added there")]);
+            // Which entries the edit knew is lost: the list stays, and Apply says so.
+            expect(await apply({ unset: [field] })).toEqual({ skipped: [`meta: ${field}`] });
+            expect(stored(field)).toEqual([entry("added there")]);
+
+            await setOnServer(before);
+            await apply({ unset: [field] }, before);
+            expect(h.fake.chat("c", "k")!.data).not.toHaveProperty(field);
+        });
+    });
+
     it.each(["written", "failed"] as const)(
         "retains an Apply edit reported missing by the server when filing is %s",
         async (filing) => {

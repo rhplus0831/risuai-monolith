@@ -135,9 +135,32 @@ export type JournalBefore = { absent: true } | { value: unknown };
  */
 export type JournalChatOp = { op: ChatOp; before?: JournalBefore };
 
+/**
+ * The chat fields a `meta` op replaces as a whole list although their entries have ids, with the id of an
+ * entry. Only the list before such an edit tells which entries it removed, so every layer keeps that one.
+ */
+export const CHAT_LIST_FIELDS: Readonly<Record<string, (entry: unknown) => unknown>> = {
+    localLore: (entry) => (isPlainObject(entry) ? entry.id : undefined),
+    loreOverrides: (entry) => (isPlainObject(entry) && isPlainObject(entry.entry) ? entry.entry.id : undefined),
+    bookmarks: (id) => id,
+    modules: (id) => id,
+};
+export const replacesChatList = (op: ChatOp): boolean =>
+    op.op === "meta" &&
+    [...Object.keys(op.set ?? {}), ...(op.unset ?? [])].some((field) => Object.hasOwn(CHAT_LIST_FIELDS, field));
+/** Beside exact ops, by index: what each op that `replacesChatList` replaced, null for the others. */
+export type JournalBefores = (JournalBefore | null)[];
+
 /** A chat's layers: the earlier group to resend, the queued batch (with its pre-minted id), and refused intent. */
 export type ChatLayerValues = {
-    resend: { ops: ChatOp[]; baseRevision: string | null; groupId: string; seq: number; inDoubt: boolean };
+    resend: {
+        ops: ChatOp[];
+        befores?: JournalBefores;
+        baseRevision: string | null;
+        groupId: string;
+        seq: number;
+        inDoubt: boolean;
+    };
     pending: {
         ops: JournalChatOp[];
         baseRevision: string | null;
@@ -145,7 +168,7 @@ export type ChatLayerValues = {
         createSnapshot?: Chat;
         delete?: boolean;
     };
-    refused: { ops: ChatOp[]; create: boolean; delete: boolean; reason: string };
+    refused: { ops: ChatOp[]; befores?: JournalBefores; create: boolean; delete: boolean; reason: string };
 };
 
 /** A character's chat order: the vector in flight, the newest local one, and the refused one. */

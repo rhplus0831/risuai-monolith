@@ -60,6 +60,7 @@ import {
     type RecoveryChatWrite,
 } from "./chatStore.svelte";
 import {
+    CHAT_LIST_FIELDS,
     chatTarget,
     JOURNAL_ENTRY_TTL_MS,
     JOURNAL_FORMAT,
@@ -73,6 +74,8 @@ import {
     type MutationEntry,
     type RecordLayerValues,
     type StoredLayers,
+    type JournalBefore,
+    type JournalBefores,
     type JournalChatOp,
     type JournalRelease,
 } from "./draftJournal";
@@ -797,6 +800,13 @@ function draftRecord(entry: RecordDraft) {
     };
 }
 
+/** What the ops of a draft replaced, for `mergeChatLists`. */
+const draftBefores = new WeakMap<ChatOp, JournalBefore>();
+
+/** A layer's exact ops with the befores stored beside them. */
+const withBefores = (layer?: { value: { ops: ChatOp[]; befores?: JournalBefores } }): JournalChatOp[] =>
+    (layer?.value.ops ?? []).map((op, index) => ({ op, before: layer?.value.befores?.[index] ?? undefined }));
+
 /**
  * A pending createSnapshot already contains every queued edit; applying those queued operations
  * again would duplicate work.
@@ -804,11 +814,13 @@ function draftRecord(entry: RecordDraft) {
 function draftChat(entry: ChatDraft) {
     const [chaId, chatId, extra] = entry.target.split("\u0000");
     if (!chaId || !chatId || extra !== undefined) throw new Error(language.recoveryDrafts.invalid);
-    const ops = [
-        ...(entry.layers.resend?.value.ops ?? []),
-        ...(entry.layers.refused?.value.ops ?? []),
-        ...(entry.layers.pending?.value.ops.map((item) => item.op) ?? []),
+    const items = [
+        ...withBefores(entry.layers.resend),
+        ...withBefores(entry.layers.refused),
+        ...(entry.layers.pending ? entry.layers.pending.value.ops : []),
     ];
+    const ops = items.map((item) => item.op);
+    for (const { op, before } of items) if (before) draftBefores.set(op, before);
     let snapshot = entry.layers.pending?.value.createSnapshot;
     let snapshotEnd = ops.length;
     if (!snapshot) {
@@ -917,6 +929,7 @@ export function recoveryDraftDetails(entry: DraftEntry): {
  * caller can keep that content after saving. A conflicting whole-chat replacement is retained;
  * control/create/delete skips and absent removals are report-only, as are appends whose exact
  * content is already present. Memo pins target current cards and keep missing ids for review.
+ * Whole lists are merged into the current ones by entry (`mergeChatLists`).
  * Metadata uses the recovery source, without plugin notices. The last meta naming hypaV3Data wins, including
  * an unset; only a final refused unsealed value is returned for the caller to preserve as a draft.
  */
@@ -1005,8 +1018,10 @@ function applyChatOps(
                 }
                 continue;
             }
+            const lists = mergeChatLists(findChat(ref)!, op, draftBefores.get(op));
+            if (lists.unclear.length > 0) skipped.push(`${op.op}: ${lists.unclear.join(", ")}`);
             try {
-                const refused = setChatMeta(ref, op.set ?? {}, op.unset ?? [], "recovery");
+                const refused = setChatMeta(ref, lists.set, lists.unset, "recovery");
                 if (namesHypaV3Data(op)) refusedHypaV3Data = refused;
             } catch {
                 // The metadata writer checks the whole set before applying it. Recover memory
@@ -1076,6 +1091,62 @@ function applyChatOps(
         }
     }
     return { skipped, skippedOps, refusedHypaV3Data };
+}
+
+/** The entries of a whole list (`CHAT_LIST_FIELDS`), or of the names kept beside `bookmarks`, by id. */
+function chatListEntries(field: string, value: unknown): Map<string, unknown> | null {
+    const names = field === "bookmarkNames";
+    if (!names && !Object.hasOwn(CHAT_LIST_FIELDS, field)) return null;
+    if (value === undefined || value === null) return new Map();
+    if (names) return isPlainObject(value) ? new Map(Object.entries(value)) : null;
+    if (!Array.isArray(value)) return null;
+    const entries = new Map<string, unknown>();
+    for (const entry of value) {
+        const id = CHAT_LIST_FIELDS[field](entry);
+        // An entry without an id is told apart by its content, and equal ones by their number.
+        let key = typeof id === "string" && id ? id : `\u0000${JSON.stringify(entry)}`;
+        while (entries.has(key)) key += "\u0000";
+        entries.set(key, entry);
+    }
+    return entries;
+}
+
+/**
+ * A draft holds a chat's lists whole, as they were at its edit. Applies only what that edit changed,
+ * added, removed or reordered to the current list, so entries added since stay. Without the value before
+ * the edit (a draft of an older version, or the rest of a partly saved Apply) nothing counts as removed;
+ * `unclear` names the lists such an edit cleared, which stay as they are.
+ */
+function mergeChatLists(chat: DeepReadonly<Chat>, op: Extract<ChatOp, { op: "meta" }>, before?: JournalBefore) {
+    const set: Record<string, unknown> = { ...op.set };
+    const unset = new Set(op.unset);
+    const unclear: string[] = [];
+    const held = chat as unknown as Record<string, unknown>;
+    const prior = before && "value" in before && isPlainObject(before.value) ? before.value : undefined;
+    for (const field of [...Object.keys(set), ...unset]) {
+        const draft = chatListEntries(field, set[field]);
+        const current = chatListEntries(field, held[field]);
+        const base = chatListEntries(field, prior?.[field]);
+        // A list nobody else changed takes the draft's as it is.
+        if (!draft || !current || !base || (prior && equal(prior[field], held[field]))) continue;
+        if (!prior && unset.has(field)) {
+            unset.delete(field);
+            if (current.size > 0) unclear.push(field);
+            continue;
+        }
+        const merged = new Map(current);
+        for (const id of base.keys()) if (!draft.has(id)) merged.delete(id);
+        for (const [id, entry] of draft) if (!base.has(id) || !equal(base.get(id), entry)) merged.set(id, entry);
+        const reordered = !equal(
+            [...draft.keys()].filter((id) => base.has(id)),
+            [...base.keys()].filter((id) => draft.has(id)),
+        );
+        const ids = new Set(!prior || reordered ? [...draft.keys(), ...merged.keys()] : merged.keys());
+        const entries = [...ids].filter((id) => merged.has(id)).map((id) => [id, merged.get(id)] as const);
+        unset.delete(field);
+        set[field] = field === "bookmarkNames" ? Object.fromEntries(entries) : entries.map(([, entry]) => entry);
+    }
+    return { set, unset: [...unset], unclear };
 }
 
 function namesHypaV3Data(op: Extract<ChatOp, { op: "meta" }>): boolean {
@@ -1851,7 +1922,12 @@ export async function recoverJournal(
                         { groupId: decision.groupId, snapshot: decision.snapshot },
                         entry.createdAt,
                     );
-                else if (decision.action === "replay") installRecoveredChat(ref, decision, entry.createdAt);
+                else if (decision.action === "replay") {
+                    const { resend, pending } = entry.layers;
+                    const items = resend ? withBefores(resend) : pending!.value.ops;
+                    const befores = items.map(({ before }) => before ?? null);
+                    installRecoveredChat(ref, decision, entry.createdAt, befores);
+                }
                 const layers = { ...entry.layers };
                 if (splitIndex !== undefined) delete layers.pending;
                 adoptRecoveredChat(entry, layers);

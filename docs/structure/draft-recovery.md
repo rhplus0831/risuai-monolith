@@ -94,7 +94,9 @@
 
 - `chatJournal` supplies detached cached layers to the adapter; it never takes work or changes the mirror. By-id ops'
   local `before` sidecars belong to this projection (`JournalBefore`/`JournalChatOp` in `draftJournal.ts`); only ops
-  travel on the wire. Sidecar retention and layer invalidation are documented on `beforeValues` and `chatJournal`.
+  travel on the wire. A resend or refused layer keeps the sidecar only of an op that replaces a whole list
+  (`replacesChatList`), in `befores` beside its exact ops. Sidecar retention and layer invalidation are documented on
+  `beforeValues` and `chatJournal`.
 - Compact wire ops (`patchText`, `patchLore`) use whole values in `journalForms`. An in-flight, requeued or parked
   resend containing one projects as `refused`. Boot drafts it because replaying the whole value would bypass the wire
   preconditions.
@@ -209,6 +211,9 @@
 - A translation the server ignores and a by-id edit whose target it answers `missing` go to Apply's skipped content
   (`settleRecoveryWrites`). `ackChatWork` leaves their preservation to Apply, so they do not also generate a conflict
   draft.
+- A draft holds a chat's lore, lore overrides, bookmarks and modules as whole lists. `mergeChatLists` applies only what
+  the edit changed, by entry id and compared with its `before`, so entries added since stay. Without a `before` nothing
+  counts as removed.
 - Memo pin changes use the [targeted memo write](chat-store.md#map-merges) to preserve concurrent edits. Apply reports
   missing memo ids and keeps their flags as skipped work. If no write is possible, it keeps the original draft.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it

@@ -1769,6 +1769,46 @@ describe("chat save journal", () => {
         ]);
     });
 
+    // Applying the edit later needs the earlier list to tell a removed entry from one added elsewhere.
+    it.each([
+        { field: "localLore", inFlight: "refused" }, // sent as a patch, which no later page may replay
+        { field: "bookmarks", inFlight: "resend" },
+    ] as const)("keeps the list a $field edit replaced while it is sent, refused and drafted", async (kind) => {
+        const { field, inFlight } = kind;
+        const { fake, chat, sync } = await boot();
+        const lore = (id: string) => ({ id, key: "", comment: "", content: id.repeat(200), mode: "normal" });
+        const entries = (...ids: string[]) => (field === "localLore" ? ids.map(lore) : ids);
+        chat.setChatMeta(refK, { [field]: entries("a", "b", "c", "d") });
+        await sync.flushResources();
+        fake.holdNextBatch = true;
+        chat.setChatMeta(refK, { [field]: entries("b", "c", "d") });
+        await vi.advanceTimersByTimeAsync(500);
+        expect((await chatLayers())[inFlight]).toMatchObject({
+            ops: [{ op: "meta", set: { [field]: entries("b", "c", "d") } }],
+            befores: [{ value: { [field]: entries("a", "b", "c", "d") } }],
+        });
+        fake.releaseBatch!();
+        await sync.flushResources();
+
+        fake.failNext = { status: 400, times: 1, match: batchPath, body: { error: "chats[0] is refused" } };
+        chat.setChatMeta(refK, { [field]: entries("c", "d") });
+        await vi.advanceTimersByTimeAsync(500);
+        await flushJournal();
+        const refused = (await chatLayers()).refused;
+        expect(refused).toMatchObject({
+            ops: [{ op: "meta", set: { [field]: entries("c", "d") } }],
+            befores: [{ value: { [field]: entries("b", "c", "d") } }],
+        });
+        fake.store.delete(fake.kind("characters"), "c", fake.record("characters", "c")!.revision);
+        const gone = { kind: "characters", id: "c", revision: null };
+        sync.noteRemoteChanges({ resources: [gone], chats: [], chatOrders: [] });
+        await vi.advanceTimersByTimeAsync(100);
+        await flushJournal();
+        expect(await journal.listDrafts()).toMatchObject([
+            { scope: "chat", target: chatTarget("c", "k"), layers: { refused: { value: refused } } },
+        ]);
+    });
+
     // Neither an ineligible suffix nor the byte budget permits a keepalive prefix.
     it("keeps whole batches journaled when a multi-id removal or the byte budget prevents keepalive", async () => {
         const { fake, chat, sync } = await boot();
