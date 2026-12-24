@@ -8,6 +8,7 @@ import type {
 } from "../../../shared/llm/request.ts";
 import { AIACCESS_TOOLS, callAiAccessTool } from "../../../shared/mcp/aiaccess.ts";
 import { callGraphMemTool, GRAPHMEM_TOOLS } from "../../../shared/mcp/graphmem.ts";
+import { onlyCharacterNamed } from "../../../shared/mcp/risuaccess/entries.ts";
 import type { MCPTool, RisuAccessHost, RisuAccessWrite } from "../../../shared/mcp/risuaccess/host.ts";
 import { createRisuAccess } from "../../../shared/mcp/risuaccess/index.ts";
 import type { RisuModule } from "../../../shared/modules.ts";
@@ -234,7 +235,7 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
         getCharacter: (id) => {
             // Model arguments reach this handler unchecked. SQLite would coerce a numeric id to text.
             if (id && typeof id !== "string") return undefined;
-            const chaId = id ? store.firstCharacterId(id) : scope.characterId;
+            const chaId = id ? onlyCharacterNamed(id, store.activeCharacters(id))?.id : scope.characterId;
             return chaId ? asRead(storedCharacter(chaId)) : undefined;
         },
         findCharacter: (chaId) => asRead(storedCharacter(chaId)),

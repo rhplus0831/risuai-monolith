@@ -203,6 +203,72 @@ describe("write tools on a character that is not selected", () => {
     });
 });
 
+describe("the character a tool names", () => {
+    /** The tools as a caller reaches them: a refused lookup is an answer. */
+    async function bootClient() {
+        const booted = await boot();
+        const { RisuAccessClient } = await import("../client");
+        const client = new RisuAccessClient();
+        const call = async (tool: string, args: Record<string, unknown>) =>
+            (await client.callTool(tool, args)).map((part) => (part.type === "text" ? part.text : "")).join("");
+        return { ...booted, call };
+    }
+
+    it("is refused when two active characters share the name, and each stays reachable by its id", async () => {
+        const { call, characterStore, sync, saved, unchangedEach } = await bootClient();
+        characterStore.addCharacter({ chaId: "first", name: "Alice", desc: "one" });
+        characterStore.addCharacter({ chaId: "second", name: "Alice", desc: "two" });
+        await sync.flushResources();
+        const answers = await unchangedEach([
+            () => call("risu-set-character-info", { id: "Alice", data: { description: "x" } }),
+            () => call("risu-set-character-lorebook", { id: "Alice", name: "Town", content: "x" }),
+            () => call("risu-get-character-info", { id: "Alice" }),
+            () => call("risu-get-chat-history", { id: "Alice" }),
+        ]);
+        expect(answers).toEqual(answers.map(() => expect.stringMatching(/^Error: The name "Alice" is ambiguous/)));
+        expect(writer.confirm).not.toHaveBeenCalled();
+
+        await call("risu-set-character-info", { id: "second", data: { description: "changed" } });
+        await sync.flushResources();
+        expect([saved("first").desc, saved("second").desc]).toEqual(["one", "changed"]);
+    });
+
+    it("is the active one when the other with that name is in the Trash, which no tool lists or finds", async () => {
+        const { call, characterStore, other, sync, saved, unchanged } = await bootClient();
+        characterStore.addCharacter({ chaId: "old", name: "Alice", desc: "old", trashTime: 1 });
+        characterStore.addCharacter({ chaId: "new", name: "Alice", desc: "new" });
+        await sync.flushResources();
+        expect(await call("risu-set-character-info", { id: "Alice", data: { description: "changed" } })).toBe(
+            "Successfully updated character Alice",
+        );
+        await sync.flushResources();
+        expect([saved("old").desc, saved("new").desc]).toEqual(["old", "changed"]);
+
+        expect(JSON.parse(await call("risu-list-characters", {})).map(({ id }: { id: string }) => id)).toEqual([
+            "c",
+            other,
+            "new",
+        ]);
+        expect(await unchanged(() => call("risu-set-character-info", { id: "old", data: { description: "x" } }))).toBe(
+            "Error: Character with ID old not found.",
+        );
+    });
+
+    it("is the one with that exact id before any with that name, and a group only when no character has the name", async () => {
+        const { call, characterStore, sync } = await bootClient();
+        characterStore.addCharacter({ chaId: "decoy", name: "target" });
+        characterStore.addCharacter({ chaId: "target", name: "Target" });
+        characterStore.addCharacter({ chaId: "g", name: "Party", type: "group", characters: [] });
+        characterStore.addCharacter({ chaId: "p", name: "Party" });
+        characterStore.addCharacter({ chaId: "g2", name: "Band", type: "group", characters: [] });
+        await sync.flushResources();
+        const id = (name: string) => call("risu-get-character-info", { id: name, fields: ["id"] });
+        expect(await id("target")).toBe('{"id":"target"}');
+        expect(await id("Party")).toBe('{"id":"p"}');
+        expect(await id("Band")).toBe("Error: The id pointed to a group chat, not a character.");
+    });
+});
+
 describe("nothing is written", () => {
     it("when the user denies the consent prompt, for every write tool", async () => {
         const { call, unchangedEach, characterStore, sync } = await boot();

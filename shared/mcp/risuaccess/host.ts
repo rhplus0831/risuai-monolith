@@ -66,7 +66,10 @@ export type RisuAccessCharacter = Omit<character, "chats" | "chatPage"> | Omit<g
  * throws.
  */
 export type RisuAccessHost = {
-    /** The character a tool names: by `chaId`, else by name; the current one for an empty id. */
+    /**
+     * The character a tool names: by `chaId`, else by name; the current one for an empty id. One in the Trash is not
+     * found, and a name that several active characters share throws (`onlyCharacterNamed`).
+     */
     getCharacter(id: string): DeepReadonly<RisuAccessCharacter> | undefined;
     /** The character with `chaId`, as it is now. */
     findCharacter(chaId: string): DeepReadonly<RisuAccessCharacter> | undefined;

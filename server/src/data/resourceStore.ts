@@ -1179,10 +1179,10 @@ export function createResourceStore(options: {
         "SELECT json_extract(data, '$.name') AS name, json_extract(data, '$.trashTime') AS trashTime, " +
             "json_extract(data, '$.type') AS type, octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?",
     );
-    // Preserve the first id OR name in storage order. Only the winning record crosses into JS.
-    const selectCharacterMatch = db.prepare(
-        "SELECT id FROM resources WHERE kind = ? AND (id = ? OR " +
-            "(json_type(data, '$.name') = 'text' AND json_extract(data, '$.name') = ?)) ORDER BY seq LIMIT 1",
+    // The characters with a name, in storage order, without parsing the records in JavaScript.
+    const selectCharactersNamed = db.prepare(
+        "SELECT id, json_extract(data, '$.type') AS type FROM resources WHERE kind = ? " +
+            "AND json_type(data, '$.name') = 'text' AND json_extract(data, '$.name') = ? ORDER BY seq",
     );
     const selectSearchVersions = db.prepare(
         "SELECT CASE json_type(data, '$.versions') WHEN 'array' THEN json_extract(data, '$.versions') END AS versions, " +
@@ -3556,11 +3556,17 @@ export function createResourceStore(options: {
             return readOne(kind, id) as { revision: string; data: T } | null;
         },
 
-        /** As in the tab, an earlier character named like a later id wins that lookup. */
-        firstCharacterId(idOrName: string): string | undefined {
+        /** The characters outside the Trash a tool can mean: the one with that exact id alone, else each with that name. */
+        activeCharacters(idOrName: string): { id: string; type?: unknown }[] {
             assertOpen();
-            const match = selectCharacterMatch.get(RESOURCE_KIND.characters, idOrName, idOrName);
-            return match?.id as string | undefined;
+            if (selectRevision.get(RESOURCE_KIND.characters, idOrName) && !characterTrashed(idOrName)) {
+                return [{ id: idOrName }];
+            }
+            const named = selectCharactersNamed.all(RESOURCE_KIND.characters, idOrName) as {
+                id: string;
+                type: unknown;
+            }[];
+            return named.filter(({ id }) => !characterTrashed(id));
         },
         /** A request's selected character or speaker. A missing pin stays distinct from an absent character. */
         readCharacterName(id: string, versionId?: string): { name: string | null; missingVersionId?: string } {

@@ -183,8 +183,9 @@ presence see [generation channels](server-generation.md#generation-channels).
 
 ### RisuAccess and graph memory
 
-- `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before paging. Character and
-  chat tools refuse groups and take the first stored id or name match. An earlier name beats a later id.
+- `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) and characters in the Trash
+  before paging. Character and chat tools refuse groups, do not find a character in the Trash, and take an exact id
+  before a name. A name that several active characters share answers an error (`onlyCharacterNamed`).
 - `risu-get-chat-history` asks `currentMessages` for an oldest-first page and returns it newest first (default 20,
   maximum 100). For another character, a job asks the owner's tab for `selectedChat` before reading rows through
   `readRecentMessages`. The tab reads held rows or detached windows at one revision. A changed revision or incomplete

@@ -1,3 +1,4 @@
+import { isValidCharacterTrashTime } from "../../characters.ts";
 import type { character, loreBook } from "../../database.ts";
 import type { DeepReadonly } from "../../readonly.ts";
 import { assetDisplayName, lorebookName, namedEntryIndex, scriptName } from "./entries.ts";
@@ -1023,7 +1024,7 @@ export class CharacterHandler extends MCPToolHandler {
 
         const characters = this.host
             .characters()
-            .filter((char) => char.type !== "group")
+            .filter((char) => char.type !== "group" && !isValidCharacterTrashTime(char.trashTime))
             .slice(offset, offset + count)
             .map((char) => ({
                 id: char.chaId,

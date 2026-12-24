@@ -471,7 +471,7 @@ describe("internal:risuai on the server: reads", () => {
         expect(await list(1, 2)).toEqual([{ id: "ta", name: "Twin", type: "character" }]);
     });
 
-    it("is call-only when no module names it, reads the job's character for an empty id, the first stored match of a name, and the store's order", async () => {
+    it("is call-only when no module names it, reads the job's character for an empty id, and lists in the store's order", async () => {
         const s = setup();
         let offered: string[] = [];
         s.hooks.request = async (spec) => {
@@ -488,10 +488,6 @@ describe("internal:risuai on the server: reads", () => {
                 name: "Owner",
             },
         );
-        // Two characters of one name: the first stored one, as the tab takes the first in its list.
-        expect(JSON.parse(s.text(await s.tool("risu-get-character-info", { id: "Twin", fields: ["id"] })))).toEqual({
-            id: "tz",
-        });
         expect(JSON.parse(s.text(await s.tool("risu-list-characters", { count: 2, offset: 1 })))).toEqual([
             { id: "o", name: "Other", type: "character" },
             { id: "tz", name: "Twin", type: "character" },
@@ -505,16 +501,40 @@ describe("internal:risuai on the server: reads", () => {
         expect(s.bindings.fatal()).toBeNull();
     });
 
-    it("resolves character lookups across ids and names, keeping the first stored match", async () => {
+    it("finds the character with that exact id before one with that name", async () => {
         const s = setup();
         const lookup = async () =>
             JSON.parse(s.text(await s.tool("risu-get-character-info", { id: "o", fields: ["id"] })));
-        expect(await lookup()).toEqual({ id: "o" });
         s.put("characters", "c", { ...s.stored("c"), name: "o" });
-        expect(await lookup()).toEqual({ id: "c" });
-        s.put("characters", "c", { ...s.stored("c"), name: "Owner" });
-        s.put("characters", "tz", { ...s.stored("tz"), name: "o" });
         expect(await lookup()).toEqual({ id: "o" });
+        s.store.delete(kind("characters"), "o", s.store.revisionOf(kind("characters"), "o")!);
+        expect(await lookup()).toEqual({ id: "c" });
+    });
+
+    it("refuses a name two active characters share, and finds the active one once the other is in the Trash", async () => {
+        const s = setup();
+        const describe = () => s.tool("risu-set-character-info", { id: "Twin", data: { description: "changed" } });
+        expect(s.text(await describe())).toMatch(/^Error: The name "Twin" is ambiguous/);
+        expect(s.text(await s.tool("risu-get-chat-history", { id: "Twin" }))).toMatch(/^Error: The name "Twin"/);
+        expect(s.log.questions).toEqual([]);
+
+        const trashed = { characterId: "tz", revision: s.store.revisionOf(kind("characters"), "tz")! };
+        expect(s.store.changeCharacterTrash("trash", trashed, s.store.epoch(), () => false)).toHaveProperty("data");
+        expect(s.text(await describe())).toBe("Successfully updated character Twin");
+        expect([s.stored("tz").desc, s.stored("ta").desc]).toEqual(["Twin desc", "changed"]);
+
+        expect(
+            JSON.parse(s.text(await s.tool("risu-list-characters", {}))).map((row: { id: string }) => row.id),
+        ).toEqual(["c", "o", "ta"]);
+        expect(s.text(await s.tool("risu-get-character-info", { id: "tz" }))).toBe(
+            "Error: Character with ID tz not found.",
+        );
+        // A group that has the name too is no second character.
+        s.put(RESOURCE_KIND.characters, "o", { ...s.stored("o"), name: "Twin", type: "group", characters: [] });
+        expect(JSON.parse(s.text(await s.tool("risu-get-character-info", { id: "Twin", fields: ["id"] })))).toEqual({
+            id: "ta",
+        });
+        expect(s.bindings.fatal()).toBeNull();
     });
 
     it("keeps character lookups strict when a tool supplies a number instead of a string", async () => {
