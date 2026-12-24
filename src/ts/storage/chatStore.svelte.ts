@@ -5923,7 +5923,9 @@ export function applyChatResult(
         if (
             CHAT_META_MERGE_KEYS.includes(key) &&
             (before === undefined || isPlainRecord(before)) &&
-            (isPlainRecord(after) || (after === undefined && isPlainRecord(before)))
+            (isPlainRecord(after) || (after === undefined && isPlainRecord(before))) &&
+            // An empty map of own OOC toggles is not a missing one, which leaves the preset's in force.
+            (key !== "oocToggles" || (isPlainRecord(before) && isPlainRecord(after)))
         ) {
             // A map field (chat variables, toggles, tool calls) changed entry by entry: only the
             // entries the hook changed or removed are sent, so entries another writer changed

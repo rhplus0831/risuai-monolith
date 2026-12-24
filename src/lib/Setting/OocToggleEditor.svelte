@@ -1,8 +1,9 @@
 <script lang="ts">
     /**
-     * A controlled editor of bare-key forced values; each edit returns a fresh map through onchange. One row per value
-     * toggle: its select reads "as in the chat" (key absent) or the forced value, so a checkbox or select toggle
-     * needs no second control. A text toggle's select only switches forcing on, and its input follows below the row.
+     * A controlled editor of bare-key forced values; each edit returns a fresh map and the key it set or removed through
+     * onchange. One row per value toggle: its select reads "as in the chat" (key absent) or the forced value, so a
+     * checkbox or select toggle needs no second control. A text toggle's select only switches forcing on, and its input
+     * follows below the row.
      */
     import { parseToggleSyntax, toggleKindOf, valueToggles, type ToggleKind } from "../../../shared/prompt/toggles.ts";
     import { language } from "src/lang";
@@ -14,7 +15,7 @@
     interface Props {
         definitionsText: string;
         value: Record<string, string>;
-        onchange: (next: Record<string, string>) => void;
+        onchange: (next: Record<string, string>, key: string) => void;
     }
 
     let { definitionsText, value, onchange }: Props = $props();
@@ -29,13 +30,13 @@
     const isText = (kind: ToggleKind) => kind === "text" || kind === "textarea";
 
     function write(key: string, next: string) {
-        if (definedKeys.has(key) && Object.hasOwn(value, key)) onchange({ ...value, [key]: next });
+        if (definedKeys.has(key) && Object.hasOwn(value, key)) onchange({ ...value, [key]: next }, key);
     }
 
     function remove(key: string) {
         const next = { ...value };
         delete next[key];
-        onchange(next);
+        onchange(next, key);
     }
 
     /** The text of each row last set back to the chat's value, for its next "Forced value" while the editor is open. */
@@ -46,8 +47,8 @@
         if (option === CHAT) {
             if (isText(kind) && Object.hasOwn(value, key)) keptTexts.set(key, value[key]);
             remove(key);
-        } else if (!isText(kind)) onchange({ ...value, [key]: option.slice(FORCED.length) });
-        else if (!Object.hasOwn(value, key)) onchange({ ...value, [key]: keptTexts.get(key) ?? "" });
+        } else if (!isText(kind)) onchange({ ...value, [key]: option.slice(FORCED.length) }, key);
+        else if (!Object.hasOwn(value, key)) onchange({ ...value, [key]: keptTexts.get(key) ?? "" }, key);
     }
 
     const isOptionIndex = (stored: string, options: readonly string[]) =>

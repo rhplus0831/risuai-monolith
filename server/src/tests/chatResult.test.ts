@@ -331,7 +331,14 @@ describe("applyTriggerChat", () => {
     });
 
     it("preserves concurrent map keys and metadata while applying untouched baseline changes", () => {
-        for (const key of ["scriptstate", "GLGlobalVariables", "toolCalls", "bookmarkNames", "memos"] as const) {
+        for (const key of [
+            "scriptstate",
+            "GLGlobalVariables",
+            "toolCalls",
+            "bookmarkNames",
+            "memos",
+            "oocToggles",
+        ] as const) {
             const s = setup();
             const entries = (values: Record<string, string>) =>
                 Object.fromEntries(
@@ -380,6 +387,17 @@ describe("applyTriggerChat", () => {
             );
             expect(s.stored().note).toBe("tab note");
             expect(s.stored().lastMemory).toBe("tab");
+        }
+    });
+
+    it("turns a chat's own OOC toggles on and off as a whole, since a chat without the map uses the preset's", () => {
+        const s = setup();
+        const states: Chat["oocToggles"][] = [{}, { mood: "1" }, {}, undefined];
+        for (const oocToggles of states) {
+            const base = s.baseline();
+            const { oocToggles: _previous, ...rest } = structuredClone(base.chat);
+            s.apply(base, oocToggles ? { ...rest, oocToggles } : rest);
+            expect(s.stored().oocToggles).toEqual(oocToggles);
         }
     });
 

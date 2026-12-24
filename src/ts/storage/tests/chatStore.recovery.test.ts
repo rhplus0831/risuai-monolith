@@ -873,6 +873,18 @@ describe("applyChatResult", () => {
             expect(saveResult(["b", "a"])).toEqual(["b", "a"]);
         },
     );
+
+    it("turns a chat's own OOC toggles on and off as a whole, since a chat without the map uses the preset's", async () => {
+        const { server, chat, ref, commit } = await boot();
+        for (const oocToggles of [{}, { mood: "1" }, {}, undefined]) {
+            const baseline = chat.captureChatBaseline(ref);
+            const { oocToggles: _previous, ...rest } = clone(baseline.chat);
+            chat.applyChatResult(baseline, oocToggles ? { ...rest, oocToggles } : rest);
+            expect(chat.findChat(ref)!.oocToggles).toEqual(oocToggles);
+            commit();
+            expect(server.chat("c", "k")!.data.oocToggles).toEqual(oocToggles);
+        }
+    });
 });
 
 describe("unload work (pagehide)", () => {

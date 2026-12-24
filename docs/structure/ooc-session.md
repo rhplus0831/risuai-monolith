@@ -32,7 +32,8 @@ This guide covers per-chat OOC questions, answer paths, partial answers, pruning
   `src/ts/ooc/oocPanel.svelte.ts` (`openOocPanel`). The panel and `askOoc` refuse an archived group owner.
 - `src/ts/ooc/oocToggleSettings.svelte.ts` resolves the chat's display preset (`presetOocToggles`, `useOwnOocToggles`)
   and the one-time offer (`oocToggleSuggestion`, `answerOocToggleOffer`, `oocToggleOfferHandled`).
-  `src/lib/Setting/OocToggleEditor.svelte` edits a map.
+  `src/lib/Setting/OocToggleEditor.svelte` edits a map. The panel merges the one key a person changes into the chat's
+  own map (`mergeChatMeta`). Only switching that map on or off writes it whole.
 
 ### Answer route
 

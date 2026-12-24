@@ -677,27 +677,27 @@ describe("chat.toolCalls", () => {
             rejects(() => prepareChatGroups([group([op])]), `chats[0].ops[0]: ${error}`);
         groupRejects(
             { op: "meta", merge: { note: { a: 1 } } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: "x" } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: [] } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: null } },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles",
         );
         groupRejects(
             { op: "meta", merge: 5 },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles",
         );
         groupRejects(
             { op: "meta", merge: [] },
-            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos",
+            "meta.merge takes entries for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles",
         );
         groupRejects(
             { op: "meta", merge: { toolCalls: {} }, set: { toolCalls: {} } },
@@ -839,7 +839,7 @@ describe("patchMessage and meta.mergeUnset", () => {
             mergeUnset: {},
         });
         const shape =
-            "meta.mergeUnset takes entry ids for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos";
+            "meta.mergeUnset takes entry ids for toolCalls, GLGlobalVariables, scriptstate, bookmarkNames, oocLog, memos, oocToggles";
         for (const mergeUnset of [
             null,
             [],

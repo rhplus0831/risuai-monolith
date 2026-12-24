@@ -220,7 +220,9 @@ export function applyTriggerChat(
         if (
             CHAT_META_MERGE_KEYS.includes(key) &&
             (before === undefined || isPlainRecord(before)) &&
-            (isPlainRecord(after) || (after === undefined && isPlainRecord(before)))
+            (isPlainRecord(after) || (after === undefined && isPlainRecord(before))) &&
+            // An empty map of own OOC toggles is not a missing one, which leaves the preset's in force.
+            (key !== "oocToggles" || (isPlainRecord(before) && isPlainRecord(after)))
         ) {
             if (!isPlainRecord(stored) && (stored !== undefined || before !== undefined)) continue;
             const was = isPlainRecord(before) ? before : {};

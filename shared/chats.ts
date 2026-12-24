@@ -23,7 +23,7 @@ export const CHAT_META_FORBIDDEN_KEYS = [
  * The chat fields a `meta` op may `merge` entries into (and remove entries from with `mergeUnset`):
  * every stored chat field that is a map keyed by an id, so a writer that changes one entry never
  * replaces another writer's entries (`bookmarkNames` uses message ids; `oocLog` uses exchange ids;
- * `memos` uses memo ids).
+ * `memos` uses memo ids; `oocToggles` uses toggle keys).
  */
 export const CHAT_META_MERGE_KEYS = [
     "toolCalls",
@@ -32,6 +32,7 @@ export const CHAT_META_MERGE_KEYS = [
     "bookmarkNames",
     "oocLog",
     "memos",
+    "oocToggles",
 ];
 
 /** The chat fields that are lists of ids: a `meta` op adds and removes single ids (`listAdd`, `listRemove`). */

@@ -40,7 +40,7 @@
         findChat,
         pinChat,
         ensureChatMetaLoaded,
-        setChatMeta,
+        mergeChatMeta,
         type ChatRef,
     } from "src/ts/storage/chatStore.svelte";
     import { chatToggleDefinitions } from "src/ts/toggles/chatToggles.svelte";
@@ -304,8 +304,12 @@
                                             <OocToggleEditor
                                                 definitionsText={toggleDefinitions}
                                                 value={oocToggleMap(chat.oocToggles)}
-                                                onchange={(next) => {
-                                                    if (findChat(target)) setChatMeta(target, { oocToggles: next });
+                                                onchange={(next, key) => {
+                                                    if (!findChat(target)) return;
+                                                    // Only this toggle is sent, so those another device changed stay.
+                                                    if (Object.hasOwn(next, key))
+                                                        mergeChatMeta(target, "oocToggles", { [key]: next[key] });
+                                                    else mergeChatMeta(target, "oocToggles", {}, [key]);
                                                 }}
                                             />
                                         {/key}

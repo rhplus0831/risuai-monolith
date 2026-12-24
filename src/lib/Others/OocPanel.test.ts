@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
     chatWindow: vi.fn<typeof import("src/ts/storage/chatStore.svelte").chatWindow>(),
     ensureChatMetaLoaded: vi.fn<typeof import("src/ts/storage/chatStore.svelte").ensureChatMetaLoaded>(),
     setChatMeta: vi.fn<typeof import("src/ts/storage/chatStore.svelte").setChatMeta>(),
+    mergeChatMeta: vi.fn<typeof import("src/ts/storage/chatStore.svelte").mergeChatMeta>(),
     alertConfirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
     alertError: vi.fn<typeof import("src/ts/alert").alertError>(),
 }));
@@ -71,6 +72,7 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
         ensureChatMetaLoaded: mocks.ensureChatMetaLoaded,
         pinChat: mocks.pinChat,
         setChatMeta: mocks.setChatMeta,
+        mergeChatMeta: mocks.mergeChatMeta,
     }),
 );
 vi.mock("src/ts/storage/resourceSync.svelte", async () =>
@@ -124,6 +126,11 @@ beforeEach(() => {
     mocks.setChatMeta.mockImplementation((_ref, set, unset = []) => {
         Object.assign(fixture.chat, set);
         for (const key of unset) delete fixture.chat[key as keyof Chat];
+    });
+    mocks.mergeChatMeta.mockImplementation((_ref, key, entries, removals = []) => {
+        const map = { ...(fixture.chat as Record<string, Record<string, unknown>>)[key], ...entries };
+        for (const id of removals) delete map[id];
+        Object.assign(fixture.chat, { [key]: map });
     });
     mocks.askOoc.mockResolvedValue({ status: "done" });
     mocks.retryOoc.mockResolvedValue({ status: "done" });
@@ -550,7 +557,7 @@ it.each([
     },
     { description: "an empty map when absent", source: undefined, expected: {} },
 ])(
-    "copies $description from the display preset, edits the chat map, and unsets it when switched off",
+    "copies $description from the display preset, sends only the toggle that changes, and unsets the map when switched off",
     ({ source, expected }) => {
         writePresetField(displayScope, "oocToggles", source);
         fixture.definitionsText = "ooc=OOC mode";
@@ -573,10 +580,18 @@ it.each([
         expect(own.checked).toBe(true);
         const choice = element<HTMLSelectElement>('[data-ooc-toggle="ooc"] select', popover);
         expect(choice.selectedOptions[0].textContent).toBe(source ? "Off" : "As in the chat");
-        choice.value = choice.options[1].value;
-        choice.dispatchEvent(new Event("change", { bubbles: true }));
-        flushSync();
-        expect(mocks.setChatMeta).toHaveBeenLastCalledWith(ref, { oocToggles: { ...expected, ooc: "1" } });
+        const choose = (option: number) => {
+            choice.value = choice.options[option].value;
+            choice.dispatchEvent(new Event("change", { bubbles: true }));
+            flushSync();
+        };
+        // Another device can have changed the toggles this one does not name.
+        choose(1);
+        expect(mocks.mergeChatMeta).toHaveBeenCalledExactlyOnceWith(ref, "oocToggles", { ooc: "1" });
+        choose(0);
+        expect(mocks.mergeChatMeta).toHaveBeenLastCalledWith(ref, "oocToggles", {}, ["ooc"]);
+        expect(choice.options[choice.selectedIndex].textContent).toBe("As in the chat");
+        expect(mocks.setChatMeta).toHaveBeenCalledOnce();
         if (source) expect(presetMap()).toEqual(source);
 
         own.click();

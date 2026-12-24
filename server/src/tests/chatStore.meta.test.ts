@@ -862,6 +862,21 @@ describe("meta mergeUnset and scriptstate merge", () => {
         expect(messageIds(store, "k")).toEqual(["a", "b", "c"]);
     });
 
+    it("keeps the OOC toggles two devices set and release from the same older revision, and refuses a value that is no text", () => {
+        const store = memoryStore();
+        const write = (base: string, op: Omit<Extract<ChatOp, { op: "meta" }>, "op">) =>
+            store.applyChanges({ chats: [group("k", base, [{ op: "meta", ...op }])] }).chats[0].revision!;
+        const base = write(seed(store).chat, { set: { oocToggles: { mood: "0", style: "1" } } });
+        write(base, { merge: { oocToggles: { notes: "Typed on the PC" } } });
+        write(base, { merge: { oocToggles: { mood: "1" } } });
+        write(base, { mergeUnset: { oocToggles: ["style"] } });
+        expect(meta(store).oocToggles).toEqual({ mood: "1", notes: "Typed on the PC" });
+        rejects(
+            () => write(base, { merge: { oocToggles: { mood: 1 } } }),
+            "chats[0].ops[0]: chat.oocToggles must be a plain object with string values",
+        );
+    });
+
     it("removes a toolCalls entry, a prototype-named id included, and revalidates what stays; a refused batch leaves the map", () => {
         const store = memoryStore();
         const base = seed(store).chat;
