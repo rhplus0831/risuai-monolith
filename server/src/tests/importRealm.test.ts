@@ -1,6 +1,15 @@
 // @vitest-environment node
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
@@ -28,6 +37,7 @@ import {
     diskCapacity,
     fakeDisk,
     lines,
+    pacedBody,
     refused,
     unreadBody,
 } from "./fileImportHarness.ts";
@@ -577,7 +587,7 @@ describe("POST /api/import/realm", () => {
         expect(realm.requests).toEqual([]);
     });
 
-    it("reads the body only after auth and admission: at most 4 KiB of JSON naming a Realm id, and never contacts Realm otherwise", async () => {
+    it("reads the body only after auth: at most 4 KiB of JSON naming a Realm id, and never contacts Realm otherwise", async () => {
         const realm = await startRealm();
         const s = await server(realm);
         vi.spyOn(console, "log").mockImplementation(() => {});
@@ -624,6 +634,24 @@ describe("POST /api/import/realm", () => {
         expect(prepared).toMatchObject({ kind: "charx", card });
         expect((await cancelRequest(s, prepared.token)).status).toBe(204);
         await recovered(s);
+    });
+
+    it("holds no other import up while its own request body is still arriving", async () => {
+        const realm = await startRealm();
+        const s = await server(realm);
+        const request = pacedBody();
+        const pending = post(s, null, { body: request.body, duplex: "half" } as RequestInit);
+        await request.waiting();
+        request.send(bytes('{"id":'));
+        await request.waiting();
+        const charx = await post(s, null, { body: archive() }, "/api/import/charx");
+        // The CharX import holds the slot until its answer is read.
+        const imported = await charx.text();
+        request.send(bytes('"ok"}'));
+        request.end();
+        const realmAnswer = await pending;
+        expect(charx.status, imported).toBe(200);
+        expect((await lines(realmAnswer))[0]).toMatchObject({ kind: "charx", card });
     });
 
     it("refuses a download during maintenance and while another import holds the slot, without contacting Realm", async () => {
@@ -687,6 +715,25 @@ describe("POST /api/import/realm", () => {
         await waitFor(() => stalled.closed);
         expect(staged(s)).toEqual([]);
         expect(assetFiles(s)).toEqual([]);
+        await recovered(s);
+    });
+
+    it("answers a download that stalls with the download's error, not the stalled upload's", async () => {
+        const realm = await startRealm();
+        const s = await server(realm);
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        realm.answer("stall", (_req, res) => {
+            res.writeHead(200, { "content-type": "image/png" });
+            res.write(PNG_SIGNATURE);
+        });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => void vi.useRealTimers());
+        const pending = download(s, "stall");
+        const spooled = (folder: string) =>
+            statSync(path.join(tmpDir(s), folder, "realm.file"), { throwIfNoEntry: false })?.size;
+        while (!staged(s).some(spooled)) await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(60_000);
+        await refused(await pending, 502, "Realm download failed");
         await recovered(s);
     });
 
@@ -1054,6 +1101,25 @@ describe("the staged Realm import (commit and cancel)", () => {
         expect((await cancelRequest(s, tokens[0])).status).toBe(204);
         const next = await prepare(s, "ok");
         for (const token of [...tokens.slice(1), next.token]) await cancelRequest(s, token);
+        await recovered(s);
+    });
+
+    it("refuses a prepare when another import takes the last place while its request body arrives", async () => {
+        const realm = await startRealm();
+        const s = await server(realm);
+        const tokens: string[] = [];
+        for (let i = 1; i < MAX_REALM_STAGED; i++) tokens.push((await prepare(s, "ok")).token);
+        const request = pacedBody();
+        const pending = post(s, null, { body: request.body, duplex: "half" } as RequestInit);
+        await request.waiting();
+        tokens.push((await prepare(s, "ok")).token);
+        const requests = realm.requestsFor("ok").length;
+        request.send(bytes('{"id":"ok"}'));
+        request.end();
+        await refused(await pending, 409, "Too many imports are waiting");
+        expect(realm.requestsFor("ok")).toHaveLength(requests);
+        expect(staged(s)).toHaveLength(MAX_REALM_STAGED);
+        for (const token of tokens) await cancelRequest(s, token);
         await recovered(s);
     });
 

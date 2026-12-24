@@ -36,6 +36,7 @@ import {
     writeAsset,
     writtenRows,
 } from "./backupsHarness.ts";
+import { pacedBody } from "./fileImportHarness.ts";
 import { buildArchive, hex, parseArchive, testRestoreRunner, waitFor, type ResourceTestClient } from "./testSupport.ts";
 import { readSnapshot } from "./stagedRestore.ts";
 
@@ -1097,6 +1098,26 @@ describe("POST /api/backups/import", () => {
         expect(await listBackups(s)).toHaveLength(before.length + 1);
         expect(readdirSync(tmpDir(s))).toEqual([]);
         expect(await s.readEpoch()).toBe(epoch);
+    });
+
+    it("gives up an archive upload that stops sending, changes nothing, and admits the next import", async () => {
+        const s = await defaultServer();
+        const bytes = archiveOf(await databaseBytes(s));
+        const epoch = s.epoch;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const upload = pacedBody();
+        const pending = importArchive(s, upload.body);
+        await upload.waiting();
+        upload.send(bytes);
+        await upload.waiting();
+        await vi.advanceTimersByTimeAsync(60_000);
+        upload.end();
+        const res = await pending;
+        expect(res.status).toBe(408);
+        expect(await res.json()).toEqual({ error: "The upload stopped sending data" });
+        expect(await s.readEpoch()).toBe(epoch);
+        expect(readdirSync(tmpDir(s))).toEqual([]);
+        expect((await importArchive(s, bytes)).status).toBe(200);
     });
 
     it("runs one import at a time and recovers admission after a staging failure", async ({ signal }) => {

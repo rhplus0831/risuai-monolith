@@ -31,6 +31,7 @@ import { createResourceStore } from "../data/resourceStore.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { historyFact, takeCapture, type ChatHistoryEnvelope } from "./chatHistoryFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
+import { pacedBody } from "./fileImportHarness.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { MEMORY_RECORD_TABLES, messageSourceHash } from "../data/memoryStore.ts";
@@ -563,13 +564,14 @@ async function historyFile(client: ResourceTestClient) {
 
 const replacementPath = (generation: string) => history(`import?replace=1&generation=${generation}`);
 
-function importFile(client: ResourceTestClient, bytes: Uint8Array, generation?: string) {
+function importFile(client: ResourceTestClient, bytes: Uint8Array | ReadableStream<Uint8Array>, generation?: string) {
     return client.request(
         generation === undefined ? history("import") : replacementPath(generation),
         {
             method: "POST",
             body: bytes,
-        },
+            duplex: "half",
+        } as RequestInit,
         null,
     );
 }
@@ -721,6 +723,27 @@ it("rejects duplicate replacement flags and invalid generations without changing
     }
     expect(await captures(client)).toEqual(before);
     expect((await replacementChallenge(client, file)).generation).toBe(generation);
+});
+
+it("gives up a history upload that stops sending, installs nothing, and admits the next import", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const before = await captures(client);
+    const file = await historyFile(client);
+    const { generation } = await replacementChallenge(client, file);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now });
+    const upload = pacedBody();
+    const pending = importFile(client, upload.body, generation);
+    await upload.waiting();
+    upload.send(file);
+    await upload.waiting();
+    await vi.advanceTimersByTimeAsync(60_000);
+    upload.end();
+    expect(await answer(await pending, 500)).toMatchObject({ error: "failed" });
+    expect(await captures(client)).toEqual(before);
+    expect(readdirSync(join(client.savePath, ".tmp"))).toEqual([]);
+    expect(await answer(await importFile(client, file, generation))).toMatchObject({ captures: 1 });
 });
 
 it("refuses a second replacement import while the first is validating", async () => {

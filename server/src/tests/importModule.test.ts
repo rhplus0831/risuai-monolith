@@ -17,6 +17,7 @@ import {
     diskCapacity,
     fakeDisk,
     lines,
+    pacedBody,
     refused,
     unreadBody as unreadImportBody,
 } from "./fileImportHarness.ts";
@@ -374,6 +375,45 @@ describe("POST /api/import/module", () => {
             if (!ended) input.controller.close();
             await (await pending).body?.cancel().catch(() => {});
         }
+    });
+
+    it("gives up an upload that stops sending, imports nothing from it, and admits the next import", async () => {
+        const s = await server();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const upload = pacedBody();
+        const pending = post(s, upload.body);
+        await upload.waiting();
+        // These bytes are a whole module. Only the end of the body is missing.
+        upload.send(risum(moduleOf(1), [Buffer.from("asset")]));
+        await upload.waiting();
+        await vi.advanceTimersByTimeAsync(59_999);
+        await refused(await post(s, unreadBody().body), 409, "Another import is running");
+        await vi.advanceTimersByTimeAsync(1);
+        // An end that arrives now is too late.
+        upload.end();
+        await refused(await pending, 408, "The upload stopped sending data");
+        expect(assetFiles(s)).toEqual([]);
+        await recovered(s);
+    });
+
+    it("keeps a slow upload that goes on sending", async () => {
+        const s = await server();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const upload = pacedBody();
+        const pending = post(s, upload.body);
+        const bytes = risum(moduleOf(0));
+        for (const [from, to] of [
+            [0, 5],
+            [5, 9],
+            [9, bytes.length],
+        ]) {
+            await upload.waiting();
+            await vi.advanceTimersByTimeAsync(59_000);
+            upload.send(bytes.subarray(from, to));
+        }
+        await upload.waiting();
+        upload.end();
+        expect(await lines(await pending)).toEqual([{ module: moduleOf(0), assetsWritten: 0, assetsSkipped: 0 }]);
     });
 
     it.each(["maintenance", "write failure"] as const)(

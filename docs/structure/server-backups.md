@@ -344,4 +344,6 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   so `normalizeLegacyChatMemos` keeps each valid card and drops malformed ones, or the whole value when it is not an
   object or is a non-empty object with no valid card. Live writes still refuse malformed memos
   ([live-write validation](server-resources.md#chat-writes-and-checkpoints)).
-- Large uploads share the Node server request timeout in `server/src/main.ts` (`REQUEST_TIMEOUT_MS`).
+- Large uploads share the Node server request timeout in `server/src/main.ts` (`REQUEST_TIMEOUT_MS`). `spool` in
+  `server/src/http/spool.ts` ends one that sends nothing for `SPOOL_IDLE_TIMEOUT_MS` with a 408, so a dead connection
+  does not hold an import slot until that timeout.

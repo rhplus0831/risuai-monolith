@@ -17,7 +17,8 @@ import { makeStaging, spool } from "./spool.ts";
  * 1. Refused before the body is read: authentication, a declared length over `maxImportBytes` (413
  *    `File too large`), another import holding the shared slot (409 `Another import is running`),
  *    maintenance (503 with `Retry-After: 5`), the route's own `preflight` refusal, no body (400 with
- *    the route's text).
+ *    the route's text). A route with a `source` reads its small request body (`readRequest`) right after
+ *    the authentication, so that a body which never ends holds no slot.
  * 2. The lifetime is tracked (`snapshots.track`; 503 once shutdown stopped admissions), the slot
  *    taken, and the body spooled to `save/.tmp/<prefix>-<uuid>/<fileName>` under `maxImportBytes`
  *    (413 past it), then opened (`fs.open`, read-only) and validated by the route (`prepare`) before
@@ -121,6 +122,11 @@ export type FileImportRoute<Plan, Meta = undefined> = {
     /** Aborts the admitted import as the request's own abort does (the upstream import's shutdown). */
     abort?: AbortSignal;
     /**
+     * Reads the request body of a route with a `source`, after authentication and before the slot is
+     * taken. A `Response` refuses the request.
+     */
+    readRequest?(c: Context<AppEnv>): Promise<Response | null>;
+    /**
      * The file's source when it is not the request body: called once the import holds the slot and
      * its lifetime is tracked, before anything is spooled. A `Response` is the answer (a refusal); a
      * throw goes to `refusal`. Without it the request body is the file, under `maxImportBytes` and
@@ -154,6 +160,10 @@ export async function serveFileImport<Plan, Meta = undefined>(
         if (declared > maxImportBytes) {
             return c.json({ error: "File too large" }, 413);
         }
+    }
+    const requestRefusal = await route.readRequest?.(c);
+    if (requestRefusal) {
+        return requestRefusal;
     }
     if (slot.busy) {
         return c.json({ error: "Another import is running" }, 409);

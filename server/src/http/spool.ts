@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { HTTPException } from "hono/http-exception";
 
 export const SPACE_CHECK_BYTES = 4 * 1024 * 1024;
+/** How long an upload may send nothing. A dead connection would otherwise hold its import for hours. */
+const SPOOL_IDLE_TIMEOUT_MS = 60_000;
 
 /**
  * Upload bodies spooled to disk and streamed answers, for the routes that take a whole file as the
@@ -27,7 +30,8 @@ export async function makeStaging(
 /**
  * Writes the request body to `file`, counting bytes; false past `limit` (the body is cancelled, and
  * the partial file is left for the caller, which removes its staging folder). An aborted `signal`
- * cancels the body and throws its reason. When supplied, `checkSpace` checks the next write allowance
+ * cancels the body and throws its reason. A body that sends nothing for `SPOOL_IDLE_TIMEOUT_MS` is
+ * cancelled too and throws a 408. When supplied, `checkSpace` checks the next write allowance
  * before opening the file and after each 4 MiB written, even within a single body chunk.
  */
 export async function spool(
@@ -51,6 +55,7 @@ export async function spool(
         throw error;
     });
     const onAbort = () => void reader.cancel().catch(() => {});
+    let stalled = false;
     let total = 0;
     try {
         signal?.addEventListener("abort", onAbort, { once: true });
@@ -59,8 +64,17 @@ export async function spool(
             signal.throwIfAborted();
         }
         while (true) {
-            const { value, done } = await reader.read();
+            const idle = setTimeout(() => {
+                stalled = true;
+                onAbort();
+            }, SPOOL_IDLE_TIMEOUT_MS);
+            const { value, done } = await reader.read().finally(() => clearTimeout(idle));
             signal?.throwIfAborted();
+            // A cancelled read ends like a complete body, so the partial file must not pass for one.
+            if (stalled) {
+                const message = "The upload stopped sending data";
+                throw new HTTPException(408, { message, res: Response.json({ error: message }, { status: 408 }) });
+            }
             if (done) {
                 if (durable) await out.sync();
                 return true;

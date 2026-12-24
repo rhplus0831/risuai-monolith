@@ -19,8 +19,9 @@ import { authFetch } from "./serverAuth";
  * `/api/assets/read`) in the backup archive's record framing (`shared/assetBatch.ts`), each record
  * named by its key.
  *
- * Every call retries an answer of 429 or 503 and a network failure (`fetch` throwing): the wait is the
- * answer's `Retry-After` (capped at {@link MAX_RETRY_AFTER_MS}) when it has one, else
+ * Every call retries an answer of 408 (the server ends an upload that stalls), 429 or 503 and a network
+ * failure (`fetch` throwing): the wait is the answer's `Retry-After` (capped at
+ * {@link MAX_RETRY_AFTER_MS}) when it has one, else
  * {@link BASE_RETRY_DELAY_MS} doubling to {@link MAX_BACKOFF_MS}, for at most
  * {@link MAX_ASSET_ATTEMPTS} attempts in all; the last answer or error then decides as without a
  * retry. Every attempt goes through `authFetch` again (a fresh `risu-auth` token). Any other non-2xx
@@ -134,8 +135,8 @@ function discardBody(res: Response) {
 }
 
 /**
- * Sends `init()` to `path` through `authFetch` until the answer is neither 429 nor 503 and `fetch` did
- * not throw, or the attempts run out; returns the last answer, or throws the last network error.
+ * Sends `init()` to `path` through `authFetch` until the answer is none of 408, 429 and 503 and `fetch`
+ * did not throw, or the attempts run out; returns the last answer, or throws the last network error.
  * An error thrown before the request was dispatched (the auth check, the password prompt) is not
  * retried unless it is a `TypeError`, which is what `fetch` throws for a network failure.
  */
@@ -166,7 +167,7 @@ async function requestWithRetry(
             await delay(backoffMs(attempt), signal);
             continue;
         }
-        if ((res.status === 429 || res.status === 503) && attempt < MAX_ASSET_ATTEMPTS) {
+        if ([408, 429, 503].includes(res.status) && attempt < MAX_ASSET_ATTEMPTS) {
             beforeDispatch?.();
             const wait = retryAfterMs(res) ?? backoffMs(attempt);
             discardBody(res);

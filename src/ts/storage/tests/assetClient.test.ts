@@ -113,6 +113,20 @@ describe("asset request retries", () => {
         }
     });
 
+    it("retries 408, the answer to an upload that stalled on the way", async () => {
+        for (const { run } of operations) {
+            calls.length = 0;
+            answer.current = () => (calls.length === 1 ? new Response(null, { status: 408 }) : success());
+            const result = run().then(
+                () => ({ ok: true }),
+                (error) => ({ error }),
+            );
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(await result).toEqual({ ok: true });
+            expect(calls).toHaveLength(2);
+        }
+    });
+
     it("retries thrown network failures with the same backoff and rethrows the eighth network error", async () => {
         for (const { run } of operations) {
             calls.length = 0;

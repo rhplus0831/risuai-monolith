@@ -178,9 +178,10 @@ export function createRealmStaging(options: { ttlMs?: number; timer?: RealmStagi
  * server downloads it from the fixed Realm endpoint and validates it with the CharX reader
  * (`routes/importCharx.ts`) or the PNG reader (`routes/importPng.ts`), or passes a legacy JSON answer
  * through. The request lifecycle is `serveFileImport`'s (`http/fileImport.ts`) with the download as
- * the file's source: authenticated first, refused while another import holds the shared slot (409)
- * or during maintenance (503); then, holding the slot, refused while `MAX_REALM_STAGED` imports wait
- * (409 `REALM_TOO_MANY_STAGED`), the request body is read (`readRealmId`), the download is spooled to
+ * the file's source: authenticated first, refused while `MAX_REALM_STAGED` imports wait (409
+ * `REALM_TOO_MANY_STAGED`), then the request body is read (`readRealmId`) and the import refused while
+ * another one holds the shared slot (409) or during maintenance (503); then, holding the slot and with
+ * the waiting imports counted again, the download is spooled to
  * `save/.tmp/realm-<uuid>/realm.file` under `maxImportBytes` (a JSON answer under 16 MiB; an
  * unencoded answer whose `content-length` is over the cap is refused before its body is read, and
  * one whose `content-length` the volume is known to lack the space for is a 507 `Disk is full`) and
@@ -231,7 +232,6 @@ export function registerRealmImportRoutes(
     const deps = { savePath, snapshots, auth, maxImportBytes, slot: arg.slot ?? createImportSlot() };
     const readers = { savePath, snapshots, diagnostics };
 
-    // The body is read only once the import is authenticated and admitted (`readRealmId`).
     /**
      * POST /api/import/realm { id }, authenticated without epoch, body at most 4 KiB. Downloads and
      * validates without publishing assets; NDJSON has one { kind: "charx" | "png", token, card, ... }
@@ -240,15 +240,28 @@ export function registerRealmImportRoutes(
      * 502 Realm's text or REALM_DOWNLOAD_FAILED, 503 maintenance/shutdown with Retry-After: 5,
      * 507 "Disk is full" for a declared download the volume is known to lack the space for.
      */
-    app.post(REALM_IMPORT_PATH, limiter, (c) =>
-        serveFileImport<RealmPlan, RealmKind>(c, deps, {
+    app.post(REALM_IMPORT_PATH, limiter, (c) => {
+        let id = "";
+        const tooMany = () => (staging.full ? c.json({ error: REALM_TOO_MANY_STAGED }, 409) : null);
+        return serveFileImport<RealmPlan, RealmKind>(c, deps, {
             stagingPrefix: "realm",
             fileName: REALM_FILE_NAME,
             missingBody: "Realm id required",
-            source: (c, signal) =>
-                staging.full
-                    ? Promise.resolve(c.json({ error: REALM_TOO_MANY_STAGED }, 409))
-                    : openRealmDownload(c, signal, realmOrigin, maxImportBytes, savePath),
+            readRequest: async (c) => {
+                const refused = tooMany();
+                if (refused) {
+                    return refused;
+                }
+                const read = await readRealmId(c);
+                if (read instanceof Response) {
+                    return read;
+                }
+                id = read;
+                return null;
+            },
+            // Checked again: another import can be staged while the request body arrives.
+            source: async (c, signal) =>
+                tooMany() ?? openRealmDownload(c, id, signal, realmOrigin, maxImportBytes, savePath),
             prepare: async (handle, kind, signal) => {
                 if (kind === "charx") {
                     const plan = await planCharxFile(handle);
@@ -270,8 +283,8 @@ export function registerRealmImportRoutes(
                 }
                 return preparedLines(staging, plan, stream);
             },
-        }),
-    );
+        });
+    });
 
     /**
      * POST /api/import/realm/commit { token }, authenticated without epoch, body at most 4 KiB.
@@ -327,23 +340,19 @@ export function registerRealmImportRoutes(
 }
 
 /**
- * Reads the request's id and opens the download (see the route comment): a `Response` for a refusal,
+ * Opens the download of `id` (see the route comment): a `Response` for a refusal,
  * or the body to spool with its cap and kind. Throws `RealmDownloadError` for a failed download, and
  * `InsufficientStorageError` when the volume of `savePath` is known to lack the space for the
  * declared length (the download is cancelled first).
  */
 async function openRealmDownload(
     c: Context<AppEnv>,
+    id: string,
     signal: AbortSignal,
     realmOrigin: string,
     maxImportBytes: number,
     savePath: string,
 ): Promise<FileImportSource<RealmKind> | Response> {
-    const id = await readRealmId(c);
-    if (id instanceof Response) {
-        return id;
-    }
-
     const upstream = new AbortController();
     const onAbort = () => upstream.abort(signal.reason);
     if (signal.aborted) {
@@ -401,8 +410,9 @@ async function openRealmDownload(
 
 /**
  * The request's Realm id: the body is JSON `{ id }` of at most `MAX_REALM_REQUEST_BYTES`, read here
- * (inside the admitted import) rather than by a body-limit middleware ahead of authentication. A
- * `Response` for a refusal: 413 past the cap, 400 for anything else that is not a valid id.
+ * (after authentication and before admission) rather than by a body-limit middleware ahead of
+ * authentication. A `Response` for a refusal: 413 past the cap, 400 for anything else that is not a
+ * valid id.
  */
 function readRealmId(c: Context<AppEnv>): Promise<string | Response> {
     return readRequestField(c, "id", REALM_ID_PATTERN, "Invalid Realm id");

@@ -78,6 +78,37 @@ export function fakeDisk(free: number) {
     return probe;
 }
 
+/** An upload the test sends by hand: `waiting` resolves once the route waits for the next bytes. */
+export function pacedBody() {
+    let asked = deferred();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>(
+        {
+            start(c) {
+                controller = c;
+            },
+            pull() {
+                asked.resolve();
+            },
+        },
+        { highWaterMark: 0 },
+    );
+    return {
+        body,
+        waiting: () => asked.promise,
+        send(bytes: Uint8Array) {
+            asked = deferred();
+            controller.enqueue(bytes);
+        },
+        /** Also safe after the route cancelled the body. */
+        end() {
+            try {
+                controller.close();
+            } catch {}
+        },
+    };
+}
+
 /** Count pulls only when the route actually starts reading the upload. */
 export function unreadBody(chunk: Uint8Array = Buffer.from("x")) {
     let reads = 0;
