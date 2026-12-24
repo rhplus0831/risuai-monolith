@@ -450,6 +450,42 @@ describe("lore a person took away", () => {
         expect(sectionIn(after.messages)).toEqual(sectionIn(deleted.messages));
         expect(after.section).toMatchObject({ action: "reuse", patches: 0 });
     });
+
+    // An exported lorebook keeps the ids of its entries, so a copy imported into the chat has the original's.
+    const SOURCE = { ...lore("@@inject_lore Cloud\nGale", "rain"), id: "source" };
+    it.each([
+        ["an entry", CLOUD, { ...CLOUD, content: "Fog" }, ["Cloud"], ["Fog"]],
+        ["an entry's injected text", SOURCE, { ...SOURCE, content: "Mist" }, ["Cloud Gale"], ["Mist", "Cloud"]],
+    ])("leaves although the chat's own lore has a copy with the id: %s", async (_, original, copy, before, after) => {
+        const id = await seed({}, [HARBOR, CLOUD, ...(original === CLOUD ? [] : [original])]);
+        const first = await send(id, "rain");
+        expect(sectionIn(first.messages)).toEqual([base(...before)]);
+        change(id, { op: "meta", set: { localLore: [copy], loreOverrides: [{ entry: original, off: true }] } });
+        const replaced = await send(id, "rain");
+        expect(sectionIn(replaced.messages)).toEqual([base(...after)]);
+        expect(replaced.section).toMatchObject({ action: "rebuild", reason: "revoked", patches: 0 });
+        expect((await send(id, "rain")).section).toMatchObject({ action: "reuse", patches: 0 });
+    });
+
+    it("leaves when the chat's link passes from a deleted entry to the chat's own copy of it", async () => {
+        const gate = lore("Gate", "tide");
+        const id = await seed({ localLore: [{ ...gate, content: "Fort" }, link("gate")] }, [HARBOR, gate]);
+        expect(sectionIn((await send(id, "rain")).messages)).toEqual([base("Gate")]);
+        await writeLore(id, [HARBOR]);
+        const deleted = await send(id, "rain");
+        expect(sectionIn(deleted.messages)).toEqual([base("Fort")]);
+        expect(deleted.section).toMatchObject({ action: "rebuild", reason: "revoked", patches: 0 });
+    });
+
+    it("costs no new base where nothing left: a copy with an entry's id joins the chat's own lore", async () => {
+        const id = await seed();
+        const first = await send(id, "rain");
+        change(id, { op: "meta", set: { localLore: [{ ...CLOUD, content: "Fog" }] } });
+        const joined = await send(id, "rain");
+        expect(sectionIn(joined.messages).slice(0, 1)).toEqual(sectionIn(first.messages));
+        expect(sectionIn(joined.messages).at(-1)).toContain("<Update 1>\nUpdated: [Lore (2)]\nFog\n</Update 1>");
+        expect(joined.section).toMatchObject({ action: "append", patches: 1 });
+    });
 });
 
 describe("a person's compaction of the dynamic section between sends", () => {

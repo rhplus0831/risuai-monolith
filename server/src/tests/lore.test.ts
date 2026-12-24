@@ -395,10 +395,11 @@ describe("chat lore overrides", () => {
         });
         const result = await activateLore(input, makeHost());
         expect(result.actives.map((a) => [a.source, a.prompt])).toEqual([["owner", "owner text"]]);
-        expect(result.scanned.map(({ id, mode }) => [id, mode])).toEqual([
-            ["kept", "normal"],
-            ["kept", "child"],
-            ["deleted", "normal"],
+        // A link counts to the list of the entry it stands in for.
+        expect(result.scanned.map(({ id, mode, list }) => [id, mode, list])).toEqual([
+            ["kept", "normal", "character"],
+            ["kept", "child", "character"],
+            ["deleted", "normal", "module"],
         ]);
     });
 
@@ -446,10 +447,10 @@ describe("activation and the result", () => {
 
         // Only the child's linked text supplies the key for the next scan.
         expect(result.scanned).toEqual([
-            { ...dormant, text: "Dormant" },
-            { ...echo, text: "Echo" },
-            { ...parent, text: "Chime" },
-            { ...child, text: "Chime" },
+            { ...dormant, text: "Dormant", list: "character" },
+            { ...echo, text: "Echo", list: "character" },
+            { ...parent, text: "Chime", list: "character" },
+            { ...child, text: "Chime", list: "character" },
         ]);
         expect(result.actives).toMatchObject([
             { prompt: "Echo", entry: 1, constant: false, cacheable: true },

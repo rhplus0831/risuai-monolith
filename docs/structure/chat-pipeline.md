@@ -56,8 +56,9 @@ reports and prompt editing.
   request, and the store of the last one sent. `dynamicPlacement.ts` beside it plans
   [each send's section](structured-memory/read.md#dynamic-section-placement).
 - `server/src/prompt/loreDynamicItems.ts`: the entries placement moved out of the card (`planLoreDynamicUpdate`), keyed
-  by unshared id. Carried versions (off, superseded, removed) count once against the lore budget; non-`cacheable` or
-  edited off entries are removed. Unscanned/moved entries or `@@inject_lore` sources, or placement off, rebuild.
+  by list and unshared id. Carried versions (off, superseded, removed) count once against the lore budget;
+  non-`cacheable` or edited off entries are removed. Unscanned/moved entries or `@@inject_lore` sources, or placement
+  off, rebuild.
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 

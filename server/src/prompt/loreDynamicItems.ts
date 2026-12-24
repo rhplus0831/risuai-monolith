@@ -26,9 +26,10 @@ import {
  * template condition stay as `lorePlacement.ts` decides them. Assembly sends them in the tail's place
  * (`dynamicPlacement.ts`); nothing here changes what activates.
  *
- * - One item is one lore entry. Its key is the entry's id, so an edited entry, or the chat's override
- *   of it, is the same item with new text, and a patch names it as updated. An entry without an id, or
- *   with one another entry shares, is keyed by its stored fields, and an edit makes it another entry.
+ * - One item is one lore entry. Its key is the entry's id in its list (the character's, the chat's or
+ *   the modules'), so an edited entry, or the chat's override of it, is the same item with new text, and
+ *   a patch names it as updated. An entry without an id, or with one another entry of its list shares,
+ *   is keyed by its stored fields, and an edit makes it another entry.
  * - An entry whose keyword no longer matches is still in the lorebook. The section keeps its item as
  *   sent, its return adds nothing, and the order entries activate in moves nothing. A new entry goes
  *   into the next patch.
@@ -85,15 +86,16 @@ const BASE_CLOSE = "</Active Lorebook Entries>";
 const isNonEmptyString = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 /**
- * A section key for each scanned entry, by index. An entry is keyed by its id while no other scanned
- * entry has that id (a `child` entry carries its linked entry's id and is counted apart). Entries that
- * share an id, such as a character's and a module's, and entries without one take their
- * `loreEntryIdentities` identity: a place among them would pass to the next when one is deleted.
+ * A section key for each scanned entry, by index. An entry is keyed by its list and its id, since a copy
+ * imported into the chat or a module has the original's id: known by the id alone, it would pass for an
+ * edit of an original that was turned off, whose text would stay. A `child` entry carries its linked
+ * entry's id and is counted apart. Entries that share an id in one list, and entries without one, take
+ * their `loreEntryIdentities` identity: a place among them would pass to the next when one is deleted.
  */
 export function loreDynamicKeys(scanned: readonly LoreScanned[]): string[] {
     const identities = loreEntryIdentities(scanned);
-    const named = scanned.map((entry) =>
-        isNonEmptyString(entry.id) ? JSON.stringify([entry.mode === "child" ? "child" : "id", entry.id]) : null,
+    const named = scanned.map(({ id, mode, list }) =>
+        isNonEmptyString(id) ? JSON.stringify([mode === "child" ? "child" : "id", list, id]) : null,
     );
     const sharing = new Map<string, number>();
     for (const name of named) {

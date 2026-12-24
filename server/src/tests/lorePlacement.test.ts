@@ -26,6 +26,7 @@ it("identifies slots by all ten stored fields and numbers only identical entries
         content: "@@unrecursive\nChime",
         insertorder: 10,
         text: "Chime",
+        list: "character",
     };
     const edits = {
         id: "gate",

@@ -6,6 +6,7 @@ import type {
     CheckVerdict,
     Judgement,
     JudgeTrace,
+    LoreSeed,
     RequestKind,
     RunOptions,
     RunSequence,
@@ -49,14 +50,18 @@ const ROUND_KINDS = ["send", "reroll", "continue", "autoContinue", "retry", "too
 const PAST_KINDS = ["ooc", "oocPreview"] as const;
 const everyKind = <T>(kinds: readonly RequestKind[], make: (kind: RequestKind) => T) => kinds.map(make);
 
-/** The entries that share the stored id of `slot` through the actions of a sequence, itself left out. */
+/** Whether another entry of the lorebook `slot` is in has its stored id after the actions of a sequence. */
 function sharesId({ world, actions }: Sequence, slot: string): boolean {
-    const ids = new Map<string, string>(world.lore.map((entry) => [entry.slot, entry.id]));
+    const entries = new Map<string, Pick<LoreSeed, "id" | "home">>(world.lore.map((entry) => [entry.slot, entry]));
     for (const action of actions) {
-        if (action.type === "loreTwin" && action.sameId) ids.set(action.slot, ids.get(action.like) ?? "");
-        if (action.type === "loreRecreate") ids.set(action.slot, action.id);
+        if (action.type !== "loreTwin" && action.type !== "loreRecreate") continue;
+        const like = entries.get(action.like);
+        if (!like) continue;
+        const id = action.type === "loreRecreate" ? action.id : action.sameId ? like.id : `${like.id}-${action.slot}`;
+        entries.set(action.slot, { id, home: like.home });
     }
-    return [...ids].some(([other, id]) => other !== slot && id === ids.get(slot));
+    const own = entries.get(slot);
+    return [...entries].some(([other, { id, home }]) => other !== slot && id === own?.id && home === own.home);
 }
 
 /** Whether a variable a person set was put back by a second reroll before the action `at`, while nothing set it again. */
@@ -127,10 +132,10 @@ export const KNOWN_DEFECTS: readonly KnownDefect[] = [
         signature: { check: "scope", rule: "Q-04", kind } as const,
         item: /^L\d/,
     })),
-    // server/src/prompt/loreDynamicItems.ts, about line 104: the other entry takes over the key of the one that is off.
+    // `loreDynamicKeys` in server/src/prompt/loreDynamicItems.ts: the other entry takes over the key of the one that is off.
     ...(["L-12", "L-22"] as const).flatMap((rule) =>
         everyKind([...ROUND_KINDS, ...PAST_KINDS], (kind) => ({
-            name: "lore switched off in the chat whose id another entry has",
+            name: "lore switched off in the chat whose id another entry of its lorebook has",
             signature: { check: "scope", rule, kind } as const,
             item: /^L\d/,
             causes: ["loreOff"],
@@ -142,7 +147,7 @@ export const KNOWN_DEFECTS: readonly KnownDefect[] = [
     ),
     // The same: where changed text in front makes the new base anyway, the withdrawal is not named.
     ...everyKind(ROUND_KINDS, (kind) => ({
-        name: "lore switched off in the chat whose id another entry has",
+        name: "lore switched off in the chat whose id another entry of its lorebook has",
         signature: { check: "cache", rule: "R-17", kind } as const,
         causes: ["loreOff"],
         expected: /^revoked$/,

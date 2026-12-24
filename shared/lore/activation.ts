@@ -83,6 +83,8 @@ export type LoreScanned = Pick<
      * its linked entry, the linked entry's (the fields above stay the child's own).
      */
     text: string;
+    /** The lore list that holds the entry; for a `child` entry, the one that holds its linked entry. */
+    list: "character" | "chat" | "module";
 };
 
 /** One `@@inject_lore` edit that modified a target `LoreActive`'s prompt. */
@@ -396,6 +398,8 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             insertorder,
         }),
     );
+    const listOf = (index: number): LoreScanned["list"] =>
+        index < characterLore.length ? "character" : index < characterLore.length + chatLore.length ? "chat" : "module";
     const currentChat = lorechat.message;
     const scanMessages = eligibleHistory(currentChat).messages;
     const scanRows: ScanRow[] = [];
@@ -433,10 +437,11 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             }
             // Nor does a link whose entry is gone, as after deleting it with another chat open. Examined, it
             // would read as merely off, though its text was the deleted entry's.
-            if (
-                fullLore[i].mode === "child" &&
-                !fullLore.some((other, j) => j < i && other.mode !== "child" && other.id === fullLore[i].id)
-            ) {
+            const linked =
+                fullLore[i].mode === "child"
+                    ? fullLore.findIndex((other, j) => j < i && other.mode !== "child" && other.id === fullLore[i].id)
+                    : i;
+            if (linked === -1) {
                 continue;
             }
             const entry = fullLore[i];
@@ -481,7 +486,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             if (scannedIndex === undefined) {
                 scannedIndex = scanned.length;
                 scannedIndexes.set(i, scannedIndex);
-                scanned.push({ ...fullLore[i], text: "" });
+                scanned.push({ ...fullLore[i], text: "", list: listOf(linked) });
             }
             const isChild = fullLore[i].mode === "child";
             let activateDecorator = false;

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, ChatLoreOverride, loreBook, Message } from "../../../shared/database.ts";
 import type { DynamicCompactionPolicy } from "../../../shared/dynamicCompaction.ts";
-import { activateLore, type LoreHost } from "../../../shared/lore/activation.ts";
+import { activateLore, type LoreHost, type LoreScanned } from "../../../shared/lore/activation.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
 import {
@@ -63,6 +63,13 @@ const entry = (id: string, key: string, content: string, extra: Partial<loreBook
     alwaysActive: false,
     selective: false,
     ...extra,
+});
+
+/** The entry as activation lists it. */
+const scan = (lore: loreBook, list: LoreScanned["list"] = "character"): LoreScanned => ({
+    ...lore,
+    text: lore.content,
+    list,
 });
 
 const X = entry("x", "xylo", "X lore");
@@ -473,7 +480,7 @@ describe("lorebook items in the dynamic section", () => {
     });
 
     it("takes a snapshot's moved entries and leaves its card slots to the card", () => {
-        const scanned = [FIXED, X, Y].map((lore) => ({ ...lore, text: lore.content }));
+        const scanned = [FIXED, X, Y].map((lore) => scan(lore));
         const placed = [1, 2].map((index) => ({
             entry: index,
             role: "system" as const,
@@ -514,7 +521,7 @@ describe("lorebook items in the dynamic section", () => {
 
     it("counts the snapshot card's kept slots with the section's kept entries against one budget", async () => {
         const Z = entry("z", "zinnia", "Z lore 10!");
-        const scanned = [X, Y, Z].map((lore) => ({ ...lore, text: lore.content }));
+        const scanned = [X, Y, Z].map((lore) => scan(lore));
         const identities = loreEntryIdentities(scanned);
         const limit = 16;
         /** A snapshot send with the entries at `on` active: the card reuses `slots`, the rest moves. */
@@ -596,27 +603,44 @@ describe("lorebook items in the dynamic section", () => {
         expect(loreTexts(summed.plan.section)).toEqual(["Z lore 10!"]);
     });
 
-    it("keys an entry by its id alone, and by its fields without an id or with a shared one", () => {
-        const scan = (lore: loreBook) => ({ ...lore, text: lore.content });
+    it("keys an entry by its id in its list, and by its fields without an id or with a shared one", () => {
+        const keysOf = (...lore: loreBook[]) => loreDynamicKeys(lore.map((one) => scan(one)));
         const child = entry("x", "kid", "", { mode: "child" });
         const bare = { ...entry("", "bare", "Bare lore"), id: undefined };
-        const [alone, linked, without] = loreDynamicKeys([X, child, bare].map(scan));
+        const [alone, linked, without] = keysOf(X, child, bare);
         expect(new Set([alone, linked, without]).size).toBe(3);
         // An edit keeps an id's key and changes a key made of the fields.
-        expect(loreDynamicKeys([{ ...X, content: "edited", comment: "renamed" }].map(scan))).toEqual([alone]);
-        expect(loreDynamicKeys([bare].map(scan))).toEqual([without]);
-        expect(loreDynamicKeys([{ ...bare, content: "Bare lore, edited" }].map(scan))).not.toEqual([without]);
+        expect(keysOf({ ...X, content: "edited", comment: "renamed" })).toEqual([alone]);
+        expect(keysOf(bare)).toEqual([without]);
+        expect(keysOf({ ...bare, content: "Bare lore, edited" })).not.toEqual([without]);
 
-        // Two entries with one id: neither takes the id's key, so deleting one cannot hand it on.
+        // Two entries of a list with one id: neither takes the id's key, so deleting one cannot hand it on.
         const twin = { ...X, content: "another" };
-        const shared = loreDynamicKeys([X, twin].map(scan));
+        const shared = keysOf(X, twin);
         expect(new Set([...shared, alone]).size).toBe(3);
-        expect(loreDynamicKeys([twin, X].map(scan))).toEqual([shared[1], shared[0]]);
-        expect(loreDynamicKeys([twin].map(scan))).toEqual([alone]);
-        for (const key of [alone, linked, without, ...shared]) {
+        expect(keysOf(twin, X)).toEqual([shared[1], shared[0]]);
+        expect(keysOf(twin)).toEqual([alone]);
+        // Copies in the chat and in a module have keys of their own and leave the original its key.
+        const copies = loreDynamicKeys([scan(X), scan(twin, "chat"), scan(twin, "module")]);
+        expect(copies[0]).toBe(alone);
+        expect(new Set(copies).size).toBe(3);
+        expect(loreDynamicKeys([scan(twin, "module")])).toEqual([copies[2]]);
+        for (const key of [linked, without, ...shared, ...copies]) {
             expect(key).not.toMatch(/Bare lore|X lore|another|note/);
             expect(isLoreDynamicItem({ key })).toBe(true);
         }
+    });
+
+    it("revokes an entry turned off for the chat as a module with a copy of its id is turned on", async () => {
+        const chat = chatSession();
+        expect(sent(await chat.send({ says: "xylo" }))).toContain("X lore");
+        const moduleLore = [{ ...X, content: "Module lore" }];
+        const second = await chat.send({ says: "xylo", moduleLore, overrides: [{ entry: X, off: true }] });
+        expect(sent(second)).toBe("<Active Lorebook Entries>\n[Lore]\nModule lore\n</Active Lorebook Entries>");
+        expect(second.update.rebuild).toBe("revoked");
+        const third = await chat.send({ says: "xylo", moduleLore, overrides: [{ entry: X, off: true }] });
+        expect(third.action).toBe("reuse");
+        expect(third.entries).toEqual(second.entries);
     });
 
     it.each([

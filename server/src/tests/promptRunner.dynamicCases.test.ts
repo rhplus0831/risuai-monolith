@@ -154,12 +154,14 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, 
         };
         const off = (slot: `L${number}`): Action => ({ type: "loreOff", slot });
 
-        // server/src/prompt/loreDynamicItems.ts, about line 104.
-        it("lore switched off in the chat whose id another entry took (L-12)", async () => {
+        // `loreDynamicKeys` in server/src/prompt/loreDynamicItems.ts.
+        it("lore switched off in the chat whose id another entry of its lorebook took (L-12)", async () => {
             const run = await play(world(), send("L1"), twin, off("L1"), send("L1"));
             expect(verdicts(run)).toContainEqual(["scope", "L-12", "send", "L1"]);
             expect(JSON.stringify(run.trace.requests[1].entries)).toContain("Mk0001x");
-            expect(await explained(run)).toEqual(["lore switched off in the chat whose id another entry has"]);
+            expect(await explained(run)).toEqual([
+                "lore switched off in the chat whose id another entry of its lorebook has",
+            ]);
         });
 
         // server/src/prompt/runner.ts, about lines 1431-1434.
@@ -287,7 +289,7 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, 
         };
         const off: Action = { type: "loreOff", slot: "L1" };
         it("lore switched off whose id another entry took: a reroll sends it, a new message does not", async () => {
-            const name = "lore switched off in the chat whose id another entry has";
+            const name = "lore switched off in the chat whose id another entry of its lorebook has";
             const rerolled = await play(SHIPPED, send("L1"), twin, off, REROLL);
             expect(verdicts(rerolled)).toEqual([["scope", "L-12", "reroll", "L1"]]);
             expect(await known(rerolled)).toEqual({ names: [name], failure: null });
