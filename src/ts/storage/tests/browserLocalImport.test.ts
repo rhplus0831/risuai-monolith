@@ -7,7 +7,7 @@ import { materialize } from "./serverKinds";
 
 // The boot-time move of browser-local data to the server (`importBrowserLocalData`): write, verify,
 // delete; keep the local entry on any failure or when it changed meanwhile; the server wins when it
-// already holds a value. LocalForage is an in-memory multi-store; the resource routes are the fake
+// already holds a value, and a local value that differs from it stays here. LocalForage is an in-memory multi-store; the resource routes are the fake
 // server; the real save adapter runs on top of it so `flushResources` is exercised too.
 
 const { server, assets, forage, alerts } = vi.hoisted(() => ({
@@ -123,7 +123,16 @@ vi.mock("../../alert", async () =>
     }),
 );
 vi.mock("src/lang", () => ({
-    language: { resourceReloaded: "reloaded", resourceRestored: "restored" },
+    language: {
+        resourceReloaded: "reloaded",
+        resourceRestored: "restored",
+        browserDataKept: {
+            message: (items: string) => `kept: ${items}`,
+            pluginData: (keys: string, more: number) => `plugin ${keys}+${more}`,
+            iris: "iris",
+            googleSearch: "google",
+        },
+    },
     changeLanguage: vi.fn(),
 }));
 vi.mock("../../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
@@ -435,7 +444,7 @@ describe("inlays", () => {
 });
 
 describe("plugin storage", () => {
-    it("moves JSON values into _safeLocalPluginStorage, keeps non-JSON values local, and lets the server win", async () => {
+    it("moves JSON values into _safeLocalPluginStorage, keeps non-JSON and differing values local, and lets the server win", async () => {
         fake.set("pluginStorage", "main", { _safeLocalPluginStorage: { shared: "server" } });
         await boot();
         table(PLUGIN).set("safe_plugin_moved", { a: [1] });
@@ -450,7 +459,7 @@ describe("plugin storage", () => {
         expect(Object.hasOwn(saved, "__proto__")).toBe(true);
         expect(saved.__proto__).toEqual({ probe: true });
         expect(saved).not.toHaveProperty("date");
-        expect([...table(PLUGIN).keys()].sort()).toEqual(["safe_plugin_date", "unrelated"]);
+        expect([...table(PLUGIN).keys()].sort()).toEqual(["safe_plugin_date", "safe_plugin_shared", "unrelated"]);
     });
 
     it("keeps a local value that another tab changed while the import was saving", async () => {
@@ -636,12 +645,13 @@ describe("Iris dialogue and Google credentials", () => {
             irisDialogue: [{ speaker: "server", text: "kept" }],
         });
         await boot();
-        table(IRIS).set("current_dialogue", [{ speaker: "browser", text: "lost" }]);
+        const local = [{ speaker: "browser", text: "stays here" }];
+        table(IRIS).set("current_dialogue", local);
         table(GOOGLE).set("google-search-creds", { apiKey: 1 });
         await importer.importBrowserLocalData();
         expect(fake.data("ui", "main").irisDialogue).toEqual([{ speaker: "server", text: "kept" }]);
         expect(fake.data("secrets", "main").googleSearchCredentials).toBeUndefined();
-        expect(table(IRIS).size).toBe(0);
+        expect(table(IRIS).get("current_dialogue")).toEqual(local);
         expect(table(GOOGLE).get("google-search-creds")).toEqual({ apiKey: 1 });
     });
 });
@@ -667,6 +677,69 @@ describe("Iris dialogue when the save fails (written through the settings views)
         await importer.importBrowserLocalData();
         expect(table(IRIS).size).toBe(0);
         expect(fake.data("ui", "main").irisDialogue).toEqual(dialogue);
+    });
+});
+
+describe("entries that differ from the server's copy", () => {
+    const localDialogue = [{ speaker: "You", text: "asked on the phone" }];
+    const localCredentials = { apiKey: "phone-key-0123456789", searchEngineId: "phone-engine" };
+
+    beforeEach(async () => {
+        fake.set("pluginStorage", "main", { _safeLocalPluginStorage: { k: "server", same: { a: 1, b: [2] } } });
+        fake.set("ui", "main", {
+            ...fake.data<Record<string, unknown>>("ui", "main")!,
+            irisDialogue: [{ speaker: "You", text: "asked on the desktop" }],
+        });
+        fake.set("secrets", "main", {
+            ...fake.data<Record<string, unknown>>("secrets", "main")!,
+            googleSearchCredentials: { apiKey: "desktop-key-0123456789", searchEngineId: "desktop-engine" },
+        });
+        await boot();
+        alerts.normalWait.mockClear();
+    });
+
+    it("stay in this browser, are named to the user once and are left alone by later boots", async () => {
+        table(PLUGIN).set("safe_plugin_k", "phone");
+        table(PLUGIN).set("safe_plugin_same", { b: [2], a: 1 });
+        table(IRIS).set("current_dialogue", localDialogue);
+        table(GOOGLE).set("google-search-creds", localCredentials);
+
+        await importer.importBrowserLocalData();
+
+        expect([...table(PLUGIN)]).toEqual([["safe_plugin_k", "phone"]]);
+        expect(table(IRIS).get("current_dialogue")).toEqual(localDialogue);
+        expect(table(GOOGLE).get("google-search-creds")).toEqual(localCredentials);
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage.k).toBe("server");
+        expect(alerts.normalWait).toHaveBeenCalledTimes(1);
+        expect(alerts.normalWait).toHaveBeenCalledWith("kept: plugin k+0\niris\ngoogle");
+
+        // The plugin deletes its value on the server. The older copy here must not bring it back.
+        fake.set("pluginStorage", "main", { _safeLocalPluginStorage: {} });
+        await boot();
+        await importer.importBrowserLocalData();
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage).toEqual({});
+        expect(table(PLUGIN).get("safe_plugin_k")).toBe("phone");
+        expect(alerts.normalWait).toHaveBeenCalledTimes(1);
+    });
+
+    it("are named again on the next boot when the page closed before the user saw the notice", async () => {
+        table(PLUGIN).set("safe_plugin_k", "phone");
+        alerts.normalWait.mockReturnValueOnce(new Promise<undefined>(() => {}));
+        await importer.importBrowserLocalData();
+        await boot();
+        await importer.importBrowserLocalData();
+        expect(alerts.normalWait).toHaveBeenCalledTimes(2);
+        expect(table(PLUGIN).get("safe_plugin_k")).toBe("phone");
+    });
+
+    it("does not count a Google key as different when its engine and its last characters match", async () => {
+        table(GOOGLE).set("google-search-creds", {
+            apiKey: "desktop-key-0123456789",
+            searchEngineId: "desktop-engine",
+        });
+        await importer.importBrowserLocalData();
+        expect(table(GOOGLE).size).toBe(0);
+        expect(alerts.normalWait).not.toHaveBeenCalled();
     });
 });
 

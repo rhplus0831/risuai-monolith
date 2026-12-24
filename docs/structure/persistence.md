@@ -164,6 +164,10 @@ local deletion, permission revocations, and restore handling.
   successful `verifyInlay` permits deleting the browser copy. The importer skips uploads and repairs over the
   [request body limit](self-host-server.md#request-bodies). A failed inlay stays local while later entries proceed,
   unless a restore stops the import.
+- A plugin value, the Iris dialogue or the Google credentials that differ from the server's copy stay in this browser.
+  `reportKeptEntries` names them once. Later boots skip the legacy keys listed in `risu_legacy_entries_kept`
+  (`localStorage`), so a value deleted on the server does not return from here. Credential reads are masked: the engine
+  id and the key's hint decide whether the pair is the same.
 - `importPermissions` still removes verified legacy `plugin_permissions` entries if `localStorage.setItem` fails
   (`QuotaExceededError`, for example). Leftovers without a completion marker could restore revoked grants.
 

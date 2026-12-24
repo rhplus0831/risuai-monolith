@@ -2608,6 +2608,13 @@ export const languageKorean = {
     noWaitForTranslate: "번역 완료 기다리지 않기",
     antiClaudeOverload: "Claude 과부하 방지",
     resourceReloaded: "다른 탭이나 기기에서 이 데이터를 변경하여 최신 버전을 불러왔습니다.",
+    browserDataKept: {
+        message: (items: string) =>
+            `이 브라우저에 있던 이전 데이터 일부가 서버에 저장된 데이터와 달라서 옮기지 않았습니다.\n\n${items}\n\n앱에서는 서버에 저장된 데이터를 사용합니다. 이전 데이터는 이 브라우저에 그대로 남아 있습니다.`,
+        pluginData: (keys: string, more: number) => `플러그인 데이터: ${keys}${more > 0 ? ` 외 ${more}개` : ""}`,
+        iris: "아이리스와의 대화",
+        googleSearch: "Google 검색 키",
+    },
     resourceRecoveryDrafts: "이전 세션의 저장되지 않은 변경 사항이 복구 초안으로 보관되어 있습니다.",
     recoveredChanges: "복구된 변경 사항",
     recoveryDrafts: {

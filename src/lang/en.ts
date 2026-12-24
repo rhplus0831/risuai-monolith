@@ -2095,6 +2095,13 @@ export const languageEnglish = {
     noWaitForTranslate: "No Wait for Translate",
     antiClaudeOverload: "Anti-Claude Overload",
     resourceReloaded: "Another tab or device changed this data. The latest version was loaded.",
+    browserDataKept: {
+        message: (items: string) =>
+            `Some older data in this browser differs from the data on the server, so it was not moved there:\n\n${items}\n\nThe app uses the data on the server. The older data stays in this browser.`,
+        pluginData: (keys: string, more: number) => `Plugin data: ${keys}${more > 0 ? ` and ${more} more` : ""}`,
+        iris: "Conversation with Iris",
+        googleSearch: "Google search key",
+    },
     resourceRecoveryDrafts:
         "Unsaved changes from an earlier session could not be applied automatically. Review them as recovery drafts.",
     recoveredChanges: "Recovered changes",

@@ -1,10 +1,12 @@
-import { maskedSecret } from "../../../shared/llmSecrets.ts";
+import { maskedLeaf, maskedSecret } from "../../../shared/llmSecrets.ts";
 import { secretStatus, setSecret } from "./llmSecrets.svelte";
 import { readSettingsRoot, writeSettingsRoot } from "./settingsViews.svelte";
 import localforage from "localforage";
 import type { Database } from "../../../shared/database.ts";
 import { MAX_BODY_BYTES } from "../../../shared/assetBatch.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
+import { language } from "src/lang";
+import { alertNormalWait } from "../alert";
 import {
     hasPermissionGrant,
     getLastGrantTime,
@@ -35,14 +37,22 @@ import { beginMutationScope, flushResources } from "./resourceSync.svelte";
  * Google search credentials. Per entry: when the server already holds it, the server copy wins;
  * otherwise the entry is written, read back from the server and compared, and only then deleted
  * locally. A local entry is deleted only when it still holds the value that was imported (another
- * tab may have changed it meanwhile). Plugin storage and settings wait up to 30 seconds each for
- * saves and verification reads, leaving the local entries for the next boot if either times out. Permission
- * grants merge only once per browser; later boots only clean up leftovers so revoked grants stay revoked.
- * A restore meanwhile (412) stops the import.
+ * tab may have changed it meanwhile). A plugin value, dialogue or credential pair that differs from
+ * the server's copy, such as a second browser's, exists nowhere else: it stays here, the user is told
+ * once, and later boots leave it alone, so it never brings back a value deleted on the server.
+ * Plugin storage and settings wait up to 30 seconds each for saves and verification reads, leaving
+ * the local entries for the next boot if either times out. Permission grants merge only once per
+ * browser; later boots only clean up leftovers so revoked grants stay revoked. A restore meanwhile
+ * (412) stops the import.
  */
 
 const LOCAL_PREFIX = "safe_plugin_";
+const IRIS_DIALOGUE_KEY = "current_dialogue";
+const GOOGLE_CREDENTIALS_KEY = "google-search-creds";
 const PERMISSIONS_IMPORTED_KEY = "risu_legacy_plugin_permissions_imported";
+/** The legacy keys the user was told about, in `localStorage`: their entries stay in this browser. */
+const KEPT_ENTRIES_KEY = "risu_legacy_entries_kept";
+const KEPT_PLUGIN_KEYS_SHOWN = 20;
 const VERIFICATION_READ_DEADLINE_MS = 30_000;
 
 /** Open only listed databases when the browser can enumerate the IndexedDB driver's stores. */
@@ -117,6 +127,34 @@ async function removeIfUnchanged(legacy: LocalForage, key: string, imported: unk
     }
 }
 
+function readKeptEntries(): ReadonlySet<string> {
+    try {
+        return new Set<string>(JSON.parse(localStorage.getItem(KEPT_ENTRIES_KEY) ?? "[]"));
+    } catch (error) {
+        console.warn("[Import] Could not read the list of kept entries:", error);
+        return new Set();
+    }
+}
+
+/** An entry counts as told only once the notice was closed: a page closed before that shows it on the next boot. */
+async function reportKeptEntries(differing: string[], kept: ReadonlySet<string>) {
+    const text = language.browserDataKept;
+    const lines: string[] = [];
+    const pluginKeys = differing.filter((key) => key.startsWith(LOCAL_PREFIX));
+    if (pluginKeys.length > 0) {
+        const shown = pluginKeys.slice(0, KEPT_PLUGIN_KEYS_SHOWN).map((key) => key.slice(LOCAL_PREFIX.length));
+        lines.push(text.pluginData(shown.join(", "), pluginKeys.length - shown.length));
+    }
+    if (differing.includes(IRIS_DIALOGUE_KEY)) lines.push(text.iris);
+    if (differing.includes(GOOGLE_CREDENTIALS_KEY)) lines.push(text.googleSearch);
+    await alertNormalWait(text.message(lines.join("\n")));
+    try {
+        localStorage.setItem(KEPT_ENTRIES_KEY, JSON.stringify([...kept, ...differing]));
+    } catch (error) {
+        console.warn("[Import] Could not store the list of kept entries:", error);
+    }
+}
+
 /** The section record that holds each imported field (`SECTION_FIELDS`). */
 const importedFieldSection = {
     irisDialogue: RESOURCE_KIND.ui,
@@ -180,10 +218,11 @@ async function importInlays(legacy: LocalForage) {
     }
 }
 
-async function importSafeLocalPluginStorage(legacy: LocalForage) {
+async function importSafeLocalPluginStorage(legacy: LocalForage, kept: ReadonlySet<string>) {
     const moved: [string, string, unknown][] = [];
+    const differing: string[] = [];
     for (const [localKey, value] of await entries(legacy)) {
-        if (!localKey.startsWith(LOCAL_PREFIX)) {
+        if (!localKey.startsWith(LOCAL_PREFIX) || kept.has(localKey)) {
             continue;
         }
         const key = localKey.slice(LOCAL_PREFIX.length);
@@ -197,7 +236,7 @@ async function importSafeLocalPluginStorage(legacy: LocalForage) {
         moved.push([localKey, key, value]);
     }
     if (moved.length === 0) {
-        return;
+        return differing;
     }
     await waitForResourceFlush(flushResources());
     const server = await readWithDeadline(VERIFICATION_READ_DEADLINE_MS, "Import verification timed out", (signal) =>
@@ -205,11 +244,15 @@ async function importSafeLocalPluginStorage(legacy: LocalForage) {
     );
     const saved = (server?.data?.[SAFE_LOCAL_PLUGIN_STORAGE_KEY] ?? {}) as Record<string, unknown>;
     for (const [localKey, key, value] of moved) {
-        // Present on the server (ours, or the server's own value that won) → the local copy can go.
-        if (Object.hasOwn(saved, key)) {
+        // Not on the server yet: the local copy stays for the next boot.
+        if (!Object.hasOwn(saved, key)) continue;
+        if (await sameLocalValue(JSON.parse(JSON.stringify(value)), saved[key])) {
             await removeIfUnchanged(legacy, localKey, value);
+        } else {
+            differing.push(localKey);
         }
     }
+    return differing;
 }
 
 /** Imports grants once; a durable device marker prevents leftover legacy entries restoring revocations. */
@@ -259,9 +302,9 @@ async function importPermissions(legacy: LocalForage) {
     }
 }
 
-async function importGoogleCredentials(legacy: LocalForage) {
-    const legacyKey = "google-search-creds";
-    const value = await legacy.getItem(legacyKey);
+async function importGoogleCredentials(legacy: LocalForage, kept: ReadonlySet<string>) {
+    if (kept.has(GOOGLE_CREDENTIALS_KEY)) return;
+    const value = await legacy.getItem(GOOGLE_CREDENTIALS_KEY);
     if (!isGoogleCredentials(value)) return;
     const path = { kind: "nested", field: "googleSearchCredentials" } as const;
     const status = secretStatus(path, "secrets");
@@ -276,10 +319,12 @@ async function importGoogleCredentials(legacy: LocalForage) {
     const saved = await readServerField("googleSearchCredentials");
     if (!saved || typeof saved !== "object") return;
     const stored = saved as Record<string, unknown>;
-    const acknowledged = maskedSecret({ googleSearchCredentials: stored }, path, "secrets").set;
-    if (acknowledged && (!importing || stored.searchEngineId === value.searchEngineId)) {
-        await removeIfUnchanged(legacy, legacyKey, value);
-    }
+    const { set, hint } = maskedSecret({ googleSearchCredentials: stored }, path, "secrets");
+    if (!set) return;
+    // The server never answers the key itself, only its last characters.
+    const sameKey = importing || (hint !== "" && hint === maskedLeaf(value.apiKey, "secrets").hint);
+    if (!sameKey || stored.searchEngineId !== value.searchEngineId) return [GOOGLE_CREDENTIALS_KEY];
+    await removeIfUnchanged(legacy, GOOGLE_CREDENTIALS_KEY, value);
 }
 
 async function importSectionField<K extends keyof typeof importedFieldSection>(
@@ -287,7 +332,9 @@ async function importSectionField<K extends keyof typeof importedFieldSection>(
     legacy: LocalForage,
     legacyKey: string,
     accept: (value: unknown) => value is NonNullable<Database[K]>,
+    kept: ReadonlySet<string>,
 ) {
+    if (kept.has(legacyKey)) return;
     const value = await legacy.getItem(legacyKey);
     if (value === null) {
         return;
@@ -299,9 +346,10 @@ async function importSectionField<K extends keyof typeof importedFieldSection>(
         writeSettingsRoot(field, JSON.parse(JSON.stringify(value)));
         await waitForResourceFlush(flushResources());
     }
-    if ((await readServerField(field)) !== undefined) {
-        await removeIfUnchanged(legacy, legacyKey, value);
-    }
+    const saved = await readServerField(field);
+    if (saved === undefined) return;
+    if (!(await sameLocalValue(JSON.parse(JSON.stringify(value)), saved))) return [legacyKey];
+    await removeIfUnchanged(legacy, legacyKey, value);
 }
 
 function isDialogue(value: unknown): value is NonNullable<Database["irisDialogue"]> {
@@ -323,20 +371,25 @@ function isGoogleCredentials(value: unknown): value is NonNullable<Database["goo
     );
 }
 
+/** Moves one legacy store. Answers the legacy keys whose entries stay here because the server's copy differs. */
+type ImportStep = (legacy: LocalForage, kept: ReadonlySet<string>) => Promise<string[] | void>;
+
 /**
  * Runs every import step; one failing step does not stop the others (except a restore). Boot
  * (`src/ts/bootstrap.ts`) awaits it before loading plugins, so a plugin reads its moved values.
  */
 export async function importBrowserLocalData() {
     const databases = await listedDatabases();
-    const steps: [name: string, database: string, step: (legacy: LocalForage) => Promise<void>, store?: string][] = [
+    const kept = readKeptEntries();
+    const differing: string[] = [];
+    const steps: [name: string, database: string, step: ImportStep, store?: string][] = [
         ["inlays", "inlay", importInlays],
         ["plugin storage", "plugin", importSafeLocalPluginStorage],
         ["plugin permissions", "plugin_permissions", importPermissions],
         [
             "Iris dialogue",
             "iris_dialogues",
-            (legacy) => importSectionField("irisDialogue", legacy, "current_dialogue", isDialogue),
+            (legacy) => importSectionField("irisDialogue", legacy, IRIS_DIALOGUE_KEY, isDialogue, kept),
         ],
         ["Google search credentials", "google-search-credentials", importGoogleCredentials, "credentials"],
     ];
@@ -357,7 +410,8 @@ export async function importBrowserLocalData() {
         const prepared = await pending;
         try {
             if ("error" in prepared) throw prepared.error;
-            await prepared.step(prepared.legacy);
+            const stay = await prepared.step(prepared.legacy, kept);
+            if (stay) differing.push(...stay);
         } catch (error) {
             if (error instanceof ResourceEpochMismatchError) {
                 throw error;
@@ -365,6 +419,8 @@ export async function importBrowserLocalData() {
             console.error(`[Import] Moving ${prepared.name} to the server failed; it stays in this browser.`, error);
         }
     }
+    // Not awaited: the boot goes on behind the notice.
+    if (differing.length > 0) void reportKeptEntries(differing, kept);
     // Obsolete caches of the removed save codec and the old proxy-auth token copy.
     try {
         if (!databases || databases.has("risuSaveCache")) await localforage.dropInstance({ name: "risuSaveCache" });
