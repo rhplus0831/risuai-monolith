@@ -244,8 +244,8 @@
 ### Model and endpoint selection
 
 - Append only to persisted numeric codes `LLMFlags`, `LLMProvider`, `LLMFormat` and `LLMTokenizer`
-  ([STRUCTURE D5](../../STRUCTURE.md#data-and-persistence)). Flag editors preserve `hasCache` (5) and `poolSupported`
-  (11) without offering toggles.
+  ([STRUCTURE D5](../../STRUCTURE.md#data-and-persistence)). Flag editors preserve `hasCache` (5), `poolSupported` (11)
+  and `claudeTemperatureOrTopP` (28) without offering toggles.
 - Keep `format`, `flags`, `parameters`, `internalID`, endpoint and tokenizer consistent. Both runtimes use
   `dynamicModelOf`. Standalone and OOC requests send the tab's tokenizer scope and image capability. The server
   reconstructs the descriptor from its resolved model ID.
@@ -253,6 +253,9 @@
   flags. Both editors use `LLMFlags` names.
 - Settings and the Claude adapter use `resolveClaudeThinkingType`. With thinking off, send an explicit disabled mode for
   `claudeThinkingOnByDefault` models and omit the field otherwise.
+- Claude 4 to 4.6 refuse Temperature beside Top P. Their catalogue entries carry `claudeTemperatureOrTopP`, so
+  `keepOneSamplingValue` drops one slider's value, never a typed Additional Parameter. Custom flags replace the marker,
+  and Custom API and custom models have none.
 - Keep `applyAdditionalParameters` and `setObjectValue` aligned in both copies of `shared.ts`. See their comments for
   trusted syntax, override order and rejection of prototype paths.
 - Server adapters read `arg.ctx` and their arguments. Provider URLs resolve on the server, so `localhost` in Docker is

@@ -159,6 +159,24 @@ function normalizeThinkingSampling(body: any) {
 }
 
 /**
+ * Keeps one of `temperature` and `top_p` for a model that refuses the pair. A value typed in Additional Parameters
+ * beats a slider. Of two sliders the one left at 1, its neutral value, goes; if neither or both are at 1, Top P goes.
+ */
+function keepOneSamplingValue(body: any, flags: readonly LLMFlags[], additionalParams: [string, string][]) {
+    if (!flags.includes(LLMFlags.claudeTemperatureOrTopP) || body.temperature == null || body.top_p == null) return;
+    const typed = applyAdditionalParameters(
+        {} as { temperature?: unknown; top_p?: unknown },
+        {},
+        additionalParams.filter(([key]) => key === "temperature" || key === "top_p"),
+    );
+    const typedTemperature = typed.temperature !== undefined;
+    const typedTopP = typed.top_p !== undefined;
+    if (typedTemperature && typedTopP) return;
+    if (typedTopP || (!typedTemperature && body.top_p !== 1 && body.temperature === 1)) delete body.temperature;
+    else delete body.top_p;
+}
+
+/**
  * Builds, previews, or sends a Claude Messages/Bedrock request, optionally returning a live HTTP or batch stream
  * (never for a request offering tools, which is sent buffered, as are its tool follow-ups).
  * Empty input returns `No input`; system-only input becomes a user turn containing the trimmed system text. A
@@ -454,6 +472,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             params = applyAdditionalParameters(params, bedrockHeaders, additionalParams);
         }
         normalizeThinkingSampling(params);
+        keepOneSamplingValue(params, arg.modelInfo.flags, additionalParams);
         limitCacheControls(params);
 
         // Intercept once, before the signature binds the exact JSON sent by the transport.
@@ -568,7 +587,10 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
     }
     limitCacheControls(body);
     // Custom proxies can explicitly override generated defaults; direct providers require compatible sampling.
-    if (aiModel !== "reverse_proxy" && !aiModel.startsWith("xcustom:::")) normalizeThinkingSampling(body);
+    if (aiModel !== "reverse_proxy" && !aiModel.startsWith("xcustom:::")) {
+        normalizeThinkingSampling(body);
+        keepOneSamplingValue(body, arg.modelInfo.flags, additionalParams);
+    }
 
     let betas: string[] = [];
 

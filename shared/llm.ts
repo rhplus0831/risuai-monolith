@@ -35,6 +35,8 @@ export const LLMFlags = {
     noStructuredOutput: 25,
     geminiThinkingNoMinimal: 26,
     claudeThinkingOnByDefault: 27,
+    /** The model refuses a request with both `temperature` and `top_p`. */
+    claudeTemperatureOrTopP: 28,
 } as const;
 /** A persisted model capability code. */
 export type LLMFlags = (typeof LLMFlags)[keyof typeof LLMFlags];

@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LLMFormat } from "../../../shared/llm.ts";
+import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
 import type { InlaySignature, RequestArgs, ToolCallRecord } from "../../../shared/llm/request.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
+import { PRESET_DEFAULTS } from "../../../shared/presets.ts";
 import {
     ANTHROPIC_MESSAGES,
     type CannedResponse,
@@ -16,6 +17,7 @@ import {
     type Recorded,
     ROLL_DICE,
     SECRETS,
+    type Settings,
     sse,
 } from "./llmProviderAdaptersHarness.ts";
 
@@ -174,9 +176,9 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
             system: [{ type: "text", text: "Be brief." }],
             max_tokens: 222,
             stream: false,
+            // The preset's Top P gives way: this model refuses it beside a temperature.
             temperature: 0.7,
             top_k: 5,
-            top_p: 0.8,
         };
         expect(recorded).toEqual({
             ...QUIET,
@@ -854,6 +856,141 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
         expect(proxyBody).not.toHaveProperty("top_k");
     });
 
+    describe("Temperature and Top P together, which Claude 4 to 4.6 refuse", () => {
+        /** The sampling fields of one request, with the default preset unless `preset` moves a slider. */
+        const sampling = async ({
+            settings: { preset, secrets, ...settings },
+            typed = [],
+        }: {
+            settings: Settings;
+            typed?: [string, string][];
+        }) => {
+            const { calls } = await run({
+                settings: {
+                    preset: { temperature: PRESET_DEFAULTS.temperature, ...preset },
+                    providers: { applyAdditionalParamsToAll: true, additionalParams: typed },
+                    secrets: String(preset?.aiModel).startsWith("anthropic.")
+                        ? { claudeAPIKey: SECRETS.bedrock }
+                        : secrets,
+                    ...settings,
+                },
+                arg: prompt(),
+                upstream: () => json({ content: [{ type: "text", text: "OK" }] }),
+            });
+            expect(calls).toHaveLength(1);
+            const { temperature, top_k, top_p } = calls[0].body as Record<string, unknown>;
+            return Object.fromEntries(
+                Object.entries({ temperature, top_k, top_p }).filter(([, value]) => value !== undefined),
+            );
+        };
+
+        it.each([
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-opus-4-5-20251101",
+            "claude-sonnet-4-5-20250929",
+            "claude-haiku-4-5-20251001",
+            "claude-opus-4-1-20250805",
+            "claude-sonnet-4-20250514",
+            "claude-opus-4-20250514",
+            "anthropic.claude-opus-4-6-v1",
+            "anthropic.claude-opus-4-5-20251101-v1:0",
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "anthropic.claude-opus-4-1-20250805-v1:0",
+            "anthropic.claude-opus-4-20250514-v1:0",
+            "anthropic.claude-sonnet-4-20250514-v1:0",
+        ])("sends %s only Temperature with the default preset", async (aiModel) => {
+            expect(await sampling({ settings: { preset: { aiModel } } })).toEqual({ temperature: 0.8, top_k: 0 });
+        });
+
+        it.each<{ sent: string; temperature: number; top_p: number; typed?: [string, string][]; expected: object }>([
+            { sent: "Top P when only Temperature is 1", temperature: 100, top_p: 0.9, expected: { top_p: 0.9 } },
+            { sent: "Temperature when both are 1", temperature: 100, top_p: 1, expected: { temperature: 1 } },
+            { sent: "Temperature when neither is 1", temperature: 70, top_p: 0.9, expected: { temperature: 0.7 } },
+            { sent: "Top P when Temperature is off", temperature: -1000, top_p: 1, expected: { top_p: 1 } },
+            {
+                sent: "a typed Top P instead of the Temperature slider",
+                temperature: 70,
+                top_p: 0.9,
+                typed: [["top_p", "1"]],
+                expected: { top_p: 1 },
+            },
+            {
+                sent: "a typed Temperature instead of the Top P slider",
+                temperature: 70,
+                top_p: 0.9,
+                typed: [["temperature", "1"]],
+                expected: { temperature: 1 },
+            },
+            {
+                sent: "Top P when a typed value removes Temperature",
+                temperature: 70,
+                top_p: 0.9,
+                typed: [["temperature", "{{none}}"]],
+                expected: { top_p: 0.9 },
+            },
+            {
+                sent: "both when both are typed",
+                temperature: 70,
+                top_p: 1,
+                typed: [
+                    ["temperature", "0.4"],
+                    ["top_p", "0.5"],
+                ],
+                expected: { temperature: 0.4, top_p: 0.5 },
+            },
+        ])("sends $sent", async ({ temperature, top_p, typed, expected }) => {
+            for (const aiModel of ["claude-haiku-4-5-20251001", "anthropic.claude-opus-4-6-v1"]) {
+                expect(
+                    await sampling({ settings: { preset: { aiModel, temperature, top_p } }, typed }),
+                    aiModel,
+                ).toEqual({ ...expected, top_k: 0 });
+            }
+        });
+
+        const customModel = (internalId: string, format: LLMFormat, key: string): Settings => ({
+            preset: { aiModel: "xcustom:::claude", credentialId: "mine" },
+            credentials: [{ id: "mine", name: "Mine", type: "custom" }],
+            secrets: { credentials: { mine: { key } } },
+            customModels: [
+                {
+                    id: "xcustom:::claude",
+                    name: "Mine",
+                    internalId,
+                    url: "https://custom.test/v1/messages",
+                    format,
+                    flags: [LLMFlags.hasFirstSystemPrompt],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ],
+        });
+        it.each<{ name: string; settings: Settings }>([
+            { name: "an older Claude model", settings: { preset: { aiModel: "claude-3-7-sonnet-latest" } } },
+            {
+                name: "a Custom API",
+                settings: {
+                    preset: {
+                        aiModel: "reverse_proxy",
+                        customAPIFormat: LLMFormat.Anthropic,
+                        forceReplaceUrl: "https://mock.test/v1/messages",
+                        customProxyRequestModel: "claude-haiku-4-5-20251001",
+                    },
+                },
+            },
+            {
+                name: "a custom model",
+                settings: customModel("claude-haiku-4-5-20251001", LLMFormat.Anthropic, "custom-key"),
+            },
+            {
+                name: "a custom Bedrock model",
+                settings: customModel("anthropic.claude-opus-4-6-v1", LLMFormat.AWSBedrockClaude, SECRETS.bedrock),
+            },
+        ])("keeps both for $name", async ({ settings }) => {
+            expect(await sampling({ settings })).toEqual({ temperature: 0.8, top_k: 0, top_p: 1 });
+        });
+    });
+
     it("Anthropic, streaming: the cumulative chunks, and a provider error that stays answer text", async () => {
         const recorded = await run({
             settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" }, providers: { useStreaming: true } },
@@ -886,7 +1023,6 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
                         stream: true,
                         temperature: 0.7,
                         top_k: 0,
-                        top_p: 1,
                     },
                 },
             ],
@@ -967,9 +1103,9 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
                         host: "bedrock-runtime.us-east-1.amazonaws.com",
                         accept: "application/json",
                         "x-amz-date": "20261001T120000Z",
-                        "x-amz-content-sha256": "3a379420008631e455aa387458a296fbae98a7bfef297e76add75eeb061b100f",
+                        "x-amz-content-sha256": "4f760c9db1834f67500dc70c3b4fcefcff5d7072061e18f6df452e907f71bcfa",
                         authorization:
-                            "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261001/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=1402f271f6d1466d983ac11a6b30a74bba2d08006a315823b0a8a07ae03de3f7",
+                            "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261001/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=276e51e402b325385c31991c09ee367e75779c8c9e53c012422909e071d205e1",
                     },
                     // No `model` and no `stream` in the body; the Bedrock API version instead.
                     body: {
@@ -978,7 +1114,6 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
                         max_tokens: 300,
                         temperature: 0.7,
                         top_k: 0,
-                        top_p: 1,
                         anthropic_version: "bedrock-2023-05-31",
                     },
                 },
