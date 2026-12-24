@@ -1647,6 +1647,10 @@ export const languageEnglish = {
     ttsGlobalOpenAIKey: "Use global OpenAI key",
     ttsCustomUrlNeedsKey:
         "Choose a named API key in TTS settings for this custom URL. The global OpenAI key is only sent to api.openai.com.",
+    ttsTextAsIs: "The text is spoken as it is, without translation.",
+    ttsTextTranslated: (translator: string) => `The text is translated with ${translator} first, then spoken.`,
+    ttsTextTranslationOff:
+        "The text is spoken as it is. To have it translated first, choose a Translator Language in Settings › Translation.",
     proxyRequestModel: "Request Model",
     persona: "Persona",
     icon: "Icon",

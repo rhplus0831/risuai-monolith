@@ -105,7 +105,12 @@ function huggingFaceTTSUrl(model: string): string {
     return `https://api-inference.huggingface.co/models/${model.trim().replace(/\/+$/, "")}`;
 }
 
-function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevoxUrl: string): string | undefined {
+function synthesisCacheKey(
+    character: SynthesisCharacter,
+    text: string,
+    voicevoxUrl: string,
+    translates: boolean,
+): string | undefined {
     const key = (endpoint: string, ...parameters: unknown[]) =>
         JSON.stringify([character.ttsMode, text, cacheEndpoint(endpoint), ...parameters]);
     switch (character.ttsMode) {
@@ -124,6 +129,7 @@ function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevox
                 cfg?.PITCH_SCALE,
                 cfg?.VOLUME_SCALE,
                 cfg?.INTONATION_SCALE,
+                translates,
             );
         }
         case "openai": {
@@ -144,7 +150,7 @@ function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevox
                 character.naittsConfig.version,
             );
         case "huggingface":
-            return key(huggingFaceTTSUrl(character.hfTTS.model), character.hfTTS.language);
+            return key(huggingFaceTTSUrl(character.hfTTS.model), character.hfTTS.language, translates);
         case "gptsovits": {
             const cfg = character.gptSoVitsConfig;
             return key(
@@ -461,6 +467,7 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: TTSPlaybackC
  * Cancelling one run releases its wait and aborts synthesis if it was the last waiter.
  * When `character.hfTTS.language !== "en"`, Hugging Face uses `runTranslator` to translate
  * from English into the voice language once and reuses the result for retries.
+ * With Translator Language set to Disabled both speak the text as it is.
  * A JSON 503 with a usable `estimated_time` waits with `retryDelay` on the same signal
  * before retrying. Any other 503, like any other status of 400 or above, alerts the
  * HTTP error with the response body.
@@ -551,10 +558,12 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
             }),
         );
         const voicevoxUrl = settings.memoryTranslateMedia.voicevoxUrl ?? "";
-        const key = synthesisCacheKey(synthesisCharacter, text, voicevoxUrl);
+        // Disabled keeps a stored translator type (Google by default), which must not receive the text then.
+        const translates = settings.memoryTranslateMedia.translator !== "";
+        const key = synthesisCacheKey(synthesisCharacter, text, voicevoxUrl, translates);
         if (key === undefined) return;
         const audio = await sharedSynthesis(key, signal, (providerSignal) =>
-            synthesize(synthesisCharacter, text, voicevoxUrl, providerSignal),
+            synthesize(synthesisCharacter, text, voicevoxUrl, translates, providerSignal),
         );
         signal.throwIfAborted();
         if (!audio) return;
@@ -603,6 +612,7 @@ async function synthesize(
     character: SynthesisCharacter,
     text: string,
     voicevoxUrl: string,
+    translates: boolean,
     signal: AbortSignal,
 ): Promise<SynthesizedAudio | undefined> {
     signal.throwIfAborted();
@@ -624,7 +634,7 @@ async function synthesize(
             break;
         }
         case "VOICEVOX": {
-            const jpText = await translateVox(text, signal);
+            const jpText = translates ? await translateVox(text, signal) : text;
             signal.throwIfAborted();
             const base = voicevoxUrl.replace(/\/+$/, "");
             const queryUrl = new URL(base + "/audio_query");
@@ -755,7 +765,7 @@ async function synthesize(
         }
         case "huggingface": {
             signal.throwIfAborted();
-            if (character.hfTTS.language !== "en") {
+            if (translates && character.hfTTS.language !== "en") {
                 text = await runTranslator(text, true, "en", character.hfTTS.language, { signal });
             }
             while (true) {

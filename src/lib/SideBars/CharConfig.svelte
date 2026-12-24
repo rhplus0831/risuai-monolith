@@ -73,6 +73,7 @@
     import Help from "../Others/Help.svelte";
     import { exportChar } from "src/ts/characterCards";
     import { globalFetch } from "src/ts/globalApi.svelte";
+    import { translationSettingsItems } from "src/ts/setting/translationSettingsData";
     import {
         getElevenTTSVoices,
         getWebSpeechTTSVoices,
@@ -142,6 +143,19 @@
         if (currentCharacter && !Number.isFinite(value)) {
             currentCharacter.voicevoxConfig[key] = VOICEVOX_CONFIG_DEFAULTS[key];
         }
+    }
+
+    /**
+     * Whether a voice's text goes to a translator first, and to which: `synthesize` in `src/ts/process/tts.ts`
+     * decides by the same settings. The legacy "none" translator returns the text unchanged.
+     */
+    function ttsTextLine(voiceLanguage: string) {
+        const { translator, translatorType } = settings.memoryTranslateMedia;
+        if (voiceLanguage === "en" || translatorType === "none") return language.ttsTextAsIs;
+        if (translator === "") return language.ttsTextTranslationOff;
+        const types = translationSettingsItems.find((item) => item.id === "lang.translatorType");
+        const type = types?.options?.selectOptions?.find((option) => option.value === translatorType);
+        return language.ttsTextTranslated(type?.label ?? translatorType);
     }
 
     // Popup editors of chat fields belong to the chat they opened on.
@@ -1501,6 +1515,7 @@
                 onChange={({ currentTarget }) =>
                     resetNonFiniteVoicevoxScale("INTONATION_SCALE", currentTarget.valueAsNumber)}
             />
+            <span class="text-sm mb-2 text-textcolor2">{ttsTextLine("ja")}</span>
             <span class="text-sm mb-2 text-textcolor2"
                 >To use VOICEVOX, you need to run a colab and put the localtunnel URL in "Settings → Voice & Emotion".
                 https://colab.research.google.com/drive/1tyeXJSklNfjW-aZJAib1JfgOMFarAwze</span
@@ -1605,6 +1620,7 @@
 
             <span class="text-textcolor">Language</span>
             <TextInput className="mb-4 mt-2" bind:value={currentCharacter.hfTTS.language} placeholder="en" />
+            <span class="text-sm mb-2 text-textcolor2">{ttsTextLine(currentCharacter.hfTTS.language)}</span>
         {:else if currentCharacter.ttsMode === "vits"}
             {#if currentCharacter.vits}
                 <span class="text-textcolor">{currentCharacter.vits.name ?? "Unnamed VitsModel"}</span>

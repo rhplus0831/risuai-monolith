@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ClientCharacter } from "../storage/characterStore.svelte";
 import { LLM_CALLBACK_TIMEOUT_MS } from "../../../shared/llm/request.ts";
 
@@ -518,6 +518,26 @@ describe("sayTTS and stopTTS", () => {
         expect(deps.fetch).toHaveBeenCalledTimes(2);
         expect(sources[0].start).toHaveBeenCalledOnce();
         expect(deps.alert).not.toHaveBeenCalled();
+    });
+
+    it("speaks a line anew once Translator Language is set to Disabled, not from its translated audio", async () => {
+        const media: { voicevoxUrl: string; translator?: string } = deps.settings.memoryTranslateMedia;
+        onTestFinished(() => void delete media.translator);
+        const huggingFace = character("huggingface");
+        huggingFace.hfTTS = { language: "ja", model: "test/speech-model" };
+        vi.mocked(runTranslator).mockResolvedValue("こんにちは");
+        deps.translateVox.mockResolvedValue("こんにちは");
+        for (const translator of ["ko", "", "ko"]) {
+            media.translator = translator;
+            await sayTTS(character("VOICEVOX"), "Hello");
+            await sayTTS(huggingFace, "Hello");
+        }
+        const queries = deps.fetch.mock.calls.map(([url]) => new URL(url).searchParams.get("text"));
+        expect(queries.filter((text) => text !== null)).toEqual(["こんにちは", "Hello"]);
+        expect(deps.globalFetch.mock.calls.map(([, init]) => init.body.inputs)).toEqual(["こんにちは", "Hello"]);
+        expect(deps.translateVox).toHaveBeenCalledOnce();
+        expect(runTranslator).toHaveBeenCalledOnce();
+        expect(sources).toHaveLength(6);
     });
 
     it("sends VOICEVOX synthesis with one speaker, no doubled slash, and the audio query plus voice configuration in its JSON body", async () => {

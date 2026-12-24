@@ -33,6 +33,7 @@ vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} 
 vi.mock("src/lib/SideBars/Scripts/TriggerList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Toggles.svelte", () => ({ default: () => {} }));
 
+import { language } from "src/lang";
 import { CharConfigSubMenu } from "src/ts/stores.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -134,6 +135,35 @@ describe("the VOICEVOX speaker list", () => {
         expect(select.value).toBe(speaker);
         expect(selectedCharacter()!.voicevoxConfig.speaker).toBe(speaker);
     });
+});
+
+it("says whether a VOICEVOX or Huggingface voice's text is translated first, and by which translator", () => {
+    const media = settings.memoryTranslateMedia;
+    const shows = (line: string) => [...target.querySelectorAll("span")].some((node) => node.textContent === line);
+    const { ttsTextAsIs, ttsTextTranslated, ttsTextTranslationOff } = language;
+    media.translatorType = "google";
+    flushSync(() => (media.translator = ""));
+    expect(shows(ttsTextTranslationOff)).toBe(true);
+    flushSync(() => (media.translator = "ko"));
+    expect(shows(ttsTextTranslated("Google"))).toBe(true);
+    flushSync(() => (media.translatorType = "deepl"));
+    expect(shows(ttsTextTranslated("DeepL"))).toBe(true);
+
+    flushSync(() => {
+        selectedCharacter()!.hfTTS = { model: "test/voice", language: "ja" };
+        selectedCharacter()!.ttsMode = "huggingface";
+    });
+    expect(shows(ttsTextTranslated("DeepL"))).toBe(true);
+    flushSync(() => (media.translator = ""));
+    expect(shows(ttsTextTranslationOff)).toBe(true);
+    // An English voice never translates, whatever the setting says.
+    for (const translator of ["", "ko"]) {
+        flushSync(() => {
+            media.translator = translator;
+            selectedCharacter()!.hfTTS.language = "en";
+        });
+        expect(shows(ttsTextAsIs)).toBe(true);
+    }
 });
 
 it.each([

@@ -191,9 +191,10 @@ aux-model selector, and playground tools.
   [network limitations](network-jobs.md#limitations) and `server/src/routes/proxy.ts` for the distinction between
   streamed media and inspected bodies.
 - `synthesisCacheKey` names every parameter of a buffered provider request that comes from the character or the
-  endpoint, except credentials. A parameter left out replays cached audio after the setting changes. The key holds the
-  untranslated text and no translator setting, so after a translator change VOICEVOX and non-English Hugging Face replay
-  cached audio made from the old translation. A `ttsMode` without a key case makes `sayTTS` return without speech.
+  endpoint, except credentials. A parameter left out replays cached audio after the setting changes. VOICEVOX and
+  non-English Hugging Face translate the text first, except while Translator Language is Disabled. The key holds the
+  untranslated text and whether a language is set, not the translator, so changing the translator replays audio made
+  from the old translation. A `ttsMode` without a key case makes `sayTTS` return without speech.
 - Buffered provider requests run on the shared synthesis signal, which aborts only when the last waiting `sayTTS` run
   leaves. Provider alerts therefore fire once per shared request. Cached audio lasts for the tab: only tests call
   `clearTTSCache`.

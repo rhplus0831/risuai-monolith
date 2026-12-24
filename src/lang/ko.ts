@@ -1304,6 +1304,9 @@ export const languageKorean = {
     ttsGlobalOpenAIKey: "공용 OpenAI 키 사용",
     ttsCustomUrlNeedsKey:
         "이 커스텀 URL에 사용할 이름 지정 API 키를 TTS 설정에서 선택해 주세요. 공용 OpenAI 키는 api.openai.com으로만 전송됩니다.",
+    ttsTextAsIs: "텍스트를 번역하지 않고 그대로 읽습니다.",
+    ttsTextTranslated: (translator: string) => `텍스트를 번역기(${translator})로 번역한 뒤 읽습니다.`,
+    ttsTextTranslationOff: "텍스트를 그대로 읽습니다. 번역해서 읽으려면 설정 › 번역에서 번역 언어를 선택해 주세요.",
     longPressToPopupEditor: "길게 눌러 팝업 편집기 열기",
     popupEditorMonaco: "코드 편집기 (Monaco)",
     disableAutoPopupMessageEditor: "메시지 편집 시 자동 팝업 편집기 끄기",

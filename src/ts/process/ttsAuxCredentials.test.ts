@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ClientCharacter } from "../storage/characterStore.svelte";
 import type { AuxSecretPath } from "../storage/auxSecrets";
 
@@ -155,6 +155,42 @@ describe("auxiliary TTS credentials", () => {
             "https://api-inference.huggingface.co/models/test/voice",
             expect.objectContaining({ body: { inputs: "こんにちは" } }),
         );
+    });
+
+    it.each([
+        {
+            name: "VOICEVOX",
+            voice: {
+                ttsMode: "VOICEVOX",
+                ttsSpeech: "3",
+                voicevoxConfig: { SPEED_SCALE: 1, PITCH_SCALE: 0, VOLUME_SCALE: 1, INTONATION_SCALE: 1 },
+            },
+            spoken: "https://voicevox.test/audio_query?text=Hello&speaker=3",
+        },
+        {
+            name: "a Japanese Hugging Face voice",
+            voice: { ttsMode: "huggingface", hfTTS: { model: "test/voice", language: "ja" } },
+            spoken: "https://api-inference.huggingface.co/models/test/voice",
+        },
+    ])("sends no speech text to a translator through $name while Translator Language is Disabled", async (row) => {
+        installFlatDatabase({
+            characters: [],
+            translator: "",
+            translatorType: "google",
+            voicevoxUrl: "https://voicevox.test",
+        });
+        deps.auxSecretSet.mockReturnValue(false);
+        const voicevox = vi.fn(async (_url: URL) => new Response("engine refused", { status: 500 }));
+        vi.stubGlobal("fetch", voicevox);
+        onTestFinished(() => void vi.unstubAllGlobals());
+
+        await sayTTS({ chaId: "voice-character", ...row.voice } as ClientCharacter, "Hello");
+
+        const requests = [...deps.globalFetch.mock.calls, ...voicevox.mock.calls].map(([url]) => String(url));
+        expect(requests).toEqual([row.spoken]);
+        if (row.voice.ttsMode === "huggingface") {
+            expect(deps.globalFetch.mock.calls[0][1].body).toEqual({ inputs: "Hello" });
+        }
     });
 
     it("sends a normalized Hugging Face model URL through /proxy2", async () => {
