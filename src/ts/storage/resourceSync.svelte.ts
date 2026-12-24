@@ -1010,8 +1010,9 @@ function sameJournalLayer(a: RecordLayerValues[keyof RecordLayerValues] | undefi
  * version. This adapter never reads or recovers old rows; src/ts/storage/journalRecovery.ts hands
  * them over at boot.
  * Whole record text above 256 KiB UTF-8 is throttled to one write per 5 s per key, except creates and
- * hide flushes. Deferred replacements keep the prior stored value while newer memory supersedes or
- * cancels them; absent desired layers are removed immediately. Chat/order layers have no throttle.
+ * hide flushes, including those of the save cycle a hide starts. While a replacement is deferred, every
+ * stored layer of its key stays, so no removal goes out before it; newer memory can still supersede or
+ * cancel it. Otherwise absent desired layers are removed immediately. Chat/order layers have no throttle.
  * Credential-bearing kinds are excluded before cloning. Summed text lengths above 16 MiB skip
  * changed layers and remove their prior values while retaining unchanged layers, reporting tooLarge
  * once per key/content generation. src/ts/storage/draftJournal.ts still owns full eligibility and
@@ -1104,10 +1105,11 @@ function flushJournal(onHide = false): Promise<void> {
                 for (const name of RECORD_JOURNAL_LAYERS) {
                     const stored = view.written[name];
                     const value = desired[name];
-                    // Keep unchanged layers when a write is over budget, and keep a throttled
-                    // layer until replacement. Settled layers and older values of skipped changes
-                    // go through their captured versions.
-                    if (stored && (!value || (tooLarge && changed.includes(name)))) {
+                    // Keep unchanged layers when a write is over budget, and keep every layer until
+                    // a throttled replacement goes out: one of them can be the edit's only copy.
+                    // Settled layers and older values of skipped changes go through their captured
+                    // versions.
+                    if (stored && ((!value && !deferred) || (tooLarge && changed.includes(name)))) {
                         removals.push({
                             epoch: view.epoch,
                             scope: "record",
@@ -3467,20 +3469,21 @@ export function splitBatches<T extends { bytes: number; weight?: number }>(ops: 
  * One write cycle at a time, after the normal 500 ms debounce; `schedule` keeps an earlier wakeup.
  * Network failures, 5xx and 429 retry with backoff capped at 30 s. Refresh failures never change
  * that backoff. Acknowledgements hold sent text, while marks made in flight remain dirty.
+ * `onHide` is for `flushJournal`.
  */
-function runCycle(): Promise<boolean> {
+function runCycle(onHide = false): Promise<boolean> {
     if (halted) {
         return Promise.resolve(false);
     }
-    if (pluginUninstallWrite) return pluginUninstallWrite.then(runCycle);
-    if (characterTrashWrite) return characterTrashWrite.done.then(runCycle);
+    if (pluginUninstallWrite) return pluginUninstallWrite.then(() => runCycle(onHide));
+    if (characterTrashWrite) return characterTrashWrite.done.then(() => runCycle(onHide));
     if (inFlight) {
         return inFlight;
     }
     cycleWrote = false;
     inFlight = (async () => {
         try {
-            await cycle();
+            await cycle(onHide);
             failures = 0;
             lastError = null;
             permanentError = null;
@@ -3546,7 +3549,7 @@ function runCycle(): Promise<boolean> {
  * unit's own count; an answer clears those counts, including a refusal or a 5xx. Only a dispatched
  * failure can create delivery doubt. An unsent retry preserves any doubt from earlier attempts.
  */
-async function cycle() {
+async function cycle(onHide: boolean) {
     // Nothing is saved before the boot installed the records.
     if (halted || trackedCharacters() === undefined) {
         return;
@@ -3567,7 +3570,7 @@ async function cycle() {
     // Later batches are conservatively marked sent too: recovery treats an unanswered create
     // as dispatched even if an earlier batch prevented its request from going out.
     journalDispatched(ops);
-    const journalFlush = flushJournal();
+    const journalFlush = flushJournal(onHide);
     if (
         !journalOff &&
         (ops.some((op) => op.text !== null && op.baseRevision === null && journalRecords.has(op.key)) ||
@@ -3589,7 +3592,7 @@ async function cycle() {
                 // An earlier request of this cycle may have created or deleted chats of a character
                 // whose reorder travels here: base it on the order revision that acknowledgement gave.
                 rebaseChatOrders(batch.work);
-                void flushJournal();
+                void flushJournal(onHide);
             }
             let result: ResourceBatchResult;
             for (const op of batch.ops) {
@@ -7588,9 +7591,9 @@ export function startResourceSync() {
             }
             backoffUntil = 0;
             const wasInFlight = inFlight !== null;
-            await runCycle();
+            await runCycle(true);
             if (wasInFlight && hasPendingWork() && !lastError && !halted) {
-                await runCycle();
+                await runCycle(true);
             }
         })();
     }

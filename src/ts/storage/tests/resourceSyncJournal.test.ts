@@ -863,6 +863,57 @@ describe("resource save journal", () => {
         },
     );
 
+    describe("a large edit stored less than 5 s ago", () => {
+        const large = "x".repeat(256 * 1024 + 1);
+
+        it("stays stored while the save that hiding the app starts is in flight", async () => {
+            const { fake, settings } = await boot();
+            const base = fake.record("ui", "main")!;
+            fake.holdNextBatch = true;
+            settings.ui.theme = large;
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS / 2);
+            hide("visibilitychange");
+            await rows();
+            expect(fake.releaseBatch).not.toBeNull();
+            const text = JSON.stringify({ ...plain(base.data), theme: large });
+            expect(await layers(UI)).toEqual({ sent: sent(text, base.revision) });
+        });
+
+        it("stays stored until the mark of its save replaces it", async () => {
+            const { fake, settings } = await boot();
+            const base = plain(fake.record("ui", "main")!.data);
+            const text = (theme: string) => JSON.stringify({ ...base, theme });
+            fake.holdNextBatch = true;
+            settings.ui.theme = "small";
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            settings.ui.theme = large;
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect((await layers(UI)).latest).toMatchObject({ text: text(large) });
+            fake.releaseBatch!();
+            await vi.advanceTimersByTimeAsync(0);
+            fake.holdNextBatch = true;
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(fake.releaseBatch).not.toBeNull();
+            expect((await layers(UI)).latest).toMatchObject({ text: text(large) });
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(await layers(UI)).toEqual({ sent: sent(text(large), fake.record("ui", "main")!.revision) });
+        });
+
+        it("stays stored until its refusal replaces it", async () => {
+            const { fake, settings } = await boot();
+            const base = fake.record("ui", "main")!;
+            const text = JSON.stringify({ ...plain(base.data), theme: large });
+            const reason = "ops[0] is refused";
+            fake.failNext = { status: 400, times: 1, match: batchPath, body: { error: reason } };
+            settings.ui.theme = large;
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(await layers(UI)).toEqual({ sent: sent(text, base.revision) });
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(await layers(UI)).toEqual({ refused: { op: "update", text, reason } });
+        });
+    });
+
     it.each(["ASCII", "UTF-8"])(
         "keeps unchanged sent and removes older latest when its replacement exceeds the entry budget (%s)",
         async (encoding) => {
