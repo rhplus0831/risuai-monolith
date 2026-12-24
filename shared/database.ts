@@ -941,8 +941,8 @@ export interface character {
     structuredMemoryLanguage?: string;
     /**
      * What Structured Memory's writer is told for this owner's chats, after its own rules: which values to
-     * keep and where, such as a status window's numbers. Local to this server and never in a card. Read
-     * through `structuredMemoryInstructionsOverride`; present only while set.
+     * keep and where, such as a status window's numbers. Every exported card carries it. Read through
+     * `structuredMemoryInstructionsOverride`; present only while set.
      */
     structuredMemoryInstructions?: string;
     additionalAssets?: readonly (readonly [string, string, string])[];

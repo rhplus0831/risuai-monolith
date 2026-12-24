@@ -3678,7 +3678,7 @@ export const languageEnglish = {
             highlightDefault: "Use preset default",
             ownerInstructions: "Character memory instructions",
             ownerInstructionsHelp:
-                'Applies to all chats with this character or group (e.g., "Always track HP and MP under Condition and stats"). Stored on this server only.',
+                'Applies to all chats with this character or group (e.g., "Always track HP and MP under Condition and stats"). Stored on this server and included in every card you export.',
             ownerInstructionsCount: (count: number, limit: number) => `${count} / ${limit}`,
             presetValues: "Other recording and budget options come from the selected memory preset.",
             openMemorySettings: "Memory settings",

@@ -3541,7 +3541,7 @@ export const languageKorean = {
             highlightDefault: "프리셋 기본값 사용",
             ownerInstructions: "이 캐릭터의 메모리 지침",
             ownerInstructionsHelp:
-                "이 캐릭터(또는 그룹)의 모든 채팅에 적용됩니다. 예: \"HP와 MP를 항상 '몸 상태 및 수치'에 기록하세요.\" 이 서버에만 저장됩니다.",
+                "이 캐릭터(또는 그룹)의 모든 채팅에 적용됩니다. 예: \"HP와 MP를 항상 '몸 상태 및 수치'에 기록하세요.\" 이 서버에 저장되며, 내보내는 모든 카드에 포함됩니다.",
             ownerInstructionsCount: (count: number, limit: number) => `${count} / ${limit}`,
             presetValues: "그 밖의 기록·예산 옵션은 선택한 메모리 프리셋 설정을 따릅니다.",
             openMemorySettings: "메모리 설정",

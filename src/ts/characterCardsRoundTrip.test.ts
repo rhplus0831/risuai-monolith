@@ -2,6 +2,8 @@ import { captureCardAssets } from "./tests/importMocks";
 import crc32 from "crc/crc32";
 import * as fflate from "fflate";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { languageEnglish } from "src/lang/en";
+import { languageKorean } from "src/lang/ko";
 import { cardV2, cardV3, charx, exportedPngText } from "./storage/tests/importFixtures";
 import { bootMutations, mutationSync, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
@@ -545,6 +547,23 @@ it("round-trips Structured Memory instructions through V2 JSON", async () => {
     await app.cards.importCharacterProcess({ name: "memory-v2.json", data: download.mock.calls[0][1] as Uint8Array });
     expect((await app.saved(before)).structuredMemoryInstructions).toBe(instructions);
     expect(alerts.error).not.toHaveBeenCalled();
+});
+
+it("says in the help of the Structured Memory instructions that an exported card carries them", async () => {
+    const app = await boot();
+    vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
+    const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+    await app.cards.exportCharacterCard(fixtureCharacter({ structuredMemoryInstructions: "Track the key." }), "json", {
+        spec: "v3",
+        writer: new app.globalApi.VirtualWriter(),
+    });
+    expect(Buffer.from(download.mock.calls[0][1] as Uint8Array).toString()).toContain("Track the key.");
+
+    const help = [languageEnglish, languageKorean].map(
+        ({ structuredMemory }) => structuredMemory.settingsTab.ownerInstructionsHelp,
+    );
+    expect(help[0]).toContain("Stored on this server and included in every card you export.");
+    expect(help[1]).toContain("이 서버에 저장되며, 내보내는 모든 카드에 포함됩니다.");
 });
 
 it("preserves current lore text through V3 PNG/JSON and V2 PNG, while unversioned cards still migrate", async () => {
