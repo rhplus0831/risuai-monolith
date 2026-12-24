@@ -285,6 +285,91 @@ describe("named credentials", () => {
         }
     });
 
+    // One list of additional parameters serves every reverse proxy, whatever its address.
+    describe("a key typed as a header into the shared additional parameters", () => {
+        const TYPED = "sk-typed-SENTINEL-1313";
+        const answer = json({
+            choices: [{ message: { role: "assistant", content: "ok" } }],
+            output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
+            content: [{ type: "text", text: "ok" }],
+            candidates: [{ content: { parts: [{ text: "ok" }] } }],
+        });
+        /** The key headers that reach the connection: `own` has the key `NAMED.work`, `none` has no key. */
+        async function send(id: "own" | "none", customAPIFormat: LLMFormat, headers: Record<string, string>) {
+            const profile = (id: string, credentialId?: string) => ({
+                id,
+                modelId: "reverse_proxy",
+                forceReplaceUrl: `https://${id}.test/v1/chat/completions`,
+                customProxyRequestModel: "mock-model",
+                customAPIFormat,
+                credentialId,
+            });
+            const slot = { profileId: "none" };
+            const profiles = [profile("none"), profile("own", "work")];
+            const additionalParams = Object.entries({ ...headers, "X-Trace": "on" }).map(([name, value]) => [
+                `header::${name}`,
+                value,
+            ]);
+            const recorded = await run({
+                settings: withNamed(
+                    {
+                        model: { preset: { mainSlot: slot, subSlot: slot }, profiles },
+                        providers: { additionalParams },
+                    },
+                    [{ id: "work", type: "custom", key: NAMED.work }],
+                ),
+                arg: { ...prompt(), profileId: id },
+                upstream: () => answer,
+            });
+            expect(recorded.result).toMatchObject({ type: "success", result: "ok" });
+            expect(new URL(recorded.calls[0].url).host).toBe(`${id}.test`);
+            expect(headersOf(recorded)[0]["x-trace"]).toBe("on");
+            const keyHeaders = Object.entries(headersOf(recorded)[0]).filter(([, value]) => value.includes("SENTINEL"));
+            return { recorded, keyHeaders: Object.fromEntries(keyHeaders) };
+        }
+
+        it.each<{ format: LLMFormat; typed: Record<string, string>; sent: Record<string, string> }>([
+            {
+                format: LLMFormat.OpenAICompatible,
+                typed: { Authorization: `Bearer ${TYPED}` },
+                sent: { authorization: `Bearer ${NAMED.work}` },
+            },
+            {
+                format: LLMFormat.OpenAIResponseAPI,
+                typed: { authorization: TYPED },
+                sent: { authorization: `Bearer ${NAMED.work}` },
+            },
+            {
+                format: LLMFormat.Anthropic,
+                typed: { "X-API-Key": TYPED, Authorization: `Bearer ${TYPED}` },
+                sent: { "x-api-key": NAMED.work },
+            },
+            // The key is in the URL.
+            {
+                format: LLMFormat.GoogleCloud,
+                typed: { "x-goog-api-key": TYPED, Authorization: `Bearer ${TYPED}` },
+                sent: {},
+            },
+        ])("never replaces the key of another connection (format $format)", async ({ format, typed, sent }) => {
+            const { recorded, keyHeaders } = await send("own", format, typed);
+            expect(keyHeaders).toEqual(sent);
+            expect(wireOf(recorded)).toContain(NAMED.work);
+            expect(wireOf(recorded)).not.toContain(TYPED);
+        });
+
+        it("still goes to a connection without a key of its own", async () => {
+            const typed = { Authorization: `Bearer ${TYPED}`, "X-API-Key": TYPED };
+            const { keyHeaders } = await send("none", LLMFormat.OpenAICompatible, typed);
+            expect(keyHeaders).toEqual({ authorization: `Bearer ${TYPED}`, "x-api-key": TYPED });
+        });
+
+        it("still moves the connection's own key to the header its service reads", async () => {
+            const typed = { Authorization: `Bearer ${NAMED.work}`, "x-api-key": "{{none}}" };
+            const { keyHeaders } = await send("own", LLMFormat.Anthropic, typed);
+            expect(keyHeaders).toEqual({ authorization: `Bearer ${NAMED.work}` });
+        });
+    });
+
     it("a keyIdentifier model takes a bound key, else its OaiCompAPIKeys entry, and never falls back to the OpenAI key", async () => {
         const deepseek = (settings: Settings) =>
             run({

@@ -229,6 +229,22 @@ export function getAdditionalParameters(db: RequestDb, aiModel?: string): [strin
     return additionalParams;
 }
 
+/** The headers in which a provider reads the key. */
+const KEY_HEADERS: ReadonlySet<string> = new Set(["authorization", "x-api-key", "x-goog-api-key", "apikey"]);
+
+/**
+ * The shared pairs for a connection with a `key` of its own: without the headers that carry another key, which was
+ * typed for another connection's address and would take the place of this one's. A header with the same key stays (a
+ * service can want it without `Bearer` or under another name), and so does a pair that only removes a header.
+ */
+export function withoutOtherKeys(additionalParams: [string, string][], key: string): [string, string][] {
+    return additionalParams.filter(([name, value]) => {
+        if (!name?.startsWith("header::") || !value || value === "{{none}}") return true;
+        const header = name.replace("header::", "").toLowerCase();
+        return !KEY_HEADERS.has(header) || value.split(" ").includes(key);
+    });
+}
+
 /**
  * The same rule as `src/ts/process/request/shared.ts` `applyAdditionalParameters`: it can override or delete body
  * fields and headers, an adapter may still set fields after it, and value parsing applies to body fields only.

@@ -990,7 +990,8 @@ export const languageEnglish = {
     settingsSectionCustomModelsDesc: "Shared by every model preset.",
     settingsSectionPromptAdvanced: "Advanced prompt behavior",
     settingsSectionPromptAdvancedDesc: "Prompt options shared by every prompt preset, not only the one selected above.",
-    additionalParamsSharedDesc: "Shared by every model preset, not only the one selected above.",
+    additionalParamsSharedDesc:
+        "Shared by every model preset, not only the one selected above. Headers are sent to the address of every Custom API connection, but never replace a connection's own key.",
     settingsSectionInput: "Input",
     settingsSectionMessageEditing: "Message editing",
     settingsSectionChatNavigation: "Chat & navigation",

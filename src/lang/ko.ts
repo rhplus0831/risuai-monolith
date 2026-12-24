@@ -922,7 +922,8 @@ export const languageKorean = {
     settingsSectionPromptAdvanced: "고급 프롬프트 동작",
     settingsSectionPromptAdvancedDesc:
         "현재 선택한 프리셋뿐만 아니라 모든 프롬프트 프리셋에 공통으로 적용되는 프롬프트 옵션입니다.",
-    additionalParamsSharedDesc: "현재 선택한 프리셋뿐만 아니라 모든 모델 프리셋에 공통으로 적용됩니다.",
+    additionalParamsSharedDesc:
+        "현재 선택한 프리셋뿐만 아니라 모든 모델 프리셋에 공통으로 적용됩니다. 헤더는 모든 Custom API 연결의 주소로 전송되지만, 연결에 지정한 키를 대신하지는 않습니다.",
     settingsSectionInput: "입력",
     settingsSectionMessageEditing: "메시지 편집",
     settingsSectionChatNavigation: "채팅 및 탐색",

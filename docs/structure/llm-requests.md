@@ -221,7 +221,7 @@
   (`reverse_proxy`) token price fields (`inputPricePerMillion?`, `outputPricePerMillion?`, `cacheReadPricePerMillion?`,
   `cacheWritePricePerMillion?`). Root options come from the main profile.
 - `customModels` holds definitions. `getAdditionalParameters` selects `providers.additionalParams` or a custom model's
-  `params`.
+  `params`. A connection with a bound key does not get the shared headers that carry another key (`withoutOtherKeys`).
 - With `dynamicModelRegistry` on, `ModelList.svelte` passes `profileId` on open to `registerModelDynamic`. It discovers
   the profile's Google, Anthropic or OpenAI models using its key. The tab appends to `LLMModels` and reuses pending or
   nonempty results for a minute per provider. A binding change, key write, failure or empty result forces a new lookup.

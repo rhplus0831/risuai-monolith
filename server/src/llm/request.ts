@@ -31,7 +31,7 @@ import { NovelAIBadWordIds, stringlizeNAIChat } from "./nai.ts";
 import { requestClaude } from "./anthropic.ts";
 import { requestGoogleCloudVertex } from "./google.ts";
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests.ts";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from "./shared.ts";
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, withoutOtherKeys } from "./shared.ts";
 import type { RequestDb } from "./settings.ts";
 import { getStopStrings, stringlizeAINChat, unstringlizeAIN, unstringlizeChat } from "./stringlize.ts";
 import { deferFirstByte, watchFirstByte } from "./transport.ts";
@@ -755,6 +755,10 @@ export async function requestChatDataMain(
             break;
         case "default":
             break;
+    }
+    if (credential.kind !== "default") {
+        const ownKey = credential.kind === "key" ? credential.key : credential.privateKey;
+        db.additionalParams = withoutOtherKeys(db.additionalParams ?? [], ownKey);
     }
 
     const format = targ.modelInfo.format;
