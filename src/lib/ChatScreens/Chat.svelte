@@ -253,7 +253,6 @@
         return editMode || editTranslationMode || loadingTranslationEdit;
     }
     let statusMessage: string = $state("");
-    let retranslate = $state(false);
     let loadingTranslationEdit = $state(false);
     let translationDraft = $state<MessageEditorDraft>();
     let editTranslationText = $derived(translationDraft?.text ?? "");
@@ -460,6 +459,12 @@
 
     let msgDisplay = $state("");
     let translated = $state(false);
+    /**
+     * The text, translator preset and languages a rendered retranslation was asked for. While the row shows
+     * something else (another greeting, say), the cached translation of that is not the one to replace.
+     */
+    let retranslateKey = $state<string | null>(null);
+    const retranslate = $derived(retranslateKey !== null && retranslateKey === llmTranslationCacheKey(msgDisplay));
     let translationViewControlsDisabled = $derived(editMode || editTranslationMode || loadingTranslationEdit);
     /** The chat this message is shown in (a branched or copied chat shares its source's message ids). */
     let displayedChat = $derived(chatRef);
@@ -1216,6 +1221,7 @@
         }
         explicitTranslation = true;
         translated = !translated;
+        retranslateKey = null;
     }
 
     /**
@@ -1244,7 +1250,7 @@
         if (retranslationDisabled) return;
         if (!storedPath) {
             explicitTranslation = true;
-            retranslate = true;
+            retranslateKey = llmTranslationCacheKey(msgDisplay);
             return;
         }
         // The message and its chat's owner as the click found them. During the dialog the row can move to
@@ -1335,6 +1341,8 @@
 
     async function updateTranslationCache(key: string, data: string) {
         await writeLLMCacheEntry(key, data);
+        // The row renders again now: a retranslation it cuts off must not start over and replace the edit.
+        retranslateKey = null;
         chatBodyRevision += 1;
     }
 
@@ -2364,7 +2372,12 @@
                     {explicitTranslation}
                     bind:translated
                     bind:translating
-                    bind:retranslate
+                    bind:retranslate={
+                        () => retranslate,
+                        (running) => {
+                            if (!running) retranslateKey = null;
+                        }
+                    }
                     {streaming}
                     {held}
                     {renderRawStreaming}

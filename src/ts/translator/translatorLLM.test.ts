@@ -380,6 +380,41 @@ describe("rendered LLM request sharing", () => {
         expect(await getLLMCache(source)).toBe(action === "edit" ? "Edited" : null);
     });
 
+    it("keeps an edit that is still being stored when a regeneration answers", async () => {
+        const source = "Edited while it runs";
+        const key = llmTranslationCacheKey(source);
+        const row = render(source, true);
+        await vi.advanceTimersByTimeAsync(0);
+        let finish!: () => void;
+        // The browser stores in call order and reports each write later.
+        vi.spyOn(LLMCacheStorage, "setItem").mockImplementationOnce(async (key, value) => {
+            store.set(key, String(value));
+            await new Promise<void>((resolve) => (finish = resolve));
+            return value;
+        });
+        const edit = writeLLMCacheEntry(key, "Edited");
+        pending[0].resolve({ type: "success", result: "Regenerated" });
+        await vi.advanceTimersByTimeAsync(0);
+        finish();
+        await edit;
+
+        expect(row).toEqual({ value: "Regenerated" });
+        expect(await getLLMCache(source)).toBe("Edited");
+    });
+
+    it("still stores a regeneration's answer after storage refused an edit", async () => {
+        const source = "Edit refused while it runs";
+        const row = render(source, true);
+        await vi.advanceTimersByTimeAsync(0);
+        vi.spyOn(LLMCacheStorage, "setItem").mockRejectedValueOnce(new Error("Full"));
+        await expect(writeLLMCacheEntry(llmTranslationCacheKey(source), "Edited")).rejects.toThrow("Full");
+        pending[0].resolve({ type: "success", result: "Regenerated" });
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(row).toEqual({ value: "Regenerated" });
+        expect(await getLLMCache(source)).toBe("Regenerated");
+    });
+
     it("shares one request and cache write while an aborted caller leaves the other subscribed", async () => {
         const write = vi.spyOn(LLMCacheStorage, "setItem");
         const controllers = [new AbortController(), new AbortController()];

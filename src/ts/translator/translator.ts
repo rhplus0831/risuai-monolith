@@ -1194,11 +1194,18 @@ export async function readLLMCacheEntry(key: string): Promise<string | null> {
 
 /** Writes the full key captured by an editor, without resolving the current preset or languages again. */
 export async function writeLLMCacheEntry(key: string, value: string): Promise<void> {
-    await LLMCacheStorage.setItem(key, value);
-    renderedFallback.delete(key);
-    // A late failure from an older render must not mask a successful edit or import.
+    // An older render must not store its answer over an edit or import that is being written, nor mask it by
+    // failing late.
     const producer = llmGenerations.get(key);
+    const newest = producer?.newest;
     if (producer) producer.newest = 0;
+    try {
+        await LLMCacheStorage.setItem(key, value);
+    } catch (error) {
+        if (producer?.newest === 0) producer.newest = newest;
+        throw error;
+    }
+    renderedFallback.delete(key);
 }
 
 type LLMFlight = {

@@ -135,7 +135,8 @@
   on GUI refresh. A chat switch leaves the departing row's reload counters in place until teardown.
 - On the rendered translation path, `Chat` retains an explicit toggle or retranslation across body remounts and window
   index changes. A different character, chat, message (index for an unidentified row), or auto-translate flag resets the
-  choice. Automatic cache checks stay with the body. See [rendered translation](translation.md#rendered-translation).
+  choice. A retranslation ends with other text, preset or languages, a saved edit, or its translation turned off.
+  Automatic cache checks stay with the body. See [rendered translation](translation.md#rendered-translation).
 - The draft store keys original and stored-translation text by chat ref, message ID, and editor kind. Original reply
   drafts also key by selected candidate and generation. See `resolveEditorKind` for the move into the first candidate
   slot. `BookmarkList` passes `bookmarkMessageId` so a preview shares its message's original draft.

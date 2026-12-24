@@ -36,6 +36,8 @@ import {
     ReloadChatPointer,
 } from "src/ts/stores.svelte";
 import * as storedTranslation from "src/ts/translator/storedTranslation.svelte";
+import * as requests from "src/ts/process/request/request";
+import { LLMCacheStorage, llmTranslationCacheKey, readLLMCacheEntry } from "src/ts/translator/translator";
 import PopupList from "../UI/PopupList.svelte";
 import Chat from "./Chat.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -1228,4 +1230,120 @@ it.each([
     answer.resolve(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(request.mock.calls).toEqual(outcome === "requests nothing" ? [] : [[ref, "message", { force: true }]]);
+});
+
+/**
+ * The greeting with its translations in the browser cache, by their text, the first one shown. The test holds
+ * the model's answers.
+ */
+async function translatedGreeting(cached: Record<string, string>) {
+    const entries = new Map<string, unknown>(
+        Object.entries(cached).map(([text, translation]) => [llmTranslationCacheKey(text), translation]),
+    );
+    vi.spyOn(LLMCacheStorage, "getItem").mockImplementation(async (key) => (entries.get(key) ?? null) as never);
+    vi.spyOn(LLMCacheStorage, "setItem").mockImplementation(async (key, value) => {
+        entries.set(key, value);
+        return value;
+    });
+    const sent: { signal: AbortSignal | null; answer: (text: string) => void }[] = [];
+    vi.spyOn(requests, "requestChatData").mockImplementation(
+        (_arg, _model, signal = null) =>
+            new Promise((resolve) => {
+                sent.push({ signal, answer: (result) => resolve({ type: "success", result }) });
+            }),
+    );
+    vi.mocked(alertConfirm).mockResolvedValue(true);
+    onTestFinished(() => void vi.mocked(alertConfirm).mockReset().mockResolvedValue(false));
+    await render("off", { messageId: undefined, idx: -1, firstMessage: true, message: Object.keys(cached)[0] });
+
+    const settle = async () => {
+        // A finished retranslation ends on a 10 ms timer, and the row then renders once more.
+        for (let i = 0; i < 4; i++) {
+            await vi.advanceTimersByTimeAsync(10);
+            flushSync();
+        }
+    };
+    target.querySelector<HTMLButtonElement>(".button-icon-translate")!.click();
+    await settle();
+    return {
+        sent,
+        settle,
+        text: () => target.querySelector(".chattext")?.textContent?.trim(),
+        cached: (text: string) => readLLMCacheEntry(llmTranslationCacheKey(text)),
+        async press(label: string) {
+            const button = [...target.querySelectorAll("button")].find((button) => button.textContent?.includes(label));
+            expect(button?.disabled).toBe(false);
+            button!.click();
+            await settle();
+        },
+    };
+}
+
+it("ends a running retranslation of a greeting when its translation is corrected by hand", async () => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    expect(row.text()).toBe("첫 번역");
+    await row.press(language.retranslate);
+    expect(row.sent).toHaveLength(1);
+
+    await row.press(language.editTranslation);
+    const editor = target.querySelector("textarea")!;
+    editor.value = "고친 번역";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    await row.press(language.editTranslationSave);
+
+    expect(row.sent[0].signal?.aborted).toBe(true);
+    expect(row.sent).toHaveLength(1);
+    expect(await row.cached("First greeting")).toBe("고친 번역");
+    expect(row.text()).toBe("고친 번역");
+});
+
+it("drops a running retranslation when another greeting is shown, also for the way back", async () => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역", "Second greeting": "고친 둘째 번역" });
+    await row.press(language.retranslate);
+    expect(row.sent).toHaveLength(1);
+
+    instance.updateRow({ message: "Second greeting" });
+    await row.settle();
+    expect(row.sent[0].signal?.aborted).toBe(true);
+    expect(row.text()).toBe("고친 둘째 번역");
+    instance.updateRow({ message: "First greeting" });
+    await row.settle();
+    expect(row.text()).toBe("첫 번역");
+    expect(row.sent).toHaveLength(1);
+});
+
+it("drops a running retranslation when the target language changes", async () => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    await row.press(language.retranslate);
+    expect(row.sent).toHaveLength(1);
+
+    settings.memoryTranslateMedia.translator = "ja";
+    void LLMCacheStorage.setItem(llmTranslationCacheKey("First greeting"), "直した訳");
+    await row.settle();
+    expect(row.text()).toBe("直した訳");
+    expect(row.sent).toHaveLength(1);
+});
+
+it("ends a running retranslation when the translation is turned off", async () => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    await row.press(language.retranslate);
+    expect(row.sent).toHaveLength(1);
+
+    target.querySelector<HTMLButtonElement>(".button-icon-translate")!.click();
+    await row.settle();
+    expect(row.sent[0].signal?.aborted).toBe(true);
+    expect(row.sent).toHaveLength(1);
+    expect(row.text()).toBe("First greeting");
+});
+
+it("retranslates a greeting once and shows the new translation", async () => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    await row.press(language.retranslate);
+    row.sent[0].answer("새 번역");
+    await row.settle();
+
+    expect(row.text()).toBe("새 번역");
+    expect(await row.cached("First greeting")).toBe("새 번역");
+    expect(row.sent).toHaveLength(1);
 });
