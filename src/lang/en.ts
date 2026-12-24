@@ -2910,6 +2910,8 @@ export const languageEnglish = {
     miscTools: "Misc Tools",
     promptConvertion: "Prompt Convertion",
     convertionStep1: "Select all file related to the prompt (Context, Instruct and Sampler JSON is supported)",
+    promptConvertionDone: (name: string) =>
+        `Created the prompt preset "${name}". Its chat formatting is saved in the connection "${name}", which the new model preset "${name}" uses.`,
     customCSS: "Custom CSS",
     enableScrollToActiveChar: "Enable Scroll to Active Character",
     jsonSchema: "JSON Schema",

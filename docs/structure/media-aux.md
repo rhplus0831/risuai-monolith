@@ -72,7 +72,7 @@ aux-model selector, and playground tools.
 | `PlaygroundTranslation`   | Single and bulk text translation with the global translator preset |
 | `PlaygroundDocs`          | Live CBS docs from `registerCBS`                                   |
 | `PlaygroundInlayExplorer` | Browse and delete inlays. Audio and video load on Preview          |
-| `ToolConversion`          | SillyTavern JSON → presets through `promptConvertion`              |
+| `ToolConversion`          | SillyTavern JSON → presets, connection through `promptConvertion`  |
 
 ### Settings
 

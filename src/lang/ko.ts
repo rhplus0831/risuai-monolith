@@ -2780,6 +2780,8 @@ export const languageKorean = {
     miscTools: "기타 도구",
     promptConvertion: "프롬프트 변환",
     convertionStep1: "변환할 프롬프트 관련 파일을 모두 선택해 주세요(Context, Instruct, Sampler JSON 지원).",
+    promptConvertionDone: (name: string) =>
+        `프롬프트 프리셋 "${name}"을(를) 만들었습니다. 채팅 포맷은 연결 "${name}"에 저장되었으며, 새 모델 프리셋 "${name}"에서 이 연결을 사용합니다.`,
     customCSS: "커스텀 CSS",
     enableScrollToActiveChar: "활성 캐릭터로 스크롤 단축키 사용",
     jsonSchema: "JSON 스키마",

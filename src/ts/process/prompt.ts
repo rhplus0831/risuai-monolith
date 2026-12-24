@@ -3,8 +3,9 @@ import { settings } from "../storage/settingsViews.svelte";
 import { tokenizeAccurate } from "../tokenizer";
 import { presetTemplate } from "../storage/database.svelte";
 import { newPresetId, normalizePreset } from "../../../shared/presets.ts";
-import { addModelPreset } from "../storage/collectionStore.svelte";
+import { addModelPreset, addModelProfile } from "../storage/collectionStore.svelte";
 import { alertError, alertNormal } from "../alert";
+import { language } from "src/lang";
 import type { OobaChatCompletionRequestParams } from "../model/ooba";
 import type { PromptItem } from "../../../shared/prompt.ts";
 
@@ -12,8 +13,8 @@ import type { PromptItem } from "../../../shared/prompt.ts";
  * Tab-side prompt-template token estimates and SillyTavern preset conversion. Token estimates
  * count only template-owned strings through `src/ts/tokenizer.ts`; they are not full send costs.
  * Conversion stores normalized prompt presets via `shared/presets.ts` and puts an instruct format
- * in a separate unselected model preset. Chat-completion files cannot be combined with instruct
- * files; JSON parse failures during conversion propagate to the caller.
+ * in a connection of its own, which a new unselected model preset uses. Chat-completion files cannot
+ * be combined with instruct files; JSON parse failures during conversion propagate to the caller.
  */
 
 /** Re-exports the shared prompt item types for tab callers. */
@@ -147,8 +148,9 @@ export const OobaParams = [
  * preset of its prompts (`stChatConvert`) with the common samplers read through `getParam` unset, and
  * may not be combined with an
  * `STINST` instruct file. Otherwise the `STINST`, `PARAMETERS`, and `STCONTEXT` files, applied in that
- * order, become a prompt preset with a fixed prompt template plus an unselected model preset holding a
- * Jinja instruct template built from the instruct sequences and story string. A common sampler read
+ * order, become a prompt preset with a fixed prompt template, a connection holding a Jinja instruct
+ * template built from the instruct sequences and story string (a sequence that the file leaves out is
+ * empty), and an unselected model preset that uses the connection. A common sampler read
  * through `getParam` that the `PARAMETERS` file does not enable is stored as -1000 (unset); the
  * backend-specific settings (`ooba`, `ainconfig`, ...) keep the template's defaults. Temperature and the
  * frequency and presence penalties are scaled by 100.
@@ -235,7 +237,7 @@ export function promptConvertion(files: { name: string; content: string; type: s
         preset.name ||= instData.name ?? "";
         switch (file.type) {
             case "STINST": {
-                instData = data as InstData;
+                instData = { ...instData, ...(data as Partial<InstData>) };
                 if (data.system_same_as_user) {
                     instData.system_sequence = "";
                     instData.system_sequence_prefix = instData.input_sequence;
@@ -359,18 +361,18 @@ export function promptConvertion(files: { name: string; content: string; type: s
     preset.name ||= "Converted from JSON";
 
     settings.presets.push(normalizePreset(preset, { id: newPresetId() }));
-    // The instruct chat format belongs to the model preset: it is kept as a model preset of its
-    // own, which is not selected.
-    addModelPreset({
-        name: preset.name,
-        aiModel: "openrouter",
-        subModel: "openrouter",
-        instructChatTemplate: "jinja",
-        JinjaTemplate: jinja,
-        useInstructPrompt: true,
-    });
+    // The instruct chat format belongs to a connection: it gets one of its own, in a model preset that
+    // is not selected.
+    const slot = {
+        profileId: addModelProfile({
+            name: preset.name,
+            modelId: "openrouter",
+            instructChatTemplate: "jinja",
+            JinjaTemplate: jinja,
+            useInstructPrompt: true,
+        }),
+    };
+    addModelPreset({ name: preset.name, mainSlot: slot, subSlot: slot });
 
-    alertNormal(
-        `Preset converted successfully. You can find it in bot setting presets; its instruct chat format is saved as the model preset "${preset.name}"`,
-    );
+    alertNormal(language.promptConvertionDone(preset.name));
 }

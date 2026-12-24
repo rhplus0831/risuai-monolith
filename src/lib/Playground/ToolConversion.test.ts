@@ -1,11 +1,13 @@
 import { flushSync, mount, unmount } from "svelte";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { alertNormal } from "src/ts/alert";
 import { selectMultipleFile } from "src/ts/util";
 import { promptConvertion } from "src/ts/process/prompt";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import ToolConversion from "./ToolConversion.svelte";
 
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/util", async (original) => ({
     ...(await original<typeof import("src/ts/util")>()),
     selectMultipleFile: vi.fn(),
@@ -70,4 +72,37 @@ it.each([
     expect(settings.presets).toHaveLength(before.presets + 1);
     expect(settings.modelPresets).toHaveLength(before.modelPresets + 1);
     expect(settings.presets.at(-1)).toMatchObject({ temperature: -1000, top_p: -1000, repetition_penalty: -1000 });
+});
+
+it("keeps the chat format of an instruct file in a connection that the new model preset uses", async () => {
+    const real = await vi.importActual<typeof import("src/ts/process/prompt")>("src/ts/process/prompt");
+    vi.mocked(promptConvertion).mockImplementationOnce(real.promptConvertion);
+    installFlatDatabase({
+        botPresets: [{ id: "own", name: "Own" }],
+        modelProfiles: [{ id: "mine", name: "Mine", modelId: "gpt-5.5" }],
+    });
+    const content = JSON.stringify({ input_sequence: "<|user|>", output_sequence: "<|bot|>" });
+    const { target, buttons } = await openTool([{ name: "instruct.json", content }]);
+    expect(target.textContent).toContain("STINST");
+
+    buttons("Run")[0].click();
+
+    const name = "Converted from JSON";
+    expect(settings.modelProfiles.map((profile) => profile.name)).toEqual(["Mine", name]);
+    const connection = settings.modelProfiles[1];
+    expect(connection).toMatchObject({
+        modelId: "openrouter",
+        useInstructPrompt: true,
+        instructChatTemplate: "jinja",
+        // A sequence that the file leaves out is empty.
+        JinjaTemplate:
+            "{% for message in messages %}" +
+            "{% if message.role == 'user' %}<|user|>{{ message.content }}{% endif %}" +
+            "{% if message.role == 'assistant' %}<|bot|>{{ message.content }}{% endif %}" +
+            "{% if message.role == 'system' %}{{ message.content }}{% endif %}" +
+            "{% endfor %}<|bot|>",
+    });
+    const slot = { profileId: connection.id };
+    expect(settings.modelPresets.at(-1)).toMatchObject({ name, mainSlot: slot, subSlot: slot });
+    expect(alertNormal).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`the connection "${name}"`));
 });
