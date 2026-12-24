@@ -393,8 +393,12 @@ export function backfillFolds({
 const sectionMarked = ({ locked, pinned, suppressed, userCorrected }: MemorySection) =>
     locked || !!pinned || !!suppressed || !!userCorrected;
 
-const relationshipMarked = ({ locked, pinned, suppressed, userCorrected }: MemoryRelationship | MemoryPageEntry) =>
-    locked || !!pinned || !!suppressed || !!userCorrected;
+const relationshipMarked = ({
+    locked,
+    pinned,
+    suppressed,
+    userCorrected,
+}: MemoryRelationship | MemoryPageEntry | MemoryFact) => locked || !!pinned || !!suppressed || !!userCorrected;
 
 /**
  * What a rebuild keeps of `page` at its start, or null when nothing of it is a person's and no retained
@@ -456,6 +460,7 @@ function seededPage(page: MemoryPage, named: boolean): MemoryPage | null {
 /**
  * The staged records a run starts from. A rebuild keeps the pages with a person's work on them
  * (`seededPage`), the threads a person added, and the live pages their `who` names, keeping those ids.
+ * It keeps the facts a person marked or that cite no event, so that a recording of the same text finds them.
  * Other pages are written anew and a language change retitles them. A fresh rebuild seeds nothing: the
  * writer starts from an empty chat. A backfill takes the live pages verbatim, so its cast is real, and no
  * thread, since it moves none.
@@ -480,7 +485,7 @@ export function rebuildSeed(
     );
     const namedThreads = new Set(retainedEntries.flatMap(({ targetThreadId }) => targetThreadId ?? []));
     const retainedThreads = threads.filter(({ id, openedBy }) => openedBy === undefined || namedThreads.has(id));
-    const retainedFacts = facts.filter((fact) => fact.locked || fact.userCorrected || fact.provenance.length === 0);
+    const retainedFacts = facts.filter((fact) => relationshipMarked(fact) || fact.provenance.length === 0);
     const namedPages = new Set([
         ...retainedRelationships.flatMap(({ target }) => (target.kind === "page" ? [target.pageId] : [])),
         ...retainedEntries.flatMap(({ targetPageId }) => targetPageId ?? []),
@@ -733,7 +738,10 @@ function backfilledFacts(
     return { facts: [...changed.values()], redirects };
 }
 
-/** Keep protected content alongside newly extracted evidence, dropping citations to replaced events. */
+/**
+ * Keep protected content alongside newly extracted evidence, dropping citations to replaced events. The marks
+ * are the live fact's, since a person can give or take one during the run.
+ */
 function rebuiltFacts(
     live: readonly MemoryFact[],
     staged: readonly MemoryFact[],
@@ -748,11 +756,27 @@ function rebuiltFacts(
         provenance: fact.provenance.filter((id) => !removedEvents.has(id)),
         sources: fact.sources,
     });
+    const liveIds = new Set(live.map(({ id }) => id));
+    const recorded = new Map(
+        staged.filter(({ id }) => !liveIds.has(id)).map((fact) => [factKey(fact.fact), fact] as const),
+    );
     for (const fact of live) {
-        if (!fact.locked && !fact.userCorrected) continue;
+        const marks = {
+            ...(fact.pinned !== undefined ? { pinned: fact.pinned } : {}),
+            ...(fact.suppressed !== undefined ? { suppressed: fact.suppressed } : {}),
+        };
         const written = facts.get(fact.id);
         if (!written) {
-            facts.set(fact.id, fact);
+            if (!relationshipMarked(fact)) continue;
+            // Marked during the run, which may have recorded the same text under an id of its own.
+            const copy = recorded.get(factKey(fact.fact));
+            if (copy) facts.set(copy.id, { ...copy, ...marks });
+            if (!copy || fact.locked || fact.userCorrected) facts.set(fact.id, fact);
+            continue;
+        }
+        if (!fact.locked && !fact.userCorrected) {
+            const { pinned, suppressed, userCorrected, ...updated } = written;
+            facts.set(fact.id, { ...updated, ...marks, locked: false });
             continue;
         }
         const evidence = mergeFactEvidence(survivingEvidence(fact), survivingEvidence(written));
@@ -765,8 +789,7 @@ function rebuiltFacts(
                 ...evidence,
                 fact: fact.fact,
                 ...(fact.subjectPageId !== undefined ? { subjectPageId: fact.subjectPageId } : {}),
-                ...(fact.pinned !== undefined ? { pinned: fact.pinned } : {}),
-                ...(fact.suppressed !== undefined ? { suppressed: fact.suppressed } : {}),
+                ...marks,
                 userCorrected: fact.userCorrected,
                 locked: fact.locked,
                 holders: mergeFactHolders(fact.holders, written.holders),

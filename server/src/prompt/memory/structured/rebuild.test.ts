@@ -10,10 +10,12 @@ import {
     memoryCostTokens,
     reconcileMemoryEvents,
     type MemoryEvent,
+    type MemoryFact,
     type MemoryPage,
 } from "../../../../../shared/structuredMemory.ts";
 import { greetingSourceHash, messageSourceHash, type MemoryChanges } from "../../../data/memoryStore.ts";
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
+import { applyEventFacts } from "./facts.ts";
 import { applyPageTool, type PageChanges } from "./pages.ts";
 import { applyPatches, showTargets } from "./patches.ts";
 import {
@@ -1494,6 +1496,51 @@ it("merges staged backfill facts and preserves locked/userCorrected fact ownersh
             ],
         }),
         expect.objectContaining({ id: "f-locked", fact: "Locked note", provenance: [], unsupported: true }),
+    ]);
+});
+
+it("keeps a suppressed or pinned fact with its mark through a rebuild that records it again", () => {
+    const [ada] = memoryRecords(["ada"], "Ada").pages;
+    const fact = (id: string, fields: Partial<MemoryFact> = {}): MemoryFact => ({
+        id,
+        fact: `Truth of ${id}`,
+        visibility: "common",
+        holders: [{ pageId: ada.id, stance: "knows", sinceEventId: "e1" }],
+        quote: "Told",
+        provenance: ["e1"],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+        ...fields,
+    });
+    const suppressed = fact("f-suppressed", { suppressed: true });
+    const pinned = fact("f-pinned", { pinned: true });
+    const live = {
+        pages: [ada],
+        threads: [],
+        events: [event("e1", ["u1", "a1"])],
+        facts: [suppressed, pinned, fact("f-plain")],
+    };
+    const seed = rebuildSeed("rebuild", live);
+    expect(seed.facts).toEqual([suppressed, pinned]);
+
+    const told = event("s1", ["u1", "a1"], {
+        knowledge: live.facts.map(({ fact }) => ({ pageId: ada.id, fact, stance: "knows", quote: "Told again" })),
+    });
+    const { facts, knowledge } = applyEventFacts({
+        facts: seed.facts!,
+        event: told,
+        livePages: new Set([ada.id]),
+        now: 2,
+        newId: () => "f-new",
+    });
+    const staged = { pages: seed.pages!, threads: [], events: [{ ...told, knowledge }], facts };
+    const mark = ({ id, suppressed, pinned, provenance }: MemoryFact) => ({ id, suppressed, pinned, provenance });
+    const provenance = ["s1"];
+    expect(rebuildChanges("rebuild", live, staged)!.facts!.map(mark)).toEqual([
+        { id: "f-suppressed", suppressed: true, provenance },
+        { id: "f-pinned", pinned: true, provenance },
+        { id: "f-new", provenance },
     ]);
 });
 

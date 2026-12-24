@@ -126,10 +126,11 @@ retraction during the run counts.
 - **Threads.** The seed includes threads without `openedBy` and those a retained entry names by `targetThreadId`, with
   their [reminder answers](threads.md#state). The writer must regenerate unlinked automatic threads. The swap installs
   staged threads.
-- **Facts.** Locked, `userCorrected` and provenance-free facts enter the seed. `rebuiltFacts` protects locked facts and
-  restores corrected text, subject and marks while merging holders and evidence. It removes replaced event IDs from
-  provenance and holder `sinceEventId` and flags newly unsupported facts. The swap removes live facts absent from the
-  result.
+- **Facts.** Marked facts (locked, `pinned`, `suppressed`, `userCorrected`) and provenance-free ones enter the seed, so
+  a recording with the same text finds them. `rebuiltFacts` protects locked facts and restores corrected text and
+  subject while merging holders and evidence. Marks are the live fact's at the swap, and one suppressed during the run
+  also suppresses the copy the run recorded. It removes replaced event IDs from provenance and holder `sinceEventId` and
+  flags newly unsupported facts. The swap removes live facts absent from the result.
 - **Events.** `swappedEvent` carries trust marks from overlapping unretracted events. It joins corrected titles and
   summaries verbatim in live storage order, without writer length limits. One correction can also carry its story time.
   Adoption lineage crosses even a retracted overlap.

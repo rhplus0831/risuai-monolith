@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { MEMORY_SECTION_BUDGETS, coveredMessages, memoryChapterMark } from "../../../shared/structuredMemory.ts";
+import {
+    MEMORY_SECTION_BUDGETS,
+    coveredMessages,
+    memoryChapterMark,
+    type MemoryFact,
+} from "../../../shared/structuredMemory.ts";
 import { REBUILD_INLINE_COMPACT_CHARS } from "../prompt/memory/structured/compact.ts";
 import { commitWindow, createStructuredWriter, flushPendingPatches } from "../prompt/memory/structured/writer.ts";
 import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
@@ -9,6 +14,7 @@ import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readRecordSet, rebuildPlan } from "../prompt/memory/structured/rebuild.ts";
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
 import { reconcileEvents, reconcileMessageChanges } from "../prompt/memory/structured/reconcile.ts";
+import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTasks, type MemoryTaskEvent } from "../prompt/memory/memoryTasks.ts";
@@ -1045,6 +1051,61 @@ describe("structured memory tasks", () => {
         expect(eventRecord(t, 2).sources.map(({ messageId }) => messageId)).toEqual(["m3", "m4"]);
         expect(eventRecord(t, 1).openThreads).toEqual({ add: [], close: [], transitions: [] });
         expect(eventRecord(t, 2).openThreads).toEqual({ add: [], close: [], transitions: [] });
+    });
+
+    it("leaves the facts a rebuild records again with the marks a person gave them before and during the run", async () => {
+        const t = structuredHarness();
+        const [cara] = memoryRecords(["cara"], "Cara").pages;
+        const fact = (id: string, text: string, fields: Partial<MemoryFact> = {}): MemoryFact => ({
+            id,
+            fact: text,
+            visibility: "common",
+            holders: [{ pageId: cara.id, stance: "knows", sinceEventId: "old" }],
+            quote: text,
+            provenance: ["old"],
+            sources: [],
+            locked: false,
+            updatedAt: 1,
+            ...fields,
+        });
+        const hidden = fact("hidden", "The mill is haunted", { suppressed: true });
+        const released = fact("released", "The well is dry", { suppressed: true });
+        const hiddenLater = fact("hidden-later", "The gate is shut");
+        const lockedLater = fact("locked-later", "The bridge fell");
+        const sources = t
+            .chat("k1")!
+            .message.slice(0, 2)
+            .map((message, index) => ({ messageId: message.chatId!, index, hash: messageSourceHash(message) }));
+        writeMemory(t.store, "c", "k1", {
+            pages: [{ ...cara, contextMode: "always" }],
+            events: [event("old", sources)],
+            facts: [hidden, released, hiddenLater, lockedLater],
+        });
+        const terminal = t.nextTerminal("k1");
+        expect(t.service.rebuild(beginStagedRun(t, "rebuild", [["m1", "m2"]])).outcome).toBe("queued");
+        const request = await nextPatch(t, 0, terminal);
+        const { suppressed, ...shown } = released;
+        writeMemory(t.store, "c", "k1", {
+            facts: [shown, { ...hiddenLater, suppressed: true }, { ...lockedLater, locked: true, suppressed: true }],
+        });
+        request.answer(
+            JSON.stringify(
+                analysis({
+                    knowledge: [hidden, released, hiddenLater, lockedLater].map(({ fact }) => ({
+                        pageId: cara.id,
+                        fact,
+                        stance: "knows",
+                        quote: "Char line 2 of the story.",
+                    })),
+                }),
+            ),
+        );
+        await finishRecording(t, terminal);
+        const told = readMemoryRecords(t.store, "c", "k1").facts.filter(({ suppressed }) => !suppressed);
+        expect(told.map(({ fact }) => fact)).toEqual(["The well is dry"]);
+        const kept = contents(t).facts.map(({ id }) => t.store.memory.readRecord("c", "k1", "facts", id)!.data!);
+        expect(kept.filter(({ locked }) => locked)).toMatchObject([{ id: "locked-later", fact: "The bridge fell" }]);
+        expect(kept.filter(({ fact }) => fact === "The gate is shut")).toHaveLength(1);
     });
 
     it("holds rebuild starts and resumes, stops a run that becomes held during analysis, and permits abandon", async () => {
