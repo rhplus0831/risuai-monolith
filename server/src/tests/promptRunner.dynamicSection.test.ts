@@ -11,6 +11,7 @@ import { chatSourcesFingerprint, loreSourcesFingerprint } from "../prompt/dynami
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     api,
+    batch,
     bodies,
     cleanupOnce,
     deferred,
@@ -106,6 +107,15 @@ function change(characterId: string, op: ChatOp) {
     runnerStore.applyChanges({
         chats: [{ characterId, chatId: "k", baseRevision: runnerStore.chatRevision(characterId, "k")!, ops: [op] }],
     });
+}
+
+/** Writes the character's lorebook alone, as deleting an entry while another chat is open does. */
+async function writeLore(id: string, globalLore: loreBook[]) {
+    const { revision, data } = (await api(`/api/resources/characters/${id}`)).body;
+    const res = await batch({
+        ops: [{ kind: "characters", id, baseRevision: revision, data: { ...data, globalLore } }],
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
 }
 
 const bare = (messages: readonly OpenAIChat[]) => messages.map(({ role, content }) => ({ role, content }));
@@ -410,6 +420,38 @@ describe("the dynamic section across jobs", () => {
     });
 });
 
+describe("lore a person took away", () => {
+    const [HARBOR, CLOUD] = LORE;
+    /** What the chat's switch for an entry of the character stores: a link by id. */
+    const link = (id: string): loreBook => ({ ...lore(""), id, mode: "child" });
+
+    it.each([
+        ["the linked entry's own text", lore("Gate", "tide"), "Gate"],
+        [
+            "text the linked entry injects",
+            { ...lore("Gate", "tide"), content: "@@inject_lore Cloud\nGate" },
+            "Cloud Gate",
+        ],
+    ])("leaves with a deleted entry whose link the chat still has: %s", async (_, linked, shown) => {
+        const id = await seed({ localLore: [link("gate")] }, [HARBOR, linked, CLOUD]);
+        const first = await send(id, "rain");
+        expect(sectionIn(first.messages).join()).toContain(shown);
+        const same = await send(id, "rain");
+        expect(sectionIn(same.messages)).toEqual(sectionIn(first.messages));
+        expect(same.section).toMatchObject({ action: "reuse", patches: 0 });
+
+        await writeLore(id, [HARBOR, CLOUD]);
+        const deleted = await send(id, "rain");
+        expect(texts(deleted.messages).join()).not.toContain("Gate");
+        expect(sectionIn(deleted.messages)).toEqual([base("Cloud")]);
+        expect(deleted.section).toMatchObject({ action: "rebuild", reason: "revoked", patches: 0 });
+        // The link that names nothing now asks for no further rebuild.
+        const after = await send(id, "rain");
+        expect(sectionIn(after.messages)).toEqual(sectionIn(deleted.messages));
+        expect(after.section).toMatchObject({ action: "reuse", patches: 0 });
+    });
+});
+
 describe("a person's compaction of the dynamic section between sends", () => {
     const usage = ({ patches, itemChanges, baseTokens, patchTokens, staleTokens }: DynamicSectionUsage) => ({
         patches,
@@ -631,7 +673,7 @@ describe("a person's compaction of the dynamic section between sends", () => {
                         kind: "characters",
                         id,
                         baseRevision: stored.revision,
-                        data: { ...stored.data, globalLore: [...LORE, lore("Gate", "gate")] },
+                        data: { ...stored.data, globalLore: [...LORE, lore("Gate", "tide")] },
                     },
                 ],
             }),

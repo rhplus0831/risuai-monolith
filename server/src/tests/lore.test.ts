@@ -382,6 +382,26 @@ describe("chat lore overrides", () => {
         expect(result.actives.map((a) => [a.source, a.prompt])).toEqual([["outside", "outside text"]]);
     });
 
+    it("examines no child link whose entry is gone, even with an activate decorator or a second link beside it", async () => {
+        const link = (id: string, content = "") =>
+            lore("child", "", content, { id, mode: "child", alwaysActive: true });
+        const chat = makeChat([user("unrelated")], {
+            localLore: [link("kept"), link("deleted"), link("deleted", "@@activate\nchild text")],
+        });
+        const input = makeInput([lore("owner", "missing", "owner text", { id: "kept" })], [], {
+            chat,
+            // A link names an entry in front of it, so the module's cannot take the deleted one's place.
+            moduleLorebooks: [lore("module", "missing", "module text", { id: "deleted" })],
+        });
+        const result = await activateLore(input, makeHost());
+        expect(result.actives.map((a) => [a.source, a.prompt])).toEqual([["owner", "owner text"]]);
+        expect(result.scanned.map(({ id, mode }) => [id, mode])).toEqual([
+            ["kept", "normal"],
+            ["kept", "child"],
+            ["deleted", "normal"],
+        ]);
+    });
+
     it("gives child links the linked entry's content and insert order, with decorators setting priority afterward", async () => {
         const owners = [
             lore("plain parent", "missing", "plain text", { id: "plain", insertorder: 7 }),

@@ -169,7 +169,8 @@ export type LoreBudget = {
  *
  * `scanned` lists every entry that reached the decorator parse, once each, in the order activation
  * first examined it. Entries skipped before the parse are not listed: one with an empty key that is
- * not always active, an editor folder marker, and a child link to an entry the chat turns off.
+ * not always active, an editor folder marker, and a child link to an entry the chat turns off or to one
+ * that is gone.
  */
 export type LoreActivation = {
     actives: LoreActive[];
@@ -366,7 +367,7 @@ function searchRows(
 
 /**
  * The lore of `input.chat` that activates, and why: `loadLoreBookV3Prompt` on the client.
- * Applies chat overrides to owner lore, silently drops orphans, and keeps off child links inactive.
+ * Applies chat overrides to owner lore, silently drops orphans, and skips child links to an off or missing entry.
  * Searches, in this order (a `child` entry links to an earlier entry with its id), the owner's
  * `globalLore` merged with the chat's overrides (`mergeOwnerLore`), the chat's `localLore`, and the
  * module lore the caller resolved (`input.moduleLorebooks`).
@@ -428,6 +429,14 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             // A child link to an entry this chat turns off never activates, even when another entry
             // shares its id or the child's content has `@@activate`.
             if (fullLore[i].mode === "child" && offIds.has(fullLore[i].id ?? "")) {
+                continue;
+            }
+            // Nor does a link whose entry is gone, as after deleting it with another chat open. Examined, it
+            // would read as merely off, though its text was the deleted entry's.
+            if (
+                fullLore[i].mode === "child" &&
+                !fullLore.some((other, j) => j < i && other.mode !== "child" && other.id === fullLore[i].id)
+            ) {
                 continue;
             }
             const entry = fullLore[i];
