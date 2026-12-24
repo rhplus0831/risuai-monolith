@@ -1959,11 +1959,23 @@
 
     async function toggleBookmark() {
         const target = messageTarget();
-        const chat = target ? findChat(target.ref) : undefined;
+        let chat = target ? findChat(target.ref) : undefined;
         const current = chat?.message.find((entry) => entry.chatId === target?.id);
         if (!target || !chat || !current) return;
 
         const bookmarkedId = target.id;
+        const currentName = chat.bookmarkNames?.[bookmarkedId];
+        if (currentName && chat.bookmarks?.includes(bookmarkedId)) {
+            const release = pinChat(target.ref);
+            try {
+                if (!(await alertConfirm(language.bookmarkRemoveConfirm(currentName)))) return;
+            } finally {
+                release();
+            }
+            // The chat can have gone to the trash, or the bookmark been removed, while the question was open.
+            chat = findChat(target.ref);
+            if (!isActiveChat(target.ref) || !chat?.bookmarks?.includes(bookmarkedId)) return;
+        }
         const currentBookmarks = chat.bookmarks ?? [];
         const bookmarkIndex = currentBookmarks.indexOf(bookmarkedId);
         if (bookmarkIndex >= 0) {
@@ -2654,7 +2666,7 @@
         >
             {@render lucideIcon("bookmark", 20)}
             {#if showNames}
-                <span class="ml-1">{language.bookmark}</span>
+                <span class="ml-1">{isBookmarked ? language.bookmarkRemove : language.bookmark}</span>
             {/if}
         </button>
     {/if}

@@ -18,7 +18,15 @@ vi.mock("src/ts/translator/translator", async (importOriginal) => ({
 }));
 
 import { language } from "src/lang";
-import { alertError, alertInput, alertRequestData, alertSelect, alertToast, doingAlert } from "src/ts/alert";
+import {
+    alertConfirm,
+    alertError,
+    alertInput,
+    alertRequestData,
+    alertSelect,
+    alertToast,
+    doingAlert,
+} from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
@@ -1077,6 +1085,50 @@ describe("bookmark list interactions", () => {
                 ? { another: "Added elsewhere" }
                 : { another: "Added elsewhere", message: "My bookmark" },
         });
+    });
+
+    it.each([
+        { answer: false, bookmarks: ["message", "another"], names: { message: "Dock", another: "Gate" } },
+        { answer: true, bookmarks: ["another"], names: { another: "Gate" } },
+    ])("asks before the message menu removes a named bookmark (answer: $answer)", async (row) => {
+        settings.ui.enableBookmark = true;
+        setChatMeta(ref, { bookmarks: ["message"], bookmarkNames: { message: "Dock" } });
+        let answer!: (confirmed: boolean) => void;
+        vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        const { element } = renderChat();
+        click(element, ".button-icon-menu");
+        await settle();
+        const menu = target();
+        mounted.push(mount(PopupList, { target: menu }));
+        await settle();
+        const label = menu.querySelector(".button-icon-bookmark")!.textContent!.trim();
+        click(menu, ".button-icon-bookmark");
+        await settle(1);
+        expect(findChat(ref)).toMatchObject({ bookmarks: ["message"], bookmarkNames: { message: "Dock" } });
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Dock"));
+        expect(label).toBe(language.bookmarkRemove);
+
+        // A bookmark added elsewhere while the question is open stays.
+        setChatMeta(ref, { bookmarks: ["message", "another"], bookmarkNames: { message: "Dock", another: "Gate" } });
+        answer(row.answer);
+        await settle();
+        expect(findChat(ref)?.bookmarks).toEqual(row.bookmarks);
+        expect(findChat(ref)?.bookmarkNames).toEqual(row.names);
+    });
+
+    it("removes a bookmark without a name from the message menu at once", async () => {
+        settings.ui.enableBookmark = true;
+        setChatMeta(ref, { bookmarks: ["message"] });
+        const { element } = renderChat();
+        click(element, ".button-icon-menu");
+        await settle();
+        const menu = target();
+        mounted.push(mount(PopupList, { target: menu }));
+        await settle();
+        click(menu, ".button-icon-bookmark");
+        await settle(1);
+        expect(alertConfirm).not.toHaveBeenCalled();
+        expect(findChat(ref)?.bookmarks).toEqual([]);
     });
 
     it("recovers an expanded draft when the bookmark preview reopens", async () => {

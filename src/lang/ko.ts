@@ -4638,6 +4638,9 @@ export const languageKorean = {
     noBookmarks: "등록된 북마크가 없습니다",
     bookmarkAskNameOrDefault: "북마크 이름을 입력해 주세요(비워 두면 자동으로 지정됩니다).",
     bookmarkAskNameOrCancel: "변경할 북마크 이름을 입력해 주세요(비워 두면 취소됩니다).",
+    bookmarkRemove: "북마크 해제",
+    bookmarkRemoveConfirm: (name: string) =>
+        `“${name}” 북마크를 해제할까요?\n\n메시지는 그대로 남지만 북마크 이름은 되돌릴 수 없습니다.`,
     collapseAll: "모두 접기",
     expandAll: "모두 펼치기",
     hideErrorDetails: "오류 상세 내역 숨기기",

@@ -4786,6 +4786,9 @@ export const languageEnglish = {
     noBookmarks: "No Bookmarks",
     bookmarkAskNameOrDefault: "Enter a bookmark name (leave blank to auto-name).",
     bookmarkAskNameOrCancel: "Enter a new bookmark name (leave blank to cancel).",
+    bookmarkRemove: "Remove Bookmark",
+    bookmarkRemoveConfirm: (name: string) =>
+        `Remove the bookmark “${name}”?\n\nThe message stays, but the bookmark's name cannot be restored.`,
     collapseAll: "Collapse All",
     expandAll: "Expand All",
     noRequestLogs: "No request logs available.",

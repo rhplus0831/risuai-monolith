@@ -7,11 +7,15 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 // tab writes to as well.
 
 const mocks = vi.hoisted(() => ({
+    alertConfirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
     alertInput: vi.fn<typeof import("src/ts/alert").alertInput>(),
 }));
 
 vi.mock("src/ts/alert", async () =>
-    (await import("src/ts/tests/alertMock")).createAlertMock({ alertInput: mocks.alertInput }),
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertConfirm: mocks.alertConfirm,
+        alertInput: mocks.alertInput,
+    }),
 );
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
@@ -70,9 +74,22 @@ function askName() {
     };
 }
 
+/** Presses Remove on `m0` and leaves the question about "Dock" open; the returned function answers it. */
+function askRemoval() {
+    let answer!: (confirmed: boolean) => void;
+    mocks.alertConfirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    button("trash").click();
+    expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Dock"));
+    return async (confirmed: boolean) => {
+        answer(confirmed);
+        for (let i = 0; i < 6; i++) await tick();
+    };
+}
+
 beforeAll(() => StoreBackedServer.preload());
 
 beforeEach(async () => {
+    mocks.alertConfirm.mockReset();
     mocks.alertInput.mockReset();
     server = await StoreBackedServer.create();
     server.set("characters", "c", { chaId: "c", name: "C" });
@@ -133,14 +150,34 @@ it.each([
 ])("keeps another tab's new name of one bookmark when $action a different one", async (row) => {
     renameInAnotherTab();
     if (row.action === "renaming") await askName()("Pier");
-    else button("trash").click();
+    else await askRemoval()(true);
     save();
     expect(stored().data.bookmarks).toEqual(row.bookmarks);
     expect(stored().data.bookmarkNames).toEqual(row.expected);
 });
 
-it("writes nothing when the name is given after the chat went to the trash", async () => {
-    const answer = askName();
+it("keeps a named bookmark until its removal is confirmed", async () => {
+    const answer = askRemoval();
+    expect(chatStore.findChat(ref)).toMatchObject({ bookmarks: ["m0", "m1"], bookmarkNames: names });
+    await answer(false);
+    expectNoChatWork(chatStore);
+    expect(chatStore.findChat(ref)).toMatchObject({ bookmarks: ["m0", "m1"], bookmarkNames: names });
+});
+
+it("removes a bookmark without a name at once", () => {
+    chatStore.mergeChatMeta(ref, "bookmarkNames", {}, ["m0"]);
+    button("trash").click();
+    expect(mocks.alertConfirm).not.toHaveBeenCalled();
+    save();
+    expect(stored().data.bookmarks).toEqual(["m1"]);
+    expect(stored().data.bookmarkNames).toEqual({ m1: "Gate" });
+});
+
+it.each([
+    { given: "the name is given", ask: askName, reply: "Pier" },
+    { given: "the removal is confirmed", ask: askRemoval, reply: true },
+])("writes nothing when $given after the chat went to the trash", async ({ ask, reply }) => {
+    const answer = ask() as (reply: string | boolean) => Promise<void>;
     const trashed = server.store.changeChatTrash(
         "trash",
         { characterId: "c", chatId: "k", revision: stored().revision },
@@ -149,14 +186,14 @@ it("writes nothing when the name is given after the chat went to the trash", asy
     );
     if ("error" in trashed) throw new Error(trashed.error);
     chatStore.installChatTrashState(ref, trashed.revision, trashed.trashedAt);
-    await answer("Pier");
+    await answer(reply);
     expectNoChatWork(chatStore);
     expect(chatStore.findChat(ref)?.bookmarkNames).toEqual(names);
 });
 
 it("writes no name when it is given after the bookmark was removed", async () => {
     const answer = askName();
-    button("trash").click();
+    await askRemoval()(true);
     flushSync();
     save();
     await answer("Pier");

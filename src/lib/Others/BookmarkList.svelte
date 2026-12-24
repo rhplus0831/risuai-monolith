@@ -10,7 +10,7 @@
     import { getUserName, getUserIcon } from "src/ts/util";
     import { createSimpleCharacter, bookmarkListOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
-    import { alertInput, alertError, doingAlert, terminalNotice } from "src/ts/alert";
+    import { alertConfirm, alertInput, alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import type { DeepReadonly, Message } from "src/ts/storage/database.svelte";
@@ -138,11 +138,18 @@
         mergeChatMeta(ref, "bookmarkNames", { [chatId]: newName });
     }
 
-    function removeBookmark(chatId: string) {
+    async function removeBookmark(chatId: string) {
         const ref = currentChatRef();
-        const chat = ref ? findChat(ref) : undefined;
+        let chat = ref ? findChat(ref) : undefined;
         if (!ref || !chat || !isActiveChat(ref)) {
             return;
+        }
+        const name = chat.bookmarkNames?.[chatId];
+        if (name) {
+            if (!(await alertConfirm(language.bookmarkRemoveConfirm(name)))) return;
+            // Loaded and checked again, as after the name dialog.
+            chat = await ensureChatWindowLoaded(ref);
+            if (!chat || !isActiveChat(ref)) return;
         }
         const index = (chat.bookmarks ?? []).indexOf(chatId);
         if (index > -1) {
