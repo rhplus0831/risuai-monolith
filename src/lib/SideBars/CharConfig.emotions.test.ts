@@ -55,12 +55,24 @@ vi.mock("src/ts/storage/assetQueue", () => ({
 
 import CharConfig from "./CharConfig.svelte";
 import { inlayScreenGenData } from "../../../shared/characters.ts";
+import { greetingText } from "../../../shared/greetings.ts";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
 import { alertConfirm, alertError } from "src/ts/alert";
 import { countTokens, tokenCountInput } from "src/ts/tokenizer";
 import { setCurrentChatMeta } from "src/ts/storage/chatEdits";
-import { assembleChats, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
+import {
+    assembleChats,
+    chatList,
+    currentChatRef,
+    forgetCharacter,
+    quarantineChat,
+    replaceFeedLocks,
+    seedChats,
+    selectChat,
+    selectedChat,
+    takeChatWork,
+} from "src/ts/storage/chatStore.svelte";
 import { createBlankChar } from "src/ts/characters";
 import { ASSET_LIST_PAGE } from "src/ts/util";
 import { get } from "svelte/store";
@@ -1102,6 +1114,98 @@ describe("CharConfig greeting and bias rows", () => {
             expect(areas().indexOf(area)).toBe(index);
             type(area, "more");
             expect(stored()).toEqual(edited);
+        });
+
+        describe("the chats that use them", () => {
+            type Held = { fmIndex: number; characterVersionId?: string; trashedAt?: number; unloaded?: true };
+
+            /** Renders c1 with the greetings a, b and c, and holds `chats` by id as its chats on the server. */
+            function renderWithChats(chats: Record<string, Held>) {
+                renderRows({ alternateGreetings: ["a", "b", "c"] });
+                editedCharacter().firstMessage = "main";
+                const records = Object.entries(chats).map(([id, { trashedAt = null, unloaded, ...fields }]) => ({
+                    characterId: "c1",
+                    id,
+                    revision: "r1",
+                    ...(unloaded
+                        ? { name: id, ...fields }
+                        : { trashedAt, data: { id, name: id, note: "", localLore: [], message: [], ...fields } }),
+                }));
+                const orders = [{ characterId: "c1", revision: "o1", ids: Object.keys(chats) }];
+                seedChats(records, orders);
+                assembleChats([{ chaId: "c1" }], records as Parameters<typeof assembleChats>[1], orders);
+                flushSync();
+                onTestFinished(() => void forgetCharacter("c1"));
+            }
+            const opensWith = () =>
+                Object.fromEntries(
+                    chatList("c1").map(({ id, fmIndex }) => [id, greetingText(editedCharacter(), fmIndex)]),
+                );
+            /** The greeting numbers sent to the server, by chat. */
+            const sent = () =>
+                Object.fromEntries(
+                    takeChatWork(new Set()).groups.map(({ chatId, ops }) => [
+                        chatId,
+                        ops.map((op) => (op.op === "meta" ? op.set : op)),
+                    ]),
+                );
+            const deleteFirst = async () => {
+                vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+                press(areas()[0], "trash");
+                await settle();
+            };
+
+            it.each<[string, () => void | Promise<void>, string[], string, Record<string, number>]>([
+                ["deleted", deleteFirst, ["b", "c"], "main", { onA: -1, onB: 0, onC: 1, unloaded: 1 }],
+                ["moved", () => press(areas()[0], "arrow-down"), ["b", "a", "c"], "a", { onA: 1, onB: 0 }],
+            ])("open with the same text after a greeting is %s", async (_, act, greetings, onA, numbers) => {
+                renderWithChats({
+                    onMain: { fmIndex: -1 },
+                    onA: { fmIndex: 0 },
+                    onB: { fmIndex: 1 },
+                    onC: { fmIndex: 2 },
+                    unloaded: { fmIndex: 2, unloaded: true },
+                });
+                selectChat("c1", "onB");
+                flushSync();
+                await act();
+
+                expect(stored()).toEqual(greetings);
+                expect(opensWith()).toEqual({ onMain: "main", onA, onB: "b", onC: "c", unloaded: "c" });
+                expect(sent()).toEqual(
+                    Object.fromEntries(Object.entries(numbers).map(([id, fmIndex]) => [id, [{ fmIndex }]])),
+                );
+            });
+
+            it("keep their number on a stored version and in the trash", async () => {
+                renderWithChats({
+                    onMain: { fmIndex: -1 },
+                    pinned: { fmIndex: 1, characterVersionId: "stored" },
+                    trashed: { fmIndex: 1, trashedAt: 5 },
+                });
+                await deleteFirst();
+
+                expect(stored()).toEqual(["b", "c"]);
+                expect(chatList("c1").map(({ fmIndex }) => fmIndex)).toEqual([-1, 1, 1]);
+                expect(sent()).toEqual({});
+            });
+
+            it("still follow when one of them takes no edit", async () => {
+                renderWithChats({ onB: { fmIndex: 1 }, refused: { fmIndex: 1 }, onC: { fmIndex: 2 } });
+                quarantineChat({ key: "c1\u0000refused", seq: 1, ops: [{ op: "meta", set: { name: "refused" } }] });
+                replaceFeedLocks([
+                    {
+                        characterId: "c1",
+                        id: "refused",
+                        revision: "r1",
+                        streaming: [{ messageId: "reply", generationId: "job", seq: 1 }],
+                    },
+                ]);
+                await deleteFirst();
+
+                expect(stored()).toEqual(["b", "c"]);
+                expect(opensWith()).toMatchObject({ onB: "b", onC: "c" });
+            });
         });
 
         it("shows one row per greeting after another tab grows or shrinks the list", () => {

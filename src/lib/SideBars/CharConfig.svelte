@@ -4,6 +4,7 @@
     import { auxFetchJson } from "src/ts/network/auxFetch";
     import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
     import {
+        activeChatList,
         chatCharacterVersionId,
         chatList,
         currentChatRef,
@@ -601,9 +602,25 @@
         return keys;
     });
 
-    /** Records the row order of a local move or deletion, in the same task as the list write. */
+    /**
+     * Records the row order of a local move or deletion, in the same task as the list write, and renumbers the chats
+     * that follow this card so that each keeps its greeting. The server takes no edit of a chat in the trash.
+     */
     function setGreetingRowKeys(keys: number[]) {
-        greetingRows = { owner: currentCharacter?.chaId, keys };
+        const chaId = currentCharacter.chaId;
+        for (const { id, fmIndex } of activeChatList(chaId)) {
+            const rowKey = greetingRowKeys[fmIndex];
+            const ref = { chaId, chatId: id };
+            if (rowKey === undefined || !chatFollowsHead(ref)) continue;
+            try {
+                // A deleted greeting leaves -1, the first message. An unchanged number is not written.
+                setChatMeta(ref, { fmIndex: keys.indexOf(rowKey) });
+            } catch (error) {
+                // A chat with a refused edit takes no other while it generates. The rest still follow.
+                console.error(error);
+            }
+        }
+        greetingRows = { owner: chaId, keys };
         greetingRowKeys = keys;
     }
 
@@ -636,8 +653,6 @@
         const character = selectedCharacter();
         if (index === -1 || character?.chaId !== chaId || character.type !== "character") return;
         if (character.alternateGreetings[index] !== greeting) return;
-        const ref = currentChatRef();
-        if (ref && chatFollowsHead(ref)) setChatMeta(ref, { fmIndex: -1 });
         setGreetingRowKeys(greetingRowKeys.filter((key) => key !== rowKey));
         let alternateGreetings = character.alternateGreetings;
         alternateGreetings.splice(index, 1);

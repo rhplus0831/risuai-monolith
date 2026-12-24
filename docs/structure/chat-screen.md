@@ -80,6 +80,9 @@ message jumps, navigation, greeting controls and screenshot export.
   `shared/greetings.ts`. The screen uses `greetingText` for the row and `greetingIndex`, `nextGreetingIndex`, and
   `previousGreetingIndex` for navigation. On a pinned chat the arrows require the resolved snapshot, even while the
   screen displays the main card as a fallback.
+- Moving or deleting an alternate greeting (`setGreetingRowKeys` in `CharConfig.svelte`) renumbers `fmIndex` in the
+  chats that follow the main card, loaded or not. Each keeps its greeting, or gets the first message when that greeting
+  is deleted. The server takes no edit of a chat in the trash, so a restored one can open with another greeting.
 - The greeting row's toggle (`onToggleFirstMessageDisabled`) flips the chat's `firstMessageDisabled` through
   `setChatMeta`, refused while the screen or chat is busy. Prompt assembly then leaves the greeting out
   ([server generation](server-generation.md#prompt-job-execution)).
