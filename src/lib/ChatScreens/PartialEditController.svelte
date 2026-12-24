@@ -202,9 +202,11 @@
      * Hover (block) and drag-select (5 characters or more) editing of a rendered message, active while its body
      * is near the viewport. A block or selection is mapped back to source ranges (`src/ts/parser/partialEdit.ts`):
      * exactly one match at 0.95 confidence or more, or a single match, proceeds; several open a chooser; none, the
-     * match-failed dialog. For a delete, a fuzzy or bigram match is extended toward its line end (at most 5,000
-     * characters further) and its start moves back to just after a newline found within 4 characters before it,
-     * spaces and tabs skipped; then runs of blank lines collapse and the text is trimmed.
+     * match-failed dialog. For a block's delete, a fuzzy or bigram match is extended toward its line end (at most
+     * 5,000 characters further) and its start moves back to just after a newline found within 4 characters before
+     * it, spaces and tabs skipped; a dragged passage is never extended. After a delete, runs of blank lines
+     * collapse and the text is trimmed. The delete's question shows all of the text that goes unless the passage
+     * was found exactly.
      * - The result is dispatched as `save` (`Chat.svelte` `handlePartialEditSave`). In a translated view with
      *   `getTranslationEditContext`, it edits the translation or nothing, never the original; a translation edit
      *   goes through the awaitable `saveTranslation` instead when it is passed, and the draft stays open when that
@@ -507,7 +509,8 @@
 
         // Determine if matching from HTML element or text
         if (typeof elementOrText === "string") {
-            nextState.foundMatches = findAllOriginalRangesFromText(sourceData, elementOrText, mode);
+            // A dragged passage ends where the person let go: a delete must not take the rest of the line too.
+            nextState.foundMatches = findAllOriginalRangesFromText(sourceData, elementOrText, "edit");
         } else {
             nextState.foundMatches = findAllOriginalRangesFromHtml(sourceData, elementOrText, mode);
         }
@@ -675,6 +678,14 @@
         editDraft = emptyDraft;
         resetMatchingState();
     }
+
+    /** What the delete's question shows. Only a passage found exactly is known without reading it to its end. */
+    const deletePreview = $derived.by(() => {
+        const range = matchingState.selectedRange;
+        if (!range) return "";
+        const text = matchingState.sourceData.slice(range.start, range.end);
+        return range.method === "exact" && text.length > 200 ? `${text.slice(0, 200)}...` : text;
+    });
 
     // Proceed with delete after match selected
     function proceedWithDelete(match: RangeResultWithContext) {
@@ -953,17 +964,7 @@
                 </div>
             </div>
             <p class="partial-delete-message">{language.partialEdit.deleteConfirmMessage}</p>
-            <div class="partial-delete-preview">
-                {matchingState.selectedRange
-                    ? matchingState.sourceData
-                          .slice(matchingState.selectedRange.start, matchingState.selectedRange.end)
-                          .slice(0, 200)
-                    : ""}{matchingState.selectedRange &&
-                matchingState.sourceData.slice(matchingState.selectedRange.start, matchingState.selectedRange.end)
-                    .length > 200
-                    ? "..."
-                    : ""}
-            </div>
+            <div class="partial-delete-preview">{deletePreview}</div>
             <div class="partial-edit-buttons">
                 <button type="button" class="partial-delete-confirm-btn" onclick={handleConfirmDelete}>
                     <CheckIcon size={14} />
@@ -1152,9 +1153,9 @@
         border-radius: 8px;
         font-size: 13px;
         color: var(--risu-theme-textcolor, #000);
-        max-height: 100px;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        max-height: 40vh;
+        overflow-y: auto;
+        overflow-wrap: anywhere;
     }
 
     .partial-delete-confirm-btn {

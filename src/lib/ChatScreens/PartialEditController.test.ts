@@ -142,22 +142,23 @@ function render(props: {
         query<HTMLButtonElement>(`.partial-edit-btn-${action}`)!.click();
         await opened({ settle });
     };
-    /** Selects `text` inside the rendered body (the first text node holding it) as a drag would. */
+    /** Selects the first `text` of the rendered body as a drag would; it may cross elements. */
     const select = (text: string) => {
         const walker = document.createTreeWalker(bodyRoot, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        const from = bodyRoot.textContent!.indexOf(text);
+        const to = from + text.length;
+        let offset = 0;
         let node: Node | null;
         while ((node = walker.nextNode())) {
-            const at = node.textContent!.indexOf(text);
-            if (at >= 0) {
-                const range = document.createRange();
-                range.setStart(node, at);
-                range.setEnd(node, at + text.length);
-                const selection = window.getSelection()!;
-                selection.removeAllRanges();
-                selection.addRange(range);
-                break;
-            }
+            const end = offset + node.textContent!.length;
+            if (from >= offset && from < end) range.setStart(node, from - offset);
+            if (to > offset && to <= end) range.setEnd(node, to - offset);
+            offset = end;
         }
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
         expect(window.getSelection()!.toString()).toBe(text);
         document.dispatchEvent(new Event("selectionchange"));
     };
@@ -522,6 +523,47 @@ describe("PartialEditController occurrence targeting", () => {
         ui.confirmDelete();
         await vi.waitFor(() => expect(ui.saved).toHaveLength(1));
         expect(ui.saved[0].newData).toBe(`${p1}\n\n${p2}`);
+    });
+
+    describe("a passage found only approximately", () => {
+        const before = "The rain had not stopped since the morning, and the street below the window was empty. ";
+        const emphasized = "She paused for a moment, holding her breath,";
+        const after =
+            " and looked at the letter on the table. Nobody had opened it in all those years, although everyone in the " +
+            "house knew who had sent it. The seal was still whole and the paper had turned yellow at the corners. " +
+            "Downstairs the clock struck nine. She put the letter back into the drawer, locked it, and walked to the " +
+            "window to see whether the carriage had arrived. The yard was dark and nothing moved between the trees, " +
+            "so she sat down again and waited.";
+        const source = `${before}*${emphasized}*${after}`;
+        const html = `<p>${before}<em>${emphasized}</em>${after}</p>`;
+        const asked = (ui: ReturnType<typeof render>) => ui.query(".partial-delete-preview")!.textContent!.trim();
+
+        // From "paused" both ends of the passage are found; from "breath" the closing marker is in the way.
+        it.each(["paused", "breath"])(
+            "leaves the text after a selection dragged from '%s' and asks with all of the text that goes",
+            async (first) => {
+                vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 40, 16));
+                const ui = render({ source, html, dragEditEnabled: true });
+                const rendered = before + emphasized + after;
+                const from = rendered.indexOf(first);
+                await ui.dragStart(rendered.slice(from, from + 250), "delete");
+                const question = asked(ui);
+                ui.confirmDelete();
+                await vi.waitFor(() => expect(ui.saved).toHaveLength(1));
+                const { newData } = ui.saved[0];
+                expect.soft(newData.slice(-150)).toBe(rendered.slice(-150));
+                expect(source.replace(question, "")).toBe(newData);
+            },
+        );
+
+        it("asks with all of a long block", async () => {
+            const ui = render({ source, html });
+            await ui.start("delete");
+            expect(asked(ui)).toBe(source);
+            ui.confirmDelete();
+            await vi.waitFor(() => expect(ui.saved).toHaveLength(1));
+            expect(ui.saved[0].newData).toBe("");
+        });
     });
 
     it("opens the chooser for two identical emphasis paragraphs and edits the chosen one", async () => {

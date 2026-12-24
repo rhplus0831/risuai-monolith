@@ -16,7 +16,7 @@ import { boundedDistance } from "./assetSearch";
  *   repetitive message. Then the spans closest in length to the selection are scored, earlier ones first among
  *   equals. The limits count work, not time, so the answer is the same on every run.
  * - Fuzzy matching accepts selections of up to 500 normalized UTF-16 units and bigram matching up to 2,000.
- *   Deleting a fuzzy or bigram match extends the range to include nearby line boundaries.
+ *   In "delete" mode, for a whole block, a fuzzy or bigram range is extended to include nearby line boundaries.
  * - The answer is sorted by confidence, then position. The final deduplication removes identical source ranges
  *   only, so two non-overlapping exact occurrences on one line both come back and the controller shows its chooser.
  */

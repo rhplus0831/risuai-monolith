@@ -109,7 +109,8 @@ edits.
   `0.95` and removes overlaps.
 - Fuzzy matching allows up to 500 normalized UTF-16 units (`boundedDistance`, `d <= maxDist`, where
   `maxDist = Math.min(CUTOFF, threshold)`). Bigram matching reuses the selection profile up to 2,000 units. Both
-  matchers take `edit` or `delete`. Only deletion extends approximate ranges toward line boundaries.
+  matchers take `edit` or `delete`. Only a block's deletion extends approximate ranges toward line boundaries: a dragged
+  passage is matched with `edit` for both actions. The delete question shows the whole range unless the match is exact.
 - The row's `handlePartialEditSave` cancels `save` for a locked original, keeping the draft open. Otherwise the
   controller closes on dispatch. Even after remount, `setMessageText` receives the draft's first whole-message
   `TextEditExpectation`. The [by-ID write](../chat-store.md#by-id-ops) is optimistic. The server rejects a changed base
