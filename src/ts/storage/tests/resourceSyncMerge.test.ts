@@ -25,7 +25,11 @@ const { server, alerts } = vi.hoisted(() => ({
 }));
 
 vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
+    // `authFetch`'s contract: without `beforeDispatch` a write whose answer is lost would count as never sent.
+    authFetch: (path: string, init?: RequestInit, options: { beforeDispatch?: () => void } = {}) => {
+        options.beforeDispatch?.();
+        return server.current.fetch(path, init);
+    },
 }));
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
@@ -73,7 +77,8 @@ function group(chaId: string, extra: Record<string, unknown> = {}) {
  */
 async function boot(options: { prepare?: (server: FakeResourceServer) => void } = {}) {
     vi.resetModules();
-    const fake = new FakeResourceServer();
+    // An epoch of the real form: the tab reads how many writes a record has seen from its revision.
+    const fake = new FakeResourceServer("00000000-0000-4000-8000-000000000001");
     fake.set("presets", "main", [{ name: "p1" }]);
     fake.set("modules", "main", []);
     fake.set("plugins", "main", []);
@@ -1602,5 +1607,287 @@ describe("item lists: this tab's adds over another tab's list", () => {
             h.collection.setPluginArgument("Gone", "key", "typed");
             await discarded(h, "plugins");
         });
+    });
+});
+
+describe("edits after a save whose answer was lost, while another device saves too", () => {
+    type Harness = Awaited<ReturnType<typeof boot>> & { store: typeof import("../pluginStorageStore.svelte") };
+    type Row = {
+        record: [kind: string, id: string];
+        data?: unknown;
+        /** Where the record holds the text that is edited here. */
+        at: (data: any) => { holder: any; key: string };
+        edit: (h: Harness, value: string) => void;
+        /** Another edit of the record here ("mine"), and one the other device makes ("theirs"). */
+        beside: (h: Harness) => void;
+        aside: (data: any) => void;
+    };
+    const rows: Record<string, Row> = {
+        "a setting": {
+            record: ["ui", "main"],
+            at: (data) => ({ holder: data, key: "theme" }),
+            edit: ({ settings }, value) => (settings.ui.theme = value),
+            beside: ({ settings }) => (settings.ui.customBackground = "mine"),
+            aside: (data) => (data.autoSuggestPrefix = "theirs"),
+        },
+        "a character's text": {
+            record: ["characters", "a"],
+            at: (data) => ({ holder: data, key: "desc" }),
+            edit: ({ mirror }, value) => (mirror("a").desc = value),
+            beside: ({ mirror }) => (mirror("a").scenario = "mine"),
+            aside: (data) => (data.personality = "theirs"),
+        },
+        "a module": {
+            record: ["modules", "main"],
+            data: [
+                { id: "m1", name: "one" },
+                { id: "m2", name: "" },
+            ],
+            at: (data) => ({ holder: data[1], key: "name" }),
+            edit: ({ settings }, value) => (settings.modules[1].name = value),
+            beside: ({ settings }) => settings.modules.push({ id: "m3", name: "mine" } as any),
+            aside: (data) => (data[0].name = "theirs"),
+        },
+        "a plugin's setting": {
+            record: ["plugins", "main"],
+            data: [
+                { name: "A", realArg: { x: "old" } },
+                { name: "B", realArg: { key: "", other: "old" } },
+            ],
+            at: (data) => ({ holder: data[1].realArg, key: "key" }),
+            edit: ({ settings }, value) => (settings.plugins[1].realArg.key = value),
+            beside: ({ settings }) => (settings.plugins[0].realArg.x = "mine"),
+            aside: (data) => (data[1].realArg.other = "theirs"),
+        },
+        "a plugin's data": {
+            record: ["pluginStorage", "main"],
+            data: { _pluginStorage: { key: "" } },
+            at: (data) => ({ holder: data._pluginStorage, key: "key" }),
+            edit: ({ store }, value) => store.setPluginStorageItem("key", value),
+            beside: ({ store }) => store.setPluginStorageItem("own", "mine"),
+            aside: (data) => (data._pluginStorage.other = "theirs"),
+        },
+        "a service's setting beside its key": {
+            record: ["secrets", "main"],
+            at: (data) => ({ holder: data.openaiCompatImage, key: "model" }),
+            edit: ({ settings }, value) => (settings.secrets.openaiCompatImage.model = value),
+            beside: ({ settings }) => (settings.secrets.wavespeedImage.model = "mine"),
+            aside: (data) => (data.hypaCustomSettings.model = "theirs"),
+        },
+    };
+    const text = ({ at }: Row, data: unknown) => {
+        const { holder, key } = at(data);
+        return holder[key];
+    };
+    const setText = ({ at }: Row, data: unknown, value: string) => {
+        const { holder, key } = at(data);
+        holder[key] = value;
+    };
+
+    /**
+     * Saves "lost" over "saved" while the connection drops: after the server had it, or before (`landed`). Then come
+     * the edits here (`local`) and the other device's save (`elsewhere`), which the resend meets.
+     */
+    async function reconnect(
+        row: Pick<Row, "record" | "data"> & { sent: (h: Harness) => void },
+        landed: boolean,
+        local: (h: Harness) => void,
+        elsewhere: (data: any) => void,
+    ) {
+        const [kind, id] = row.record;
+        // Written last, so that one write of the other device gets the very next revision.
+        const booted = await boot({ prepare: (fake) => fake.set(kind, id, row.data ?? fake.data(kind, id)) });
+        const h: Harness = { ...booted, store: await import("../pluginStorageStore.svelte") };
+        const before = JSON.stringify(h.fake.data(kind, id));
+        if (landed) h.fake.dropNextBatchResponse = true;
+        else h.fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+        row.sent(h);
+        const flushing = h.sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.fake.batchCount()).toBe(1);
+        expect(JSON.stringify(h.fake.data(kind, id)) !== before).toBe(landed);
+        local(h);
+        h.remote(kind, id, elsewhere);
+        const { discarded } = await settleFlush(flushing);
+        const later = await h.sync.flushResources();
+        const stored = h.fake.data(kind, id);
+        expect(h.sync.heldRecordRevision(kind, id)).toBe(h.fake.get(kind, id)!.revision);
+        return { ...h, stored, mirrored: JSON.parse(h.sync.currentRecordText(kind, id)!), discarded, later };
+    }
+    /** The same for one row's text, saved as "saved" everywhere before. */
+    async function reconnectText(row: Row, ...rest: [boolean, (h: Harness) => void, (data: any) => void]) {
+        const bare = await boot();
+        const data = JSON.parse(JSON.stringify(row.data ?? bare.fake.data(...row.record)));
+        adapters.stopAll();
+        setText(row, data, "saved");
+        const result = await reconnect({ ...row, data, sent: (h) => row.edit(h, "lost") }, ...rest);
+        expect(text(row, result.mirrored)).toBe(text(row, result.stored));
+        return result;
+    }
+
+    describe.each(Object.entries(rows))("%s", (_name, row) => {
+        const target = row.record.join("/");
+
+        it.each([
+            ["set back", "saved"],
+            ["typed further", "newer"],
+        ])("stays as it was %s here, with what the other device changed elsewhere", async (_how, value) => {
+            const { stored, discarded, later } = await reconnectText(row, true, (h) => row.edit(h, value), row.aside);
+            expect(text(row, stored)).toBe(value);
+            expect(JSON.stringify(stored)).toContain("theirs");
+            expect([...discarded, ...later.discarded]).toEqual([]);
+            expect(alerts.normal).not.toHaveBeenCalled();
+        });
+
+        it("is reported as discarded when it was typed further here and the other device changed it too", async () => {
+            const { stored, discarded } = await reconnectText(
+                row,
+                true,
+                (h) => row.edit(h, "newer"),
+                (data) => setText(row, data, "theirs"),
+            );
+            expect(text(row, stored)).toBe("theirs");
+            expect(discarded).toEqual([target]);
+            expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+        });
+
+        it("gives way with the notice when it was set back here and the other device changed it, other edits stay", async () => {
+            const { stored } = await reconnectText(
+                row,
+                true,
+                (h) => {
+                    row.edit(h, "saved");
+                    row.beside(h);
+                },
+                (data) => setText(row, data, "theirs"),
+            );
+            expect(text(row, stored)).toBe("theirs");
+            expect(JSON.stringify(stored)).toContain("mine");
+            expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+        });
+
+        it("follows the other device, which made the same change among others, when the lost save never arrived", async () => {
+            const { stored } = await reconnectText(
+                row,
+                false,
+                (h) => row.edit(h, "saved"),
+                (data) => {
+                    setText(row, data, "lost");
+                    row.aside(data);
+                },
+            );
+            expect(text(row, stored)).toBe("lost");
+            expect(JSON.stringify(stored)).toContain("theirs");
+            expect(alerts.normal).not.toHaveBeenCalled();
+        });
+    });
+
+    it("keeps text typed after a save that never arrived, beside the other device's change", async () => {
+        const row = rows["a setting"];
+        const { stored, discarded, later } = await reconnectText(row, false, (h) => row.edit(h, "newer"), row.aside);
+        expect(stored).toMatchObject({ theme: "newer", autoSuggestPrefix: "theirs" });
+        expect([...discarded, ...later.discarded]).toEqual([]);
+        expect(alerts.normal).not.toHaveBeenCalled();
+    });
+
+    describe("the list itself", () => {
+        const item = (id: string, name = id) => ({ id, name });
+        const row = { record: ["modules", "main"] as [string, string], data: [item("a"), item("b"), item("c")] };
+        const list = (items: any[]) => (h: Harness) => (h.settings.modules = items as any);
+
+        it.each<[string, any[], any[], (data: any[]) => void, any[]]>([
+            [
+                "an item added and deleted again stays deleted",
+                [...row.data, item("lost")],
+                row.data,
+                (data) => (data[0].name = "theirs"),
+                [item("a", "theirs"), item("b"), item("c")],
+            ],
+            [
+                "an item deleted and restored stays",
+                [item("a"), item("c")],
+                row.data,
+                (data) => (data[0].name = "theirs"),
+                [item("a", "theirs"), item("c"), item("b")],
+            ],
+            [
+                "an order that was put back stays",
+                [item("c"), item("a"), item("b")],
+                row.data,
+                (data) => data.push(item("theirs")),
+                [...row.data, item("theirs")],
+            ],
+        ])("%s", async (_case, sent, local, elsewhere, expected) => {
+            const result = await reconnect({ ...row, sent: list(sent) }, true, list(local), elsewhere);
+            expect(result.stored).toEqual(expected);
+            expect(result.mirrored).toEqual(expected);
+            expect([...result.discarded, ...result.later.discarded]).toEqual([]);
+            expect(alerts.normal).not.toHaveBeenCalled();
+        });
+
+        it("takes the other device's order over one that was put back here, with the notice", async () => {
+            const sent = [item("c"), item("a"), item("b")];
+            const { stored } = await reconnect({ ...row, sent: list(sent) }, true, list(row.data), (data) =>
+                data.reverse(),
+            );
+            expect(stored).toEqual([item("b"), item("a"), item("c")]);
+            expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+        });
+    });
+
+    it.each([
+        ["gives way with the notice to the other device's settings", true, "projectId", "lost"],
+        ["stays without a notice when the other device only stored keys", false, "accessToken", ""],
+    ])("a setting beside the model keys that was set back %s", async (_case, landed, field, expected) => {
+        // The settings beside these keys are one unit.
+        const { stored, mirrored } = await reconnect(
+            {
+                record: ["llmSecrets", "main"],
+                sent: ({ settings }) => (settings.llmSecrets.vertexClientEmail = "lost"),
+            },
+            landed,
+            ({ settings, remote }) => {
+                settings.llmSecrets.vertexClientEmail = "";
+                remote("llmSecrets", "main", (data) => (data.openAIKey = "another device's key"));
+            },
+            (data) => (data.google[field] = "theirs"),
+        );
+        expect(stored).toMatchObject({ openAIKey: "another device's key", google: { [field]: "theirs" } });
+        expect([stored.vertexClientEmail, mirrored.vertexClientEmail]).toEqual([expected, expected]);
+        expect(alerts.normal.mock.calls).toEqual(landed ? [["reloaded"]] : []);
+    });
+
+    it("counts a message once when only the answer of its save was lost", async () => {
+        const { stored } = await reconnect(
+            { record: ["statics", "main"], sent: ({ settings }) => (settings.statics.messages = 5) },
+            true,
+            ({ settings }) => (settings.statics.messages = 6),
+            (data) => (data.imports = 1),
+        );
+        expect(stored).toMatchObject({ messages: 6, imports: 1 });
+    });
+
+    it("keeps the text through a second save of the other device and a second lost answer", async () => {
+        const row = rows["a character's text"];
+        const { stored, discarded, later, fake } = await reconnectText(
+            row,
+            true,
+            (h) => {
+                row.edit(h, "saved");
+                // The merged write meets another change; the next one lands without an answer.
+                h.fake.beforeNextBatch = () => {
+                    h.fake.beforeNextBatch = () => {
+                        h.remote("characters", "a", (data) => (data.scenario = "theirs again"));
+                        h.fake.beforeNextBatch = () => void (h.fake.dropNextBatchResponse = true);
+                    };
+                };
+            },
+            row.aside,
+        );
+        expect(stored).toMatchObject({ desc: "saved", personality: "theirs", scenario: "theirs again" });
+        // The lost write, its resend, the merged write refused, the one without an answer, and its resend.
+        expect(fake.batchCount()).toBe(5);
+        expect([...discarded, ...later.discarded]).toEqual([]);
+        expect(alerts.normal).not.toHaveBeenCalled();
     });
 });

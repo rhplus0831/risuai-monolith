@@ -100,7 +100,7 @@ import {
     type JournalRelease,
 } from "./draftJournal";
 import { isJournalEligible } from "./journalEligibility";
-import { ABSENT, ENTRY_UNIT, mergeRecordDraft, ORDER_UNIT } from "./recordMerge";
+import { ABSENT, ENTRY_UNIT, lostWrite, mergeRecordDraft, ORDER_UNIT } from "./recordMerge";
 import { replaceRecord, type RecordKind } from "./records.svelte";
 import {
     composerDraftLanded,
@@ -851,6 +851,7 @@ function draftRecord(entry: RecordDraft) {
     return {
         ...address,
         intent,
+        sent: entry.layers.sent?.value,
         text: intent.text,
         value: intent.text === null ? undefined : checkedValue(kind, id, intent.text),
     };
@@ -874,14 +875,20 @@ function draftBase(kind: string, id: string, intent: ReturnType<typeof draftReco
 }
 
 /** A record draft merged into the record as this tab holds it now (`mergeRecordDraft`), if there is one. */
-function mergeDraft({ kind, id, intent, text, value }: ReturnType<typeof draftRecord>) {
+function mergeDraft({ kind, id, intent, sent, text, value }: ReturnType<typeof draftRecord>) {
     const held = text === null ? undefined : currentRecordText(kind, id);
     if (held === undefined) return { data: value, overruled: [], current: undefined };
     const current: unknown = JSON.parse(held);
     const base = draftBase(kind, id, intent);
+    const saved = heldRecordSnapshot(kind, id);
+    // The write before the draft's newest text may have landed: what it left is no other device's change.
+    const lost =
+        saved && typeof sent?.text === "string"
+            ? lostWrite({ ...sent, text: sent.text }, { ...saved, data: JSON.parse(saved.text) })
+            : undefined;
     if (kind === "characters" && isPlainObject(current)) {
         // The server keeps its own trash mark and version list, whatever a draft says.
-        for (const record of [base, value]) {
+        for (const record of [base, value, lost?.sent]) {
             if (!isPlainObject(record)) continue;
             for (const field of ["trashTime", "versions"]) {
                 if (Object.hasOwn(current, field)) record[field] = current[field];
@@ -889,7 +896,7 @@ function mergeDraft({ kind, id, intent, text, value }: ReturnType<typeof draftRe
             }
         }
     }
-    return { ...mergeRecordDraft(kind, base, current, value), current };
+    return { ...mergeRecordDraft(kind, base, current, value, lost), current };
 }
 
 /** Language keys of card fields that are labelled under another name. */

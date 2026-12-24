@@ -765,6 +765,25 @@ describe("recovery drafts", () => {
         expect(question).not.toContain(language.firstMessage);
     });
 
+    it("puts a text back that was set back after a save whose answer was lost", async () => {
+        const server = () => plain(h.fake.record("characters", "c")!.data);
+        const saved = server();
+        h.fake.dropNextBatchResponse = true;
+        h.characterStore.updateCharacter("c", { desc: "tried" });
+        const flushing = h.sync.flushResources();
+        await advanceUntil(() => server().desc === "tried");
+        h.characterStore.updateCharacter("c", { desc: saved.desc, notes: "my note" });
+        h.fake.set("characters", "c", { ...server(), notes: "their note", firstMessage: "their greeting" });
+        await settleFlush(flushing);
+        await advanceUntil(() => drafts.recoveryDrafts.entries.length > 0);
+        expect(h.characterStore.findCharacter("c")).toMatchObject({ desc: "tried", notes: "their note" });
+        await render();
+
+        const question = await applyInDialog();
+        expect(server()).toMatchObject({ desc: saved.desc, notes: "my note", firstMessage: "their greeting" });
+        for (const name of [language.description, language.firstMessage]) expect(question).not.toContain(name);
+    });
+
     it("asks again when another device changed something else after the question", async () => {
         const { getLabel } = await import("src/ts/setting/utils");
         const { getFullSettingsData } = await import("src/ts/setting/searchIndex");

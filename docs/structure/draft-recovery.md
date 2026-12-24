@@ -227,6 +227,8 @@
   draft wins a unit that changed since, `recoveryDraftReplacements` names it in the question, and a unit the question
   did not name returns `superseded` before any write. Without either copy nothing counts as removed and every difference
   is named.
+- An earlier `sent` text of the draft may have landed. As in a live merge, a unit that still holds it is this client's
+  own, so the draft's newer value goes in without being named.
 - Memo pin changes use the [targeted memo write](chat-store.md#map-merges) to preserve concurrent edits. Apply reports
   missing memo ids and keeps their flags as skipped work. If no write is possible, it keeps the original draft.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it

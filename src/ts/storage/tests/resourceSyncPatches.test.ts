@@ -716,6 +716,32 @@ describe("lost acknowledgements", () => {
         await vi.advanceTimersByTimeAsync(2000);
         expect(h.fake.batchCount()).toBe(3);
     });
+    it.each([
+        ["its own save landed", true, "saved"],
+        ["the save never arrived and only the other device changed it", false, "lost"],
+    ])("on a text set back here that the server holds as sent: %s", async (_case, landed, expected) => {
+        const { fake, sync, live, character, record, agree, noNotice } = await boot();
+        // No feed: the retry meets the other device's write.
+        live.paused = true;
+        character("c").name = "saved";
+        await sync.flushResources();
+        const sent = fake.batchCount();
+        if (landed) fake.dropNextBatchResponse = true;
+        else fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+        character("c").name = "lost";
+        const flushing = sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.batchCount()).toBe(sent + 1);
+        expect(record("characters", "c").name).toBe(landed ? "lost" : "saved");
+
+        character("c").name = "saved";
+        fake.set("characters", "c", { ...record("characters", "c"), name: "lost", desc: "theirs" });
+        expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(record("characters", "c")).toMatchObject({ name: expected, desc: "theirs" });
+        agree("characters", "c");
+        noNotice();
+    });
     it("keeps a local edit made while the answer was lost: the retry merges it without a discard and saves it", async () => {
         const { fake, sync, character, record, revision, agree, noNotice } = await boot();
         const element = character("c");

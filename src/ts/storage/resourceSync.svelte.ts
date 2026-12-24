@@ -2,11 +2,16 @@ import { uninstallPluginAtomic } from "./resourceClient";
 import isEqual from "lodash/isEqual";
 import {
     ABSENT,
+    CONFLICT,
     fieldOf,
     isItemMergeKind,
+    lostUnit,
+    lostWrite,
+    type LostWrite,
     mergeCharacterFields,
     mergeItemCollection,
     mergeSectionFields,
+    mergeUnit,
 } from "./recordMerge";
 import { newId } from "../../../shared/ids.ts";
 import {
@@ -454,7 +459,8 @@ class InDoubtRecords extends Map<string, InDoubtRecord> {
  * say for a delete sent after it) equal to it is the lost write: it becomes the saved base at the
  * server's revision with no discard, and the newer text is sent on it. Cleared then, on the
  * acknowledgement of a write of the key, when the server refuses that text (400, 413), and when a
- * conflict replaces the record.
+ * conflict merges or replaces the record: the merge takes what the server holds as sent for this
+ * client's own (`lostWrite`).
  */
 const inDoubt = new InDoubtRecords();
 /** Dirty record keys → the generation of their latest mark. */
@@ -3922,12 +3928,16 @@ function adoptSecretSiblings(
     revision: string,
     masked: MaskedSecrets,
     invalidate: SecretPath[] | "all",
+    lost?: LostWrite,
 ): boolean {
     const key = collectionKey(kind);
     const saved = persisted.get(key)?.text;
     const remote = llmSecretsText(masked, kind);
     const local = projectCollection(kind);
-    if (local === saved) {
+    const byField = secretSpec(kind).merge === "fields";
+    // Siblings that equal the saved ones although a write was lost were set back after it: `byField` can keep that.
+    if (local === saved && !(lost && byField)) {
+        if (remote !== saved) lost?.replaced?.();
         persisted.set(key, { revision, text: remote });
         applySettingsRecord(kind, masked, invalidate);
         return true;
@@ -3937,9 +3947,10 @@ function adoptSecretSiblings(
         setMaskedSecrets(masked, invalidate, kind);
         return true;
     }
-    if (secretSpec(kind).merge === "fields" && saved !== undefined && local !== undefined) {
-        // All three inputs omit credentials. A whole nested object remains one top-level merge unit.
-        const merged = mergeSectionFields(kind, JSON.parse(saved), JSON.parse(remote), JSON.parse(local));
+    if (byField && saved !== undefined && local !== undefined) {
+        // All inputs omit credentials. A whole nested object remains one top-level merge unit.
+        const [base, theirs, ours] = [saved, remote, local].map((text) => JSON.parse(text));
+        const merged = mergeSectionFields(kind, base, theirs, ours, undefined, lost);
         if (merged) {
             applyRaw(kind, mirrorFields(structuredClone(merged), kind));
             setMaskedSecrets(masked, invalidate, kind);
@@ -4405,16 +4416,20 @@ const isStamp = (value: unknown): value is number => typeof value === "number" &
 const STATIC_COUNTS = new Set(["imports", "messages"]);
 /**
  * Best-effort statics counts add this client's increments to the server's count. Other fields keep
- * the existing equal/absent-field rule; a substantive remote change of one still conflicts.
+ * the existing equal/absent-field rule; a substantive remote change of one still conflicts. A value
+ * the server holds as a lost write sent it already has those increments.
  */
 function benignChanges(
     saved: Record<string, unknown>,
     remote: Record<string, unknown>,
     local: Record<string, unknown>,
+    lost?: LostWrite,
 ): Map<string, unknown> | null {
     const changes = new Map<string, unknown>();
     for (const field of new Set([...Object.keys(saved), ...Object.keys(remote), ...Object.keys(local)])) {
-        const [base, theirs, ours] = [fieldOf(saved, field), fieldOf(remote, field), fieldOf(local, field)];
+        const [theirs, ours] = [fieldOf(remote, field), fieldOf(local, field)];
+        const unit = lostUnit(lost, (sent) => fieldOf(sent, field));
+        const base = unit && isEqual(theirs, unit.sent) ? theirs : fieldOf(saved, field);
         if (STATIC_COUNTS.has(field)) {
             const counted = (value: unknown) => (value === ABSENT ? 0 : value);
             const [b, t, o] = [counted(base), counted(theirs), counted(ours)];
@@ -4442,7 +4457,6 @@ function benignChanges(
 
 /** The reserved `pluginStorage` dictionaries (`pluginStorageStore.svelte.ts`), merged key by key. */
 const PLUGIN_STORAGE_NAMESPACES = new Set<string>(PLUGIN_STORAGE_DICTIONARIES);
-const CONFLICT = Symbol("conflict");
 
 /** An own data property, so an inherited name (`__proto__`, `constructor`) stays an ordinary key. */
 function setOwn(target: Record<string, unknown>, key: string, value: unknown) {
@@ -4466,14 +4480,18 @@ function dictionaryView(value: unknown): Record<string, unknown> | null {
 /**
  * A three-way merge of a dictionary's keys: a key the server holds as saved or as this client does
  * is kept as this client has it; a key this client left as saved takes the server's value (ABSENT:
- * removed); a key both changed, differently, goes to `mergeField` (null: a conflict, the default).
- * Returns a fresh object of own keys, or null.
+ * removed); a key both changed, differently, goes to `mergeField` (null: a conflict, the default), and
+ * so does one this client changed after a lost write. Returns a fresh object of own keys, or null.
  */
 function mergeDictionary(
     base: Record<string, unknown>,
     theirs: Record<string, unknown>,
     ours: Record<string, unknown>,
-    mergeField: (field: string, base: unknown, theirs: unknown, ours: unknown) => unknown = () => CONFLICT,
+    lost?: LostWrite,
+    mergeField: (field: string, base: unknown, theirs: unknown, ours: unknown, lost?: LostWrite) => unknown = (
+        _field,
+        ...unit
+    ) => mergeUnit(...unit),
 ): Record<string, unknown> | null {
     const merged: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(ours)) {
@@ -4481,10 +4499,12 @@ function mergeDictionary(
     }
     for (const field of new Set([...Object.keys(base), ...Object.keys(theirs), ...Object.keys(ours)])) {
         const [b, t, o] = [fieldOf(base, field), fieldOf(theirs, field), fieldOf(ours, field)];
-        if (isEqual(t, b) || isEqual(t, o)) {
+        const unit = lostUnit(lost, (sent) => fieldOf(sent, field));
+        if (isEqual(t, b) || isEqual(t, o) || (unit && isEqual(t, unit.sent))) {
             continue;
         }
-        const value = isEqual(o, b) ? t : mergeField(field, b, t, o);
+        const untouched = isEqual(o, b) && (!unit || isEqual(o, unit.sent));
+        const value = untouched ? t : mergeField(field, b, t, o, unit);
         if (value === CONFLICT) {
             return null;
         }
@@ -4499,9 +4519,9 @@ function mergeDictionary(
 
 /**
  * Both sides changed a top-level `pluginStorage` field: a reserved dictionary that both still hold as
- * a dictionary (or neither has) is merged one level down; anything else is a conflict.
+ * a dictionary (or neither has) is merged one level down; anything else is one value (`mergeUnit`).
  */
-function mergePluginNamespace(field: string, base: unknown, theirs: unknown, ours: unknown): unknown {
+function mergePluginNamespace(field: string, base: unknown, theirs: unknown, ours: unknown, lost?: LostWrite): unknown {
     const saved = dictionaryView(base);
     if (
         !PLUGIN_STORAGE_NAMESPACES.has(field) ||
@@ -4509,9 +4529,10 @@ function mergePluginNamespace(field: string, base: unknown, theirs: unknown, our
         !(theirs === ABSENT || isPlainObject(theirs)) ||
         !(ours === ABSENT || isPlainObject(ours))
     ) {
-        return CONFLICT;
+        return mergeUnit(base, theirs, ours, lost);
     }
-    const merged = mergeDictionary(saved, dictionaryView(theirs)!, dictionaryView(ours)!);
+    const lostEntries = lost && { ...lost, sent: dictionaryView(lost.sent) };
+    const merged = mergeDictionary(saved, dictionaryView(theirs)!, dictionaryView(ours)!, lostEntries);
     if (!merged) {
         return CONFLICT;
     }
@@ -4524,11 +4545,16 @@ function mergePluginNamespace(field: string, base: unknown, theirs: unknown, our
  * dictionary in `PLUGIN_STORAGE_DICTIONARIES` and at the top level (the `setDatabase`
  * custom keys, each compared whole). A key both sides changed to different values conflicts.
  */
-function mergePluginStorage(saved: unknown, remote: unknown, local: unknown): Record<string, unknown> | null {
+function mergePluginStorage(
+    saved: unknown,
+    remote: unknown,
+    local: unknown,
+    lost?: LostWrite,
+): Record<string, unknown> | null {
     if (!isPlainObject(saved) || !isPlainObject(remote) || !isPlainObject(local)) {
         return null;
     }
-    return mergeDictionary(saved, remote, local, mergePluginNamespace);
+    return mergeDictionary(saved, remote, local, lost, mergePluginNamespace);
 }
 
 /** What a reserved `pluginStorage` name holds, apart from its entries. */
@@ -4607,16 +4633,17 @@ function pluginStorageLosses(key: string, item: RemoteItem): PluginStorageDiscar
  * local intent as a draft and accepts the server record. Successful merges rebase through
  * `adoptMergedBase`, with no discard or reload notice. Character creates/deletes and taken fields
  * the mirror only inherits remain conflicts; item collections also support concurrent creation.
+ * `lost`: the write of the key whose answer never came, if the server's record can hold it.
  */
-function mergeConcurrentChange(item: RemoteItem, key: string): boolean {
+function mergeConcurrentChange(item: RemoteItem, key: string, lost?: LostWrite): boolean {
     if (item.kind === RESOURCE_KIND.pluginStorage) {
-        return mergePluginStorageChange(item, key);
+        return mergePluginStorageChange(item, key, lost);
     }
     if (isItemMergeKind(item.kind)) {
-        return mergeItemListChange(item, key);
+        return mergeItemListChange(item, key, lost);
     }
     if (isSection(item.kind)) {
-        return mergeSectionChange(item, key);
+        return mergeSectionChange(item, key, lost);
     }
     const isCharacter = item.kind === RESOURCE_KIND.characters;
     if (!(isCharacter || item.kind === COLLECTION_KIND.statics) || item.revision === null) {
@@ -4638,7 +4665,8 @@ function mergeConcurrentChange(item: RemoteItem, key: string): boolean {
     if (!remote || !saved || !local) {
         return false;
     }
-    const merged = isCharacter ? mergeCharacterFields(saved, remote, local) : null;
+    const lostFields = lostUnit(lost, storedFields);
+    const merged = isCharacter ? mergeCharacterFields(saved, remote, local, undefined, lostFields) : null;
     const changes = isCharacter
         ? merged &&
           new Map(
@@ -4646,7 +4674,7 @@ function mergeConcurrentChange(item: RemoteItem, key: string): boolean {
                   .filter((field) => !isEqual(fieldOf(local, field), fieldOf(merged, field)))
                   .map((field) => [field, fieldOf(merged, field)]),
           )
-        : benignChanges(saved, remote, local);
+        : benignChanges(saved, remote, local, lostFields);
     if (!changes) {
         return false;
     }
@@ -4729,7 +4757,7 @@ function adoptMergedBase(item: RemoteItem, revision: string, key: string, announ
  * (`adoptMergedBase`), so the next cycle writes it on the server's revision: no discard, no notice.
  * A record both tabs created (a plugin's first write creates it) merges against an empty base.
  */
-function mergePluginStorageChange(item: RemoteItem, key: string): boolean {
+function mergePluginStorageChange(item: RemoteItem, key: string, lost?: LostWrite): boolean {
     const projected = projectRecord(item.kind, item.id);
     if (item.revision === null || projected === undefined) {
         return false;
@@ -4737,7 +4765,7 @@ function mergePluginStorageChange(item: RemoteItem, key: string): boolean {
     const base = persisted.get(key);
     let merged: Record<string, unknown> | null;
     try {
-        merged = mergePluginStorage(base ? JSON.parse(base.text) : {}, item.data, JSON.parse(projected));
+        merged = mergePluginStorage(base ? JSON.parse(base.text) : {}, item.data, JSON.parse(projected), lost);
     } catch {
         return false;
     }
@@ -4755,14 +4783,14 @@ function mergePluginStorageChange(item: RemoteItem, key: string): boolean {
  * one unit. Masked credential status always comes from the server, never from the merged projection.
  * No section merges without a saved base, and every value is detached before raw application.
  */
-function mergeSectionChange(item: RemoteItem, key: string): boolean {
+function mergeSectionChange(item: RemoteItem, key: string, lost?: LostWrite): boolean {
     const base = persisted.get(key);
     const projected = projectRecord(item.kind, item.id);
     if (!base || item.revision === null || projected === undefined || !isSection(item.kind)) {
         return false;
     }
     if (isWriteOnlyKind(item.kind)) {
-        if (!adoptSecretSiblings(item.kind, item.revision, item.data as MaskedSecrets, "all")) {
+        if (!adoptSecretSiblings(item.kind, item.revision, item.data as MaskedSecrets, "all", lost)) {
             return false;
         }
         adoptMergedBase(item, item.revision, key, projected !== projectCollection(item.kind));
@@ -4771,7 +4799,7 @@ function mergeSectionChange(item: RemoteItem, key: string): boolean {
     let merged: Record<string, unknown> | null;
     const local = JSON.parse(projected);
     try {
-        merged = mergeSectionFields(item.kind, JSON.parse(base.text), item.data, local);
+        merged = mergeSectionFields(item.kind, JSON.parse(base.text), item.data, local, undefined, lost);
         if (merged) merged = structuredClone(merged);
     } catch {
         return false;
@@ -4789,7 +4817,7 @@ function mergeSectionChange(item: RemoteItem, key: string): boolean {
  * The detached result goes into the mirror raw and the next cycle saves it on the server revision.
  * Lists both tabs created merge against an empty base; any unresolved item leaves the mirror alone.
  */
-function mergeItemListChange(item: RemoteItem, key: string): boolean {
+function mergeItemListChange(item: RemoteItem, key: string, lost?: LostWrite): boolean {
     const projected = projectRecord(item.kind, item.id);
     if (item.revision === null || projected === undefined || !isItemMergeKind(item.kind)) {
         return false;
@@ -4799,7 +4827,8 @@ function mergeItemListChange(item: RemoteItem, key: string): boolean {
     let merged: Record<string, unknown>[] | Record<string, unknown> | null;
     try {
         local = JSON.parse(projected);
-        merged = mergeItemCollection(item.kind, base ? JSON.parse(base.text) : ABSENT, item.data, local);
+        const saved = base ? JSON.parse(base.text) : ABSENT;
+        merged = mergeItemCollection(item.kind, saved, item.data, local, undefined, lost);
         if (merged) merged = structuredClone(merged);
     } catch {
         return false;
@@ -5113,8 +5142,10 @@ async function recoverConflictedWork(
             continue;
         }
         const abandoned = captureRecordConflict(key, op, item.revision === null);
+        const doubt = inDoubt.get(key);
+        const lost = doubt && lostWrite(doubt, item, () => (notice.owed = true));
         inDoubt.delete(key);
-        if (mergeConcurrentChange(item, key)) {
+        if (mergeConcurrentChange(item, key, lost)) {
             continue;
         }
         if (item.kind === RESOURCE_KIND.characters && item.revision !== null) {

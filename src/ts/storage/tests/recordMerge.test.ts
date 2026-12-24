@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { ABSENT, ENTRY_UNIT, mergeItemCollection, mergeRecordDraft, ORDER_UNIT } from "../recordMerge";
+import { describe, expect, it, vi } from "vitest";
+import {
+    ABSENT,
+    ENTRY_UNIT,
+    lostWrite,
+    mergeItemCollection,
+    mergeRecordDraft,
+    mergeSectionFields,
+    ORDER_UNIT,
+} from "../recordMerge";
 
 describe("collection membership after merging", () => {
     it("refuses disjoint deletions that empty a required collection but permits an optional collection to become empty", () => {
@@ -44,6 +52,55 @@ describe("folder collection merging", () => {
         for (const kind of ["moduleFolders", "personaFolders"] as const) {
             expect(mergeItemCollection(kind, base, moved, renamed)).toBeNull();
         }
+    });
+});
+
+describe("merging after a write whose answer was lost", () => {
+    const at = (seq: number, revision: number) => `00000000-0000-4000-8000-000000000000:${seq}:${revision}`;
+
+    it.each<[string, string | null, string, string, boolean]>([
+        ["one write on, holding something else", at(3, 5), at(3, 6), "theirs", false],
+        ["one write on, holding exactly it", at(3, 5), at(3, 6), "sent", true],
+        ["two writes on", at(3, 5), at(3, 7), "theirs", true],
+        ["another writer created", null, at(3, 1), "theirs", false],
+        ["written again after its creation", null, at(3, 2), "theirs", true],
+        ["another writer created anew", at(3, 5), at(9, 1), "theirs", false],
+    ])("the record %s can hold it or not", (_case, baseRevision, revision, theme, possible) => {
+        const text = JSON.stringify({ theme: "sent" });
+        expect(lostWrite({ text, baseRevision }, { revision, data: { theme } })).toEqual(
+            possible ? { sent: { theme: "sent" }, replaced: undefined } : undefined,
+        );
+    });
+
+    it("keeps coupled fields and a selection that were set back, each as one unit", () => {
+        const base = { font: "old", customFont: "", zoomsize: 100 };
+        const sent = { font: "custom", customFont: "lost", zoomsize: 100 };
+        const theirs = { ...sent, zoomsize: 120 };
+        expect(mergeSectionFields("ui", base, theirs, base, undefined, { sent })).toEqual({ ...base, zoomsize: 120 });
+
+        const list = (selectedId: string, b = "B") => ({
+            items: [
+                { id: "a", name: "A" },
+                { id: "b", name: b },
+            ],
+            selectedId,
+        });
+        expect(
+            mergeItemCollection("translatorPresets", list("a"), list("b", "theirs"), list("a"), undefined, {
+                sent: list("b"),
+            }),
+        ).toEqual(list("a", "theirs"));
+    });
+
+    it("never takes a pair of coupled fields apart: one the other device changed further counts as its own", () => {
+        const base = { font: "old", customFont: "" };
+        const sent = { font: "custom", customFont: "lost" };
+        const replaced = vi.fn();
+        const theirs = { font: "custom", customFont: "theirs" };
+        expect(mergeSectionFields("ui", base, theirs, base, undefined, { sent, replaced })).toEqual(theirs);
+        expect(replaced).toHaveBeenCalled();
+        const typed = { font: "custom", customFont: "typed" };
+        expect(mergeSectionFields("ui", base, theirs, typed, undefined, { sent })).toBeNull();
     });
 });
 

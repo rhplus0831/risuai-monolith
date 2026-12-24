@@ -167,6 +167,10 @@ wrappers.
   `shared/itemFolders.ts` resolves by folder order.
 - Installed plugins merge by name, a row by field and its `realArg` by argument (`mergePlugin`). Repeated names or the
   same argument changed on both sides take the server list.
+- After a lost answer the merge also gets the sent text (`lostWrite`). A unit the server holds exactly as sent is this
+  client's own write, so newer local work stands. Any other unit keeps the saved base, since the write may never have
+  landed; at the first revision after its base it certainly did not. A unit set back here and changed by another writer
+  takes theirs with the reload notice, without a discard.
 - `mergePluginStorage` and `mergePluginNamespace` distinguish whole keys from reserved dictionaries.
   `onPluginStorageDiscarded` reports replaced keys after settlement. `benignChanges` adds local `statics` increments to
   server counts on a best-effort basis.
