@@ -109,9 +109,9 @@ This guide covers per-chat OOC questions, answer paths, partial answers, pruning
   `chatCoordinates` for whole-chat counts after the anchor. Detached preview rows prove only presence. A window missing
   the anchor leaves it unknown. Both cases show `anchorNotLoaded` and no count. Only a complete transcript can prove the
   anchor gone.
-- Clear earlier pins through confirmation and removes just the ids captured by `captureOocRemoval`. Attach answered
-  earlier exchanges to the next question (`attached`). `oocTail` places each once before the exchange citing it and
-  skips earlier unanswered exchanges.
+- Delete and Clear earlier pin through confirmation. Clear earlier removes just the ids captured by `captureOocRemoval`.
+  Attach answered earlier exchanges to the next question (`attached`). `oocTail` places each once before the exchange
+  citing it and skips earlier unanswered exchanges.
 - Enabling chat toggles copies the preset map (`useOwnOocToggles`). If this device has yet to answer for the preset and
   the chat has neither its own map nor forced values, the panel offers the first checkbox whose key or label includes
   OOC. Acceptance writes `"1"` into the preset.

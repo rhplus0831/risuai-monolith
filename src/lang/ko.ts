@@ -62,6 +62,7 @@ export const languageKorean = {
         retry: "재시도",
         copyAnswer: "답변 복사",
         delete: "삭제",
+        deleteConfirm: (question: string) => `“${question}” 문답을 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.`,
         attach: "첨부",
         removeAttachment: (question: string) => `첨부 해제: ${question}`,
         placeholder: "이 채팅에 관해 캐릭터 밖에서 질문해 보세요…",

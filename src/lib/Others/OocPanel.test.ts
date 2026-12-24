@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
     toggleOocAttachment: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").toggleOocAttachment>(),
     captureOocRemoval: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").captureOocRemoval>(),
     clearOocLog: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").clearOocLog>(),
+    deleteOocExchange: vi.fn<typeof import("src/ts/ooc/oocSession.svelte").deleteOocExchange>(),
     pinChat: vi.fn<typeof import("src/ts/storage/chatStore.svelte").pinChat>(),
     chatWindow: vi.fn<typeof import("src/ts/storage/chatStore.svelte").chatWindow>(),
     ensureChatMetaLoaded: vi.fn<typeof import("src/ts/storage/chatStore.svelte").ensureChatMetaLoaded>(),
@@ -51,7 +52,7 @@ vi.mock(
             refreshOoc: mocks.refreshOoc,
             toggleOocAttachment: mocks.toggleOocAttachment,
             stopOoc: vi.fn(),
-            deleteOocExchange: vi.fn(),
+            deleteOocExchange: mocks.deleteOocExchange,
             captureOocRemoval: mocks.captureOocRemoval,
             clearOocLog: mocks.clearOocLog,
             readOocState: () => mocks.fixture!.session,
@@ -129,6 +130,7 @@ beforeEach(() => {
     mocks.refreshOoc.mockResolvedValue({ status: "done" });
     mocks.toggleOocAttachment.mockReturnValue({ status: "done" });
     mocks.clearOocLog.mockResolvedValue({ status: "done" });
+    mocks.deleteOocExchange.mockResolvedValue({ status: "done" });
     mocks.captureOocRemoval.mockImplementation((target) => ({
         ref: { ...target },
         owner: "owner-1",
@@ -713,6 +715,34 @@ it("pins the chat and captures the earlier removal plan before confirmation, rel
     expect(mocks.clearOocLog).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
 });
+
+it.each([{ answer: false }, { answer: true }])(
+    "asks with the start of the question before Delete, with the chat pinned (answer: $answer)",
+    async ({ answer }) => {
+        const release = vi.fn();
+        mocks.pinChat.mockReturnValue(release);
+        let resolveConfirm!: (value: boolean) => void;
+        mocks.alertConfirm.mockReturnValue(new Promise((resolve) => (resolveConfirm = resolve)));
+        render();
+        [...exchange("current-answered").querySelectorAll("button")]
+            .find((node) => node.textContent?.trim() === language.oocPanel.delete)!
+            .click();
+        await tick();
+        expect(mocks.deleteOocExchange).not.toHaveBeenCalled();
+        expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("Does she trust the guide?"),
+        );
+        expect(mocks.pinChat).toHaveBeenCalledExactlyOnceWith(ref);
+        expect(release).not.toHaveBeenCalled();
+
+        // The answer is about the chat the question was asked in, also when another one is open by then.
+        fixture.chat.id = "other";
+        flushSync();
+        resolveConfirm(answer);
+        await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+        expect(mocks.deleteOocExchange.mock.calls).toEqual(answer ? [[ref, "current-answered"]] : []);
+    },
+);
 
 it("hides stale picked chips, disables Clear earlier while oocLog is omitted, and hydrates oocLog before capturing removal ids", async () => {
     fixture.windowOmitted = ["oocLog"];

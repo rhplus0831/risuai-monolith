@@ -195,6 +195,17 @@
         }
     }
 
+    async function deleteExchange(target: ChatRef, id: string, question: string) {
+        const release = pinChat(target);
+        try {
+            if (await alertConfirm(language.oocPanel.deleteConfirm(chipLabel(question)))) {
+                await deleteOocExchange(target, id);
+            }
+        } finally {
+            release();
+        }
+    }
+
     function toggleSettings() {
         const target = ref;
         if (!target || !findChat(target)) return;
@@ -441,7 +452,7 @@
                                         {/if}
                                         <button
                                             class="rounded-md border border-darkborderc px-2 py-1 hover:bg-selected"
-                                            onclick={() => deleteOocExchange(target, exchange.id)}
+                                            onclick={() => deleteExchange(target, exchange.id, exchange.question)}
                                             >{language.oocPanel.delete}</button
                                         >
                                         {#if !segment.current && exchange.answer !== undefined}

@@ -93,6 +93,7 @@ export const languageEnglish = {
         retry: "Retry",
         copyAnswer: "Copy answer",
         delete: "Delete",
+        deleteConfirm: (question: string) => `Delete the exchange “${question}”?\n\nThis cannot be undone.`,
         attach: "Attach",
         removeAttachment: (question: string) => `Remove attachment: ${question}`,
         placeholder: "Ask an out-of-character question about this chat…",
