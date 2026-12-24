@@ -2118,7 +2118,10 @@ export const languageEnglish = {
         invalid: "This draft cannot be applied. Export or discard it.",
         unavailable: "This chat changed or is no longer available. The draft was kept.",
         notSaved: "A conflict blocked these recovered changes. The draft was kept so you can try applying it again.",
+        deletion: "Character deletion",
         applyConfirm: (name: string) => `Apply “${name}” over the current saved version?`,
+        applyDeletionConfirm: (name: string) =>
+            `Delete the character “${name}” and all its chats forever?\n\nNothing goes to the trash. This cannot be undone.`,
         superseded: "Newer edits were saved before this draft applied. Choose Apply again to overwrite them.",
         progressFailed: "Could not save remaining draft changes. The original draft was kept.",
         discardConfirm: (name: string) => `Discard recovery draft “${name}”?\n\nThis cannot be undone.`,

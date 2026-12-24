@@ -2630,7 +2630,10 @@ export const languageKorean = {
         invalid: "이 초안은 적용할 수 없습니다. 내보내거나 버려 주세요.",
         unavailable: "대상 채팅이 변경되었거나 더 이상 없습니다. 초안은 그대로 보관했습니다.",
         notSaved: "충돌로 인해 복구 변경 사항을 반영하지 못했습니다. 초안은 보관했으니 다시 적용해 볼 수 있습니다.",
+        deletion: "캐릭터 삭제",
         applyConfirm: (name: string) => `현재 저장된 내용 위에 “${name}”을(를) 덮어써서 적용할까요?`,
+        applyDeletionConfirm: (name: string) =>
+            `“${name}” 캐릭터와 이 캐릭터의 모든 채팅을 영구 삭제할까요?\n\n휴지통으로 이동하지 않으며, 이 작업은 되돌릴 수 없습니다.`,
         superseded: "이 초안을 적용하기 전에 새 수정 사항이 저장되었습니다. 덮어쓰려면 '적용'을 다시 선택해 주세요.",
         progressFailed: "남은 복구 항목을 저장하지 못했습니다. 원래 초안은 그대로 보관했습니다.",
         discardConfirm: (name: string) => `복구 초안 “${name}”을(를) 버릴까요?\n\n이 작업은 되돌릴 수 없습니다.`,

@@ -80,7 +80,7 @@
         }
     }
 
-    function apply(entry: DraftEntry, name: string) {
+    function apply(entry: DraftEntry, { name, deletion }: ReturnType<typeof recoveryDraftDetails>) {
         void act(async () => {
             if (entry.scope === "composer") {
                 await applyRecoveryDraft(entry);
@@ -90,7 +90,11 @@
             // Checking the earlier save cannot replay its writes. Only fresh writes need confirmation.
             if (
                 !recoveryApplyAttempts.get(entry.id)?.confirm &&
-                !(await alertConfirm(language.recoveryDrafts.applyConfirm(name)))
+                !(await alertConfirm(
+                    deletion
+                        ? language.recoveryDrafts.applyDeletionConfirm(name)
+                        : language.recoveryDrafts.applyConfirm(name),
+                ))
             )
                 return;
             const { skipped, memoryKept, kept, superseded, applied } = await applyRecoveryDraft(entry);
@@ -157,6 +161,9 @@
                 {@const details = recoveryDraftDetails(entry)}
                 <li class="border border-borderc rounded p-3 flex flex-col gap-2">
                     <h3 class="font-semibold">{details.name}</h3>
+                    {#if details.deletion}
+                        <p class="text-xs text-draculared">{language.recoveryDrafts.deletion}</p>
+                    {/if}
                     {#if entry.scope === "composer"}
                         <p class="line-clamp-3 whitespace-pre-wrap">
                             {(entry.value.sent ? entry.value.draft : entry.value.input) || entry.value.files.join(", ")}
@@ -172,7 +179,7 @@
                             <button
                                 class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
                                 disabled={disabled || details.blocked}
-                                onclick={() => apply(entry, details.name)}>{language.apply}</button
+                                onclick={() => apply(entry, details)}>{language.apply}</button
                             >
                         {/if}
                         <button

@@ -1344,6 +1344,40 @@ describe("recovery drafts", () => {
         }
     });
 
+    it("says that a draft deletes a character, and asks about it and its chats before applying", async () => {
+        const saved = h.fake.record("characters", "c")!;
+        const input = (intent: Pick<RecordLayerValues["latest"], "op" | "text">): DraftInput => ({
+            epoch: epoch(),
+            scope: "record",
+            target: "characters\0c",
+            layers: { latest: { ...intent, baseRevision: saved.revision } },
+        });
+        await put(input({ op: "update", text: JSON.stringify(saved.data) }));
+        await render();
+        expect(row().textContent).not.toContain(language.recoveryDrafts.deletion);
+        await drafts.recoveryDrafts.remove(drafts.recoveryDrafts.entries[0].id);
+
+        await put(input({ op: "delete", text: null }));
+        await settle();
+        expect(row().textContent).toContain(language.recoveryDrafts.deletion);
+        const question = language.recoveryDrafts.applyDeletionConfirm(row().querySelector("h3")!.textContent!);
+        for (const wanted of [saved.data.name as string, "chats", "trash"]) expect(question).toContain(wanted);
+        io.confirm.mockResolvedValueOnce(false);
+        button(language.apply, row()).click();
+        await settle();
+        expect(io.confirm).toHaveBeenCalledExactlyOnceWith(question);
+        expect(h.characterStore.findCharacter("c")).toBeDefined();
+
+        const notified = deferred<void>();
+        io.normal.mockImplementationOnce(() => notified.resolve());
+        io.confirm.mockResolvedValueOnce(true);
+        button(language.apply, row()).click();
+        await notified.promise;
+        await settle();
+        expect(h.fake.record("characters", "c")).toBeNull();
+        expect(await journal.listDrafts()).toEqual([]);
+    });
+
     it("keeps a draft whose delete fails: Discard alerts and keeps the row, and an Apply that saved says not to apply it again", async () => {
         const entry = await put(recordInput());
         const removeDraft = vi.spyOn(journal, "removeDraft").mockResolvedValue(false);

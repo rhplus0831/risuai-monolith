@@ -839,11 +839,13 @@ function draftOrder(entry: Extract<DraftEntry, { scope: "order" }>) {
  * Generation blocks character-record writes and edits of an existing source chat, not order
  * drafts or the flush-only destination retry. Other epochs and saved-but-not-removed drafts
  * cannot Apply. Reporting these restrictions leaves drafts available for Export and Discard.
+ * `deletion` marks a draft that Apply turns into the hard delete of a character and its chats.
  */
 export function recoveryDraftDetails(entry: DraftEntry): {
     name: string;
     canApply: boolean;
     blocked: boolean;
+    deletion?: boolean;
     reason?: string;
 } {
     if (entry.scope === "composer") {
@@ -861,6 +863,7 @@ export function recoveryDraftDetails(entry: DraftEntry): {
     }
     let name = entry.target.split("\u0000")[0];
     let reason: string | undefined;
+    let deletion = false;
     try {
         if (entry.scope === "record") {
             const address = recordAddress(entry.target);
@@ -877,8 +880,9 @@ export function recoveryDraftDetails(entry: DraftEntry): {
                     findCharacter(address.id)?.name ||
                     language.unnamedCharacter;
             }
-            const { kind, id } = draftRecord(entry);
+            const { kind, id, text } = draftRecord(entry);
             if (kind === "characters") {
+                deletion = text === null;
                 if (isArchivedGroup(findCharacter(id))) reason = language.recoveryDrafts.missingCharacter;
                 else if (isCharacterGenerating(id)) reason = language.chatGenerating;
             }
@@ -904,7 +908,7 @@ export function recoveryDraftDetails(entry: DraftEntry): {
     }
     reason = recoveryDrafts.appliedReason(entry.id) ?? reason;
     if (entry.epoch !== getResourceEpoch()) reason = language.recoveryDrafts.otherEpoch;
-    return { name, canApply: reason === undefined, blocked: reason === language.chatGenerating, reason };
+    return { name, canApply: reason === undefined, blocked: reason === language.chatGenerating, deletion, reason };
 }
 
 /**

@@ -184,8 +184,8 @@
 
 - `recoveryDrafts` mirrors `listDrafts` and includes page-only displaced composer sends when storage is unavailable. Its
   module header and `remove` comment define filtering, expiry and failed-delete behavior. `recoveryDraftDetails` names
-  drafts and determines Apply availability. Export keeps the draft and reads its original intent even after a partial
-  Apply.
+  drafts, determines Apply availability and marks a character `deletion`, which the row and its Apply question state.
+  Export keeps the draft and reads its original intent even after a partial Apply.
 - [Reload Notice's Review](global-api.md#terminal-and-reload-notices) and Settings → Advanced "Recovered changes"
   (`adv.recoveredChanges`, shown while drafts exist) both call `recoveryDrafts.open`.
 
