@@ -2447,7 +2447,7 @@ export function createGenerationJobs(options: {
                 const rollback = store.prepareRerollRollback(characterId, chatId, job.token);
                 if (rollback) writeAsJob(job, () => ({ chats: [rollback.group] }), [], rollback.rerollAttempt);
             } catch (error) {
-                // A failed transaction leaves the durable journal for recovery on open.
+                // A failed transaction leaves the durable journal, which the chat's next write, job or open settles.
                 logEvent("generation.release", { job: job.id }, error, diagnostics);
             }
         }
@@ -3043,6 +3043,12 @@ export function createGenerationJobs(options: {
         if (revision !== body.context.chatRevision) {
             return { ok: false, status: 409, body: { error: "stale" } };
         }
+        // The job starts on the reply an earlier reroll could not put back. Only a reroll that removes the last
+        // turn is refused, before it takes that reply away unseen.
+        const settled = store.settleRerollAttempt(characterId, chatId);
+        if (settled !== null && body.kind === "reroll" && body.context.rerollMessageId === undefined) {
+            return { ok: false, status: 409, body: { error: "stale" } };
+        }
         // The job runs on its chat's binding or not at all, whatever its kind (a preview too):
         // `targets` below is then the binding. `loadJobScope` checks it again.
         const binding = readChatBindingState(store, kinds, { characterId, chatId }, { owner });
@@ -3098,7 +3104,7 @@ export function createGenerationJobs(options: {
             requestId: body.requestId,
             fingerprint,
             kind: body.kind,
-            context: structuredClone(body.context),
+            context: { ...structuredClone(body.context), chatRevision: settled ?? revision },
             command: body.command ? structuredClone(body.command) : null,
             hooks,
             channelLink: null as unknown as Job["channelLink"],
@@ -3135,7 +3141,8 @@ export function createGenerationJobs(options: {
                 personaId: body.context.personaId ?? "",
             },
             refs: new Map(),
-            sentChat: admitted,
+            // The owner's copy is from before a settled reroll.
+            sentChat: settled === null ? admitted : null,
             sentRecords: new WeakMap(),
             workingChat: admitted,
             generated: new Set(),

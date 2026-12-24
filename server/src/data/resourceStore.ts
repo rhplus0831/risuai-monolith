@@ -129,6 +129,7 @@ import {
     prepareChatOrders,
     STAGED_CHAT_SEQS,
     walkChatSnapshot,
+    writesMessageText,
 } from "./chatStore.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
 import type { ResourceKind, ResourceKindRegistry } from "./kinds.ts";
@@ -2021,6 +2022,31 @@ export function createResourceStore(options: {
         }
     }
 
+    /**
+     * Settles the chat's unsettled reroll, if any, as a write of its own, and returns the chat's new revision.
+     * A failure leaves the attempt in the journal for the chat's next write or the next open.
+     */
+    function settleReroll(characterId: string, chatId: string): string | null {
+        if (chatTables.unsettledReroll(characterId, chatId) === null) {
+            return null;
+        }
+        try {
+            return publishing(() =>
+                atomically(() => {
+                    const change = chatTables.settleReroll(characterId, chatId);
+                    if (change) {
+                        recordChat(change);
+                        countWrite();
+                    }
+                    return change?.revision ?? null;
+                }),
+            );
+        } catch (error) {
+            console.warn(`[reroll] chat ${chatId} keeps its unfinished reroll:`, error);
+            return null;
+        }
+    }
+
     function assertNotInTransaction() {
         if (transactionState) {
             throw new Error("Nested resource transactions are not supported");
@@ -2453,6 +2479,22 @@ export function createResourceStore(options: {
             }
         }
 
+        // A reroll without its closing write is settled by the chat's next write, which then meets it as another
+        // writer's change. Text for the unfinished reply itself expects that reply as it is, so it goes first.
+        const writtenOver: typeof chatGroups = [];
+        for (const group of chatGroups) {
+            const messageId = chatTables.unsettledReroll(group.characterId, group.chatId);
+            if (messageId === null) continue;
+            const removed = group.ops.some((op) => op.op === "remove" && op.ids.includes(messageId));
+            if (!removed && writesMessageText(group, messageId)) {
+                writtenOver.push(group);
+                continue;
+            }
+            settleReroll(group.characterId, group.chatId);
+            // Its writer has not seen the reply come back: refused once instead of removing it unseen.
+            group.needsCurrent ||= removed;
+        }
+
         beginTransaction();
         let committed = false;
         let checkpointWrites = 0;
@@ -2661,6 +2703,9 @@ export function createResourceStore(options: {
             writeCount += writtenCount;
             if (written && chatOutcome.changes) {
                 written.chats = chatOutcome.changes;
+            }
+            for (const { characterId, chatId } of writtenOver) {
+                settleReroll(characterId, chatId);
             }
             return applied;
         } finally {
@@ -4749,6 +4794,15 @@ export function createResourceStore(options: {
         prepareRerollRollback(characterId: string, chatId: string, token: string) {
             assertOpen();
             return chatTables.prepareRerollRollback(characterId, chatId, token);
+        },
+
+        /**
+         * Settles a reroll that ended without its closing write, before a new job reads the chat. Returns the
+         * chat's new revision, or null when there was nothing to settle.
+         */
+        settleRerollAttempt(characterId: string, chatId: string): string | null {
+            assertWritable();
+            return settleReroll(characterId, chatId);
         },
 
         /** Drop process-local provenance when a job's token ends without a final write. */

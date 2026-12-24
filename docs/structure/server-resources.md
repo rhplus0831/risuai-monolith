@@ -281,8 +281,12 @@ refuse version 4.
   belong to one chat incarnation. All survive restart and clear on whole-store replacement, as does
   `pendingPluginStorageDeletion` ([plugin uninstall](#plugin-uninstall-store-side)).
 - `chatRerollAttempts` holds the previous reply and attempt-owned variables, bounded by `MAX_REROLL_ROLLBACK_BYTES` and
-  `MAX_REROLL_ROLLBACK_TOTAL_BYTES`. No job survives restart. Before rebuilding summaries, `openChatSchema` restores
-  matching unfinished attempts and clears the journal. `walkChatSnapshot` applies recovery before install.
+  `MAX_REROLL_ROLLBACK_TOTAL_BYTES`. `settleRerollAttempt` restores the reply and each variable that still holds what
+  the attempt left, then clears the row. It runs before the next write or job of a chat whose job ended without a final
+  write, and in `openChatSchema` before summaries are rebuilt. `walkChatSnapshot` applies the same before install.
+- A journal row whose original has no room among the candidates stays, without its variables, and a restore drops it. A
+  row that cannot be read never stops the open. It is deleted unless its reply is unfinished, and a restore refuses a
+  malformed payload.
 - [Checkpoint](#checkpoint-tables) and [memory](structured-memory/store.md#memory-tables) tables are optional groups in
   snapshots.
 

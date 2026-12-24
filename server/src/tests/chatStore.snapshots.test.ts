@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
+import type { Message } from "../../../shared/database.ts";
 import { MAX_FEED_PATCH_BYTES } from "../../../shared/resources.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
 import { CHAT_TABLES_SQL, MAX_GENERATION_HISTORY } from "../data/chatStore.ts";
@@ -632,7 +633,7 @@ describe("snapshots", () => {
         expect(CHAT_TABLES_SQL).toContain("CREATE TABLE chatOrders");
     });
 
-    it("accepts snapshots without chatRerollAttempts, ignores settled attempts, and refuses malformed journals", async () => {
+    it("accepts snapshots without chatRerollAttempts, adds the original of a written-over attempt, and refuses malformed journals", async () => {
         const dir = tempDir();
         const store = fileStore(dir);
         populate(store);
@@ -648,7 +649,8 @@ describe("snapshots", () => {
             ["$scene", { before: "earlier", last: "job" }],
         ]);
         const revision = counter(chat(store, "k")!.revision);
-        // An open reply with a different generation and a final reply from this generation both survive.
+        // An open reply with a different generation and a final reply from this generation both survive. The journal
+        // does not say what its job left in the variable, so that stays too.
         for (const [generationId, final] of [
             ["wrong-gen", 0],
             ["ga2", 1],
@@ -662,15 +664,33 @@ describe("snapshots", () => {
             const restored = readSnapshot(stale, kinds);
             const reply = restored.messages.find((x) => x.id === "a")!;
             const record = restored.chats.find((c) => c.id === "k")!;
+            const { data: text, candidates, selected } = JSON.parse(reply.data) as Message;
             expect(
                 {
-                    text: JSON.parse(reply.data).data,
+                    text,
+                    candidates: candidates?.map((candidate) => candidate.data),
+                    selected,
+                    final: reply.generationFinal,
                     scriptstate: JSON.parse(record.meta).scriptstate,
                     revision: record.revision,
                 },
                 generationId,
-            ).toEqual({ text: "a2", scriptstate: { $scene: "committed" }, revision });
+            ).toEqual({
+                text: "a2",
+                candidates: ["Earlier reply", "a2"],
+                selected: 1,
+                final,
+                scriptstate: { $scene: "committed" },
+                revision: revision + 1,
+            });
         }
+
+        // A written-over reply is accepted without an original that cannot be read.
+        const unreadable = tamper(
+            file,
+            `INSERT INTO chatRerollAttempts VALUES (1, 'a', 'wrong-gen', '${activeAttempt("{")}')`,
+        );
+        expect(readSnapshot(unreadable, kinds).messages).toEqual(readSnapshot(file, kinds).messages);
 
         // Malformed journal tables and rows are rejected with ResourceValidationError before install.
         const rerollCases: [string, string, string][] = [

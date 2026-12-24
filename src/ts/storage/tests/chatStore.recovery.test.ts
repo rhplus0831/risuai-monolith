@@ -1,13 +1,14 @@
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
-import { CHAT_META_LIST_KEYS } from "../../../../shared/chats.ts";
+import { CHAT_META_LIST_KEYS, type ChatOp } from "../../../../shared/chats.ts";
 import type { ChatLoreOverride } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
 import { settleFlush } from "./flushRetry";
 import { setupResourceSyncChatsTests, warnsOnUnload } from "./resourceSyncChatsHarness";
 import { setupChatStoreTests, boot, clone, ids, m, texts, type ServerHolder } from "./chatStoreHarness";
+import { StoreBackedServer } from "./storeBackedServer";
 
 // The chat mutation module (`chatStore.svelte.ts`) on a fresh module graph per test, against the real
 // server store in memory. Covers conflict recovery, three-way result installation, and save work
@@ -310,6 +311,60 @@ describe("conflict recovery", () => {
         expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["k", "local", "r"]);
         expect(character().chats.map((entry: any) => entry.id)).toEqual(["k", "local"]);
         expectNoChatWork(chat);
+    });
+});
+
+describe("a reply that a failed reroll left empty", () => {
+    const candidates = [
+        { id: "first", data: "First" },
+        { id: "second", data: "C" },
+    ];
+    /** Its job could store neither a new reply nor the old one, and the tab has read the chat since. */
+    async function failedReroll() {
+        const booted = await boot(await StoreBackedServer.create({ lock: true }));
+        const { server, chat } = booted;
+        const write = (ops: ChatOp[], options?: { jobToken: string }) => {
+            const baseRevision = server.chat("c", "k")!.revision;
+            server.store.applyChanges({ chats: [{ characterId: "c", chatId: "k", baseRevision, ops }] }, options);
+        };
+        const { data } = server.chat("c", "k")!;
+        const message = [...data.message.slice(0, -1), { ...data.message.at(-1)!, candidates, selected: 1 }];
+        write([{ op: "replace", chat: { ...data, message } }]);
+        const attempt = { characterId: "c", chatId: "k", messageId: "c", generationId: "g" };
+        server.lock!.addToken("job");
+        server.lock!.acquire(attempt, { jobId: "J", generationId: "g", token: "job" });
+        const begin = { jobToken: "job", rerollAttempt: { ...attempt, action: "begin" } };
+        write([{ op: "begin", id: "c", generationId: "g" }], begin);
+        write([{ op: "setText", id: "c", text: "", generation: { id: "g", seq: 1 } }], { jobToken: "job" });
+        server.lock!.endJob("job");
+        chat.acceptRemoteChat(server.chat("c", "k")!);
+        expect(texts(chat.findChat(booted.ref))).toEqual(["A", "B", ""]);
+        return booted;
+    }
+    const opNames = ({ groups }: { groups: readonly { ops: readonly ChatOp[] }[] }) =>
+        groups.map(({ ops }) => ops.map(({ op }) => op));
+
+    it("keeps the text typed over it when another candidate is chosen before that was saved", async () => {
+        const { server, chat, ref, commit } = await failedReroll();
+        chat.setMessageText(ref, "c", "My own words");
+        chat.selectCandidate(ref, "c", "first");
+        expect(opNames(commit().work)).toEqual([["setText", "selectCandidate"]]);
+        expect(server.chat("c", "k")!.data.message.at(-1)).toMatchObject({
+            data: "First",
+            candidates: [...candidates, { data: "My own words" }],
+            selected: 0,
+        });
+    });
+
+    it("is shown with its original again instead of being deleted, even right after an edit", async () => {
+        const { server, chat, ref, take, recover } = await failedReroll();
+        chat.setMessageText(ref, "c", "x");
+        chat.removeMessagesUnasked(ref, ["c"]);
+        const work = take();
+        expect(opNames(work)).toEqual([["setText", "remove"]]);
+        expect(recover(work).conflicts).toHaveLength(1);
+        expect(server.texts("c", "k")).toEqual(["A", "B", "C"]);
+        expect(texts(chat.findChat(ref))).toEqual(["A", "B", "C"]);
     });
 });
 

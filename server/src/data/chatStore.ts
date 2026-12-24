@@ -1,11 +1,14 @@
 import { chatMemorySummary } from "../../../shared/chatMemory.ts";
 import { chatMemosError } from "../../../shared/chatMemos.ts";
 import {
+    candidateOf,
     isRerollCarrier,
     selectCandidateChange,
     normalizeCandidateFields,
+    trimCandidates,
     withoutCandidateCheckpoints,
 } from "../../../shared/rerollCandidates.ts";
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type {
     ChatOp,
@@ -1589,6 +1592,16 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
     return { chat, messages };
 }
 
+/** Whether a group writes the text of message `id` by id. */
+export function writesMessageText(group: PreparedChatGroup, id: string): boolean {
+    return group.ops.some(
+        (op) =>
+            (op.op === "setMessage" && op.message.id === id) ||
+            ((op.op === "setText" || op.op === "patchText") && op.id === id) ||
+            (op.op === "patchMessage" && op.id === id && Object.hasOwn(op.set, "data")),
+    );
+}
+
 /**
  * The chat schema past the tables `initialize` creates, in its own transaction, before any statement
  * of `createChatTables` is prepared: creates `chatGroups`, `chatSummaries`, the memory and rebuild tables
@@ -1599,8 +1612,7 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
  * projections. `BEGIN IMMEDIATE` keeps the column checks with their `ALTER`s so a second start finds
  * the columns already present. When the live citation relation was absent, both relations are backfilled from
  * stored event texts in this transaction, skipping text SQLite cannot parse. Before rebuilding summaries,
- * recovers each matching unfinished reroll from `chatRerollAttempts`, rewriting the message row,
- * restoring owned variables in `chatMetadata.meta` and advancing the chat revision. Clears the journal.
+ * settles each reroll left in `chatRerollAttempts` (`settleRerollAttempt`).
  * Rebuilds every chat's projection when the `meta` table's `summaryProjectionVersion` is missing
  * or differs from `SUMMARY_PROJECTION_VERSION`. Otherwise only missing or stale rows need rebuilding.
  * An open with nothing to create, migrate, recover or rebuild writes nothing.
@@ -1635,36 +1647,10 @@ export function openChatSchema(db: DatabaseSync, schemaVersion: number): void {
         generationId TEXT NOT NULL,
         payload TEXT NOT NULL
     ) STRICT`);
-    // No job survives opening the database. Restore its complete reply and owned variables
-    // in this transaction, before projections and readers can observe the interrupted attempt.
-    const interrupted = db.prepare("SELECT * FROM chatRerollAttempts").all() as {
-        chatSeq: number;
-        messageId: string;
-        generationId: string;
-        payload: string;
-    }[];
-    for (const attempt of interrupted) {
-        const row = db
-            .prepare("SELECT data, generationId, generationFinal FROM messages WHERE chatSeq = ? AND id = ?")
-            .get(attempt.chatSeq, attempt.messageId) as
-            { data: string; generationId: string | null; generationFinal: number | null } | undefined;
-        const chat = db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?").get(attempt.chatSeq) as
-            { meta: string } | undefined;
-        if (!chat) throw new Error(`Stored chat ${attempt.chatSeq} has missing metadata for reroll recovery`);
-        if (row && row.generationId === attempt.generationId && row.generationFinal !== 1) {
-            const saved = JSON.parse(attempt.payload) as DurableRerollAttempt;
-            const meta = JSON.parse(chat.meta);
-            restoreAttemptVariables(meta, saved.entries);
-            db.prepare("UPDATE messages SET data = ?, generationFinal = 1 WHERE chatSeq = ? AND id = ?").run(
-                withCandidateRevision(saved.message, row.data),
-                attempt.chatSeq,
-                attempt.messageId,
-            );
-            db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?").run(serialize(meta).text, attempt.chatSeq);
-            db.prepare("UPDATE chats SET revision = revision + 1 WHERE seq = ?").run(attempt.chatSeq);
-        }
-        db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?").run(attempt.chatSeq);
-    }
+    // No job survives opening the database. Settle its attempt in this transaction, before
+    // projections and readers can observe the interrupted one.
+    const interrupted = db.prepare("SELECT * FROM chatRerollAttempts").all() as StoredRerollAttempt[];
+    for (const attempt of interrupted) settleRerollAttempt(db, attempt);
     if (!hadEventSources) {
         for (const { events, sources } of MEMORY_EVENT_SOURCE_TABLES) {
             db.exec(`
@@ -1741,19 +1727,36 @@ export type RerollAttemptWrite = {
     generationId: string;
     action: "begin" | "rollback";
 };
-type AttemptEntry = { before: unknown; foreign?: { value: unknown }; last: "job" | "foreign" };
+/** `left` is the value the job wrote last; a journal of an older server does not name it. */
+type AttemptEntry = {
+    before: unknown;
+    left?: { value: unknown };
+    foreign?: { value: unknown };
+    last: "job" | "foreign";
+};
 type DurableRerollAttempt = { message: string; entries: [string, AttemptEntry][] };
+type StoredRerollAttempt = { chatSeq: number; messageId: string; generationId: string; payload: string };
 type RerollAttempt = Omit<RerollAttemptWrite, "action"> & {
     token: string;
     message: string;
     entries: Map<string, AttemptEntry>;
 };
 
-function restoreAttemptVariables(meta: Record<string, unknown>, entries: Iterable<[string, AttemptEntry]>): void {
+/**
+ * Restores the variables that still hold what the attempt left: once its job is over, a later write is not
+ * recorded as foreign. A journal that does not name that value is trusted only while its reply is `unfinished`.
+ */
+function restoreAttemptVariables(
+    meta: Record<string, unknown>,
+    entries: Iterable<[string, AttemptEntry]>,
+    unfinished = true,
+): void {
     const variables = { ...(isPlainObject(meta.scriptstate) ? meta.scriptstate : {}) };
     let changed = false;
     for (const [key, entry] of entries) {
         if (entry.last === "foreign") continue;
+        const current = Object.hasOwn(variables, key) ? variables[key] : undefined;
+        if (entry.left ? !sameJson(current, entry.left.value) : !unfinished) continue;
         const value = entry.foreign ? entry.foreign.value : entry.before;
         if (value === undefined) delete variables[key];
         else Object.defineProperty(variables, key, { value, enumerable: true, configurable: true, writable: true });
@@ -1793,13 +1796,15 @@ function parseDurableRerollAttempt(raw: string, where: string): DurableRerollAtt
         const entry = item[1];
         if (
             (entry.last !== "job" && entry.last !== "foreign") ||
-            !Object.keys(entry).every((key) => key === "before" || key === "foreign" || key === "last")
+            !Object.keys(entry).every((key) => ["before", "left", "foreign", "last"].includes(key))
         ) {
             throw new ResourceValidationError(`${where}: invalid payload`);
         }
         if (
-            entry.foreign !== undefined &&
-            (!isPlainObject(entry.foreign) || !Object.keys(entry.foreign).every((key) => key === "value"))
+            [entry.left, entry.foreign].some(
+                (side) =>
+                    side !== undefined && (!isPlainObject(side) || !Object.keys(side).every((key) => key === "value")),
+            )
         ) {
             throw new ResourceValidationError(`${where}: invalid payload`);
         }
@@ -1826,6 +1831,96 @@ function hasCandidateCheckpoints(message: Message): boolean {
         message.scriptstateCheckpoint !== undefined ||
         !!message.candidates?.some((candidate) => candidate.scriptstateAfter !== undefined)
     );
+}
+
+/**
+ * A reply that was written over while its reroll was unfinished, with the original among its candidates. Null when
+ * the size limit has no room for both texts.
+ */
+function withOriginalCandidate(stored: string, original: string): string | null {
+    const message = readMessage(stored);
+    const reply = readMessage(original);
+    // The variables go back to the ones the original left, so its checkpoint holds for the new text too.
+    if (reply.scriptstateCheckpoint && message.scriptstateCheckpoint?.after === undefined)
+        message.scriptstateCheckpoint = reply.scriptstateCheckpoint;
+    const newId = () => randomUUID().replaceAll("-", "");
+    const kept = candidateOf(reply, reply.candidates?.[reply.selected ?? 0]?.id ?? newId());
+    const active = message.candidates?.[message.selected ?? 0];
+    const slot = message.candidates?.find((entry) => entry.id === kept.id);
+    // The new text took the original's slot. Choosing another candidate since has left it there.
+    const written =
+        active === slot
+            ? candidateOf(message, newId())
+            : slot?.data && slot.data !== kept.data
+              ? { scriptstateAfter: kept.scriptstateAfter, ...slot, id: newId() }
+              : undefined;
+    // Behind the older ones, which the count limit drops first.
+    const candidates = (message.candidates ?? []).filter((entry) => entry !== slot).concat(kept, written ?? []);
+    const selected = candidates.indexOf(active === slot ? written! : active!);
+    const merged = { ...message, candidates, selected };
+    // The copies of the variables give way before either text does.
+    for (const row of [merged, withoutCandidateCheckpoints(merged)]) {
+        const result = normalizeCandidateFields(trimCandidates(row, () => {}, kept.id));
+        const ids = result.candidates?.map((entry) => entry.id);
+        if (ids?.includes(kept.id) && (!written || ids.includes(written.id))) return serialize(result).text;
+    }
+    return null;
+}
+
+/**
+ * Settles a reroll that ended without its closing write, in the caller's transaction, and clears its journal row.
+ * The original comes back in place of the unfinished reply, or among its candidates when something else was
+ * written there since; the attempt's variables go back with it (`restoreAttemptVariables`). An original without
+ * room stays in the journal, but the variables go back at once, before a later message sets the same ones. A row
+ * that cannot be read must not keep the store from opening. It is deleted, unless the reply is unfinished and its
+ * original may still be in there. Returns whether the chat changed.
+ */
+function settleRerollAttempt(db: DatabaseSync, attempt: StoredRerollAttempt): boolean {
+    const { chatSeq, messageId } = attempt;
+    const row = db
+        .prepare("SELECT data, generationId, generationFinal FROM messages WHERE chatSeq = ? AND id = ?")
+        .get(chatSeq, messageId) as
+        { data: string; generationId: string | null; generationFinal: number | null } | undefined;
+    const chat = db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?").get(chatSeq) as
+        { meta: string } | undefined;
+    if (!chat) throw new Error(`Stored chat ${chatSeq} has missing metadata for reroll recovery`);
+    const clear = db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?");
+    if (!row) {
+        clear.run(chatSeq);
+        return false;
+    }
+    const unfinished = row.generationId === attempt.generationId && row.generationFinal !== 1;
+    const meta = JSON.parse(chat.meta);
+    let saved: DurableRerollAttempt;
+    let data: string | null;
+    let metaText: string;
+    try {
+        saved = parseDurableRerollAttempt(attempt.payload, "reroll attempt");
+        if (normalizeMessage(JSON.parse(saved.message)).chatId !== messageId) {
+            throw new ResourceValidationError("reroll attempt: message.chatId must equal the row id");
+        }
+        const text = unfinished ? saved.message : withOriginalCandidate(row.data, saved.message);
+        if (text === null && saved.entries.length === 0) return false;
+        data = text === null ? null : withCandidateRevision(text, row.data);
+        restoreAttemptVariables(meta, saved.entries, unfinished);
+        metaText = serialize(meta).text;
+    } catch (error) {
+        console.warn(`[reroll] the saved reply of chat ${chatSeq} cannot be read:`, error);
+        if (!unfinished) clear.run(chatSeq);
+        return false;
+    }
+    if (data === null) {
+        const waiting: DurableRerollAttempt = { message: saved.message, entries: [] };
+        db.prepare("UPDATE chatRerollAttempts SET payload = ? WHERE chatSeq = ?").run(JSON.stringify(waiting), chatSeq);
+    } else {
+        db.prepare(
+            `UPDATE messages SET data = ?${unfinished ? ", generationFinal = 1" : ""} WHERE chatSeq = ? AND id = ?`,
+        ).run(data, chatSeq, messageId);
+        clear.run(chatSeq);
+    }
+    db.prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?").run(metaText, chatSeq);
+    db.prepare("UPDATE chats SET revision = revision + 1 WHERE seq = ?").run(chatSeq);
+    return true;
 }
 
 /** The counter is assigned after admission. Writers can neither reset it nor choose its next value. */
@@ -1928,8 +2023,10 @@ export function createChatTables(
             entry.last = last;
             changed = true;
         }
-        if (!own && (!entry.foreign || !sameJson(entry.foreign.value, after))) {
-            entry.foreign = { value: after };
+        const side = own ? "left" : "foreign";
+        const recorded = entry[side];
+        if (!recorded || !sameJson(recorded.value, after)) {
+            entry[side] = { value: after };
             changed = true;
         }
         return changed;
@@ -2280,7 +2377,8 @@ export function createChatTables(
     const fieldBytes = db.prepare(
         "SELECT COALESCE(octet_length(json_quote(json_extract(meta, ?))), 0) AS bytes FROM chatMetadata WHERE chatSeq = ?",
     );
-    const hasRerollAttempt = db.prepare("SELECT 1 FROM chatRerollAttempts WHERE chatSeq = ?");
+    const hasRerollAttempt = db.prepare("SELECT messageId FROM chatRerollAttempts WHERE chatSeq = ?");
+    const selectRerollAttempt = db.prepare("SELECT * FROM chatRerollAttempts WHERE chatSeq = ?");
     const deleteRerollAttempt = db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?");
     const otherRerollBytes = db.prepare(
         "SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM chatRerollAttempts WHERE chatSeq != ?",
@@ -4250,6 +4348,26 @@ export function createChatTables(
                 rerollAttempt: { characterId, chatId, messageId, generationId, action: "rollback" },
             };
         },
+        /**
+         * The reply of a reroll that ended without its closing write, whose original only the journal holds.
+         * Null when the chat has none or is in the trash, and while a job owns the attempt or the reply.
+         */
+        unsettledReroll(characterId: string, chatId: string): string | null {
+            const chat = selectChatRevision.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat || chat.trashedAt !== null) return null;
+            const attempt = hasRerollAttempt.get(chat.seq) as { messageId: string } | undefined;
+            if (!attempt || liveAttempt(characterId, chatId)) return null;
+            return guard?.holder(characterId, chatId, attempt.messageId) ? null : attempt.messageId;
+        },
+        /** Settles it (`settleRerollAttempt`). Returns the chat's feed ref, or null when the chat did not change. */
+        settleReroll(characterId: string, chatId: string): LiveChatChange | null {
+            const { seq, revision, trashedAt } = selectChatRevision.get(characterId, chatId) as ChatRow;
+            if (!settleRerollAttempt(db, selectRerollAttempt.get(seq) as StoredRerollAttempt)) return null;
+            const next = nextRevision(revision, 1);
+            advanceSummary.run(next, seq, revision);
+            lastMessageHeads.delete(seq);
+            return { characterId, id: chatId, revision: tokens.token(seq, next), trashedAt };
+        },
         dropRerollAttempts(token?: string) {
             const map = stagedAttempts ?? attempts;
             for (const [key, attempt] of map) if (token === undefined || attempt.token === token) map.delete(key);
@@ -5056,8 +5174,8 @@ export function messageSearchSnippet(
  * belongs to a chat, has a unique id equal to its JSON `chatId`, a distinct integer position, a
  * valid message, and a well-formed fence; every character has exactly one order with a positive
  * unique `seq`, and each order is a duplicate-free permutation of that character's chats. When a
- * snapshot holds `chatRerollAttempts`, each unfinished attempt is validated and applied to its chat's
- * variables and interrupted message so restored chats start settled with an empty attempt table. Each row
+ * snapshot holds `chatRerollAttempts`, each attempt is validated and settled as `settleRerollAttempt` does, so
+ * restored chats start with an empty attempt table (an original without room is not restored). Each row
  * goes to `sink` once it passed, chats by seq, messages by chat and position, orders by seq. Throws
  * `ResourceValidationError`. Returns each chat's id by its seq, for the checkpoint and memory tables.
  *
@@ -5119,7 +5237,7 @@ export function walkChatSnapshot(
         rerollAttempts.size > 0
             ? source.prepare("SELECT generationId, generationFinal FROM messages WHERE chatSeq = ? AND id = ?")
             : undefined;
-    const activeRecoveries = new Map<number, { messageId: string; where: string }>();
+    const activeRecoveries = new Map<number, { messageId: string; where: string; unfinished: boolean }>();
 
     const chatKeys = new Set<string>();
     const chatIds = new Map<number, string>();
@@ -5179,12 +5297,13 @@ export function walkChatSnapshot(
                 throw new ResourceValidationError(`${attempt.where}: invalid metadata`);
             }
             const saved = parseDurableRerollAttempt(rawPayload.payload, attempt.where);
-            if (target && target.generationId === attempt.generationId && target.generationFinal === 0) {
+            if (target) {
+                const unfinished = target.generationId === attempt.generationId && target.generationFinal === 0;
                 if (isPlainObject(parsed)) {
-                    restoreAttemptVariables(parsed, saved.entries);
+                    restoreAttemptVariables(parsed, saved.entries, unfinished);
                 }
                 revision = nextRevision(revision, 1);
-                activeRecoveries.set(row.seq, { messageId: attempt.messageId, where: attempt.where });
+                activeRecoveries.set(row.seq, { messageId: attempt.messageId, where: attempt.where, unfinished });
             }
         }
         let meta: { text: string; stored: unknown };
@@ -5318,12 +5437,19 @@ export function walkChatSnapshot(
                 if (restored.chatId !== row.id) {
                     throw new ResourceValidationError("message.chatId must equal the row id");
                 }
-                data = withCandidateRevision(serialize(restored).text, data);
-                generationFinal = 1;
+                const { text } = serialize(restored);
+                if (recovery.unfinished) {
+                    data = withCandidateRevision(text, data);
+                    generationFinal = 1;
+                } else {
+                    data = withCandidateRevision(withOriginalCandidate(data, text) ?? data, data);
+                }
             } catch (error) {
-                throw new ResourceValidationError(
-                    `${recovery.where}: ${error instanceof ResourceValidationError ? error.message : "message is not JSON"}`,
-                );
+                // Without its original, a reply written over since is still the chat's own.
+                if (recovery.unfinished)
+                    throw new ResourceValidationError(
+                        `${recovery.where}: ${error instanceof ResourceValidationError ? error.message : "message is not JSON"}`,
+                    );
             }
         }
         sink.message({
