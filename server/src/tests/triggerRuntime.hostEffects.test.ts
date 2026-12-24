@@ -238,6 +238,104 @@ describe("texts a person edits while a trigger waits", () => {
     });
 });
 
+describe("an index without a number", () => {
+    const entry = (key: string): loreBook => ({
+        key,
+        comment: key,
+        content: `content-${key}`,
+        mode: "normal",
+        insertorder: 100,
+        alwaysActive: false,
+        secondkey: "",
+        selective: false,
+    });
+    /** Looks for a number in a text without one, which leaves `idx` blank. */
+    const extract = out("v2ExtractRegex", "idx", {
+        ...v("no number here"),
+        regex: "\\d+",
+        regexType: "value",
+        flags: "",
+        flagsType: "value",
+        result: "$&",
+        resultType: "value",
+    });
+    const slots = Object.fromEntries(
+        ["name", "key", "content", "insertOrder"].flatMap((name) => [
+            [name, "7"],
+            [`${name}Type`, "value"],
+        ]),
+    );
+
+    it.each([
+        ["v2ModifyChat", "index", v("rewritten")],
+        ["v2CutChat", "start", { end: "1", endType: "value" }],
+        ["v2CutChat", "end", { start: "0", startType: "value" }],
+        ["v2ModifyLorebookByIndex", "index", slots],
+        ["v2DeleteLorebookByIndex", "index", {}],
+        ["v2SetLorebookActivation", "index", { value: true }],
+        ["v2SetLorebookAlwaysActive", "index", { value: true }],
+        ["v2SetArrayVar", "index", { var: "list", ...v("c") }],
+        ["v2SpliceArrayVar", "start", { var: "list", item: "c", itemType: "value" }],
+        ["v2RemoveIndexFromArrayVar", "index", { var: "list" }],
+    ])("%s changes nothing at a blank variable or macro as its %s", async (type, field, fields) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        for (const [from, text] of Object.entries({ var: "idx", value: "{{getvar::idx}}" })) {
+            const globalLore = [entry("first"), entry("second")];
+            const h = harness({
+                char: { globalLore },
+                chat: { scriptstate: { $list: '["a","b"]' } },
+                triggers: [trig([extract, ef(type, { ...fields, [field]: text, [`${field}Type`]: from })])],
+            });
+            const result = await h.run();
+            expect(texts(result?.chat), from).toEqual(["char:greeting", "user:hi there"]);
+            expect(h.stored.globalLore, from).toEqual(globalLore);
+            expect(result?.chat.scriptstate, from).toEqual({ $list: '["a","b"]', $idx: "" });
+        }
+        expect(warn).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+        ["v2SetRequestState", "rewritten"],
+        ["v2SetRequestStateRole", "system"],
+    ])("%s keeps the request and the trigger's other edits", async (type, value) => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const h = harness({
+            triggers: [
+                trig(
+                    [
+                        extract,
+                        ef("v2SetRequestState", { index: "1", indexType: "value", ...v("edited") }),
+                        ef(type, { index: "idx", indexType: "var", ...v(value) }),
+                    ],
+                    { type: "request" },
+                ),
+            ],
+        });
+        const messages = ["first", "second"].map((content) => ({ role: "user", content }));
+        const result = await h.run("request", { displayMode: true, displayData: JSON.stringify(messages) });
+        expect(JSON.parse(result?.displayData as string)).toEqual([messages[0], { role: "user", content: "edited" }]);
+    });
+
+    it("still means the first entry when the field was left blank, and to an effect that only reads", async () => {
+        const h = harness({
+            char: { globalLore: [entry("first"), entry("second")] },
+            triggers: [
+                trig([
+                    extract,
+                    out("v2GetMessageAtIndex", "message", { index: "idx", indexType: "var" }),
+                    out("v2GetLorebookByIndex", "lore", { index: "idx", indexType: "var" }),
+                    ef("v2ModifyChat", { index: "", indexType: "value", ...v("edited") }),
+                    ef("v2DeleteLorebookByIndex", { index: "", indexType: "value" }),
+                ]),
+            ],
+        });
+        const result = await h.run();
+        expect(result?.chat.scriptstate).toMatchObject({ $message: "greeting", $lore: "content-first" });
+        expect(texts(result?.chat)).toEqual(["char:edited", "user:hi there"]);
+        expect(h.stored.globalLore.map((lore) => lore.key)).toEqual(["second"]);
+    });
+});
+
 describe("chat, character, persona, and UI effects", () => {
     it("edits the working copy: cut, modify, impersonate, and the message reads", async () => {
         const h = harness({

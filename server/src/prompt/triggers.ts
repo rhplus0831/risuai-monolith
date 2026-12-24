@@ -780,6 +780,19 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         const operand = (type: string | undefined, text: string) =>
             type === "value" ? parse(text) : getVar(parse(text));
 
+        /**
+         * The index an effect writes or deletes at, null to skip it: `Number` reads the blank text a variable or macro
+         * gives as 0, the first entry. A field left blank in the editor does mean 0.
+         */
+        const writeIndex = (type: string | undefined, text: string): number | null => {
+            const value = operand(type, text);
+            if (String(value).trim() === "" && String(text ?? "").trim() !== "") {
+                console.warn("[Trigger] An index has no number; the effect was skipped");
+                return null;
+            }
+            return Number(value);
+        };
+
         for (const trigger of triggers) {
             const loopCounters: Record<string, number> = {};
 
@@ -1097,12 +1110,9 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         break;
                     }
                     case "v2CutChat": {
-                        let start =
-                            effect.startType === "value"
-                                ? Number(parse(effect.start))
-                                : Number(getVar(parse(effect.start)));
-                        let end =
-                            effect.endType === "value" ? Number(parse(effect.end)) : Number(getVar(parse(effect.end)));
+                        let start = writeIndex(effect.startType, effect.start);
+                        let end = writeIndex(effect.endType, effect.end);
+                        if (start === null || end === null) break;
                         if (isNaN(start)) {
                             start = 0;
                         }
@@ -1114,10 +1124,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         break;
                     }
                     case "v2ModifyChat": {
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
                         const value = operand(effect.valueType, effect.value);
                         if (chat.message[at]) {
                             chat.message[at] = { ...chat.message[at], data: value };
@@ -1298,10 +1306,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     }
                     case "v2SetLorebookActivation": {
                         char.globalLore = char.globalLore ?? [];
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
                         const value = effect.value;
                         if (!Number.isInteger(at) || at < 0 || !char.globalLore[at]) {
                             console.warn("[Trigger] No lorebook entry at this index; the activation was not changed");
@@ -1561,10 +1567,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         try {
                             const varName = parse(effect.var);
                             const arr = JSON.parse(getVar(varName));
-                            const start =
-                                effect.startType === "value"
-                                    ? Number(parse(effect.start))
-                                    : Number(getVar(parse(effect.start)));
+                            const start = writeIndex(effect.startType, effect.start);
+                            if (start === null) break;
                             const value = operand(effect.itemType, effect.item);
                             if (Array.isArray(arr)) checkItems(arr.length + 1);
                             arr.splice(start, 0, value);
@@ -1611,10 +1615,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         try {
                             const varName = parse(effect.var);
                             const arr = JSON.parse(getVar(varName));
-                            const at =
-                                effect.indexType === "value"
-                                    ? Number(parse(effect.index))
-                                    : Number(getVar(parse(effect.index)));
+                            const at = writeIndex(effect.indexType, effect.index);
+                            if (at === null) break;
                             arr.splice(at, 1);
                             setVar(varName, JSON.stringify(arr));
                         } catch (error) {
@@ -1683,10 +1685,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     }
                     case "v2SetArrayVar": {
                         const value = operand(effect.valueType, effect.value);
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
                         if (Number.isNaN(at)) {
                             break;
                         }
@@ -1759,10 +1759,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                             return undefined;
                         }
                         const json = JSON.parse(arg.displayData as string) as OpenAIChat[];
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
                         const value = operand(effect.valueType, effect.value);
                         json[at].content = value;
                         arg.displayData = JSON.stringify(json);
@@ -1786,10 +1784,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                             return undefined;
                         }
                         const json = JSON.parse(arg.displayData as string) as OpenAIChat[];
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
                         const value = operand(effect.valueType, effect.value);
                         if (value === "user" || value === "assistant" || value === "system") {
                             json[at].role = value;
@@ -1922,10 +1918,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     }
                     case "v2ModifyLorebookByIndex": {
                         char.globalLore = char.globalLore ?? [];
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
 
                         if (Number.isNaN(at) || at < 0 || at >= char.globalLore.length || !char.globalLore[at]) {
                             break;
@@ -1954,10 +1948,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     }
                     case "v2DeleteLorebookByIndex": {
                         char.globalLore = char.globalLore ?? [];
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
 
                         if (Number.isNaN(at) || at < 0 || at >= char.globalLore.length || !char.globalLore[at]) {
                             break;
@@ -1973,10 +1965,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     }
                     case "v2SetLorebookAlwaysActive": {
                         char.globalLore = char.globalLore ?? [];
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const at = writeIndex(effect.indexType, effect.index);
+                        if (at === null) break;
 
                         if (Number.isNaN(at) || at < 0 || at >= char.globalLore.length || !char.globalLore[at]) {
                             break;

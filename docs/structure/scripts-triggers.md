@@ -307,8 +307,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `server/src/lua/bindings.ts` for merged reads and chat-local writes.
 - A refused `patchCharacter` warns in `writeCharacter` and `writeLore`. An earlier `applyGlobalLoreChange` conflict on
   the copy, including a duplicate target id, skips the edit silently. `v2SetLorebookActivation` warns on an invalid
-  index, while `v2ModifyLorebookByIndex` and `v2DeleteLorebookByIndex` skip it silently. A character patch refused by
-  the store ends the job through the `LuaJobFatalError` latch.
+  index, while `v2ModifyLorebookByIndex` and `v2DeleteLorebookByIndex` skip it silently. An index that a variable or
+  macro leaves blank makes any effect that writes or deletes at it warn and skip. A field left blank means 0. A
+  character patch refused by the store ends the job through the `LuaJobFatalError` latch.
 
 ## Recipes
 
