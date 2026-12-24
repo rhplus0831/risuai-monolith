@@ -32,7 +32,7 @@ import {
 } from "../../../shared/hypaV3Presets.ts";
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import { interceptionMessages } from "../../../shared/llm/interception.ts";
-import type { LoreActivation, LoreScanned } from "../../../shared/lore/activation.ts";
+import type { LoreActivation, LoreActive, LoreScanned } from "../../../shared/lore/activation.ts";
 import type {
     GenerationErrorCode,
     GenerationStage,
@@ -86,6 +86,7 @@ import {
     loreDynamicKeys,
     loreDynamicSelection,
     type LoreDynamicSelection,
+    type LoreDynamicTaken,
     retainedLoreDynamicItems,
     retainedLoreSourceText,
 } from "./loreDynamicItems.ts";
@@ -1635,7 +1636,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     }
 
     const positionRegex = /{{position::(.+?)}}/g;
-    const replaceposition = (text: string): { text: string; replaced: boolean } => {
+    const replaceposition = (text: string, placed?: LoreActive[]): { text: string; replaced: boolean } => {
         let replaced = false;
         const result = text.replace(positionRegex, (match, p1) => {
             replaced = true;
@@ -1644,31 +1645,46 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             for (const v of lorepmt.actives) {
                 if (v.pos === posMatch) {
                     matchingPrompts.push(v.prompt);
+                    placed?.push(v);
                 }
             }
             return matchingPrompts.join("\n");
         });
         return { text: result, replaced };
     };
-    const resolvePosition = (text: string, maxDepth: number = 5) => {
+    /** `placed` takes each active whose text was put in, once for each place. */
+    const resolvePosition = (text: string, placed?: LoreActive[], maxDepth: number = 5) => {
         let result = text;
         for (let i = 0; i < maxDepth; i++) {
-            const r = replaceposition(result);
+            const r = replaceposition(result, placed);
             result = r.text;
             if (!r.replaced) break;
         }
         result = result.replace(positionRegex, "");
         return result;
     };
+    /** Renders an entry for the lorebook card or the dynamic section, which must know what its macros took. */
+    const renderLore = (text: string): { content: string; taken: LoreDynamicTaken } => {
+        const placed: LoreActive[] = [];
+        let lorebook = false;
+        const content = parse(resolvePosition(text, placed), {
+            chatRef: chatTarget,
+            chara: currentChar,
+            noteLorebook: () => {
+                lorebook = true;
+            },
+        });
+        return { content, taken: { placed, lorebook } };
+    };
 
     // Injected lore is counted with its destination by positionParser in both template passes.
     // Only standalone lore belongs in this bucket; charging injected text here would count it twice.
     const normalActives = lorepmt.actives.filter((v) => v.pos === "" && v.inject === null);
+    const loreTaken: LoreDynamicTaken[] = [];
     for (const lorebook of normalActives) {
-        unformated.lorebook.push({
-            role: lorebook.role,
-            content: parse(resolvePosition(lorebook.prompt), { chatRef: chatTarget, chara: currentChar }),
-        });
+        const { content, taken } = renderLore(lorebook.prompt);
+        unformated.lorebook.push({ role: lorebook.role, content });
+        loreTaken.push(taken);
     }
     /**
      * With `promptSettings.loreCacheMode` in effect: where the card-bound entries go, and their counts
@@ -1765,10 +1781,12 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 selection: loreDynamicSelection({
                     applies: lorePlacement !== null,
                     scanned: lorepmt.scanned,
+                    skipped: lorepmt.skipped,
                     actives: lorepmt.actives,
                     placed: normalActives,
                     rendered: lorePlaced?.full ?? noLore,
                     moved,
+                    taken: loreTaken,
                 }),
             };
         }
@@ -1779,6 +1797,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
      * snapshot's card, by section key. A requested compaction drops them, so it renders none.
      */
     const keptLore = new Map<string, string>();
+    const keptLoreTaken = new Map<string, LoreDynamicTaken>();
     const keptLoreChanged = new Map<string, string>();
     if (dynamicOptions?.committed && !dynamicOptions.compact) {
         const kept = retainedLoreDynamicItems(dynamicOptions.committed, dynamicLoreSelection());
@@ -1787,9 +1806,10 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             for (const item of kept) {
                 const text = retainedLoreSourceText(item, lorepmt.scanned, keys);
                 if (text === undefined) continue;
-                const rendered = parse(resolvePosition(text), { chatRef: chatTarget, chara: currentChar });
-                keptLore.set(item.key, rendered);
-                const trimmed = rendered.trim();
+                const { content, taken } = renderLore(text);
+                keptLore.set(item.key, content);
+                keptLoreTaken.set(item.key, taken);
+                const trimmed = content.trim();
                 if (trimmed !== "" && trimmed !== item.text) {
                     keptLoreChanged.set(item.key, trimmed);
                 }
@@ -2466,6 +2486,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     .filter(({ entry }) => snapshot!.renderedRetained.has(entry))
                     .reduce((sum, { tokens }) => sum + tokens, 0),
                 retained: keptLore,
+                retainedTaken: keptLoreTaken,
                 ...(retainedTokens ? { retainedTokens } : {}),
             },
             ...(dynamicCompact ? { rebuild: "context" } : frontChanged ? { rebuild: "prefixChanged" } : {}),

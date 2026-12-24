@@ -170,15 +170,17 @@ export type LoreBudget = {
  * pass's result as it would have been, and no keep or don't-activate-after-match flag was written.
  *
  * `scanned` lists every entry that reached the decorator parse, once each, in the order activation
- * first examined it. Entries skipped before the parse are not listed: one with an empty key that is
- * not always active, an editor folder marker, and a child link to an entry the chat turns off or to one
- * that is gone.
+ * first examined it. `skipped` lists the ones it passed over before the parse, and is absent without
+ * one: an entry with an empty key that is not always active, an editor folder marker, and a child link
+ * to an entry the chat turns off or to one that is gone. Nothing activates them, but `{{lorebook}}`
+ * shows them.
  */
 export type LoreActivation = {
     actives: LoreActive[];
     matchLog: LoreMatch[];
     budget: LoreBudget;
     scanned: LoreScanned[];
+    skipped?: Omit<LoreScanned, "text">[];
     stopped?: true;
 };
 
@@ -958,10 +960,12 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
         }
     }
 
+    const skipped = fullLore.flatMap((entry, i) => (scannedIndexes.has(i) ? [] : [{ ...entry, list: listOf(i) }]));
     return {
         actives: activesResorted.reverse(),
         matchLog: matchLog,
         budget,
         scanned,
+        ...(skipped.length > 0 ? { skipped } : {}),
     };
 }

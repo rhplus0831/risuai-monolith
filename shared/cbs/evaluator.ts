@@ -77,6 +77,7 @@ export type CbsParseArg = {
     cbsConditions?: CbsConditions;
     /** The chat this parse runs for (default: the selected chat); see `matcherArg.chatRef`. */
     chatRef?: { chaId: string; chatId: string } | null;
+    noteLorebook?: matcherArg["noteLorebook"];
 };
 
 type Evaluator = {
@@ -846,6 +847,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         consistantChar: arg.consistantChar ?? false,
         cbsConditions: arg.cbsConditions ?? {},
         chatRef: arg.chatRef ?? null,
+        noteLorebook: arg.noteLorebook,
         callStack,
         getNested: () => {
             return nested;

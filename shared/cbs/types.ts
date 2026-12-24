@@ -64,6 +64,8 @@ export type matcherArg = {
     triggerId?: string;
     getNested?: () => string[];
     setNestedRoot?: (val: string) => void;
+    /** Called when this parse or one it makes reads `{{lorebook}}`, whose entries the text does not name. */
+    noteLorebook?: () => void;
 };
 
 /**

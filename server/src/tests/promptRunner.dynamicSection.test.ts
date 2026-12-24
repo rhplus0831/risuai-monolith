@@ -94,12 +94,12 @@ const lore = (content: string, key = ""): loreBook => ({
 });
 const LORE = [lore("Harbor"), lore("Cloud", "rain"), lore("Hail", "hail"), lore("Frost", "ice")];
 
-const seed = (chat: Record<string, unknown> = {}, globalLore = LORE) =>
+const seed = (chat: Record<string, unknown> = {}, globalLore = LORE, tokenBudget = 500) =>
     seedCharacter({
         name: "Ada",
         messages: [{ role: "user", chatId: "u", data: "first" }],
         chat,
-        extra: { globalLore, loreSettings: { scanDepth: 1, tokenBudget: 500 }, alternateGreetings: ["Hello again."] },
+        extra: { globalLore, loreSettings: { scanDepth: 1, tokenBudget }, alternateGreetings: ["Hello again."] },
     });
 
 const current = (characterId: string) => runnerStore.readRefs([], { chats: [{ characterId, id: "k" }] }).chats[0].data!;
@@ -485,6 +485,169 @@ describe("lore a person took away", () => {
         expect(sectionIn(joined.messages).slice(0, 1)).toEqual(sectionIn(first.messages));
         expect(sectionIn(joined.messages).at(-1)).toContain("<Update 1>\nUpdated: [Lore (2)]\nFog\n</Update 1>");
         expect(joined.section).toMatchObject({ action: "append", patches: 1 });
+    });
+});
+
+describe("lore a macro puts into another entry", () => {
+    const [HARBOR, , HAIL] = LORE;
+    const named = (id: string, content: string, key = ""): loreBook => ({ ...lore(content, key), id, comment: id });
+    const CLOUD = named("cloud", "Cloud {{position::sky}}", "rain");
+    const SKY = named("sky", "@@position pt_sky\nGale", "wind");
+    const NESTED = { ...SKY, content: "@@position pt_sky\n{{position::deep}}" };
+    const DUST = { ...SKY, content: "@@position pt_sky\nDust" };
+    /** Has no key, so nothing activates it and only a macro shows it. */
+    const NOTE: loreBook = { ...named("note", "Gale"), alwaysActive: false };
+    const FOLDER: loreBook = { ...named("folder", "", "folder-key"), mode: "folder" };
+    const LIST = named("list", "Cloud {{lorebook}}", "rain");
+    /** Shows the lorebook's third entry alone. */
+    const THIRD = named("third", "Cloud {{dictelement::{{arrayelement::{{lorebook}}::2}}::content}}", "rain");
+
+    const erase =
+        (...left: loreBook[]) =>
+        (id: string) =>
+            writeLore(id, left);
+    const turnOff = (entry: loreBook) => async (id: string) =>
+        change(id, { op: "meta", set: { loreOverrides: [{ entry, off: true }] } });
+    const emptyChatLore = async (id: string) => change(id, { op: "meta", set: { localLore: [] } });
+
+    type Row = {
+        how: string;
+        book: loreBook[];
+        withdraw: (id: string) => Promise<void>;
+        /** The chat's own lore. */
+        localLore?: loreBook[];
+        /** What the sends after the first one say, where a keyword stops before the entry goes. */
+        later?: string;
+    };
+    const rows: Row[] = [
+        { how: "a position, deleted", book: [HARBOR, CLOUD, SKY], withdraw: erase(HARBOR, CLOUD) },
+        { how: "a position, switched off in the chat", book: [HARBOR, CLOUD, SKY], withdraw: turnOff(SKY) },
+        {
+            how: "a position inside another, deleted",
+            book: [HARBOR, CLOUD, NESTED, named("deep", "@@position pt_deep\nGale", "wind")],
+            withdraw: erase(HARBOR, CLOUD, NESTED),
+        },
+        {
+            how: "a position whose entry it edited, deleted",
+            book: [HARBOR, CLOUD, DUST, named("gust", "@@inject_lore sky\nGale", "wind")],
+            withdraw: erase(HARBOR, CLOUD, DUST),
+        },
+        {
+            how: "a position, deleted after its own keyword stopped",
+            book: [HARBOR, CLOUD, SKY],
+            later: "rain",
+            withdraw: erase(HARBOR, CLOUD),
+        },
+        {
+            how: "a position, deleted after the other entry's keyword stopped",
+            book: [HARBOR, CLOUD, SKY, HAIL],
+            later: "hail",
+            withdraw: erase(HARBOR, CLOUD, HAIL),
+        },
+        { how: "the lorebook, deleted", book: [HARBOR, LIST, NOTE], withdraw: erase(HARBOR, LIST) },
+        { how: "the lorebook, switched off in the chat", book: [HARBOR, THIRD, NOTE], withdraw: turnOff(NOTE) },
+        {
+            how: "the lorebook, in a folder switched off in the chat",
+            book: [HARBOR, LIST, FOLDER, { ...NOTE, folder: FOLDER.key }],
+            withdraw: turnOff(FOLDER),
+        },
+        {
+            how: "the lorebook, deleted from the chat's own lore",
+            book: [HARBOR, THIRD],
+            localLore: [NOTE],
+            withdraw: emptyChatLore,
+        },
+        {
+            how: "the lorebook, deleted after the other entry's keyword stopped",
+            book: [HARBOR, THIRD, NOTE, HAIL],
+            later: "hail",
+            withdraw: erase(HARBOR, THIRD, HAIL),
+        },
+    ];
+    /** Sends, sends again with nothing taken away, takes the entry away, and sends twice more. */
+    async function expectGone(id: string, { withdraw, later = "rain wind" }: Row) {
+        const first = await send(id, "rain wind");
+        expect(sectionIn(first.messages).join()).toContain("Gale");
+        // A keyword that stops takes nothing back, and without a change the section repeats as it was.
+        const kept = await send(id, later);
+        const same = later === "rain wind";
+        expect(sectionIn(kept.messages).slice(0, same ? undefined : 1)).toEqual(sectionIn(first.messages));
+        expect(kept.section).toMatchObject({ action: same ? "reuse" : "append", patches: same ? 0 : 1 });
+
+        await withdraw(id);
+        const gone = await send(id, later);
+        expect(texts(gone.messages).join()).not.toContain("Gale");
+        expect(gone.section).toMatchObject({ action: "rebuild", reason: "revoked", patches: 0 });
+        const next = await send(id, later);
+        expect(sectionIn(next.messages)).toEqual(sectionIn(gone.messages));
+        expect(next.section).toMatchObject({ action: "reuse", patches: 0 });
+    }
+
+    it.each(rows)("leaves with its own entry: put in by $how", async (row) => {
+        await expectGone(await seed({ localLore: row.localLore ?? [] }, row.book), row);
+    });
+
+    // An entry the section keeps while it is off is rendered on every send, so it can take text later.
+    it.each([
+        ["a position", [HARBOR, CLOUD, SKY], [HARBOR, CLOUD]],
+        ["the lorebook", [HARBOR, THIRD, NOTE], [HARBOR, THIRD]],
+    ])("leaves with its own entry: put in by %s while the other entry was off", async (_, book, left) => {
+        const id = await seed({}, left);
+        expect(sectionIn((await send(id, "rain")).messages).join()).not.toContain("Gale");
+        await writeLore(id, book);
+        const taken = await send(id, "wind");
+        expect(sectionIn(taken.messages).at(-1)).toContain("Updated: [Lore]\nCloud Gale");
+        await writeLore(id, left);
+        const gone = await send(id, "wind");
+        expect(texts(gone.messages).join()).not.toContain("Gale");
+        // Nothing is active, so no new base takes its place.
+        expect(sectionIn(gone.messages)).toEqual([]);
+    });
+
+    it("leaves with its own entry where the lorebook card is a snapshot", async () => {
+        const settings = (await single("presets")).data.find((preset: any) => preset.id === presetId).promptSettings;
+        await patchPreset("presets", presetId, { promptSettings: { ...settings, loreCacheMode: "snapshot" } });
+        try {
+            const id = await seed({}, [HARBOR, CLOUD, SKY]);
+            // The first card takes the entries active then, so the others go to the section.
+            await send(id, "quiet");
+            await expectGone(id, rows[0]);
+        } finally {
+            await patchPreset("presets", presetId, { promptSettings: settings });
+        }
+    });
+
+    it("costs no new base for an entry that joins the lorebook a text shows", async () => {
+        const id = await seed({}, [HARBOR, THIRD, NOTE]);
+        const first = await send(id, "rain");
+        await writeLore(id, [HARBOR, THIRD, NOTE, HAIL]);
+        const joined = await send(id, "rain");
+        expect(sectionIn(joined.messages)).toEqual(sectionIn(first.messages));
+        expect(joined.section).toMatchObject({ action: "reuse", patches: 0 });
+        // Only what the text could show counts: the entry that came later leaves without a new base.
+        await writeLore(id, [HARBOR, THIRD, NOTE]);
+        expect((await send(id, "rain")).section).toMatchObject({ action: "reuse", patches: 0 });
+    });
+
+    it("counts against the lore budget, once while its entry is active", async () => {
+        const storm = { ...SKY, content: `@@position pt_sky\n${Array(30).fill("storm").join(" ")}` };
+        const storms = (messages: readonly OpenAIChat[]) =>
+            texts(messages)
+                .join(" ")
+                .match(/\bstorm\b/g)?.length ?? 0;
+        const limit = 48;
+        const id = await seed({}, [CLOUD, storm], limit);
+        for (const input of ["rain wind", "rain", "rain wind", "rain"]) {
+            const { messages } = await send(id, input);
+            expect(storms(messages), input).toBeLessThanOrEqual(limit);
+        }
+
+        // The other entry's keyword stops: the words stay in the section once, and there is room for them.
+        const other = await seed({}, [CLOUD, storm], limit);
+        const first = await send(other, "rain wind");
+        const off = await send(other, "wind");
+        expect(sectionIn(off.messages)).toEqual(sectionIn(first.messages));
+        expect(off.section).toMatchObject({ action: "reuse", patches: 0 });
     });
 });
 

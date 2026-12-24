@@ -403,6 +403,28 @@ describe("chat lore overrides", () => {
         ]);
     });
 
+    it("lists the entries it passed over apart from the examined ones, as stored and with their list", async () => {
+        const keyed = lore("keyed", "missing", "keyed text", { id: "keyed" });
+        const owners = [
+            lore("folder", "\uf000folder:f", "", { id: "folder", mode: "folder" }),
+            lore("keyless", "", "@@activate\nkeyless text", { id: "keyless" }),
+            keyed,
+        ];
+        const chat = makeChat([user("unrelated")], {
+            localLore: [lore("child", "", "", { id: "deleted", mode: "child", alwaysActive: true })],
+        });
+        const moduleLorebooks = [lore("note", "", "note text", { id: "note" })];
+        const result = await activateLore(makeInput(owners, [], { chat, moduleLorebooks }), makeHost());
+        expect(result.scanned.map(({ id }) => id)).toEqual(["keyed"]);
+        expect(result.skipped).toMatchObject([
+            { id: "folder", mode: "folder", list: "character" },
+            { id: "keyless", content: "@@activate\nkeyless text", list: "character" },
+            { id: "deleted", mode: "child", list: "chat" },
+            { id: "note", content: "note text", list: "module" },
+        ]);
+        expect(await activateLore(makeInput([keyed], []), makeHost())).not.toHaveProperty("skipped");
+    });
+
     it("gives child links the linked entry's content and insert order, with decorators setting priority afterward", async () => {
         const owners = [
             lore("plain parent", "missing", "plain text", { id: "plain", insertorder: 7 }),

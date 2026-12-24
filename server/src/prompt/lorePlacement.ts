@@ -162,7 +162,7 @@ const IDENTITY_FIELDS = [
  * that the n-th of several identical entries keeps its own. A list position would not do, since a
  * script that writes chat lore can reorder it. An edited entry is a new entry.
  */
-export function loreEntryIdentities(scanned: readonly LoreScanned[]): string[] {
+export function loreEntryIdentities(scanned: readonly Omit<LoreScanned, "text">[]): string[] {
     const seen = new Map<string, number>();
     return scanned.map((entry) => {
         const hash = lineHash(JSON.stringify(IDENTITY_FIELDS.map((field) => entry[field] ?? null)));

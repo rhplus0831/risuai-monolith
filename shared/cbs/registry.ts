@@ -304,10 +304,12 @@ export function registerCBS(arg: CBSRegisterArg) {
     // `mergeOwnerLore`: an override's copy in the original's place, an off entry left out, an off folder with
     // every entry in it, an orphan override not inserted), then the chat's `localLore`,
     // then the enabled modules' lore. The owner is the parse's `chara` when it is a character object, else the
-    // context character; the chat is always the context chat.
+    // context character; the chat is always the context chat. The prompt's dynamic section must know of the read,
+    // since text it sent has to leave with the entry it came from.
     registerFunction({
         name: "lorebook",
         callback: (str, matcherArg, args, vars) => {
+            matcherArg.noteLorebook?.();
             const chara = fieldCharacter(matcherArg);
             const chat = contextChat(matcherArg);
             const characterLore = mergeOwnerLore(chara?.globalLore ?? [], chat?.loreOverrides ?? []).lore;

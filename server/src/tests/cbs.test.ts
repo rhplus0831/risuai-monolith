@@ -324,6 +324,22 @@ describe("evaluators", () => {
         ]);
     });
 
+    it("lorebook tells the parse that it was read, from a text the parse evaluates too", () => {
+        const db = clone(parity.database) as Database;
+        const owner = db.characters[0] as character;
+        owner.personality = "{{world_info}}";
+        const { risuChatParser } = createNodeCbsEvaluator(db, { selectedCharID: 0 });
+        const reads = (text: string) => {
+            const noteLorebook = vi.fn();
+            risuChatParser(text, { chara: owner, noteLorebook });
+            return noteLorebook.mock.calls.length;
+        };
+        expect(reads("{{lorebook}}")).toBe(1);
+        expect(reads("{{personality}}")).toBe(1);
+        expect(reads("{{#func book}}{{lorebook}}{{/func}}{{call::book}}")).toBe(1);
+        expect(reads("lorebook {{char}}")).toBe(0);
+    });
+
     it("are independent: each evaluator answers its own host", () => {
         const db = clone(parity.database) as Database;
         const wide = createCbsEvaluator(

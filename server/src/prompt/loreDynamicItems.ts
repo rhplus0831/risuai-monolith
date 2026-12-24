@@ -1,4 +1,4 @@
-import type { LoreActive, LoreBudget, LoreScanned } from "../../../shared/lore/activation.ts";
+import type { LoreActivation, LoreActive, LoreBudget, LoreScanned } from "../../../shared/lore/activation.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
     type DynamicEntry,
@@ -40,15 +40,16 @@ import {
  *   order, comment or key changes nothing.
  * - Text that may not be sent any more needs a new base, since a patch cannot take back what the
  *   section already sent: an entry a person deleted, turned off for the chat, or left without a way
- *   to activate is no longer examined (`revoked`). That covers replaced and removed versions and
- *   `@@inject_lore` sources that edited a sent version too. Placement that no longer applies, by the
+ *   to activate is no longer examined (`revoked`). That covers replaced and removed versions too, and
+ *   the entries whose text went into a sent version: `@@inject_lore` sources, the ones at a
+ *   `{{position::...}}`, and every one `{{lorebook}}` listed. Placement that no longer applies, by the
  *   setting or the template, takes all lore out the same way.
  * - An entry the prompt now sends elsewhere, in the card or at a position, would be sent twice
- *   (`promoted`).
+ *   (`promoted`). This leaves out the entries a macro took text from: one at a position always is.
  * - Every lore version the section would still transmit on this send — kept off entries, superseded
- *   earlier versions, and removed versions still sitting in the base or earlier patches — counts once
- *   against the lore budget with the active entries and with the slots a snapshot card keeps. Past it
- *   the section is rebuilt (`budget`).
+ *   earlier versions, and removed versions still sitting in the base or earlier patches — counts once,
+ *   with what it took from a position, against the lore budget with the active entries and with the
+ *   slots a snapshot card keeps. Past it the section is rebuilt (`budget`).
  * - A new base takes the entries active on this send alone (`rebuildItems`).
  */
 
@@ -92,7 +93,7 @@ const isNonEmptyString = (value: unknown): value is string => typeof value === "
  * entry's id and is counted apart. Entries that share an id in one list, and entries without one, take
  * their `loreEntryIdentities` identity: a place among them would pass to the next when one is deleted.
  */
-export function loreDynamicKeys(scanned: readonly LoreScanned[]): string[] {
+export function loreDynamicKeys(scanned: readonly Omit<LoreScanned, "text">[]): string[] {
     const identities = loreEntryIdentities(scanned);
     const named = scanned.map(({ id, mode, list }) =>
         isNonEmptyString(id) ? JSON.stringify([mode === "child" ? "child" : "id", list, id]) : null,
@@ -118,6 +119,14 @@ export type LoreDynamicInjection = {
     param: string;
 };
 
+/** What macros put into an entry's text from other entries when assembly rendered it. */
+export type LoreDynamicTaken = {
+    /** The actives whose text stands for a `{{position::...}}`, one for each place it stands in. */
+    placed: readonly Pick<LoreActive, "entry" | "tokens" | "injected">[];
+    /** Whether the text read `{{lorebook}}`, which lists the entries nothing activates too. */
+    lorebook: boolean;
+};
+
 /** An active entry this send puts in the dynamic section. */
 export type LoreDynamicEntry = {
     /** The entry's `loreDynamicKeys` key. */
@@ -132,6 +141,10 @@ export type LoreDynamicEntry = {
     cacheable: boolean;
     /** `@@inject_lore` sources that modified this active entry, in the order they ran. */
     injections?: readonly LoreDynamicInjection[];
+    /** The names of the entries a macro took text from (`takenNames`). */
+    taken?: readonly string[];
+    /** The tokens of the text a `{{position::...}}` put in, which `tokens` leaves out. */
+    takenTokens?: number;
 };
 
 /**
@@ -153,7 +166,20 @@ export type LoreDynamicSelection = {
     states: Map<string, LoreDynamicState>;
     /** Every scanned entry's `loreEntryRules`, by key. */
     rules: Map<string, string>;
+    /** Every scanned entry's key, by index. */
+    keys: readonly string[];
+    /**
+     * A name for each entry of the lorebook, scanned or skipped. Apart from the keys, since a skipped
+     * entry can share the id a scanned one is keyed by.
+     */
+    listed: readonly string[];
 };
+
+/** How a version names the entries its macros took text from: by key for a position, by `listed` for `{{lorebook}}`. */
+function takenNames(taken: LoreDynamicTaken, { keys, listed }: Pick<LoreDynamicSelection, "keys" | "listed">) {
+    const placed = taken.placed.flatMap(({ entry, injected = [] }) => [entry, ...injected.map((inj) => inj.entry)]);
+    return [...new Set(placed.map((index) => keys[index])), ...(taken.lorebook ? listed : [])];
+}
 
 /**
  * This send's lore for the section. `placed` are the actives the `lorebook` card would send without
@@ -186,8 +212,15 @@ export function loreDynamicSelection(arg: {
     placed: readonly Pick<LoreActive, "entry" | "cacheable" | "tokens" | "injected">[];
     rendered: readonly OpenAIChat[];
     moved: readonly OpenAIChat[];
+    /** `LoreActivation.skipped`. */
+    skipped?: LoreActivation["skipped"];
+    /** What macros took for `rendered[i]`; absent when none took any. */
+    taken?: readonly LoreDynamicTaken[];
 }): LoreDynamicSelection {
     const keys = loreDynamicKeys(arg.scanned);
+    const listed = arg.applies
+        ? loreDynamicKeys([...arg.scanned, ...(arg.skipped ?? [])]).map((key) => `listed ${key}`)
+        : [];
     const rules = new Map(keys.map((key, index) => [key, loreEntryRules(arg.scanned[index])]));
     const moved = new Set(arg.applies ? arg.moved : []);
     const entries: LoreDynamicEntry[] = [];
@@ -210,6 +243,7 @@ export function loreDynamicSelection(arg: {
             cacheable &&= inj.cacheable;
             tokens += inj.tokens;
         }
+        const byMacros = arg.taken?.[index];
         entries.push({
             key,
             rules: loreVersionRules(key, injections, rules)!,
@@ -217,6 +251,14 @@ export function loreDynamicSelection(arg: {
             tokens,
             cacheable,
             ...(injections.length > 0 ? { injections } : {}),
+            ...(byMacros
+                ? {
+                      taken: takenNames(byMacros, { keys, listed }),
+                      takenTokens: byMacros.placed
+                          .flatMap((source) => [source, ...(source.injected ?? [])])
+                          .reduce((sum, source) => sum + source.tokens, 0),
+                  }
+                : {}),
         });
     });
     const activated = new Set(arg.actives.map((active) => keys[active.entry]));
@@ -226,19 +268,31 @@ export function loreDynamicSelection(arg: {
             states.set(key, activated.has(key) ? "elsewhere" : "off");
         }
     }
-    return { applies: arg.applies, entries, states, rules };
+    return { applies: arg.applies, entries, states, rules, keys, listed };
 }
 
-/** What a sent version records of its entry (`DynamicItem.sources`): its tokens and any `@@inject_lore` sources. */
-const sentAs = (entry: Pick<LoreDynamicEntry, "tokens">) => JSON.stringify(["lore", entry.tokens]);
-const sentFrom = (inj: LoreDynamicInjection) => JSON.stringify(["loreInject", inj.key, inj.operation, inj.param]);
+/**
+ * What a sent version records of its entry (`DynamicItem.sources`): its tokens, any `@@inject_lore`
+ * sources, and the names of the entries its macros took text from.
+ */
+const versionSources = ({
+    tokens,
+    takenTokens = 0,
+    injections = [],
+    taken = [],
+}: Pick<LoreDynamicEntry, "tokens" | "takenTokens" | "injections" | "taken">) => [
+    JSON.stringify(["lore", tokens, takenTokens]),
+    ...injections.map((inj) => JSON.stringify(["loreInject", inj.key, inj.operation, inj.param])),
+    ...(taken.length > 0 ? [JSON.stringify(["loreTaken", ...taken])] : []),
+];
 
-function recordedTokens(item: DynamicItem): number {
+/** A version's tokens, without what it took from a position unless `taken`. */
+function recordedTokens(item: DynamicItem, taken: boolean): number {
     for (const source of item.sources ?? []) {
         try {
             const parsed: unknown = JSON.parse(source);
             if (Array.isArray(parsed) && parsed[0] === "lore") {
-                const tokens = Number(parsed[1]);
+                const tokens = Number(parsed[1]) + (taken ? Number(parsed[2]) : 0);
                 return Number.isFinite(tokens) ? Math.max(0, tokens) : 0;
             }
         } catch {
@@ -248,22 +302,18 @@ function recordedTokens(item: DynamicItem): number {
     return 0;
 }
 
-function replaceRecordedTokens(sources: readonly string[] | undefined, tokens: number): string[] {
-    const next = sentAs({ tokens: Math.max(0, tokens) });
-    let replaced = false;
-    const out = (sources ?? []).map((source) => {
+function recordedTaken(item: Pick<DynamicItem, "sources">): string[] {
+    for (const source of item.sources ?? []) {
         try {
             const parsed: unknown = JSON.parse(source);
-            if (!replaced && Array.isArray(parsed) && parsed[0] === "lore") {
-                replaced = true;
-                return next;
+            if (Array.isArray(parsed) && parsed[0] === "loreTaken") {
+                return parsed.slice(1);
             }
         } catch {
-            // Preserve unrelated source entries.
+            // Not this module's record.
         }
-        return source;
-    });
-    return replaced ? out : [next, ...out];
+    }
+    return [];
 }
 
 function recordedInjections(item: Pick<DynamicItem, "sources">): LoreDynamicInjection[] {
@@ -292,7 +342,7 @@ const entryItem = (entry: LoreDynamicEntry): DynamicItem => ({
     label: LORE_LABEL,
     text: entry.text,
     group: loreGroup(entry.cacheable, entry.rules),
-    sources: [sentAs(entry), ...(entry.injections ?? []).map(sentFrom)],
+    sources: versionSources(entry),
 });
 
 /**
@@ -401,6 +451,8 @@ export function planLoreDynamicUpdate(arg: {
     retained?: ReadonlyMap<string, string>;
     /** Token counts for retained off entries whose current rendering differs from the committed text. */
     retainedTokens?: ReadonlyMap<string, number>;
+    /** What macros took for the current rendering of a kept entry, by key. */
+    retainedTaken?: ReadonlyMap<string, LoreDynamicTaken>;
 }): DynamicOwnerUpdate {
     const { committed, selection } = arg;
     const fresh = selection.applies ? selection.entries.map(entryItem) : [];
@@ -420,8 +472,13 @@ export function planLoreDynamicUpdate(arg: {
     const active = new Map(fresh.map((item) => [item.key, item]));
     const stateOf = (key: string) => (active.has(key) ? "active" : (selection.states.get(key) ?? "gone"));
     const versionKeys = (item: DynamicItem) => [item.key, ...recordedInjections(item).map((inj) => inj.key)];
-    // A removal or replacement patch would leave withdrawn text in front of it, including text injected into it.
-    if (versions.some((item) => versionKeys(item).some((key) => stateOf(key) === "gone"))) {
+    const present = new Set([...selection.keys, ...selection.listed]);
+    const withdrawn = (item: DynamicItem) =>
+        versionKeys(item).some((key) => stateOf(key) === "gone") ||
+        recordedTaken(item).some((name) => !present.has(name));
+    // A removal or replacement patch would leave withdrawn text in front of it, including text injected into it
+    // or taken by its macros.
+    if (versions.some(withdrawn)) {
         return rebuilt("revoked");
     }
     if (versions.some((item) => versionKeys(item).some((key) => stateOf(key) === "elsewhere"))) {
@@ -431,6 +488,7 @@ export function planLoreDynamicUpdate(arg: {
     const latest = latestDynamicItems(committed).filter(isLoreDynamicItem);
     const latestByKey = new Map(latest.map((item) => [item.key, item]));
     const keptInPlace = new Set<string>();
+    const offInPlace = new Set<string>();
     const items: DynamicItem[] = [];
     let patchedRetainedTokens = 0;
     for (const item of latest) {
@@ -451,10 +509,17 @@ export function planLoreDynamicUpdate(arg: {
             continue;
         }
         if (trimmed !== item.text) {
-            const tokens = Math.max(0, arg.retainedTokens?.get(item.key) ?? recordedTokens(item));
+            const tokens = Math.max(0, arg.retainedTokens?.get(item.key) ?? recordedTokens(item, true));
+            const taken = arg.retainedTaken?.get(item.key);
             patchedRetainedTokens += tokens;
-            items.push({ ...item, text: trimmed, sources: replaceRecordedTokens(item.sources, tokens) });
+            const sources = versionSources({
+                tokens,
+                injections: recordedInjections(item),
+                taken: taken && takenNames(taken, selection),
+            });
+            items.push({ ...item, text: trimmed, sources });
         } else {
+            offInPlace.add(item.key);
             items.push(item);
         }
     }
@@ -470,10 +535,12 @@ export function planLoreDynamicUpdate(arg: {
     });
     let carriedTokens = patchedRetainedTokens;
     versions.forEach((version, index) => {
-        if (keptInPlace.has(version.key) && lastVersionIndex.get(version.key) === index) {
+        const last = lastVersionIndex.get(version.key) === index;
+        if (last && keptInPlace.has(version.key)) {
             return;
         }
-        carriedTokens += recordedTokens(version);
+        // A kept entry's macros just took the same text again, from actives the budget has counted.
+        carriedTokens += recordedTokens(version, !(last && offInPlace.has(version.key)));
     });
     const cardRetainedTokens = Math.max(0, arg.cardRetainedTokens ?? 0);
     if (arg.budget.used + cardRetainedTokens + carriedTokens > arg.budget.limit) {
