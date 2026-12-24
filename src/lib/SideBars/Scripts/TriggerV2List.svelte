@@ -234,6 +234,7 @@
                   label: effectDraftLabel,
                   base: effectDraftBase,
                   value: { effect: editTrigger, addElse },
+                  untouched: sameDraft({ effect: editTrigger, addElse }, initialEffectForm),
               }
             : null,
     );

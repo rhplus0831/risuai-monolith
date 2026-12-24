@@ -397,6 +397,7 @@
                   label: panelText.pages,
                   base: { mode: "page" as "page" | "name", pageId: "", name: "", standing: "" },
                   value: { mode: relAddMode, pageId: relAddPageId, name: relAddName, standing: relAddStanding },
+                  untouched: !relAddPageId && !relAddName && !relAddStanding,
               }
             : null,
     );
@@ -437,6 +438,8 @@
                   label: panelText.pages,
                   base: { heading: "", body: "" },
                   value: { heading: sectionAddHeading, body: sectionAddBody },
+                  // A fixed heading is only picked from a list, and the form opens with one.
+                  untouched: !sectionAddBody && !!copy && !isFreeHeadingPageType(copy.data.type),
               }
             : null,
     );

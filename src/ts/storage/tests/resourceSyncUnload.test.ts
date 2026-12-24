@@ -132,6 +132,46 @@ describe("page lifecycle", () => {
         expect(warns()).toBe(false);
         expect(sync.unloadWarning.active).toBe(false);
     });
+
+    it("warns before unload while text typed into the popup editor is not saved", async () => {
+        const { sync } = await boot();
+        const popup = await import("../../popupEditorSession.svelte");
+        const saved = popup.startPopupEditorSession("a");
+        await tick();
+        expect(warns()).toBe(false);
+
+        popup.popUpEditorStore.value = "ab";
+        await tick();
+        expect(warns()).toBe(true);
+        expect(sync.unloadWarning.active).toBe(true);
+        popup.popUpEditorStore.value = "a";
+        await tick();
+        expect(warns()).toBe(false);
+
+        popup.popUpEditorStore.value = "ab";
+        popup.closePopupEditorSession(saved.id);
+        await tick();
+        expect(warns()).toBe(true);
+        popup.finishPopupEditorSession(await saved.closed, true);
+        await tick();
+        expect(warns()).toBe(false);
+        expect(sync.unloadWarning.active).toBe(false);
+    });
+
+    it("warns before unload while a form's text is kept as an unsaved draft, until it is discarded", async () => {
+        await boot();
+        const drafts = await import("../../gui/editorDrafts.svelte");
+        const form = drafts.createEditorDraftScope();
+        form.register(() => ({ label: "Form", base: "a", value: "ab" })).sync();
+        form.dispose();
+        await tick();
+        expect(drafts.editorDrafts.records).toMatchObject([{ value: "ab", state: "preserved" }]);
+        expect(warns()).toBe(true);
+
+        drafts.discardEditorDraft(drafts.editorDrafts.records[0].id);
+        await tick();
+        expect(warns()).toBe(false);
+    });
 });
 
 // An unload request's group leaves the in-flight set when the server confirms its character gone

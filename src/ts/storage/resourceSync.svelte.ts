@@ -30,6 +30,7 @@ import {
     type MutationEntry,
 } from "./draftJournal";
 import { isJournalEligible } from "./journalEligibility";
+import { guardEditorDrafts } from "./editorDraftGuard.svelte";
 import { tick, untrack } from "svelte";
 import { get } from "svelte/store";
 import type { ChatOrderRecord, ChatSummary } from "../../../shared/chats.ts";
@@ -7781,10 +7782,12 @@ export function startResourceSync() {
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
+    const stopDraftGuard = guardEditorDrafts(holdUnloadWarning);
     removeLifecycleListeners = () => {
         document.removeEventListener("visibilitychange", onVisibilityChange);
         window.removeEventListener("beforeunload", onBeforeUnload);
         window.removeEventListener("pagehide", onPageHide);
+        stopDraftGuard();
         stopChatRemovalWatch();
     };
     unloadAuthInterval = setInterval(() => {

@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
 import { alertConfirm } from "src/ts/alert";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { findChat } from "src/ts/storage/chatStore.svelte";
+import { guardEditorDrafts } from "src/ts/storage/editorDraftGuard.svelte";
 import {
     STRUCTURED_MEMORY_LIMITS,
     type MemoryFact,
@@ -622,6 +623,28 @@ it("manages per-target relationships, warns cleanly at 500+ chars without blocki
                 url.endsWith("/page-tools") && JSON.parse(String(init?.body)).tool.headings.includes("relationships"),
         ),
     ).toBe(true);
+});
+
+it.each([
+    { form: "section-add", preset: "heading] select", field: "body] textarea" },
+    { form: "relationship-add", preset: 'form] input[value="name"]:checked', field: "form] textarea" },
+])("asks before the page closes only once text is typed into the $form form", async ({ form, preset, field }) => {
+    const hold = vi.fn(() => () => {});
+    onTestFinished(guardEditorDrafts(hold));
+    const state = serveCharacterRelationships();
+    // Without another character to link, the relationship form opens on a typed name.
+    state.pages = state.pages.filter(({ id }) => id !== "carol");
+    await open();
+    click('[data-memory-page="alice"]');
+    await settle();
+    await choosePageView("manage");
+    press(`[data-memory-${form}]`);
+    await settle();
+    expect((query(`[data-memory-${form}-${preset}`) as HTMLInputElement | HTMLSelectElement).value).not.toBe("");
+    expect(hold).not.toHaveBeenCalled();
+    typePageField(`[data-memory-${form}-${field}`, "Protect the harbor");
+    await settle();
+    expect(hold).toHaveBeenCalledOnce();
 });
 
 async function openUnsupportedRelationship() {

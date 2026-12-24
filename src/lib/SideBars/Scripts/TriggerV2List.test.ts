@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { get, type Writable } from "svelte/store";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 
@@ -17,6 +17,7 @@ import { alertConfirm, alertError, terminalNotice } from "src/ts/alert";
 import { NEXT_DIALOG_GAP_MS } from "src/ts/alertQueue";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { initHotkey } from "src/ts/hotkey";
+import { guardEditorDrafts } from "src/ts/storage/editorDraftGuard.svelte";
 import type { triggerscript } from "../../../../shared/triggers.ts";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -667,6 +668,30 @@ it("refuses add/insert Save after remote replacement, preserves the pending effe
                 (record.value as { effect?: { type?: string } })?.effect?.type === "v2SetVar",
         ),
     ).toBe(true);
+});
+
+it("asks before the page closes only once a new effect's form is changed", () => {
+    const release = vi.fn();
+    const hold = vi.fn(() => release);
+    onTestFinished(guardEditorDrafts(hold));
+    openTriggerEditor(noteTrigger("Notes", note("old")));
+    const add = button("...")!;
+    click(add);
+    click(add);
+    click(button(language.triggerCategories.Control)!);
+    click(button(language.triggerDesc.v2SetVar)!);
+    expect(button("Save")).toBeDefined();
+    expect(hold).not.toHaveBeenCalled();
+
+    const field = document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])')!;
+    field.value = "typed";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(hold).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    click(button("Save")!);
+    expect(release).toHaveBeenCalledOnce();
 });
 
 it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndIndent, supports inner delete, and clamps selection when deleting the last effect", async () => {

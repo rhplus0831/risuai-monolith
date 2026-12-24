@@ -8,11 +8,13 @@ export type DraftRecord<T> = {
     label: string;
     base: T;
     value: T;
+    /** The form still holds only what it opened with, although that differs from `base`: nothing was typed yet. */
+    untouched?: boolean;
     state: "editing" | "preserved" | "conflicted";
     version: number;
 };
 export type LeaveChoice = "stay" | "keep" | "discard";
-export type DraftInput<T> = Pick<DraftRecord<T>, "identity" | "label" | "base" | "value">;
+export type DraftInput<T> = Pick<DraftRecord<T>, "identity" | "label" | "base" | "value" | "untouched">;
 export type DraftSubmission<T = unknown> = {
     id: number;
     version: number;
@@ -28,6 +30,13 @@ const retained = new Map<number, DraftRecord<unknown>>();
 const records = () => [...retained.values()];
 function publish() {
     editorDrafts.records = records().map(draftSnapshot);
+}
+/** What a person would lose with the page: every changed draft, open or kept (reactive). */
+export function unsavedEditorDrafts(): DraftRecord<unknown>[] {
+    void editorDrafts.records;
+    return records().filter(
+        (record) => !(record.untouched && record.state === "editing") && !sameDraft(record.base, record.value),
+    );
 }
 let nextId = 0;
 export const draftScopeContext = Symbol("editorDraftScope");
@@ -153,10 +162,11 @@ export function createEditorDraft<T>(input: DraftInput<T>): number {
     publish();
     return id;
 }
-export function updateEditorDraft<T>(id: number, value: T): void {
+export function updateEditorDraft<T>(id: number, value: T, untouched = false): void {
     const record = records().find((record) => record.id === id);
     if (!record || sameDraft(record.value, value)) return;
     record.value = draftSnapshot(value);
+    record.untouched = untouched;
     record.version += 1;
     publish();
 }
@@ -265,7 +275,7 @@ export function createEditorDraftScope() {
                     );
                 id = restored ? restored.id : createEditorDraft(input);
             }
-            updateEditorDraft(id, input.value);
+            updateEditorDraft(id, input.value, input.untouched);
         }
         const slot = {
             sync,

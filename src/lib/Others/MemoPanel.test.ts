@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { get, type Writable } from "svelte/store";
-import { afterEach, beforeAll, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import { MAX_CHAT_MEMOS } from "../../../shared/chatMemos.ts";
 import type { Chat, ChatMemo } from "../../../shared/database.ts";
 import { language } from "src/lang";
@@ -9,7 +9,7 @@ import { alertConfirm, alertSelect, alertError, doingAlert, terminalNotice } fro
 import * as jumps from "src/ts/messageSearch.svelte";
 import { hostMode } from "src/ts/network/remoteHost";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
-import * as resourceSync from "src/ts/storage/resourceSync.svelte";
+import { guardEditorDrafts } from "src/ts/storage/editorDraftGuard.svelte";
 import * as selection from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -147,7 +147,8 @@ it.each(["revert", "save", "discard", "unmount"] as const)(
     "holds unload only for changed memo text and releases exactly once on %s",
     async (finish) => {
         const release = vi.fn();
-        const hold = vi.spyOn(resourceSync, "holdUnloadWarning").mockReturnValue(release);
+        const hold = vi.fn(() => release);
+        onTestFinished(guardEditorDrafts(hold));
         install({ original });
         open();
         click(button(labels.edit));
@@ -163,6 +164,11 @@ it.each(["revert", "save", "discard", "unmount"] as const)(
         else {
             await unmount(instance!);
             instance = undefined;
+            flushSync();
+            // The text stays in the list of unsaved drafts, so closing the page would still lose it.
+            expect(release).not.toHaveBeenCalled();
+            discardEditorDraft(editorDrafts.records[0].id);
+            flushSync();
         }
         expect(release).toHaveBeenCalledOnce();
         expect(chatStore.findChat(ref)?.memos?.original.text).toBe(
