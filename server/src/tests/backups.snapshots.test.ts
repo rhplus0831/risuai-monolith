@@ -256,6 +256,35 @@ describe("POST /api/backups/:id/restore", () => {
         expect(readdirSync(tmpDir(s))).toEqual([]);
     });
 
+    // Backup days, trash days, backup size in MB (0 is no limit) and request log entries.
+    it.each([
+        { snapshot: [30, 400, 2048, 5000], inForce: [365, 90, 0, 2000], after: [365, 400, 0, 5000] },
+        { snapshot: [3650, 7, 0, 1000], inForce: [365, 90, 8192, 2000], after: [3650, 90, 0, 2000] },
+    ])("keeps the longer of each deletion limit when $snapshot is restored over $inForce", async (limits) => {
+        const s = await defaultServer();
+        const fields = ([days, trash, maxMb, requests]: number[]) => ({
+            ui: { chatHistoryDays: days, chatTrashDays: trash, chatHistoryMaxMb: maxMb },
+            providers: { requestHistoryLimit: requests },
+        });
+        const read = async (kind: string) => (await (await s.get(kind, "main")).json()) as Stored;
+        const save = async (kind: string, changed: Record<string, unknown>) => {
+            const { revision, data } = await read(kind);
+            const body = { baseRevision: revision, data: { ...(data as object), ...changed } };
+            expect((await s.put(kind, "main", body)).status).toBe(200);
+        };
+        await save("ui", { ...fields(limits.snapshot).ui, zoomsize: 90 });
+        await save("providers", fields(limits.snapshot).providers);
+        const snapshot = await s.context.snapshots.snapshotNow();
+        await save("ui", { ...fields(limits.inForce).ui, zoomsize: 110 });
+        await save("providers", fields(limits.inForce).providers);
+
+        expect((await restore(s, snapshot.id)).status).toBe(200);
+        await s.readEpoch();
+        // Every other setting is the snapshot's.
+        expect((await read("ui")).data).toMatchObject({ ...fields(limits.after).ui, zoomsize: 90 });
+        expect((await read("providers")).data).toMatchObject(fields(limits.after).providers);
+    });
+
     it("answers 404 for ids that are not listed snapshots and 412 for a wrong epoch, without touching anything", async () => {
         const s = await defaultServer();
         await s.create("characters", "a", character("a"));

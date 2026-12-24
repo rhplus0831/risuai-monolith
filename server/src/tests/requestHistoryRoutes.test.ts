@@ -533,19 +533,22 @@ describe("the settings", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
-    it("uses the restored limit on the first history write in a new epoch", async () => {
+    it.each([
+        { name: "a longer restored limit", restored: 20, current: 10, rows: [10, 11] },
+        { name: "the limit in force over a shorter restored one", restored: 10, current: 20, rows: [11, 12] },
+    ])("uses $name on the first history write in a new epoch", async ({ restored, current, rows }) => {
         const s = await server();
-        await setProviders(s, { requestHistoryLimit: 10 });
+        await setProviders(s, { requestHistoryLimit: restored });
         const snapshot = await s.context.snapshots.snapshotNow();
-        await setProviders(s, { requestHistoryLimit: 20 });
+        await setProviders(s, { requestHistoryLimit: current });
         begin(
             s,
             Array.from({ length: 11 }, (_, i) => String(i)),
         );
-        expect(s.context.requestHistory.stats().rows).toBe(11);
+        expect(s.context.requestHistory.stats().rows).toBe(rows[0]);
         expect((await s.request(`/api/backups/${snapshot.id}/restore`, { method: "POST" })).status).toBe(200);
         begin(s, ["new"]);
-        expect(s.context.requestHistory.stats().rows).toBe(10);
+        expect(s.context.requestHistory.stats().rows).toBe(rows[1]);
     });
 
     it("requestHistoryLimit prunes immediately when lowered, clamps values under 10 to 10, and defaults to 1,000", async () => {

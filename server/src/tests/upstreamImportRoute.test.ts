@@ -399,6 +399,27 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         await refused(await commitRequest(s, { token: prepared.token }), 404, UPSTREAM_IMPORT_EXPIRED);
     });
 
+    it("keeps longer deletion limits than the defaults a RisuAI backup is imported with", async () => {
+        const s = await server();
+        const limits = {
+            ui: { chatHistoryDays: 365, chatTrashDays: 90, chatHistoryMaxMb: 0 },
+            providers: { requestHistoryLimit: 5000 },
+        };
+        const read = async (kind: string) =>
+            (await (await s.get(kind, "main")).json()) as { revision: string; data: {} };
+        for (const [kind, fields] of Object.entries(limits)) {
+            const { revision, data } = await read(kind);
+            expect((await s.put(kind, "main", { baseRevision: revision, data: { ...data, ...fields } })).status).toBe(
+                200,
+            );
+        }
+        const prepared = await prepare(s);
+        expect((await commitRequest(s, { token: prepared.token })).status).toBe(200);
+        await s.readEpoch();
+        expect((await read("ui")).data).toMatchObject(limits.ui);
+        expect((await read("providers")).data).toMatchObject(limits.providers);
+    });
+
     it("reports records with an unusable name as left out and extracts the rest", async () => {
         const s = await server();
         const prepared = await prepare(s, upstreamArchive([["n".repeat(300) + ".png", "long"]]));

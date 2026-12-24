@@ -123,7 +123,9 @@ Both use `checkAuth` and the authenticated limiter.
 ### Install
 
 `verifyStagedFile` rechecks the worker's report outside maintenance. `replaceAll(stagedFile, report)` in
-`server/src/data/resourceStore.ts` documents the install transaction, seq maps and post-commit publication.
+`server/src/data/resourceStore.ts` documents the install transaction, seq maps and post-commit publication. Settings
+come from the restored store, except that the limits the server deletes data by (`DELETION_LIMITS`) keep the value in
+force where it is longer, on every restore and import path.
 
 The walk does not carry staged memory rebuild rows. `writeValidatedStore` records their count in the staged file's
 `meta`, `omittedStagedRebuilds` reads it before maintenance, and the restore, version-2 import and upstream commit

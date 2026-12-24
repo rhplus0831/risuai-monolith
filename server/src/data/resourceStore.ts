@@ -174,6 +174,19 @@ export const NOT_A_RESOURCE_DATABASE = "Not a resource database";
  */
 const RETIRED_KINDS: ReadonlySet<string> = new Set(["customSidebarItems"]);
 /**
+ * The settings by which the server deletes data for good, each a number in every normalized record.
+ * `replaceAll` keeps the longer of the one in force and the restored one. With `zeroIsNone`, 0 means no
+ * limit and is the longest; the readers of the others raise 0 to their minimum.
+ */
+const DELETION_LIMITS: readonly { kind: string; field: string; zeroIsNone?: true }[] = [
+    { kind: RESOURCE_KIND.ui, field: "chatHistoryDays" },
+    { kind: RESOURCE_KIND.ui, field: "chatHistoryMaxMb", zeroIsNone: true },
+    { kind: RESOURCE_KIND.ui, field: "chatTrashDays" },
+    { kind: RESOURCE_KIND.providers, field: "requestHistoryLimit" },
+];
+/** `replaceAll`'s copy of the records it replaces that hold a `DELETION_LIMITS` field. */
+const REPLACED_LIMITS = "temp.replacedLimits";
+/**
  * Part of the normalization stamp. Bump it for a change to what normalization produces that git
  * cannot see; every commit already changes the stamp.
  */
@@ -1241,6 +1254,24 @@ export function createResourceStore(options: {
             }
         }
         return written;
+    }
+
+    /**
+     * Gives the restored settings back each limit that was in force (`REPLACED_LIMITS`) and is longer, inside
+     * the caller's transaction: by a shorter one, the next cleanup would delete what the user chose to keep.
+     * SQLite compares them, so the commit still parses no record. The restored revision stays: the new
+     * epoch already voids every token.
+     */
+    function keepLongerLimits(): void {
+        for (const { kind, field, zeroIsNone } of DELETION_LIMITS) {
+            const value = (row: string) => `json_extract(${row}.data, '$.${field}')`;
+            const length = (row: string) => (zeroIsNone ? `ifnull(nullif(${value(row)}, 0), 9e999)` : value(row));
+            db.prepare(
+                `UPDATE main.resources AS restored SET data = json_set(restored.data, '$.${field}', ${value("replaced")})
+                FROM ${REPLACED_LIMITS} AS replaced
+                WHERE restored.kind = ? AND replaced.kind = restored.kind AND ${length("replaced")} > ${length("restored")}`,
+            ).run(kind);
+        }
     }
 
     /**
@@ -4716,10 +4747,11 @@ export function createResourceStore(options: {
          * Before attaching, lstat checks the report again and assertStagedHeader uses a short read-only
          * connection; ATTACH uses mode=ro&immutable=1. With foreign keys on, one BEGIN IMMEDIATE deletes
          * live rows and INSERT ... SELECT copies them in dependency order through temporary seq maps.
-         * No normalizer runs on existing rows: validation already normalized them. The normalization
-         * stamp is written or removed for this store's identity. DETACH runs outside the transaction;
-         * epoch, write count, memos, source-generation base and the feed's epoch event advance only
-         * after commit, so rollback leaves them unchanged.
+         * No normalizer runs on existing rows: validation already normalized them. A restored limit of
+         * `DELETION_LIMITS` that is shorter than the one in force gives way to it (`keepLongerLimits`).
+         * The normalization stamp is written or removed for this store's identity. DETACH runs outside the
+         * transaction; epoch, write count, memos, source-generation base and the feed's epoch event advance
+         * only after commit, so rollback leaves them unchanged.
          */
         replaceAll(stagedFile: string, report: StagedFileReport): string {
             assertWritable();
@@ -4735,6 +4767,11 @@ export function createResourceStore(options: {
             let committed = false;
             try {
                 db.exec("BEGIN IMMEDIATE");
+                const limitKinds = [...new Set(DELETION_LIMITS.map(({ kind }) => `'${kind}'`))].join(", ");
+                db.exec(`
+                    CREATE TABLE ${REPLACED_LIMITS} AS
+                        SELECT kind, data FROM main.resources WHERE kind IN (${limitKinds});
+                `);
                 // Deleting the chats cascades to messages, receipts, floors, projections, memory records,
                 // checkpoints, their refs, and policies. Pages have no foreign key.
                 db.exec(`
@@ -4780,8 +4817,10 @@ export function createResourceStore(options: {
                 copyStagedMemory(db);
                 copyStagedCheckpoints(db);
                 db.exec(`DROP TABLE ${STAGED_CHAT_SEQS}`);
-                // A failure of either rolls the whole restore back.
+                // A failure of any of these rolls the whole restore back.
                 materializeSingletons();
+                keepLongerLimits();
+                db.exec(`DROP TABLE ${REPLACED_LIMITS}`);
                 setEpoch.run(nextEpoch);
                 writeNormalizationStamp();
                 addDurableWrites.run(1);

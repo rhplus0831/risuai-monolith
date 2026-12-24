@@ -379,6 +379,26 @@ it("examines every chat after replaceAll but captures only restored content that
     }
 });
 
+it("keeps captures by the longer retention in force when a restored store brings a shorter one", async () => {
+    const { dir, store, history, pass, setUi } = fixture();
+    const snapshot = path.join(dir, "restore.sqlite");
+    await store.backupTo(snapshot);
+    setUi({ chatHistoryDays: 365 });
+    await pass.run();
+    vi.setSystemTime(NOW + DAY);
+    edit(store, "a", "Newer than snapshot");
+    await pass.run();
+    const before = captures(history, "a");
+    expect(before).toHaveLength(2);
+
+    // The first capture was replaced 99 days ago, longer than the 30 days of the snapshot.
+    vi.setSystemTime(NOW + 100 * DAY);
+    const staged = await stageSnapshot(snapshot, kinds);
+    store.replaceAll(staged.file, staged.report);
+    expect(await pass.run()).toMatchObject({ outcome: "ran", result: { error: null } });
+    expect(captures(history, "a").slice(1)).toEqual(before);
+});
+
 it("skips captures on disk shortage, keeps the result, and switches from database size to 256 MiB", async () => {
     let short = true;
     const freeSpace = vi.fn(async (estimate: number) => {
