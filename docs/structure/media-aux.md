@@ -126,8 +126,8 @@ aux-model selector, and playground tools.
   It writes the completed reply after the callbacks return. When the wait is stopped or fails, `finalize` stores the
   finished images and leaves the open commands in their original form.
 - The server turns that id into `{{inlay::id}}`: the inlay screen puts it in the reply text, `v2ImgGen` in its output
-  variable, and Lua returns it to the script. On ordinary failure the screen drops the command, `v2ImgGen` writes
-  `"null"`, and Lua returns an error string.
+  variable, and Lua returns it to the script. On ordinary failure, or after `IMAGE_CALLBACK_TIMEOUT_MS`, the screen
+  drops the command, `v2ImgGen` writes `"null"`, and Lua returns an error string.
 - Lua `generateImage` options are validated on the server before dispatch
   ([Lua callbacks](scripts-triggers.md#lua-callbacks-to-the-tab), `parseLuaImageOptions`). The tab forwards only
   `landscape` or `portrait`, an array `characters`, a boolean `use_coords`, and a nonempty name within

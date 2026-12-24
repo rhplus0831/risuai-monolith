@@ -98,9 +98,9 @@ import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
 
 /**
  * A failure that ends the job whatever the script does with it: a write conflict, a barrier
- * failure, a channel timeout or disconnect, an abort, a protocol failure. The binding latches it
- * outside Lua (a script's `pcall` cannot swallow it) and raises it into the script; the runner
- * checks the latch after every run and ends the job with it.
+ * failure, a channel timeout (not a generated image's) or disconnect, an abort, a protocol failure.
+ * The binding latches it outside Lua (a script's `pcall` cannot swallow it) and raises it into the
+ * script; the runner checks the latch after every run and ends the job with it.
  */
 export class LuaJobFatalError extends Error {
     constructor(message: string, options?: ErrorOptions) {
@@ -108,6 +108,9 @@ export class LuaJobFatalError extends Error {
         this.name = "LuaJobFatalError";
     }
 }
+
+/** How long the tab may take for one image: a script's, an image command's, the image view's. */
+export const IMAGE_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
  * Jobs whose tab already got the notice for a request refused because the creating tab withheld a
@@ -256,15 +259,15 @@ export type LuaBindingServices = {
     ): Promise<requestDataResponse>;
     /**
      * The `generateImage` callback for `characterId`: the stored inlay's id, or null when the tab could
-     * not. `skipDisconnected`: no tab attached is null too (a reply's inlay image), not the
-     * job's end.
+     * not, or not within `IMAGE_CALLBACK_TIMEOUT_MS`. `skipDisconnected`: no tab attached is null too
+     * (a reply's inlay image), not the job's end.
      */
     generateImageInlay(
         prompt: string,
         negative: string,
         characterId: string,
         ctx: HostContext,
-        options?: LuaImageOptions & { timeoutMs?: number; skipDisconnected?: boolean },
+        options?: LuaImageOptions & { skipDisconnected?: boolean },
     ): Promise<string | null>;
     /** Scripts pass their grant (false counts locally); non-script jobs keep the configured counter. */
     tokenize(text: string, lowLevelAccess?: boolean): Promise<number>;
@@ -958,14 +961,15 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
 
     /**
      * A client callback; the answer's value, or an ordinary failure's text (a hook that failed, an
-     * unregistered capability). A barrier or protocol failure, a timeout, a disconnect, or an abort
-     * is fatal. The chat and characters are read again afterwards (the barrier flushed the tab).
+     * unregistered capability, a timeout with `skipTimedOut`). A barrier or protocol failure, any other
+     * timeout, a disconnect, or an abort is fatal. The chat and characters are read again afterwards
+     * (the barrier flushed the tab).
      */
     const tryCallback = async <N extends CallbackName>(
         name: N,
         payload: CallbackPayloads[N],
         ctx: HostContext,
-        options: { timeoutMs?: number; skipDisconnected?: boolean } = {},
+        options: { timeoutMs?: number; skipDisconnected?: boolean; skipTimedOut?: boolean } = {},
     ): Promise<{ ok: true; value: unknown } | { ok: false; error: string; skipped?: true }> => {
         let result: CallbackResult;
         // Nothing is asked of the tab once the call or the job is over.
@@ -985,6 +989,10 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         if (options.skipDisconnected && result.outcome === "disconnected") {
             fence(ctx);
             return { ok: false, error: result.error ?? "No owner was connected", skipped: true };
+        }
+        if (options.skipTimedOut && result.outcome === "timedOut") {
+            fence(ctx);
+            return { ok: false, error: result.error ?? `The ${name} callback timed out` };
         }
         switch (result.outcome) {
             case "answered":
@@ -1006,7 +1014,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         name: N,
         payload: CallbackPayloads[N],
         ctx: HostContext,
-        options: { timeoutMs?: number; skipDisconnected?: boolean } = {},
+        options: { timeoutMs?: number; skipDisconnected?: boolean; skipTimedOut?: boolean } = {},
     ): Promise<unknown | null> => {
         const answer = await tryCallback(name, payload, ctx, options);
         return answer.ok ? answer.value : null;
@@ -1108,9 +1116,9 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         negative: string,
         characterId: string,
         ctx: HostContext,
-        options: LuaImageOptions & { timeoutMs?: number; skipDisconnected?: boolean } = {},
+        options: LuaImageOptions & { skipDisconnected?: boolean } = {},
     ): Promise<string | null> => {
-        const { orientation, name, characters, use_coords, ...callbackOptions } = options;
+        const { orientation, name, characters, use_coords, skipDisconnected } = options;
         const payload: CallbackPayloads["generateImage"] = { prompt, negative, characterId };
         if (orientation !== undefined) {
             payload.orientation = orientation;
@@ -1124,7 +1132,12 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         if (use_coords !== undefined) {
             payload.use_coords = use_coords;
         }
-        const answer = await callback("generateImage", payload, ctx, callbackOptions);
+        const answer = await callback("generateImage", payload, ctx, {
+            timeoutMs: IMAGE_CALLBACK_TIMEOUT_MS,
+            // An image that is too slow is a failed one: the job goes on without it.
+            skipTimedOut: true,
+            skipDisconnected,
+        });
         return answer === null ? null : await answeredInlayId(answer, null, ctx);
     };
 

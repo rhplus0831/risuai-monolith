@@ -743,6 +743,52 @@ describe("inlays and the image view", () => {
         SLOW,
     );
 
+    // The channel reads the clock when an answer arrives, so moving the date stands for the wait.
+    it.each([
+        { taking: "over a minute", ms: 61_000, variable: "{{inlay::inlay-cat}}", shown: "{{inlay::inlay-cat}}" },
+        { taking: "over five minutes", ms: 5 * 60_000 + 1, variable: "null", shown: "" },
+    ])(
+        "an output trigger's image and an image command, each taking $taking, become '$variable' and '$shown', and the send completes",
+        async ({ ms, variable, shown }) => {
+            const chaId = await seedCharacter({
+                name: "Ann",
+                triggerscript: [
+                    trig("output", [
+                        ef("v2ImgGen", { ...v("trigger"), negValue: "", negValueType: "value", outputVar: "img" }),
+                    ]),
+                ],
+                extra: {
+                    inlayViewScreen: true,
+                    viewScreen: "imggen",
+                    newGenData: { prompt: "{{slot}}", negative: "", instructions: "", emotionInstructions: "" },
+                },
+            });
+            providerState.answers = [{ chunks: ['A <ImgGen="command"> end.'] }];
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                const { events, terminal } = await job(
+                    "send",
+                    chaId,
+                    {},
+                    {
+                        answerCallback: () => {
+                            vi.setSystemTime(Date.now() + ms);
+                            return { outcome: "answered", value: { id: "inlay-cat" } };
+                        },
+                    },
+                );
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(callbacks(events).map((event) => event.payload.prompt)).toEqual(["trigger", "command"]);
+                const chat = await readChat(chaId);
+                expect(chat.data.scriptstate?.$img).toBe(variable);
+                expect(texts(chat)).toEqual(["user:q", `char:A ${shown} end.`]);
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+        SLOW,
+    );
+
     it(
         "the image view asks an imggen callback with the last user message and the character messages after it; a failed one is logged and the send completes",
         async () => {

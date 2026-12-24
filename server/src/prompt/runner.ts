@@ -115,7 +115,7 @@ import { assumedCacheTtlMs, mainDynamicCompactionPolicy, resolveJobRequestModel 
 import { JobRequestError } from "../llm/requests.ts";
 import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { serializeToolSchemas } from "../llm/toolSchemas.ts";
-import { LuaJobFatalError } from "../lua/bindings.ts";
+import { IMAGE_CALLBACK_TIMEOUT_MS, LuaJobFatalError } from "../lua/bindings.ts";
 import type { JobToolSet } from "../mcp/jobTools.ts";
 import {
     type AssembledPrompt,
@@ -1021,9 +1021,6 @@ type SpeakerResult =
     | { type: "removed"; memoryTask?: MemoryTaskHandOff; memoryVectorWarm?: MemoryTaskBase }
     /** The send ended for this speaker (an error shown, stopped by a trigger, nothing to continue). */
     | { type: "stop"; messageId?: string };
-
-/** How long the tab may take for an image of the tail (an inlay image, the image view). */
-const IMAGE_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 
 async function runSpeaker(arg: {
     job: RunningJob;
@@ -2337,10 +2334,7 @@ async function runSpeaker(arg: {
         };
         /** One image of an inlay command: the tab generates and stores it; null leaves the command out. */
         const generateInlayImage = (prompt: string, negative: string) =>
-            services.generateImageInlay(prompt, negative, currentChar.chaId, nativeCtx, {
-                timeoutMs: IMAGE_CALLBACK_TIMEOUT_MS,
-                skipDisconnected: true,
-            });
+            services.generateImageInlay(prompt, negative, currentChar.chaId, nativeCtx, { skipDisconnected: true });
         /** The `output` trigger on a copy of the chat, its changes applied with the reply's generation. */
         const runOutputTrigger = async () => {
             const triggerResult = await setup.runOnCopy(

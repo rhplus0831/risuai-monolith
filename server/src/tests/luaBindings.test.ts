@@ -1266,6 +1266,31 @@ describe("the host-function contract through the real worker", () => {
         ]);
     });
 
+    it("returns the failure text for an image that takes over five minutes, then continues execution", async () => {
+        const chaId = await seedCharacter({
+            codes: [
+                button(`
+                    local late = generateImage(id, "p", "n"):await()
+                    alertNormal(id, json.encode({late, "continued"}))
+                `),
+            ],
+        });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            const { events, terminal } = await runButton(chaId, {
+                callback: () => {
+                    // The channel reads the clock when the answer arrives.
+                    vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+                    return { outcome: "answered", value: { id: "late" } };
+                },
+            });
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            expect(JSON.parse(notice(events, "alertNormal")!)).toEqual(["Error: Image generation failed", "continued"]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("returns awaitable errors for invalid Lua tables and limits, then continues execution", async () => {
         const chaId = await seedCharacter({
             codes: [
