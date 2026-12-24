@@ -254,7 +254,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         const content: Claude3ContentBlock[] = [];
         for (const modal of multimodals ?? []) {
             if (modal.type === "image") {
-                content.unshift({
+                content.push({
                     type: "image",
                     source: {
                         type: "base64",

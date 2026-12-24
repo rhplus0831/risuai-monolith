@@ -601,6 +601,30 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
         });
     });
 
+    it("sends the pictures of one Claude message in the order they were attached, before its text", async () => {
+        const image = (data: string) => ({ type: "image" as const, base64: `data:image/png;base64,${data}` });
+        const { calls } = await run({
+            settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    {
+                        role: "user",
+                        content: "What changed from the first picture to the second?",
+                        multimodals: [image("Zmlyc3Q="), image("c2Vjb25k")],
+                    },
+                ],
+            },
+            upstream: () => json({ content: [{ type: "text", text: "OK" }] }),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toHaveProperty("messages.0.content", [
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "Zmlyc3Q=" } },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "c2Vjb25k" } },
+            { type: "text", text: "What changed from the first picture to the second?" },
+        ]);
+    });
+
     it("Anthropic, buffered: sends a system-only prompt as one trimmed user turn preserving cache boundaries", async () => {
         const recorded = await run({
             settings: {
