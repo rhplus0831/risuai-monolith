@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { LLMFormat } from "../llm.ts";
+import { BASE_LLM_MODELS } from "../llm/models.ts";
 import {
     calculateGenerationCost,
     formatUsd,
@@ -231,6 +232,46 @@ describe("shared/llm/pricing", () => {
             expect(cost.longContext, modelId).toBeUndefined();
             expect(cost.totalUsd, modelId).toBeCloseTo(0.105, 6);
             expect(cost.savedUsd, modelId).toBeCloseTo(0.285, 6);
+        }
+    });
+
+    it("gives every Claude model since version 4 the published price of its version", () => {
+        // https://platform.claude.com/docs/en/about-claude/pricing: base input, cache hit, 5-minute cache write, output.
+        const published: Record<string, [number, number, number, number]> = {
+            "opus-5": [5, 0.5, 6.25, 25],
+            "opus-4-8": [5, 0.5, 6.25, 25],
+            "opus-4-7": [5, 0.5, 6.25, 25],
+            "opus-4-6": [5, 0.5, 6.25, 25],
+            "opus-4-5": [5, 0.5, 6.25, 25],
+            "opus-4-1": [15, 1.5, 18.75, 75],
+            "opus-4": [15, 1.5, 18.75, 75],
+            "sonnet-4-6": [3, 0.3, 3.75, 15],
+            "sonnet-4-5": [3, 0.3, 3.75, 15],
+            "sonnet-4": [3, 0.3, 3.75, 15],
+            "haiku-4-5": [1, 0.1, 1.25, 5],
+        };
+        const versions = new Set<string>();
+        const shown: Record<string, unknown> = {};
+        const expected: Record<string, unknown> = {};
+        for (const { id } of BASE_LLM_MODELS) {
+            // The version stands before the eight digits of a date.
+            const version = /claude-((?:opus|sonnet|haiku)-\d(?:-\d)?)(?!\d)/.exec(id)?.[1];
+            if (!version) continue;
+            versions.add(version);
+            const [inputPerMillion, cacheReadPerMillion, cacheWritePerMillion, outputPerMillion] = published[version];
+            const dotted = version.replace(/(\d)-/, "$1.");
+            // The listed id, a discovered one, and the name OpenRouter gives this version.
+            for (const name of [id, `dynamic_anthropic_claude-${version}`, `anthropic/claude-${dotted}`]) {
+                shown[name] = resolveModelPricing(name)?.rates;
+                expected[name] = { inputPerMillion, cacheReadPerMillion, cacheWritePerMillion, outputPerMillion };
+            }
+        }
+        expect(shown).toEqual(expected);
+        expect([...versions].sort()).toEqual(Object.keys(published).sort());
+
+        // These cost less than Claude 5 Opus and have no row.
+        for (const id of ["dynamic_anthropic_claude-opus-5-5", "anthropic/claude-opus-5.6"]) {
+            expect(resolveModelPricing(id), id).toBeNull();
         }
     });
 

@@ -149,6 +149,16 @@ const CATALOG_PRICING: readonly CatalogEntry[] = [
     },
 
     // ===== Anthropic Claude (bonus coverage) =====
+    // Opus 5 and 4.5 to 4.8. Opus 5.5 and later cost less, Opus 4 and 4.1 (the next row) three times as much.
+    {
+        match: /claude-opus-(?:5(?![-.]?\d)|4[-.][5-8]\b)/i,
+        rates: {
+            inputPerMillion: 5.0,
+            cacheReadPerMillion: 0.5,
+            cacheWritePerMillion: 6.25,
+            outputPerMillion: 25.0,
+        },
+    },
     {
         match: /claude-(?:opus-4|4-opus)/i,
         rates: {
@@ -168,7 +178,16 @@ const CATALOG_PRICING: readonly CatalogEntry[] = [
         },
     },
     {
-        match: /claude-(?:haiku-4|3-5-haiku)/i,
+        match: /claude-haiku-4/i,
+        rates: {
+            inputPerMillion: 1.0,
+            cacheReadPerMillion: 0.1,
+            cacheWritePerMillion: 1.25,
+            outputPerMillion: 5.0,
+        },
+    },
+    {
+        match: /claude-3-5-haiku/i,
         rates: {
             inputPerMillion: 0.8,
             cacheReadPerMillion: 0.08,
