@@ -55,7 +55,7 @@ import { beginMutationScope, flushResources, GenerationBlockedError } from "./st
 import { hasher } from "./parser/parser.svelte";
 import { type CharacterCardV3, type LorebookEntry } from "@risuai/ccardlib";
 import { reencodeImage } from "./process/files/inlays";
-import { PngChunk } from "./pngChunk";
+import { isPictureTextKey, PngChunk, withoutCardText } from "./pngChunk";
 import type { OnnxModelFiles } from "./process/transformers";
 import { CharXImporter, CharXWriter } from "./process/processzip";
 import {
@@ -1847,7 +1847,9 @@ export async function exportCharacterCard(
     let missingAssets = 0;
     let reencodedImages = 0;
     let jsonAssetBytes = 0;
-    const compressExportImage = async (original: Uint8Array) => {
+    const compressExportImage = async (stored: Uint8Array) => {
+        // Without compression, a picture stored from a card or persona file would still hold that file's text.
+        const original = await withoutCardText(stored);
         const compressed = await compressImage(original);
         if (
             compressed !== original &&
@@ -2081,9 +2083,10 @@ export async function exportCharacterCard(
                             const metaPath = `x_meta/${uniqueName}.json`;
                             if (imageType === "PNG" && writer instanceof CharXWriter) {
                                 const metadatas: Record<string, string> = {};
-                                const gen = PngChunk.readGenerator(rData);
+                                const gen = PngChunk.readGenerator(rData, { decodeValue: isPictureTextKey });
                                 for await (const chunk of gen) {
-                                    if (!chunk || chunk instanceof AppendableBuffer) {
+                                    // Any other text can be a whole card or persona the picture was picked from.
+                                    if (!chunk || chunk instanceof AppendableBuffer || !isPictureTextKey(chunk.key)) {
                                         continue;
                                     }
                                     metadatas[chunk.key] = chunk.value;

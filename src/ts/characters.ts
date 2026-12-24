@@ -71,7 +71,7 @@ import {
 import { chatFileMemory, exportChatMemory, readStructuredMemoryFile } from "./process/structuredMemory.svelte";
 import { importCharacter } from "./characterCards";
 import { savePickedFiles } from "./storage/assetQueue";
-import { isCardTextKey, PngChunk } from "./pngChunk";
+import { isPictureTextKey, PngChunk, withoutCardText } from "./pngChunk";
 
 /**
  * Characters in the tab: creation (`createNewCharacter` and the add dialog
@@ -138,36 +138,14 @@ export async function selectCharImg(chaId: string) {
 
     try {
         if (type === "PNG" && isCharacter) {
-            const allowedChunk = [
-                "parameters",
-                "Comment",
-                "Title",
-                "Description",
-                "Author",
-                "Software",
-                "Source",
-                "Disclaimer",
-                "Warning",
-                "Copyright",
-            ];
             // A picked card or persona contributes its picture, never its text or embedded assets.
-            // Keep every other byte, including unrecognized text and its original CRC.
-            const kept: Uint8Array[] = [];
-            let from = 0;
-            const gen = PngChunk.readGenerator(img, {
-                ranges: "chunk",
-                decodeValue: (key) => allowedChunk.includes(key),
-            });
-            for await (const chunk of gen) {
+            img = await withoutCardText(img);
+            for await (const chunk of PngChunk.readGenerator(img, { decodeValue: isPictureTextKey })) {
                 if (!chunk || chunk instanceof AppendableBuffer) continue;
-                if (isCardTextKey(chunk.key)) {
-                    kept.push(img.subarray(from, chunk.start));
-                    from = chunk.end;
-                } else if (allowedChunk.includes(chunk.key) && chunk.value.length <= 20_000) {
+                if (isPictureTextKey(chunk.key) && chunk.value.length <= 20_000) {
                     pngExif[chunk.key] = chunk.value;
                 }
             }
-            if (from) img = Buffer.concat([...kept, img.subarray(from)]);
         }
     } catch (error) {
         console.error(error);

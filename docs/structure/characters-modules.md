@@ -299,9 +299,10 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
 - V3 maps `x-risu-vits` assets by name in `extensions.risuai.vits`. `exportCharacterCard` bypasses `compressExportImage`
   for VITS and gives its JSON files a `.bin` suffix in CharX. Readers skip non-card `.json` entries. Import rebuilds
   `vits` and throws on missing mapped assets.
-- For a picked PNG portrait, `selectCharImg` strips the text chunks of a card or persona (`isCardTextKey` in
-  `src/ts/pngChunk.ts`), preserves other chunks and copies supported metadata into `extentions.pngExif`. PNG export
-  strips the same chunks from a stored portrait.
+- `withoutCardText` in `src/ts/pngChunk.ts` strips the text chunks of a card or persona file from a picked PNG portrait
+  (`selectCharImg`), from the files of `savePickedFiles` and from the stored pictures a card embeds. PNG export skips
+  them in the outer portrait. Other chunks stay in the picture. Only `isPictureTextKey` text is copied into
+  `extentions.pngExif` and CharX `x_meta`.
 - Embedded images use `compressImage` and `db.imageCompression` without altering originals. The outer PNG portrait uses
   `reencodeImage` in `src/ts/process/files/inlays.ts`, preserving PNG bytes. See `doLossyCompression` in
   `src/ts/media/compressImage/lossyCompression.ts` and `exportReencodedImages` for the changed-image count.

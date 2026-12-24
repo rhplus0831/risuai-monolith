@@ -1,6 +1,7 @@
 import { language } from "src/lang";
 import { ASSET_LEASE_MS } from "../../../shared/assetLifecycle.ts";
 import { assetKey, loadAssets, saveAsset, saveAssetBatch } from "../globalApi.svelte";
+import { withoutCardText } from "../pngChunk";
 import { ASSET_BATCH_CLIENT_BYTES, ASSET_BATCH_CLIENT_RECORDS, assetContentHash, missingAssets } from "./assetClient";
 
 /**
@@ -516,6 +517,7 @@ export async function saveAssets(
  * Saves picked files (`selectMultipleFileHandles`) through {@link saveAssets}: each file is read only
  * when its slot is free, the files are written in batches, and the keys come back in file order.
  * `fileName(file)` gives a key its extension (`saveAsset`'s `fileName`; default `png`).
+ * A card or persona PNG picked as a picture is saved without that file's text, which an export would give away.
  */
 export function savePickedFiles(
     files: readonly File[],
@@ -524,7 +526,7 @@ export function savePickedFiles(
 ): Promise<string[]> {
     return saveAssets(
         files.map((file) => ({
-            load: async () => new Uint8Array(await file.arrayBuffer()),
+            load: async () => withoutCardText(new Uint8Array(await file.arrayBuffer())),
             fileName: fileName?.(file),
         })),
         options,

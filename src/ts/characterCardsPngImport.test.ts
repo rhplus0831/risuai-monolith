@@ -280,6 +280,34 @@ describe("PNG streaming entry points", () => {
         expect(b.character("c").image).toBe("assets/picked.png");
     });
 
+    it("saves picked emotion images without the text of the card or persona file they come from", async () => {
+        const b = await boot();
+        const { addCharEmotion } = await import("./characters");
+        const util = await import("./util");
+        const own = { Comment: "details", Unknown: "other text" };
+        const card = pngWithText({ chara: cardV2("Old"), ccv3: cardV3("New"), "chara-ext-asset_:1": "one", ...own });
+        const persona = pngWithText({ ...own, persona: { name: "Me", personaPrompt: "Only for my own chats" } });
+        const webp = new Uint8Array([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80]);
+        vi.spyOn(util, "selectMultipleFileHandles").mockResolvedValue([
+            new File([new Uint8Array(card)], "card.png"),
+            new File([new Uint8Array(persona)], "persona.png"),
+            new File([webp], "plain.webp"),
+        ]);
+        await addCharEmotion("c");
+        expect(alerts.error).not.toHaveBeenCalled();
+        const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
+        const saved = new Map(
+            b.saveAssetBatch.mock.calls.flatMap(([items]) => items.map(({ key, bytes }) => [key, text(bytes)])),
+        );
+        const clean = text(pngWithText(own));
+        const images: [string, string][] = plain(b.character("c").emotionImages);
+        expect(images.map(([name, key]) => [name, saved.get(key)])).toEqual([
+            ["card", clean],
+            ["persona", clean],
+            ["plain", text(webp)],
+        ]);
+    });
+
     it("rereads a Blob asset's byte range after uploads settle to re-upload a missing canonical key", async () => {
         const b = await boot();
         vi.spyOn(performance, "now").mockReturnValue(0);

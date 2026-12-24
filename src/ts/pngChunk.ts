@@ -1,6 +1,7 @@
 import { Buffer } from "buffer";
 import crc32 from "crc/crc32";
 import { AppendableBuffer, VirtualWriter, type LocalWriter } from "./globalApi.svelte";
+import { getImageType } from "./media/imageType";
 import { blobToUint8Array } from "./util";
 
 /**
@@ -14,8 +15,42 @@ import { blobToUint8Array } from "./util";
  */
 
 /** Whether a text chunk belongs to a card or a persona: its text, or a picture or sound the card embeds. */
-export function isCardTextKey(key: string): boolean {
+function isCardTextKey(key: string): boolean {
     return key === "chara" || key === "ccv3" || key === "persona" || key.startsWith("chara-ext-asset_");
+}
+
+const PICTURE_TEXT_KEYS = [
+    "parameters",
+    "Comment",
+    "Title",
+    "Description",
+    "Author",
+    "Software",
+    "Source",
+    "Disclaimer",
+    "Warning",
+    "Copyright",
+];
+
+/** Whether a text chunk describes the picture itself, so a character or its card may take the text over. */
+export function isPictureTextKey(key: string): boolean {
+    return PICTURE_TEXT_KEYS.includes(key);
+}
+
+/**
+ * A PNG without the text chunks of the card or persona file it may be (`isCardTextKey`), with every other byte
+ * kept, unrecognized text and its CRC included. Bytes without such a chunk, or that are no PNG, are returned as given.
+ */
+export async function withoutCardText(img: Uint8Array): Promise<Uint8Array> {
+    if (getImageType(img) !== "PNG") return img;
+    const kept: Uint8Array[] = [];
+    let from = 0;
+    for await (const chunk of PngChunk.readGenerator(img, { ranges: "chunk", decodeValue: () => false })) {
+        if (!chunk || chunk instanceof AppendableBuffer || !isCardTextKey(chunk.key)) continue;
+        kept.push(img.subarray(from, chunk.start));
+        from = chunk.end;
+    }
+    return from ? Buffer.concat([...kept, img.subarray(from)]) : img;
 }
 
 /**

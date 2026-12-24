@@ -636,6 +636,63 @@ it.each(["png", "json"] as const)("preserves regex lore through V2 %s export and
     expect((await app.saved(before)).globalLore).toMatchObject([lore]);
 });
 
+describe("a stored picture that was a card or persona file", () => {
+    const base64 = (text: string) => Buffer.from(text).toString("base64");
+    const own: [string, string][] = [
+        ["Comment", "Painted by me"],
+        ["parameters", "steps: 20, sampler: euler"],
+    ];
+    const foreign: [string, string][] = [
+        ["chara", base64(JSON.stringify(cardV2("Private card")))],
+        ["ccv3", base64(JSON.stringify(cardV3("Private card")))],
+        ["persona", base64(JSON.stringify({ name: "Me", personaPrompt: "Private persona" }))],
+        ["chara-ext-asset_:1", base64("A private picture")],
+    ];
+
+    // `compressImage` answers its input here, as it does with image compression off.
+    async function exported(type: "charx" | "png" | "json") {
+        const app = await boot();
+        const stored = portrait([...foreign, ["Unknown", "Kept in the picture"], ...own]);
+        vi.spyOn(app.globalApi, "readImage").mockResolvedValue(stored);
+        vi.spyOn(app.globalApi, "loadAssets").mockImplementation(async (keys) => keys.map(() => stored));
+        const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+        const writer = new app.globalApi.VirtualWriter();
+        const char = fixtureCharacter({ emotionImages: [["smile", "assets/smile.png"]] });
+        await app.cards.exportCharacterCard(char, type, { spec: "v3", writer });
+        return type === "json" ? (download.mock.calls[0][1] as Uint8Array) : writer.buf.buffer;
+    }
+
+    it("gives a CharX card's metadata files only its own text", async () => {
+        const zip = fflate.unzipSync(await exported("charx"));
+        const metadata = Object.keys(zip).filter((name) => name.startsWith("x_meta/"));
+        expect(metadata.sort()).toEqual(["x_meta/main.json", "x_meta/smile.json"]);
+        for (const name of metadata) {
+            expect(JSON.parse(new TextDecoder().decode(zip[name])), name).toEqual(Object.fromEntries(own));
+        }
+    });
+
+    it.each(["charx", "png", "json"] as const)("is embedded in a V3 %s card without that file's text", async (type) => {
+        const bytes = await exported(type);
+        let pictures: Uint8Array[];
+        if (type === "charx") {
+            const zip = fflate.unzipSync(bytes);
+            pictures = Object.keys(zip)
+                .filter((name) => name.startsWith("assets/"))
+                .map((name) => zip[name]);
+        } else if (type === "png") {
+            pictures = [Buffer.from(exportedPngText(bytes)["chara-ext-asset_:1"], "base64")];
+        } else {
+            const card = JSON.parse(new TextDecoder().decode(bytes));
+            pictures = card.data.assets.map(({ uri }: { uri: string }) => Buffer.from(uri.split(",")[1], "base64"));
+        }
+        expect(pictures).toHaveLength(type === "png" ? 1 : 2);
+        const clean = Buffer.from(portrait([["Unknown", "Kept in the picture"], ...own]));
+        for (const picture of pictures) {
+            expect(clean.equals(Buffer.from(picture))).toBe(true);
+        }
+    });
+});
+
 describe("PNG export from a portrait with other text chunks", () => {
     const text: [string, string][] = [
         ["Comment", "Synthetic portrait"],
