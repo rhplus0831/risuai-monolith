@@ -196,6 +196,24 @@ describe("sayTTS and stopTTS", () => {
         expect(elevenCalls()[0][2].body.text).toBe("Hellogoodbye");
     });
 
+    it("speaks only the visible reply, without reasoning, tool call records or picture markers", async () => {
+        const speaker = character("elevenlab");
+        const spoken = () => elevenCalls().map(([, , { body }]) => body.text);
+        await sayTTS(speaker, "<Thoughts>secret</Thoughts>Hello");
+        expect(spoken()).toEqual(["Hello"]);
+        await sayTTS(speaker, "Look{{inlayed::picture}}<tool_call>search</tool_call> here{{inlay::photo}}");
+        expect(spoken()).toEqual(["Hello", "Look here"]);
+        // Quotes inside the reasoning are not part of the reply either.
+        await sayTTS(
+            { ...speaker, ttsReadOnlyQuoted: true },
+            '<Thoughts>She could say "never".</Thoughts>"Always," she says.',
+        );
+        expect(spoken()).toEqual(["Hello", "Look here", "Always,"]);
+        await sayTTS(speaker, "<Thoughts>only reasoning</Thoughts>\n");
+        expect(spoken()).toHaveLength(3);
+        expect(deps.alert).not.toHaveBeenCalled();
+    });
+
     it("reuses one verified GPT-SoVITS reference across distinct lines and clears it with the speech cache", async () => {
         const voice = character("gptsovits");
         const audio = new Uint8Array([1, 0, 128, 255, 3, 4]).subarray(1, 5);

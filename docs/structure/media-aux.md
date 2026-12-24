@@ -103,7 +103,8 @@ aux-model selector, and playground tools.
 
 - The `src/lib/ChatScreens/Chat.svelte` speech button reads the original message or raw streaming text even while a
   translation is shown. The `speak` command in `src/ts/process/command.ts` sends its argument to `sayTTS` for a
-  character. A truthy `ttsMode` exposes `stopTTS` in the `src/lib/ChatScreens/DefaultChatScreen.svelte` menu.
+  character. `sayTTS` first drops reasoning, tool records and inlay markers (`visibleResponseText`). A truthy `ttsMode`
+  exposes `stopTTS` in the `src/lib/ChatScreens/DefaultChatScreen.svelte` menu.
 - With `ttsAutoSpeech` enabled, `server/src/prompt/runner.ts` posts a `tts` job notice with payload `{ chaId, text }`.
   The runner takes `text` from `result`. Streams send `stream.result` after the chat output listeners. Buffered replies
   send the text after `editoutput` and inlay substitution, before the output trigger. Generated images can still appear

@@ -126,7 +126,7 @@ function removeToolCallRecords(text: string): string {
 }
 
 /**
- * The text used for minimum response length and HypaV2 summaries. Remove `<Thoughts>` blocks, `<tool_call>`
+ * The text used for minimum response length, HypaV2 summaries and speech. Remove `<Thoughts>` blocks, `<tool_call>`
  * records and inlay markers (`{{inlay::…}}`, `{{inlayed::…}}`, `{{inlayeddata::…}}`) in that order.
  * The answer may already be escaped (`risuEscape`), so a marker is recognized in both spellings; the text is not
  * unescaped as a whole, which would turn other private-use characters into longer text. An answer that is only an

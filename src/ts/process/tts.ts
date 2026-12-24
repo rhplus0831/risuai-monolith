@@ -1,6 +1,7 @@
 import { normalizeOpenAITTSBaseURL, resolveOpenAITTSTarget } from "../../../shared/auxTargets.ts";
 import { auxSecretSet } from "../storage/auxSecrets";
 import { LLM_CALLBACK_TIMEOUT_MS } from "../../../shared/llm/request.ts";
+import { visibleResponseText } from "../../../shared/llm/responseChecks.ts";
 import { type ClientCharacter, selectedCharacter } from "../storage/characterStore.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { auxFetch, auxFetchJson } from "../network/auxFetch";
@@ -494,7 +495,8 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
             return;
         }
 
-        text = text.replace(/\*/g, "");
+        // Only the visible reply: reasoning may hold quotes of its own, and paid voices charge for it.
+        text = visibleResponseText(text).replace(/\*/g, "");
 
         if (character.ttsReadOnlyQuoted) {
             const matches = text.match(/["「](.*?)["」]/g);
