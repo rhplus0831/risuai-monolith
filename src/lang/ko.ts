@@ -2509,7 +2509,7 @@ export const languageKorean = {
     upstreamExport: {
         button: "RisuAI 호환 백업",
         includeKeys:
-            "RisuAI 호환 백업에 API 키를 포함할까요?\n\n예: 모델 키, 이름 지정 API 키, 보조 서비스 키(TTS·이미지·번역·임베딩), 캐릭터별 TTS 키, MCP OAuth 비밀값을 모두 포함합니다. 파일을 타인과 공유하지 말고 안전하게 보관해 주세요.\n\n아니오(권장): 모든 API 키와 비밀값을 비운 상태로 저장합니다.",
+            "RisuAI 호환 백업에 API 키를 포함할까요?\n\n예: 모델 키, 이름 지정 API 키, 보조 서비스 키(TTS·이미지·번역·임베딩), 캐릭터별 TTS 키, MCP OAuth 비밀값을 모두 포함합니다. 파일을 타인과 공유하지 말고 안전하게 보관해 주세요.\n\n아니오(권장): 모든 API 키와 비밀값, 플러그인 설정에 입력한 텍스트를 비운 상태로 저장합니다. 플러그인이 저장한 데이터는 그대로 포함되며, 그 안에 키가 들어 있을 수 있습니다.",
         preparing: "RisuAI 호환 백업을 준비하는 중...",
         intro: "RisuAI 호환 백업 준비가 끝났습니다. RisuAI의 '로컬 백업 불러오기'에서 열면 데이터를 복원할 수 있습니다.",
         counts: {
@@ -2538,6 +2538,7 @@ export const languageKorean = {
         excluded: {
             "api-keys": "API 키 (사용자 선택에 따라 제외됨)",
             "named-keys": "원본 RisuAI에 대응하는 필드가 없는 이름 지정 API 키",
+            "plugin-settings": "플러그인 설정에 입력한 텍스트 (키가 들어 있을 수 있음)",
             "slot-options-flattened": "서브 및 보조 모델 개별 옵션 (원본 RisuAI는 메인 모델 옵션을 공유함)",
             "metatron-settings": "이 앱 전용 설정",
             "character-fields": "이 앱 전용 캐릭터 필드",
@@ -2559,6 +2560,7 @@ export const languageKorean = {
         },
         memoryOmitted: (pages: number, threads: number) =>
             `구조화 메모리 문서 ${pages}개와 스레드 ${threads}개는 호환 백업에 포함되지 않습니다. 일반 로컬 백업에는 포함됩니다.`,
+        pluginDataKept: "플러그인이 저장한 데이터가 파일에 포함되며, 그 안에 키가 들어 있을 수 있습니다.",
         missingTitle: "누락된 이미지 및 파일 (백업에 미포함)",
         downloadQuestion: "지금 백업 파일을 다운로드할까요?",
         downloading: "RisuAI 호환 백업을 저장하는 중",

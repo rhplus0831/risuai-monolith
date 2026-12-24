@@ -385,6 +385,9 @@ function upstreamExportReportText(report: UpstreamExportReport, discarded: strin
     if (pages > 0 || threads > 0) {
         lines.push("", text.memoryOmitted(pages, threads));
     }
+    if (report.pluginDataKept) {
+        lines.push("", text.pluginDataKept);
+    }
     if (report.missing.length > 0) {
         lines.push("", text.missingTitle);
         for (const asset of report.missing.slice(0, UPSTREAM_EXPORT_MISSING_SHOWN)) {

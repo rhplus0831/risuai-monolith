@@ -80,7 +80,7 @@ import { collectUpstreamAssetReferences } from "./assetReferences.ts";
  *   restores no preset key), so a named key bound by a chosen slot is written into the field its model
  *   reads, the main slot first; the reverse proxy key goes to `proxyKey` and a custom model's key to
  *   `customModels[].key`, as the import reads them back. Without it every credential field is `""`,
- *   auxiliary service keys included.
+ *   auxiliary service keys and text typed into plugin settings included.
  * - Characters and chats: chats in `chatOrders` order, without metatron-only chat, message, and
  *   character fields; inlays and device-local plugin storage are left out and counted.
  * - Structured memory: a structured chat's `hypaV3Data` is the projection of its records, unsealed:
@@ -332,7 +332,8 @@ const SLOT_NESTED_FIELDS: Partial<Record<CredentialSlotName, [string, string]>> 
  * `server/src/data/databaseProjection.ts` supplies the same settings/persona/character projection
  * used by jobs; `server/src/data/upstream/risuSave.ts` encodes the result as `database.risudat`.
  * Cleanup precedes the final `formatversion: 5` assignment. Secret filtering clears known credential
- * fields; it does not scan arbitrary text in messages, lorebooks, or retained plugin storage for keys.
+ * fields and text typed into plugin settings; it does not scan arbitrary text in messages, lorebooks, or
+ * retained plugin storage for keys (`report.pluginDataKept` marks the last).
  */
 export function buildUpstreamDatabase(
     rows: UpstreamExportRows,
@@ -501,7 +502,9 @@ export function buildUpstreamDatabase(
 
     if (!options.includeSecrets) {
         clearAuxiliaryKeys(db, report);
+        clearPluginSettings(plugins, report);
         clearRequestCredentials(db);
+        if (Object.keys(db.pluginCustomStorage as Root).length > 0) report.pluginDataKept = true;
     }
 
     // Settings cleanup, after every step that forwards roots.
@@ -841,6 +844,37 @@ function clearAuxiliaryKeys(db: Root, report: UpstreamExportReport): void {
     });
     if (fields.length > 0) {
         addEntry(report.excluded, "api-keys", [...new Set(fields)], fields.length);
+    }
+}
+
+/** Whether a plugin's settings page offers `value` for an argument of this type, so nobody typed it. */
+function isOfferedChoice(type: unknown, meta: unknown, value: unknown): boolean {
+    if (Array.isArray(type)) return type.includes(value);
+    // A checkbox stores its state as text.
+    if (type === "int") return value === "0" || value === "1";
+    const radio = isPlainObject(meta) ? meta.radio : undefined;
+    return typeof radio === "string" && radio.split(",").some((option) => option.split("|").at(-1) === value);
+}
+
+/**
+ * Without `includeSecrets`: blanks the text in plugin settings and reports the plugins, since nothing
+ * tells which text is a key. Numbers, switches, and offered choices stay.
+ */
+function clearPluginSettings(plugins: readonly Root[], report: UpstreamExportReport): void {
+    for (const plugin of plugins) {
+        if (!isPlainObject(plugin.realArg)) continue;
+        const types = isPlainObject(plugin.arguments) ? plugin.arguments : {};
+        const metas = isPlainObject(plugin.argMeta) ? plugin.argMeta : {};
+        let cleared = false;
+        for (const [key, value] of Object.entries(plugin.realArg)) {
+            if (value === "" || typeof value === "number" || typeof value === "boolean") continue;
+            if (isOfferedChoice(types[key], metas[key], value)) continue;
+            plugin.realArg[key] = "";
+            cleared = true;
+        }
+        if (cleared) {
+            addEntry(report.excluded, "plugin-settings", typeof plugin.name === "string" ? [plugin.name] : []);
+        }
     }
 }
 

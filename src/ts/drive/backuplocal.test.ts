@@ -807,6 +807,33 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
         },
     );
 
+    it.each([
+        ["English", languageEnglish.upstreamExport],
+        ["Korean", languageKorean.upstreamExport],
+    ] as const)("says in %s that a key-free file can still hold keys in plugin data", async (_locale, catalog) => {
+        const previous = language.upstreamExport;
+        language.upstreamExport = catalog;
+        try {
+            const excluded = [{ code: "plugin-settings", count: 1, examples: ["Translator"] }];
+            const confirmations = async (report: object) => {
+                upstreamExport.prepare = () => Response.json({ token: TOKEN, report: { ...exportReport, ...report } });
+                alerts.alertConfirm.mockClear();
+                answer(false, false);
+                await SaveUpstreamLocalBackup();
+                return alerts.alertConfirm.mock.calls.map(([text]) => text as string);
+            };
+            const [question, report] = await confirmations({ excluded, pluginDataKept: true });
+            const plugins =
+                catalog === languageEnglish.upstreamExport ? /Data saved by plugins/ : /플러그인이 저장한 데이터/;
+            expect(question).toMatch(plugins);
+            expect(report).toMatch(plugins);
+            expect(report).toContain(`- ${catalog.excluded!["plugin-settings"]}: 1 (e.g. Translator)`);
+            expect((await confirmations({ excluded: [] }))[1]).not.toMatch(plugins);
+        } finally {
+            language.upstreamExport = previous;
+        }
+    });
+
     it("cancels the prepared export when the report is declined, without downloading", async () => {
         upstreamExport.prepare = () => Response.json({ token: TOKEN, report: exportReport });
         upstreamExport.download = () => {

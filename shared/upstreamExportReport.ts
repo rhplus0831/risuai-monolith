@@ -33,6 +33,8 @@ export const UPSTREAM_EXPORT_EXCLUDED_CODES = [
     "api-keys",
     /** Named keys no exported field holds (upstream has no named keys); the examples are key names. */
     "named-keys",
+    /** Text in plugin settings, blank in an export without keys; one per plugin, the examples are plugin names. */
+    "plugin-settings",
     /** Sub/aux profile options lost to the main profile's options; the examples are slot names. */
     "slot-options-flattened",
     /** metatron-only settings; the examples are field names. */
@@ -107,6 +109,8 @@ export type UpstreamExportReport = {
     excluded: UpstreamReportEntry<UpstreamExportExcludedCode>[];
     /** Referenced assets the export cannot carry because they do not exist (the import's walker and roles). */
     missing: UpstreamAssetReference[];
+    /** Set in an export without keys that still holds data saved by plugins, which can contain keys. */
+    pluginDataKept?: boolean;
 };
 
 /**

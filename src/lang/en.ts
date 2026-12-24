@@ -2000,7 +2000,7 @@ export const languageEnglish = {
     upstreamExport: {
         button: "RisuAI-compatible backup",
         includeKeys:
-            "Include API keys in this RisuAI-compatible backup?\n\nYes: includes all model, named, auxiliary (TTS, image, translation, embedding), character TTS, and MCP OAuth keys. Keep the file private.\n\nNo (recommended): leaves every key and secret blank.",
+            "Include API keys in this RisuAI-compatible backup?\n\nYes: includes all model, named, auxiliary (TTS, image, translation, embedding), character TTS, and MCP OAuth keys. Keep the file private.\n\nNo (recommended): leaves all keys, secrets, and text typed into plugin settings blank. Data saved by plugins is still in the file and can hold keys.",
         preparing: "Preparing the RisuAI-compatible backup...",
         intro: "RisuAI-compatible backup is ready. Open it with RisuAI's Load Backup to replace data there.",
         counts: {
@@ -2030,6 +2030,7 @@ export const languageEnglish = {
         excluded: {
             "api-keys": "API keys (left out by your choice)",
             "named-keys": "Named API keys no RisuAI field holds",
+            "plugin-settings": "Text typed into plugin settings (it can hold keys)",
             "slot-options-flattened": "Sub and auxiliary model options (RisuAI uses the main model's)",
             "metatron-settings": "Settings only this app has",
             "character-fields": "Character fields only this app has",
@@ -2051,6 +2052,7 @@ export const languageEnglish = {
         },
         memoryOmitted: (pages: number, threads: number) =>
             `Structured Memory pages (${pages}) and threads (${threads}) are omitted here. Use a regular local backup to include them.`,
+        pluginDataKept: "Data saved by plugins is in the file and can hold keys.",
         missingTitle: "Missing images and files (not in the file)",
         downloadQuestion: "Download it now?",
         downloading: "Saving the RisuAI-compatible backup",

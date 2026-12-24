@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import type { RisuPlugin } from "../../../shared/plugins.ts";
+import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
 import { decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import {
@@ -138,6 +140,79 @@ describe("buildUpstreamDatabase: credentials", () => {
             { name: "Custom M1", params: safeLines.join("\n") },
         ]);
         expect(exportOf(snapshot, { includeSecrets: true }).db.customModels).toMatchObject([{ params }]);
+    });
+
+    it("blanks text typed into plugin settings in a keys-off export and names the plugins", async () => {
+        const MARKER = "PLUGIN-SETTING-MARKER";
+        const blank = { script: "", version: "3.0" as const, customLink: [], argMeta: {} };
+        const plugins = [
+            {
+                ...blank,
+                name: "Translator",
+                arguments: {
+                    api_key: "string",
+                    endpoint: "string",
+                    level: "int",
+                    cache: "int",
+                    mode: ["fast", "exact"],
+                    tone: "string",
+                },
+                argMeta: { cache: { checkbox: "1" }, tone: { radio: "Plain|plain,Formal|formal" } },
+                realArg: {
+                    api_key: MARKER,
+                    endpoint: `https://api.example/v1?k=${MARKER}`,
+                    level: 2,
+                    cache: "1",
+                    mode: "exact",
+                    tone: "formal",
+                    undeclared: MARKER,
+                },
+            },
+            { ...blank, name: "Counter", arguments: { level: "int" }, realArg: { level: 7 } },
+        ] satisfies RisuPlugin[];
+        const snapshot = await snapshotOf((w) => w.put(RESOURCE_KIND.plugins, "main", plugins));
+
+        const { db, report } = exportOf(snapshot);
+        expect(JSON.stringify(db)).not.toContain(MARKER);
+        // Numbers and picked values are no key: a list option, a checkbox, a radio button.
+        expect(db.plugins).toEqual([
+            {
+                ...plugins[0],
+                realArg: {
+                    api_key: "",
+                    endpoint: "",
+                    level: 2,
+                    cache: "1",
+                    mode: "exact",
+                    tone: "formal",
+                    undeclared: "",
+                },
+            },
+            plugins[1],
+        ]);
+        expect(excluded(report, "plugin-settings")).toEqual({
+            code: "plugin-settings",
+            count: 1,
+            examples: ["Translator"],
+        });
+
+        const withKeys = exportOf(snapshot, { includeSecrets: true });
+        expect(withKeys.db.plugins).toEqual(plugins);
+        expect(excluded(withKeys.report, "plugin-settings")).toBeUndefined();
+    });
+
+    it("reports that a keys-off export still holds data saved by plugins", async () => {
+        const saved = await snapshotOf((w) => w.put(RESOURCE_KIND.pluginStorage, "main", { translator: "saved" }));
+        const { db, report } = exportOf(saved);
+        expect(db.pluginCustomStorage).toEqual({ translator: "saved" });
+        expect(report.pluginDataKept).toBe(true);
+        expect(exportOf(saved, { includeSecrets: true }).report.pluginDataKept).toBeUndefined();
+
+        // Device storage is left out of the file, so nothing a plugin saved is in it.
+        const device = await snapshotOf((w) =>
+            w.put(RESOURCE_KIND.pluginStorage, "main", { _pluginStorage: { a: 1 } }),
+        );
+        expect(exportOf(device).report.pluginDataKept).toBeUndefined();
     });
 
     it("with includeSecrets places the stored keys where upstream reads them (positive control)", async () => {

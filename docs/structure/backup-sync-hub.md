@@ -254,10 +254,12 @@
   Archives still carry the Iris dialogue, MCP OAuth secrets, plugin storage, and plugin grants. After a restore the user
   enters auxiliary and character TTS keys again. Server snapshots keep all keys.
 - RisuAI-compatible export follows `includeSecrets`: character bindings become `oaiTTSConfig.apiKey` only when keys are
-  included, and those keys count as used for named-key reporting. Bindings themselves are omitted. Choosing No blanks
-  character TTS and auxiliary keys, omits provider keys, removes MCP OAuth secrets and request header overrides, and
-  masks credentials in exported endpoint URLs. Google search credentials stay excluded as a fork-only setting. See
-  `clearAuxiliaryKeys` and `clearRequestCredentials`.
+  included, and those keys count as used for named-key reporting. Bindings themselves are omitted. Google search
+  credentials stay excluded as a fork-only setting.
+- Choosing No blanks character TTS keys, auxiliary keys and the text typed into plugin settings, omits provider keys,
+  removes MCP OAuth secrets and request header overrides, and masks credentials in exported endpoint URLs. Data saved by
+  plugins stays and can hold keys, which the question and the report (`pluginDataKept`) say. See `clearAuxiliaryKeys`,
+  `clearPluginSettings` and `clearRequestCredentials`.
 - Import converts character TTS keys into named credentials before emitting `llmSecrets`, reporting
   `character-tts-key-to-credential`.
 
