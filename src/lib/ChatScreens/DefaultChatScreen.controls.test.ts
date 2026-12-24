@@ -934,6 +934,41 @@ it("locks both composers of an incomplete chat, keeps their text, and still open
     expect(translation().readOnly).toBe(false);
 });
 
+it("keeps typed text on this device once Translator Language is Disabled, whatever Auto Translate Input stores", async () => {
+    const { input, target, type, click } = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const requests = vi
+        .spyOn(await import("src/ts/globalApi.svelte"), "globalFetch")
+        .mockReturnValue(new Promise(() => {}));
+    const sentText = () => requests.mock.calls.map(([url]) => new URL(url).searchParams.get("q"));
+    const box = () => target.querySelector<HTMLTextAreaElement>("#messageInputTranslate");
+    Object.assign(settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "google",
+        translator: "ko",
+    });
+    flushSync();
+    expect(box()).not.toBeNull();
+    type("Typed while translation is on");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sentText()).toEqual(["Typed while translation is on"]);
+
+    settings.memoryTranslateMedia.translator = "";
+    flushSync();
+    expect.soft(requests.mock.calls[0][1]!.abortSignal!.aborted).toBe(true);
+    expect.soft(box()).toBeNull();
+    type("Private while Disabled");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sentText()).toEqual(["Typed while translation is on"]);
+    expect(settings.memoryTranslateMedia.useAutoTranslateInput).toBe(true);
+
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    click(target.querySelector(".button-icon-send"));
+    await until(() => io.createJob.mock.calls.length === 1);
+    expect(io.createJob.mock.calls[0][0].context.input).toBe("Private while Disabled");
+    expect(input().value).toBe("");
+});
+
 for (const type of ["done", "error"] as const) {
     it(`removes the mounted Stop after ${type} while the WebSocket close handshake stays open`, async () => {
         const { target, type: enter, click } = await mountComposer();

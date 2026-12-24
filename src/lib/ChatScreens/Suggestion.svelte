@@ -652,7 +652,8 @@
         }
     });
     $effect.pre(() => {
-        void translateSuggest(toggleTranslate, suggestMessages);
+        // The toggle hides with the language: a translation left on sends nothing while it is Disabled.
+        void translateSuggest(toggleTranslate && settings.memoryTranslateMedia.translator !== "", suggestMessages);
         return () => {
             translationRun += 1;
         };

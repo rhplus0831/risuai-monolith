@@ -201,6 +201,26 @@ describe("suggestion translation ownership", () => {
         ]);
     });
 
+    it("sends no suggestion to a translator once Translator Language is Disabled with their translation shown", async () => {
+        settings.memoryTranslateMedia.translator = "en";
+        setChatMeta(chatK, { suggestMessages: ["One", "Two"] });
+        open();
+        target.querySelector<HTMLButtonElement>("button:has(.lucide-languages)")!.click();
+        flushSync();
+        await settle();
+        expect(translate).toHaveBeenCalledOnce();
+
+        // The toggle hides with the language, so nobody could turn the translation off again.
+        settings.memoryTranslateMedia.translator = "";
+        flushSync();
+        expect(target.querySelector(".lucide-languages")).toBeNull();
+        setChatMeta(chatK, { suggestMessages: ["Three", "Four"] });
+        flushSync();
+        await settle();
+        expect(translate).toHaveBeenCalledOnce();
+        expect(labels()).toEqual(["Three", "Four"]);
+    });
+
     it("keeps a previous chat's pending translation out of the selected chat's labels", async () => {
         const first = "[1] A first\n[2] A second";
         const second = "[1] B first\n[2] B second";

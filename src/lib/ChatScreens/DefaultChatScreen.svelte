@@ -412,12 +412,19 @@
         const timer = setTimeout(() => (showOpeningLoading = true), 180);
         return () => clearTimeout(timer);
     });
+    /**
+     * Auto Translate Input needs a translation language. Its stored value outlives a language set to Disabled,
+     * which also hides its menu entry, so on its own it would go on sending typed text.
+     */
+    const translatesInput = $derived(
+        settings.memoryTranslateMedia.useAutoTranslateInput && settings.memoryTranslateMedia.translator !== "",
+    );
     const inputTranslation = createInputTranslation({
         reverseDrafts: composer.reverseDrafts,
         translate,
         onError: (error) => alertError(error instanceof Error ? error : String(error)),
         isExperimental: isExpTranslator,
-        enabled: () => settings.memoryTranslateMedia.useAutoTranslateInput,
+        enabled: () => translatesInput,
         getText: (field) => (field === "main" ? composer.input : composer.translate),
         setText: (field, text) => {
             if (field === "main") composer.input = text;
@@ -439,7 +446,7 @@
         }),
     );
     $effect(() => {
-        if (!chatShown || !settings.memoryTranslateMedia.useAutoTranslateInput) {
+        if (!chatShown || !translatesInput) {
             inputTranslation.cancel();
         }
     });
@@ -1035,8 +1042,7 @@
     }
     function submitTranslated(continueResponse: boolean) {
         const ref = currentChatRef();
-        if (!ref || !settings.memoryTranslateMedia.useAutoTranslateInput || isScreenBusy(ref) || bindingIncomplete)
-            return sendMain(continueResponse);
+        if (!ref || !translatesInput || isScreenBusy(ref) || bindingIncomplete) return sendMain(continueResponse);
         const owner = chatOwnerToken(ref.chaId);
         const display = displayGeneration;
         // A deferred send must not pick up a new destination, hook or attachment while translating.
@@ -3322,7 +3328,7 @@
                     {/if}
                 </div>
             </div>
-            {#if settings.memoryTranslateMedia.useAutoTranslateInput && currentCharacter?.chaId !== "§playground"}
+            {#if translatesInput && currentCharacter?.chaId !== "§playground"}
                 <div class="chat-screen-content-width relative flex items-center mt-2 mb-2">
                     <label for="messageInputTranslate" class="text-textcolor ml-4">
                         {#if composerTranslating.current !== null}
