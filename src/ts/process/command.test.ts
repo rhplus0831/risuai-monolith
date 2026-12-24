@@ -363,8 +363,12 @@ describe("/cut and /del", () => {
 
 describe("a line sent while the end of the chat is not on screen", () => {
     /** Holds two rows of a saved chat, as a long chat is held, then another device adds E and F. */
-    async function chatBehind(rows: { startIndex?: number } = {}) {
+    async function chatBehind(rows: { startIndex?: number } = {}, characterVersionId?: string) {
         const ref = freshChat();
+        if (characterVersionId) {
+            chat.setChatMeta(ref, { characterVersionId });
+            commit();
+        }
         vi.spyOn(await import("../storage/serverAuth"), "authFetch").mockImplementation(server.fetch);
         expect(await chat.loadChatWindow(ref, { ...rows, limit: 2 })).toBe(true);
         server.chatBatch([
@@ -413,6 +417,16 @@ describe("a line sent while the end of the chat is not on screen", () => {
             stored: ["A", "B", "C", "D", "E", "F"],
             stopped: language.slashCommandEndNotShown,
         });
+    });
+
+    it("names the unseen end before a character version it cannot use", async () => {
+        const ref = await chatBehind({}, "deleted");
+        const stored = ["A", "B", "C", "D", "E", "F"];
+        // The load already brings E and F: with only the version named, the next try would cut F.
+        expect(await sendLine("/cut -1", ref)).toEqual({ stored, stopped: language.slashCommandEndNotShown });
+        expect(await sendLine("/cut -1", ref)).toEqual({ stored, stopped: language.characterVersions.gone });
+        chat.setChatMeta(ref, {}, ["characterVersionId"]);
+        expect(await sendLine("/cut -1", ref)).toEqual({ stored: stored.slice(0, -1), stopped: null });
     });
 
     it.each([

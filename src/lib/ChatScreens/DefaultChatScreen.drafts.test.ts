@@ -446,6 +446,48 @@ it("releases a failed or cancelled slash command's reservation so another comman
     expect(findChat(ref)!.message.at(-1)?.data).toBe("After cancellation");
 });
 
+it.each(["loadFailed", "gone"] as const)(
+    "keeps a typed command in the box when the chat's character version is not available (%s)",
+    async (notice) => {
+        let available = false;
+        const ui = await mountComposer({
+            configureChat(chat) {
+                chat.characterVersionId = "v1";
+            },
+            configureCharacter(head) {
+                head.versions = [{ id: "v1", label: "Earlier", createdAt: 1 }];
+                if (notice === "gone") return;
+                io.server!.set("characterVersions", "v1", { characterId: "c", card: { ...head, name: "Earlier" } });
+                const fetch = io.server!.fetch;
+                vi.spyOn(io.server!, "fetch").mockImplementation(async (path, init) =>
+                    !available && path === "/api/resources/read" && String(init?.body).includes("characterVersions")
+                        ? Response.json({ error: "offline" }, { status: 503 })
+                        : fetch(path, init),
+                );
+            },
+        });
+        const { isLocalSend } = await import("src/ts/process/localSends");
+        const { findChat } = await import("src/ts/storage/chatStore.svelte");
+        const ref = { chaId: "c", chatId: "a" };
+        const before = findChat(ref)!.message.map((message) => message.data);
+        const send = () => ui.click(ui.target.querySelector(".button-icon-send"));
+        ui.type("/send hello");
+        send();
+        await until(() => !isLocalSend(ref));
+        expect(ui.input().value).toBe("/send hello");
+        expect(io.alertError.mock.calls).toEqual([[new Error(language.characterVersions[notice])]]);
+        expect(findChat(ref)!.message.map((message) => message.data)).toEqual(before);
+        if (notice === "gone") return;
+
+        available = true;
+        send();
+        await until(() => !isLocalSend(ref));
+        expect(ui.input().value).toBe("");
+        expect(findChat(ref)!.message.map((message) => message.data)).toEqual([...before, "hello"]);
+        expect(io.alertError).toHaveBeenCalledOnce();
+    },
+);
+
 it.each(["picker", "paste"] as const)(
     "forwards the composer's captured chat to a file send from %s",
     async (source) => {

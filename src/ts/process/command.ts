@@ -2,7 +2,7 @@ import { isRetiredMultisend } from "../../../shared/slashCommands.ts";
 import { isRunTriggerTarget } from "../../../shared/triggers.ts";
 import { language } from "src/lang";
 import { selectedCharacter } from "../storage/characterStore.svelte";
-import { resolveEffectiveCharacterOrAlert } from "../storage/characterVersions.svelte";
+import { resolveEffectiveCharacter, type ResolvedEffectiveCharacter } from "../storage/characterVersions.svelte";
 import {
     appendMessage,
     type ChatRef,
@@ -45,8 +45,9 @@ import { runServerManualTrigger } from "./serverCommands";
  * contains an unknown command, even when an earlier part of it ran: the screen then sends the line as
  * ordinary text. `/send` only appends a user message; it does not generate.
  *
- * Throws, before any command ran, when the line works from the chat's end and the chat does not end with
- * the message this tab held last: the screen shows the error and keeps the line.
+ * Throws when the chat's character version cannot be read or is gone, and, before any command ran, when the
+ * line works from the chat's end and the chat does not end with the message this tab held last. The screen
+ * shows the error and keeps the line.
  */
 export async function processMultiCommand(command: string, ref: ChatRef | null = currentChatRef()) {
     const release = ref ? pinChat(ref) : null;
@@ -124,10 +125,21 @@ async function processCommand(
     const retired = isRetiredMultisend(command);
     let { commandName, arg, namedArg } = commandParser(command, pipe);
     if (!retired && !commandNames.has(commandName)) return false;
-    if (!retired && ref && !(await ensureChatLoaded(ref))) return "";
-    // The card the chat uses (a chat pinned to a character version runs on that snapshot). A gone or
-    // unreadable snapshot is alerted and consumes the command like a missing owner.
-    const currentChar = ref ? await resolveEffectiveCharacterOrAlert(ref) : selectedCharacter();
+    if (!retired && ref) {
+        const loaded = await ensureChatLoaded(ref);
+        if (!loaded) return "";
+        if (!view.ids) {
+            view.ids = loaded.message.map((message) => message.chatId);
+            if (view.shown && view.ids.at(-1) !== view.shown.last) {
+                // The load brought another end of the chat than the one on screen. The line would delete, or
+                // write into, messages the person has not seen. It stops before its first command, so sending
+                // it again repeats none of them.
+                throw new Error(language.slashCommandEndNotShown);
+            }
+            view.shown = null;
+        }
+    }
+    const currentChar = ref ? await characterOf(ref) : selectedCharacter();
     if (!currentChar || currentChar.type === "group") {
         // Consume the recognized command when its owner is missing or archived.
         return "";
@@ -142,16 +154,6 @@ async function processCommand(
         // Consume the command when its chat was deleted or trashed during the waits above, or when it
         // needs a chat and there is none.
         return "";
-    }
-    if (currentChat && !view.ids) {
-        view.ids = currentChat.message.map((message) => message.chatId);
-        if (view.shown && view.ids.at(-1) !== view.shown.last) {
-            // The load brought another end of the chat than the one on screen. The line would delete, or
-            // write into, messages the person has not seen. It stops before its first command, so sending
-            // it again repeats none of them.
-            throw new Error(language.slashCommandEndNotShown);
-        }
-        view.shown = null;
     }
     // `{{lastmessageid}}` counts in the line's view, as the numbers beside it do.
     const totalMessages = view.ids?.length;
@@ -340,6 +342,22 @@ const chatCommands = new Set([
     "getvar",
     "test_lorebook",
 ]);
+
+/**
+ * The card the chat uses (a chat pinned to a character version runs on that snapshot), or undefined when its
+ * owner is not in the character list. Throws the notice for a snapshot that is gone or cannot be read: the
+ * person can switch the version or try again, so the screen keeps the line.
+ */
+async function characterOf(ref: ChatRef) {
+    let resolved: ResolvedEffectiveCharacter;
+    try {
+        resolved = await resolveEffectiveCharacter(ref);
+    } catch (error) {
+        throw new Error(language.characterVersions.loadFailed, { cause: error });
+    }
+    if (resolved.missingVersionId !== undefined) throw new Error(language.characterVersions.gone);
+    return resolved.character;
+}
 
 /**
  * Whether a written command works from the end of the chat: `/comment`, `/del`, and a `/cut` by a negative
