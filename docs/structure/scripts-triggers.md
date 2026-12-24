@@ -151,8 +151,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   An equal value succeeds without advancing the revision or emitting a record. The author's note effect compares against
   the live chat including pending changes.
 - `runOnCopy` applies pending copy edits before `v2Command` dispatch and refreshes the copy and baseline from storage
-  after it. `createCommandExecutor` reads the live chat before each command. Later trigger edits build on the commands'
-  writes, and a later append follows any messages the commands added.
+  after it. `createCommandExecutor` reads the live chat before each command. Message numbers, ranges and counts, in the
+  composer too, refer to the messages the line started with, changed only by its own commands (`LineView`). Later
+  trigger edits build on the commands' writes, and a later append follows any messages the commands added.
 - At the end of the trigger, `applyTriggerChat` in `server/src/jobs/chatResult.ts` applies the remaining copy edits as
   one revision-checked write. A row, field or `CHAT_META_MERGE_KEYS` entry changes only while its stored value still
   matches the baseline, so other writers' edits survive; its comment has the reorder rule. A metadata flush can advance

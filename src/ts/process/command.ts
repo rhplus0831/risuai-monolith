@@ -57,6 +57,21 @@ export async function processMultiCommand(command: string, ref: ChatRef | null =
     }
 }
 
+/** The messages a line's numbers count in. */
+type LineView = {
+    /**
+     * The chat's message ids once the line's first command has loaded it, changed since only by the line's
+     * own commands: a question can stay open while other devices add and delete messages. Null before that,
+     * and after a `/trigger`, whose edits belong to the line.
+     */
+    ids: string[] | null;
+    /**
+     * The last message held when the line was sent, for a line that works from the chat's end
+     * (`worksFromEnd`); null once the first command has checked it.
+     */
+    shown: { last: string | undefined } | null;
+};
+
 async function processPinnedCommands(command: string, ref: ChatRef | null) {
     let pipe: string | undefined = "";
     const splited: string[] = [];
@@ -76,15 +91,17 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
         }
     }
     splited.push(command.slice(lastIndex));
-    // The first command's load can bring messages behind the last one that was on screen.
-    const shown = ref && splited.some(worksFromEnd) ? { last: findChat(ref)?.message.at(-1)?.chatId } : null;
+    const view: LineView = {
+        ids: null,
+        shown: ref && splited.some(worksFromEnd) ? { last: findChat(ref)?.message.at(-1)?.chatId } : null,
+    };
     for (let i = 0; i < splited.length; i++) {
         if (i > 0 && ref && (!findChat(ref) || !isActiveChat(ref))) {
             // The chat was deleted or trashed while an earlier command waited: the line is consumed, not sent.
             return "";
         }
         // A terminal /trigger returns undefined. A following command always receives text.
-        const result = await processCommand(splited[i].trim(), pipe ?? "", ref, i === 0 ? shown : null);
+        const result = await processCommand(splited[i].trim(), pipe ?? "", ref, view);
         if (result === false) {
             return false;
         } else {
@@ -96,14 +113,13 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
 
 /**
  * Add commands to this switch, `commandNames` and the shared `/?` help, and to `chatCommands` when they
- * read or write the chat. `shown` names the last message held when the line was sent, for the first
- * command of a line that works from the chat's end (`worksFromEnd`).
+ * read or write the chat. A command that finds messages by number takes them from `view`.
  */
 async function processCommand(
     command: string,
     pipe: string,
     ref: ChatRef | null,
-    shown: { last: string | undefined } | null,
+    view: LineView,
 ): Promise<false | string | undefined> {
     const retired = isRetiredMultisend(command);
     let { commandName, arg, namedArg } = commandParser(command, pipe);
@@ -127,11 +143,18 @@ async function processCommand(
         // needs a chat and there is none.
         return "";
     }
-    if (shown && currentChat.message.at(-1)?.chatId !== shown.last) {
-        // The line would delete, or write into, messages the person has not seen. It stops before its
-        // first command, so sending it again repeats none of them.
-        throw new Error(language.slashCommandEndNotShown);
+    if (currentChat && !view.ids) {
+        view.ids = currentChat.message.map((message) => message.chatId);
+        if (view.shown && view.ids.at(-1) !== view.shown.last) {
+            // The load brought another end of the chat than the one on screen. The line would delete, or
+            // write into, messages the person has not seen. It stops before its first command, so sending
+            // it again repeats none of them.
+            throw new Error(language.slashCommandEndNotShown);
+        }
+        view.shown = null;
     }
+    // `{{lastmessageid}}` counts in the line's view, as the numbers beside it do.
+    const totalMessages = view.ids?.length;
 
     if (!arg) {
         arg = pipe;
@@ -140,6 +163,7 @@ async function processCommand(
     arg = risuChatParser(arg, {
         chara: currentChar,
         chatRef: ref,
+        totalMessages,
     });
 
     const namedArgKeys = Object.keys(namedArg);
@@ -147,8 +171,16 @@ async function processCommand(
         namedArg[key] = risuChatParser(namedArg[key], {
             chara: currentChar,
             chatRef: ref,
+            totalMessages,
         });
     }
+
+    /** Removes those of `ids` the chat still holds, and takes them from the line's view. */
+    const removeMessages = (ids: readonly string[]) => {
+        removeMessagesUnasked(ref, ids);
+        const removed = new Set(ids);
+        view.ids = view.ids.filter((id) => !removed.has(id));
+    };
 
     switch (commandName) {
         //STScript compatibility commands
@@ -192,7 +224,9 @@ async function processCommand(
         case "comment": {
             //works differently, but its close enough
             const addition = `<Comment>\n${arg}\n</Comment>`;
-            const last = currentChat.message.at(-1);
+            // The last message the line knows that the chat still holds.
+            const known = new Set(view.ids);
+            const last = currentChat.message.findLast((message) => known.has(message.chatId));
             if (last) {
                 setMessageText(ref, last.chatId, last.data + addition);
             }
@@ -203,20 +237,17 @@ async function processCommand(
             if (range) {
                 // Keeps the messages of the range (as `Array.slice` does), removes the rest.
                 const [, start, end] = range;
-                const kept = new Set(currentChat.message.slice(parseInt(start), parseInt(end)));
-                removeMessagesUnasked(
-                    ref,
-                    currentChat.message.filter((message) => !kept.has(message)).map((message) => message.chatId),
-                );
+                const kept = new Set(view.ids.slice(parseInt(start), parseInt(end)));
+                removeMessages(view.ids.filter((id) => !kept.has(id)));
             } else if (/^-?\d+$/.test(arg)) {
                 // Removes the one message at the index; negative indexes count from the end.
-                const target = currentChat.message.at(parseInt(arg));
+                const target = view.ids.at(parseInt(arg));
                 if (target) {
-                    removeMessagesUnasked(ref, [target.chatId]);
+                    removeMessages([target]);
                 }
             } else {
                 //For risu, doesn'ts work for STScript
-                removeMessagesUnasked(ref, [arg]);
+                removeMessages([arg]);
             }
             return pipe;
         }
@@ -225,11 +256,7 @@ async function processCommand(
             // negative or missing size removes nothing.
             const size = parseInt(arg);
             if (size >= 0) {
-                const kept = new Set(currentChat.message.slice(Math.max(0, currentChat.message.length - size)));
-                removeMessagesUnasked(
-                    ref,
-                    currentChat.message.filter((message) => !kept.has(message)).map((message) => message.chatId),
-                );
+                removeMessages(view.ids.slice(0, Math.max(0, view.ids.length - size)));
             }
             return pipe;
         }
@@ -269,6 +296,7 @@ async function processCommand(
                 return;
             }
             await runServerManualTrigger(currentChar, arg, ref);
+            view.ids = null;
             return;
         }
         case "?": {

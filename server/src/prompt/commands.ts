@@ -17,6 +17,12 @@ type CommandHost = {
     runManualTrigger(name: string, parentDepth: number): Promise<void>;
 };
 
+/**
+ * The messages a line's numbers count in: the ids of the history view when the line started, changed since
+ * only by the line's own commands. A question can stay open while other devices add and delete messages.
+ */
+type LineView = { ids: string[] };
+
 const HELP_TEXT = englishSlashCommandHelp("trigger");
 
 /**
@@ -24,11 +30,26 @@ const HELP_TEXT = englishSlashCommandHelp("trigger");
  * until the retired `/multisend` consumes the rest of the line. Commands remove one pair of
  * surrounding double quotes before pipe/slot substitution and CBS evaluation of their arguments.
  * Each command reads and writes the job's chat as stored when it runs. `/comment`, indexed/ranged
- * `/cut`, and `/del` use its history view. Alerts and questions go through the job's channel
- * (`/speak` as a `tts` notice, `/?` as `alertMd`). An unanswered question ends the line with its error.
+ * `/cut`, and `/del` touch only messages of its history view that the line knows (`LineView`). Alerts and
+ * questions go through the job's channel (`/speak` as a `tts` notice, `/?` as `alertMd`). An unanswered
+ * question ends the line with its error.
  */
 export function createCommandExecutor(host: CommandHost) {
     const { services, ctx } = host;
+
+    /** The ids of the history view as stored now. */
+    const storedIds = () => host.historyMessages(services.liveChat()).map((message) => message.chatId!);
+
+    /** Removes those of `ids` still stored, and takes from `view` the ones the write really removed. */
+    function removeMessages(view: LineView, ids: readonly string[]) {
+        const removing = new Set(ids);
+        services.writeChat((chat) => {
+            const present = chat.message.map((message) => message.chatId!).filter((id) => removing.has(id));
+            return present.length > 0 ? [{ op: "remove", ids: present }] : null;
+        }, ctx);
+        const left = new Set(storedIds());
+        view.ids = view.ids.filter((id) => !removing.has(id) || left.has(id));
+    }
 
     async function processMultiCommand(
         command: string,
@@ -50,6 +71,7 @@ export function createCommandExecutor(host: CommandHost) {
             }
         }
         splited.push(command.slice(lastIndex));
+        const view: LineView = { ids: [] };
         for (let i = 0; i < splited.length; i++) {
             services.fence(ctx);
             // Each command reads the chat as stored when it runs (an earlier one may have waited).
@@ -57,8 +79,9 @@ export function createCommandExecutor(host: CommandHost) {
                 // The chat went away while an earlier command waited: the line is consumed, not sent.
                 return "";
             }
+            if (i === 0) view.ids = storedIds();
             // A terminal /trigger returns undefined. A following command always receives text.
-            const result = await processCommand(splited[i].trim(), pipe ?? "", lowLevelAccess, triggerDepth);
+            const result = await processCommand(splited[i].trim(), pipe ?? "", lowLevelAccess, triggerDepth, view);
             if (result === false) {
                 return false;
             } else {
@@ -73,6 +96,7 @@ export function createCommandExecutor(host: CommandHost) {
         pipe: string,
         lowLevelAccess: boolean,
         triggerDepth: number,
+        view: LineView,
     ): Promise<false | string | undefined> {
         const currentChar = host.character();
         if (currentChar?.type !== "character") {
@@ -93,11 +117,12 @@ export function createCommandExecutor(host: CommandHost) {
             arg = pipe;
         }
 
-        arg = services.parse(arg, currentChar);
+        // `{{lastmessageid}}` counts in the line's view, as the numbers beside it do.
+        arg = services.parse(arg, currentChar, view.ids.length);
 
         const namedArgKeys = Object.keys(namedArg);
         for (const key of namedArgKeys) {
-            namedArg[key] = services.parse(namedArg[key], currentChar);
+            namedArg[key] = services.parse(namedArg[key], currentChar, view.ids.length);
         }
 
         const answer = async (question: Parameters<LuaBindingServices["ask"]>[0]) => {
@@ -142,78 +167,53 @@ export function createCommandExecutor(host: CommandHost) {
                 return pipe;
             }
             case "send": {
-                const data = arg;
-                services.writeChat(
-                    () => [
-                        {
-                            op: "append",
-                            messages: [{ role: "user", data, chatId: randomUUID() }],
-                            anchor: { end: true },
-                        },
-                    ],
-                    ctx,
-                );
+                const message: Message = { role: "user", data: arg, chatId: randomUUID() };
+                services.writeChat(() => [{ op: "append", messages: [message], anchor: { end: true } }], ctx);
+                view.ids.push(message.chatId!);
                 return pipe;
             }
             case "sendas": {
                 //name not implemented
-                const data = arg;
-                services.writeChat(
-                    () => [
-                        {
-                            op: "append",
-                            messages: [{ role: "char", data, chatId: randomUUID() }],
-                            anchor: { end: true },
-                        },
-                    ],
-                    ctx,
-                );
+                const message: Message = { role: "char", data: arg, chatId: randomUUID() };
+                services.writeChat(() => [{ op: "append", messages: [message], anchor: { end: true } }], ctx);
+                view.ids.push(message.chatId!);
                 return pipe;
             }
             case "comment": {
-                // Appends the comment to the last message in the history view.
+                // Appends the comment to the last message the line knows that is still in the history view.
                 const addition = `<Comment>\n${arg}\n</Comment>`;
+                const known = new Set(view.ids);
                 services.writeChat((chat) => {
-                    const last = host.historyMessages(chat).at(-1);
+                    const last = host.historyMessages(chat).findLast((message) => known.has(message.chatId!));
                     return last?.chatId ? [{ op: "setText", id: last.chatId, text: last.data + addition }] : null;
                 }, ctx);
                 return pipe;
             }
             case "cut": {
-                const cutArg = arg;
-                services.writeChat((chat) => {
-                    const view = host.historyMessages(chat);
-                    let removed: string[];
-                    const range = /^(-?\d+)-(\d+)$/.exec(cutArg);
-                    if (range) {
-                        // Keeps the history view's range (as `Array.slice` does), removes the rest of the view.
-                        const [, start, end] = range;
-                        const kept = new Set(view.slice(parseInt(start), parseInt(end)));
-                        removed = view.filter((message) => !kept.has(message)).map((message) => message.chatId!);
-                    } else if (/^-?\d+$/.test(cutArg)) {
-                        // Removes the history view's indexed message; negative indexes count from its end.
-                        const target = view.at(parseInt(cutArg));
-                        removed = target?.chatId ? [target.chatId] : [];
-                    } else {
-                        // An explicit id addresses the stored chat. As in the composer, skip absent ids.
-                        removed = chat.message.some((message) => message.chatId === cutArg) ? [cutArg] : [];
-                    }
-                    return removed.length > 0 ? [{ op: "remove", ids: removed }] : null;
-                }, ctx);
+                const range = /^(-?\d+)-(\d+)$/.exec(arg);
+                if (range) {
+                    // Keeps the line's range (as `Array.slice` does), removes the rest of its messages.
+                    const [, start, end] = range;
+                    const kept = new Set(view.ids.slice(parseInt(start), parseInt(end)));
+                    removeMessages(
+                        view,
+                        view.ids.filter((id) => !kept.has(id)),
+                    );
+                } else if (/^-?\d+$/.test(arg)) {
+                    // Removes the line's indexed message; negative indexes count from its end.
+                    const target = view.ids.at(parseInt(arg));
+                    if (target) removeMessages(view, [target]);
+                } else {
+                    // An explicit id addresses the stored chat. As in the composer, skip absent ids.
+                    removeMessages(view, [arg]);
+                }
                 return pipe;
             }
             case "del": {
-                // Keeps the history view's last `size` messages, all of them in a shorter chat, and removes
-                // its rest. A negative or missing size removes nothing.
+                // Keeps the line's last `size` messages, all of them in a shorter chat, and removes its rest.
+                // A negative or missing size removes nothing.
                 const size = parseInt(arg);
-                if (size >= 0) {
-                    services.writeChat((chat) => {
-                        const view = host.historyMessages(chat);
-                        const kept = new Set(view.slice(Math.max(0, view.length - size)));
-                        const removed = view.filter((message) => !kept.has(message)).map((message) => message.chatId!);
-                        return removed.length > 0 ? [{ op: "remove", ids: removed }] : null;
-                    }, ctx);
-                }
+                if (size >= 0) removeMessages(view, view.ids.slice(0, Math.max(0, view.ids.length - size)));
                 return pipe;
             }
             case "len": {
@@ -258,6 +258,8 @@ export function createCommandExecutor(host: CommandHost) {
                 if (!isRunTriggerTarget(arg)) return undefined;
                 await host.runManualTrigger(arg, triggerDepth);
                 services.fence(ctx);
+                // The trigger's edits belong to the line: its later numbers count in the chat it leaves.
+                if (services.refresh()) view.ids = storedIds();
                 return undefined;
             }
             case "?": {

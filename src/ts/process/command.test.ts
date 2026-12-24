@@ -14,6 +14,8 @@ const hooks = vi.hoisted(() => ({
     input: null as null | ((prompt: string) => Promise<string>),
     /** The named manual triggers handed to the server. */
     serverRuns: [] as { char: any; name: string; ref: any }[],
+    /** What a manual trigger does to the chat. */
+    trigger: null as null | ((ref: any) => void),
 }));
 
 vi.mock("../alert", async () =>
@@ -23,10 +25,13 @@ vi.mock("../alert", async () =>
     }),
 );
 vi.mock("./tts", () => ({ sayTTS: vi.fn() }));
-// The parser stand-in shows which chat a parse was given: `{{chat}}` becomes that chat's id.
+// The parser stand-in shows which chat a parse was given: `{{chat}}` becomes that chat's id, and
+// `{{lastmessageid}}` the last index of the message count it was given.
 vi.mock("../parser/parser.svelte", () => ({
-    risuChatParser: vi.fn((text: string, arg?: { chatRef?: { chatId: string } | null }) =>
-        text.replace(/\{\{chat\}\}/g, arg?.chatRef?.chatId ?? "none"),
+    risuChatParser: vi.fn((text: string, arg?: { chatRef?: { chatId: string } | null; totalMessages?: number }) =>
+        text
+            .replace(/\{\{chat\}\}/g, arg?.chatRef?.chatId ?? "none")
+            .replace(/\{\{lastmessageid\}\}/g, arg?.totalMessages ? String(arg.totalMessages - 1) : "none"),
     ),
 }));
 // The real sendChat with only the server work stubbed: a test shows that a line generated nothing.
@@ -50,6 +55,7 @@ vi.mock("./serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock({
         runServerManualTrigger: vi.fn(async (char: any, name: string, ref: any) => {
             hooks.serverRuns.push({ char, name, ref });
+            hooks.trigger?.(ref);
             return "started" as const;
         }),
     }),
@@ -155,6 +161,7 @@ afterAll(() => {
 beforeEach(() => {
     hooks.sends.length = 0;
     hooks.input = null;
+    hooks.trigger = null;
     chat.releaseFeedLocks();
     hooks.serverRuns.length = 0;
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -415,6 +422,71 @@ describe("a line sent while the end of the chat is not on screen", () => {
     ])("runs %s, which does not depend on the end", async (line, expected) => {
         const ref = await chatBehind();
         expect(await sendLine(line, ref)).toEqual({ stored: expected, stopped: null });
+    });
+});
+
+describe("the messages a line's numbers count in", () => {
+    const append = (anchor: object) => ({ op: "append", messages: [m("n", "new")], anchor });
+    /** What another device, or a trigger of the line, does to the chat. */
+    const EDITS = {
+        "deletes the first message": { op: "remove", ids: ["a"] },
+        "deletes the last message": { op: "remove", ids: ["d"] },
+        "adds a message": append({ end: true }),
+        "puts a message first": append({ start: true }),
+    };
+    /** Applies the edit on the server, and its copy arrives in this tab. */
+    function edit(ref: chat.ChatRef, name: keyof typeof EDITS) {
+        const { revision } = server.chat("c", ref.chatId)!;
+        server.chatBatch([{ characterId: "c", chatId: ref.chatId, baseRevision: revision, ops: [EDITS[name] as any] }]);
+        chat.acceptRemoteChat(server.chat("c", ref.chatId)!);
+    }
+
+    it.each<[string, string, keyof typeof EDITS, string[]]>([
+        ["/input Which? | /cut {{pipe}}", "1", "deletes the first message", ["C", "D"]],
+        // The message the answer names is gone already.
+        ["/input Which? | /cut {{pipe}}", "0", "deletes the first message", ["B", "C", "D"]],
+        ["/input Which? | /cut {{pipe}} | /cut 0", "1", "puts a message first", ["new", "C", "D"]],
+        ["/input Sure? | /cut -1", "yes", "adds a message", ["A", "B", "C", "new"]],
+        ["/input Sure? | /cut {{lastmessageid}}", "yes", "deletes the first message", ["B", "C"]],
+        ["/input Sure? | /cut {{lastmessageid}}", "yes", "adds a message", ["A", "B", "C", "new"]],
+        ["/input Range? | /cut {{pipe}}", "0-2", "adds a message", ["A", "B", "new"]],
+        ["/input How many? | /del {{pipe}}", "2", "adds a message", ["C", "D", "new"]],
+        [
+            "/input Note? | /comment {{pipe}}",
+            "noted",
+            "adds a message",
+            ["A", "B", "C", "D<Comment>\nnoted\n</Comment>", "new"],
+        ],
+        [
+            "/input Note? | /comment {{pipe}}",
+            "noted",
+            "deletes the last message",
+            ["A", "B", "C<Comment>\nnoted\n</Comment>"],
+        ],
+    ])("%s, answered %s while another device %s, leaves %j", async (line, answer, meanwhile, expected) => {
+        const ref = freshChat();
+        hooks.input = async () => {
+            edit(ref, meanwhile);
+            return answer;
+        };
+        await processMultiCommand(line, ref);
+        commit();
+        expect(server.texts("c", ref.chatId)).toEqual(expected);
+    });
+
+    it.each([
+        ["/cut 0 | /cut 0", ["C", "D"]],
+        ["/cut a | /cut 0", ["C", "D"]],
+        ["/cut 0-3 | /cut -1", ["A", "B"]],
+        ["/del 3 | /cut 0", ["C", "D"]],
+        ["/trigger go | /del 2", ["D", "new"]],
+        ["/trigger go | /cut -1", ["A", "B", "C", "D"]],
+    ])("%s counts in the chat as the line's earlier command left it", async (line, expected) => {
+        const ref = freshChat();
+        hooks.trigger = () => edit(ref, "adds a message");
+        await processMultiCommand(line, ref);
+        commit();
+        expect(server.texts("c", ref.chatId)).toEqual(expected);
     });
 });
 

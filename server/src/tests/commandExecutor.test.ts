@@ -6,6 +6,7 @@ import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
+import { createGenerationLock } from "../jobs/generationLock.ts";
 import { loadJobScope, scopeHistoryMessages } from "../jobs/jobScope.ts";
 import { createLuaBindings } from "../lua/bindings.ts";
 import { createCommandExecutor } from "../prompt/commands.ts";
@@ -19,7 +20,8 @@ import { deleteChatThroughTrash } from "./chatDeletion.ts";
 // argument taking the pipe, the argument and named arguments through CBS, each command reading the
 // chat as stored when it runs (a key added during a question survives `/setvar`; a deleted chat
 // consumes the rest of the line), the append-only `/send` and `/sendas`, `/comment` on the last
-// message, the `/cut` and `/del` index rules, the alerts and questions as notices and questions
+// message, the `/cut` and `/del` index rules (counted in the messages the line started with, moved only
+// by its own commands), the alerts and questions as notices and questions
 // (`/speak` a `tts` notice, `/?` an `alertMd`), `/trigger` handed to the job's manual run (refused
 // for a group), the retired `/multisend` consuming the rest of its line without effect,
 // an unknown command `false`, and a question not answered ending the line with its error.
@@ -35,7 +37,14 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-function setup(options: { type?: "character" | "group"; globalLore?: character["globalLore"] } = {}) {
+type SetupOptions = {
+    type?: "character" | "group";
+    globalLore?: character["globalLore"];
+    /** A message another generation owns: every write to it is refused. */
+    generating?: string;
+};
+
+function setup(options: SetupOptions = {}) {
     const store: ResourceStore = createResourceStore({ file: ":memory:", kinds });
     cleanups.push(() => store.close());
     const singleton = (name: string, data: unknown) => {
@@ -104,7 +113,17 @@ function setup(options: { type?: "character" | "group"; globalLore?: character["
         /** Answers a question; it may edit the store meanwhile. Default: "typed". */
         answer: async (_question: GenerationQuestion): Promise<unknown> => "typed",
         notAnswered: null as null | "cancelled" | "aborted",
+        /** What a manual trigger does to the chat. */
+        trigger: () => {},
     };
+    const lock = createGenerationLock();
+    if (options.generating) {
+        lock.addToken("other");
+        lock.acquire(
+            { characterId: "c", chatId: "k", messageId: options.generating },
+            { jobId: "other", generationId: "g", token: "other" },
+        );
+    }
     const job: RunningJob = {
         id: "job",
         kind: "command",
@@ -141,6 +160,7 @@ function setup(options: { type?: "character" | "group"; globalLore?: character["
         tokens: { count: async (text: string) => text.length, encode: async () => [] } as never,
         runCharacterId: "c",
         engineCharacterId: "c",
+        lock,
     });
     const ctx: HostContext = {
         access: "lowLevel",
@@ -157,6 +177,7 @@ function setup(options: { type?: "character" | "group"; globalLore?: character["
         historyMessages: (chat) => scopeHistoryMessages(scope, chat),
         runManualTrigger: async (name) => {
             manualRuns.push(name);
+            state.trigger();
         },
     });
     const read = () => store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0];
@@ -278,6 +299,91 @@ describe("the command executor", () => {
         const s = setup();
         await s.run(line);
         expect(s.texts()).toEqual(expected);
+    });
+
+    const append = (anchor: object) => ({
+        op: "append",
+        messages: [{ role: "user", data: "new", chatId: "m4" }],
+        anchor,
+    });
+    /** What another device does to the chat while a question of the line is open. */
+    const MEANWHILE = {
+        "deletes the first message": { op: "remove", ids: ["m1"] },
+        "deletes the last message": { op: "remove", ids: ["m3"] },
+        "adds a message": append({ end: true }),
+        "puts a message first": append({ start: true }),
+    };
+    it.each<[string, string, keyof typeof MEANWHILE, string[]]>([
+        ["/input Which? | /cut {{pipe}}", "1", "deletes the first message", ["char:third"]],
+        ['/buttons labels=["a","b","c"] | /cut', "2", "deletes the first message", ["user:hi there"]],
+        // The message the answer names is gone already.
+        ["/input Which? | /cut {{pipe}}", "0", "deletes the first message", ["user:hi there", "char:third"]],
+        ["/input Sure? | /cut -1", "yes", "adds a message", ["char:greeting", "user:hi there", "user:new"]],
+        ["/input Sure? | /cut {{lastmessageid}}", "yes", "deletes the first message", ["user:hi there"]],
+        [
+            "/input Sure? | /cut {{lastmessageid}}",
+            "yes",
+            "adds a message",
+            ["char:greeting", "user:hi there", "user:new"],
+        ],
+        [
+            "/input Which? | /setvar key=n {{pipe}} | /cut {{getvar::n}} | /cut 0",
+            "1",
+            "puts a message first",
+            ["user:new", "char:third"],
+        ],
+        ["/input Range? | /cut {{pipe}}", "0-2", "adds a message", ["char:greeting", "user:hi there", "user:new"]],
+        ["/input Range? | /cut {{pipe}}", "1-3", "deletes the first message", ["user:hi there", "char:third"]],
+        ["/input How many? | /del {{pipe}}", "2", "adds a message", ["user:hi there", "char:third", "user:new"]],
+        ["/input How many? | /del {{pipe}}", "0", "adds a message", ["user:new"]],
+        [
+            "/input Note? | /comment {{pipe}}",
+            "noted",
+            "adds a message",
+            ["char:greeting", "user:hi there", "char:third<Comment>\nnoted\n</Comment>", "user:new"],
+        ],
+        [
+            "/input Note? | /comment {{pipe}}",
+            "noted",
+            "deletes the last message",
+            ["char:greeting", "user:hi there<Comment>\nnoted\n</Comment>"],
+        ],
+    ])("%s, answered %s while another device %s, leaves %j", async (line, answer, meanwhile, expected) => {
+        const s = setup();
+        s.state.answer = async () => {
+            s.external([MEANWHILE[meanwhile]]);
+            return answer;
+        };
+        await s.run(line);
+        expect(s.texts()).toEqual(expected);
+    });
+
+    it.each([
+        ["/cut 0 | /cut 0", ["char:third"]],
+        ["/cut m1 | /cut 0", ["char:third"]],
+        ["/cut 0-2 | /cut -1", ["char:greeting"]],
+        ["/del 2 | /cut 0", ["char:third"]],
+        ["/send new | /cut -1", ["char:greeting", "user:hi there", "char:third"]],
+        ["/sendas new | /del 1", ["char:new"]],
+        [
+            "/send new | /comment noted",
+            ["char:greeting", "user:hi there", "char:third", "user:new<Comment>\nnoted\n</Comment>"],
+        ],
+        ["/trigger go | /del 2", ["char:third", "user:new"]],
+    ])("%s counts in the chat as the line's earlier command left it", async (line, expected) => {
+        const s = setup();
+        s.state.trigger = () => void s.external([MEANWHILE["adds a message"]]);
+        await s.run(line);
+        expect(s.texts()).toEqual(expected);
+    });
+
+    it("keeps the numbers in place when a message is not removed because it is being generated", async () => {
+        const s = setup({ generating: "m1" });
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        await s.run("/cut 0 | /cut 0");
+        expect(s.texts()).toEqual(["char:greeting", "user:hi there", "char:third"]);
+        await s.run("/cut 0 | /cut 1");
+        expect(s.texts()).toEqual(["char:greeting", "char:third"]);
     });
 
     it("keeps the chat revision for equal variable commands and advances it for a change", async () => {

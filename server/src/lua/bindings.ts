@@ -274,8 +274,11 @@ export type LuaBindingServices = {
      * `@@ignore_on_max_context` is `stopped` and queues no flag write (`LoreActivationInput`).
      */
     activateLore(ctx: HostContext, options?: { stopOverBudget?: boolean }): ReturnType<typeof activateLore>;
-    /** The server CBS of the job's chat with `chara` (the chat's character when none). */
-    parse(text: string, chara: character | groupChat | null | undefined): string;
+    /**
+     * The server CBS of the job's chat with `chara` (the chat's character when none). `totalMessages`
+     * replaces the chat's own message count, for a caller whose indexes follow an earlier list.
+     */
+    parse(text: string, chara: character | groupChat | null | undefined, totalMessages?: number): string;
     /** `calcString` of `src/ts/process/infunctions.ts`, bound to the job's chat. */
     calc(text: string): number;
     /**
@@ -2231,7 +2234,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         generateImageInlay,
         tokenize,
         activateLore: (ctx, options) => activateJobLore(engineCharacter() as character, ctx, options),
-        parse: (text, chara) => evaluator.risuChatParser(text, { chara: chara ?? undefined, chatRef: ref }),
+        parse: (text, chara, totalMessages) =>
+            evaluator.risuChatParser(text, { chara: chara ?? undefined, chatRef: ref, totalMessages }),
         calc: (text) => cbsHost.calcString(text),
         embeddings: embeddingEnv,
         similarity,
