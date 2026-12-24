@@ -1,7 +1,7 @@
 import { Ollama } from "ollama";
 import type { ModelProfile } from "../../../shared/database.ts";
 import { type DynamicCompactionPolicy, resolveDynamicCompactionPolicy } from "../../../shared/dynamicCompaction.ts";
-import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
+import { LLMFlags, LLMFormat, type LLMModel, type LLMParameter } from "../../../shared/llm.ts";
 import type { MessageGenerationCost, MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { applyRequestInterceptions } from "../../../shared/llm/interception.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
@@ -181,6 +181,17 @@ async function parseStopStrings(arg: RequestDataArgumentExtended, stopStrings: s
     }
     return parsed;
 }
+
+/** The sliders Ollama has an option for. */
+const OLLAMA_PARAMETERS: readonly LLMParameter[] = [
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "repetition_penalty",
+    "frequency_penalty",
+    "presence_penalty",
+];
 
 type OllamaThinkMode = boolean | "low" | "medium" | "high";
 
@@ -1647,7 +1658,14 @@ async function requestOllama(
         messages: messages,
         stream: arg.useStreaming,
         think: ollamaThinkMode,
-        options: { num_predict: maxTokens },
+        // No `num_ctx`: Ollama reserves memory for all of it, so only an additional parameter sets one.
+        options: applyParameters(
+            { num_predict: maxTokens },
+            arg.modelInfo.parameters.filter((parameter) => OLLAMA_PARAMETERS.includes(parameter)),
+            { repetition_penalty: "repeat_penalty" },
+            { modelId: arg.aiModel },
+            db,
+        ),
     };
 
     requestBody = applyAdditionalParameters(

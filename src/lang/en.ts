@@ -1558,6 +1558,8 @@ export const languageEnglish = {
             "Shows default keys for providers used by the current preset and image provider. Connections without a named key use these defaults.",
         localNetworkMode: "Local network mode",
         localNetworkTimeoutSec: "Local network timeout (seconds)",
+        ollamaContextHint:
+            "Ollama cuts the prompt at its own context size. To raise it, add options.num_ctx to Additional Parameters in the Preset tab and apply them to all models, which sends it to every connection.",
         assumedCacheMinutes: "Assumed cache lifetime (minutes)",
         tokenPricing: {
             title: "Token prices",

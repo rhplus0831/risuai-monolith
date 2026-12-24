@@ -262,6 +262,7 @@
                 profile.ollamaModelName = "";
             }}
         />
+        <span class="text-textcolor2 text-xs mt-2">{language.modelProfiles.ollamaContextHint}</span>
     {/if}
 
     {#if usesOllamaLocal || (usesOllamaCloud && profile.ollamaRequestFormat === LLMFormat.Ollama)}

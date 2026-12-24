@@ -564,25 +564,80 @@ describe("disabled sampling parameters", () => {
     });
 });
 
-describe("caller output token limits on legacy and native routes", () => {
-    const ollama = {
-        ollamaURL: "http://ollama.test",
-        ollamaModel: "llama",
-        ollamaCloudModel: "llama",
-        ollamaRequestFormat: LLMFormat.Ollama,
+const ollama = {
+    ollamaURL: "http://ollama.test",
+    ollamaModel: "llama",
+    ollamaCloudModel: "llama",
+    ollamaRequestFormat: LLMFormat.Ollama,
+};
+const ollamaReply = { message: { content: "ok" }, done: true };
+
+describe("Ollama's sampling options", () => {
+    const sliders = {
+        temperature: 50,
+        top_p: 0.5,
+        frequencyPenalty: 20,
+        PresensePenalty: 30,
+        repetition_penalty: 1.2,
+        top_k: 12,
+        min_p: 0.05,
+        top_a: 0.1,
     };
-    const ooba = { maxContext: 8192, textgenWebUIBlockingURL: "http://ooba.test/api" };
-    const ollamaReply = { message: { content: "ok" }, done: true };
+    const custom = {
+        id: "xcustom:::ollama",
+        name: "Custom Ollama",
+        internalId: "llama",
+        url: "http://ollama.test",
+        format: LLMFormat.Ollama,
+        flags: [],
+        tokenizer: 0,
+        params: "",
+    };
+    const { run: runAdapter } = createAdapterRuns({ next: 0 });
+    /** The `options` of the one `/api/chat` request. */
+    async function options(aiModel: string, preset: object, providers = {}, customModel: object = custom) {
+        const { calls } = await runAdapter({
+            settings: { preset: { aiModel, ...ollama, ...preset }, providers, customModels: [customModel] },
+            arg: { ...prompt(), maxTokens: 17 },
+            upstream: () => adapterJson(ollamaReply),
+        });
+        expect(calls.map(({ url }) => new URL(url).pathname)).toEqual(["/api/chat"]);
+        return (calls[0].body as { options: unknown }).options;
+    }
+    const shown = { temperature: 0.5, top_p: 0.5, frequency_penalty: 0.2, presence_penalty: 0.3 };
 
     it.each([
-        {
-            aiModel: "ollama-hosted",
-            preset: ollama,
+        { aiModel: "ollama-hosted", sent: shown },
+        { aiModel: "ollama-cloud", sent: shown },
+        // The settings show a custom model more sliders. Ollama has no Top A.
+        { aiModel: custom.id, sent: { ...shown, repeat_penalty: 1.2, top_k: 12, min_p: 0.05 } },
+    ])("$aiModel sends the sliders shown for it and leaves out a disabled one", async ({ aiModel, sent }) => {
+        expect(await options(aiModel, sliders)).toEqual({ num_predict: 17, ...sent });
+        const { temperature: _, ...rest } = sent;
+        expect(await options(aiModel, { ...sliders, temperature: -1000 })).toEqual({ num_predict: 17, ...rest });
+    });
+
+    it("sends a context size only as an additional parameter, beside the sliders", async () => {
+        const row = ["options.num_ctx", "16384"];
+        const sent = { num_predict: 17, num_ctx: 16384, ...shown };
+        const shared = { applyAdditionalParamsToAll: true, additionalParams: [row] };
+        expect(await options("ollama-hosted", sliders, shared)).toEqual(sent);
+        expect(await options(custom.id, sliders, {}, { ...custom, params: row.join("=") })).toMatchObject(sent);
+    });
+});
+
+describe("caller output token limits on legacy and native routes", () => {
+    const ooba = { maxContext: 8192, textgenWebUIBlockingURL: "http://ooba.test/api" };
+    const noSliders = { temperature: -1000, top_p: -1000, frequencyPenalty: -1000, PresensePenalty: -1000 };
+
+    it.each([
+        ...["ollama-hosted", "ollama-cloud"].map((aiModel) => ({
+            aiModel,
+            preset: { ...ollama, ...noSliders },
             field: "num_predict",
             parent: "options",
             reply: ollamaReply,
-        },
-        { aiModel: "ollama-cloud", preset: ollama, field: "num_predict", parent: "options", reply: ollamaReply },
+        })),
         { aiModel: "cohere-command-r", field: "max_tokens", reply: { text: "ok" } },
         { aiModel: "horde:::auto", field: "max_length", parent: "params", reply: {} },
         { aiModel: "mancer", preset: ooba, field: "max_new_tokens", reply: { results: [{ text: "ok" }] } },

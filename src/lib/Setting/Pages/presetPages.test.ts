@@ -435,6 +435,17 @@ describe("the Connections tab", () => {
         }
     });
 
+    it("says how to raise Ollama's context size on a local Ollama connection only", () => {
+        const hint = language.modelProfiles.ollamaContextHint;
+        const page = render(ModelProfilesSettings);
+        page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+        flushSync();
+        expect(page.textContent).not.toContain(hint);
+        settings.modelProfiles[1].modelId = "ollama-hosted";
+        flushSync();
+        expect(page.textContent).toContain(hint);
+    });
+
     it("edits profile flags while keeping stored cache and pool flags hidden and intact", () => {
         settings.modelProfiles[1].customFlags = [LLMFlags.hasCache, LLMFlags.poolSupported];
         const page = render(ModelProfilesSettings);
