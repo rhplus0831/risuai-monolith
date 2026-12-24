@@ -648,6 +648,9 @@ export class SandboxHost {
     // active stream would wait forever once the iframe is gone.
     private activeStreamCleanups = new Set<() => void>();
     private terminated = false;
+    // The srcdoc has loaded: the frame's next load is another document.
+    private documentLoaded = false;
+    private replacedListener: (() => void) | null = null;
 
     // Plugin activity: a plugin reload waits until every host is idle.
     // Guest-to-host calls still running (a `nativeFetch` awaiting headers included).
@@ -666,6 +669,11 @@ export class SandboxHost {
     /** Called whenever this host may have become idle. */
     public onActivityChanged(listener: () => void) {
         this.activityListener = listener;
+    }
+
+    /** Called once when this host ended itself because its frame loaded another document (see `run`). */
+    public onDocumentReplaced(listener: () => void) {
+        this.replacedListener = listener;
     }
 
     /**
@@ -1140,6 +1148,8 @@ export class SandboxHost {
      * element is appended.
      * `modals: false` leaves `allow-modals` out of the sandbox: the guest's native `alert`, `confirm`,
      * `prompt` and `print` then open nothing.
+     * A page the plugin opens in place of its own document would get the bridge with every permission of the
+     * plugin, so the host terminates when a second document has loaded. The browser reports only finished loads.
      */
     public run(
         container: HTMLElement | HTMLIFrameElement,
@@ -1165,6 +1175,17 @@ export class SandboxHost {
         this.iframe.sandbox.add("allow-downloads");
 
         this.iframe.setAttribute("csp", this.csp);
+
+        this.iframe.addEventListener("load", () => {
+            // The empty page a frame starts with is the app's own and readable. A sandboxed document never is.
+            if (this.terminated || this.iframe.contentDocument) return;
+            if (!this.documentLoaded) {
+                this.documentLoaded = true;
+                return;
+            }
+            this.terminate();
+            this.replacedListener?.();
+        });
 
         const messageHandler = async (event: MessageEvent) => {
             if (event.source !== this.iframe.contentWindow) return;

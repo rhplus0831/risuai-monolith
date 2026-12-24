@@ -12,6 +12,9 @@ See [DOM access](dom.md#accessing-the-main-document) and [chat instances](lifecy
 The iframe's content security policy blocks direct network connections such as `fetch` and WebSocket. Use
 [`Risuai.nativeFetch()`](network.md#nativefetch) for HTTP requests through the host.
 
+Keep the iframe on its own document. The host ends the plugin when another document loads there, for example after
+`location.href = url`, `location.reload()`, `document.open()` with `document.close()`, or a plain link to a website.
+
 ## The Guest API
 
 `Risuai` and `risuai` are aliases. Host methods and methods on host wrappers return promises, including legacy methods

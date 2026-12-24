@@ -973,6 +973,17 @@ const unloadV3Plugin = async (pluginName: string) => {
     notifyPluginActivity(pluginName);
 };
 
+/**
+ * Ends the plugin after one of its frames, the main or a chat instance's, opened another page. That frame is closed
+ * already. `host` is the main instance's: one that a reload loaded since then stays.
+ */
+const endReplacedPlugin = (pluginName: string, host: SandboxHost) => {
+    console.warn(
+        `[RisuAI Plugin: ${pluginName}] The plugin opened another page in its frame, so it was ended. It starts again when plugins are reloaded.`,
+    );
+    if (getV3PluginInstance(pluginName)?.host === host) void unloadV3Plugin(pluginName);
+};
+
 // A reload after a remote plugin change waits until `pluginWorkIdle`; `onPluginWorkChange` listeners hear
 // whenever it may have become true.
 const pluginWorkListeners = new Set<() => void>();
@@ -5438,6 +5449,10 @@ export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): Cha
         notifyPluginActivity(identity.name);
         watchChatInstanceIdle(instance);
     });
+    host.onDocumentReplaced?.(() => {
+        void disposeChatInstance(instance);
+        endReplacedPlugin(identity.name, main.host);
+    });
     startReadyDeadline(instance, life);
     try {
         host.run(iframe, main.executableScript, {
@@ -5762,6 +5777,7 @@ export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFinge
         notifyPluginWork();
         notifyPluginActivity(identity.name);
     });
+    host.onDocumentReplaced?.(() => endReplacedPlugin(identity.name, host));
     try {
         // Developer diagnostics are selected at load time; changing the setting applies on the next load.
         host.run(

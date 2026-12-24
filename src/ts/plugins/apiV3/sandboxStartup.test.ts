@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { additionalSettingsMenu } from "src/ts/stores.svelte";
 import { SandboxHost } from "./factory";
 import {
     disposeChatInstance,
@@ -121,6 +122,65 @@ it("allows modals only in the main instance's sandbox", async () => {
         expect([...chat.iframe.sandbox].sort()).toEqual(["allow-downloads", "allow-scripts"]);
     } finally {
         await disposeChatInstance(chat);
+        await loadV3Plugins([]);
+    }
+});
+
+it("ends the whole plugin when one of its frames opens another page, and says so", async () => {
+    const name = "frame-replacer";
+    const ref = { chaId: "c", chatId: "chat" };
+    const plugin = {
+        name,
+        script: "",
+        version: "3.0" as const,
+        arguments: {},
+        realArg: {},
+        argMeta: {},
+        customLink: [],
+    };
+    installFlatDatabaseWithChats({
+        characters: [{ chaId: ref.chaId, name: "C", type: "character", chats: [{ id: ref.chatId, message: [] }] }],
+    });
+    host.terminate();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    /** The load event of a sandboxed document, which the app cannot read. */
+    const documentLoads = (frame: HTMLIFrameElement) => {
+        const unreadable = vi.spyOn(frame, "contentDocument", "get").mockReturnValue(null);
+        frame.dispatchEvent(new Event("load"));
+        unreadable.mockRestore();
+    };
+    const frames = () => [...document.body.querySelectorAll("iframe")];
+    try {
+        for (const replaced of ["main", "chat"] as const) {
+            await executePluginV3(plugin);
+            const [mainFrame] = frames();
+            documentLoads(mainFrame);
+            send({
+                type: "CALL_ROOT",
+                reqId: "menu",
+                method: "registerSetting",
+                args: ["Probe", { __type: "CALLBACK_REF", id: "cb", sendCount: 1 }],
+            });
+            send({ type: "SCRIPT_SETTLED" });
+            const chat = startChatInstance(getV3PluginInstance(name)!, ref);
+            documentLoads(chat.iframe);
+            expect(additionalSettingsMenu.map((item) => item.name)).toEqual(["Probe"]);
+            expect(warn).not.toHaveBeenCalled();
+
+            documentLoads(replaced === "main" ? mainFrame : chat.iframe);
+            expect(getV3PluginInstance(name)?.name).toBeUndefined();
+            // What the plugin registered goes with it, so no later send or click calls into the closed frame.
+            expect(additionalSettingsMenu).toEqual([]);
+            expect(warn).toHaveBeenCalledExactlyOnceWith(
+                expect.stringMatching(/^\[RisuAI Plugin: frame-replacer\] .*ended/),
+            );
+            await disposeChatInstance(chat);
+            // The main instance's unload ends in the microtasks after its chat instances are gone.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(frames()).toEqual([]);
+            warn.mockClear();
+        }
+    } finally {
         await loadV3Plugins([]);
     }
 });

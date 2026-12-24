@@ -43,6 +43,7 @@ class FakeIframe {
     contentWindow: Window | null = null;
     srcdoc = "";
     setAttribute() {}
+    addEventListener() {}
     remove() {}
 }
 

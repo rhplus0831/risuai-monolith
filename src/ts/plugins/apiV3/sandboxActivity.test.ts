@@ -33,6 +33,7 @@ function guestChannel() {
     return channel;
 }
 let host: SandboxHost;
+let frame: HTMLIFrameElement;
 let guestHtml: string;
 let changed: ReturnType<typeof vi.fn<() => void>>;
 const api: Record<string, (...args: any[]) => unknown> = {};
@@ -103,7 +104,8 @@ beforeEach(() => {
     host = new SandboxHost(api);
     changed = vi.fn<() => void>();
     host.onActivityChanged(changed);
-    host.run(document.createElement("iframe"), "");
+    frame = document.createElement("iframe");
+    host.run(frame, "");
 });
 
 afterEach(() => {
@@ -166,6 +168,56 @@ it("round-trips a database storage observation through the sandbox without enume
     expect(await rpc.setDatabaseLite(observed)).toBe(73);
     expect(api.setDatabase).toHaveBeenCalledWith({ pluginCustomStorage: { key: "after" } });
     expect(api.setDatabaseLite).toHaveBeenCalledWith({ pluginCustomStorage: { key: "after" } });
+});
+
+describe("another document in the sandbox frame", () => {
+    /** The frame's load event. The app cannot read a sandboxed document, only the empty page before the srcdoc. */
+    function documentLoads({ readable = false } = {}) {
+        const document = vi
+            .spyOn(frame, "contentDocument", "get")
+            .mockReturnValue(readable ? window.document.implementation.createHTMLDocument() : null);
+        frame.dispatchEvent(new Event("load"));
+        document.mockRestore();
+    }
+    const read = (reqId: string) => ({ type: "CALL_ROOT", reqId, method: "readChats" });
+
+    it("ends the sandbox: the new page gets no answer, and what waited for the plugin settles", async () => {
+        api.readChats = vi.fn(() => "chats");
+        documentLoads();
+        settledScript();
+        expect(await callHost(read("own"))).toEqual({ type: "RESPONSE", reqId: "own", result: "chats" });
+        const hook = (await callbackFromGuest())("prompt").catch((error: Error) => error.message);
+        document.body.append(frame);
+        const answers = posted.length;
+
+        documentLoads();
+        send(read("foreign"));
+        expect(api.readChats).toHaveBeenCalledOnce();
+        expect(posted).toHaveLength(answers);
+        expect(await hook).toBe("The plugin was unloaded");
+        expect(frame.isConnected).toBe(false);
+        expect(host.isIdle()).toBe(true);
+    });
+
+    it("reports the replacement once, and neither the plugin's own document nor an ordinary end", () => {
+        const replaced = vi.fn();
+        host.onDocumentReplaced(replaced);
+        // An engine may load the frame's initial empty page, which the app can read, after the srcdoc was set.
+        documentLoads({ readable: true });
+        documentLoads();
+        expect(replaced).not.toHaveBeenCalled();
+        documentLoads();
+        documentLoads();
+        expect(replaced).toHaveBeenCalledOnce();
+
+        host = new SandboxHost(api);
+        host.onDocumentReplaced(replaced);
+        host.run(frame, "");
+        documentLoads();
+        host.terminate();
+        documentLoads();
+        expect(replaced).toHaveBeenCalledOnce();
+    });
 });
 
 describe("SandboxHost RPC method lookup", () => {

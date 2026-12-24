@@ -291,6 +291,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - Every srcdoc script element gives up its nonce and leaves the document as it starts, before any plugin token runs. A
   browser throws nothing for a script it cannot parse, so `runGuestCode` checks that the runner exists and reports the
   failed start.
+- `SandboxHost.run` terminates when a second document has loaded in the frame, since that page would answer as the
+  plugin. `onDocumentReplaced` then unloads the plugin's main and chat instances until the next plugin load, with a
+  console warning. A page that never finishes loading, or its calls before that, are not noticed.
 - See `factory.ts` for RPC boundaries, `RELEASE_INSTANCE`, `RELEASE_CALLBACK` and teardown. Preserve an own `__proto__`
   as data. Capture `hostCallSignal` on synchronous host entry as in `nativeFetch` for call and stream cleanup.
 - `createInlay` returns `null` during read-only transforms, without periodic `inlay` consent (shared with `readInlay`),
