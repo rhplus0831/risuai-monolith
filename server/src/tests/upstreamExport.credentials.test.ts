@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { LLMFormat } from "../../../shared/llm.ts";
 import type { RisuPlugin } from "../../../shared/plugins.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
@@ -393,6 +394,83 @@ describe("buildUpstreamDatabase: credentials", () => {
         expect((db.botPresets as Root[])[0].openAIKey).toBe(KEYS.rootOpenAI);
         expect(converted(report, "named-key-to-field")).toBeUndefined();
         expect(excluded(report, "named-keys")!.examples).toEqual(expect.arrayContaining(["B key", "Proxy key"]));
+    });
+
+    /**
+     * A sub model on a Custom API (`new.example`) with a named key, beside the given main profile. RisuAI has one
+     * Custom API address, request model, format and key for every model.
+     */
+    const customApiSub = (main: Root, sub: Root = {}) =>
+        snapshotOf((w) => {
+            w.put(SECTION_KIND.llmSecrets, "main", { credentials: { cred: { key: KEYS.proxy } } });
+            w.put(COLLECTION_KIND.credentials, "main", [{ id: "cred", name: "Proxy key", type: "custom" }]);
+            w.put(COLLECTION_KIND.modelProfiles, "main", [
+                { id: "main", name: "Main", ...main },
+                {
+                    id: "sub",
+                    name: "Sub",
+                    modelId: "reverse_proxy",
+                    credentialId: "cred",
+                    forceReplaceUrl: "https://new.example/v1",
+                    customProxyRequestModel: "new-model",
+                    customAPIFormat: LLMFormat.Anthropic,
+                    ...sub,
+                },
+            ]);
+            w.put(COLLECTION_KIND.modelPresets, "main", [
+                { id: "mpA", name: "A", mainSlot: { profileId: "main" }, subSlot: { profileId: "sub" }, auxSlots: {} },
+            ]);
+        });
+    /** What RisuAI reads for a Custom API request: the root, and each preset once it is selected. */
+    const customApiOf = (db: Root) => {
+        const fields = ["proxyKey", "forceReplaceUrl", "customProxyRequestModel", "customAPIFormat"];
+        const read = (record: Root) => Object.fromEntries(fields.map((field) => [field, record[field]]));
+        for (const preset of db.botPresets as Root[]) expect(read(preset)).toEqual(read(db));
+        return read(db);
+    };
+    const oldAddress = {
+        forceReplaceUrl: "https://old.example/v1",
+        customProxyRequestModel: "old-model",
+        customAPIFormat: LLMFormat.OpenAICompatible,
+    };
+    const newAddress = {
+        forceReplaceUrl: "https://new.example/v1",
+        customProxyRequestModel: "new-model",
+        customAPIFormat: LLMFormat.Anthropic,
+    };
+
+    it("exports a sub model's Custom API key with its own address, not with an old one of the main model", async () => {
+        const snapshot = await customApiSub({ modelId: "gpt4o", ...oldAddress });
+        const { db, report } = exportOf(snapshot, { includeSecrets: true });
+        expect(customApiOf(db)).toEqual({ proxyKey: KEYS.proxy, ...newAddress });
+        expect(db.aiModel).toBe("gpt4o");
+        expect(excluded(report, "named-keys")).toBeUndefined();
+        // The address and its options reached the file, so the sub model lost nothing.
+        expect(excluded(report, "slot-options-flattened")).toBeUndefined();
+        // Without the key, too: a request would still take the prompt to the old address.
+        expect(customApiOf(exportOf(snapshot).db)).toEqual({ proxyKey: "", ...newAddress });
+        const unbound = exportOf(await customApiSub({ modelId: "gpt4o", ...oldAddress }, { credentialId: undefined }), {
+            includeSecrets: true,
+        });
+        expect(customApiOf(unbound.db)).toEqual({ proxyKey: "", ...newAddress });
+    });
+
+    it("leaves out a sub model's Custom API key when the main model uses another Custom API", async () => {
+        const main = { modelId: "reverse_proxy", credentialId: "gone", ...oldAddress };
+        const { db, report } = exportOf(await customApiSub(main), { includeSecrets: true });
+        expect(customApiOf(db)).toEqual({ proxyKey: "", ...oldAddress });
+        expect(JSON.stringify(db)).not.toContain(KEYS.proxy);
+        expect(excluded(report, "named-keys")).toMatchObject({ count: 1, examples: ["Proxy key"] });
+
+        // The same server for both models takes the key.
+        const shared = { ...main, forceReplaceUrl: newAddress.forceReplaceUrl };
+        const same = exportOf(await customApiSub(shared), { includeSecrets: true });
+        expect(customApiOf(same.db)).toEqual({
+            proxyKey: KEYS.proxy,
+            ...oldAddress,
+            forceReplaceUrl: newAddress.forceReplaceUrl,
+        });
+        expect(excluded(same.report, "named-keys")).toBeUndefined();
     });
 
     it("reports a custom-model key whose definition is gone and a key without metadata", async () => {

@@ -256,6 +256,9 @@
 - RisuAI-compatible export follows `includeSecrets`: character bindings become `oaiTTSConfig.apiKey` only when keys are
   included, and those keys count as used for named-key reporting. Bindings themselves are omitted. Google search
   credentials stay excluded as a fork-only setting.
+- RisuAI has one Custom API connection for all models. When the main model uses none, the export takes its address,
+  request model and format from the slot whose key it exports, or from the first slot that uses one (`customApi` in
+  `buildUpstreamDatabase`). The key never goes out beside another server's address.
 - Choosing No blanks character TTS keys, auxiliary keys and the text typed into plugin settings, omits provider keys,
   and removes MCP OAuth secrets and request header overrides. Endpoint URLs and LoRA links lose user name, query and
   fragment, and MCP addresses also the path, in module descriptions too; the report lists them (`addresses-shortened`).
@@ -334,8 +337,8 @@
   absence is not preserved in the upstream export. Decision: Upstream .bin Compatibility S6,
   [archive](../archived-plan/README.md).
 - In `exportDatabase.ts` `placeNamedKeys`, a chosen slot whose named credential no longer exists leaves its upstream
-  field unreserved, so a later slot can fill it with a different key. Decision: Upstream .bin Compatibility S6,
-  [archive](../archived-plan/README.md).
+  field unreserved, so a later slot can fill it with a different key (a Custom API key only when both slots use the same
+  address). Decision: Upstream .bin Compatibility S6, [archive](../archived-plan/README.md).
 - `importDatabase.ts` `convertPresets` reports a repaired model-profile reference as `modelPresets[<generated id>]`, so
   an invalid-setting example can contain an opaque id rather than a preset name. Decision: Upstream .bin Compatibility
   S3, [archive](../archived-plan/README.md).

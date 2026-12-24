@@ -75,7 +75,8 @@ import { collectUpstreamAssetReferences } from "./assetReferences.ts";
  *   migration, with the translator and HypaV3 selections as list positions, and with every HypaV3
  *   preset in ratios (upstream has no token budget mode).
  * - Presets: one upstream preset per prompt preset, each with the chosen model preset's slot
- *   model ids and main profile options; the chosen prompt preset also fills the root.
+ *   model ids and main profile options; the chosen prompt preset also fills the root. Upstream's one
+ *   Custom API connection comes from the first slot that uses one when the main model does not.
  * - Credentials: only with `includeSecrets`. Upstream reads one key per field (U `setPreset`
  *   restores no preset key), so a named key bound by a chosen slot is written into the field its model
  *   reads, the main slot first; the reverse proxy key goes to `proxyKey` and a custom model's key to
@@ -393,7 +394,7 @@ export function buildUpstreamDatabase(
     const credentials = asList<Credential>(db.credentials);
     const keys = options.includeSecrets
         ? placeNamedKeys(db, modelPreset, profiles, customModels, credentials, storedSecrets, report, usedKeys)
-        : { proxyKey: "" };
+        : { proxyKey: "", proxyProfile: undefined };
     if (!options.includeSecrets) {
         reportOmittedKeys(storedSecrets, report);
         db.vertexAccessToken = "";
@@ -402,17 +403,31 @@ export function buildUpstreamDatabase(
     db.customModels = customModels;
     db.proxyKey = keys.proxyKey;
 
-    const mainProfile = profiles.find((profile) => profile.id === modelPreset.mainSlot?.profileId);
+    const slotProfiles = chosenSlotProfiles(modelPreset, profiles);
+    const storedMainProfile = profiles.find((profile) => profile.id === modelPreset.mainSlot?.profileId);
+    // A main model without a Custom API leaves these fields to the slot that has one. Otherwise an old address
+    // still stored on the main profile would get that slot's prompts and key.
+    const customApi = usesCustomApi(storedMainProfile)
+        ? undefined
+        : (keys.proxyProfile ?? slotProfiles.find(({ profile }) => usesCustomApi(profile))?.profile);
+    const mainProfile = customApi
+        ? ({
+              ...storedMainProfile,
+              ...Object.fromEntries(CUSTOM_API_FIELDS.map((field) => [field, customApi[field]])),
+          } as ModelProfile)
+        : storedMainProfile;
     const flattenedFields = MODEL_PROFILE_ROOT_FIELDS.filter(
         (field) => !ROOT_ONLY_PROFILE_FIELDS.has(field) && field !== "maxContext",
     );
-    for (const { name, profile } of chosenSlotProfiles(modelPreset, profiles)) {
+    for (const { name, profile } of slotProfiles) {
+        // Borrowed Custom API fields count only for a slot that uses a Custom API.
+        const kept = usesCustomApi(profile) ? mainProfile : storedMainProfile;
         if (
             name !== "main" &&
             flattenedFields.some(
                 (field) =>
                     JSON.stringify(presetFieldValue(profile as unknown as Root, field)) !==
-                    JSON.stringify(presetFieldValue(mainProfile as unknown as Root | undefined, field)),
+                    JSON.stringify(presetFieldValue(kept as unknown as Root | undefined, field)),
             )
         ) {
             addEntry(report.excluded, "slot-options-flattened", [name]);
@@ -422,6 +437,11 @@ export function buildUpstreamDatabase(
         upstreamPreset(preset, modelPreset, profiles, mainProfile, db.openAIKey, keys.proxyKey),
     );
     forwardSelectedPreset(db, promptPresets, promptPreset, modelPreset, profiles);
+    if (customApi) {
+        for (const field of CUSTOM_API_FIELDS) {
+            db[field] = presetFieldValue(customApi as unknown as Root, field);
+        }
+    }
     if (isPlainObject(db.promptSettings)) {
         delete db.promptSettings.ignoreDynamicSlotPreference;
     }
@@ -601,6 +621,13 @@ function positionOf(items: unknown, id: unknown): number {
 // ---------------------------------------------------------------------------------------------
 // Presets and credentials
 
+/** With `proxyKey`, the one Custom API connection upstream has for all models. */
+const CUSTOM_API_FIELDS = ["forceReplaceUrl", "customProxyRequestModel", "customAPIFormat"] as const;
+
+function usesCustomApi(profile: ModelProfile | undefined): profile is ModelProfile {
+    return profile?.modelId === "reverse_proxy";
+}
+
 /** Profiles of the chosen slots in main, sub, then enabled auxiliary order. */
 function chosenSlotProfiles(
     modelPreset: ModelPreset,
@@ -666,8 +693,9 @@ function upstreamPreset(
 /**
  * Writes the named keys the chosen model preset's slots bind into the upstream fields their models
  * read (main, then sub, then the auxiliary slots when they are on; default-backed slots reserve fields too),
- * and each custom model's key from the profiles that use it. Returns the proxy key. Only with
- * `includeSecrets`, adds placed keys to `used`; the caller reports unused named keys after also converting
+ * and each custom model's key from the profiles that use it. Returns the proxy key and its profile, whose
+ * address the caller exports with it; a key for another server than the main model's Custom API is not placed.
+ * Only with `includeSecrets`, adds placed keys to `used`; the caller reports unused named keys after also converting
  * character speech bindings, including displaced bindings and entries without metadata (named by id).
  * A placed Vertex binding also supplies `google.projectId` when present and clears cached token/expiry;
  * a Vertex binding without a client email is skipped.
@@ -681,7 +709,7 @@ function placeNamedKeys(
     storedSecrets: Root,
     report: UpstreamExportReport,
     used: Set<string>,
-): { proxyKey: string } {
+): { proxyKey: string; proxyProfile?: ModelProfile } {
     const stored = isPlainObject(storedSecrets.credentials) ? (storedSecrets.credentials as Record<string, any>) : {};
     const keyOf = (id: string): string | undefined => {
         const key = stored[id]?.key;
@@ -689,6 +717,9 @@ function placeNamedKeys(
     };
     const placed = new Map<string, string>();
     let proxyKey = "";
+    let proxyProfile: ModelProfile | undefined;
+    const addressOf = (profile: ModelProfile) => presetFieldValue(profile as unknown as Root, "forceReplaceUrl");
+    const main = profiles.find((profile) => profile.id === modelPreset.mainSlot?.profileId);
     const place = (profile: ModelProfile, target: "chosen" | "customModel") => {
         const modelInfo = resolveModelInfo(profile.modelId, { customModels });
         const slot = credentialSlotOf(profile.modelId, modelInfo);
@@ -728,7 +759,12 @@ function placeNamedKeys(
             return;
         }
         if (slot.slot === "reverseProxy") {
+            // Upstream would send this key to the main model's server.
+            if (usesCustomApi(main) && addressOf(profile) !== addressOf(main)) {
+                return;
+            }
             proxyKey = key;
+            proxyProfile = profile;
             placed.set(field, credential.id);
             used.add(credential.id);
             return;
@@ -778,7 +814,7 @@ function placeNamedKeys(
     for (const profile of profiles) {
         place(profile, "customModel");
     }
-    return { proxyKey };
+    return { proxyKey, proxyProfile };
 }
 
 /**
