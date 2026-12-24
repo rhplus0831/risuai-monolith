@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The sidebar's prompt toggle panel (`Toggles.svelte`): rows from the preset's, the modules' and the
@@ -25,6 +25,7 @@ import type { TogglePreset } from "../../../shared/togglePresets.ts";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
+import { beginLocalSend } from "src/ts/process/localSends";
 import { getModuleToggles } from "src/ts/process/modules";
 import {
     assembleChats,
@@ -152,6 +153,12 @@ describe("per-chat prompt toggles", () => {
     const change = (input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) => {
         input.value = value;
         input.dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+    };
+    /** Types without leaving the field: the browser fires no `change` event yet. */
+    const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
     };
     const unload = () =>
@@ -400,6 +407,82 @@ describe("per-chat prompt toggles", () => {
             expect(findChat(next)!.GLGlobalVariables).toEqual(stored);
         },
     );
+
+    describe("text typed without leaving the field", () => {
+        const releases: (() => void)[] = [];
+        const stored = () => findChat(ref)!.GLGlobalVariables;
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            activePreset.customPromptTemplateToggle = definitions;
+        });
+        afterEach(() => {
+            for (const release of releases.splice(0)) release();
+            vi.useRealTimers();
+        });
+
+        it.each(
+            (["input[type=text]", "textarea"] as const).flatMap((control) =>
+                (["pagehide", "beforeunload", "a starting send", "unmount", "a pause"] as const).map((moment) => ({
+                    control,
+                    moment,
+                })),
+            ),
+        )("is saved from $control on $moment", async ({ control, moment }) => {
+            const key = control === "textarea" ? "toggle_notes" : "toggle_title";
+            // The save loop listens from boot, before the panel opens, and sends what is queued by then.
+            let queuedForSaveLoop: unknown;
+            const saveLoop = () => (queuedForSaveLoop = stored());
+            for (const event of ["pagehide", "beforeunload"]) {
+                window.addEventListener(event, saveLoop);
+                releases.push(() => window.removeEventListener(event, saveLoop));
+            }
+            const { target } = render();
+            const input = target.querySelector<HTMLInputElement | HTMLTextAreaElement>(control)!;
+            for (const text of ["ty", "typed"]) type(input, text);
+            if (moment === "a starting send") {
+                releases.push(beginLocalSend(ref)!);
+            } else if (moment === "unmount") {
+                await unmount(mounted.pop()!);
+                await tick();
+            } else if (moment === "a pause") {
+                vi.advanceTimersByTime(300);
+            } else {
+                window.dispatchEvent(new Event(moment));
+                expect(queuedForSaveLoop).toEqual({ [key]: "typed" });
+            }
+            expect(stored()).toEqual({ [key]: "typed" });
+        });
+
+        it("is one write per pause and stays in the field as typed", () => {
+            const chatWritten = vi.fn();
+            setChatWorkListener(chatWritten);
+            const input = render().target.querySelector<HTMLInputElement>("input[type=text]")!;
+            for (const text of ["t", "ty", "typ"]) {
+                type(input, text);
+                vi.advanceTimersByTime(299);
+            }
+            expect(chatWritten).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(1);
+            flushSync();
+            expect(chatWritten).toHaveBeenCalledOnce();
+            expect(input.value).toBe("typ");
+        });
+
+        it("goes to its own key when typing moves on, and is not written again over a later change", () => {
+            const { target } = render();
+            const title = target.querySelector<HTMLInputElement>("input[type=text]")!;
+            type(title, "typed title");
+            type(target.querySelector("textarea")!, "typed notes");
+            expect(stored()).toEqual({ toggle_title: "typed title" });
+            change(title, "typed title!");
+            expect(stored()).toEqual({ toggle_title: "typed title!", toggle_notes: "typed notes" });
+            const replaced = { toggle_title: "from a preset", toggle_notes: "from a preset" };
+            setChatMeta(ref, { GLGlobalVariables: replaced });
+            vi.advanceTimersByTime(1000);
+            expect(stored()).toEqual(replaced);
+        });
+    });
 });
 
 describe("toggle preset panel", () => {

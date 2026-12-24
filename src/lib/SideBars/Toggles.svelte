@@ -12,6 +12,7 @@
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import { getGlobalChatVar } from "src/ts/parser/chatVar.svelte";
+    import { localSends } from "src/ts/process/localSends";
     import { chatToggleDefinitions, setChatToggle } from "src/ts/toggles/chatToggles.svelte";
     import { resolveGlobalChatVar, valueToggles } from "../../../shared/prompt/toggles.ts";
     import { compareTogglePreset, toggleValuesForChat } from "../../../shared/togglePresets.ts";
@@ -153,6 +154,44 @@
         }
     }
 
+    // Typed text that still waits to be written, with the chat and key it was typed for.
+    let typed: { ref: ChatRef | null; key: string; value: string; timer: ReturnType<typeof setTimeout> } | null = null;
+
+    function flushTyped() {
+        if (!typed) return;
+        const { ref, key, value, timer } = typed;
+        clearTimeout(timer);
+        typed = null;
+        write(ref, key, value);
+    }
+
+    /** Writes typed text at the next pause: the page or the panel can go away before the field is left. */
+    function writeSoon(ref: ChatRef | null, key: string, value: string) {
+        if (typed && (typed.ref !== ref || typed.key !== key)) flushTyped();
+        clearTimeout(typed?.timer);
+        typed = { ref, key, value, timer: setTimeout(flushTyped, 300) };
+    }
+
+    /** The field was left: writes its text now, so that nothing waits to be written over a later change. */
+    function writeText(ref: ChatRef | null, key: string, value: string) {
+        writeSoon(ref, key, value);
+        flushTyped();
+    }
+
+    // The registry takes a send before the send saves the chat.
+    onDestroy(localSends.subscribe(flushTyped));
+    // A microtask later: `$state` read in a teardown is from before the update that closes the panel.
+    onDestroy(() => queueMicrotask(flushTyped));
+    // In the capture phase, so the save loop's own listeners find the text already queued.
+    $effect(() => {
+        window.addEventListener("beforeunload", flushTyped, true);
+        window.addEventListener("pagehide", flushTyped, true);
+        return () => {
+            window.removeEventListener("beforeunload", flushTyped, true);
+            window.removeEventListener("pagehide", flushTyped, true);
+        };
+    });
+
     const jailbreakToggleToken = "{{jbtoggled}}";
     const usesJailbreakToggle = (value?: string) => typeof value === "string" && value.includes(jailbreakToggleToken);
     const templateUsesJailbreakToggle = (template: PromptItem[]) =>
@@ -249,13 +288,22 @@
                 <TextInput
                     className="min-w-0 grow basis-40"
                     value={valueOf(`toggle_${toggle.key}`)}
+                    oninput={(e) => {
+                        writeSoon(ref, `toggle_${toggle.key}`, e.currentTarget.value);
+                    }}
                     onchange={(e) => {
-                        write(ref, `toggle_${toggle.key}`, e.currentTarget.value);
+                        writeText(ref, `toggle_${toggle.key}`, e.currentTarget.value);
                     }}
                 />
             </div>
         {:else if toggle.type === "textarea"}
-            <div class="w-full flex flex-wrap gap-2 mt-2 items-start">
+            <!-- `TextAreaInput` passes no keystroke on; its textarea's input event bubbles. -->
+            <div
+                class="w-full flex flex-wrap gap-2 mt-2 items-start"
+                oninput={(e) => {
+                    writeSoon(ref, `toggle_${toggle.key}`, (e.target as HTMLTextAreaElement).value);
+                }}
+            >
                 <span class="max-w-full wrap-anywhere mt-1.5 inline-flex items-center"
                     >{toggle.value}{@render differenceMarker(toggle.key)}</span
                 >
@@ -267,9 +315,9 @@
                     onchange={(e) => {
                         //check is div
                         if (e.currentTarget instanceof HTMLDivElement) {
-                            write(ref, `toggle_${toggle.key}`, e.currentTarget.innerText);
+                            writeText(ref, `toggle_${toggle.key}`, e.currentTarget.innerText);
                         } else {
-                            write(ref, `toggle_${toggle.key}`, e.currentTarget.value);
+                            writeText(ref, `toggle_${toggle.key}`, e.currentTarget.value);
                         }
                     }}
                 />
