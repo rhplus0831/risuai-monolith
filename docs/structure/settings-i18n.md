@@ -195,7 +195,8 @@ Pages live in `src/lib/Setting/Pages/`.
   `language.promptEditor.types` and the row's `ALL_PROMPT_TYPES`, `typeLabel` and `getName`.
 - The Template tab runs `templateCheck` and counts both token totals only while visible. The Settings tab skips both,
   including inline under Others. `PromptPresetSettings.svelte` counts the three legacy prompts separately when visible
-  without a template. Its `trackTokens` tracks CBS changes. See [Limitations](#limitations) for template counts.
+  without a template. Its `trackTokens` tracks CBS changes. Its Use Prompt Template box builds the first template from
+  them (`templateFromTexts`, `shared/prompt.ts`). See [Limitations](#limitations) for template counts.
 - `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. It tracks both across reorders
   and closes if either disappears. A missing or null template has no cards. `getPromptCards` includes prompt roles,
   Cache items, the Author's Note default and the Chat card's original-role toggle. Card, Raw and Legacy treat a missing

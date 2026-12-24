@@ -1075,6 +1075,49 @@ describe("the Prompt page", () => {
         expect(texts()).toEqual([null, ""]);
     });
 
+    it("starts the template with the old texts in the order in force when Use Prompt Template is ticked", () => {
+        const texts = { mainPrompt: "Main rules", jailbreak: "Extra rules", globalNote: "Last note" };
+        settings.providers.additionalPrompt = "Act as {{char}}.";
+        settings.presets.push(
+            normalizePreset({
+                id: "p2",
+                ...texts,
+                promptPreprocess: true,
+                formatingOrder: [
+                    "personaPrompt",
+                    "description",
+                    "main",
+                    "chats",
+                    "jailbreak",
+                    "lastChat",
+                    "globalNote",
+                    "authorNote",
+                    "lorebook",
+                ],
+            }),
+        );
+        selectPreset("p2");
+        const page = render(PromptPresetSettings);
+        button(page, language.others).click();
+        flushSync();
+        button(page, language.promptTemplate).click();
+        flushSync();
+        page.querySelector<HTMLInputElement>(`input[alt="${language.usePromptTemplate}"]`)!.click();
+        flushSync();
+        expect(editedPreset.promptTemplate).toEqual([
+            { type: "persona" },
+            { type: "description" },
+            { type: "plain", type2: "main", role: "system", text: "Main rules\nAct as {{char}}." },
+            { type: "chat", rangeStart: 0, rangeEnd: -1 },
+            { type: "jailbreak", type2: "normal", role: "system", text: "Extra rules" },
+            { type: "chat", rangeStart: -1, rangeEnd: "end" },
+            { type: "plain", type2: "globalNote", role: "system", text: "Last note" },
+            { type: "authornote" },
+            { type: "lorebook" },
+        ]);
+        expect(settings.presets[1]).toMatchObject(texts);
+    });
+
     it("initializes text to an empty string when a persona item is switched to chatML through the type select", () => {
         activePreset.promptTemplate = [{ type: "persona" }];
         const page = render(PromptPresetSettings);

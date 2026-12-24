@@ -1,5 +1,7 @@
 // Prompt template items persisted in presets (`.risup`). Never rename `PromptItem.type` (STRUCTURE D5).
 
+import type { botPreset } from "./database.ts";
+
 export type PromptItem =
     | PromptItemPlain
     | PromptItemTyped
@@ -147,6 +149,68 @@ export function insertDynamicSlotBeforeLastTurn(template: readonly PromptItem[])
         { ...card, rangeStart: -1, rangeEnd: "end" },
     );
     return next;
+}
+
+/** One text of a preset without a template: `assemblePrompt` splits it at the lines that name a role. */
+function textItems(type: "plain" | "jailbreak", type2: PromptItemPlain["type2"], text: string): PromptItemPlain[] {
+    const parts = `@@system\n${text}`.split(/@@@?(user|assistant|system)\n/);
+    const items: PromptItemPlain[] = [];
+    for (let i = 1; i < parts.length; i += 2) {
+        const part = parts[i + 1].trim();
+        // A text that starts with such a line has nothing in front of it.
+        if (part === "" && parts.length > 3) continue;
+        const role = parts[i] === "assistant" ? "bot" : (parts[i] as "user" | "system");
+        items.push({ type, type2: items.length === 0 ? type2 : "normal", text: part, role });
+    }
+    return items;
+}
+
+/**
+ * The first template of a preset without one: its three texts and the sections of `formatingOrder`, so that the
+ * next request holds what `assemblePrompt` made of the same preset before. No item can stand for a character's own
+ * system prompt, which only a preset without a template sends.
+ */
+export function templateFromTexts(
+    preset: Pick<botPreset, "mainPrompt" | "jailbreak" | "globalNote" | "formatingOrder" | "promptPreprocess">,
+    additionalPrompt: string,
+): PromptItem[] {
+    const items: PromptItem[] = [];
+    for (const section of preset.formatingOrder) {
+        switch (section) {
+            case "main": {
+                const added = preset.promptPreprocess && additionalPrompt ? `\n${additionalPrompt}` : "";
+                items.push(...textItems("plain", "main", preset.mainPrompt + added));
+                break;
+            }
+            case "jailbreak":
+                // An empty item would only bring up the jailbreak switch in the sidebar.
+                if (preset.jailbreak.trim() !== "") items.push(...textItems("jailbreak", "normal", preset.jailbreak));
+                break;
+            case "globalNote":
+                // Also an empty one: a character's own note takes its place.
+                items.push(...textItems("plain", "globalNote", preset.globalNote));
+                break;
+            case "personaPrompt":
+                items.push({ type: "persona" });
+                break;
+            case "authorNote":
+                items.push({ type: "authornote" });
+                break;
+            case "chats":
+                items.push({ type: "chat", rangeStart: 0, rangeEnd: -1 });
+                break;
+            case "lastChat":
+                if (items.at(-1)?.type === "chat") {
+                    items[items.length - 1] = { type: "chat", rangeStart: 0, rangeEnd: "end" };
+                } else {
+                    items.push({ type: "chat", rangeStart: -1, rangeEnd: "end" });
+                }
+                break;
+            default:
+                items.push({ type: section });
+        }
+    }
+    return items;
 }
 
 /**

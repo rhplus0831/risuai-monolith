@@ -30,6 +30,7 @@
         hasDynamicSlot,
         insertDynamicSlotBeforeLastTurn,
         loreCacheApplies,
+        templateFromTexts,
     } from "../../../../shared/prompt.ts";
     import { getModelInfoForMode, LLMFormat } from "src/ts/model/modellist";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
@@ -602,7 +603,8 @@
                 check={false}
                 name={language.usePromptTemplate}
                 onChange={() => {
-                    editedPreset.promptTemplate = [];
+                    // The texts leave the page and the request with this tick, so the template starts with them.
+                    editedPreset.promptTemplate = templateFromTexts(editedPreset, settings.providers.additionalPrompt);
                 }}
             />
         {/if}

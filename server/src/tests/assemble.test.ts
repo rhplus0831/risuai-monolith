@@ -7,11 +7,12 @@ import { serve } from "@hono/node-server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type ContextReport, historyDigest } from "../../../shared/contextReport.ts";
 import { normalizeCharacter } from "../../../shared/characters.ts";
-import type { character, Chat } from "../../../shared/database.ts";
+import type { botPreset, character, Chat } from "../../../shared/database.ts";
+import type { LoreActive } from "../../../shared/lore/activation.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { LLMFormat } from "../../../shared/llm/types.ts";
-import type { PromptItem } from "../../../shared/prompt.ts";
+import { templateFromTexts, type PromptItem } from "../../../shared/prompt.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { normalizePresetCollection } from "../data/normalize/presets.ts";
 import { assemblePrompt, type AssemblyHost } from "../prompt/assemble.ts";
@@ -1671,6 +1672,77 @@ describe("the context report", () => {
                 perMessage: 3,
             },
         });
+    });
+
+    it.each<{
+        case: string;
+        preset?: Partial<botPreset>;
+        character?: Record<string, unknown>;
+        jailbreakToggle?: boolean;
+    }>([
+        { case: "the default order" },
+        { case: "the jailbreak switched off", jailbreakToggle: false },
+        {
+            case: "sections moved and left out, with a section between the last message and the rest",
+            preset: {
+                formatingOrder: ["lorebook", "personaPrompt", "chats", "jailbreak", "lastChat", "main", "description"],
+            },
+        },
+        {
+            case: "role lines in the texts",
+            preset: {
+                mainPrompt: "Main\n@@user\nAsked\n@@@assistant\nAnswered\n",
+                jailbreak: "@@assistant\nAgreed",
+                globalNote: "Note\n@@assistant\nPrefill",
+            },
+        },
+        {
+            case: "the preprocessing texts and a character's own note",
+            preset: { promptPreprocess: true, globalNote: "Preset note" },
+            character: { replaceGlobalNote: "Own note, {{original}}" },
+        },
+        { case: "empty texts", preset: { mainPrompt: "", jailbreak: "", globalNote: "" } },
+    ])("sends from the first template what the preset sent without one: $case", async (row) => {
+        const preset = normalizePreset({
+            mainPrompt: " Main \n",
+            jailbreak: "Jailbreak",
+            globalNote: "Global note",
+            ...row.preset,
+        });
+        const send = async (template: PromptItem[] | null) => {
+            const { run, chat, host } = contextAssembly({
+                template,
+                db: {
+                    mainPrompt: preset.mainPrompt,
+                    jailbreak: preset.jailbreak,
+                    globalNote: preset.globalNote,
+                    formatingOrder: preset.formatingOrder,
+                    promptPreprocess: preset.promptPreprocess,
+                    additionalPrompt: "Act as the character.",
+                    descriptionPrefix: "Description: ",
+                    jailbreakToggle: row.jailbreakToggle ?? true,
+                    personaPrompt: "Persona",
+                },
+                character: { desc: "A counter", ...row.character },
+                lore: [
+                    { entry: 0, prompt: "Lore", pos: "", role: "system", inject: null } as LoreActive,
+                    { entry: 1, prompt: "Before", pos: "before_desc", role: "system", inject: null } as LoreActive,
+                ],
+                examples: "",
+                messages: [
+                    { chatId: "u1", data: "hello" },
+                    { chatId: "c1", data: "yo", role: "char" },
+                    { chatId: "u2", data: "go on" },
+                ],
+            });
+            chat.note = "Author's note";
+            host.personaPrompt = () => "Persona";
+            const { formated } = await run();
+            return formated.map(({ role, content }) => ({ role, content }));
+        };
+        const before = await send(null);
+        expect(before.map(({ content }) => content).join("\n")).toContain("hello");
+        expect(await send(templateFromTexts(preset, "Act as the character."))).toEqual(before);
     });
 
     it("assembles without a template when a history reset leaves no greeting, marker, examples, or eligible messages", async () => {
