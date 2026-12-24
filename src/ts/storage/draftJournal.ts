@@ -19,8 +19,10 @@ import { isJournalEligible } from "./journalEligibility";
  * or send starts the row's lifetime (`createdAt`) again, so text still being worked on never expires; a
  * write the app makes by itself (request ids, a settled send, `keepAge`) keeps it while the row is live.
  * A landed send deletes only a hand-off still carrying its id and drops that id from the draft, keeping
- * the draft's text. A draft typed before the composer has shown the stored one moves that one to a
- * recovery draft, in the form of a displaced send, which every version lists and applies.
+ * the draft's text. An editable row that has `state` too is a failed send put back and not changed since,
+ * so it goes whole; without it, other boxes may hold later text (`besideSent`). A draft typed before the
+ * composer has shown the stored one moves that one to a recovery draft, in the form of a displaced send,
+ * which every version lists and applies.
  * A new hand-off records the sending tab. Other tabs leave it alone during automatic restore until
  * the attempt settles or its owner lock becomes available. A page reclaiming a tab id releases
  * that tab's old send markers during startup. Older hand-offs have no owner.
@@ -240,6 +242,21 @@ export type ComposerValue = {
     writerId?: string;
     writerVersion?: number;
 };
+
+/**
+ * What a composer holds beside the send under its ids: not the sent box and the attachments. Under `state`
+ * nothing was typed since, so the other boxes went with it too, except the Draft box beside an ordinary send.
+ */
+export function besideSent(value: ComposerValue) {
+    const unchanged = value.state === "sending";
+    const draftSent = value.sent === "draft";
+    return {
+        input: draftSent && !unchanged ? value.input : "",
+        draft: draftSent ? "" : (value.draft ?? ""),
+        translate: unchanged ? "" : value.translate,
+        files: [] as string[],
+    };
+}
 
 /** The exact editable row observed or written by a composer; legacy rows compare their whole value. */
 export type ComposerMatch = { writerId: string; writerVersion: number } | { legacy: ComposerValue };
@@ -659,7 +676,7 @@ export interface DraftJournal {
     /**
      * A landed send deletes its matching hand-off and displaced recovery row in one transaction.
      * The editable draft loses the send's ids but keeps text typed again during the send.
-     * A matching legacy sending hand-off in the draft row is deleted too.
+     * A draft row with `state` and the same id is the sent text itself and is deleted too.
      */
     settleComposerSend(chatKey: string, userMessageId: string): Promise<void>;
     /** Deletes only the observed editable row, additionally checking `userMessageId` when supplied. */
@@ -2338,10 +2355,9 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         const { writerId, writerVersion, ...value } = row.value;
         const { userMessageId, requestId, requestEpoch, sent, ...boxes } = value;
         const keyFor = (id: string) => draftKey(composerRecoveryId(row.chatKey, id));
-        const beside = [sent === "draft" ? value.input : (value.draft ?? ""), value.translate];
         const onlySent =
             userMessageId !== undefined &&
-            (value.state === "sending" || beside.every((text) => text === "")) &&
+            Object.values(besideSent(value)).every((part) => part.length === 0) &&
             (await requestValue(store.getKey(keyFor(userMessageId)))) === undefined;
         const id = onlySent ? userMessageId : mintId();
         const draft: ComposerSend = { ...(onlySent ? value : boxes), state: "sending", userMessageId: id };
@@ -2477,7 +2493,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         return composerTransaction<void>(undefined, undefined, async (store, skip) => {
             await deleteComposerRow(store, composerSendKey(chatKey), (sent) => sent.userMessageId === userMessageId);
             await deleteComposerRow(store, draftKey(recovered), (sent) => sent.userMessageId === userMessageId);
-            // A hand-off an older page kept in the draft row is the sent text itself.
+            // With `state` the draft row is the sent text itself: put back unchanged, or an older page's hand-off.
             await deleteComposerRow(
                 store,
                 composerKey(chatKey),

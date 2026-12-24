@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { holdUnloadWarning } from "../storage/resourceSync.svelte";
 import { canSelectCharacter } from "../storage/selection.svelte";
 import {
+    besideSent,
     pageDraftJournal,
     type ComposerRecovery,
     type ComposerValue,
@@ -62,11 +63,12 @@ import {
  * - `restore` applies a journal read only to the same still-empty, unchanged composer; a draft typed
  *   during a send wins over the hand-off. Text typed before the stored draft was shown does not replace
  *   it either: its first write moves that draft to a recovery draft, and the notice offers it. So does
- *   the app's own write (a failed send put back, a closed screen's text) to what another tab typed
- *   meanwhile. Text a closed screen left is shown already: only its row and the checks are left to do.
- *   The caller's `RestoreChecks` decide the rest: a landed send is dropped, an unknown load outcome keeps
- *   the draft and its message id, a missing inlay is dropped and a failed lookup keeps it, and dropping
- *   an attachment drops both ids and the sent-box marker. It returns the sent text and, for a draft send,
+ *   the app's own write (a failed send put back, a closed screen's text, the rest of a landed send) to
+ *   what another tab typed meanwhile. Text a closed screen left is shown already: only its row and the
+ *   checks are left to do. The caller's `RestoreChecks` decide the rest: a landed send takes only what it
+ *   sent (`besideSent`), so text typed beside it stays without the ids, an unknown load outcome keeps the
+ *   draft and its message id, a missing inlay is dropped and a failed lookup keeps it, and dropping an
+ *   attachment drops both ids and the sent-box marker. It returns the sent text and, for a draft send,
  *   the whole composer for recovery. It returns a request id only when the row's `requestEpoch` is the
  *   current epoch; another epoch keeps the text and message id.
  * - A module-level `onChatRemoved` subscription clears the chat's journal rows and page memory even
@@ -271,6 +273,8 @@ export function createComposer({
     // Chats whose row may hold a draft not shown here: one `restore` still checks, or another tab's written
     // since the text that the app itself writes now. The next write must not replace it.
     const unshown = new Set<string>();
+    // Failed sends as they were put back, to tell what they took from text typed since.
+    const putBack = new Map<string, ComposerDraft & { userMessageId: string }>();
     // Text taken over from a closed screen, until `restore` has checked its row and send.
     const reclaimed = new Map<string, KeptDraft>();
     let writerId = uuidv4();
@@ -336,14 +340,24 @@ export function createComposer({
         const requestEpoch = epoch?.();
         return requestId === undefined || requestEpoch === undefined ? undefined : { requestId, requestEpoch };
     };
-    /** The draft with the ids of the failed send whose text it still holds, if any. */
+    /** Remembers a failed send put back; false if its composer also holds text that send did not take. */
+    function rememberPutBack(key: string, { userMessageId, ...value }: ComposerValue): boolean {
+        if (userMessageId === undefined || !empty(besideSent({ ...value, state: "sending" }))) return false;
+        putBack.set(key, { ...snapshot(value), userMessageId });
+        return true;
+    }
+    /** The draft with the ids of the failed send whose text it still holds, if any; `state` while nothing changed. */
     function withIds(key: string, draft: ComposerDraft): ComposerValue {
         const retry = retryIdFor?.(key, draft);
+        const sent = putBack.get(key);
+        const unchanged =
+            sent !== undefined && sent.userMessageId === retry?.userMessageId && sameComposerSnapshot(sent, draft);
         return {
             ...draft,
             ...(retry === undefined
                 ? {}
                 : {
+                      ...(unchanged ? { state: "sending" as const } : {}),
                       userMessageId: retry.userMessageId,
                       ...requestIdentity(retry.requestId),
                       ...(retry.sent ? { sent: retry.sent } : {}),
@@ -437,6 +451,7 @@ export function createComposer({
     function reclaim(key: string, left: KeptDraft) {
         if (left.match) observed.set(key, left.match);
         if (left.untouched) untouched.add(key);
+        if (left.value.state) rememberPutBack(key, left.value);
         adoptSend(key, left.value);
         reclaimed.set(key, left);
         unshown.add(key);
@@ -552,6 +567,8 @@ export function createComposer({
         dirty.delete(key);
         edits.set(key, version(key) + 1);
         lastWritten.delete(key);
+        // From here on the same text is typed again, not put back: the landing of this send must not take it.
+        putBack.delete(key);
         const ids = sending.get(key) ?? new Set<string>();
         ids.add(send.userMessageId);
         sending.set(key, ids);
@@ -620,8 +637,10 @@ export function createComposer({
      */
     function placeSend(key: string, send: SendDraft): boolean {
         if (destroyed || removed(key)) return false;
-        if (send.composer) Object.assign(at(key), snapshot(send.composer));
-        else at(key).input = send.input;
+        if (send.composer) {
+            Object.assign(at(key), snapshot(send.composer));
+            rememberPutBack(key, { ...send.composer, userMessageId: send.userMessageId, sent: "draft" });
+        } else at(key).input = send.input;
         dirty.add(key);
         // What another window has typed in this chat since must not give way to the returning text.
         unshown.add(key);
@@ -679,12 +698,22 @@ export function createComposer({
             const landed = await checks.landed(value.userMessageId);
             if (!current()) return;
             if (landed) {
-                unshown.delete(key);
-                if (taken) {
-                    const [chaId, chatId] = key.split("\u0000");
-                    clearRetry?.({ chaId, chatId });
-                    Object.assign(at(key), snapshot());
-                    await write(key);
+                const rest = besideSent(value);
+                // The app itself writes the rest: what another tab typed meanwhile must not give way to it.
+                if (empty(rest)) unshown.delete(key);
+                else unshown.add(key);
+                if (taken || !empty(rest)) {
+                    // Text typed beside what was sent stays, as a draft of its own and of the same age.
+                    if (taken) {
+                        const [chaId, chatId] = key.split("\u0000");
+                        clearRetry?.({ chaId, chatId });
+                    }
+                    if (draft) remember(key, draft);
+                    Object.assign(at(key), rest);
+                    untouched.add(key);
+                    const written = write(key, value.userMessageId);
+                    finishSendHold(key, value.userMessageId);
+                    await written;
                 } else if (handoff) {
                     finishSendHold(key, handoff.userMessageId);
                     await journal.settleComposerSend(key, handoff.userMessageId);
@@ -718,16 +747,18 @@ export function createComposer({
             remember(key, draft);
             unshown.delete(key);
         }
+        const complete = files.length === value.files.length;
+        const unchanged = complete && value.state === "sending" && rememberPutBack(key, value);
         if (handoff) {
             // The restored draft replaces the hand-off at once, so neither an edit nor clearing the
             // composer can bring the send's text back later. A dropped attachment drops both ids.
             const { state, ...sent } = handoff;
-            const restored: ComposerValue = files.length === value.files.length ? sent : snapshot(live);
+            const restored: ComposerValue = unchanged ? handoff : complete ? sent : snapshot(live);
             void persist(key, restored, edit, handoff.userMessageId);
             // The draft holds the unload warning itself until it is written.
             finishSendHold(key, handoff.userMessageId);
-        }
-        if (files.length === value.files.length) {
+        } else void settleWaiting(key, value, checks);
+        if (complete) {
             if (draft) lastWritten.set(key, contentText(value));
             if (value.userMessageId !== undefined)
                 return {
@@ -749,6 +780,7 @@ export function createComposer({
     function replaceTaken(key: string, value?: ComposerValue): void {
         const [chaId, chatId] = key.split("\u0000");
         clearRetry?.({ chaId, chatId });
+        putBack.delete(key);
         Object.assign(live, snapshot(value));
         ownDraft(key);
         untouched.add(key);
@@ -756,7 +788,27 @@ export function createComposer({
         if (!value) return;
         remember(key, value);
         unshown.delete(key);
+        if (value.state) rememberPutBack(key, value);
         adoptSend(key, value);
+    }
+
+    /**
+     * A page lost during an ordinary send leaves a hand-off with the Draft text beside it, which the shown draft
+     * holds too. Once that send landed it goes at once, or it would bring the text back after the user cleared it.
+     */
+    async function settleWaiting(key: string, shownDraft: ComposerValue, checks: RestoreChecks): Promise<void> {
+        const waiting = await journal!.readComposerSend(key);
+        if (!waiting?.draft || waiting.sent || waiting.draft !== shownDraft.draft) return;
+        const id = waiting.userMessageId;
+        if (id === shownDraft.userMessageId || sending.get(key)?.has(id) || !(await checks.landed(id))) return;
+        if (!undurableSends.get(key)?.has(id)) {
+            // Without a row of its own, the text shown now has its last stored copy in this hand-off.
+            const stored = (await journal!.readComposer(key))?.draft;
+            const shownNow = read(key)?.draft;
+            if (shownNow && stored !== shownNow && stored !== waiting.draft) return;
+        }
+        finishSendHold(key, id);
+        await journal!.settleComposerSend(key, id);
     }
 
     function forget({ chaId, chatId }: ChatRemoval): void {
@@ -785,6 +837,7 @@ export function createComposer({
             observed.delete(candidate);
             untouched.delete(candidate);
             unshown.delete(candidate);
+            putBack.delete(candidate);
             reclaimed.delete(candidate);
             reopened.delete(candidate);
         }
@@ -822,7 +875,7 @@ export function createComposer({
                 textChanged(key);
                 Object.assign(live, snapshot(value));
                 ownDraft(key);
-                placed = value;
+                placed = rememberPutBack(key, value) ? { ...value, state: "sending" } : value;
                 remember(key, value);
                 dirty.add(key);
                 updateUnloadHold();

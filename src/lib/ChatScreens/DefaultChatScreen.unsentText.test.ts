@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import type { Chat } from "../../../shared/database";
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import type { DraftJournal } from "src/ts/storage/draftJournal";
@@ -7,8 +8,10 @@ import {
     a,
     drive,
     flushSync,
+    loreJobs,
     mount,
     mountComposer,
+    mountHookComposer,
     selectChat,
     setupComposerTests,
     unmount,
@@ -146,4 +149,28 @@ it("offers the saved message for review when something was typed before it came 
     } finally {
         await unmount(notice);
     }
+});
+
+it("keeps a new original through a Settings visit when the failed draft send had arrived after all", async () => {
+    const ui = await mountHookComposer();
+    const [reviewed, next] = ["Reviewed text", "Original of the next message"];
+    ui.enter(ui.input(), "First original");
+    ui.enter(ui.draft()!, reviewed);
+    io.createJob.mockRejectedValueOnce(new Error("create answer lost"));
+    ui.click(ui.sendDraft());
+    await until(() => ui.draft()?.value === reviewed && !ui.sendDraft().disabled);
+    ui.enter(ui.input(), next);
+    const { userMessageId } = io.createJob.mock.calls[0][0].context;
+    const jobs = await loreJobs();
+    const current = JSON.parse(JSON.stringify(jobs.chat.findChat({ chaId: "c", chatId: "a" }))) as Chat;
+    current.message.push({ role: "user", data: reviewed, chatId: userMessageId });
+    const revision = `${io.server!.epoch}:1:1`;
+    jobs.chat.acceptRemoteChat({ characterId: "c", id: "a", revision, data: current });
+    flushSync();
+    await ui.remount();
+    await until(() => ui.draft()?.value === "");
+    expect(ui.input().value).toBe(next);
+    const stored = await drive(ui.journal.readComposer(a));
+    expect(stored).toMatchObject({ input: next });
+    expect(stored).not.toHaveProperty("userMessageId");
 });

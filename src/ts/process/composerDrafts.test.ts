@@ -137,6 +137,10 @@ async function drive<T>(promise: Promise<T>): Promise<T> {
     expect(done, "IndexedDB operation settled under the controlled clock").toBe(true);
     return result;
 }
+/** Lets writes and reads nobody waits for finish: IndexedDB needs turns of the real event loop. */
+async function settle() {
+    for (let turn = 0; turn < 50; turn++) await vi.advanceTimersByTimeAsync(1);
+}
 
 function openJournal(factory: IDBFactory): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
@@ -184,6 +188,20 @@ describe("durable composers", () => {
         const value = createComposer({ journal, retryIdFor });
         mounted.push(value);
         return value;
+    }
+    /** The composer and its send ids, connected as in `DefaultChatScreen.svelte`. */
+    const ref = { chaId: "c", chatId: "a" };
+    function screen() {
+        const sends = createSendDrafts();
+        const value = createComposer({
+            journal,
+            epoch: () => "epoch",
+            adopt: (_, send) => sends.adopt(ref, send),
+            clearRetry: sends.clearRetry,
+            retryIdFor: (_, draft) => sends.retryIdFor(ref, draft),
+        });
+        mounted.push(value);
+        return { value, sends };
     }
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -479,7 +497,7 @@ describe("durable composers", () => {
         expect(await drive(journal.readComposerSend(a))).toEqual(handoff);
     });
 
-    it("drops a landed legacy editable draft that shares its hand-off's id", async () => {
+    it("keeps only the new original of a landed legacy draft that shares its hand-off's id", async () => {
         const saved = {
             input: "First original",
             draft: "Same reviewed text",
@@ -495,8 +513,11 @@ describe("durable composers", () => {
         reloaded.switchTo(a);
         await drive(reloaded.restore(a, { ...checks, landed: async (id) => id === saved.userMessageId }));
         expect(reloaded.draft).toBe("");
-        expect(reloaded.input).toBe("");
-        expect(await drive(journal.readComposer(a))).toBeNull();
+        expect(reloaded.input).toBe("Newer original");
+        const stored = await drive(journal.readComposer(a));
+        expect(stored).toMatchObject({ input: "Newer original", files: [] });
+        for (const field of ["userMessageId", "sent", "draft"]) expect(stored).not.toHaveProperty(field);
+        expect(await drive(journal.readComposerSend(a))).toBeNull();
     });
 
     it("keeps two displaced originals with the same reviewed text in separate recovery drafts", async () => {
@@ -887,6 +908,18 @@ describe("durable composers", () => {
             expect(await recovered()).toEqual([entry]);
         });
 
+        it("files an unchanged failed send under its own id, so that it goes once that send lands", async () => {
+            const value = { ...saved, draft: "Sent draft", sent: "draft" as const, userMessageId: "saved-message" };
+            await drive(journal.putComposer(a, { ...value, state: "sending" }));
+            const current = await openPending();
+            current.input = "Typed meanwhile";
+            await drive(current.flush());
+            expect(await recovered()).toMatchObject([{ value }]);
+            await drive(journal.settleComposerSend(a, value.userMessageId));
+            expect(await recovered()).toEqual([]);
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "Typed meanwhile" });
+        });
+
         it("keeps the saved message while both texts do not fit, and files it once they do", async () => {
             // The typed text would fit in its place.
             const long = { ...saved, input: "Saved message ".repeat(100) };
@@ -1121,10 +1154,6 @@ describe("durable composers", () => {
             value.switchTo(key);
             return drive(value.restore(key, checks));
         }
-        /** The closed screen's last writes and reads: IndexedDB needs turns of the real event loop. */
-        async function settle() {
-            for (let turn = 0; turn < 50; turn++) await vi.advanceTimersByTimeAsync(1);
-        }
 
         it.each(["is off", "skips every write", "dropped the rows for their age"])(
             "comes back in every chat when the journal %s",
@@ -1351,20 +1380,6 @@ describe("durable composers", () => {
             expect(held()).toBe(0);
         });
 
-        /** The composer and its send ids, connected as in `DefaultChatScreen.svelte`. */
-        const ref = { chaId: "c", chatId: "a" };
-        function screen() {
-            const sends = createSendDrafts();
-            const value = createComposer({
-                journal,
-                epoch: () => "epoch",
-                adopt: (_, send) => sends.adopt(ref, send),
-                clearRetry: sends.clearRetry,
-                retryIdFor: (_, draft) => sends.retryIdFor(ref, draft),
-            });
-            mounted.push(value);
-            return { value, sends };
-        }
         function send({ value, sends }: ReturnType<typeof screen>, input: string) {
             value.switchTo(a);
             value.input = input;
@@ -1444,6 +1459,26 @@ describe("durable composers", () => {
             },
         );
 
+        it("ends the unload warning of an arrived send that only the page has with the Draft text beside it", async () => {
+            journal = createDraftJournal({ indexedDB: null, report: () => {} });
+            const held = countHolds();
+            const closed = composer();
+            closed.switchTo(a);
+            Object.assign(closed, { input: "Sent text", draft: "Unsent draft" });
+            closed.beginSend(a, { snapshot: boxes(closed), userMessageId: "answer-lost" });
+            closed.input = "";
+            closed.destroy();
+            closed.settleSend(a, "answer-lost", false);
+            await settle();
+            const next = composer();
+            next.switchTo(a);
+            await drive(next.restore(a, { ...checks, landed: async () => true }));
+            await settle();
+            expect(boxes(next)).toEqual({ input: "", draft: "Unsent draft", translate: "", files: [] });
+            next.draft = "";
+            expect(held()).toBe(0);
+        });
+
         it.each(["is discarded", "is stored beside the next send", "turns out to have arrived"])(
             "ends the unload warning of a failed send that only the page has once the next send moved it and it %s",
             async (end) => {
@@ -1499,6 +1534,206 @@ describe("durable composers", () => {
             expect(next.value.input).toBe("");
             expect(await drive(journal.readComposerSend(a))).toBeNull();
         });
+    });
+
+    describe("text beside a failed send that had landed after all", () => {
+        const sent = { input: "Original", draft: "Reviewed draft", translate: "Translation", files: ["attachment"] };
+        const nothing = { input: "", draft: "", translate: "", files: [] };
+        const landed = { ...checks, landed: async () => true };
+        const boxes = (value: ReturnType<typeof createComposer>) => ({ ...snapshot(value), draft: value.draft });
+        /** A Send Draft whose answer was lost: the screen puts its whole composer back. */
+        function failSendDraft() {
+            const { value, sends } = screen();
+            value.switchTo(a);
+            Object.assign(value, sent);
+            const input = composerSendText(sent, "draft");
+            const attempt = { input, ...sends.idsFor(ref, input, true, sent), composer: sent };
+            value.beginSend(a, { snapshot: sent, ...attempt, sent: "draft" });
+            Object.assign(value, nothing);
+            const outcome = { landed: false, ok: false, selected: true, composerEmpty: true };
+            sends.settle(ref, attempt, { ...outcome, requestUncertain: true });
+            value.settleSend(a, attempt.userMessageId, false);
+            value.placeSend(a, attempt);
+            expect(boxes(value)).toEqual(sent);
+            return { value, sends, attempt };
+        }
+
+        it.each(["reload", "closed chat screen"])("keeps a new original after a %s", async (visit) => {
+            const { value: failed } = failSendDraft();
+            failed.input = "New original";
+            await drive(failed.flush());
+            const edited = now;
+            now += HOUR;
+            if (visit === "closed chat screen") failed.destroy();
+            const next = screen();
+            next.value.switchTo(a);
+            expect(await drive(next.value.restore(a, landed))).toBeUndefined();
+            // The boxes differ from what was sent, so they stay together; the sent text and its file go.
+            const rest = { ...nothing, input: "New original", translate: "Translation" };
+            expect(boxes(next.value)).toEqual(rest);
+            expect(next.sends.retryIdFor(ref, sent)).toBeUndefined();
+            const stored = (await drive(row(factory, a)))!;
+            expect(stored).toMatchObject({ createdAt: edited, value: { input: "New original", files: [] } });
+            for (const field of ["userMessageId", "requestId", "sent", "draft", "state"])
+                expect(stored.value).not.toHaveProperty(field);
+        });
+
+        it.each([
+            ["written after an ordinary send failed", false],
+            // The Draft box stays when the main box is sent, and is journaled again only after a pause.
+            ["left in the box by an ordinary send whose page was lost", true],
+        ])("keeps Draft text %s", async (_, pageLost) => {
+            const saved = { ...nothing, input: "Sent text", draft: "Unsent draft", userMessageId: "landed-message" };
+            if (pageLost) await drive(journal.putComposerSend(a, { ...saved, state: "sending" }));
+            else await drive(journal.putComposer(a, saved));
+            const next = screen();
+            next.value.switchTo(a);
+            await drive(next.value.restore(a, landed));
+            expect(boxes(next.value)).toEqual({ ...nothing, draft: "Unsent draft" });
+            const stored = await drive(journal.readComposer(a));
+            expect(stored).toMatchObject({ input: "", draft: "Unsent draft" });
+            expect(stored).not.toHaveProperty("userMessageId");
+            expect(await drive(journal.readComposerSend(a))).toBeNull();
+        });
+
+        it.each([
+            ["does not bring back Draft text the user cleared after such a page was lost", "Unsent draft", ""],
+            ["brings back Draft text of such a page once the draft shown without it is cleared", "", "Unsent draft"],
+        ])("%s", async (_, shownDraft, left) => {
+            const handoff = { ...nothing, input: "Sent text", draft: "Unsent draft", userMessageId: "landed-message" };
+            await drive(journal.putComposerSend(a, { ...handoff, state: "sending" }));
+            await drive(journal.putComposer(a, { ...nothing, input: "Follow-up", draft: shownDraft }));
+            const first = screen();
+            first.value.switchTo(a);
+            await drive(first.value.restore(a, landed));
+            expect(boxes(first.value)).toEqual({ ...nothing, input: "Follow-up", draft: shownDraft });
+            await settle();
+            Object.assign(first.value, nothing);
+            await drive(first.value.flush());
+            const second = screen();
+            second.value.switchTo(a);
+            await drive(second.value.restore(a, landed));
+            expect(boxes(second.value)).toEqual({ ...nothing, draft: left });
+        });
+
+        it.each(["Unsent draft", "Unsent draft, edited"])(
+            "keeps the last stored copy of the shown Draft text while the journal is full (%s)",
+            async (shown) => {
+                const { value: closed } = screen();
+                closed.switchTo(a);
+                Object.assign(closed, { input: "Sent text", draft: "Unsent draft" });
+                closed.beginSend(a, { snapshot: boxes(closed), userMessageId: "answer-lost" });
+                closed.input = "";
+                await settle();
+                // Other work fills the journal before the Draft text has a row of its own.
+                await drive(fillJournal(factory));
+                closed.destroy();
+                closed.settleSend(a, "answer-lost", false);
+                await settle();
+                const { value: next } = screen();
+                next.switchTo(a);
+                let answer!: (arrived: boolean) => void;
+                const asked = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)));
+                await drive(next.restore(a, { ...checks, landed: asked }));
+                await settle();
+                expect(asked).toHaveBeenCalledOnce();
+                next.draft = shown;
+                answer(true);
+                await settle();
+                await drive(next.flush());
+                expect(boxes(next)).toEqual({ ...nothing, draft: shown });
+                expect(await drive(journal.readComposerSend(a))).toMatchObject({ draft: "Unsent draft" });
+            },
+        );
+
+        it("takes a shown send's text at the next visit when only its second check found that it had arrived", async () => {
+            const { value: closed } = screen();
+            closed.switchTo(a);
+            const value = { ...nothing, input: "Sent text", draft: "Unsent draft", userMessageId: "answer-lost" };
+            // A replacement that failed halfway left the send in both rows.
+            await drive(journal.putComposerSend(a, { ...value, state: "sending" }));
+            await drive(journal.putComposer(a, value));
+            const next = screen();
+            next.value.switchTo(a);
+            const answers = [undefined, true];
+            await drive(next.value.restore(a, { ...checks, landed: async () => answers.shift() }));
+            await settle();
+            expect(boxes(next.value)).toEqual({ ...nothing, input: "Sent text", draft: "Unsent draft" });
+            const last = screen();
+            last.value.switchTo(a);
+            await drive(last.value.restore(a, landed));
+            expect(boxes(last.value)).toEqual({ ...nothing, draft: "Unsent draft" });
+        });
+
+        it.each([false, true])(
+            "tells a change made after one more reload from the composer as it was sent (changed: %s)",
+            async (changed) => {
+                failSendDraft();
+                const first = screen();
+                first.value.switchTo(a);
+                const recovery = (await drive(first.value.restore(a, checks)))!;
+                first.sends.adopt(ref, { ...recovery, input: recovery.text });
+                expect(boxes(first.value)).toEqual(sent);
+                if (changed) first.value.input = "New original";
+                await drive(first.value.flush());
+                const second = screen();
+                second.value.switchTo(a);
+                await drive(second.value.restore(a, landed));
+                expect(second.value.input).toBe(changed ? "New original" : "");
+                expect(second.value.draft).toBe("");
+            },
+        );
+
+        it("files what another tab typed while the send was being checked", async () => {
+            vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+            const { value: other } = failSendDraft();
+            other.input = "New original";
+            await drive(other.flush());
+            const { value: current } = screen();
+            current.switchTo(a);
+            let answer!: (landed: boolean) => void;
+            const asked = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)));
+            const restoring = current.restore(a, { ...checks, landed: asked });
+            for (let turn = 0; turn < 200 && !asked.mock.calls.length; turn++) await vi.advanceTimersByTimeAsync(1);
+            other.input = "Typed in the other tab";
+            await drive(other.flush());
+            answer(true);
+            await drive(restoring);
+            expect(current.input).toBe("New original");
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "New original" });
+            const drafts = await drive(journal.listDrafts());
+            expect(drafts).toMatchObject([{ value: { input: "Typed in the other tab", draft: sent.draft } }]);
+        });
+
+        it("keeps the same composer typed again while its repeated send runs and lands", async () => {
+            const { value, sends, attempt } = failSendDraft();
+            const repeated = { ...attempt, ...sends.idsFor(ref, attempt.input, true, sent) };
+            expect(repeated.userMessageId).toBe(attempt.userMessageId);
+            value.beginSend(a, { snapshot: sent, ...repeated, sent: "draft" });
+            Object.assign(value, nothing);
+            Object.assign(value, sent);
+            await drive(value.flush());
+            sends.settle(ref, repeated, { landed: true, ok: true, selected: true, composerEmpty: false });
+            value.settleSend(a, repeated.userMessageId, true);
+            const next = screen();
+            next.value.switchTo(a);
+            await drive(next.value.restore(a, landed));
+            expect(boxes(next.value)).toEqual(sent);
+        });
+
+        it.each(["reload", "closed chat screen"])(
+            "leaves nothing after a %s when nothing was changed",
+            async (visit) => {
+                const { value: failed } = failSendDraft();
+                await drive(failed.flush());
+                if (visit === "closed chat screen") failed.destroy();
+                const next = screen();
+                next.value.switchTo(a);
+                await drive(next.value.restore(a, landed));
+                expect(boxes(next.value)).toEqual(nothing);
+                expect(await drive(journal.readComposer(a))).toBeNull();
+            },
+        );
     });
 
     it("keeps a draft for 48 hours after its last edit and starts a fresh lifetime after expiry", async () => {
