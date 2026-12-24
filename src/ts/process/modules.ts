@@ -30,7 +30,7 @@ import {
     withServerImportWait,
 } from "../storage/serverImportClient";
 import { v4 } from "uuid";
-import { convertExternalLorebook, prepareLorebookImport } from "./lorebookImport";
+import { convertExternalLorebook, prepareLorebookImport, renewClashingLoreKeys } from "./lorebookImport";
 import { compressImage } from "../media";
 import { decodeRPack, encodeRPack } from "../rpack/rpack_js";
 import {
@@ -959,7 +959,7 @@ export async function applyModule() {
     const module = safeStructuredClone(sourceModule);
 
     if (module.lorebook) {
-        for (const lore of module.lorebook) {
+        for (const lore of renewClashingLoreKeys(currentChar.globalLore, module.lorebook)) {
             currentChar.globalLore.push(lore);
         }
     }

@@ -294,3 +294,30 @@ describe("applyModule low-level trigger confirmation", () => {
         expect(alerts.normal).toHaveBeenCalledTimes(3);
     });
 });
+
+it("gives a module's lore folder and entries their own key and ids when the character already has them", async () => {
+    const { characterStore, collectionStore, modules, character, sync, record } = await boot();
+    const lorebook = [
+        { ...sampleLore, mode: "folder" as const, key: "\uf000folder:module", id: "folder" },
+        { ...sampleLore, folder: "\uf000folder:module", id: "member" },
+    ];
+    const moduleId = collectionStore.addModule({ name: "Twice", description: "", id: "mod-twice", lorebook });
+    characterStore.selectCharacter("c");
+    for (let i = 0; i < 2; i++) {
+        alerts.moduleSelect.mockResolvedValueOnce(moduleId);
+        await modules.applyModule();
+    }
+
+    const applied = plain(character("c").globalLore);
+    const [folder, member] = applied.slice(2);
+    expect(folder.key).toMatch(/^\uf000folder:.+/);
+    expect(folder.key).not.toBe(lorebook[0].key);
+    expect(new Set(applied.map((row: any) => row.id)).size).toBe(4);
+    expect(applied).toEqual([
+        ...lorebook,
+        { ...lorebook[0], key: folder.key, id: folder.id },
+        { ...lorebook[1], folder: folder.key, id: member.id },
+    ]);
+    await sync.flushResources();
+    expect(record("characters", "c").globalLore).toEqual(applied);
+});

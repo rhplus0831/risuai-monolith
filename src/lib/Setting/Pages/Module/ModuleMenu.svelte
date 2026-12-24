@@ -6,7 +6,7 @@
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import type { loreBook } from "src/ts/storage/database.svelte";
     import LoreBookList from "src/lib/SideBars/LoreBook/LoreBookList.svelte";
-    import { readLorebookFile } from "src/ts/process/lorebookImport";
+    import { readLorebookFile, renewClashingLoreKeys } from "src/ts/process/lorebookImport";
     import type { RisuModule } from "src/ts/process/modules";
     import { DownloadIcon, FolderPlusIcon, HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
@@ -193,7 +193,8 @@
                 alertError(language.errors.noData);
                 return;
             }
-            for (const entry of entries) incoming.push(entry);
+            const taken = [...(module.lorebook ?? []), ...incoming];
+            for (const entry of renewClashingLoreKeys(taken, entries)) incoming.push(entry);
         }
         if (incoming.length) module.lorebook = [...(module.lorebook ?? []), ...incoming];
     }

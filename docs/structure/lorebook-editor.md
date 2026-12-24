@@ -115,6 +115,9 @@
 
 - A malformed entry refuses the whole lorebook import, including all files selected together in the module editor.
   `prepareLorebookImport` requires string content, keys and comment. Missing keys and comments default to empty text.
+- `importLoreBook`, the module editor's import and `applyModule` append rows through `renewClashingLoreKeys`
+  (`lorebookImport.ts`). A folder or entry the list already has gets its own key or id, because deleting a folder removes
+  every row that names its key.
 - Character creation (`prepareNewCharacter`), lorebook file imports and module imports convert legacy entries below
   `bookVersion` 2 with `upgradeLorebook` (`shared/modules.ts`). It converts nonzero `activationPercent` values to
   `@@probability` lines. Later edits keep the content as written.

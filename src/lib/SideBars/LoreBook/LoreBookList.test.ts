@@ -68,6 +68,7 @@ const mocks = vi.hoisted(() => ({
     alertConfirm: vi.fn(async () => true),
     alertError: vi.fn(),
     authFetch: vi.fn(countAnswer(0)),
+    selectSingleFile: vi.fn<typeof import("src/ts/util").selectSingleFile>(),
 }));
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
@@ -78,9 +79,14 @@ vi.mock("src/ts/alert", async () =>
         alertError: mocks.alertError,
     }),
 );
+vi.mock("src/ts/util", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/util")>()),
+    selectSingleFile: mocks.selectSingleFile,
+}));
 
 import LoreBookList from "./LoreBookList.svelte";
 import { language } from "src/lang";
+import { importLoreBook } from "src/ts/process/lorebook.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -466,6 +472,26 @@ describe("LoreBookList rows keyed by entry", () => {
         expect(plain(globalLore("alpha"))).toEqual([{ comment: "a3", content: "a3 content" }]);
         expect(globalLore("alpha")[0]).toBe(kept);
         expect(labels()).toEqual(["a3"]);
+        expect(unhandled).toEqual([]);
+    });
+
+    it("removes one of a folder's two copies, and only its entries, after the lore was imported into its own list", async () => {
+        const key = "\uf000folder:own";
+        const own = [folder("F", key), entry("child", { folder: key })];
+        install({ alpha: structuredClone(own) });
+        selectCharacter("alpha");
+        mocks.selectSingleFile.mockResolvedValueOnce({
+            name: "lorebook_export.json",
+            data: new TextEncoder().encode(JSON.stringify({ type: "risu", ver: 1, data: own })),
+        });
+        await importLoreBook("global");
+        render({ submenu: 0 });
+        expect(labels()).toEqual(["F", "F"]);
+
+        removeButton(rows()[1]).click();
+        await settle();
+        expect(globalLore("alpha")).toEqual(own);
+        expect(labels()).toEqual(["F"]);
         expect(unhandled).toEqual([]);
     });
 

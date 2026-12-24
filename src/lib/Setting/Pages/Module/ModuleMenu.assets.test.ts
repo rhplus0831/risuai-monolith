@@ -662,6 +662,32 @@ it("validates all selected lore files before appending upgraded module entries i
     ]);
 });
 
+it("gives a lore folder its own key when the module or an earlier selected file already has it", async () => {
+    const { module } = render("module", []);
+    const key = "\uf000folder:own";
+    const own = [
+        { ...lore("Folder"), mode: "folder" as const, key },
+        { ...lore("Member"), folder: key },
+    ];
+    module.lorebook = structuredClone(own);
+    click(button(language.loreBook)!);
+    const file = { name: "lore.json", data: new TextEncoder().encode(JSON.stringify({ type: "risu", data: own })) };
+    io.selectMultipleFile.mockResolvedValueOnce([file, file]);
+    loreAction("hard-drive-upload");
+    await tick();
+
+    const rows = plain(module.lorebook);
+    const keys = [rows[0], rows[2], rows[4]].map((row) => row.key);
+    expect(new Set(keys).size).toBe(3);
+    expect(rows).toEqual([
+        ...own,
+        ...keys.slice(1).flatMap((key) => [
+            { ...own[0], key, bookVersion: 2 },
+            { ...own[1], folder: key, bookVersion: 2 },
+        ]),
+    ]);
+});
+
 it("cancels an asset import after selection changes during upload", async () => {
     const view = render("module", [["original", "old", "png"]], [["other", "other", "png"]]);
     io.selectMultipleFileHandles.mockResolvedValueOnce([new File(["asset"], "new.png")]);

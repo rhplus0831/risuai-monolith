@@ -1,5 +1,7 @@
+import { v4 } from "uuid";
 import type { loreBook } from "../../../shared/database.ts";
 import { ModuleShapeError, upgradeLorebook } from "../../../shared/modules.ts";
+import type { DeepReadonly } from "../../../shared/readonly.ts";
 
 /**
  * Prepare incoming file entries only. Activation splits the keys and trims content, and the
@@ -28,6 +30,31 @@ export function readLorebookFile(data: Uint8Array): loreBook[] | null {
     } catch {
         return null;
     }
+}
+
+/**
+ * `rows` as they can be appended to `list`: a folder key or an id that `list` already has is renewed, with
+ * the members and links in `rows` that name it. Deleting a folder removes every row that names its key,
+ * so a second copy of a folder must not share the key of the first.
+ */
+export function renewClashingLoreKeys(list: DeepReadonly<loreBook[]>, rows: readonly loreBook[]): loreBook[] {
+    const listKeys = new Set(list.flatMap((row) => (row.mode === "folder" ? [row.key, row.folder] : [row.folder])));
+    const listIds = new Set(list.map((row) => row.id));
+    const keys = new Map<string, string>();
+    const ids = new Map<string, string>();
+    for (const { mode, key } of rows) {
+        if (mode === "folder" && key && listKeys.has(key)) keys.set(key, "\uf000folder:" + v4());
+    }
+    return rows.map((row) => {
+        const { mode, key, folder, id } = row;
+        // A link names an entry before it, so one that stands before the copy keeps naming the original.
+        if (mode !== "child" && id && listIds.has(id) && !ids.has(id)) ids.set(id, v4());
+        const next = { ...row };
+        if (mode === "folder") next.key = keys.get(key) ?? key;
+        if (folder) next.folder = keys.get(folder) ?? folder;
+        if (id) next.id = ids.get(id) ?? id;
+        return next;
+    });
 }
 
 /** Accepted external lore entry fields and alternate names used during conversion. */

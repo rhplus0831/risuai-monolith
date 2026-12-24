@@ -26,7 +26,7 @@ import {
 } from "../storage/chatStore.svelte";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { findCharacter, updateCharacter } from "../storage/characterStore.svelte";
-import { readLorebookFile } from "./lorebookImport";
+import { readLorebookFile, renewClashingLoreKeys } from "./lorebookImport";
 
 /**
  * Provides the tab host for `shared/lore/activation.ts` and lore editor/import/export helpers. Activation pins its
@@ -229,7 +229,8 @@ export async function importLoreBook(mode: "global" | "local") {
             // The character selected when the import started, by id; a character removed meanwhile gets nothing.
             const character = chaId === undefined ? undefined : findCharacter(chaId);
             if (character) {
-                updateCharacter(chaId, { globalLore: [...(character.globalLore ?? []), ...lore] });
+                const own = character.globalLore ?? [];
+                updateCharacter(chaId, { globalLore: [...own, ...renewClashingLoreKeys(own, lore)] });
             }
         } else if (chatTarget) {
             // Loaded again: the dialog may have outlasted the chat's stay in memory.
@@ -240,7 +241,8 @@ export async function importLoreBook(mode: "global" | "local") {
                     alertError(language.chatGenerating);
                     return;
                 }
-                setChatMeta(chatTarget, { localLore: [...$state.snapshot(chat.localLore ?? []), ...lore] });
+                const own = $state.snapshot(chat.localLore ?? []);
+                setChatMeta(chatTarget, { localLore: [...own, ...renewClashingLoreKeys(own, lore)] });
             }
         }
     } catch (error) {

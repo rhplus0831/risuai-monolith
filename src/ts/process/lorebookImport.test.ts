@@ -267,6 +267,89 @@ describe("the lorebook conversion of an imported file", () => {
     });
 });
 
+// Deleting a folder removes every row that names its key, and a link activates the first entry with
+// its id. Rows added to a list that already has their key or id therefore get their own.
+describe("importLoreBook into a list that already has the file's folders and ids", () => {
+    const row = (comment: string, extra: Record<string, unknown>) => ({ ...upgraded(lore(comment, "")), ...extra });
+    const folder = (comment: string, key: string, extra: Record<string, unknown> = {}) =>
+        row(comment, { mode: "folder", key, ...extra });
+
+    it("renews the folder keys and ids the list has, with the rows that name them, and nothing else", async () => {
+        const { run, alpha, characterStore, loreOf, sync, record } = await boot();
+        const own = [
+            folder("Outer", "\uf000folder:outer", { id: "outer" }),
+            row("Member", { folder: "\uf000folder:outer", id: "member" }),
+            folder("Inner", "\uf000folder:inner", { folder: "\uf000folder:outer" }),
+            row("Inner member", { folder: "\uf000folder:inner" }),
+            row("Root", { id: "root" }),
+        ];
+        const others = [
+            folder("Other", "\uf000folder:other", { id: "other" }),
+            row("Other member", { folder: "\uf000folder:other", id: "other-member" }),
+        ];
+        characterStore.updateCharacter(alpha, { globalLore: own });
+        await run(nativeFile([...own, ...others]));
+
+        const list = loreOf(alpha);
+        const [outer, member, inner, innerMember, root] = list.slice(own.length);
+        const keys: string[] = list.filter((entry: any) => entry.mode === "folder").map((entry: any) => entry.key);
+        const ids: string[] = list.map((entry: any) => entry.id).filter(Boolean);
+        expect(keys.every((key) => /^\uf000folder:.+/.test(key))).toBe(true);
+        expect(new Set(keys).size).toBe(keys.length);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(list).toEqual([
+            ...own,
+            { ...own[0], key: outer.key, id: outer.id },
+            { ...own[1], folder: outer.key, id: member.id },
+            { ...own[2], key: inner.key, folder: outer.key },
+            { ...own[3], folder: inner.key },
+            { ...own[4], id: root.id },
+            ...others,
+        ]);
+        await sync.flushResources();
+        expect(record("characters", alpha).globalLore).toEqual(list);
+    });
+
+    it("does not put an entry of the list whose own folder is gone into the imported folder", async () => {
+        const { run, alpha, characterStore, loreOf } = await boot();
+        const key = "\uf000folder:gone";
+        const left = row("Left", { folder: key });
+        characterStore.updateCharacter(alpha, { globalLore: [left] });
+        await run(nativeFile([folder("Back", key), row("Member", { folder: key })]));
+        const [kept, back, member] = loreOf(alpha);
+        expect(kept).toEqual(left);
+        expect(back.key).not.toBe(key);
+        expect(member.folder).toBe(back.key);
+    });
+
+    it("keeps a chat's link to a character entry, and moves a link along with the entry of the file it names", async () => {
+        const { alpha, lorebook, chat, character } = await boot();
+        const selected = character(alpha);
+        const ref = { chaId: alpha, chatId: selected.chats[selected.chatPage].id };
+        const link = (id: string) => row("", { mode: "child", key: "", alwaysActive: true, id });
+        const own = [
+            link("character-entry"),
+            row("Copy", { id: "character-entry" }),
+            row("Own", { id: "own" }),
+            link("own"),
+        ];
+        chat.setChatMeta(ref, { localLore: own });
+        picker.answer = async () => nativeFile(own);
+        await lorebook.importLoreBook("local");
+
+        const list = plain(chat.findChat(ref)!.localLore);
+        const [copyId, ownId] = [list[5].id, list[6].id];
+        expect(new Set(["character-entry", "own", copyId, ownId]).size).toBe(4);
+        expect(list).toEqual([
+            ...own,
+            own[0],
+            { ...own[1], id: copyId },
+            { ...own[2], id: ownId },
+            { ...own[3], id: ownId },
+        ]);
+    });
+});
+
 // The local import sends the chat's whole `localLore`, so while a send of this tab
 // (a `localSends` entry) or a job this tab follows (`followedJobs`) runs in the captured chat at the
 // write, it is refused with the `chatGenerating` notice and nothing is written, as the lore draft's
