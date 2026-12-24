@@ -1444,6 +1444,14 @@ export const languageEnglish = {
     advanced: "Advanced",
     askReRollAutoSuggestions: "Re-Roll Auto Suggestions",
     creatingSuggestions: "Creating Suggestions...",
+    sendSuggestionConfirm: (text: boolean, files: boolean) =>
+        [
+            "Send this suggestion?\n",
+            text && "The text in the message box will be lost.",
+            files && "The attached files will be sent with it.",
+        ]
+            .filter(Boolean)
+            .join("\n"),
     hub: "RisuRealm",
     tags: "Tags",
     backgroundHTML: "Background Embedding",

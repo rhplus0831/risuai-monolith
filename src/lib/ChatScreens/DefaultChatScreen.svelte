@@ -1034,6 +1034,20 @@
     async function send() {
         return sendMain(false);
     }
+    /**
+     * A sent suggestion takes the message box over and the attached files along, so a message in progress asks
+     * first. Undefined with nothing to ask about; a yes counts only while the chat it was asked in is shown.
+     */
+    function confirmSuggestionSend(): Promise<boolean> | undefined {
+        const text = composer.input.trim() !== "";
+        const files = composer.files.length > 0;
+        if (!text && !files) return;
+        const key = chatKey;
+        const display = displayGeneration;
+        return alertConfirm(language.sendSuggestionConfirm(text, files)).then(
+            (yes) => yes && chatShown && chatKey === key && displayGeneration === display,
+        );
+    }
     function sendTranslated() {
         return submitTranslated(false);
     }
@@ -3441,12 +3455,16 @@
 
             {#if settings.ui.useAutoSuggestions}
                 <Suggestion
-                    messageInput={(msg) =>
-                        (composer.input =
+                    messageInput={(msg, add) => {
+                        const text =
                             (subModel === "textgen_webui" || subModel === "mancer" || subModel.startsWith("local_")) &&
                             settings.ui.autoSuggestClean
                                 ? msg.replace(/ +\(.+?\) *$| - [^"'*]*?$/, "")
-                                : msg)}
+                                : msg;
+                        const typed = add ? composer.input : "";
+                        composer.input = typed === "" || typed.endsWith("\n") ? typed + text : `${typed}\n${text}`;
+                    }}
+                    confirmSend={confirmSuggestionSend}
                     {send}
                 />
             {/if}

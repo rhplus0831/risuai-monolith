@@ -1441,6 +1441,14 @@ export const languageKorean = {
     advanced: "고급",
     askReRollAutoSuggestions: "자동 제안 다시 생성",
     creatingSuggestions: "응답 제안 생성 중...",
+    sendSuggestionConfirm: (text: boolean, files: boolean) =>
+        [
+            "이 제안을 전송할까요?\n",
+            text && "입력창에 작성한 내용은 사라집니다.",
+            files && "첨부한 파일도 함께 전송됩니다.",
+        ]
+            .filter(Boolean)
+            .join("\n"),
     hub: "RisuRealm",
     tags: "태그",
     backgroundHTML: "백그라운드 HTML 임베딩",

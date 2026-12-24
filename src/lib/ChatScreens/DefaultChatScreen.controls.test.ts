@@ -969,6 +969,108 @@ it("keeps typed text on this device once Translator Language is Disabled, whatev
     expect(input().value).toBe("");
 });
 
+/** The composer below the real suggestion strip, over a chat with two stored suggestions. */
+async function suggestionComposer() {
+    vi.doUnmock("./Suggestion.svelte");
+    const ui = await mountComposer({
+        configureChat: (chat) => {
+            chat.suggestMessages = ["Cross the bridge", "Turn back"];
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.useAutoSuggestions = true;
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    const suggestion = (text: string) =>
+        [...ui.target.querySelectorAll("button")].find((button) => button.textContent?.trim() === text) ?? null;
+    await until(() => suggestion("Cross the bridge") !== null && suggestion("Turn back") !== null);
+    return {
+        ...ui,
+        suggestion,
+        copy: (text: string) => suggestion(text)!.nextElementSibling,
+        sent: () => io.createJob.mock.calls.map(([job]) => job.context.input),
+    };
+}
+
+it("adds a copied suggestion on a new line below the typed text", async () => {
+    const ui = await suggestionComposer();
+    ui.click(ui.copy("Cross the bridge"));
+    expect(ui.input().value).toBe("Cross the bridge");
+    ui.type("I look at the river.");
+    ui.click(ui.copy("Turn back"));
+    expect(ui.input().value).toBe("I look at the river.\nTurn back");
+    ui.type("I look at the river.\n");
+    ui.click(ui.copy("Turn back"));
+    expect(ui.input().value).toBe("I look at the river.\nTurn back");
+    expect(io.confirm).not.toHaveBeenCalled();
+    expect(ui.sent()).toEqual([]);
+});
+
+it("asks before a sent suggestion replaces the typed text and keeps everything on no", async () => {
+    const ui = await suggestionComposer();
+    ui.type("I look at the river.");
+    ui.click(ui.suggestion("Cross the bridge"));
+    await drive(Promise.resolve());
+    expect(ui.input().value).toBe("I look at the river.");
+    expect(ui.suggestion("Cross the bridge")).not.toBeNull();
+    expect(ui.sent()).toEqual([]);
+    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sendSuggestionConfirm(true, false));
+
+    io.confirm.mockResolvedValueOnce(true);
+    ui.click(ui.suggestion("Cross the bridge"));
+    await until(() => ui.sent().length === 1);
+    expect(ui.sent()).toEqual(["Cross the bridge"]);
+    expect(ui.input().value).toBe("");
+});
+
+it("asks before a sent suggestion takes an attached file along", async () => {
+    const ui = await suggestionComposer();
+    vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockResolvedValue([
+        { type: "asset", data: "map-file" },
+    ]);
+    vi.spyOn(await import("src/ts/process/files/inlays"), "getInlayMedia").mockResolvedValue(null);
+    const attached = () => ui.target.querySelector(`button[aria-label="${language.removeAttachment}"]`);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await until(() => attached() !== null);
+    ui.click(ui.suggestion("Turn back"));
+    await vi.advanceTimersByTimeAsync(20);
+    flushSync();
+    expect(attached()).not.toBeNull();
+    expect(ui.sent()).toEqual([]);
+    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sendSuggestionConfirm(false, true));
+
+    io.confirm.mockResolvedValueOnce(true);
+    ui.click(ui.suggestion("Turn back"));
+    await until(() => ui.sent().length === 1);
+    expect(ui.sent()).toEqual(["Turn back{{inlayed::map-file}}"]);
+});
+
+it("sends a suggestion from an empty message box at once", async () => {
+    const ui = await suggestionComposer();
+    ui.click(ui.suggestion("Turn back"));
+    await until(() => ui.sent().length === 1);
+    expect(ui.sent()).toEqual(["Turn back"]);
+    expect(io.confirm).not.toHaveBeenCalled();
+});
+
+it("drops a suggestion confirmed after the chat was switched", async () => {
+    const ui = await suggestionComposer();
+    const answer = deferred<boolean>();
+    ui.type("I look at the river.");
+    io.confirm.mockReturnValueOnce(answer.promise);
+    ui.click(ui.suggestion("Cross the bridge"));
+    selectChat("c", "b");
+    flushSync();
+    await until(() => ui.input().value === "B from a previous page");
+    answer.resolve(true);
+    await drive(Promise.resolve());
+    expect(ui.input().value).toBe("B from a previous page");
+    selectChat("c", "a");
+    flushSync();
+    expect(ui.input().value).toBe("I look at the river.");
+    expect(ui.sent()).toEqual([]);
+});
+
 for (const type of ["done", "error"] as const) {
     it(`removes the mounted Stop after ${type} while the WebSocket close handshake stays open`, async () => {
         const { target, type: enter, click } = await mountComposer();

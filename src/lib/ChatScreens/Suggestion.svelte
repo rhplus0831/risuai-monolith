@@ -169,10 +169,13 @@
     const currentCharacter = $derived(selectedCharacter());
     interface Props {
         send: () => any;
-        messageInput: (string: string) => any;
+        /** Puts a suggestion in the message box, or with `add` on a new line below the text already there. */
+        messageInput: (string: string, add?: boolean) => any;
+        /** Asks before a sent suggestion replaces a message in progress. Undefined when there is none. */
+        confirmSend?: () => Promise<boolean> | undefined;
     }
 
-    let { send, messageInput }: Props = $props();
+    let { send, messageInput, confirmSend }: Props = $props();
     let suggestMessages: readonly string[] = $state(selectedChat()?.suggestMessages);
     let suggestMessagesTranslated: string[] = $state();
     /** Whether the suggestions show translated: the chat's `autoTranslate` until clicked. */
@@ -720,7 +723,9 @@
                 <div class="flex mr-2 mb-2">
                     <button
                         class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm"
-                        onclick={() => {
+                        onclick={async () => {
+                            const question = confirmSend?.();
+                            if (question && !(await question)) return;
                             suggestMessages = [];
                             messageInput(suggest);
                             send();
@@ -733,7 +738,7 @@
                     <button
                         class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm ml-1"
                         onclick={() => {
-                            messageInput(suggest);
+                            messageInput(suggest, true);
                         }}
                     >
                         <CopyIcon />
