@@ -316,6 +316,33 @@ function maskHtmlPersona(html: string, name: RegExp) {
     return template.innerHTML;
 }
 
+/** Stands for "no note" in an HTML file: RisuAI's import refuses a chat whose note is empty. */
+const BLANK_HTML_NOTE = " ";
+
+/**
+ * The copy an HTML file carries for its import: the messages its page shows, with the ids and switches
+ * that keep them working. The page shows nothing else of the chat, so nobody would know it was shared.
+ */
+function htmlImportCopy({ id, name, fmIndex, firstMessageDisabled, message }: Chat): Chat {
+    return {
+        id,
+        name,
+        note: BLANK_HTML_NOTE,
+        localLore: [],
+        fmIndex,
+        firstMessageDisabled,
+        message: message.map(({ role, data, saying, chatId, time, disabled, isComment }) => ({
+            role,
+            data,
+            saying,
+            chatId,
+            time,
+            disabled,
+            isComment,
+        })),
+    };
+}
+
 /** Exports the named chat. A bare chat id uses the character selected before the dialogs. */
 export async function exportChat(target: string | ChatRef) {
     try {
@@ -386,10 +413,10 @@ export async function exportChat(target: string | ChatRef) {
         } finally {
             release();
         }
-        if (chat.supaMemoryData && (mode === "0" || (mode === "2" && !anonymous))) {
+        if (chat.supaMemoryData && mode === "0") {
             chat.supaMemoryData = expandLegacyHypa(chat.supaMemoryData);
         }
-        const fileMemory = memory && exportChatMemory(chat, memory);
+        const fileMemory = mode === "0" && memory ? exportChatMemory(chat, memory) : undefined;
         // The exported chat's persona name and render context, read now: it need not be the selected
         // chat, and the selection can change during the awaits below.
         const userName = getUserName(ref);
@@ -440,7 +467,6 @@ export async function exportChat(target: string | ChatRef) {
 
             await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + ".json", stringl);
         } else if (mode === "2") {
-            delete chat.memos;
             let chatContentHTML = "";
 
             let i = 0;
@@ -453,8 +479,10 @@ export async function exportChat(target: string | ChatRef) {
                 </div>`;
             }
 
-            // The import payload contains the unmasked transcript and private metadata.
-            const embeddedChat = anonymous ? "" : `<div class="idat" hidden>${escapeHtml(JSON.stringify(chat))}</div>`;
+            // The import copy holds the transcript with the persona's name unmasked.
+            const embeddedChat = anonymous
+                ? ""
+                : `<div class="idat" hidden>${escapeHtml(JSON.stringify(htmlImportCopy(chat)))}</div>`;
             const doc = `
                 <!DOCTYPE html>
                 <html>
@@ -812,6 +840,7 @@ export async function importChat() {
             }
             const json = JSON.parse(chat);
             if (json.message && (json.note || json.note === "") && json.name && json.localLore) {
+                if (json.note === BLANK_HTML_NOTE) json.note = "";
                 addChats(chaId, [json]);
                 alertNormal(language.successImport);
             } else {

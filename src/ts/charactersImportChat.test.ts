@@ -684,7 +684,7 @@ describe("importChat prepares each imported chat's binding", () => {
         const payload = JSON.stringify(chat).replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const html = `<html><body><div class="idat">${payload}</div></body></html>`;
         await booted.run({ name: "chat.html", data: new TextEncoder().encode(html) });
-        expect(booted.chatsOf(booted.alpha)[0].name).toBe("Html");
+        expect(booted.chatsOf(booted.alpha)[0]).toMatchObject({ name: "Html", note: "a note" });
         expect(booted.texts(booted.alpha, 0)).toEqual(["<tag> & text"]);
         expect(await saved(booted, 1)).toEqual([
             { modelPresetId: ids.modelPresetId, bindedPersona: ids.bindedPersona, bindingReview: true },
@@ -701,7 +701,7 @@ it("reports no chat data when importing a transcript without an embedded chat", 
 
 it.each([
     { description: "an empty note", note: "" },
-    { description: "a nonempty note", note: "Keep this note" },
+    { description: "a note that stays out of the file", note: "Not for others" },
 ])("round-trips an HTML chat with $description and literal character references", async ({ note }) => {
     const { alpha, beta, chat, characters, chatsOf, downloads, run, select, sync, texts } = await boot();
     const message = "&lt;tag&gt; &amp; &#65;";
@@ -723,8 +723,108 @@ it.each([
 
     expect(alerts.error).not.toHaveBeenCalled();
     expect(alerts.normal).toHaveBeenCalledWith(language.successImport);
-    expect(chatsOf(beta)[0]).toMatchObject({ name: "HTML chat", note });
+    expect(chatsOf(beta)[0]).toMatchObject({ name: "HTML chat", note: "" });
     expect(texts(beta, 0)).toEqual([message]);
+});
+
+it("puts into an HTML file only the chat the page shows, and imports it again", async () => {
+    const { alpha, beta, chat, characters, chatsOf, downloads, run, select, sync } = await boot();
+    const translation = { text: "Private translation", sourceHash: "h", targetLanguage: "ko", translatedAt: 1 };
+    const source = chat.createChat(alpha, {
+        name: "Shared chat",
+        note: "Private note",
+        localLore: [
+            {
+                key: "Private key",
+                comment: "Private lore",
+                content: "Private lore text",
+                mode: "normal",
+                insertorder: 100,
+                alwaysActive: false,
+                secondkey: "",
+                selective: false,
+            },
+        ],
+        memos: { memo: { text: "Private memo", createdAt: 1, updatedAt: 1 } },
+        oocLog: {
+            ooc: {
+                id: "ooc",
+                segment: "segment",
+                anchorMessageId: "asked",
+                question: "Private question",
+                answer: "Private answer",
+                time: 1,
+            },
+        },
+        oocToggles: { flag: "Private OOC toggle" },
+        supaMemoryData: "Private old memory",
+        hypaV3Data: { summaries: [{ text: "Private summary", chatMemos: ["asked"], isImportant: false }] },
+        scriptstate: { $mood: "Private variable" },
+        GLGlobalVariables: { toggle_flag: "Private toggle" },
+        sdData: "Private image prompt",
+        bookmarks: ["asked"],
+        bookmarkNames: { asked: "Private bookmark" },
+        fmIndex: -1,
+        firstMessageDisabled: true,
+        message: [
+            { chatId: "asked", role: "user", data: "Question", time: 11, translation },
+            {
+                chatId: "answered",
+                role: "char",
+                saying: alpha,
+                data: "Kept reply",
+                time: 12,
+                selected: 1,
+                candidates: [
+                    { id: "rejected", data: "Private rejected reply" },
+                    { id: "kept", data: "Kept reply" },
+                ],
+                generationInfo: { model: "Private model" },
+                promptInfo: {
+                    promptName: "Private preset",
+                    promptText: [{ role: "system", content: "Private prompt" }],
+                },
+            },
+            { chatId: "aside", role: "user", data: "Aside", time: 13, name: "Private name", isComment: true },
+            { chatId: "off", role: "char", saying: alpha, data: "Left out", time: 14, disabled: true },
+        ],
+    });
+    await sync.flushResources();
+    alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+
+    await characters.exportChat(source.id!);
+
+    const [{ name, data }] = downloads;
+    expect(data).not.toContain("Private");
+    const message = [
+        { chatId: "asked", role: "user", data: "Question", time: 11 },
+        { chatId: "answered", role: "char", saying: alpha, data: "Kept reply", time: 12 },
+        { chatId: "aside", role: "user", data: "Aside", time: 13, isComment: true },
+        { chatId: "off", role: "char", saying: alpha, data: "Left out", time: 14, disabled: true },
+    ];
+    const embedded = JSON.parse(
+        new DOMParser().parseFromString(data, "text/html").querySelector(".idat")!.textContent!,
+    );
+    expect(embedded).toEqual({
+        id: source.id,
+        name: "Shared chat",
+        note: expect.any(String),
+        localLore: [],
+        fmIndex: -1,
+        firstMessageDisabled: true,
+        message,
+    });
+    // RisuAI's import refuses a chat whose name, note, lore list or messages are missing or empty text.
+    expect([embedded.message, embedded.note, embedded.name, embedded.localLore].every(Boolean)).toBe(true);
+
+    select(beta);
+    await run({ name, data: new TextEncoder().encode(data) });
+    expect(alerts.error).not.toHaveBeenCalled();
+    const [imported] = chatsOf(beta);
+    expect(imported).toMatchObject({ name: "Shared chat", note: "", localLore: [], firstMessageDisabled: true });
+    expect(imported.message.map(({ chatId, saying, ...rest }: any) => rest)).toEqual(
+        message.map(({ chatId, saying, ...rest }) => rest),
+    );
 });
 
 /** Memory HTTP is scripted only in these tests; the real save adapter and server chat store remain in use. */
@@ -911,7 +1011,7 @@ it.each([
 );
 
 it.each(["structuredMemory", "hypaV3"] as const)(
-    "exports JSON, HTML and all chats under %s with threads offline, dropping sealed projections and keeping real summaries",
+    "exports JSON, HTML and all chats under %s with threads offline, dropping sealed projections and keeping real summaries in JSON",
     async (memoryMode) => {
         const b = await boot();
         const projected = { ...pausedChat("projected"), memoryMode };
@@ -940,7 +1040,7 @@ it.each(["structuredMemory", "hypaV3"] as const)(
                       );
                 if (file) expect(file).not.toHaveProperty("structuredMemory");
                 expect(exported).not.toHaveProperty("structuredMemory");
-                if (input === projected) expect(exported).not.toHaveProperty("hypaV3Data");
+                if (input === projected || !file) expect(exported).not.toHaveProperty("hypaV3Data");
                 else expect(exported.hypaV3Data).toEqual(real.hypaV3Data);
                 expect(text).not.toContain("structuredMemoryProjection");
             }
@@ -957,7 +1057,7 @@ it.each(["structuredMemory", "hypaV3"] as const)(
 );
 
 it.each(["structuredMemory", "hypaV3"] as const)(
-    "exports JSON and HTML under %s with real summaries kept and only the receipts removed",
+    "exports JSON under %s with real summaries kept and only the receipts removed, and HTML with neither",
     async (memoryMode) => {
         const b = await boot();
         const input = { ...pausedChat("exported"), memoryMode };
@@ -986,11 +1086,15 @@ it.each(["structuredMemory", "hypaV3"] as const)(
                 expect(envelope.data).not.toHaveProperty("structuredMemory");
                 expect(envelope.structuredMemory[0]).not.toHaveProperty("runs");
             }
-            expect(exported.hypaV3Data).toEqual(input.hypaV3Data);
-            expect(exported.message.map((message: any) => message.generationInfo)).toEqual([
-                { model: "story-model", generationId: "generation-0" },
-                { model: "story-model", generationId: "generation-1" },
-            ]);
+            expect(exported.hypaV3Data).toEqual(envelope ? input.hypaV3Data : undefined);
+            expect(exported.message.map((message: any) => message.generationInfo)).toEqual(
+                envelope
+                    ? [
+                          { model: "story-model", generationId: "generation-0" },
+                          { model: "story-model", generationId: "generation-1" },
+                      ]
+                    : [undefined, undefined],
+            );
             expect(text).not.toContain("PRIVATE PROMPT");
         }
         expect(plain(b.chat.findChat({ chaId: b.alpha, chatId: input.id! }))).toMatchObject(input);
@@ -1379,7 +1483,7 @@ it("exports a trash-only chat in JSON and warns that HTML omits its Structured M
     );
 });
 
-it("warns and keeps the embedded chat's receipts if the HTML memory summary fails", async () => {
+it("warns and still embeds the chat's messages if the HTML memory summary fails", async () => {
     const b = await boot();
     const input = pausedRerollChat("failed");
     b.chat.createChat(b.alpha, input);
@@ -1390,7 +1494,7 @@ it("warns and keeps the embedded chat's receipts if the HTML memory summary fail
     await b.characters.exportChat(input.id!);
     const doc = new DOMParser().parseFromString(b.downloads[0].data, "text/html");
     const embedded = JSON.parse(doc.querySelector(".idat")!.textContent!);
-    expect(embedded.message).toMatchObject(input.message);
+    expect(embedded.message).toEqual(input.message.map(({ chatId, role, data }) => ({ chatId, role, data })));
     expect(embedded).not.toHaveProperty("hypaV3Data");
     expect(alerts.normal).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining(language.structuredMemory.memoryFile.htmlWithoutRecords),

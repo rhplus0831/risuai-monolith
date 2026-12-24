@@ -208,11 +208,11 @@ The export path starts in `src/ts/characters.ts`.
    keeps [projections](projection.md#the-hypav3-projection) out of files under any algorithm or read outcome, while real
    summaries stay.
 
-A failed memory read leaves receipts and real summaries in the download so refused chat data can still be rescued. One
+A failed memory read leaves receipts and real summaries in the JSON file so refused chat data can still be rescued. One
 dialog, `structuredMemory.memoryFile.exportedWithoutRecords`, replaces `successExport` for JSON. `exportAllChats` names
-the failed-chat count and continues past failures. HTML-file export uses the summary alone to decide whether to remove
-receipts from the chat copy. Only [files that include the persona name](../characters-modules.md#chat-exports) embed
-that copy in `.idat`. The success notice says the file omits records when the chat holds a row or the read failed. See
+the failed-chat count and continues past failures. HTML files hold
+[no memory, summaries or receipts](../characters-modules.md#chat-exports). Their export uses the summary alone for the
+success notice, which says the file omits records when the chat holds a row or the read failed. See
 [Limitations](#limitations) for formats without records.
 
 Import links the file adapter, chat creation, save loop and restore route.
