@@ -315,6 +315,7 @@
       "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes}.test,{generationJobs,generationMetadata,generationSocket,jobChannel,promptRunner}Harness,promptResources}.ts",
       "guide": "server-generation"
     },
+    { "match": "server/src/tests/{dynamicDevice/**,dynamicDevice*.test.ts}", "guide": "server-generation" },
     { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
     { "match": "server/src/tests/chatHistory{*.test,Fixtures}.ts", "guide": "chat-history" },
     {

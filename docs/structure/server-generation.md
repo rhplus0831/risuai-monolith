@@ -373,13 +373,21 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - `promptRunner.dynamicSectionScenario.test.ts` sends a Structured Memory chat with lore through jobs, changing records
   between sends, and compacts its [dynamic section](chat-screen.md#dynamic-section-compaction) through the routes. Its
   preset records only on request, so no writer run moves the memory revision between a preview and its confirmation.
+- `dynamicDevice/` is a seeded test device for the dynamic section. `generator.ts` draws user actions from a seed,
+  `driver.ts` runs them through jobs with `promptRunnerHarness.ts`, and `judge.ts` checks every recorded request against
+  `rules.ts` without calling the product's selection code. `dynamicDevice*.test.ts` test the judge, generator and
+  shrinker without a server. `promptRunner.dynamic{Cases,Controls*,Driver,Shipped}.test.ts` hold fixed sequences.
+- `promptRunner.dynamicSweep.test.ts` runs `PINNED_SEEDS` in the gate; its header lists the `DYNAMIC_*` variables for
+  seed ranges, the second action tier, the card before the last message, and message edits. `KNOWN_DEFECTS` in
+  `shrink.ts` names product defects that a run counts without failing. Remove an entry and its `DYNAMIC_ACCEPTANCE=1`
+  case in `promptRunner.dynamicCases.test.ts` with the fix.
 
 See the [slow-test table](test-harness.md#slow-test-table) for receipt timing.
 
 - Registry, sockets and receipts use
   `pnpm --silent test:agent server/src/tests/{generation*,chatMetadata*,jobChannel*,jobTiming,completionHolds,rerollRecovery}.test.ts`.
 - Prompt and delivery use
-  `pnpm --silent test:agent server/src/tests/{promptRunner*,promptTail*,outputMeter,thoughts,jobModules,dynamicAssets,cbs}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,promptTail*,outputMeter,thoughts,jobModules,dynamicAssets,dynamicDevice*,cbs}.test.ts`.
 - Bindings, scope and model selection use
   `pnpm --silent test:agent server/src/tests/{chatBinding,jobScope*,jobMetadataScope,jobRequestModelPreflight}.test.ts`.
 - Translation, LLM and token routes use
