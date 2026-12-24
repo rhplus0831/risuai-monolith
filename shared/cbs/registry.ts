@@ -2347,8 +2347,10 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "codeblock",
         callback: (str, matcherArg, args, vars) => {
-            let code = args[args.length - 1];
+            let code = args[0];
             if (args.length > 1) {
+                // The call was split at every separator, those inside the code too.
+                code = args.slice(1).join(str[str.indexOf(":") + 1] === ":" ? "::" : ":");
                 // The display decodes this body back to the code. An `&` that already spells one of the four
                 // entities written below is escaped first, so literal entity text survives the round trip.
                 code = code.replace(/&(?=(?:amp;)*(?:lt|gt|quot|#39);)/g, "&amp;");

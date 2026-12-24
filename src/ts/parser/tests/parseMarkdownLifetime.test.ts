@@ -305,6 +305,7 @@ describe("codeblock macro display", () => {
         ["quotes and comparisons", "js", `if (a < b && c > 'd') say("it's", \`e\`);`],
         ["curly quotes", "none", "“double” ‘single’"],
         ["line breaks, blank lines and indentation", "js", "  a();\n\n\tb();\n    c();"],
+        ["double colons", "none", "std::vector<int>::iterator i = ::a::b;"],
         ["Markdown syntax", "none", "# a\n- *b* __c__ `d` [e](f)\n> g -- (c) ..."],
         ["formulas", "none", "$$x^2$$ and $$\n\\frac{1}{2}\n$$"],
         ["markup that closes the block", "html", "</code></pre></pre-hljs-placeholder><b>x</b>"],

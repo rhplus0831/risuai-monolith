@@ -388,4 +388,12 @@ describe("number and code block macros", () => {
             `<pre-hljs-placeholder lang="${lang}">a &lt; b && &quot;c&quot;</pre-hljs-placeholder>`,
         );
     });
+
+    it.each([
+        ["{{codeblock::cpp::std::cout << 1;}}", "std::cout &lt;&lt; 1;"],
+        ["{{codeblock::cpp::std::vector<int>::iterator ::i{};}}", "std::vector&lt;int&gt;::iterator ::i{};"],
+        ["{{codeblock:cpp:for (auto a : std::list<int>()) b:;}}", "for (auto a : std::list&lt;int&gt;()) b:;"],
+    ])("codeblock keeps the colons of the code in %s", (written, code) => {
+        expect(parse(written)).toBe(`<pre-hljs-placeholder lang="cpp">${code}</pre-hljs-placeholder>`);
+    });
 });
