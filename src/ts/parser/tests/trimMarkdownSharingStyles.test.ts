@@ -268,6 +268,21 @@ describe("CSS preparation cache", () => {
         }
     });
 
+    it("leaves macros in every style as text with literalStyles and still evaluates them for a chat row", async () => {
+        const style = '<style>.literal-macro::before{content:"{{getvar::color}}"}</style>';
+        const encoded = await notrim(style);
+        expect(encoded).toContain("<risu-style>");
+        const trimmed = (md: string, literal: boolean) => trimMarkdown(md, undefined, literal);
+        const scoped = (text: string) => `.chattext .x-risu-literal-macro::before{content:"${text}";}`;
+        // In turn, so neither caller may find the other's text in the style caches.
+        for (let round = 0; round < 2; round++) {
+            for (const md of [encoded, style, `<template>${style}</template>`]) {
+                expect(trimmed(md, true)).toContain(scoped("{{getvar::color}}"));
+                expect(trimmed(md, false)).toContain(scoped("red"));
+            }
+        }
+    });
+
     it("retains 256 preparations and evicts the least recently used after a cache hit", async () => {
         const rows = await Promise.all(
             Array.from({ length: 257 }, (_, index) => notrim(`<style>.cache-entry-${index}{color:red}</style>`)),

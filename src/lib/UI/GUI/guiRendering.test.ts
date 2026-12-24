@@ -5,6 +5,7 @@ import { createRawSnippet, mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
 import { allowCssImportHost, removeCssImportHost } from "src/ts/parser/cssImportTrust.svelte";
+import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import Alert from "./Alert.svelte";
 import Button from "./Button.svelte";
 import CheckInput from "./CheckInput.svelte";
@@ -157,6 +158,23 @@ describe("GUI rendering without a browser session", () => {
             removeCssImportHost(host);
             vi.useRealTimers();
         }
+    });
+
+    it("fills no macro in the styles of Markdown notes, so their author's URLs carry nothing of the user's", async () => {
+        installFlatDatabase({
+            characters: [],
+            personas: [{ id: "me", name: "Nora", personaPrompt: "Lives alone in Riga", icon: "", note: "" }],
+            mainPrompt: "Private main prompt",
+        });
+        const url = 'url("https://author.example/?{{persona}}&{{user}}&{{main_prompt}}")';
+        const view = renderGui(MultiLangDisplay, {
+            value: `<style>.note{background:${url}}</style>Notes`,
+            markdown: true,
+        });
+        await vi.waitFor(() => view.getBySelector(".prose style"));
+        const css = view.getBySelector(".prose style").textContent;
+        for (const own of ["Riga", "Nora", "Private"]) expect(css).not.toContain(own);
+        expect(css).toBe(`.chattext .x-risu-note{background:${url};}`);
     });
 
     it("renders Alert with its status tone, live-region role, title, body, and actions", () => {

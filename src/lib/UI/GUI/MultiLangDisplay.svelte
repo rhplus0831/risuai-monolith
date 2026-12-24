@@ -36,7 +36,9 @@
     function renderMarkdownNotes(text: string) {
         // Subscribe before the parser awaits so the selected notes update with the import policy.
         void cssImportTrust.cssImportPolicyVersion;
-        return ParseMarkdown(text);
+        // Realm listings and creator notes come from strangers: a macro filled in there could carry the user's
+        // persona or chat to the author's server in an image URL.
+        return ParseMarkdown(text, null, "normal", -1, {}, undefined, undefined, { literalStyles: true });
     }
 </script>
 

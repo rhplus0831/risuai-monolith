@@ -25,7 +25,8 @@
      * cards hidden when either popup host or another tab changes the shared block list; missing
      * creator metadata stays visible. The menu's management dialog refetches after unblocking.
      * Only the newest listing request updates the cards.
-     * Additional hub HTML passes through the shared DOMPurify helper before insertion.
+     * Additional hub HTML passes through the shared DOMPurify helper before insertion, with macros in its styles
+     * left as text (`literalStyles`).
      */
 
     let openedData: null | hubType = $state(null);
@@ -34,7 +35,7 @@
     let visibleCharas = $derived(filterBlockedRealmCards(charas, settings.ui.blockedRealmCreators ?? []));
     const additionalHtml = $derived.by(() => {
         void cssImportTrust.cssImportPolicyVersion;
-        return trimMarkdown($hubAdditionalHTML);
+        return trimMarkdown($hubAdditionalHTML, undefined, true);
     });
 
     let page = $state(0);

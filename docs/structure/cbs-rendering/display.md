@@ -133,7 +133,8 @@ edits.
 - `ChatBody.svelte`'s `finishedRows` keeps sanitized row HTML and style descriptors across remounts
   ([message row](../chat-transcript.md#message-row)); its module header has the bounds, key, admission and bypass rules.
 - `decodeStyleContent` skips CBS for style text without CBS syntax, cached in `literalStyleSources`; other style text is
-  evaluated on every render. It repeats the `isCbsPlainText` check inline, so change both together.
+  evaluated on every render, or left as it is and uncached with `literalStyles`. It repeats the `isCbsPlainText` check
+  inline, so change both together.
 - Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
   snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
   prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
@@ -150,6 +151,8 @@ edits.
 
 - Before `{@html}`, pass rendered chat Markdown through `trimMarkdown` or `trimMarkdownSharingStyles`. The `notrim` mode
   returns an intermediate result.
+- Render creator notes, Realm listings and the hub notice with `literalStyles`. It leaves macros in their CSS as text:
+  an evaluated one can put the persona or chat messages into a `url()` that the browser requests.
 - For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `renderMode: "gui"`. `parseGuiHtml` keeps the
   owner's tags separate while evaluating CBS, then escapes the result once. Blocks can select and repeat elements. Text,
   classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with

@@ -124,6 +124,21 @@ it("updates the current listing notice when its CSS import host is allowed or re
     expect(fetch).toHaveBeenCalledOnce();
 });
 
+it("fills no macro in the listing notice's styles", async () => {
+    installFlatDatabase({
+        characters: [],
+        realmTermsAccepted: REALM_TERMS_VERSION,
+        personas: [{ id: "me", name: "Nora", personaPrompt: "Lives alone in Riga", icon: "", note: "" }],
+    });
+    const { target } = await mountListing({
+        cards: [],
+        additionalHTML: `<section id="realm-extra"><style>.probe{background:url("https://hub.example/{{persona}}")}</style></section>`,
+    });
+    expect(target.querySelector("#realm-extra style")?.textContent).toBe(
+        '.chattext .x-risu-probe{background:url("https://hub.example/{{persona}}");}',
+    );
+});
+
 const card = (name: string): hubType => ({
     id: name.toLowerCase().replace(" ", "-"),
     name,

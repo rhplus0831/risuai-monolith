@@ -1249,7 +1249,8 @@ function parseThoughtsAndTools(data: string) {
  *    windowed and any body is unproven, await a full read coalesced per chat. Busy chats and refused loads
  *    leave evaluation on held rows. Work/window changes retry once idle, and
  *    successful hydration refreshes affected mounted rows, including their streaming style caches. This also
- *    covers `notrim`: ChatBody trims it later, and the trim CBS-parses each style for the selected chat;
+ *    covers `notrim`: ChatBody trims it later, and the trim CBS-parses each style for the selected chat.
+ *    `literalStyles` evaluates no style, so it skips this step;
  * 8. `trimMarkdown`, except in `notrim`, which answers the Markdown output unsanitized.
  *
  * The transform context is `capturedTransform` (null: none), or captured here before the first await when it is
@@ -1276,6 +1277,8 @@ export async function ParseMarkdown(
         rejectFailedAssetReads?: boolean;
         metadata?: MarkdownRenderMetadata;
         prepared?: (prepared: PreparedMarkdown, format: () => Promise<string>) => Promise<string>;
+        /** For another person's text: macros in its styles stay text, so no URL there carries the user's data. */
+        literalStyles?: boolean;
     } = {},
 ) {
     const prepared = await prepareMarkdown(
@@ -1289,7 +1292,7 @@ export async function ParseMarkdown(
         options,
     );
     signal?.throwIfAborted();
-    const format = () => formatPreparedMarkdown(prepared, signal, options.metadata);
+    const format = () => formatPreparedMarkdown(prepared, signal, options.metadata, options.literalStyles);
     return options.prepared ? options.prepared(prepared, format) : format();
 }
 
@@ -1406,6 +1409,7 @@ async function formatPreparedMarkdown(
     prepared: PreparedMarkdown,
     signal?: AbortSignal,
     metadata?: MarkdownRenderMetadata,
+    literalStyles = false,
 ) {
     signal?.throwIfAborted();
     const { mode, styleTarget } = prepared;
@@ -1420,7 +1424,7 @@ async function formatPreparedMarkdown(
     // Both immediate trims and ChatBody's later trim evaluate styles for the selected chat.
     // Inspect the final HTML, including styles introduced by transforms, assets, inlays or Markdown.
     const styleRef = untrack(() => currentChatRef());
-    if (chatCoordinates(styleRef)?.partial && !stylesAreHistoryFree(data)) {
+    if (!literalStyles && chatCoordinates(styleRef)?.partial && !stylesAreHistoryFree(data)) {
         signal?.throwIfAborted();
         const admission = styleHistoryAdmission(styleRef!);
         const flight = loadStyleHistory(admission);
@@ -1431,7 +1435,7 @@ async function formatPreparedMarkdown(
         }
     }
     noteRenderText(data, metadata);
-    return mode === "notrim" ? data : trimMarkdown(data, metadata);
+    return mode === "notrim" ? data : trimMarkdown(data, metadata, literalStyles);
 }
 
 type StyleHistoryState = {
@@ -1610,8 +1614,8 @@ function noteRenderText(text: string, metadata?: MarkdownRenderMetadata) {
     if (/<\/?(?:risu-)?style/i.test(rest)) metadata.reusable = false;
 }
 
-function restoreRenderStyles(root: HTMLElement, metadata?: MarkdownRenderMetadata) {
-    if (!metadata) return restoreStyles(root);
+function restoreRenderStyles(root: HTMLElement, metadata?: MarkdownRenderMetadata, literalStyles = false) {
+    if (!metadata) return restoreStyles(root, literalStyles);
     // Prove the DOM's decoded text before restoration can consume CBS, including template trees.
     const inspect = (tree: HTMLElement | DocumentFragment) => {
         for (const node of tree.querySelectorAll("style, risu-style, template")) {
@@ -1635,7 +1639,7 @@ function restoreRenderStyles(root: HTMLElement, metadata?: MarkdownRenderMetadat
             if (!metadata.blockedImports.some((item) => item.host === host && item.url === url))
                 metadata.blockedImports.push({ host, url });
         },
-        () => restoreStyles(root),
+        () => restoreStyles(root, literalStyles),
     );
 }
 
@@ -1675,14 +1679,14 @@ const trimPurifyConfig = {
 /**
  * Sanitizes rendered HTML (DOMPurify with `trimPurifyConfig` and this module's hooks), then turns each
  * `<risu-style>` element into a `<style>`, retaining sanitized attributes. Every style's CSS, including ordinary
- * styles the encoder missed, is CBS-parsed again (`risuChatParser`, the selected
- * chat), class selectors prefixed `x-risu-` and every selector scoped under `.chattext`, and only approved
- * `@import` targets retained. A style whose CBS or CSS parse fails (a `CbsLimitError` included) becomes
- * `CSS ERROR: ...` text with `returnCSSError`, else nothing.
+ * styles the encoder missed, is CBS-parsed again (`risuChatParser`, the selected chat; `literalStyles` leaves
+ * macros as text, see `ParseMarkdown`), class selectors prefixed `x-risu-` and every selector scoped under
+ * `.chattext`, and only approved `@import` targets retained. A style whose CBS or CSS parse fails (a
+ * `CbsLimitError` included) becomes `CSS ERROR: ...` text with `returnCSSError`, else nothing.
  * The CSS is set as the element's text, not fed back to the HTML parser during restoration.
  * Successful scoping reuses a bounded cache keyed by the exact CSS after CBS evaluation.
  */
-export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata) {
+export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata, literalStyles = false) {
     noteRenderText(data, metadata);
     if (!data) {
         return "";
@@ -1714,7 +1718,7 @@ export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata) {
         return "";
     }
 
-    restoreRenderStyles(root, metadata);
+    restoreRenderStyles(root, metadata, literalStyles);
     const html = root.innerHTML;
     noteRenderText(html, metadata);
     return html;
@@ -1723,18 +1727,18 @@ export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata) {
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
 /** Restores encoded styles and scopes ordinary styles in the sanitized tree through the same CSS path. */
-function restoreStyles(root: HTMLElement | DocumentFragment) {
+function restoreStyles(root: HTMLElement | DocumentFragment, literalStyles: boolean) {
     // Only actual elements are processed; tag text inside an attribute stays inert.
     // Snapshot both kinds before replacing any, so a restored style is scoped once.
     for (const el of Array.from(root.querySelectorAll("risu-style, style, template"))) {
         // Template contents have their own tree, outside querySelectorAll's descendants.
         if (el.localName === "template") {
             const content = (el as HTMLTemplateElement).content;
-            if (content) restoreStyles(content);
+            if (content) restoreStyles(content, literalStyles);
             continue;
         }
         const text = el.textContent ?? "";
-        const decoded = decodeStyleContent(text, el.localName === "risu-style");
+        const decoded = decodeStyleContent(text, el.localName === "risu-style", literalStyles);
         if (decoded.css === undefined) {
             el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback ?? ""));
             continue;
@@ -1955,20 +1959,21 @@ function scopeCss(text: string): string {
 }
 
 /**
- * Decodes an encoded style body when requested, evaluates CBS for the selected chat, then reuses scoped CSS.
+ * Decodes an encoded style body when requested, evaluates CBS for the selected chat unless `literal`, then reuses
+ * scoped CSS. A literal body with CBS stays out of `literalStyleSources`, where a chat row would find it unevaluated.
  * Returns the CSS on its own so the caller can put it into a real <style> element instead of a markup string.
  * On a CBS or CSS error the style is dropped and `fallback` holds the text that takes its place.
  */
 const literalStyleSources = new Map<string, string>();
 let literalStyleBytes = 0;
-function decodeStyleContent(text: string, encoded: boolean): { css?: string; fallback?: string } {
+function decodeStyleContent(text: string, encoded: boolean, literal: boolean): { css?: string; fallback?: string } {
     try {
         const key = `${encoded ? "hex:" : "css:"}${text}`;
         const cached = literalStyleSources.get(key);
         if (cached !== undefined) return { css: scopeCss(cached) };
         if (encoded) text = Buffer.from(text, "hex").toString("utf-8");
         if (text.includes("{{") || text.includes("{#") || /<(?:user|char|bot)>/i.test(text))
-            return { css: scopeCss(risuChatParser(text)) };
+            return { css: scopeCss(literal ? text : risuChatParser(text)) };
         const result = scopeCss(text);
         const bytes = 2 * (key.length + text.length);
         if (bytes <= SCOPED_CSS_MAX_BYTES) {
