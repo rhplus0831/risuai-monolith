@@ -1586,6 +1586,17 @@ describe("recovery drafts", () => {
         expect(target.querySelector('[role="status"]')).toBeNull();
     });
 
+    it.each(["draft", "translate"] as const)("previews a message saved with only %s text", async (box) => {
+        const typed = { input: "Typed first", translate: "", files: [], writerId: "composer", writerVersion: 1 };
+        const saved = { input: "", translate: "", files: ["saved-file"], [box]: "The only text" };
+        expect(await journal.putComposer("c\0k", saved)).toBe("written");
+        const unseen = { moved: () => {} };
+        expect(await journal.putComposer("c\0k", typed, undefined, { unseen })).toBe("written");
+        await drafts.recoveryDrafts.refresh();
+        await render();
+        expect(target.querySelector("li p")?.textContent?.trim()).toBe("The only text");
+    });
+
     it("retires only the displaced send confirmed as a user message on the server", async () => {
         const send = { translate: "", files: [], state: "sending" as const };
         const displaced = [

@@ -833,6 +833,208 @@ describe("durable composers", () => {
         expect(snapshot(reloaded)).toEqual({ input: "", translate: "", files: [] });
     });
 
+    describe("typing before the saved message is back", () => {
+        const saved = { input: "Saved message", translate: "Saved translation", files: ["saved-file"] };
+        /** Shows chat a and waits until `restore` has read the saved row and asks about it, which never answers. */
+        async function openPending(current = composer()) {
+            const asked = vi.fn(() => new Promise<never>(() => {}));
+            current.switchTo(a);
+            void current.restore(a, { landed: asked, inlayExists: asked });
+            for (let turn = 0; turn < 200 && !asked.mock.calls.length; turn++) await vi.advanceTimersByTimeAsync(1);
+            expect(asked).toHaveBeenCalled();
+            return current;
+        }
+        const recovered = () => drive(journal.listDrafts());
+
+        it.each([
+            ["its send", { input: "Saved message", translate: "", files: [], userMessageId: "saved-message" }],
+            ["its attachment", saved],
+        ])("keeps both texts while %s is still being checked", async (_, value) => {
+            const refresh = vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+            await drive(journal.putComposer(a, value));
+            now = T0 + HOUR;
+            const current = await openPending();
+            current.input = "Typed meanwhile";
+            await vi.advanceTimersByTimeAsync(500);
+
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "Typed meanwhile", files: [] });
+            expect(await recovered()).toMatchObject([{ scope: "composer", chatKey: a, createdAt: T0, value }]);
+            expect(current.input).toBe("Typed meanwhile");
+            expect(refresh).toHaveBeenCalledOnce();
+            // Later edits replace this composer's own text only.
+            current.input = "Typed further";
+            await drive(current.flush());
+            expect(await recovered()).toHaveLength(1);
+            expect(refresh).toHaveBeenCalledOnce();
+        });
+
+        it("files text beside a failed send under a new id, so that the landed send cannot take it along", async () => {
+            const value = {
+                ...saved,
+                input: "Edited after the failure",
+                draft: "Sent draft",
+                sent: "draft" as const,
+                userMessageId: "saved-message",
+            };
+            await drive(journal.putComposer(a, value));
+            const current = await openPending();
+            current.input = "Typed meanwhile";
+            await drive(current.flush());
+            const { userMessageId, sent, ...boxes } = value;
+            const [entry] = await recovered();
+            expect(entry).toMatchObject({ scope: "composer", value: boxes });
+            await drive(journal.settleComposerSend(a, userMessageId));
+            expect(await recovered()).toEqual([entry]);
+        });
+
+        it("keeps the saved message while both texts do not fit, and files it once they do", async () => {
+            // The typed text would fit in its place.
+            const long = { ...saved, input: "Saved message ".repeat(100) };
+            await drive(journal.putComposer(a, long));
+            const size = (await drive(row(factory, a)))!.size;
+            const db = await openJournal(factory);
+            const fill = (bytes: number) =>
+                drive(
+                    new Promise<void>((resolve) => {
+                        const tx = db.transaction("entries", "readwrite");
+                        tx.objectStore("entries").put({ format: 99, size: bytes }, "opaque");
+                        tx.oncomplete = () => resolve();
+                    }),
+                );
+            try {
+                await fill(MAX_JOURNAL_TOTAL_BYTES - size);
+                const current = await openPending();
+                current.input = "x";
+                await drive(current.flush());
+                expect(await drive(journal.readComposer(a))).toEqual(long);
+                expect(await recovered()).toEqual([]);
+                await fill(0);
+                await drive(current.flush());
+                expect(await drive(journal.readComposer(a))).toMatchObject({ input: "x" });
+                expect(await recovered()).toMatchObject([{ value: long }]);
+            } finally {
+                db.close();
+            }
+        });
+
+        it("still files the saved message when the screen closes before the typed text is written", async () => {
+            await drive(journal.putComposer(a, saved));
+            const closed = await openPending();
+            const put = vi.spyOn(journal, "putComposer").mockResolvedValue("failed");
+            closed.input = "Typed meanwhile";
+            closed.destroy();
+            put.mockRestore();
+            const next = composer();
+            next.switchTo(a);
+            expect(next.input).toBe("Typed meanwhile");
+            await drive(next.flush());
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "Typed meanwhile" });
+            expect(await recovered()).toMatchObject([{ value: saved }]);
+        });
+
+        it.each(["sent", "cleared"])(
+            "brings the saved message back at the next visit when the typed text was %s",
+            async (end) => {
+                await drive(journal.putComposer(a, saved));
+                const current = await openPending();
+                current.input = "Typed meanwhile";
+                if (end === "sent")
+                    current.beginSend(a, {
+                        snapshot: { ...snapshot(current), draft: "" },
+                        userMessageId: "typed-message",
+                    });
+                current.input = "";
+                await drive(current.flush());
+                if (end === "sent") current.settleSend(a, "typed-message", true);
+                current.switchTo(b);
+                current.switchTo(a);
+                await drive(current.restore(a, checks));
+                expect(snapshot(current)).toEqual(saved);
+                expect(await recovered()).toEqual([]);
+            },
+        );
+
+        it.each(["a closed screen's unsaved text", "a lost page's send", "a send that failed"])(
+            "files what another tab typed before the app itself writes %s",
+            async (source) => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                // Open on the chat beforehand: the page memory of this test would otherwise serve both tabs.
+                const other = composer();
+                other.switchTo(a);
+                let answer!: (landed: boolean) => void;
+                let restoring: Promise<unknown> | undefined;
+                let current = composer();
+                current.switchTo(a);
+                if (source === "a lost page's send") {
+                    const handoff = { ...saved, files: [], state: "sending" as const, userMessageId: "lost-message" };
+                    await drive(journal.putComposerSend(a, handoff));
+                    const asked = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)));
+                    restoring = current.restore(a, { ...checks, landed: asked });
+                    for (let turn = 0; turn < 200 && !asked.mock.calls.length; turn++)
+                        await vi.advanceTimersByTimeAsync(1);
+                } else if (source === "a send that failed") {
+                    current.input = saved.input;
+                    current.beginSend(a, { snapshot: { ...saved, files: [], draft: "" }, userMessageId: "failed" });
+                    current.input = "";
+                } else {
+                    current.input = "Saved mess";
+                    await drive(current.flush());
+                    const put = vi.spyOn(journal, "putComposer").mockResolvedValue("failed");
+                    current.input = saved.input;
+                    current.destroy();
+                    put.mockRestore();
+                }
+                other.input = "Typed in the other tab";
+                await drive(other.flush());
+                if (restoring) {
+                    answer(false);
+                    await drive(restoring);
+                } else if (source === "a send that failed") {
+                    current.settleSend(a, "failed", false);
+                    current.placeSend(a, { input: saved.input, userMessageId: "failed" });
+                } else {
+                    current = composer();
+                    current.switchTo(a);
+                }
+                expect(current.input).toBe(saved.input);
+                await drive(current.flush());
+                expect(await drive(journal.readComposer(a))).toMatchObject({ input: saved.input });
+                expect(await recovered()).toMatchObject([{ value: { input: "Typed in the other tab" } }]);
+            },
+        );
+
+        it("does not file an earlier version of a closed screen's own text", async () => {
+            const closed = composer();
+            closed.switchTo(a);
+            closed.input = "First half";
+            await drive(closed.flush());
+            const put = vi.spyOn(journal, "putComposer").mockResolvedValue("failed");
+            closed.input = "First half, second half";
+            closed.destroy();
+            put.mockRestore();
+            const next = composer();
+            next.switchTo(a);
+            await drive(next.flush());
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "First half, second half" });
+            expect(await recovered()).toEqual([]);
+        });
+
+        it("still replaces a draft it has shown, also another tab's later one, without filing it", async () => {
+            await drive(journal.putComposer(a, saved));
+            const [current, other] = [composer(), composer()];
+            for (const tab of [current, other]) {
+                tab.switchTo(a);
+                await drive(tab.restore(a, checks));
+            }
+            other.input = "Edited in the other tab";
+            await drive(other.flush());
+            current.input = "Edited here later";
+            await drive(current.flush());
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "Edited here later" });
+            expect(await recovered()).toEqual([]);
+        });
+    });
+
     it("drops missing inlays and clears edited drafts without deleting untouched rows", async () => {
         await drive(
             journal.putComposer(a, {
@@ -1048,6 +1250,7 @@ describe("durable composers", () => {
             it.each(["went on with it", "cleared it"])(
                 "keeps what is typed before the stored text was read again when the other window %s",
                 async (action) => {
+                    vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
                     const { value: other } = await closeBesideAnother();
                     other.input = action === "cleared it" ? "" : more;
                     await drive(other.flush());
@@ -1059,6 +1262,8 @@ describe("durable composers", () => {
                     await drive(next.flush());
                     expect(next.input).toBe(`${first} Typed at once.`);
                     expect(await drive(journal.readComposer(a))).toMatchObject({ input: `${first} Typed at once.` });
+                    const drafts = await drive(journal.listDrafts());
+                    expect(drafts).toMatchObject(action === "cleared it" ? [] : [{ value: { input: more } }]);
                 },
             );
 
@@ -1107,6 +1312,31 @@ describe("durable composers", () => {
                     expect(next.input).toBe(first);
                 },
             );
+
+            it("keeps text the other window had written over before the screen closed, and files the other", async () => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                const held = countHolds();
+                const [closed, other] = [composer(), composer()];
+                for (const [window, text] of [
+                    [closed, "Written here"],
+                    [other, "Written there later"],
+                ] as const) {
+                    window.switchTo(a);
+                    window.input = text;
+                    await drive(window.flush());
+                }
+                closed.destroy();
+                await settle();
+                // Only this page has the text now.
+                expect(held()).toBe(1);
+                const next = composer();
+                await open(next, a);
+                await drive(next.flush());
+                expect(next.input).toBe("Written here");
+                expect(await drive(journal.readComposer(a))).toMatchObject({ input: "Written here" });
+                expect(await drive(journal.listDrafts())).toMatchObject([{ value: { input: "Written there later" } }]);
+                expect(held()).toBe(0);
+            });
         });
 
         it("lets the page go once a closed screen's text is stored", async () => {

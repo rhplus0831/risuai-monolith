@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
 
 import { expect, it, vi } from "vitest";
+import { language } from "src/lang";
 import type { DraftJournal } from "src/ts/storage/draftJournal";
 import {
     a,
     drive,
     flushSync,
+    mount,
     mountComposer,
     selectChat,
     setupComposerTests,
+    unmount,
     until,
 } from "./tests/defaultChatScreenHarness";
 
@@ -107,4 +110,40 @@ it.each([
     ui.hide();
     expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: `${left} Written here.` });
     expect(await drive(ui.journal.listDrafts())).toEqual([]);
+});
+
+it("offers the saved message for review when something was typed before it came back", async () => {
+    const ui = await mountComposer();
+    selectChat("c", "b");
+    flushSync();
+    await until(() => ui.input().value === "B from a previous page");
+    const saved = { input: "Saved before the reload", translate: "", files: [], userMessageId: "unconfirmed" };
+    await drive(ui.journal.putComposer(a, saved));
+    const asked = vi
+        .spyOn(await import("src/ts/storage/chatStore.svelte"), "loadChatMessageRows")
+        .mockImplementation(() => new Promise(() => {}));
+    const { recoveryDrafts } = await import("src/ts/storage/recoveryDrafts.svelte");
+    const { default: ReloadNotice } = await import("../Others/ReloadNotice.svelte");
+    const notice = mount(ReloadNotice, { target: ui.target });
+    const button = (label: string) =>
+        [...ui.target.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
+    try {
+        selectChat("c", "a");
+        flushSync();
+        await until(() => asked.mock.calls.length > 0);
+        expect(ui.input().value).toBe("");
+        ui.type("Typed before it was back");
+        await until(() => button(language.recoveryDrafts.review) !== undefined);
+        expect(ui.input().value).toBe("Typed before it was back");
+        ui.click(button(language.recoveryDrafts.review)!);
+        await until(() => button(language.apply)?.disabled === false);
+        expect(ui.target.querySelector('[role="dialog"] li')?.textContent).toContain(saved.input);
+        ui.type("");
+        ui.click(button(language.apply)!);
+        await until(() => !recoveryDrafts.isOpen);
+        expect(ui.input().value).toBe(saved.input);
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject(saved);
+    } finally {
+        await unmount(notice);
+    }
 });

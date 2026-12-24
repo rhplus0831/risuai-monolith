@@ -166,7 +166,10 @@
                     {/if}
                     {#if entry.scope === "composer"}
                         <p class="line-clamp-3 whitespace-pre-wrap">
-                            {(entry.value.sent ? entry.value.draft : entry.value.input) || entry.value.files.join(", ")}
+                            {(entry.value.sent ? entry.value.draft : entry.value.input) ||
+                                entry.value.draft ||
+                                entry.value.translate ||
+                                entry.value.files.join(", ")}
                         </p>
                     {/if}
                     <time class="text-xs text-textcolor2" datetime={new Date(entry.createdAt).toISOString()}

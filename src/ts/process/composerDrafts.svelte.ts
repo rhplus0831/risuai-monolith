@@ -60,12 +60,15 @@ import {
  * - Active send ids are module-level (`sending`) and outlive the screen, so a remount never restores a
  *   send still running. The journal omits hand-offs still owned by other live tabs.
  * - `restore` applies a journal read only to the same still-empty, unchanged composer; a draft typed
- *   during a send wins over the hand-off. Text a closed screen left is shown already: only its row and the
- *   checks are left to do. The caller's `RestoreChecks` decide the rest: a landed send is
- *   dropped, an unknown load outcome keeps the draft and its message id, a missing inlay is dropped and a
- *   failed lookup keeps it, and dropping an attachment drops both ids and the sent-box marker. It returns
- *   the sent text and, for a draft send, the whole composer for recovery. It returns a request id only when
- *   the row's `requestEpoch` is the current epoch; another epoch keeps the text and message id.
+ *   during a send wins over the hand-off. Text typed before the stored draft was shown does not replace
+ *   it either: its first write moves that draft to a recovery draft, and the notice offers it. So does
+ *   the app's own write (a failed send put back, a closed screen's text) to what another tab typed
+ *   meanwhile. Text a closed screen left is shown already: only its row and the checks are left to do.
+ *   The caller's `RestoreChecks` decide the rest: a landed send is dropped, an unknown load outcome keeps
+ *   the draft and its message id, a missing inlay is dropped and a failed lookup keeps it, and dropping
+ *   an attachment drops both ids and the sent-box marker. It returns the sent text and, for a draft send,
+ *   the whole composer for recovery. It returns a request id only when the row's `requestEpoch` is the
+ *   current epoch; another epoch keeps the text and message id.
  * - A module-level `onChatRemoved` subscription clears the chat's journal rows and page memory even
  *   without a mounted screen, invalidates pending restores and writes, and fences late `at(key)` callbacks
  *   until the key is shown again.
@@ -229,6 +232,11 @@ export function releaseRecoveredSend({ chatKey, value }: ComposerRecovery) {
     finishSendHold(chatKey, value.userMessageId);
 }
 
+/** Lists a message that moved to the recovery drafts, which raises their notice. */
+function noticeRecovery() {
+    void import("../storage/recoveryDrafts.svelte").then(({ recoveryDrafts }) => recoveryDrafts.refresh());
+}
+
 /** Explicit recovery writes through the mounted composer, rechecking the destination at placement. */
 export async function restoreComposerDraft(entry: ComposerRecovery): Promise<boolean> {
     for (const composer of composers) {
@@ -260,6 +268,9 @@ export function createComposer({
     const writerVersions = new Map<string, number>();
     // Chats whose restored text the user has not edited: rewriting its row must not count as an edit.
     const untouched = new Set<string>();
+    // Chats whose row may hold a draft not shown here: one `restore` still checks, or another tab's written
+    // since the text that the app itself writes now. The next write must not replace it.
+    const unshown = new Set<string>();
     // Text taken over from a closed screen, until `restore` has checked its row and send.
     const reclaimed = new Map<string, KeptDraft>();
     let writerId = uuidv4();
@@ -401,13 +412,15 @@ export function createComposer({
     async function persist(key: string, value: ComposerValue, edit: number, takeOver?: string) {
         if (!journal) return;
         const stamped = { ...value, ...stamp(key) };
+        const unseen = unshown.has(key) ? { observed: observed.get(key), moved: noticeRecovery } : undefined;
         // Remember before awaiting: a clear/send queued behind this write must consume its version.
         remember(key, stamped);
         const expected = observed.get(key);
         dirty.add(key);
         updateUnloadHold();
         lastWritten.delete(key);
-        const outcome = await journal.putComposer(key, stamped, takeOver, { keepAge: untouched.has(key) });
+        const outcome = await journal.putComposer(key, stamped, takeOver, { keepAge: untouched.has(key), unseen });
+        if (outcome === "written") unshown.delete(key);
         if (outcome === "written" && takeOver !== undefined) finishSendHold(key, takeOver);
         if (outcome === "written" && version(key) === edit && observed.get(key) === expected && !removed(key)) {
             lastWritten.set(key, contentText(value));
@@ -426,6 +439,7 @@ export function createComposer({
         if (left.untouched) untouched.add(key);
         adoptSend(key, left.value);
         reclaimed.set(key, left);
+        unshown.add(key);
         if (!left.saved) {
             dirty.add(key);
             updateUnloadHold();
@@ -564,11 +578,7 @@ export function createComposer({
                             false
                         );
                     },
-                    notify: () => {
-                        void import("../storage/recoveryDrafts.svelte").then(({ recoveryDrafts }) =>
-                            recoveryDrafts.refresh(),
-                        );
-                    },
+                    notify: noticeRecovery,
                     released: (id) => finishSendHold(key, id),
                 },
                 observed.get(key),
@@ -613,6 +623,8 @@ export function createComposer({
         if (send.composer) Object.assign(at(key), snapshot(send.composer));
         else at(key).input = send.input;
         dirty.add(key);
+        // What another window has typed in this chat since must not give way to the returning text.
+        unshown.add(key);
         // The editable draft now owns these bytes and its hold, even if the journal is unavailable.
         updateUnloadHold();
         finishSendHold(key, send.userMessageId);
@@ -644,23 +656,30 @@ export function createComposer({
         if (left?.stored) {
             const row = await journal.recheckComposer(key, left.stored);
             if (!current()) return;
-            if (row !== "same" && row !== undefined) {
+            if (row === "same") unshown.delete(key);
+            else if (row !== undefined) {
                 taken = row === "gone" ? undefined : row;
                 replaceTaken(key, taken);
             }
         }
+        if (!taken) unshown.add(key);
         const draft = taken ? null : await journal.readComposer(key);
         if (!current()) return;
         // A draft typed during a send comes first; the send's hand-off waits for an empty composer.
         const handoff = taken || draft ? null : await journal.readComposerSend(key);
         const value = taken ?? draft ?? handoff;
-        if (!current() || !value) return;
+        if (!current()) return;
+        if (!value) {
+            unshown.delete(key);
+            return;
+        }
         if (value.state === "sending" && sending.get(key)?.has(value.userMessageId!)) return;
         let sharedId = false;
         if (value.userMessageId !== undefined) {
             const landed = await checks.landed(value.userMessageId);
             if (!current()) return;
             if (landed) {
+                unshown.delete(key);
                 if (taken) {
                     const [chaId, chatId] = key.split("\u0000");
                     clearRetry?.({ chaId, chatId });
@@ -695,7 +714,10 @@ export function createComposer({
             untouched.add(key);
             textChanged(key);
         }
-        if (draft) remember(key, draft);
+        if (draft) {
+            remember(key, draft);
+            unshown.delete(key);
+        }
         if (handoff) {
             // The restored draft replaces the hand-off at once, so neither an edit nor clearing the
             // composer can bring the send's text back later. A dropped attachment drops both ids.
@@ -733,6 +755,7 @@ export function createComposer({
         textChanged(key);
         if (!value) return;
         remember(key, value);
+        unshown.delete(key);
         adoptSend(key, value);
     }
 
@@ -761,6 +784,7 @@ export function createComposer({
             lastWritten.delete(candidate);
             observed.delete(candidate);
             untouched.delete(candidate);
+            unshown.delete(candidate);
             reclaimed.delete(candidate);
             reopened.delete(candidate);
         }

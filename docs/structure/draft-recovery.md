@@ -55,6 +55,9 @@
   same transaction, preserving its expiry. The chat and message id identify it. Without storage it stays on the page.
   `settleSend` reaches displaced rows too. Success removes the hand-off and recovery row, while failure updates matching
   request identities and releases ownership even if the request id stays the same.
+- Text typed before `restore` has shown the stored draft moves that draft to a recovery draft too (`putComposer` with
+  `unseen`), and the notice offers it. The app's own writes (a failed send put back, a closed screen's text) do the same
+  to another tab's newer draft. Otherwise the later write of two open tabs wins.
 - `putComposer` with `takeOver` clears the page's own copies of that hand-off (`handoffs`, a displaced one in
   `memoryDrafts`) only after the draft was written. A skipped, failed or stale write leaves them as the send's remaining
   copy. Without a journal (`off`) only the hand-off the call found is dropped.
