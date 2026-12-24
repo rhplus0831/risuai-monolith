@@ -755,7 +755,7 @@ describe("meta list ids", () => {
         const base = seed(store).chat;
         const refuse = (op: Record<string, unknown>, error: string) =>
             rejects(() => change(store, base, op), `chats[0].ops[0]: ${error}`);
-        const shape = "meta.listAdd and meta.listRemove take ids for bookmarks";
+        const shape = "meta.listAdd and meta.listRemove take ids for bookmarks, modules";
         refuse({ listAdd: { suggestMessages: ["a"] } }, shape);
         refuse({ listAdd: ["a"] }, shape);
         refuse({ listRemove: { bookmarks: [1] } }, shape);

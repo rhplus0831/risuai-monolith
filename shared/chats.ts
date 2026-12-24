@@ -36,7 +36,7 @@ export const CHAT_META_MERGE_KEYS = [
 ];
 
 /** The chat fields that are lists of ids: a `meta` op adds and removes single ids (`listAdd`, `listRemove`). */
-export const CHAT_META_LIST_KEYS = ["bookmarks"];
+export const CHAT_META_LIST_KEYS = ["bookmarks", "modules"];
 
 /**
  * A list field without the removed ids and with the added ones it lacks at its end. An id in both ends up in

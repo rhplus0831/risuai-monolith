@@ -141,10 +141,11 @@ it.each([
 });
 
 it.each([
-    { state: "all on", chat: ["other", "global", "alpha", "beta"], expected: ["other", "global"] },
-    { state: "some on", chat: ["other", "alpha"], expected: ["other", "alpha", "beta"] },
-    { state: "none on", chat: ["other"], expected: ["other", "alpha", "beta"] },
-])("switches a folder for a chat with $state, leaving globally enabled members out", ({ chat, expected }) => {
+    { state: "all on", chat: ["other", "global", "alpha", "beta"], added: [], removed: ["alpha", "beta"] },
+    { state: "some on", chat: ["other", "alpha"], added: ["beta"], removed: [] },
+    { state: "none on", chat: ["other"], added: ["alpha", "beta"], removed: [] },
+])("names the ids a folder switches for a chat with $state, leaving globally enabled members out", (row) => {
     const members = Object.freeze(["global", "alpha", "beta"]);
-    expect(switchAllForChat(members, Object.freeze(["global"]), Object.freeze(chat))).toEqual(expected);
+    const { added, removed } = row;
+    expect(switchAllForChat(members, Object.freeze(["global"]), Object.freeze(row.chat))).toEqual({ added, removed });
 });

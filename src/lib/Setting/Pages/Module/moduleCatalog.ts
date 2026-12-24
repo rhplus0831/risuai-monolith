@@ -164,20 +164,17 @@ export function allTargetsInChat(
 }
 
 /**
- * The folder's chat switch: when every target is in the chat's `modules`, the list without them; otherwise the list
- * with the missing targets appended. A new list, for one `setCurrentChatMeta({ modules })`.
+ * The folder's chat switch, as the ids it adds to or removes from the chat's `modules` (`patchChatList`): every
+ * target when all are in the list, otherwise the missing ones.
  */
 export function switchAllForChat(
     memberIds: readonly string[],
     enabledModules: readonly string[],
     chatModules: readonly string[],
-): string[] {
+): { added: string[]; removed: string[] } {
     const targets = chatSwitchTargets(memberIds, enabledModules);
-    if (targets.every((id) => chatModules.includes(id))) {
-        const removed = new Set(targets);
-        return chatModules.filter((id) => !removed.has(id));
-    }
-    return [...chatModules, ...targets.filter((id) => !chatModules.includes(id))];
+    const added = targets.filter((id) => !chatModules.includes(id));
+    return { added, removed: added.length > 0 ? [] : targets };
 }
 
 /** The chat menu's "on / total" of a folder: on is globally enabled or in the chat's `modules`. */

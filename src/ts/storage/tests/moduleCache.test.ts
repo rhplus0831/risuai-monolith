@@ -501,6 +501,45 @@ describe("module reloads", () => {
         }
     });
 
+    it.each([
+        { click: "off", state: "on", held: ["a"], elsewhere: ["a", "b"], expected: ["a", "b", "off"] },
+        { click: "off", state: "off", held: ["a", "off"], elsewhere: ["a", "off", "b"], expected: ["a", "b"] },
+        // The other device switched `a` off meanwhile. The folder switch does not need to turn it on.
+        { click: "Options", state: "on", held: ["a"], elsewhere: ["b"], expected: ["b", "off"] },
+        { click: "Options", state: "off", held: ["a", "off"], elsewhere: ["a", "off", "b"], expected: ["b"] },
+    ])("keeps the modules another device switched for the chat when $click is switched $state here", async (row) => {
+        const { chat, collectionStore: c, fake, settings, flushSync, mount, sync, unmount } = await boot();
+        c.setEnabledModules([]);
+        settings.moduleFolders = [{ id: "options", name: "Options", data: ["a", "off"] }];
+        chat.setChatMeta(refK, { modules: row.held });
+        await sync.flushResources();
+        // Not received here yet.
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [{ op: "meta", set: { modules: row.elsewhere } }],
+            },
+        ]);
+
+        const Menu = (await import("../../../lib/Setting/Pages/Module/ModuleChatMenu.svelte")).default;
+        const target = document.createElement("div");
+        document.body.append(target);
+        const component = mount(Menu, { target });
+        try {
+            flushSync();
+            const label = [...target.querySelectorAll("span")].find((span) => span.textContent === row.click)!;
+            const button = label.closest("div")!.querySelector<HTMLElement>("button:has(.lucide-circle-check)")!;
+            button.click();
+            await sync.flushResources();
+            expect(fake.chat("c", "k")!.data.modules).toEqual(row.expected);
+        } finally {
+            await unmount(component);
+            target.remove();
+        }
+    });
+
     it("shows the folder's enabled and total counts in the module picker without a bulk switch", async () => {
         const { chat, collectionStore: c, settings, flushSync, mount, unmount } = await boot();
         c.setEnabledModules(["a"]);

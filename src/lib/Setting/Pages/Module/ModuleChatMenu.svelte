@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { selectedChat } from "src/ts/storage/chatStore.svelte";
+    import { currentChatRef, patchChatList, selectedChat } from "src/ts/storage/chatStore.svelte";
     import { effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { CircleCheckIcon, Waypoints, XIcon } from "@lucide/svelte";
@@ -20,7 +20,6 @@
         switchAllGlobally,
     } from "./moduleCatalog";
 
-    import { setCurrentChatMeta } from "src/ts/storage/chatEdits";
     import { SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
     import { checkPersonaBinded } from "src/ts/util";
     import { personaLinksModule, personaModuleIdSet } from "../../../../../shared/personas.ts";
@@ -81,7 +80,14 @@
         }
         const enabled = settings.enabledModules ?? [];
         if (chatSwitchTargets(memberIds, enabled).length === 0) return;
-        setCurrentChatMeta({ modules: switchAllForChat(memberIds, enabled, currentChat.modules ?? []) });
+        const { added, removed } = switchAllForChat(memberIds, enabled, currentChat.modules ?? []);
+        switchForChat(added, removed);
+    }
+
+    /** Sends only the switched ids, so the modules another device switched meanwhile stay as they are. */
+    function switchForChat(added: string[], removed: string[]) {
+        const ref = currentChatRef();
+        if (ref) patchChatList(ref, "modules", added, removed);
     }
 </script>
 
@@ -157,12 +163,8 @@
                                             // The selected chat is loading.
                                             return;
                                         }
-                                        const chatModules = [...(currentChat.modules ?? [])];
-                                        setCurrentChatMeta({
-                                            modules: chatModules.includes(rmodule.id)
-                                                ? chatModules.filter((id) => id !== rmodule.id)
-                                                : [...chatModules, rmodule.id],
-                                        });
+                                        if (currentChat.modules?.includes(rmodule.id)) switchForChat([], [rmodule.id]);
+                                        else switchForChat([rmodule.id], []);
                                     }}
                                     oncontextmenu={(e) => {
                                         e.preventDefault();

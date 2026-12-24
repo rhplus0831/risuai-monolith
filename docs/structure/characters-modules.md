@@ -218,9 +218,10 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
   row's `recordValueIdentity` to `removeModule`. `moveModule` rechecks both module and folder from `folderChoices`
   before `moveItemToFolder`. Duplicate ids move together.
 - Folder switches include members hidden by search. `ModuleChatMenu` counts members enabled globally or in the chat in
-  both toggle and Apply modes. A folder toggle skips global ids and calls `setCurrentChatMeta` once. Disabling removes
-  all occurrences in the edited list. Right-click toggles one character module only on the head. Pinned chats retain
-  chat switches and show their snapshot's modules in violet once loaded.
+  both toggle and Apply modes. A chat toggle sends only the switched ids (`patchChatList`). A folder toggle skips global
+  ids and sends the rest at once. Disabling removes all occurrences in the edited list. Right-click toggles one
+  character module only on the head. Pinned chats retain chat switches and show their snapshot's modules in violet once
+  loaded.
 
 ### Asset picker writes
 
