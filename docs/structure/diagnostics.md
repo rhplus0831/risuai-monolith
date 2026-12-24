@@ -286,9 +286,9 @@ provider exchanges.
 - `shared/logRedaction.ts` names the masked headers (`SECRET_HEADERS`) and query parameters (`SECRET_QUERY_FIELDS`, and
   any name containing a word of `SECRET_QUERY_NAME`) and removes URL userinfo. Server capture and support copies use
   these rules through `server/src/llm/redact.ts`. Tab request logs reuse the shared helpers.
-- A file that leaves the app does not mask addresses by name, since a key can have any name. The settings report
-  (`buildSettingsReport`) and the RisuAI-compatible export without keys cut them with `shortenAddress` and
-  `shortenMcpAddress` in the same module.
+- A file that leaves the app does not mask addresses by name, since a key can have any name. The RisuAI-compatible
+  export without keys cuts them with `shortenAddress` and `shortenMcpAddress` in the same module. The settings report
+  (`buildSettingsReport`) has none.
 - Add a new credential name to those lists and to `src/ts/diagnostics/consoleOutput.ts`. Console and browser log text
   gets the shared URL masking, but JSON fields in that text match only the module's own `SECRET_PATTERNS`. The names of
   object fields and string-keyed `Map` entries match only `isSecretKey` (`SECRET_HEADERS` plus its own names). A new

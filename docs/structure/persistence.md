@@ -327,10 +327,9 @@ The browser keeps both rebuildable caches and original device data. Server snaps
   ids; the `.risup`, `.risutl`, and HypaV3 JSON exports carry none.
 - Keep credentials out of presets, profiles and their exports. Profiles reference named keys by id. Server normalizers
   strip legacy keys and `downloadPreset` exports only listed fields. See [credentials](llm-credentials.md#credentials).
-- `exportAsDataset` does no redaction. `buildSettingsReport` omits approved CSS import hosts, request header overrides,
-  `NAIImgConfig`, `characterFavorites`, and `globalscript`, and shortens retained top-level endpoints
-  (`shortenAddress`). Review `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts` for new free text, person or
-  service identifiers.
+- `exportAsDataset` does no redaction. `buildSettingsReport` in `src/ts/storage/snapshots.svelte.ts` makes a file for
+  other people, so it carries only the settings it names: numbers and switches (`REPORT_NUMBERS`), and ids of built-in
+  choices and model ids (`REPORT_CHOICES`). Text and addresses a person types stay out.
 - Preserve one-way migration of upstream `.bin` backups (`database.risudat`, cold records and assets) and old metatron
   backups holding `database.risudat`. `server/src/data/upstream/risuSave.ts` accepts legacy MessagePack and
   self-contained block saves. It refuses live block saves with external data.
@@ -349,8 +348,8 @@ The browser keeps both rebuildable caches and original device data. Server snaps
      model profile field also goes into `ModelProfile` and `MODEL_PROFILE_FIELDS`; `Database` keeps its root mirror.
   4. A field upstream lacks goes into `METATRON_ONLY_SETTINGS`
      ([upstream export](backup-sync-hub.md#upstream-database-export)), and a profile field also into
-     `ROOT_ONLY_PROFILE_FIELDS`, so no exported preset copies it. Review `REPORT_REMOVED_KEYS` (see
-     [Invariants](#invariants)).
+     `ROOT_ONLY_PROFILE_FIELDS`, so no exported preset copies it. The settings report leaves the field out until it is
+     in one of its lists (see [Invariants](#invariants)).
   5. Verify: a fresh server shows the default, the value survives a reload, and an idle reload writes nothing.
 - Add a collection with its own resource: see [Invariants](#invariants) and steps 4 and 5 above. Verify a save, a
   reload, a two-tab conflict, and a backup round trip.

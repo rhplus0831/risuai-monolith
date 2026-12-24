@@ -5,13 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // (every root name as an own key, `undefined` kept, no `proxyKey` since the model profiles removed
 // it, the three selection indexes), `buildDatabaseSubset` (the plugin `getDatabase`: the 23 allowed
 // keys, the characters with their chats, the persona index, a hook's preset for the preset keys, an
-// own `__proto__` storage key kept as data), `buildSettingsReport` (the bug-report export: the
-// removal list the component carried before the aggregate was removed, every secret section field,
-// and every key named like a credential, with `meta`), and `buildBackupInventory` (chat-free
-// character asset fields and the five settings). The model fields of the fixture live in the model
-// presets' main profiles. The oracle for the report is the removed component's own filter, written
-// out here, applied to the root snapshot; the builders are checked to be detached (a write into a
-// result changes and queues nothing) and untracked (a read inside a `$derived` repairs a stale
+// own `__proto__` storage key kept as data), `buildSettingsReport` (the bug-report export: listed
+// numbers, switches, built-in choices and model ids, with `meta`), and `buildBackupInventory`
+// (chat-free character asset fields and the five settings). The model fields of the fixture live in
+// the model presets' main profiles. The report is checked with a marker written into every settings
+// field: only the choices listed here may carry it. The builders are checked to be detached (a write
+// into a result changes and queues nothing) and untracked (a read inside a `$derived` repairs a stale
 // selection without throwing).
 
 const held = vi.hoisted(() => ({
@@ -49,6 +48,7 @@ import {
     SETTINGS_ROOT_KEYS,
     selectedPresetIndex,
     settings,
+    writeSettingsRoot,
 } from "../settingsViews.svelte";
 import { buildBackupInventory, buildDatabaseSubset, buildSettingsReport, rootSnapshot } from "../snapshots.svelte";
 import { evaluateInDerived } from "./derivedProbe.svelte";
@@ -83,84 +83,68 @@ const ALLOWED_DB_KEYS = [
     "characterOrder",
 ] as const;
 
-/** The component's removal list from before the aggregate went (`SettingsExportButtons.svelte`), verbatim. */
-const COMPONENT_REMOVED_KEYS = [
-    "characters",
-    "irisDialogue",
-    "googleSearchCredentials",
-    "pluginCustomStorage",
-    "loreBook",
-    "plugins",
-    "personas",
-    "username",
-    "userIcon",
-    "userNote",
-    "modules",
-    "enabledModules",
-    "botPresets",
-    // The model presets go with the prompt presets, and the model profiles with them, as they hold
-    // URLs.
-    "modelPresets",
-    "modelProfiles",
-    "characterOrder",
-    "webUiUrl",
-    "characterOrder",
-    "hordeConfig",
-    "novelai",
-    "koboldURL",
-    "ooba",
-    "ainconfig",
-    "personaPrompt",
-    "promptTemplate",
-    "deeplOptions",
-    "google",
-    "customPromptTemplateToggle",
-    "globalChatVariables",
-    "comfyConfig",
-    "comfyUiUrl",
-    "translatorPrompt",
-    "translatorPresets",
-    "translatorPresetId",
-    "customModels",
-    "credentials",
-    "mcpURLs",
-    "authRefreshes",
+/** The settings the bug report may carry as text: ids of built-in choices and model ids. */
+const REPORTED_CHOICES = [
+    "language",
+    "theme",
+    "textTheme",
+    "colorSchemeName",
+    "heightMode",
+    "font",
+    "promptDiffPrefs",
+    "newMessageButtonStyle",
+    "streamingDisplayOptimizationMode",
+    "newChatBinding",
+    "keepSessionAlive",
+    "contextMeterTurnUnit",
+    "progressIndicatorPosition",
+    "chatNavStyle",
+    "nanogptSubscriptionState",
+    "gptVisionQuality",
+    "ollamaThinkingMode",
+    "vertexRegion",
+    "banCharacterset",
+    "translator",
+    "translatorType",
+    "translatorInputLanguage",
+    "llmTranslationTarget",
+    "emotionProcesser",
+    "sdProvider",
+    "NAIImgModel",
+    "dallEQuality",
+    "stabilityModel",
+    "stabllityStyle",
+    "falModel",
+    "ImagenModel",
+    "ImagenImageSize",
+    "ImagenAspectRatio",
+    "ImagenPersonGeneration",
+    "formatingOrder",
+    "groupOtherBotRole",
+    "thinkingType",
+    "deepseekThinkingType",
+    "adaptiveThinkingEffort",
+    "deepseekReasoningEffort",
+    "aiModel",
+    "subModel",
+    "seperateModels",
+    "currentPluginProvider",
+    "openrouterRequestModel",
+    "openrouterProvider",
+    "systemRoleReplacement",
+    "instructChatTemplate",
+    "modelTools",
+    "nanogptRequestModel",
+    "nanogptRequestModelName",
+    "nanogptProvider",
+    "ollamaModel",
+    "ollamaModelName",
+    "ollamaModelSource",
+    "ollamaInputMode",
+    "ollamaCloudModel",
+    "ollamaCloudModelName",
+    "customTokenizer",
 ];
-
-/**
- * Removed later: the saved toggle presets, the input hooks' prompts, the request interception rules, and folder names
- * hold free user text like `globalChatVariables` and `customPromptTemplateToggle`, and the
- * blocked Realm creators are third-party ids and names. Approved CSS imports identify external hosts.
- * Image generation inputs, favorite character ids and global regex scripts also hold private data.
- */
-const LATER_REMOVED_KEYS = [
-    "togglePresets",
-    "inputHooks",
-    "requestInterceptions",
-    "moduleFolders",
-    "personaFolders",
-    "presetFolders",
-    "modelPresetFolders",
-    "pluginFolders",
-    "blockedRealmCreators",
-    "allowedCssImportHosts",
-    "NAIImgConfig",
-    "characterFavorites",
-    "globalscript",
-];
-
-/** The report's filter: the component's removal list, the later removals, and whether `key` is dropped. */
-function componentDropped(key: string): boolean {
-    return (
-        COMPONENT_REMOVED_KEYS.includes(key) ||
-        LATER_REMOVED_KEYS.includes(key) ||
-        (SECTION_FIELDS.llmSecrets as readonly string[]).includes(key) ||
-        (SECTION_FIELDS.secrets as readonly string[]).includes(key) ||
-        key.toLowerCase().includes("key") ||
-        key.toLowerCase().includes("proxy") ||
-        key.toLowerCase().includes("hypa")
-    );
-}
 
 const chat = (id: string) => ({ id, name: id, message: [{ chatId: `${id}-m1`, role: "user", data: "hi" }] });
 
@@ -437,19 +421,82 @@ describe("buildDatabaseSubset (the plugin getDatabase)", () => {
 });
 
 describe("buildSettingsReport", () => {
-    it("removes header overrides and endpoint credentials from the bug report", () => {
+    it.each([
+        ["text", "PRIVATE-MARKER"],
+        ["nested text", ["PRIVATE-MARKER", { typed: "PRIVATE-MARKER", amount: 1 }]],
+    ])("carries %s only of listed choices and model ids, so a new field stays out", (_form, typed) => {
+        const name = "PRIVATE-MARKER";
+        installFlatDatabaseWithChats({
+            botPresets: [{ id: "a", name }],
+            // The model roots are read from the slots, not written.
+            modelPresets: [
+                {
+                    ...normalizeModelPresets([
+                        { id: "a", mainSlot: { profileId: "pa" }, subSlot: { profileId: "pa" } },
+                    ])[0],
+                    name,
+                    auxSlots: { memory: { profileId: "pa" } },
+                },
+            ],
+            modelProfiles: normalizeModelProfiles([{ id: "pa", name, modelId: "PRIVATE-MARKER" }]),
+            personas: [{ id: "p1", name, icon: name, personaPrompt: name, note: name }],
+        });
+        const planted = SETTINGS_ROOT_KEYS.filter(
+            (key) =>
+                !["botPresets", "modelPresets", "modelProfiles", "personas"].includes(key) &&
+                !["aiModel", "subModel", "seperateModels", "seperateModelsForAxModels"].includes(key) &&
+                // Their own test below plants keys in the form these records accept.
+                !(SECTION_FIELDS.llmSecrets as readonly string[]).includes(key) &&
+                !(SECTION_FIELDS.secrets as readonly string[]).includes(key),
+        );
+        for (const key of planted) writeSettingsRoot(key, typed);
+
+        const report = buildSettingsReport();
+        const carried = Object.keys(report).filter((key) => JSON.stringify(report[key] ?? null).includes(name));
+        expect(carried.sort()).toEqual([...REPORTED_CHOICES].sort());
+    });
+
+    it("keeps numbers, switches, choices and model ids, and drops the text between them", () => {
+        const promptSettings = { assistantPrefill: "typed prefill", sendName: true, maxThoughtTagDepth: -1 };
+        installFlatDatabaseWithChats({
+            ...fixture(),
+            botPresets: [{ id: "a", name: "A", temperature: 40, promptSettings }],
+            useStreaming: false,
+            translator: "ko",
+            sdConfig: { width: 512, sampler_name: "typed sampler" },
+        });
+        const report = buildSettingsReport();
+        expect(report).toMatchObject({
+            theme: "dark",
+            translator: "ko",
+            useStreaming: false,
+            temperature: 40,
+            aiModel: "model-a",
+            maxContext: 1234,
+            botPresetsId: 0,
+            selectedPersona: 0,
+            loreBookPage: 0,
+            meta: { isNodeServer: true, protocol: location.protocol },
+        });
+        expect(report.promptSettings).toEqual({ sendName: true, maxThoughtTagDepth: -1 });
+        expect(report.sdConfig).toEqual({ width: 512 });
+    });
+
+    it("leaves typed request parameters and addresses out of the bug report", () => {
         const additionalParams = [
             ["Header::X-Custom", "private header"],
             ["temperature", "0.8"],
         ] satisfies [string, string][];
         const voicevoxUrl = "https://user:pass@voice.test/api?%74oken=private&speaker=1";
-        installFlatDatabaseWithChats({ ...fixture(), additionalParams, voicevoxUrl });
+        const falLora = "https://user:pass@files.test/file?type=Model&token=private";
+        installFlatDatabaseWithChats({ ...fixture(), additionalParams, voicevoxUrl, falLora });
 
-        expect(buildSettingsReport()).toMatchObject({
-            additionalParams: [["temperature", "0.8"]],
-            voicevoxUrl: "https://voice.test/api",
-        });
-        expect(rootSnapshot()).toMatchObject({ additionalParams, voicevoxUrl });
+        const report = buildSettingsReport();
+        for (const key of ["additionalParams", "voicevoxUrl", "falLora"]) {
+            expect(Object.hasOwn(report, key), key).toBe(false);
+        }
+        expect(JSON.stringify(report)).not.toMatch(/private|user:pass|\.test/);
+        expect(rootSnapshot()).toMatchObject({ additionalParams, voicevoxUrl, falLora });
     });
 
     it("carries no part of a custom API address that can hold a key", () => {
@@ -574,47 +621,6 @@ describe("buildSettingsReport", () => {
         for (const [key, value] of Object.entries(privateSettings)) {
             expect(root[key], key).toEqual(value);
             expect(Object.hasOwn(report, key), key).toBe(false);
-        }
-    });
-
-    it("is the root snapshot without the component's removal list, the secret section fields, and every key named like a credential, plus meta", () => {
-        boot();
-        const root = rootSnapshot();
-        const report = buildSettingsReport();
-        const expected = Object.keys(root).filter((key) => !componentDropped(key));
-        expect(
-            Object.keys(report)
-                .filter((key) => key !== "meta")
-                .sort(),
-        ).toEqual(expected.sort());
-        for (const key of expected) {
-            expect(report[key], key).toEqual(root[key]);
-        }
-        expect(report.meta).toEqual({ isNodeServer: true, protocol: location.protocol });
-        // The removal list is not empty by accident: the fixture holds values on both sides of it.
-        expect(expected).toEqual(expect.arrayContaining(["theme", "textTheme", "temperature", "didFirstSetup"]));
-        expect(expected).toEqual(expect.arrayContaining(["botPresetsId", "selectedPersona", "loreBookPage"]));
-        for (const dropped of [
-            "characters",
-            "personas",
-            "username",
-            "userIcon",
-            "personaPrompt",
-            "botPresets",
-            "pluginCustomStorage",
-            "characterOrder",
-            "promptTemplate",
-            "proxyKey",
-            "openAIKey",
-            "claudeAPIKey",
-            "hypaV3",
-            "togglePresets",
-            "inputHooks",
-            "moduleFolders",
-            "personaFolders",
-            "allowedCssImportHosts",
-        ]) {
-            expect(Object.hasOwn(report, dropped), dropped).toBe(false);
         }
     });
 

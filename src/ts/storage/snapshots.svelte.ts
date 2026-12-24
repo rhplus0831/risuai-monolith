@@ -1,8 +1,6 @@
 import { untrack } from "svelte";
 import type { character, Chat, Database, groupChat } from "../../../shared/database.ts";
-import { isAdditionalHeaderParam, shortenAddress } from "../../../shared/logRedaction.ts";
 import { plainClone } from "../../../shared/presets.ts";
-import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import { characterList, type AnyClientCharacter } from "./characterStore.svelte";
@@ -15,6 +13,7 @@ import {
     readSettingsRoot,
     type PresetScope,
     SETTINGS_ROOT_KEYS,
+    type SettingsRootKey,
     settings,
     selectedLoreBookPage,
     selectedPersonaIndex,
@@ -152,89 +151,298 @@ export function buildDatabaseSubset(
     });
 }
 
-/** The keys the settings report leaves out, besides the secret fields and the credential-like names. */
-const REPORT_REMOVED_KEYS: ReadonlySet<string> = new Set([
-    "characters",
-    "allowedCssImportHosts",
-    "blockedRealmCreators",
-    "irisDialogue",
-    "googleSearchCredentials",
-    "pluginCustomStorage",
-    "loreBook",
-    "globalscript",
-    "plugins",
-    "personas",
-    "username",
-    "userIcon",
-    "userNote",
-    "modules",
-    "enabledModules",
-    "botPresets",
-    "modelPresets",
-    "modelProfiles",
-    "characterOrder",
-    "characterFavorites",
-    "webUiUrl",
-    "hordeConfig",
-    "novelai",
-    "koboldURL",
-    "ooba",
-    "ainconfig",
-    "personaPrompt",
-    "promptTemplate",
-    "deeplOptions",
-    "google",
-    "customPromptTemplateToggle",
-    "globalChatVariables",
-    "togglePresets",
-    "comfyConfig",
-    "comfyUiUrl",
-    "NAIImgConfig",
-    "translatorPrompt",
-    "translatorPresets",
-    "translatorPresetId",
-    "customModels",
-    "inputHooks",
-    "moduleFolders",
-    "personaFolders",
-    "presetFolders",
-    "modelPresetFolders",
-    "pluginFolders",
-    "requestInterceptions",
-    "credentials",
-    "mcpURLs",
-    "authRefreshes",
-]);
+/**
+ * The settings report carries only the settings that these two lists name, so a new one stays out until
+ * somebody adds it. Here: numbers and switches, alone or in a group of options. Text in a group is left out.
+ */
+const REPORT_NUMBERS = [
+    // Requests.
+    "loreBookToken",
+    "requestRetrys",
+    "useStreaming",
+    "halfStreaming",
+    "usePlainFetch",
+    "openrouterMiddleOut",
+    "openrouterFallback",
+    "nanogptUseSubscriptionEndpoint",
+    "autofillRequestUrl",
+    "generationSeed",
+    "newOAIHandle",
+    "chainOfThought",
+    "genTime",
+    "applyAdditionalParamsToAll",
+    "autoContinueChat",
+    "autoContinueMinTokens",
+    "removeIncompleteResponse",
+    "useTokenizerCaching",
+    "googleClaudeTokenizing",
+    "inlayErrorResponse",
+    "antiServerOverloads",
+    "automaticCachePoint",
+    "claudeRetrivalCaching",
+    "claudeBatching",
+    "claude1HourCaching",
+    "openAIFlexProcessing",
+    "rememberToolUsage",
+    "simplifiedToolUse",
+    "streamGeminiThoughts",
+    "echoDelay",
+    "dynamicModelRegistry",
+    "saveSignatures",
+    "requestHistoryContent",
+    "requestHistoryLimit",
+    "minResponseLengthModel",
+    "minResponseLengthSubmodel",
+    "minResponseLengthMemory",
+    "minResponseLengthEmotion",
+    "minResponseLengthOtherAx",
+    "minResponseLengthTranslate",
+    // Lore, images, speech and translation.
+    "loreBookDepth",
+    "preferDynamicSlot",
+    "sdSteps",
+    "sdCFG",
+    "sdConfig",
+    "NAII2I",
+    "ttsAutoSpeech",
+    "useAutoTranslateInput",
+    "imageCompression",
+    "noWaitForTranslate",
+    "combineTranslation",
+    "dynamicAssets",
+    "legacyTranslation",
+    "falLoraScale",
+    "translateBeforeHTMLFormatting",
+    "autoTranslateCachedOnly",
+    "translatorHistoryMaxTokens",
+    "useExperimentalGoogleTranslator",
+    "playMessageOnTranslateEnd",
+    "newImageHandlingBeta",
+    // Interface.
+    "askRemoval",
+    "jailbreakToggle",
+    "zoomsize",
+    "playMessage",
+    "iconsize",
+    "waifuWidth",
+    "waifuWidth2",
+    "swipe",
+    "instantRemove",
+    "useSayNothing",
+    "didFirstSetup",
+    "showUnrecommended",
+    "useExperimental",
+    "roundIcons",
+    "textBorder",
+    "textScreenRounded",
+    "sendWithEnter",
+    "fixedChatTextarea",
+    "clickToEdit",
+    "enableBlockPartialEdit",
+    "enableDragPartialEdit",
+    "useAutoSuggestions",
+    "autoSuggestClean",
+    "useChatCopy",
+    "classicMaxWidth",
+    "chatScreenWidth",
+    "structuredMemoryModalWidth",
+    "useChatSticker",
+    "useAdditionalAssetsPreview",
+    "personaNote",
+    "assetWidth",
+    "animationSpeed",
+    "botSettingAtStart",
+    "hideRealm",
+    "showMenuChatList",
+    "allowAllExtentionFiles",
+    "memoryLimitThickness",
+    "sideMenuRerollButton",
+    "requestInfoInsideChat",
+    "textAreaSize",
+    "sideBarSize",
+    "textAreaTextSize",
+    "dynamicAssetsEditDisplay",
+    "goCharacterOnImport",
+    "lineHeight",
+    "useLegacyGUI",
+    "unformatQuotes",
+    "enableDevTools",
+    "customQuotes",
+    "notification",
+    "assetMaxDifference",
+    "menuSideBar",
+    "showSavingIcon",
+    "showPromptComparison",
+    "bulkEnabling",
+    "showTranslationLoading",
+    "returnCSSError",
+    "localActivationInGlobalLorebook",
+    "showFolderName",
+    "promptInfoInsideChat",
+    "promptTextInfoInsideChat",
+    "showFirstMessagePages",
+    "enableScrollToActiveChar",
+    "settingsCloseButtonSize",
+    "enableBookmark",
+    "hideAllImages",
+    "memoMarkdown",
+    "autoScrollToNewMessage",
+    "alwaysScrollToNewMessage",
+    "scrollToReplyStartAfterStreaming",
+    "chatLoadInitialPages",
+    "chatLoadAdditionalPages",
+    "createFolderOnBranch",
+    "hamburgerButtonBottom",
+    "blockquoteStyling",
+    "longPressToPopupEditor",
+    "disableAutoPopupMessageEditor",
+    "legacyMediaFindings",
+    "showMemoryLimit",
+    "showDeprecatedTriggerV2",
+    "moveInsteadOfCopyOnCMPConvert",
+    "pluginDevelopMode",
+    "contextMeter",
+    "contextMeterFixedWarn",
+    "completionWaitMaxSeconds",
+    "chatTrashDays",
+    "chatHistoryEnabled",
+    "chatHistoryMinutes",
+    "chatHistoryDays",
+    "chatHistoryMaxMb",
+    "contextMeterLookahead",
+    "loreBudgetStop",
+    "generationProgressWindow",
+    // The selected prompt preset.
+    "temperature",
+    "maxResponse",
+    "maxContextOverride",
+    "maxContextOverrideSize",
+    "frequencyPenalty",
+    "PresensePenalty",
+    "promptPreprocess",
+    "NAIsettings",
+    "NAIadventure",
+    "NAIappendName",
+    "top_p",
+    "promptSettings",
+    "repetition_penalty",
+    "min_p",
+    "top_a",
+    "top_k",
+    "jsonSchemaEnabled",
+    "strictJsonSchema",
+    "seperateParametersEnabled",
+    "seperateParameters",
+    "reasoningEffort",
+    "thinkingTokens",
+    "verbosity",
+    "dynamicOutput",
+    // The selected model preset and its main profile.
+    "seperateModelsForAxModels",
+    "customAPIFormat",
+    "localNetworkMode",
+    "localNetworkTimeoutSec",
+    "useInstructPrompt",
+    "enableCustomFlags",
+    "customFlags",
+    "outputImageModal",
+    "maxContext",
+    "ollamaRequestFormat",
+    "assumedCacheMinutes",
+    "dynamicCompaction",
+    "inputPricePerMillion",
+    "outputPricePerMillion",
+    "cacheReadPricePerMillion",
+    "cacheWritePricePerMillion",
+    // Counters.
+    "statics",
+] as const satisfies readonly SettingsRootKey[];
 
-const llmSecretFields: ReadonlySet<string> = new Set(SECTION_FIELDS.llmSecrets as readonly string[]);
-const auxiliarySecretFields: ReadonlySet<string> = new Set(SECTION_FIELDS.secrets as readonly string[]);
+/** Ids of built-in choices and model ids, carried as stored. Text or an address a person types is not one of them. */
+const REPORT_CHOICES = [
+    // Requests.
+    "nanogptSubscriptionState",
+    "gptVisionQuality",
+    "ollamaThinkingMode",
+    "vertexRegion",
+    "banCharacterset",
+    // Lore, images, speech and translation.
+    "translator",
+    "sdProvider",
+    "NAIImgModel",
+    "emotionProcesser",
+    "translatorType",
+    "translatorInputLanguage",
+    "dallEQuality",
+    "stabilityModel",
+    "stabllityStyle",
+    "falModel",
+    "llmTranslationTarget",
+    "ImagenModel",
+    "ImagenImageSize",
+    "ImagenAspectRatio",
+    "ImagenPersonGeneration",
+    // Interface.
+    "language",
+    "theme",
+    "textTheme",
+    "colorSchemeName",
+    "heightMode",
+    "font",
+    "promptDiffPrefs",
+    "newMessageButtonStyle",
+    "streamingDisplayOptimizationMode",
+    "newChatBinding",
+    "keepSessionAlive",
+    "contextMeterTurnUnit",
+    "progressIndicatorPosition",
+    "chatNavStyle",
+    // The selected prompt preset.
+    "formatingOrder",
+    "groupOtherBotRole",
+    "thinkingType",
+    "deepseekThinkingType",
+    "adaptiveThinkingEffort",
+    "deepseekReasoningEffort",
+    // The selected model preset and its main profile.
+    "aiModel",
+    "subModel",
+    "seperateModels",
+    "currentPluginProvider",
+    "openrouterRequestModel",
+    "openrouterProvider",
+    "systemRoleReplacement",
+    "instructChatTemplate",
+    "modelTools",
+    "nanogptRequestModel",
+    "nanogptRequestModelName",
+    "nanogptProvider",
+    "ollamaModel",
+    "ollamaModelName",
+    "ollamaModelSource",
+    "ollamaInputMode",
+    "ollamaCloudModel",
+    "ollamaCloudModelName",
+    "customTokenizer",
+] as const satisfies readonly SettingsRootKey[];
+
+/** A copy of a setting without its text. */
+function withoutText(value: unknown): unknown {
+    if (Array.isArray(value)) return value.filter((entry) => typeof entry !== "string").map(withoutText);
+    if (isPlainObject(value)) {
+        return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withoutText(entry)]));
+    }
+    return typeof value === "string" ? undefined : value;
+}
 
 /**
- * The settings report for a bug report: the legacy flat settings (`rootSnapshot`) without the
- * personal and bulky keys (`REPORT_REMOVED_KEYS`), every `llmSecrets` or auxiliary `secrets` field,
- * and every key whose name contains `key`, `proxy`, or `hypa` (any case). Removes request header overrides and
- * masks URL credentials in retained endpoint settings.
+ * The settings report for a bug report, a file made for other people: the listed settings from the legacy
+ * flat shape (`rootSnapshot`), the three selection indexes, and `meta`.
  */
 export function buildSettingsReport(): Record<string, unknown> {
-    const keys = SETTINGS_ROOT_KEYS.filter((key) => {
-        const lower = key.toLowerCase();
-        return (
-            !REPORT_REMOVED_KEYS.has(key) &&
-            !llmSecretFields.has(key) &&
-            !auxiliarySecretFields.has(key) &&
-            !lower.includes("key") &&
-            !lower.includes("proxy") &&
-            !lower.includes("hypa")
-        );
-    });
-    const report = settingsSnapshot(keys);
-    for (const key of keys) {
-        if (key.toLowerCase().endsWith("url") && typeof report[key] === "string") {
-            report[key] = shortenAddress(report[key]);
-        }
-    }
-    if (Array.isArray(report.additionalParams)) {
-        report.additionalParams = report.additionalParams.filter((entry) => !isAdditionalHeaderParam(entry));
+    const report = settingsSnapshot([...REPORT_NUMBERS, ...REPORT_CHOICES]);
+    for (const key of REPORT_NUMBERS) {
+        report[key] = withoutText(report[key]);
     }
     report.meta = {
         isNodeServer: true,
