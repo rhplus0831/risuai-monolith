@@ -245,8 +245,9 @@
                 failure = memoryReadFailureText(listed);
                 break;
             }
-            // A revision-bound edit already supplied the only changed fact. Contents still owns panel counts.
-            if (listed.value.revision !== editedRevision) {
+            // A revision-bound edit already supplied the only changed fact, but the first one added can store
+            // others from old events. Contents still owns panel counts.
+            if (listed.value.revision !== editedRevision || listed.value.facts.length !== facts.length) {
                 const read = await readStructuredMemoryFacts(ref, {
                     revision: listed.value.revision,
                     signal: request.signal,

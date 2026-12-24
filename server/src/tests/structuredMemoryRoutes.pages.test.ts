@@ -466,7 +466,16 @@ it("merges aliases, evidence, marks and live references in one revision while pr
         ...e,
         participants: ["target"],
         stateChanges: [{ ...e.stateChanges[0], pageId: "target" }],
-        knowledge: [{ ...e.knowledge[0], pageId: "target", knowers: ["target"] }],
+        // The restore stored the fact this item tells, so the item names it.
+        knowledge: [
+            {
+                ...e.knowledge[0],
+                pageId: "target",
+                knowers: ["target"],
+                visibility: "secret",
+                factId: "source-event:0",
+            },
+        ],
         relationshipShifts: [{ ...e.relationshipShifts[0], from: "target", to: "target" }],
         openThreads: { ...e.openThreads, add: [{ title: "Return", who: ["target"] }] },
     });

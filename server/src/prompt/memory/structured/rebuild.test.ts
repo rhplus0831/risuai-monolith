@@ -1497,6 +1497,44 @@ it("merges staged backfill facts and preserves locked/userCorrected fact ownersh
     ]);
 });
 
+it("stores what only old events know beside the first facts a backfill records", () => {
+    const told = (fact: string, factId?: string) => ({
+        knowledge: [{ pageId: "ada", fact, stance: "knows" as const, quote: fact, ...(factId ? { factId } : {}) }],
+    });
+    const events = [
+        event("e1", ["u1", "a1"], told("Harbor bridge closed")),
+        event("e2", ["a2"], told("The mill burned down")),
+    ];
+    const live = { pages: memoryRecords(["ada"]).pages, threads: [], events };
+    const fold = { ...events[1], sources: [anchor(messages[2], 2), ...events[1].sources] };
+    const staged = { pages: [], threads: [], events: [event("s3", ["u3", "a3"], told("Harbor bridge closed", "f"))] };
+    const fact = {
+        id: "f",
+        fact: "Harbor bridge closed",
+        visibility: "common" as const,
+        holders: [{ pageId: "ada", stance: "knows" as const, sinceEventId: "s3" }],
+        quote: "Harbor bridge closed",
+        provenance: ["s3"],
+        sources: [],
+        locked: false,
+        updatedAt: 9,
+    };
+    const { facts, events: written } = rebuildChanges("backfill", live, { ...staged, facts: [fact] }, [fold])!;
+    expect(facts).toHaveLength(2);
+    const id = (text: string) => facts!.find(({ fact }) => fact === text)!.id;
+    expect(facts!.find(({ fact }) => fact === "Harbor bridge closed")!.provenance).toEqual(["e1", "s3"]);
+    expect(written!.map((e) => [e.id, e.sources.length, e.knowledge[0].factId])).toEqual([
+        ["s3", 2, id("Harbor bridge closed")],
+        ["e2", 2, id("The mill burned down")],
+        ["e1", 2, id("Harbor bridge closed")],
+    ]);
+    // Without a fact of its own the backfill leaves the events' knowledge where a send reads it.
+    expect(rebuildChanges("backfill", live, { pages: [], threads: [], events: [] }, [fold])).toEqual({
+        events: [expect.objectContaining({ sources: fold.sources, knowledge: events[1].knowledge })],
+        pages: [],
+    });
+});
+
 it("groups older turns by maxTurns and readable UTF-8 tokens while keeping recentTurns at cadence", async () => {
     expect(rebuildOlderGrouping({})).toBeUndefined();
     expect(rebuildOlderGrouping({ rebuildCompactOlder: false, rebuildRecentTurns: 10 })).toBeUndefined();

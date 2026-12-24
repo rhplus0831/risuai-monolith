@@ -225,10 +225,11 @@ Import links the file adapter, chat creation, save loop and restore route.
    already-created chats get their restore even if a later create throws. `restoreChatMemory` attempts each chat in
    order, using `createSettled` and `restoreStructuredMemory` with the id returned by `createChat`. `importChat` awaits
    `waitForChatMemoryTransfer` for every created chat and shows `successImport` only when all restores succeeded.
-3. `POST .../restore` takes `{ pages, events, threads, facts }` through `parseRestoredRecords`, which defaults missing
-   facts to an empty list. Its header owns nested-shape checks, field preservation and exclusions. The epoch, fence,
-   maintenance and empty-target checks share the synchronous write step at the read revision. See the route header for
-   `restored: false` and [the store](store.md#a-memory-write) for row validation after shape admission.
+3. `POST .../restore` takes `{ pages, events, threads, facts }` through `parseRestoredRecords`, which stores
+   [the facts of old events](records.md#state) when a file has none. Its header owns nested-shape checks, field
+   preservation and exclusions. The epoch, fence, maintenance and empty-target checks share the synchronous write step
+   at the read revision. See the route header for `restored: false` and [the store](store.md#a-memory-write) for row
+   validation after shape admission.
 
 Chat files and [Markdown packages](records.md#the-markdown-package) carry `pendingPatch` and share
 `parseRestoredRecords` checks for optional greeting citations, story dates, pending targets and character headings (the

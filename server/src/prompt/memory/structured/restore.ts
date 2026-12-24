@@ -38,6 +38,7 @@ import {
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.ts";
+import { withEventFacts } from "./facts.ts";
 
 /**
  * What the restore route keeps of a chat file's records, without any I/O. The route owns the fence and
@@ -59,6 +60,7 @@ import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.
  *   legacy headings, while structured entries and history must belong to the owning page's schema.
  * - Two fields of an event stay behind: `createdRevision`, which the store stamps, and `rerecord`, a
  *   request about the source chat that would spend a call nobody asked for, as on a copy. `keptState` stays.
+ * - A file from before facts were records also gets the facts its events hold (`withEventFacts`).
  */
 
 /** The records a request holds, ready for `store.memory.write`: no run and no removal. */
@@ -421,10 +423,10 @@ export function parseRestoredRecords(body: unknown): RestoredRecords | null {
     if (!listOf(isPage)(pages) || !listOf(isEvent)(events) || !listOf(isThread)(threads) || !listOf(isFact)(facts)) {
         return null;
     }
-    return {
+    return withEventFacts({
         pages: pages as MemoryPage[],
         events: (events as MemoryEvent[]).map(({ createdRevision, rerecord, ...event }): MemoryEventWrite => event),
         threads: threads as MemoryThread[],
         facts: facts as MemoryFact[],
-    };
+    });
 }

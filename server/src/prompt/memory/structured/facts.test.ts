@@ -25,6 +25,7 @@ import {
     factVectorText,
     flagUnsupportedFacts,
     promptFacts,
+    readFacts,
     remapFactsOnMerge,
     rewindFact,
 } from "./facts.ts";
@@ -433,6 +434,135 @@ it.each(["branch", "delete", "rename"] as const)(
         ]);
     },
 );
+
+describe("knowledge recorded before a chat kept a fact list", () => {
+    /** Ada, Ben and Cid with one event per list of `knowledge`, in stored order, as a send reads the chat. */
+    const oldChat = (knowledge: MemoryKnowledge[][], fields: Partial<MemoryEventWrite>[] = []) => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds });
+        onTestFinished(() => store.close());
+        store.applyChanges({
+            ops: [{ kind: kinds.get("characters")!, id: "c", baseRevision: null, data: { chaId: "c" } }],
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { name: "k", note: "", localLore: [], message: [] } }],
+                },
+            ],
+        });
+        const revision = writeMemory(store, "c", "k", {
+            pages: ["Ada", "Ben", "Cid"].map((id): MemoryPage => ({
+                ...memoryRecords([id], id).pages[0],
+                type: "character",
+                contextMode: "always",
+                sections: [],
+            })),
+            events: knowledge.map((items, index) => ({
+                ...memoryRecords([`e${index}`]).events[0],
+                sources: [{ messageId: `m${index}`, index, hash: `h${index}` }],
+                knowledge: items,
+                ...fields[index],
+            })),
+        });
+        return { store, revision, records: readMemoryRecords(store, "c", "k") };
+    };
+    const lines = async (records: ReturnType<typeof readMemoryRecords>) => {
+        const settings = normalizeStructuredMemorySettings({});
+        const { required } = await prepareRetrieval({
+            ...records,
+            stage: ["Ada", "Ben"],
+            settings,
+            targets: settings.laneTargets,
+            entries: [],
+            window: { start: 0, dropped: new Set() },
+        });
+        return required.items.map(({ line }) => line);
+    };
+
+    it("tells who knows a secret and who does not, from the events alone and without a write", async () => {
+        const { store, revision, records } = oldChat([[item("Ada", "The crown is fake", { knowers: ["Ada"] })]]);
+        expect(await lines(records)).toEqual([
+            '[m:Ada] Ada | knows: "The crown is fake" (private to Ada)',
+            '[m:Ben] Ben | does not know: "The crown is fake"',
+        ]);
+        expect(readMemoryRecords(store, "c", "k").facts).toEqual(records.facts);
+        expect(store.memory.readContents("c", "k")).toMatchObject({ revision, facts: [] });
+    });
+
+    it("applies the events in transcript order and lets one open telling end a secret", () => {
+        // Stored newest first, as filling a gap leaves them.
+        const { records } = oldChat(
+            [
+                [item("Ada", "the crown  is fake", { knowers: ["Ada", "Ben"] }), item("Cid", "The gate has a key")],
+                [
+                    item("Ada", "The crown is fake", { stance: "believes", knowers: ["Ada"] }),
+                    item("Ada", "The gate has a key", { knowers: [] }),
+                ],
+            ],
+            [1, 0].map((index) => ({ sources: [{ messageId: `m${index}`, index, hash: "h" }] })),
+        );
+        expect(records.facts).toMatchObject([
+            {
+                fact: "the crown  is fake",
+                visibility: "secret",
+                holders: [
+                    { pageId: "Ada", stance: "knows", sinceEventId: "e1" },
+                    { pageId: "Ben", stance: "knows", sinceEventId: "e0" },
+                ],
+                provenance: ["e1", "e0"],
+            },
+            { fact: "The gate has a key", visibility: "common", holders: [{ pageId: "Ada" }, { pageId: "Cid" }] },
+        ]);
+    });
+
+    it.each([{ factId: "f" }, { visibility: "common" as const }, { subjectPageId: "Ben" }])(
+        "gives nothing back to a chat whose facts a person deleted, which %j in any event tells",
+        (fields) => {
+            const told = [item("Ada", "The crown is fake", { knowers: ["Ada"] })];
+            expect(oldChat([told, []]).records.facts).toHaveLength(1);
+            const later = item("Ada", "The gate has a key", fields);
+            expect(oldChat([told, [later]], [{}, { status: "retracted" }]).records.facts).toEqual([]);
+        },
+    );
+
+    it("reads no event that is retracted, stale or hidden", () => {
+        const told = [item("Ada", "The crown is fake", { knowers: ["Ada"] })];
+        const fields = [{ status: "retracted" as const }, { status: "stale" as const }, { suppressed: true }];
+        expect(oldChat([told, told, told], fields).records.facts).toEqual([]);
+    });
+
+    it("fills at most half of the list, with the secrets and the newest facts", () => {
+        const half = LIMITS.factsPerChat / 2;
+        const told = (index: number) => item("Ada", `Fact ${index}`, index === 0 ? { knowers: ["Ada"] } : {});
+        const { records } = oldChat(Array.from({ length: half + 2 }, (_, index) => [told(index)]));
+        expect(records.facts.map(({ fact }) => fact)).toEqual([
+            "Fact 0",
+            ...Array.from({ length: half - 1 }, (_, index) => `Fact ${half + 1 - index}`),
+        ]);
+    });
+
+    it("reads past a damaged event and an item without its quote", () => {
+        const damaged = null as unknown as MemoryKnowledge;
+        const bare = { ...item("Ada", "The crown is fake"), quote: undefined } as unknown as MemoryKnowledge;
+        expect(oldChat([[damaged], [bare], [bare]]).records.facts).toMatchObject([
+            { fact: "The crown is fake", quote: "", provenance: ["e1", "e2"] },
+        ]);
+    });
+
+    it("keeps what a character in the trash knows, untold until the page is back", async () => {
+        const { store, records } = oldChat([[item("Ada", "The crown is fake", { knowers: ["Ada"] })]]);
+        const ada = records.pages.find(({ id }) => id === "Ada")!;
+        writeMemory(store, "c", "k", { pages: [{ ...ada, trashedAt: 1 }] });
+        const trashed = readMemoryRecords(store, "c", "k");
+        expect(trashed.facts).toEqual(records.facts);
+        expect(await lines(trashed)).toEqual([]);
+        // What the first stored fact stores of them.
+        const contents = store.memory.readContents("c", "k")!;
+        expect(readFacts(store.memory, { chaId: "c", chatId: "k" }, contents).facts).toEqual(records.facts);
+    });
+});
 
 it("keeps a fully unsupported common fact on its holder instead of assigning it to the scene", () => {
     const fact = baseFact("f", "A false crown", { holders: [{ pageId: "Ada", stance: "knows", sinceEventId: "e0" }] });

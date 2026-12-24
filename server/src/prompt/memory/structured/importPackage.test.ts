@@ -285,3 +285,13 @@ it("round trips v3 facts.md and accepts v2 packages without facts.md", async () 
         ]),
     ).toStrictEqual({ pages: [], events: [], facts: [], threads: [], refusals: [] });
 });
+
+it("imports the facts that only the timeline of a package without facts.md holds", async () => {
+    const { pages, events } = memoryRecords(["ada"]);
+    const knowledge = [{ pageId: "ada", fact: "The crown is fake", stance: "knows" as const, quote: "Paste!" }];
+    const files = await packedMemory({ pages, events: [{ ...events[0], createdRevision: 1, knowledge }] }, "epoch:1:1");
+    delete files["facts.md"];
+    const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
+    expect(parsed.facts).toMatchObject([{ fact: "The crown is fake", holders: [{ pageId: "ada", stance: "knows" }] }]);
+    expect(parsed.events[0].knowledge[0].factId).toBe(parsed.facts[0].id);
+});

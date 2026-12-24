@@ -41,7 +41,7 @@ import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
 import { pruneHeldCandidates, prunePageHistory, withSectionLines } from "./pages.ts";
-import { factKey, mergeFactEvidence, mergeFactHolders } from "./facts.ts";
+import { factKey, factsFromEvents, mergeFactEvidence, mergeFactHolders, withLinkedEvents } from "./facts.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import {
@@ -843,7 +843,13 @@ export function rebuildChanges(
         const standing = new Set(
             [...live.events, ...staged.events].filter(({ status }) => status !== "retracted").map(({ id }) => id),
         );
-        const { facts, redirects } = backfilledFacts(live.facts ?? [], staged.facts ?? [], standing);
+        const known = live.facts?.length
+            ? { facts: live.facts, events: [] }
+            : factsFromEvents(live.events, [...live.pages, ...(live.contents?.trash ?? [])]);
+        const { facts, redirects } = backfilledFacts(known.facts, staged.facts ?? [], standing);
+        // Once a fact is stored, old events are no longer read for theirs, so those are stored with it.
+        const linked = facts.length > 0 ? known.events : [];
+        const stored = new Map([...(linked.length > 0 ? known.facts : []), ...facts].map((fact) => [fact.id, fact]));
         return {
             events: [
                 ...staged.events.map((event) => {
@@ -855,10 +861,10 @@ export function rebuildChanges(
                         });
                     return written;
                 }),
-                ...folds.map(({ createdRevision, ...event }): MemoryEventWrite => event),
+                ...withLinkedEvents(folds, linked).map(({ createdRevision, ...event }): MemoryEventWrite => event),
             ],
             pages: addedPages,
-            ...(facts.length > 0 ? { facts } : {}),
+            ...(stored.size > 0 ? { facts: [...stored.values()] } : {}),
             ...heldChanges([...live.pages, ...addedPages]),
         };
     }

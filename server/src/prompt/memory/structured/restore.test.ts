@@ -431,3 +431,20 @@ it("restores valid facts and rejects blank or duplicate holder pageIds", () => {
         ).toBeNull();
     }
 });
+
+it("restores the facts only old events hold and leaves a chat with facts of its own as saved", () => {
+    const { pages, events, threads } = memoryRecords(["ada"]);
+    const knowledge = [
+        { pageId: "ada", fact: "The crown is fake", stance: "knows", quote: "Paste!", knowers: ["ada"] },
+    ];
+    const saved = { pages, events: [{ ...events[0], knowledge }], threads };
+    const restored = parseRestoredRecords(saved)!;
+    expect(restored.facts).toMatchObject([
+        { fact: "The crown is fake", visibility: "secret", holders: [{ pageId: "ada", stance: "knows" }] },
+    ]);
+    expect(restored.events).toEqual([
+        { ...events[0], knowledge: [{ ...knowledge[0], visibility: "secret", factId: restored.facts[0].id }] },
+    ]);
+    const facts = [{ ...restored.facts[0], id: "own", fact: "The gate has a key" }];
+    expect(parseRestoredRecords({ ...saved, facts })).toStrictEqual({ ...saved, facts });
+});

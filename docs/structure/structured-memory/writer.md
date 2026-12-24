@@ -35,8 +35,8 @@
   `admitAnalysis`.
 - `server/src/prompt/memory/structured/pages.ts`: writer page planning and changes; `castSlice`, `planPages`,
   `aliasSeeds`, `newScenePage`, `changeSection`, `rewriteScene`, `sectionVectorText`, `changedSectionTexts`.
-- `server/src/prompt/memory/structured/facts.ts` manages `MemoryFact` through `applyEventFacts`, `promptFacts`,
-  `factVectorText`, `flagUnsupportedFacts`, `rewindFact` and `remapFactsOnMerge`.
+- `server/src/prompt/memory/structured/facts.ts` manages `MemoryFact` through `applyEventFacts`, `factsFromEvents`,
+  `readFacts`, `promptFacts`, `factVectorText`, `flagUnsupportedFacts`, `rewindFact` and `remapFactsOnMerge`.
 - `server/src/prompt/memory/structured/writer.ts` manages runs and guards writes through `createStructuredWriter`,
   `openRun`, `replayedInput`, `commitWindow`, `writerRequestDb`, `writerHostDeps`, `writerSettings`, `writerLanguage`,
   `allowsAdoption`, `adoptionHold`, `chatAdoptionHold`, `commitAdoptionHold`, re-exported `writerPaused`.
@@ -240,10 +240,12 @@ candidates represented by live pages.
 `relationships` skip `page.links`), and [thread visibility](threads.md#prompt-visibility-and-quiet-turns) for
 `promptThreads`. Repeats maintain the scene but skip candidates, mentions and fact writes.
 
-`promptFacts` supplies the optional `facts` slot. `applyEventFacts` matches an ID or normalized text and records
-`factId` in event knowledge. `admitAnalysis` excludes the scene as a holder or subject. A live historical window can
-create facts and add holders or evidence to unlocked facts, make them common or clear `unsupported`. Existing text,
-subject, quote, axes, grade and timestamp stay current. [Backfill](rebuild.md#backfill) merges staged facts at swap.
+`readFacts` reads the stored facts or [those of old events](records.md#state), which the first recording to change a
+fact stores as well. `promptFacts` supplies the optional `facts` slot. `applyEventFacts` matches an ID or normalized
+text and records `factId` in event knowledge. `admitAnalysis` excludes the scene as a holder or subject. A live
+historical window can create facts and add holders or evidence to unlocked facts, make them common or clear
+`unsupported`. Existing text, subject, quote, axes, grade and timestamp stay current. [Backfill](rebuild.md#backfill)
+merges staged facts at swap.
 
 ### The scene page
 

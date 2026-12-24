@@ -160,7 +160,8 @@ advances without a call. The swap can fold those anchors into live events.
 and `commitPages` preserve existing pages, links, scene and threads while adding events and new pages. Historical
 windows patch their own targets without deferral.
 
-At swap `backfilledFacts` matches staged facts by ID or normalized text and redirects event `factId` references. It adds
+At swap `backfilledFacts` matches staged facts by ID or normalized text and redirects event `factId` references. A chat
+without stored facts takes [those of its old events](records.md#state) as the live ones and stores them too. It adds
 unmatched facts and skips locked matches. Others keep their wording and marks but can gain evidence, holders, common
 visibility and a newer timestamp. Restored support clears `unsupported`.
 

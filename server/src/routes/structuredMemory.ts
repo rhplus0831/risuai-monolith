@@ -122,6 +122,7 @@ import {
     parseMemoryEdit,
     parseRelationshipTarget,
 } from "../prompt/memory/structured/edits.ts";
+import { readFacts } from "../prompt/memory/structured/facts.ts";
 import { parseMemoryPackage } from "../prompt/memory/structured/importPackage.ts";
 import { inheritedRecords } from "../prompt/memory/structured/inherit.ts";
 import {
@@ -275,7 +276,7 @@ async function savedSceneBudget(
         if (!isModelDescriptor(model) || model.id !== scope.db.aiModel) return undefined;
         admitProviderModels(scope, [{ name: model.id.slice("pluginmodel:::".length), model }]);
     }
-    const listed = store.memory.readKinds(characterId, chatId, ["pages", "facts"]);
+    const listed = store.memory.readKinds(characterId, chatId, ["pages", "events", "facts"]);
     if (!listed?.pages.some(({ id }) => id === scene.id)) return undefined;
     const pages: MemoryPage[] = [];
     for (const { id } of listed.pages) {
@@ -300,7 +301,7 @@ async function savedSceneBudget(
         pages,
         trash: listed.trash.flatMap(({ id }) => store.memory.readRecord(characterId, chatId, "pages", id)?.data ?? []),
         events: [],
-        facts: listed.facts.flatMap(({ id }) => store.memory.readRecord(characterId, chatId, "facts", id)?.data ?? []),
+        facts: readFacts(store.memory, { chaId: characterId, chatId }, listed).facts,
         entries,
         stage: scene.participants ?? [],
         threads: [],
@@ -979,7 +980,8 @@ type RoundRead = {
  *   (`addedThread`), refusing 400 a `who` id that is not a live non-scene page, a title an unresolved
  *   thread goes by, and a chat where `chatAdoptionHold` waits for a choice, in the same synchronous step
  *   as the write.
- *   `factAdd` creates a user-corrected fact, refusing 400 while adoption waits or at the fact limit.
+ *   `factAdd` creates a user-corrected fact, refusing 400 while adoption waits or at the fact limit. The
+ *   chat's first also stores the facts only its old events hold (`factsFromEvents`).
  *   `factEdit` marks a correction. Both check subject and holder ids against live non-scene pages.
  *   `factLock`, `factSuppress`, `factKeep` and `factRelease` use `applyFactEdit`. `factDelete` removes
  *   the record and returns null for its data.
@@ -2069,8 +2071,11 @@ export function registerStructuredMemoryRoutes(
                             { error: "Choose whether to adopt the HypaV3 summaries before adding a fact" },
                             400,
                         );
-                    const added = addedFact(edit, contents.pages, contents.facts.length, stamp);
-                    const written = store.memory.write(characterId, chatId, options, { facts: [added] });
+                    const { facts, events } = readFacts(store.memory, { chaId: characterId, chatId }, contents);
+                    const added = addedFact(edit, contents.pages, facts.length, stamp);
+                    // Once a fact is stored, old events are no longer read for theirs, so those are stored with it.
+                    const changes = events.length > 0 ? { events, facts: [...facts, added] } : { facts: [added] };
+                    const written = store.memory.write(characterId, chatId, options, changes);
                     return compressedJson(c, {
                         revision: written,
                         kind: "facts",

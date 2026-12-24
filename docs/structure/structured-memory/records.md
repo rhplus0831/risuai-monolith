@@ -122,9 +122,9 @@ maintenance returns 503 with `Retry-After`.
 See `edits.ts` for bounds and [Limitations](#limitations) for rebuild and compaction behavior.
 
 - `threadAdd` and `factAdd` create records through `addedThread` and `addedFact`. Both refuse while `chatAdoptionHold`
-  waits. `applyThreadEdit` handles titles, duplicates, state and reminders. `parseMemoryEdit` in `edits.ts` and
-  `isThreadReminder` in `restore.ts` accept a valid `from` ID even when its message is absent.
-  [Threads tab and edits](threads.md#threads-tab-and-edits)
+  waits. The first `factAdd` also stores [the facts of old events](#state). `applyThreadEdit` handles titles,
+  duplicates, state and reminders. `parseMemoryEdit` in `edits.ts` and `isThreadReminder` in `restore.ts` accept a valid
+  `from` ID even when its message is absent. [Threads tab and edits](threads.md#threads-tab-and-edits)
 - Facts use `applyFactEdit` for `factEdit`, `factLock`, `factKeep`, `factRelease` and `factSuppress`. The route handles
   deletion directly. Subject and holder links supplied on add or edit must name live non-scene pages.
 - [Event repairs](lifecycle.md#reconciliation-and-repairs) use `applyEventRepair`. All except retract read the stored
@@ -216,6 +216,11 @@ counts bound text that holds headings, fences or `---`.
   eligible greeting, or both. A recorded window has a receipt on its run. [Writer commits](writer.md#the-writer-task)
   also copy the receipt to eligible assistant messages. `MemoryFact` stores extracted or user-authored knowledge items
   with `visibility` (`"common"` or `"secret"`), optional `subjectPageId`, `holders`, `suppressed`, and evidence.
+- Events recorded before facts were records hold who knows what in `knowledge` alone. While the chat has no fact,
+  `factsFromEvents` reads them from active, unsuppressed events for a send, the writer and the scene budget, writing
+  nothing, so the Facts tab stays empty. The first write that stores a fact stores these too, at most half of
+  `factsPerChat`, and names them in the events by `factId`. An item with `factId`, `visibility` or `subjectPageId` shows
+  that the chat had facts, so deleted ones never return.
 - `MemoryEventDraft` is what the writer returns; `MemoryEvent` adds what code owns (id, sources, status, grade, repeat
   count). `MemoryRun.analysis` keeps the bounded draft before evidence checks and deduplication, so the log shows what
   the model said even when `eventId` names something else. `MemoryRun.receipt` holds what the run listed; a message's

@@ -1459,6 +1459,30 @@ describe("structured memory tasks", () => {
             expect(readEvent(t, live.id)).not.toHaveProperty("pendingPatch");
         });
 
+        it("settles a pending event and stores the facts only it knew in one write", async () => {
+            const t = batched({ patchBatchEvents: 2 });
+            const [harbor] = locationPages(["harbor"], "Harbor");
+            const knowledge = (fact: string, quote: string) => [
+                { pageId: harbor.id, fact, stance: "knows" as const, quote },
+            ];
+            const old = {
+                ...pending(t, "arrival", [0, 1], [harbor.id]),
+                knowledge: knowledge("The mill is haunted", "The mill is haunted"),
+            };
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [old] });
+            const { terminal, patch } = await startPatch(t, {
+                ...analysis({ knowledge: knowledge("Cara will return", "Char line 4 of the story.") }),
+                pageCandidates: [candidate(harbor.id)],
+            });
+            patch.answer(JSON.stringify({ patches: [patchGate(harbor.id)] }));
+            await finishRecording(t, terminal);
+            const { facts } = readMemoryRecords(t.store, "c", "k1");
+            expect(facts.map(({ fact }) => fact)).toEqual(["The mill is haunted", "Cara will return"]);
+            const settled = readEvent(t, old.id);
+            expect(settled).not.toHaveProperty("pendingPatch");
+            expect(settled.knowledge[0].factId).toBe(facts[0].id);
+        });
+
         it("re-records a pending event once and defers its replacement as a new window", async () => {
             const t = batched({ patchBatchEvents: 2 });
             const [harbor] = locationPages(["harbor"], "Harbor");

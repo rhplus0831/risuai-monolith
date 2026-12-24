@@ -38,6 +38,7 @@ import {
     type RequiredOverLimit,
 } from "./card.ts";
 import { memoryDynamicRecords, memoryDynamicSelection, type MemoryDynamicSelection } from "./dynamicItems.ts";
+import { factsFromEvents } from "./facts.ts";
 import {
     buildPlacedMemoryCard,
     type MemoryCoalesceReason,
@@ -285,7 +286,7 @@ export function readMemoryRecords(
         store.memory.countKind(chaId, chatId, "threads") === 0;
     return {
         events: events.filter(memoryEventHasReadableFields),
-        facts,
+        facts: facts.length > 0 ? facts : factsFromEvents(events, [...stored, ...(contents?.trashedPages ?? [])]).facts,
         threads: threads.filter(({ state }) => !memoryThreadEnded(state)),
         pages,
         // An older build can leave a trashed page listed among the live ones.

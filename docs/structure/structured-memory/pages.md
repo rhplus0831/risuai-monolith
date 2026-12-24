@@ -139,9 +139,9 @@ the memory fence.
    configured `restoreBodyBytes` to the JSON request, including escaping and file paths.
 2. `parseMemoryPackage` owns the grammar and checks each record through `parseRestoredRecords` in `restore.ts`. Pages
    import live with empty history. The reader accepts `facts.md` (`MEMORY_PACKAGE_VERSION` 3) and older v1/v2 packages
-   without it. If `threads.md` is absent or unreadable, a readable timeline drops thread closes and transitions and
-   reports `missingThreads`. Only the first file at each of `timeline.md`, `threads.md` and `facts.md` is read. A later
-   one is refused as `unreadable`.
+   without it, storing [the facts of old events](records.md#state) then. If `threads.md` is absent or unreadable, a
+   readable timeline drops thread closes and transitions and reports `missingThreads`. Only the first file at each of
+   `timeline.md`, `threads.md` and `facts.md` is read. A later one is refused as `unreadable`.
 3. Parsing, epoch, fence, maintenance and empty-target checks, and the write share one synchronous step. `holdsRows`
    checks pages, trash, events, threads, runs and facts. A nonempty target, a pending `chatAdoptionHold` or an empty set
    of admitted records returns `imported: false`. Otherwise the route writes the admitted records together at the tab's

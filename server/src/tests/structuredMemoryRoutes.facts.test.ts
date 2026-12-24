@@ -14,6 +14,7 @@ import {
     server,
     setupStructuredMemoryRoutes,
 } from "./structuredMemoryRoutesHarness.ts";
+import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
 
 setupStructuredMemoryRoutes();
 
@@ -190,6 +191,28 @@ it("applies all seven fact edit operations through /edits and updates health uns
     const deleted = await answer(await s.json(`${base}/edits`, { revision, edit: { kind: "factDelete", factId } }));
     expect(deleted).toEqual({ revision: deleted.revision, kind: "facts", data: null });
     expect(s.store.memory.readRecord(characterId, chatId, "facts", factId)).toBeNull();
+});
+
+it("stores what only old events know with a person's first fact and never brings deleted facts back", async () => {
+    const s = await server();
+    const knowledge = [
+        { pageId: "ada", fact: "The crown is fake", stance: "knows" as const, quote: "Paste!", knowers: ["ada"] },
+    ];
+    let revision = s.write({ pages: [charPage("ada", "Ada")], events: [{ ...event("old"), knowledge }] });
+    const added = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "factAdd", fact: "Beacon has a hidden stair", visibility: "common", holders: [] },
+        }),
+    );
+    const { facts } = await answer(await s.request(`${base}/facts`));
+    expect(facts).toMatchObject([{ fact: "The crown is fake", visibility: "secret", provenance: ["old"] }, added.data]);
+    ({ revision } = added);
+    for (const { id } of facts) {
+        const edit = { kind: "factDelete", factId: id };
+        ({ revision } = await answer(await s.json(`${base}/edits`, { revision, edit })));
+    }
+    expect(readMemoryRecords(s.store, characterId, chatId).facts).toEqual([]);
 });
 
 it("finds facts by query text and pageId, remaps facts on page merge, and clears facts-only chats", async () => {

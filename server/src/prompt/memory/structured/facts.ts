@@ -1,11 +1,19 @@
+import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
 import {
+    memoryEventCovers,
+    memoryEventHasReadableFields,
     memoryGrade,
+    storedMemorySources,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
     type MemoryEvent,
     type MemoryFact,
     type MemoryFactHolder,
+    type MemoryFactVisibility,
+    type MemoryKnowledge,
+    type MemoryPage,
 } from "../../../../../shared/structuredMemory.ts";
-import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
+import type { MemoryChanges, MemoryContents, MemoryEventWrite } from "../../../data/memoryStore.ts";
+import type { ResourceStore } from "../../../data/resourceStore.ts";
 import type { Warning } from "./pages.ts";
 
 export function factKey(text: string): string {
@@ -161,6 +169,105 @@ export function applyEventFacts(arg: {
     return { facts, changed: [...changed.values()], warnings, knowledge };
 }
 
+/** Where an event stands in the transcript: at its first message, a greeting before them all. */
+const eventPosition = ({ sources }: Pick<MemoryEventWrite, "sources">) =>
+    sources.length === 0 ? -1 : Math.min(...sources.map((source) => source?.index ?? Infinity));
+
+/** Old events fill at most half a chat's list, secrets and then the newest first, so new facts have room. */
+const FACTS_FROM_EVENTS = LIMITS.factsPerChat / 2;
+
+/** What only an item recorded beside a fact list holds. */
+const namesFact = ({ factId, visibility, subjectPageId }: MemoryKnowledge) =>
+    factId !== undefined || visibility !== undefined || subjectPageId !== undefined;
+
+/**
+ * The facts of a chat recorded before it kept a list of them, when only its events said who knows what: one
+ * for each text, the events applied in transcript order. A secret is one whose every item gave `knowers`.
+ * `pages` includes the trash, since a page can come back. Ids and times follow from the events, so each read
+ * answers the same. None once an item shows that the chat had facts, so those a person deleted stay gone.
+ * For that, whoever stores the facts stores `events` with them: the ones whose items now name their fact.
+ */
+export function factsFromEvents<E extends MemoryEventWrite>(
+    stored: readonly E[],
+    pages: readonly (Pick<MemoryPage, "id"> & Partial<Pick<MemoryPage, "type">>)[],
+): { facts: MemoryFact[]; events: E[] } {
+    const readable = stored.filter(memoryEventHasReadableFields);
+    if (readable.some(({ knowledge }) => knowledge.some(namesFact))) return { facts: [], events: [] };
+    const livePages = new Set(pages.filter(({ type }) => type !== "scene").map(({ id }) => id));
+    const events = readable.filter(memoryEventCovers).sort((a, b) => eventPosition(a) - eventPosition(b));
+    const visibility = ({ knowers }: MemoryKnowledge): MemoryFactVisibility =>
+        knowers === undefined ? "common" : "secret";
+    const byText = new Map<string, MemoryFact>();
+    for (const [place, { id, sources, knowledge }] of events.entries()) {
+        for (const [row, item] of knowledge.entries()) {
+            const known = byText.get(factKey(item.fact));
+            const { changed } = applyEventFacts({
+                facts: known ? [known] : [],
+                event: {
+                    id,
+                    sources: storedMemorySources(sources),
+                    knowledge: [{ ...item, quote: String(item.quote ?? ""), visibility: visibility(item) }],
+                },
+                livePages,
+                now: place + 1,
+                newId: () => `${id}:${row}`,
+            });
+            for (const fact of changed) byText.set(factKey(fact.fact), fact);
+        }
+    }
+    const secret = (fact: MemoryFact) => Number(fact.visibility === "secret");
+    const kept = new Map(
+        [...byText]
+            .sort(([, a], [, b]) => secret(b) - secret(a) || b.updatedAt - a.updatedAt)
+            .slice(0, FACTS_FROM_EVENTS),
+    );
+    return {
+        facts: [...kept.values()],
+        events: events.flatMap((event) => {
+            const knowledge = event.knowledge.map((item) => {
+                const fact = livePages.has(item.pageId) ? kept.get(factKey(item.fact)) : undefined;
+                return fact ? { ...item, visibility: visibility(item), factId: fact.id } : item;
+            });
+            return knowledge.some(namesFact) ? [{ ...event, knowledge }] : [];
+        }),
+    };
+}
+
+/** The facts `contents` lists, whole, or for a chat without any those of its events (`factsFromEvents`). */
+export function readFacts(
+    memory: Pick<ResourceStore["memory"], "readRecord">,
+    { chaId, chatId }: MemoryChatRef,
+    contents: Pick<MemoryContents, "pages" | "trash" | "events" | "facts">,
+): { facts: MemoryFact[]; events: MemoryEvent[] } {
+    return contents.facts.length > 0
+        ? {
+              facts: contents.facts.flatMap(({ id }) => memory.readRecord(chaId, chatId, "facts", id)?.data ?? []),
+              events: [],
+          }
+        : factsFromEvents(
+              contents.events.flatMap(({ id }) => memory.readRecord(chaId, chatId, "events", id)?.data ?? []),
+              [...contents.pages, ...contents.trash],
+          );
+}
+
+/** `written` and `linked`, an event of both once: as written, its items naming their facts as linked. */
+export function withLinkedEvents<E extends MemoryEventWrite>(written: readonly E[], linked: readonly E[]): E[] {
+    const rest = new Map(linked.map((event) => [event.id, event]));
+    const merged = written.map((event) => {
+        const link = rest.get(event.id);
+        rest.delete(event.id);
+        return link ? { ...event, knowledge: link.knowledge } : event;
+    });
+    return [...merged, ...rest.values()];
+}
+
+/** Restored `records` with the facts that only their events hold stored as well (`factsFromEvents`). */
+export function withEventFacts<R extends Required<Pick<MemoryChanges, "pages" | "events" | "facts">>>(records: R): R {
+    if (records.facts.length > 0) return records;
+    const { facts, events } = factsFromEvents(records.events, records.pages);
+    return { ...records, facts, events: withLinkedEvents(records.events, events) };
+}
+
 /**
  * A promotion keeps the first acquisition id, so a cut can change an existing holder's stance
  * even when no holder was added. Replay the fact's surviving evidence in transcript order.
@@ -180,9 +287,9 @@ export function rewindFact(
     if (!affected) return fact;
     const ids = new Set(fact.provenance);
     for (const { sinceEventId } of fact.holders) if (sinceEventId) ids.add(sinceEventId);
-    const position = (event: MemoryEventWrite) =>
-        event.sources.length === 0 ? -1 : Math.min(...event.sources.map(({ index }) => index ?? Infinity));
-    const events = [...ids].flatMap((id) => survivingEvent(id) ?? []).sort((a, b) => position(a) - position(b));
+    const events = [...ids]
+        .flatMap((id) => survivingEvent(id) ?? [])
+        .sort((a, b) => eventPosition(a) - eventPosition(b));
     // An orphan stays available for evidence review. Removing its last holder would turn
     // a common fact into an unassigned scene fact.
     if (!events.length) return fact;

@@ -10,6 +10,7 @@ import {
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
 import { isValidResourceId, ResourceValidationError, serialize } from "../../../data/resourceStore.ts";
+import { withEventFacts } from "./facts.ts";
 import { parseRestoredRecords, type RestoredRecords } from "./restore.ts";
 
 /**
@@ -29,7 +30,7 @@ import { parseRestoredRecords, type RestoredRecords } from "./restore.ts";
  * - Pages come back live, discarding any `trashedAt` metadata, and with an empty history, since the
  *   package holds none. A package before `threads.md` (`packageVersion` 1) imports with its events'
  *   `openThreads.close` and `transitions` dropped, under one `missingThreads` notice, because those name
- *   threads the package cannot hold.
+ *   threads the package cannot hold. One before `facts.md` gets the facts its events hold (`withEventFacts`).
  */
 
 /** The records a package holds, ready for `store.memory.write`, and what stayed out. */
@@ -402,5 +403,5 @@ export function parseMemoryPackage(files: readonly StructuredMemoryImportFile[])
                 : event,
         );
     });
-    return { ...records, refusals };
+    return { ...withEventFacts(records), refusals };
 }

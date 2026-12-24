@@ -108,6 +108,11 @@ it("counts required pages from recent eligible texts and resets on allBefore", a
     expect(withRainaOnly.requiredTokens).toBeGreaterThan(withOrin.requiredTokens);
     // Bram and Hidden each carry ~200+ tokens; excluding them keeps the budget close to Raina alone.
     expect(withRainaOnly.requiredTokens - afterReset.requiredTokens).toBeLessThan(150);
+
+    // Who knows what counts as well, also where only an old event tells it.
+    const quote = "The crown is fake";
+    s.write({ events: [{ ...event("old"), knowledge: [{ pageId: "actor", fact: quote, stance: "knows", quote }] }] });
+    expect((await budget()).requiredTokens).toBeGreaterThan(afterReset.requiredTokens);
 });
 
 it("validates and stores linked page and thread targets on entryAdd", async () => {

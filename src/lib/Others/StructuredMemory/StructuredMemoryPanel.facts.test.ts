@@ -368,6 +368,24 @@ it("keeps a new fact draft when leaving it to review the only common fact", asyn
     expect(target.querySelector<HTMLInputElement>(input)!.value).toBe("Unfinished fact");
 });
 
+it("lists the facts that a chat's first added fact stored from its old events", async () => {
+    const server = serveFactsAndPages([]);
+    await open();
+    await chooseTab("facts");
+    chooseFactFilter("all");
+    const serve = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url === "/api/memory/structured/c/k/edits") server.replaceFacts([fact("from-event")]);
+        return serve(url, init, options);
+    });
+    click("[data-memory-fact-add-open]");
+    typePageField("[data-memory-fact-add] input", "New watchtower signal");
+    click("[data-memory-fact-add-save]");
+    await settle();
+    expect(factIds()).toHaveLength(2);
+    expect(factIds()).toContain("from-event");
+});
+
 it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes facts and respects readOnly", async () => {
     serveFactsAndPages();
     await open();

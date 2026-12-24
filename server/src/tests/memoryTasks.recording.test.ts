@@ -10,9 +10,10 @@ import {
     reconcileMessageChanges,
     withUnsupportedSections,
 } from "../prompt/memory/structured/reconcile.ts";
-import { messageSourceHash } from "../data/memoryStore.ts";
+import { type MemoryEventWrite, messageSourceHash } from "../data/memoryStore.ts";
 import { HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTasks, type MemoryTaskEvent, type StructuredMemoryWriter } from "../prompt/memory/memoryTasks.ts";
+import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
 import { measureInputBreakdown } from "../prompt/memory/structured/usage.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
@@ -925,6 +926,94 @@ describe("structured memory tasks", () => {
             provenance: [later.id, recorded.id],
             sources: [...later.sources, ...recorded.sources],
             holders: [{ pageId: "cara", stance: "knows", sinceEventId: recorded.id }],
+        });
+    });
+
+    describe("in a chat whose events know more than its empty fact list", () => {
+        const oldEvent = (t: Harness, id: string, fact: string, from: number): MemoryEventWrite => ({
+            ...event(
+                id,
+                t
+                    .chat("k1")!
+                    .message.slice(from, from + 2)
+                    .map((message, index) => ({
+                        messageId: message.chatId!,
+                        index: from + index,
+                        hash: messageSourceHash(message),
+                    })),
+            ),
+            knowledge: [{ pageId: "cara", fact, stance: "knows", quote: fact, knowers: ["cara"] }],
+        });
+        const factRecords = (t: Harness) =>
+            contents(t).facts.map(({ id }) => t.store.memory.readRecord("c", "k1", "facts", id)!.data);
+
+        it("lists the old facts to the writer and stores them with the first new one, for good", async () => {
+            const t = structuredHarness();
+            const old = oldEvent(t, "old", "The mill is haunted", 0);
+            writeMemory(t.store, "c", "k1", { events: [old], pages: memoryRecords(["cara", "farm"]).pages });
+            const { request, terminal } = await beginAnalysis(t, writerInput(t, "m5"));
+            const listed = /\[(\S+)\] \(secret\) The mill is haunted/.exec(t.provider.asked(request));
+            expect(listed).not.toBeNull();
+            const quote = "Char line 4 of the story.";
+            request.answer(
+                JSON.stringify(
+                    analysis({
+                        knowledge: [
+                            { pageId: "farm", factId: listed![1], fact: "", stance: "knows", quote },
+                            { pageId: "cara", fact: "Cara will return", stance: "knows", quote },
+                        ],
+                    }),
+                ),
+            );
+            await finishRecording(t, terminal);
+            const recorded = eventRecord(t);
+            const facts = factRecords(t);
+            expect(facts).toMatchObject([
+                {
+                    id: listed![1],
+                    fact: "The mill is haunted",
+                    visibility: "secret",
+                    holders: [
+                        { pageId: "cara", stance: "knows", sinceEventId: "old" },
+                        { pageId: "farm", stance: "knows", sinceEventId: recorded.id },
+                    ],
+                    provenance: ["old", recorded.id],
+                },
+                { fact: "Cara will return", provenance: [recorded.id] },
+            ]);
+            expect(eventRecord(t, 0)).toMatchObject({ ...old, knowledge: [{ factId: listed![1] }] });
+            // Deleting every fact is final, also once the event that recorded the new one is gone.
+            writeMemory(t.store, "c", "k1", { remove: { facts: facts.map(({ id }) => id), events: [recorded.id] } });
+            expect(readMemoryRecords(t.store, "c", "k1").facts).toEqual([]);
+        });
+
+        it("stores them beside a re-recorded event, which keeps being replaced once", async () => {
+            const t = structuredHarness({ limits: { maxWriterWindows: 1 } });
+            const kept = oldEvent(t, "kept", "The gate is shut", 2);
+            const marked = { ...oldEvent(t, "marked", "The mill is haunted", 0), rerecord: true };
+            writeMemory(t.store, "c", "k1", { events: [marked, kept], pages: memoryRecords(["cara"]).pages });
+            const terminal = t.nextTerminal("k1");
+            expect(t.service.record(writerInput(t), { through: "m2" }).outcome).toBe("queued");
+            const quote = "Char line 2 of the story.";
+            (await nextPatch(t, 0, terminal)).answer(
+                JSON.stringify(
+                    analysis({ knowledge: [{ pageId: "cara", fact: "A light burns", stance: "knows", quote }] }),
+                ),
+            );
+            await finishRecording(t, terminal);
+            expect(contents(t).events.map(({ id, status }) => [id, status])).toEqual([
+                ["marked", "retracted"],
+                ["kept", "active"],
+                [eventRecord(t).id, "active"],
+            ]);
+            expect(factRecords(t).map(({ fact, unsupported }) => [fact, !!unsupported])).toEqual(
+                expect.arrayContaining([
+                    ["The gate is shut", false],
+                    ["The mill is haunted", true],
+                    ["A light burns", false],
+                ]),
+            );
+            expect(eventRecord(t, 1).knowledge[0].factId).toBeDefined();
         });
     });
 

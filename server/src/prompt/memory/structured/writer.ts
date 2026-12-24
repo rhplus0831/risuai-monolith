@@ -117,7 +117,7 @@ import {
     promptThreads,
     sceneTakenBackLines,
 } from "./prompts.ts";
-import { applyEventFacts, factVectorText, promptFacts } from "./facts.ts";
+import { applyEventFacts, factVectorText, promptFacts, readFacts, withLinkedEvents } from "./facts.ts";
 import { quoteTags, type QuoteTags } from "./quoteTags.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import { eventVectorTexts } from "./retrieve.ts";
@@ -572,9 +572,7 @@ function buildPrompt(
         .filter(({ state }) => !memoryThreadEnded(state))
         .flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "threads", id)?.data ?? []);
     const { listed: threads, more: moreThreads } = promptThreads(open, new Set(scene?.participants ?? []));
-    const liveFacts = contents.facts.flatMap(
-        ({ id }) => store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? [],
-    );
+    const { facts: liveFacts } = readFacts(store.memory, input.chatRef, contents);
     const { listed: facts, more: moreFacts } = promptFacts(liveFacts, new Set(scene?.participants ?? []));
     const slots = analysisSlots({
         language: writerLanguage(arg),
@@ -1737,21 +1735,25 @@ export function createStructuredWriter(
                 };
             }
             ({ event } = admission);
-            const factChanges =
+            const known =
                 !admission.repeated && admission.event.knowledge.length > 0
-                    ? applyEventFacts({
-                          facts: fresh.facts.flatMap(
-                              ({ id }) => store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? [],
-                          ),
-                          preserveCurrent: arg.historical !== undefined && !isRebuildTrigger(arg.trigger),
-                          event: admission.event,
-                          livePages: new Set(
-                              [...pages, ...plan.created].filter(({ type }) => type !== "scene").map(({ id }) => id),
-                          ),
-                          now: now(),
-                          newId: randomUUID,
-                      })
-                    : { changed: [], warnings: [], knowledge: admission.event.knowledge };
+                    ? readFacts(store.memory, input.chatRef, fresh)
+                    : null;
+            const factChanges = known
+                ? applyEventFacts({
+                      facts: known.facts,
+                      preserveCurrent: arg.historical !== undefined && !isRebuildTrigger(arg.trigger),
+                      event: admission.event,
+                      livePages: new Set(
+                          [...pages, ...plan.created].filter(({ type }) => type !== "scene").map(({ id }) => id),
+                      ),
+                      now: now(),
+                      newId: randomUUID,
+                  })
+                : { facts: [], changed: [], warnings: [], knowledge: admission.event.knowledge };
+            // Once a fact is stored, old events are no longer read for theirs, so those are stored with it.
+            const linked = known && factChanges.changed.length > 0 ? known.events : [];
+            const facts = linked.length > 0 ? factChanges.facts : factChanges.changed;
             const titles = new Map(
                 [...pages, ...plan.created]
                     .filter(({ contextMode }) => contextMode !== "never")
@@ -1800,10 +1802,13 @@ export function createStructuredWriter(
             return {
                 events: [
                     { ...admission.event, knowledge: factChanges.knowledge },
-                    ...settlePendingTargets(earlier, fresh, shown.seen),
+                    ...withLinkedEvents(
+                        settlePendingTargets(earlier, fresh, shown.seen),
+                        linked.filter(({ id }) => id !== window.rerecords),
+                    ),
                 ],
                 threads: admission.threads,
-                ...(factChanges.changed.length > 0 ? { facts: factChanges.changed } : {}),
+                ...(facts.length > 0 ? { facts } : {}),
                 pages: written.pages,
                 runs: [recorded],
                 ...(heldCandidates !== current ? { heldCandidates } : {}),
