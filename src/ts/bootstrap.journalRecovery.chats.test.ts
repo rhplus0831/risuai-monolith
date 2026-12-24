@@ -1007,6 +1007,74 @@ describe("boot recovery of the author's note and the chat name", () => {
     });
 });
 
+describe("boot recovery of HypaV3 memory", () => {
+    const summary = (text: string) => ({ text, chatMemos: ["m"], isImportant: false });
+    const memory = (...texts: string[]) => ({ summaries: texts.map(summary) });
+
+    it.each(["sent", "unsent"])(
+        "keeps summaries corrected elsewhere, and Apply of the %s older list writes nothing",
+        async (state) => {
+            seedChats();
+            remoteChat([{ op: "meta", set: { memoryMode: "hypaV3", hypaV3Data: memory("One", "Two") } }]);
+            const first = await boot();
+            await flush();
+            await first.chat.ensureChatLoaded(ref());
+            if (state === "sent")
+                io.fetch = async (path, init) =>
+                    batchPath(path) ? Promise.reject(new TypeError("Lost")) : transport.fetch(path, init);
+            first.chat.setChatMeta(ref(), { hypaV3Data: memory("One, typed before the page closed", "Two") });
+            if (state === "sent") {
+                await vi.advanceTimersByTimeAsync(500);
+                await drain();
+                io.fetch = transport.fetch;
+            } else await hideUnsent();
+            const second = await reload();
+            const corrected = memory("One, corrected there");
+            remoteChat([{ op: "meta", set: { hypaV3Data: corrected } }]);
+            await flush();
+            expect(server.chat("c", "chat")!.data.hypaV3Data).toEqual(corrected);
+            const drafts = await second.journal.listDrafts();
+            expect(drafts).toHaveLength(1);
+
+            const before = plain(server.chat("c", "chat"));
+            const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+            expect(await applyRecoveryDraft(drafts[0])).toEqual({
+                skipped: ["meta: hypaV3Data"],
+                kept: true,
+                applied: false,
+            });
+            expect(server.chat("c", "chat")).toEqual(before);
+            expect(second.chat.findChat(ref())!.hypaV3Data).toEqual(corrected);
+            expect(await second.journal.listDrafts()).toEqual(drafts);
+        },
+    );
+
+    it("applies a recovered list when only a reply's metrics changed since", async () => {
+        seedChats();
+        const metrics = {
+            lastImportantSummaries: [0],
+            lastRecentSummaries: [],
+            lastSimilarSummaries: [],
+            lastRandomSummaries: [],
+        };
+        remoteChat([{ op: "meta", set: { memoryMode: "hypaV3", hypaV3Data: memory("One") } }]);
+        const first = await boot();
+        await flush();
+        await first.chat.ensureChatLoaded(ref());
+        first.chat.setChatMeta(ref(), { hypaV3Data: memory("One, typed before the page closed") });
+        await hideUnsent();
+        remoteChat([{ op: "meta", set: { hypaV3Data: { ...memory("One"), metrics } } }]);
+        const second = await reload();
+        await flush();
+        const drafts = await second.journal.listDrafts();
+        expect(drafts).toHaveLength(1);
+        const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+        expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+        expect(server.chat("c", "chat")!.data.hypaV3Data).toEqual(memory("One, typed before the page closed"));
+        expect(await second.journal.listDrafts()).toEqual([]);
+    });
+});
+
 describe("boot recovery of single list ids", () => {
     it.each(["unchanged", "landed", "changed elsewhere"])(
         "puts an unsent bookmark change on the list as stored: %s",
@@ -1252,7 +1320,7 @@ describe("boot recovery of chat work", () => {
         );
     });
 
-    it.each(["note", "chat name", "memo"] as const)(
+    it.each(Object.keys(changes) as (keyof typeof changes)[])(
         "keeps the recovered %s of a chat changed elsewhere, and files an edit made on the older one",
         async (name) => {
             const { stored, left, type } = changes[name];

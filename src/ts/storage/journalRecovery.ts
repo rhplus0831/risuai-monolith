@@ -13,6 +13,8 @@ import {
     CHAT_META_FORBIDDEN_KEYS,
     CHAT_META_LIST_KEYS,
     CHAT_META_MERGE_KEYS,
+    heldField,
+    heldHash,
     loreEntryNames,
     patchIdList,
 } from "../../../shared/chats.ts";
@@ -1094,7 +1096,8 @@ export function recoveryDraftDetails(entry: DraftEntry): {
 /**
  * Explicit Apply makes fresh by-id writes: append only absent messages and remove only present ids.
  * Returns skipped strings for reporting and narrowed ops for content that did not land, so the
- * caller can keep that content after saving. A conflicting whole-chat replacement is retained;
+ * caller can keep that content after saving. A conflicting whole-chat replacement is retained, and so is a
+ * summary list that replaced another one than the chat holds now (`staleHypaV3Data`);
  * control/create/delete skips and removals of absent or rewritten messages are report-only, as are
  * appends whose exact content is already present. Memo pins target current cards and keep missing ids for review.
  * Whole lists are merged into the current ones by entry (`mergeChatLists`).
@@ -1195,13 +1198,20 @@ function applyChatOps(
             }
             const lists = mergeChatLists(findChat(ref)!, op, draftBefores.get(op));
             if (lists.unclear.length > 0) skipped.push(`${op.op}: ${lists.unclear.join(", ")}`);
+            const staleMemory = staleHypaV3Data(op, findChat(ref)!.hypaV3Data);
+            if (staleMemory) {
+                skipped.push(`${op.op}: hypaV3Data`);
+                skippedOps.push(staleMemory);
+                delete lists.set.hypaV3Data;
+                lists.unset = lists.unset.filter((field) => field !== "hypaV3Data");
+            }
             try {
                 const refused = setChatMeta(ref, lists.set, lists.unset, "recovery");
                 if (namesHypaV3Data(op)) refusedHypaV3Data = refused;
             } catch {
                 // The metadata writer checks the whole set before applying it. Recover memory
                 // independently if an unrelated field made that set fail.
-                if (namesHypaV3Data(op)) {
+                if (namesHypaV3Data(op) && !staleMemory) {
                     refusedHypaV3Data = setChatMeta(
                         ref,
                         Object.hasOwn(op.set ?? {}, "hypaV3Data") ? { hypaV3Data: op.set!.hypaV3Data } : {},
@@ -1401,6 +1411,22 @@ function patchedLore(op: Extract<ChatOp, { op: "patchLore" }>, entries: readonly
 
 function namesHypaV3Data(op: Extract<ChatOp, { op: "meta" }>): boolean {
     return Object.hasOwn(op.set ?? {}, "hypaV3Data") || (op.unset ?? []).includes("hypaV3Data");
+}
+
+/**
+ * The part of a recovered change that would put an older HypaV3 list over the one held now. Summaries have no ids to
+ * merge the two by, so it stays in the draft. Over a projection nothing is written: the writer hands the list back.
+ */
+function staleHypaV3Data(op: Extract<ChatOp, { op: "meta" }>, held: unknown): Extract<ChatOp, { op: "meta" }> | null {
+    const replaced = (op.expect ?? expectationOf(op, draftBefores.get(op)).expect)?.hypaV3Data;
+    if (!namesHypaV3Data(op) || replaced === undefined || isSealedHypaV3Data(held)) return null;
+    if (replaced === heldHash(heldField("hypaV3Data", held))) return null;
+    const { hypaV3Data } = op.set ?? {};
+    return {
+        op: "meta",
+        ...(hypaV3Data === undefined ? { unset: ["hypaV3Data"] } : { set: { hypaV3Data } }),
+        expect: { hypaV3Data: replaced },
+    };
 }
 
 function finalHypaV3Data(ops: ChatOp[]): unknown {
@@ -1713,10 +1739,13 @@ async function writeRecoveryDraft(
                     skipped = retry.skipped.concat(skipped);
                     skippedOps = retry.skippedOps.concat(skippedOps);
                 }
-                // Keep the source when there is no write for a whole-chat conflict or missing memos.
+                // Keep the source when there is no write for a whole-chat conflict, missing memos or an older
+                // summary list.
                 if (
                     writes.length === 0 &&
-                    skippedOps.some((op) => op.op === "replace" || (op.op === "meta" && op.memoPins))
+                    skippedOps.some(
+                        (op) => op.op === "replace" || (op.op === "meta" && (op.memoPins || namesHypaV3Data(op))),
+                    )
                 )
                     return { skipped, kept: true, applied: false };
                 if (refusedHypaV3Data !== undefined && !snapshot && onlyHypaV3Data(ops)) {

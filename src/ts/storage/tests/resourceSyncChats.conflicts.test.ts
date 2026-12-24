@@ -876,6 +876,104 @@ describe("chat text of a tab that is behind another device", () => {
     );
 });
 
+describe("HypaV3 memory of a tab that is behind another device", () => {
+    const summary = (text: string, extra = {}) => ({ text, chatMemos: ["a"], isImportant: false, ...extra });
+    const second = summary("Two", { chatMemos: ["b"] });
+    const memory = (...summaries: ReturnType<typeof summary>[]) => ({ summaries, categories: [] });
+    const chosen = (...indices: number[]) => ({
+        metrics: {
+            lastImportantSummaries: indices,
+            lastRecentSummaries: [],
+            lastSimilarSummaries: [],
+            lastRandomSummaries: [],
+        },
+    });
+    const two = memory(summary("One"), second);
+    const open = (fake: StoreBackedServer) => saveElsewhere(fake, { memoryMode: "hypaV3", hypaV3Data: two });
+
+    it("keeps the summaries the other device corrected, and Apply saves the rest without the older list", () =>
+        withRecoveredChanges(async ({ fake, sync, chat, drafts }) => {
+            const corrected = memory(summary("One, corrected there"));
+            saveElsewhere(fake, { hypaV3Data: corrected });
+            const starred = memory(summary("One", { isImportant: true }), second);
+            chat.setChatMeta(refK, { hypaV3Data: starred });
+            chat.setChatMeta(refK, { note: "Typed in the same chat" });
+            const result = await sync.flushResources();
+            expect(stored(fake).hypaV3Data).toEqual(corrected);
+            expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
+            expect(chat.findChat(refK)!.hypaV3Data).toEqual(corrected);
+            expect(alerts.normal.mock.calls).toEqual([
+                ["Not saved in K:\n- Author's note\n- HypaV3 memory See Recovered changes"],
+            ]);
+
+            const [draft, ...more] = await drafts();
+            expect(more).toEqual([]);
+            const { applyRecoveryDraft } = await import("../journalRecovery");
+            expect(await applyRecoveryDraft(draft)).toEqual({ skipped: ["meta: hypaV3Data"], kept: true });
+            expect(stored(fake)).toMatchObject({ note: "Typed in the same chat", hypaV3Data: corrected });
+            // The older list waits alone, and stays there to be exported.
+            const [memoryDraft, ...others] = await drafts();
+            expect(others).toEqual([]);
+            const kept = { op: "meta", set: { hypaV3Data: starred } };
+            expect(memoryDraft).toMatchObject({ layers: { pending: { value: { ops: [{ op: kept }] } } } });
+            expect(await applyRecoveryDraft(memoryDraft)).toEqual({
+                skipped: ["meta: hypaV3Data"],
+                kept: true,
+                applied: false,
+            });
+            expect(stored(fake).hypaV3Data).toEqual(corrected);
+            expect(await drafts()).toEqual([memoryDraft]);
+        }, open));
+
+    it.each(["is held", "is lost", "never arrives"])(
+        "saves every edit of the summaries when the first save %s and a reply rewrites the metrics",
+        async (outcome) => {
+            const { fake, sync, chat } = await boot(open);
+            const edit = (first: string, more = {}) =>
+                chat.setChatMeta(refK, { hypaV3Data: memory(summary(first, more), second) });
+            if (outcome === "is held") fake.holdNextBatchResponse = true;
+            if (outcome === "is lost") fake.dropNextBatchResponse = true;
+            if (outcome === "never arrives")
+                fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+            edit("One, o");
+            edit("One, on");
+            const flushing = sync.flushResources();
+            await advanceUntil(() => fake.batchCount() === 1);
+            edit("One, one");
+            edit("One, one", { isImportant: true });
+            fake.writeJobChatMeta("c", "k", { hypaV3Data: { ...stored(fake).hypaV3Data, ...chosen(1) } });
+            fake.releaseBatchResponse?.();
+            expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+            expect(await settleFlush(sync.flushResources())).toEqual({ discarded: [], refused: [] });
+            expect(stored(fake).hypaV3Data!.summaries).toEqual([summary("One, one", { isImportant: true }), second]);
+            expect(alerts.normal).not.toHaveBeenCalled();
+        },
+    );
+
+    it("saves an edit made once this tab has the summary that a reply added", async () => {
+        const { fake, sync, chat } = await boot(open);
+        const third = summary("Three", { chatMemos: ["c"] });
+        const added = { ...memory(summary("One"), second, third), ...chosen(2) };
+        fake.writeJobChatMeta("c", "k", { hypaV3Data: added });
+        const { revision } = fake.chat("c", "k")!;
+        sync.noteRemoteChanges({ resources: [], chats: [{ characterId: "c", id: "k", revision }], chatOrders: [] });
+        await vi.advanceTimersByTimeAsync(700);
+        expect(chat.findChat(refK)!.hypaV3Data).toEqual(added);
+        const edited = { ...added, summaries: [summary("One, edited"), second, third] };
+        chat.setChatMeta(refK, { hypaV3Data: edited });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(stored(fake).hypaV3Data).toEqual(edited);
+    });
+
+    it("puts the summary text that was typed into the notice of a browser that keeps no recovered changes", async () => {
+        const { fake, sync, chat } = await boot(open);
+        saveElsewhere(fake, { hypaV3Data: memory(summary("One, theirs"), second) });
+        chat.setChatMeta(refK, { hypaV3Data: memory(summary("One, mine"), second) });
+        await sync.flushResources();
+        expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- HypaV3 memory\n\nCopy it now:\nOne, mine"]]);
+    });
+});
+
 describe("lorebook changes of a tab that is behind another device", () => {
     const entry = (comment: string, extra: Partial<loreBook> = {}): loreBook => ({
         key: comment.toLowerCase(),

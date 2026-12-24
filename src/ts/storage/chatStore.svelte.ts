@@ -8129,6 +8129,7 @@ const refusedTitles: Record<string, () => string> = {
     note: () => language.authorNote,
     name: () => language.openChat.name,
     memos: () => language.chatMemos.title,
+    hypaV3Data: () => language.chatChangesRefused.hypaV3Data,
     characterVersionId: () => language.characterVersions.field,
 };
 
@@ -8137,6 +8138,11 @@ function refusedFields(op: ChatOp): string[] {
     const fields = touchedFields(op);
     return fields.length > 0 ? fields : [op.op];
 }
+
+const summaryTexts = (memory: unknown): unknown[] =>
+    isPlainRecord(memory) && Array.isArray(memory.summaries)
+        ? memory.summaries.map((summary) => isPlainRecord(summary) && summary.text)
+        : [];
 
 /** The texts a person wrote in refused work, each as it was last. */
 function refusedText(ops: readonly ChatOp[]): string {
@@ -8161,13 +8167,20 @@ function refusedText(ops: readonly ChatOp[]): string {
                     if (isPlainRecord(own)) texts.set(`${op.field} ${name}`, own.content);
                 }
                 break;
-            case "meta":
+            case "meta": {
                 for (const field of ["name", "note"]) {
                     if (Object.hasOwn(op.set ?? {}, field)) texts.set(field, op.set![field]);
+                }
+                // The summary list is saved whole; the ones that stayed as they were are no loss.
+                const before = beforeValues.get(sent);
+                const held = summaryTexts(before && "value" in before && (before.value as Partial<Chat>).hypaV3Data);
+                for (const [index, text] of summaryTexts(op.set?.hypaV3Data).entries()) {
+                    if (!held.includes(text)) texts.set(`summary ${index}`, text);
                 }
                 for (const [id, memo] of Object.entries(op.merge?.memos ?? {})) {
                     if (isPlainRecord(memo)) texts.set(`memo ${id}`, memo.text);
                 }
+            }
         }
     }
     const text = [...texts.values()].filter((value) => typeof value === "string" && value.trim()).join("\n\n");

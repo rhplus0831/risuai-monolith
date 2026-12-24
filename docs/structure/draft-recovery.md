@@ -229,6 +229,8 @@
   counts as removed. A lore change that was on its way holds single entries instead (`patchedLore`). Both pair two
   versions of a lore entry without an id by its name, or by a folder's key, and put an entry whose folder is gone at the
   top level.
+- A HypaV3 list is not merged: Apply skips it, and the draft keeps it, while the chat holds another list than the edit
+  replaced (`staleHypaV3Data`).
 - A record draft goes into the current record by the units of a [live merge](resource-sync.md#record-merge)
   (`mergeRecordDraft`), compared with the held copy at its base revision or else the one its `before` leads back to. The
   draft wins a unit that changed since, `recoveryDraftReplacements` names it in the question, and a unit the question

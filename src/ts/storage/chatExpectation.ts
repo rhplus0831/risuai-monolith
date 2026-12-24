@@ -1,6 +1,7 @@
 import {
     type ChatOp,
     type HeldExpectation,
+    heldField,
     heldHash,
     loreEntryNames,
     type TextEditExpectation,
@@ -11,7 +12,7 @@ import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { JournalBefore } from "./draftJournal";
 
 /** The chat fields whose text a person writes: a change of one replaces only the value it started from. */
-const GUARDED_FIELDS = ["note", "name", "localLore", "loreOverrides"];
+const GUARDED_FIELDS = ["note", "name", "localLore", "loreOverrides", "hypaV3Data"];
 
 type Expectation = TextEditExpectation & Pick<Extract<ChatOp, { op: "meta" }>, "expect" | "expectMemos">;
 
@@ -55,14 +56,14 @@ export function expectationOf(op: ChatOp, before: JournalBefore | undefined): Ex
     }
     if (op.op !== "meta") return {};
     if (!held) return { expect: undefined, expectMemos: undefined };
-    const fields = [...Object.keys(op.set ?? {}), ...(op.unset ?? [])];
+    const fields = [...Object.keys(op.set ?? {}), ...(op.unset ?? [])].filter(
+        // Without a summary list this names none: a projection of Structured Memory is left out of `before`.
+        (field) => GUARDED_FIELDS.includes(field) && (field !== "hypaV3Data" || Object.hasOwn(held, field)),
+    );
     // A memo is saved whole, so another device's text, sources and pin are all in its hash.
     const memos = [...Object.keys(op.merge?.memos ?? {}), ...(op.mergeUnset?.memos ?? [])];
     return {
-        expect: hashesOf(
-            fields.filter((field) => GUARDED_FIELDS.includes(field)),
-            held,
-        ),
+        expect: hashesOf(fields, Object.fromEntries(fields.map((field) => [field, heldField(field, held[field])]))),
         expectMemos: hashesOf(memos, isPlainObject(held.memos) ? held.memos : {}),
     };
 }

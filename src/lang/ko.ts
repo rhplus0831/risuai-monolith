@@ -2633,6 +2633,7 @@ export const languageKorean = {
         messageText: "메시지 내용",
         deletion: "메시지 삭제",
         localLore: "채팅 로어북",
+        hypaV3Data: "HypaV3 메모리",
         other: "그 밖의 변경 사항",
     },
     resourceRecoveryDrafts: "이전 세션의 저장되지 않은 변경 사항이 복구 초안으로 보관되어 있습니다.",

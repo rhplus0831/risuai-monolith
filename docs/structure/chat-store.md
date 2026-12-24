@@ -80,13 +80,14 @@
   `textExpectation`. A stored row that differs conflicts the group, so the edit reaches
   [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting another writer or a switched
   candidate. `coalesce` folds two `setText` ops only when the second accepts the first's output.
-- A change of a chat's `name` or `note`, of a memo or of a lore entry carries the `heldHash` of the value it replaced
-  (`expect`, `expectMemos`). A `patchMessage` of the text (a plugin's write) and a `remove` of one message carry the
-  `TextEditExpectation` of the row they replaced. `expectationOf` takes them from the
+- A change of a chat's `name`, `note` or `hypaV3Data`, of a memo or of a lore entry carries the `heldHash` of the value
+  it replaced (`expect`, `expectMemos`). A `patchMessage` of the text (a plugin's write) and a `remove` of one message
+  carry the `TextEditExpectation` of the row they replaced. `expectationOf` takes them from the
   [journal before value](draft-recovery.md#chat-journal) when the op leaves the queue. Another stored value conflicts
   the group in the same way.
-- `expectationOf` names nothing that the server changes on its own: not `candidatesRevision`, and not the text of a
-  finished reply that still shows its stream (`unstoredReplies`).
+- `expectationOf` names nothing that the server changes on its own: not `candidatesRevision`, not the text of a finished
+  reply that still shows its stream (`unstoredReplies`), and not the HypaV3 `metrics` (`heldField`). A tab that holds no
+  summary list names none, so its first list is saved without the check.
 - A stale acknowledgement keeps the old save base. `ackChatWork` records the newer result in `ackedRevisions`, so an
   idle read cannot replace the mirror with a copy that lacks that edit. A message edit answered as `missing` becomes a
   recovery draft via the conflict listener. See [conflict recovery](resource-sync.md#chat-and-order-conflicts) for

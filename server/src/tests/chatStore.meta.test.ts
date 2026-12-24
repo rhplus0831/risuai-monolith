@@ -1123,6 +1123,38 @@ describe("changes that name the value they replace", () => {
         expect(memos()).toEqual({ ...kept, cast: memo("Older page") });
     });
 
+    it("refuses a summary list made from an older one, and takes it when a reply only rewrote the metrics", () => {
+        const list = (text: string) => ({ summaries: [{ text, chatMemos: ["a"], isImportant: false }] });
+        const metrics = (chosen: number[]) => ({
+            metrics: {
+                lastImportantSummaries: chosen,
+                lastRecentSummaries: [],
+                lastSimilarSummaries: [],
+                lastRandomSummaries: [],
+            },
+        });
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const apply = (op: Omit<Extract<ChatOp, { op: "meta" }>, "op">) =>
+            store.applyChanges({ chats: [group("k", base, [{ op: "meta", ...op }])] });
+        const memory = () => chat(store, "k")!.data.hypaV3Data;
+        apply({ set: { memoryMode: "hypaV3", hypaV3Data: { ...list("First"), ...metrics([]) } } });
+        // What a page holds that has seen neither the reply nor the other writer.
+        const seen = { hypaV3Data: heldHash(list("First")) };
+
+        apply({ set: { hypaV3Data: { ...list("First"), ...metrics([0]) } } });
+        apply({ set: { hypaV3Data: { ...list("Second"), ...metrics([]) } }, expect: seen });
+        expect(memory()).toEqual({ ...list("Second"), ...metrics([]) });
+
+        for (const op of [{ set: { hypaV3Data: list("Older") } }, { unset: ["hypaV3Data"] }]) {
+            expect(() => apply({ ...op, expect: seen })).toThrow(ResourceBatchConflictError);
+            expect(memory()).toEqual({ ...list("Second"), ...metrics([]) });
+        }
+        // A page from before the check names nothing.
+        apply({ set: { hypaV3Data: list("Older page") } });
+        expect(memory()).toEqual(list("Older page"));
+    });
+
     it("refuses an expectation that is no map of hashes", () => {
         const store = memoryStore();
         const base = seed(store).chat;

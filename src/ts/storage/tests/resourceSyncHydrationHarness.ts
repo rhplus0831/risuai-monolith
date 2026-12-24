@@ -25,6 +25,7 @@ export function createHydrationLanguageMock() {
                 messageText: "Message text",
                 deletion: "Message deletion",
                 localLore: "Chat lorebook",
+                hypaV3Data: "HypaV3 memory",
                 other: "Other changes",
             },
         },

@@ -1,6 +1,6 @@
 import { deferred } from "./fakeResourceServer";
 import { expectNoChatWork } from "./expectNoChatWork";
-import { expectedHeld } from "./expectedMetaEdit";
+import { expectedHeld, expectedMetaEdit } from "./expectedMetaEdit";
 import { expectedRemoval } from "./expectedTextEdit";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
@@ -414,12 +414,15 @@ describe("Structured Memory projections in the chat mirror", () => {
         const baseline = chat.captureChatBaseline(ref)!;
         chat.applyChatResult(baseline, { ...clone(baseline.chat), hypaV3Data: real });
         expect(chat.findChat(ref)!.hypaV3Data).toEqual(real);
-        commit();
+        // The projection this replaces is no stored value that the server could be expected to hold.
+        expect(commit().work.groups[0].ops).toEqual([{ op: "meta", set: { hypaV3Data: real }, unset: [] }]);
         expect(server.chat("c", "k")!.data.hypaV3Data).toEqual(real);
         chat.setChatMeta(ref, { memoryMode: "structuredMemory" });
         commit();
         chat.setChatMeta(ref, { hypaV3Data: plainMemory("Owned HypaV3 edit") });
-        commit();
+        expect(commit().work.groups[0].ops).toEqual([
+            expectedMetaEdit({ hypaV3Data: plainMemory("Owned HypaV3 edit") }, { hypaV3Data: real }),
+        ]);
         expect(server.chat("c", "k")!.data.hypaV3Data).toEqual(plainMemory("Owned HypaV3 edit"));
         expect(toast).not.toHaveBeenCalled();
         expect(console.warn).not.toHaveBeenCalled();

@@ -600,7 +600,7 @@ describe("applyChatResult", () => {
         // folded into the same `meta` op as the set and the unset.
         expect(work.groups[0].ops).toEqual([
             {
-                ...expectedMetaEdit({ note: "hook note" }, { note: "" }, ["hypaV3Data"]),
+                ...expectedMetaEdit({ note: "hook note" }, { note: "", hypaV3Data: { summaries: [] } }, ["hypaV3Data"]),
                 merge: { scriptstate: { $count: "1" } },
             },
         ]);

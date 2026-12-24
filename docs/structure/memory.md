@@ -432,13 +432,16 @@ lookahead starts at stored coverage and does not defer summaries.
   into a larger `queryChatCount` tail where the ordinary planner would summarize again. Replay estimates past lengths
   with the current prompt size, so a lore change can shift the boundary. Decision: owner, 2026-10-27 (document, do not
   change).
-- Jobs merge earlier edits, but another tab can miss a [job fence](#memory-writes) and replace summaries with a later
-  whole-field edit. A task fences every connected modal via `memoryTask` frames. A plugin whole-chat result
-  (`applyChatResult`) bypasses both fences and can overwrite either writer's summaries. Decision: owner, 2026-11-10
-  (known-issues review).
+- HypaV3 memory is saved as one list, so an edit made on an older list is [refused whole](chat-store.md#by-id-ops), also
+  when the other writer changed another summary. This includes a tab that missed a [job fence](#memory-writes).
+  [Apply](draft-recovery.md#apply) cannot merge two lists and skips the refused one: export it, or make the edit again.
+  Decision: owner, 2026-12-25.
+- Jobs merge earlier edits, and a task fences every connected modal via `memoryTask` frames. A plugin whole-chat result
+  (`applyChatResult`) bypasses both fences, and one made from an older read can overwrite summaries this tab received
+  since. Decision: owner, 2026-11-10 (known-issues review).
 - An edit right after a refused final job hydration can still use a stale modal or lore copy: the job fence drops before
-  the idle refresh catches up, and a whole-field write can replace the job's data (`chat-store.md`, job hydration and
-  idle refresh). Decision: owner, 2026-11-10 (known-issues review).
+  the idle refresh catches up (`chat-store.md`, job hydration and idle refresh). If the job changed the same list or
+  entry, the server refuses the edit. Decision: owner, 2026-11-10 (known-issues review).
 - Experimental's rate limiter is per execution: no provider-wide allowance across runs or chats. Decision: owner,
   2026-11-10 (known-issues review).
 - A cancelled recording stays counted against the shared memory-task capacity while a tracked local count, script-worker

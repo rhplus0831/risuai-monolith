@@ -32,6 +32,7 @@ export function createLanguageMock() {
                 messageText: "Message text",
                 deletion: "Message deletion",
                 localLore: "Chat lorebook",
+                hypaV3Data: "HypaV3 memory",
                 other: "Other changes",
             },
             authorNote: "Author's note",
@@ -40,7 +41,10 @@ export function createLanguageMock() {
             chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed Lore", unnamedFolder: "Unnamed Folder" },
             characterVersions: { field: "Character version" },
             recentChats: { unnamed: "Unnamed chat" },
-            recoveryDrafts: { appliedNotRemoved: "Applied, but still listed" },
+            recoveryDrafts: {
+                appliedNotRemoved: "Applied, but still listed",
+                appliedNotFiled: (items: string) => `Only here now:\n${items}`,
+            },
             refusedData: { recordKinds: {} },
             ooc: { alreadyAnswered: "Answer already stored", oocExchangeGone: "Question removed" },
         } satisfies Pick<
@@ -52,7 +56,7 @@ export function createLanguageMock() {
             chatLoreOverrides: Pick<Language["chatLoreOverrides"], "title" | "unnamedEntry" | "unnamedFolder">;
             characterVersions: Pick<Language["characterVersions"], "field">;
             recentChats: Pick<Language["recentChats"], "unnamed">;
-            recoveryDrafts: Pick<Language["recoveryDrafts"], "appliedNotRemoved">;
+            recoveryDrafts: Pick<Language["recoveryDrafts"], "appliedNotRemoved" | "appliedNotFiled">;
             refusedData: { recordKinds: Partial<Language["refusedData"]["recordKinds"]> };
             ooc: Pick<Language["ooc"], "alreadyAnswered" | "oocExchangeGone">;
         },

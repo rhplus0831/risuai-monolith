@@ -30,6 +30,7 @@ import {
     CHAT_META_LIST_KEYS,
     CHAT_META_MERGE_KEYS,
     formatChatMessagePreview,
+    heldField,
     heldHash,
     loreEntryId,
     loreEntryNames,
@@ -3556,7 +3557,9 @@ export function createChatTables(
                     if (op.expectFolderId !== undefined && current.folderId !== op.expectFolderId) break;
                     const memos = mapOf(current.memos);
                     if (
-                        [...Object.keys(op.set), ...op.unset].some((key) => isUnseen(op.expect, key, current[key])) ||
+                        [...Object.keys(op.set), ...op.unset].some((key) =>
+                            isUnseen(op.expect, key, heldField(key, current[key])),
+                        ) ||
                         Object.keys(op.merge.memos ?? {}).some((id) =>
                             isUnseen(op.expectMemos, id, entryOf(memos, id)),
                         ) ||

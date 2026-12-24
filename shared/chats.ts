@@ -133,6 +133,13 @@ export function heldHash(value: unknown): string {
     return textHash(typeof value === "string" ? value : value == null ? "" : sortedJson(value));
 }
 
+/** What an expectation compares of a chat field: not the `metrics` of HypaV3 memory, which every reply rewrites. */
+export function heldField(field: string, value: unknown): unknown {
+    if (field !== "hypaV3Data" || !isPlainObject(value)) return value;
+    const { metrics: _metrics, ...held } = value;
+    return held;
+}
+
 /**
  * One chat operation. `create`, `delete`, `replace`, and a `remove` of several ids need the chat's
  * current revision; the others apply on a stale revision, except a `begin` that starts a generation
