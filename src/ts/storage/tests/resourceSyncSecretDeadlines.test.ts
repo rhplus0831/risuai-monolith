@@ -142,7 +142,7 @@ it("doubles the deadline for a requeued PUT and resets it after a stale-revision
     await vi.advanceTimersByTimeAsync(40);
     expect(aborted(1)).toBe(true);
 
-    fake.set("llmSecrets", "main", { ...record("llmSecrets"), openAIKey: "other-tab-key" });
+    fake.set("llmSecrets", "main", { ...record("llmSecrets"), mistralKey: "other-tab-key" });
     const freshBase = fake.record("llmSecrets", "main")!.revision;
     put.mockImplementationOnce(fake.fetch);
 

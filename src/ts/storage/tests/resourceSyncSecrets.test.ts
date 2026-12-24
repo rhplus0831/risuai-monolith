@@ -338,6 +338,82 @@ describe("a queued credential write", () => {
         expect(alerts.error).not.toHaveBeenCalled();
     });
 
+    it.each<[string, string, { set: boolean; hint: string }]>([
+        ["another key", "sk-elsewhere-SENTINEL-CCCC", { set: true, hint: "CCCC" }],
+        ["a key too short for a hint", "new", { set: true, hint: "" }],
+        ["no key", "", { set: false, hint: "" }],
+    ])(
+        "gives way to %s stored elsewhere while it waited, a reported discard with a notice",
+        async (_, stored, shown) => {
+            const { fake, sync, secrets } = await boot();
+            const path = flat("openAIKey");
+            fake.failNext = { status: 0, times: 1, match: onSecretRoutes };
+            secrets.setSecret(path, "old");
+            await expect(sync.awaitSecretWrites()).rejects.toMatchObject({ status: 0 });
+            const record = fake.data("llmSecrets", "main");
+            fake.set("llmSecrets", "main", { ...record, openAIKey: stored });
+
+            const result = await sync.flushResources();
+            expect(fake.data("llmSecrets", "main").openAIKey).toBe(stored);
+            expect(result.discarded).toEqual(["llmSecrets/openAIKey"]);
+            expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+            expect(alerts.error).not.toHaveBeenCalled();
+            expect(secrets.secretStatus(path)).toEqual({ ...shown, pending: false });
+            // A key entered now, over the one shown, is saved.
+            secrets.setSecret(path, "entered again");
+            await sync.awaitSecretWrites();
+            expect(fake.data("llmSecrets", "main").openAIKey).toBe("entered again");
+        },
+    );
+
+    it("gives way in the auxiliary record too, and the barrier fails for the key that was not saved", async () => {
+        const { fake, sync, secrets } = await boot();
+        const path: SecretPath = { kind: "nested", field: "deeplOptions" };
+        fake.failNext = { status: 503, times: 1, match: (route) => route.startsWith("/api/secrets/") };
+        secrets.setSecret(path, "queued-SENTINEL-DDDD", "secrets");
+        await expect(sync.awaitSecretWrites()).rejects.toMatchObject({ status: 503 });
+        const record = fake.data("secrets", "main");
+        fake.set("secrets", "main", {
+            ...record,
+            deeplOptions: { ...record.deeplOptions, key: "newer-SENTINEL-EEEE" },
+        });
+        await expect(sync.awaitSecretWrites()).rejects.toThrow("Another tab or device changed a key");
+        expect(fake.data("secrets", "main").deeplOptions.key).toBe("newer-SENTINEL-EEEE");
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+    });
+
+    it("sends every key entered in a row, also after the first one was saved without an answer", async () => {
+        const { fake, sync, secrets } = await boot();
+        const path = flat("openAIKey");
+        secrets.setSecret(path, "sk-first-SENTINEL-FFFF");
+        secrets.setSecret(path, "short");
+        secrets.setSecret(path, "sk-third-SENTINEL-GGGG");
+        await sync.awaitSecretWrites();
+        expect(secretRequests(fake).map((request) => (request.body as { value: string }).value)).toEqual([
+            "sk-first-SENTINEL-FFFF",
+            "short",
+            "sk-third-SENTINEL-GGGG",
+        ]);
+
+        const answer = fake.fetch;
+        server.current = {
+            fetch: async (route, init) => {
+                const response = await answer(route, init);
+                if (!onSecretRoutes(route)) return response;
+                server.current = fake;
+                throw new TypeError("Failed to fetch");
+            },
+        };
+        secrets.setSecret(path, "sk-fourth-SENTINEL-HHHH");
+        await expect(sync.awaitSecretWrites()).rejects.toMatchObject({ status: 0 });
+        expect(fake.data("llmSecrets", "main").openAIKey).toBe("sk-fourth-SENTINEL-HHHH");
+        secrets.setSecret(path, "sk-fifth-SENTINEL-IIII");
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(fake.data("llmSecrets", "main").openAIKey).toBe("sk-fifth-SENTINEL-IIII");
+        expect(alerts.normal).not.toHaveBeenCalled();
+    });
+
     it("halts for a restore on a 412 and keeps the write; the barrier refuses while halted, with or without a queue", async () => {
         const { fake, sync, secrets } = await boot();
         fake.failNext = {

@@ -32,7 +32,13 @@ export type SecretRequest =
     | { kind: "cleanup"; path: Extract<SecretPath, { kind: "entry" }> };
 
 /** A queued credential request and its unique local id, used to remove the operation after saving or dropping it. */
-export type QueuedSecretOp = { id: number; resourceKind: WriteOnlyKind; request: SecretRequest };
+export type QueuedSecretOp = {
+    id: number;
+    resourceKind: WriteOnlyKind;
+    request: SecretRequest;
+    /** What the server showed for the path when the request was queued; unknown before the first mask. */
+    shown?: MaskedLeaf;
+};
 
 /** A credential's masked status with queued writes applied; `pending` marks an unacknowledged write. */
 export type SecretStatus = MaskedLeaf & {
@@ -67,7 +73,9 @@ export function setSecretScheduler(schedule: () => void) {
 
 function enqueue(request: SecretRequest, resourceKind: WriteOnlyKind = "llmSecrets"): number {
     const id = nextOpId++;
-    llmSecretState.queue.push({ id, resourceKind, request });
+    const { masked } = secretStates[resourceKind];
+    const shown = masked ? { ...maskedSecret(masked, request.path, resourceKind) } : undefined;
+    llmSecretState.queue.push({ id, resourceKind, request, shown });
     scheduler();
     return id;
 }
@@ -85,6 +93,31 @@ export function clearSecret(path: SecretPath, kind: WriteOnlyKind = "llmSecrets"
 /** The entry of a named credential the tab just deleted (not a clear of a live one). */
 export function deleteEntrySecret(field: SecretEntryMap, id: string): number {
     return enqueue({ kind: "cleanup", path: { kind: "entry", field, id } });
+}
+
+const sameLeaf = (a: MaskedLeaf, b: MaskedLeaf) => a.set === b.set && a.hint === b.hint;
+
+/**
+ * A queued set against what the server shows for its path now. `open`: the same as when the set was queued.
+ * `saved`: the queued key itself, because the answer was lost or the same key was entered elsewhere. Else
+ * `replaced`: another tab or device changed the key since. Two keys without a hint look the same, so such a key
+ * never counts as saved. A cleanup is always open: nobody owns its key any more.
+ */
+export function secretOpState({ resourceKind, request, shown }: QueuedSecretOp): "open" | "saved" | "replaced" {
+    const now = maskedSecret(secretStates[resourceKind].masked, request.path, resourceKind);
+    if (request.kind !== "put" || !shown || sameLeaf(now, shown)) return "open";
+    const queued = maskedLeaf(request.value, resourceKind);
+    return sameLeaf(now, queued) && (queued.hint !== "" || !queued.set) ? "saved" : "replaced";
+}
+
+/** `op` is saved, as `masked` shows: the sets of its path queued after it change that key, not the one before it. */
+export function rebaseSecretOps(op: QueuedSecretOp, masked = secretStates[op.resourceKind].masked) {
+    const { resourceKind, request } = op;
+    const target = secretPathKey(request.path, resourceKind);
+    for (const later of llmSecretState.queue) {
+        if (later.resourceKind === resourceKind && secretPathKey(later.request.path, resourceKind) === target)
+            later.shown = { ...maskedSecret(masked, request.path, resourceKind) };
+    }
 }
 
 /** The paths a queued write changes. */

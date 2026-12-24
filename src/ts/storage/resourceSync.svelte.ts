@@ -57,7 +57,9 @@ import {
     llmSecretState,
     llmSecretsText,
     mirrorFields,
+    rebaseSecretOps,
     removeSecretOp,
+    secretOpState,
     secretOpTarget,
     setMaskedSecrets,
     setSecretScheduler,
@@ -3827,8 +3829,8 @@ async function cycle(onHide: boolean) {
     scheduleRefresh(0);
 }
 
-/** Queued credential writes the server refused (400, 404): dropped and reported, by op id. */
-const failedSecretOps = new Set<number>();
+/** Why a queued credential write was dropped and reported, by op id. */
+const failedSecretOps = new Map<number, string>();
 /** Consecutive deadline aborts of each queued credential write, by op id. */
 const secretDeadlineAborts = new Map<number, number>();
 /** How many times one credential write is retried on a stale revision within one cycle. */
@@ -3870,6 +3872,18 @@ function secretOpLabel(op: QueuedSecretOp): string {
 function settleSecretOp(id: number) {
     removeSecretOp(id);
     if (secretOpsInDoubt.delete(id)) refreshUnconfirmed();
+}
+
+/** Drops a credential write that will not be saved and reports it as a discard; `reason` fails the barrier. */
+function dropSecretOp(op: QueuedSecretOp, reason: string) {
+    const kind = op.resourceKind;
+    settleSecretOp(op.id);
+    failedSecretOps.set(op.id, reason);
+    discardSequence += 1;
+    discarded.set(
+        recordKey(kind, secretSpec(kind).discard === "record" ? SINGLETON_RESOURCE_ID : secretOpLabel(op)),
+        discardSequence,
+    );
 }
 
 /**
@@ -3951,8 +3965,10 @@ async function rereadSecrets(kind: WriteOnlyKind) {
 /**
  * Sends the queued credential writes (`llmSecrets.svelte.ts`), after this cycle's resource batch
  * (a preset is saved before its key is copied or set), one at a time on the record's current
- * revision. A stale revision rereads the record and retries (a set is a blind write of one path),
- * a few times per cycle; a refused write (400, 404) is dropped and reported as a discard; any
+ * revision. A stale revision rereads the record and retries, a few times per cycle. A set whose path
+ * no longer shows what it did when the set was queued (`secretOpState`) is not sent: another tab or
+ * device changed the key, so it is dropped and reported as a discard, with the reload notice. A refused
+ * write (400, 404) is dropped and reported as a discard; any
  * other failure keeps the queue for the next cycle (the save backoff; 412 halts for a restore).
  * Each attempt has a size-based deadline. Expiry is a lost answer and leaves the op queued.
  * `SECRET_CONFLICT_RETRIES` permits two reread/retries per op/cycle. Auxiliary refusals report
@@ -3985,6 +4001,19 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
             if (!base) {
                 throw new Error(`The ${kind} record is not loaded`);
             }
+            // Checked again after every reread: the revision a retry goes out on then holds what was compared.
+            const state = secretOpState(op);
+            if (state !== "open") {
+                secretDeadlineAborts.delete(op.id);
+                if (state === "saved") {
+                    settleSecretOp(op.id);
+                    rebaseSecretOps(op);
+                } else {
+                    dropSecretOp(op, "Another tab or device changed a key");
+                    showReloadedNotice();
+                }
+                break;
+            }
             saving.state = true;
             cycleWrote = true;
             recordSecretWait(op.id);
@@ -4007,6 +4036,7 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
                     return;
                 }
                 settleSecretOp(op.id);
+                rebaseSecretOps(op, reply.data as MaskedSecrets);
                 adoptSecretRecord(kind, reply.revision, reply.data as MaskedSecrets, [secretOpTarget(op.request)]);
                 break;
             } catch (error) {
@@ -4024,16 +4054,7 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
                     continue;
                 }
                 if (error instanceof ResourceRequestError && (error.status === 400 || error.status === 404)) {
-                    settleSecretOp(op.id);
-                    failedSecretOps.add(op.id);
-                    discardSequence += 1;
-                    discarded.set(
-                        recordKey(
-                            kind,
-                            secretSpec(kind).discard === "record" ? SINGLETON_RESOURCE_ID : secretOpLabel(op),
-                        ),
-                        discardSequence,
-                    );
+                    dropSecretOp(op, "The server refused a key");
                     alertError(`${language.resourceRecordRefused}\n${kind}/${secretOpLabel(op)}: ${error.message}`);
                     break;
                 }
@@ -4053,7 +4074,7 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
 /**
  * Waits until every credential write queued now is saved: an auxiliary call that uses a stored key
  * (`auxFetch`) goes out only after the key the user just entered is on the server. Throws when one
- * of them was refused, when saving fails, or when the data was restored. Cleanups held only by an
+ * of them was dropped, when saving fails, or when the data was restored. Cleanups held only by an
  * unsaved owner deletion also throw: another credential cycle cannot save that owner.
  */
 export async function awaitSecretWrites(): Promise<void> {
@@ -4081,8 +4102,9 @@ export async function awaitSecretWrites(): Promise<void> {
     if (waiting()) {
         throw new Error("A key could not be saved");
     }
-    if ([...target].some((id) => failedSecretOps.has(id))) {
-        throw new Error("The server refused a key");
+    const failure = [...target].map((id) => failedSecretOps.get(id)).find((reason) => reason !== undefined);
+    if (failure !== undefined) {
+        throw new Error(failure);
     }
     assertSaveAdmission();
 }

@@ -260,9 +260,12 @@ deferred hydrations replay on release.
 
 - After resource batches, `sendSecretOps` drains the captured `llmSecrets.svelte.ts` queue through `sendSecretRequest`
   (`/api/llm-secrets/*` or `/api/secrets/*`). Each attempt uses the held revision and [save deadline](#save-cycle).
-  Cleanup waits for owner deletion. A stale write conflicts, but a retry on a fresh revision can win the credential
-  path.
-- A 400 or 404 drops the op and reports the LLM path or `secrets/main` in `discarded`.
+  Cleanup waits for owner deletion. A stale write conflicts and rereads.
+- Before each attempt `secretOpState` compares the path's mask with the one shown when the set was queued. Another mask
+  means somebody else changed the key: the set is dropped and reported with the reload notice, unless the mask shows the
+  queued key itself. Two keys of the same mask (no hint under 16 characters) cannot be told apart, so the queued one
+  wins.
+- A dropped set, a 400 and a 404 report the LLM path or `secrets/main` in `discarded`.
   [`auxFetch`](network-jobs.md#auxiliary-credentials) checks relevant flush results, then calls `awaitSecretWrites`
   before using a stored key. A failed auxiliary call leaves retryable writes queued.
 
