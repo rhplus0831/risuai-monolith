@@ -199,6 +199,8 @@ export function createComposer({
     const lastWritten = new Map<string, string>();
     const observed = new Map<string, ComposerMatch>();
     const writerVersions = new Map<string, number>();
+    // Chats whose restored text the user has not edited: rewriting its row must not count as an edit.
+    const untouched = new Set<string>();
     let writerId = uuidv4();
     const undurableSends = new Map<string, Set<string>>();
     let releaseUnload: (() => void) | undefined;
@@ -277,6 +279,7 @@ export function createComposer({
     function changed(key: string | null) {
         if (key === null) return;
         edits.set(key, version(key) + 1);
+        untouched.delete(key);
         ownDraft(key);
         schedule(key);
     }
@@ -337,7 +340,7 @@ export function createComposer({
         dirty.add(key);
         updateUnloadHold();
         lastWritten.delete(key);
-        const outcome = await journal.putComposer(key, stamped, takeOver);
+        const outcome = await journal.putComposer(key, stamped, takeOver, { keepAge: untouched.has(key) });
         if (outcome === "written" && takeOver !== undefined) finishSendHold(key, takeOver);
         if (outcome === "written" && version(key) === edit && observed.get(key) === expected && !removed(key)) {
             lastWritten.set(key, contentText(value));
@@ -578,6 +581,7 @@ export function createComposer({
         if (!current()) return;
         const files = value.files.filter((id) => !missing.has(id));
         Object.assign(live, snapshot({ ...value, files }));
+        untouched.add(key);
         ownDraft(key);
         textChanged(key);
         if (draft) remember(key, draft);
@@ -631,6 +635,7 @@ export function createComposer({
             drafts.delete(candidate);
             lastWritten.delete(candidate);
             observed.delete(candidate);
+            untouched.delete(candidate);
             undurableSends.delete(candidate);
             reopened.delete(candidate);
         }

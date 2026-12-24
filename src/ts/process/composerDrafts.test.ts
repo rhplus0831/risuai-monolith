@@ -116,6 +116,7 @@ describe("createComposer", () => {
 });
 
 const T0 = 1_700_000_000_000;
+const HOUR = 60 * 60 * 1000;
 const checks = { landed: async () => false, inlayExists: async () => true };
 const snapshot = (composer: ReturnType<typeof createComposer>) => ({
     input: composer.input,
@@ -910,14 +911,15 @@ describe("durable composers", () => {
         },
     );
 
-    it("preserves createdAt until 48-hour expiry and starts a fresh lifetime", async () => {
+    it("keeps a draft for 48 hours after its last edit and starts a fresh lifetime after expiry", async () => {
         const saved = { input: "first", translate: "", files: [] };
         await drive(journal.putComposer(a, saved));
         expect((await drive(row(factory, a)))?.createdAt).toBe(T0);
-        now = T0 + 47 * 60 * 60 * 1000;
+        now = T0 + 47 * HOUR;
+        const edited = now;
         await drive(journal.putComposer(a, { ...saved, input: "edited" }));
-        expect(await drive(row(factory, a))).toMatchObject({ createdAt: T0, updatedAt: now });
-        now = T0 + 48 * 60 * 60 * 1000 - 1;
+        expect(await drive(row(factory, a))).toMatchObject({ createdAt: edited, updatedAt: edited });
+        now = edited + 48 * HOUR - 1;
         expect(await drive(journal.readComposer(a))).toMatchObject({ input: "edited" });
         now++;
         expect(await drive(journal.readComposer(a))).toBeNull();
@@ -927,6 +929,63 @@ describe("durable composers", () => {
             updatedAt: now,
             value: { input: "fresh" },
         });
+    });
+
+    it("brings back a message written on over two days once the page is lost", async () => {
+        const lost = composer();
+        lost.switchTo(a);
+        lost.input = "Started on Monday";
+        await drive(lost.flush());
+        now = T0 + 47 * HOUR;
+        lost.input += ", continued on Wednesday";
+        await drive(lost.flush());
+        now = T0 + 49 * HOUR;
+        const reloaded = composer();
+        reloaded.switchTo(a);
+        await drive(reloaded.restore(a, checks));
+        expect(reloaded.input).toBe("Started on Monday, continued on Wednesday");
+    });
+
+    it("counts a repeated send's 48 hours from the press that sent it last", async () => {
+        const lost = composer();
+        lost.switchTo(a);
+        const send = {
+            snapshot: { input: "Still not delivered", draft: "", translate: "", files: [] },
+            userMessageId: "repeated-message",
+        };
+        lost.beginSend(a, send);
+        await drive(journal.readComposerSend(a));
+        lost.settleSend(a, send.userMessageId, false);
+        now = T0 + 47 * HOUR;
+        lost.beginSend(a, send);
+        await drive(journal.readComposerSend(a));
+        lost.settleSend(a, send.userMessageId, false);
+        now = T0 + 49 * HOUR;
+        const reloaded = composer();
+        reloaded.switchTo(a);
+        await drive(reloaded.restore(a, checks));
+        expect(reloaded.input).toBe("Still not delivered");
+    });
+
+    it("leaves a draft's age alone when only the app rewrites it", async () => {
+        const saved = { input: "typed", translate: "", files: ["deleted"], userMessageId: "message" };
+        await drive(journal.putComposer(a, saved));
+        now = T0 + 47 * HOUR;
+        const identity = { requestId: "request", requestEpoch: "epoch" };
+        await drive(journal.updateComposerRequest(a, { userMessageId: "message" }, identity));
+        expect(await drive(row(factory, a))).toMatchObject({ createdAt: T0, updatedAt: now, value: identity });
+        await drive(journal.settleComposerSend(a, "message"));
+        const reloaded = composer();
+        reloaded.switchTo(a);
+        await drive(reloaded.restore(a, { ...checks, inlayExists: async () => false }));
+        await drive(reloaded.flush());
+        expect(await drive(row(factory, a))).toMatchObject({
+            createdAt: T0,
+            updatedAt: now,
+            value: { input: "typed", files: [] },
+        });
+        now = T0 + 48 * HOUR;
+        expect(await drive(journal.readComposer(a))).toBeNull();
     });
 });
 

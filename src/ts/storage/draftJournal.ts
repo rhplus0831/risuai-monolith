@@ -15,9 +15,11 @@ import { isJournalEligible } from "./journalEligibility";
  * partially applied chat drafts use format 3 so an older reader cannot replay their original layers.
  * Other rows keep format 1. Older readers leave unfamiliar formats untouched.
  * A chat has two active composer rows: the editable draft, and the hand-off of the send that consumed the
- * composer, so typing during that send never replaces what was sent. Composer writes keep
- * `createdAt` while the row is live; a write after expiry starts a new entry. A landed send deletes
- * only a hand-off still carrying its id and drops that id from the draft, keeping the draft's text.
+ * composer, so typing during that send never replaces what was sent. Each write of the user's own edit
+ * or send starts the row's lifetime (`createdAt`) again, so text still being worked on never expires; a
+ * write the app makes by itself (request ids, a settled send, `keepAge`) keeps it while the row is live.
+ * A landed send deletes only a hand-off still carrying its id and drops that id from the draft, keeping
+ * the draft's text.
  * A new hand-off records the sending tab. Other tabs leave it alone during automatic restore until
  * the attempt settles or its owner lock becomes available. A page reclaiming a tab id releases
  * that tab's old send markers during startup. Older hand-offs have no owner.
@@ -64,9 +66,10 @@ import { isJournalEligible } from "./journalEligibility";
  *   never a mutation entry (its owner is alive or its rows wait for adoption) and never an unreadable
  *   row. `putDraft` reclaims only expired drafts and composer drafts. A row without a finite,
  *   nonnegative `size` is not counted.
- * - Expiry: `JOURNAL_ENTRY_TTL_MS` after `createdAt`, which every change, adoption, and conversion to a
- *   draft keeps. Reads for recovery leave expired rows out; `purgeExpired` deletes them and fences
- *   owned mutation keys through the version counter captured at the call.
+ * - Expiry: `JOURNAL_ENTRY_TTL_MS` after `createdAt`, which every change (the user's own composer edits
+ *   and sends excepted), adoption, and conversion to a draft keeps. Reads for recovery leave expired rows
+ *   out; `purgeExpired` deletes them and fences owned mutation keys through the version counter captured
+ *   at the call.
  * - Ownership (Web Locks): a tab's id lives in `sessionStorage` (`risu-journal-tab`) and the tab holds
  *   `risu-journal-owner:<tabId>` for the page's life (`start`). A refused lock (a duplicated tab copied
  *   the id) mints a new id. Rows of a tab whose owner lock can be taken under `risu-journal-recover`
@@ -528,6 +531,10 @@ type ComposerRecoveryChecks = {
     landed(userMessageId: string): boolean;
     notify(): void;
 };
+type ComposerPutOptions = {
+    /** The draft holds no edit by the user since its row was written, so a live row keeps its `createdAt`. */
+    keepAge?: boolean;
+};
 type ComposerUpdate = (row: ComposerEntry | null, time: number) => ComposerValue | undefined;
 
 export interface DraftJournal {
@@ -603,7 +610,12 @@ export interface DraftJournal {
      * only after the draft was written, so a write that failed, was skipped or was stale leaves them as
      * the send's remaining copy. Without a journal only the hand-off the call found is dropped.
      */
-    putComposer(chatKey: string, value: ComposerValue, takeOver?: string): Promise<WriteOutcome>;
+    putComposer(
+        chatKey: string,
+        value: ComposerValue,
+        takeOver?: string,
+        options?: ComposerPutOptions,
+    ): Promise<WriteOutcome>;
     /** The consumed draft, displaced hand-off and new hand-off change in one transaction. */
     putComposerSend(
         chatKey: string,
@@ -2178,7 +2190,12 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         }
     }
 
-    function putComposer(chatKey: string, value: ComposerValue, takeOver?: string): Promise<WriteOutcome> {
+    function putComposer(
+        chatKey: string,
+        value: ComposerValue,
+        takeOver?: string,
+        { keepAge = false }: ComposerPutOptions = {},
+    ): Promise<WriteOutcome> {
         const copy = copyComposer(value);
         if (!copy) return Promise.resolve("failed");
         // The entry held at the call: a retry can reuse the message id, and `putComposerSend` registers
@@ -2211,6 +2228,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 skip,
                 replaced,
                 sourceKey,
+                undefined,
+                !keepAge,
             );
             if (outcome === "written" && replaced) store.delete(sourceKey);
             return outcome;
@@ -2277,6 +2296,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 consumed,
                 movedId && draftKey(movedId),
                 tabId!,
+                true,
             );
             if (result === "written" && consumed) store.delete(editable);
             if (fallback && !previous.durable) {
@@ -2416,6 +2436,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     /**
      * Puts the row `update` makes of the stored one (none: "stale") inside the caller's transaction.
      * `replaced` is a row the caller deletes once this one is written; the budget counts it as gone.
+     * `renew` starts the row's lifetime again: the user's own edit or send.
      * Both composer keys are protected from eviction during a swap. A skipped write must leave the
      * consumed draft or hand-off intact; callers delete it only after `written`.
      */
@@ -2428,6 +2449,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         replaced: ComposerEntry | null = null,
         protectedDraft?: string,
         sendOwner?: string,
+        renew = false,
     ): Promise<WriteOutcome> {
         const raw: unknown = await requestValue(store.get(key));
         const existing = checkJournalRow(raw);
@@ -2442,7 +2464,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             skip("format");
             return "skipped";
         }
-        const createdAt = existing && !isExpired(existing.createdAt, time) ? existing.createdAt : time;
+        const createdAt = !renew && existing && !isExpired(existing.createdAt, time) ? existing.createdAt : time;
         const row = composerRow(chatKey, copy, createdAt, time, sendOwner);
         if (row.size > MAX_JOURNAL_ENTRY_BYTES) {
             skip("tooLarge");
