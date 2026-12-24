@@ -192,6 +192,7 @@
     import PartialEditController from "./PartialEditController.svelte";
     import { chatFolderOf } from "../SideBars/chatFolders";
     import { llmTranslationCacheKey, readLLMCacheEntry, writeLLMCacheEntry } from "../../ts/translator/translator";
+    import { translationTextHash } from "../../../shared/translation/messageTranslation.ts";
     import {
         beginStoredTranslationEdit,
         cancelStoredTranslation,
@@ -1259,6 +1260,8 @@
         const id = messageId;
         if (!ref || !id || isStoredTranslationPending(ref, id)) return;
         const owner = chatOwnerToken(ref.chaId);
+        // The question is about this translation, not about a hand edit that arrives while it is open.
+        const replaces = translationTextHash(heldMessage(ref, id) ?? {});
         if (!(await alertConfirm(language.retranslateConfirm))) return;
         if (popupEditorsDestroyed || chatOwnerToken(ref.chaId) !== owner) return;
         if (!heldMessage(ref, id)) return;
@@ -1267,7 +1270,7 @@
             return;
         }
         setStoredTranslationChoice(ref, id, true);
-        void requestStoredTranslation(ref, id, { force: true });
+        void requestStoredTranslation(ref, id, { force: true, replaces });
     }
 
     /** The status line's Retry: the failed request again, as forced as it was, with the translation shown. */

@@ -12,7 +12,7 @@ import { limitedBody } from "./limitedBody.ts";
 
 export { TRANSLATE_MESSAGE_PATH };
 
-/** The body holds ids and a flag only. */
+/** The body holds ids, a flag and a hash only. */
 const MAX_TRANSLATE_BODY_BYTES = 16 * 1024;
 
 const ID_FIELDS = ["characterId", "chatId", "messageId", "presetId", "modelPresetId", "personaId"] as const;
@@ -26,6 +26,9 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
     if (body.force !== undefined && typeof body.force !== "boolean") {
         return "force must be a boolean";
     }
+    if (body.replaces !== undefined && body.replaces !== null && typeof body.replaces !== "string") {
+        return "replaces must be a string or null";
+    }
     return {
         characterId: body.characterId as string,
         chatId: body.chatId as string,
@@ -34,6 +37,7 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
         modelPresetId: body.modelPresetId as string,
         personaId: body.personaId as string,
         force: body.force === true,
+        replaces: body.replaces as string | null | undefined,
     };
 }
 
@@ -41,14 +45,16 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
  * `POST /api/translate/message`: translates one stored message on the server
  * (`server/src/translation/runner.ts`) and answers `{ outcome, translation }` as JSON (`applied`,
  * `ignored` with `translation: null`, or `fresh`). The body is
- * `{ characterId, chatId, messageId, presetId, modelPresetId, personaId, force? }`, the ids the chat
- * displays with (`chatDisplayIds`). Authenticated before the body is read, rate-limited, the body
+ * `{ characterId, chatId, messageId, presetId, modelPresetId, personaId, force?, replaces? }`, the ids the
+ * chat displays with (`chatDisplayIds`). Authenticated before the body is read, rate-limited, the body
  * capped at 16 KiB (413; malformed bodies are 400), the resource epoch checked (412 `EpochMismatch`).
  * The run does not end when the tab goes away. 404 for a chat, message, preset, model preset, or
  * persona that is gone; 409 `chatTrashed`, `generating` (a generation owns the message),
  * `chatBindingMismatch` (an id that is not the chat's bound one), `characterVersionGone` with
  * `versionId` (the chat is pinned to a character version snapshot that is gone), or a chat replaced
  * meanwhile;
+ * 409 `staleEditedTranslation` (not forced, a hand edit of an older text) or `editedTranslation` (forced, a
+ * hand edit that `replaces` does not name), with the hand edit's hash as `edit`;
  * 409 `cancelled` when the run was cancelled;
  * 429 past the running cap; 502 when the translation
  * request failed; 503 during maintenance and shutdown (Retry-After: 5); 504 past the deadline.
@@ -99,6 +105,7 @@ export function registerTranslateRoutes(
                 error: result.error,
                 ...(result.problems ? { problems: result.problems } : {}),
                 ...(result.versionId !== undefined ? { versionId: result.versionId } : {}),
+                ...(result.edit !== undefined ? { edit: result.edit } : {}),
             },
             result.status,
         );

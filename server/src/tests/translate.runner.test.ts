@@ -30,7 +30,12 @@ describe("createTranslationRunner over a fake request layer", () => {
             { op: "setTranslation", id: "m0", translation: edited },
             { op: "setText", id: "m0", text: "Continued source" },
         ]);
-        expect(await runner.translate(req("m0"))).toEqual({ ok: false, status: 409, error: "staleEditedTranslation" });
+        expect(await runner.translate(req("m0"))).toEqual({
+            ok: false,
+            status: 409,
+            error: "staleEditedTranslation",
+            edit: translationSourceHash("Hand edited"),
+        });
         expect(calls).toHaveLength(0);
         expect(message("m0").translation).toEqual(edited);
         fake.answer = async () => ({ type: "success", result: "Replacement" });
@@ -40,6 +45,32 @@ describe("createTranslationRunner over a fake request layer", () => {
             translation: { text: "Replacement" },
         });
         expect(calls).toHaveLength(1);
+    });
+
+    it("keeps a hand edit other than the translation a forced request replaces, and names it for the tab's question", async () => {
+        const { runner } = build();
+        const edited = tr("Corrected on the phone", "text 0", { edited: true });
+        chatBatch([{ op: "setTranslation", id: "m0", translation: edited }]);
+        const edit = translationSourceHash(edited.text);
+        for (const replaces of [translationSourceHash("The translation the tab shows"), null]) {
+            expect(await runner.translate(req("m0", { force: true, replaces }))).toEqual({
+                ok: false,
+                status: 409,
+                error: "editedTranslation",
+                edit,
+            });
+        }
+        expect(calls).toHaveLength(0);
+        expect(message("m0").translation).toEqual(edited);
+
+        // The edit the user agreed to replace goes, and a machine translation needs no agreement.
+        for (const replaces of [edit, null]) {
+            expect(await runner.translate(req("m0", { force: true, replaces }))).toMatchObject({
+                ok: true,
+                outcome: "applied",
+            });
+        }
+        expect(calls).toHaveLength(2);
     });
 
     it("answers fresh without a run or a map entry, runs again with force, and lets a non-forced request join that run", async () => {

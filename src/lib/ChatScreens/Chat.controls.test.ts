@@ -7,6 +7,7 @@ import { flushSync, mount, unmount, type Component, type ComponentProps } from "
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ArrowLeft, ArrowRight, Copy, Eye, GitBranch, Languages, Pencil, TrashIcon } from "@lucide/svelte";
 import type { Chat as ChatRecord, StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
+import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 
 vi.mock("src/ts/alert", async (importOriginal) => {
@@ -1229,7 +1230,11 @@ it.each([
     }
     answer.resolve(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(request.mock.calls).toEqual(outcome === "requests nothing" ? [] : [[ref, "message", { force: true }]]);
+    // The question was about the translation the row showed.
+    const replaces = textHash("번역");
+    expect(request.mock.calls).toEqual(
+        outcome === "requests nothing" ? [] : [[ref, "message", { force: true, replaces }]],
+    );
 });
 
 /**

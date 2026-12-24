@@ -263,6 +263,19 @@ describe("POST /api/translate/message with the Echo model", () => {
         expect(await revisionOf()).toBe(revision);
     });
 
+    it("refuses to replace a hand edit the request does not name, and replaces the one it names", async () => {
+        await seed();
+        const saved = tr("A hand correction", "reply", { edited: true });
+        await chatBatch("k", [{ op: "setTranslation", id: "r", translation: saved }]);
+        const replaces = translationSourceHash("The translation the tab still shows");
+        const refused = await translate(req("r", { force: true, replaces }));
+        expect(refused).toMatchObject({ status: 409, body: { error: "editedTranslation" } });
+        expect((await message("r")).translation).toEqual(saved);
+
+        const agreed = await translate(req("r", { force: true, replaces: refused.body.edit }));
+        expect(agreed.body).toMatchObject({ outcome: "applied", translation: { text: "pong" } });
+    });
+
     it("ignores a translation whose source text changed during the run and stores nothing", async () => {
         await seed();
         const held = holdProvider();
@@ -483,6 +496,10 @@ describe("POST /api/translate/message with the Echo model", () => {
         expect(await translate(req("r", { force: "yes" }))).toMatchObject({
             status: 400,
             body: { error: "force must be a boolean" },
+        });
+        expect(await translate(req("r", { force: true, replaces: 3 }))).toMatchObject({
+            status: 400,
+            body: { error: "replaces must be a string or null" },
         });
         expect(await translate([])).toMatchObject({ status: 400, body: { error: "The body must be an object" } });
         expect(await translate(req("r"), "stale")).toMatchObject({

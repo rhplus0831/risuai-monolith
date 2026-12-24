@@ -186,15 +186,15 @@ language see [settings-i18n](settings-i18n.md).
    other HTTP/1.1 traffic. The 21-minute deadline covers queueing, authentication and the response body. Expired
    requests leave the queue. Reading the answer releases the slot before confirmation or chat refresh.
 5. On admission, a manual request reports `translationSourceChanged` for changed text, `chatBinding.mismatch` for new
-   display ids and `translationEditPreserved` if a forced replacement would overwrite an intervening hand edit. The
-   epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
-   `server/src/translation/runner.ts` (contract: `shared/translation/route.ts`). See `requestStoredTranslation` for
-   epoch mismatches.
+   display ids and `translationEditPreserved` if the tab holds a hand edit other than the translation the user agreed to
+   replace. A forced POST names that translation (`replaces`, a `translationTextHash`). The epoch-bearing POST to
+   `/api/translate/message` enters `server/src/routes/translate.ts`, then `server/src/translation/runner.ts` (contract:
+   `shared/translation/route.ts`). See `requestStoredTranslation` for epoch mismatches.
 6. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
    retrying admission after an older source's run. An unforced request for a stale hand-edited translation gets 409
-   `staleEditedTranslation`; a follow reports `translationEditStale`, and the tab asks, then retries forced. The retry
-   keeps a hand edit of the current text that arrived meanwhile. It replaces an arriving edit of an older text only if
-   the tab held no hand edit when it asked: the user agreed to replace that edit.
+   `staleEditedTranslation`, and a forced one gets 409 `editedTranslation` for a hand edit that `replaces` does not
+   name. A follow reports `translationEditStale`. Otherwise the tab asks, and a yes retries forced for the hand edit the
+   answer names (`edit`), so one saved meanwhile stays.
 7. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
    changed source found there ends the run as `ignored` with no further provider call; a newer-source request ends the
    old run at once, then enters admission. A chat trashed during the run ends it with 409 `chatTrashed`, and the chat
@@ -210,8 +210,8 @@ A source emptied by Exclude Chain-of-Thought can store an empty translation.
 This tab's request is `waiting` through the save and the slot queue, then `running` from the POST's `beforeDispatch`
 until it settles, `heldCatchesUp` included. A follow runs from its start, which a repeated follow (`followAgain`) keeps.
 The `translationFailed` paths (failed save or transport, deadline, non-OK or malformed answer) keep a failure for manual
-requests and follows: its force, the source hash and the held `translatedAt`. Refusals and cancels keep none.
-`storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first, else this tab's
+requests and follows: its force and `replaces`, the source hash and the held `translatedAt`. Refusals and cancels keep
+none. `storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first, else this tab's
 request, else the failure while the message is not pending and both values still match. A new request or
 `dismissStoredTranslationFailure` clears the failure.
 
@@ -261,8 +261,8 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
    shows the message's newest run over this tab's request or failure, with `part`, the time and `retry`.
    `isStoredTranslationPending` stays this tab's, so a toggle in another tab joins the run through a normal request.
 5. A `failed` end of a run the tab saw, while it has no request for the message and holds it, keeps a failure for the
-   row without an alert; its Retry is forced when the held translation is fresh. A failure the row already shows, such
-   as this tab's own, keeps its force.
+   row without an alert; its Retry is forced when the held translation is fresh, but replaces no hand edit. A failure
+   the row already shows, such as this tab's own, keeps its force.
 6. The status line's Cancel (stored path only, `cancelStoredTranslation`) drops the message's `followAgain` and
    withdraws this tab's request while its POST is not dispatched (saving, queued, or a question open): it settles at
    once and never dispatches, while a save under way goes on. When the POST went out, the request is a follow, or the
@@ -278,13 +278,15 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
 
 - `Chat.svelte` chooses explicit show/hide, else `chatAutoTranslate`. Auto-display uses a fresh held record. Turning
   translation on can start a request only for an unlocked message with neither a fresh translation nor a pending
-  request. Retranslation uses a forced request after confirmation. `displayMessage` passes through
-  `risuChatParserForDisplay` before `ChatBody` applies `applyEdittransToStoredTranslation` and parses Markdown.
+  request. Retranslation uses a forced request after confirmation, for the translation held when the question opened.
+  `displayMessage` passes through `risuChatParserForDisplay` before `ChatBody` applies
+  `applyEdittransToStoredTranslation` and parses Markdown.
 - `TranslationStatus.svelte` renders `failed` (Retry and dismiss) under the body whenever a failure applies, and renders
   `waiting`/`running` inline only when `settings.ui.generationProgressWindow` is off (otherwise active runs show in
-  `GenerationProgressWindow.svelte` with Cancel for stored translations). Retry repeats the recorded force without
-  confirmation and turns display on. The toggle spins while pending. Body loading markup still needs the row to want the
-  translation and `settings.ui.showTranslationLoading` (`acc.showTranslationLoading`). An open editor hides the line.
+  `GenerationProgressWindow.svelte` with Cancel for stored translations). Retry repeats the recorded force and
+  `replaces` without confirmation and turns display on. The toggle spins while pending. Body loading markup still needs
+  the row to want the translation and `settings.ui.showTranslationLoading` (`acc.showTranslationLoading`). An open
+  editor hides the line.
 - Opening the stored editor requires a wanted, fresh translation and no pending request. `beginStoredTranslationEdit`
   captures the session. A lock makes the draft read-only and disables Save; refusal keeps the editor open. An open
   editor retains its controls across settings changes. See [message editor drafts](chat-transcript.md#message-editors)

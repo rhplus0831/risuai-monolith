@@ -1518,7 +1518,9 @@ describe("manual translation ownership", () => {
         hoisted.alerts.confirm.mockReturnValue(decision.promise);
         const replacement = tr("Replacement", "A");
         answerWith(async (_call, index) => {
-            if (index === 0) return json(409, { error: "staleEditedTranslation" });
+            if (index === 0) {
+                return json(409, { error: "staleEditedTranslation", edit: translationSourceHash("Old edit") });
+            }
             hydrate("a", replacement, 3);
             return json(200, { outcome: "applied", translation: replacement });
         });
@@ -1539,6 +1541,63 @@ describe("manual translation ownership", () => {
         );
         expect(hoisted.alerts.error.mock.calls).toEqual(kept ? [[language.translationEditPreserved]] : []);
         expect(held()!.translation).toEqual(kept ? edit : replacement);
+    });
+});
+
+describe("a hand edit from elsewhere that this tab does not hold yet", () => {
+    const edit = tr("Corrected on the phone", "A", { edited: true });
+    const refusal = (text: string) => json(409, { error: "editedTranslation", edit: translationSourceHash(text) });
+    const bodies = () =>
+        fetchCalls.map((call) => {
+            const { force, replaces } = JSON.parse(call.init.body as string);
+            return { force, replaces };
+        });
+
+    it.each([true, false])("is replaced by a retranslation only after a question of its own (%s)", async (yes) => {
+        vi.useFakeTimers();
+        const { stored, held, hydrate } = await boot({ translation: tr("Machine", "A") });
+        const decision = deferred<boolean>();
+        hoisted.alerts.confirm.mockReturnValue(decision.promise);
+        const replacement = tr("Replacement", "A");
+        answerWith(async (_call, index) => {
+            if (index === 0) return refusal(edit.text);
+            hydrate("a", replacement, 3);
+            return json(200, { outcome: "applied", translation: replacement });
+        });
+        const request = stored.requestStoredTranslation(ref, "a", { force: true });
+        let result: boolean;
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(hoisted.alerts.confirm).toHaveBeenCalledExactlyOnceWith(language.translationReplaceEditedElsewhere);
+            expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "waiting" });
+            // The tab catches up while the question about the edit is open.
+            hydrate("a", edit);
+        } finally {
+            decision.resolve(yes);
+            result = await request;
+        }
+        expect(result).toBe(yes);
+        expect(bodies()).toEqual(
+            ["Machine", ...(yes ? [edit.text] : [])].map((text) => ({
+                force: true,
+                replaces: translationSourceHash(text),
+            })),
+        );
+        expect(held()!.translation).toEqual(yes ? replacement : edit);
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("is asked about again when it was corrected once more during the question", async () => {
+        const { stored } = await boot();
+        hoisted.alerts.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        answerWith(async (_call, index) => refusal(index === 0 ? edit.text : "Corrected twice"));
+        expect(await stored.requestStoredTranslation(ref, "a", { force: true })).toBe(false);
+        expect(hoisted.alerts.confirm).toHaveBeenCalledTimes(2);
+        expect(bodies()).toEqual([
+            { force: true, replaces: null },
+            { force: true, replaces: translationSourceHash(edit.text) },
+        ]);
+        expect(stored.storedTranslationStatus(ref, "a")).toBeNull();
     });
 });
 

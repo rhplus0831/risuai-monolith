@@ -1171,6 +1171,23 @@ describe("the stored path: requests", () => {
         expect(fetchCalls).toHaveLength(1);
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
     });
+
+    it("Retranslate keeps a translation corrected by hand elsewhere while its question is open", async () => {
+        const { hydrate } = boot("k7", { autoTranslate: true, translation: tr("ㄱ", "A") });
+        answerWith(async () => json(200, { outcome: "ignored", translation: null }));
+        const ui = render();
+        await ui.expectText("ㄱ");
+
+        const question = deferred<boolean>();
+        hoisted.alerts.confirm.mockImplementationOnce(() => question.promise);
+        ui.click(ui.button(language.retranslate));
+        expect(hydrate("a", tr("고친 ㄱ", "A", { edited: true }))).toBe(true);
+        question.resolve(true);
+        await vi.waitFor(() => expect(hoisted.alerts.error).toHaveBeenCalledTimes(1));
+        expect(fetchCalls).toEqual([]);
+        expect(hoisted.alerts.error).toHaveBeenCalledWith(language.translationEditPreserved);
+        await ui.expectText("고친 ㄱ");
+    });
 });
 
 describe("the stored path: the status line", () => {
@@ -1278,6 +1295,38 @@ describe("the stored path: the status line", () => {
         expect(ui.status()).toBeNull();
         expect(fetchCalls).toHaveLength(2);
     });
+
+    it.each(["this tab's request", "a run from elsewhere"])(
+        "Retry of %s keeps a translation corrected by hand while it ran",
+        async (failing) => {
+            const own = failing === "this tab's request";
+            const chatId = own ? "ks2-own" : "ks2-elsewhere";
+            const { hydrate } = boot(chatId, { autoTranslate: true, translation: tr("ㄱ", "A") });
+            const failed = deferred<void>();
+            answerWith(async () => {
+                await failed.promise;
+                return json(502, { error: "The provider refused" });
+            });
+            const ui = render();
+            await ui.expectText("ㄱ");
+            const run = { runId: "r", characterId: "c", chatId, messageId: "a", startedAt: 1_000, at: 1_000 };
+            if (own) ui.click(ui.button(language.retranslate));
+            else noteTranslationFrame({ state: "running", ...run });
+            await vi.waitFor(() => expect(ui.status()?.dataset.translationStatus).toBe("running"));
+            expect(hydrate("a", tr("고친 ㄱ", "A", { edited: true }))).toBe(true);
+            failed.resolve();
+            if (!own) noteTranslationFrame({ state: "ended", ...run, outcome: "failed" });
+            await vi.waitFor(() => expect(ui.status()?.dataset.translationStatus).toBe("failed"));
+            const requests = fetchCalls.length;
+            hoisted.alerts.error.mockClear();
+
+            ui.click(ui.button(language.translationStatus.retry));
+            await vi.waitFor(() => expect(hoisted.alerts.error).toHaveBeenCalledTimes(1));
+            expect(fetchCalls).toHaveLength(requests);
+            expect(hoisted.alerts.error).toHaveBeenCalledWith(language.translationEditPreserved);
+            await ui.expectText("고친 ㄱ");
+        },
+    );
 
     it("shows the message's server run from the feed without a request here: its part, time and retries beside the announced state, the toggle's spin, and a Cancel that asks the server", async () => {
         vi.useFakeTimers();

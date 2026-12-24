@@ -2902,6 +2902,8 @@ export const languageKorean = {
     translationFailed: "번역 실패",
     translationSourceChanged: "번역하는 도중 메시지 원문이 변경되었습니다. 다시 번역해 주세요.",
     translationReplaceEdited: "직접 수정한 번역의 원문이 변경되었습니다. 수정한 번역을 새 번역으로 바꿀까요?",
+    translationReplaceEditedElsewhere:
+        "다른 탭이나 기기에서 이 번역을 직접 수정했습니다. 수정한 번역을 새 번역으로 바꿀까요?",
     translationEditPreserved: "대기 중에 번역문이 수정되었습니다. 수정 내용을 확인한 뒤 다시 번역해 주세요.",
     translationEditStale: "번역 편집기를 연 사이에 메시지 원문이 변경되어 수정 사항을 저장하지 않았습니다.",
     messageEditorChangedElsewhere: "이 메시지가 다른 곳에서 변경되었습니다. 저장하면 그 변경을 덮어씁니다.",

@@ -27,6 +27,12 @@ export interface TranslateMessageBody {
     modelPresetId: string;
     personaId: string;
     force?: boolean;
+    /**
+     * With `force`: the translation the user agreed to replace, by its `translationTextHash` (null: none).
+     * A stored hand edit with another text stays, and the request gets 409 `editedTranslation` with the hash
+     * of that edit as `edit`. Without this field, `force` replaces any translation.
+     */
+    replaces?: string | null;
 }
 
 /**

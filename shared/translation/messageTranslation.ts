@@ -1,4 +1,5 @@
 import type { MessageTranslation } from "../database.ts";
+import { textHash } from "../textHash.ts";
 import { translationSourceHash } from "./hash.ts";
 
 /**
@@ -35,6 +36,14 @@ export function storedTranslation(message: { readonly data: string; readonly tra
         return null;
     }
     return translation.text;
+}
+
+/**
+ * The hash of the text of a message's stored translation, fresh or not, null without one. A forced request names
+ * the translation it may replace with it (`TranslateMessageBody.replaces`).
+ */
+export function translationTextHash(message: { readonly translation?: unknown }): string | null {
+    return isMessageTranslation(message.translation) ? textHash(message.translation.text) : null;
 }
 
 /**

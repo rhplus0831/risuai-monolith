@@ -10,7 +10,7 @@ import { isChatConflict, SINGLETON_RESOURCE_ID } from "../../../shared/resources
 import { SECTION_KIND } from "../../../shared/sections.ts";
 import type { TranslatorPreset } from "../../../shared/settings.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
-import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
+import { storedTranslation, translationTextHash } from "../../../shared/translation/messageTranslation.ts";
 import { buildTranslatorHistory, type TranslatorHistory } from "../../../shared/translation/historySlots.ts";
 import {
     EmptyTranslationError,
@@ -80,6 +80,8 @@ export type TranslateMessageRequest = {
     personaId: string;
     /** Retranslate: run even when the message holds a fresh stored translation. */
     force: boolean;
+    /** With `force`: the translation the user agreed to replace (`TranslateMessageBody.replaces`). */
+    replaces?: string | null;
 };
 
 /** Runner failures returned to the route; resource epoch admission (412) belongs to the HTTP boundary. */
@@ -100,6 +102,8 @@ export type TranslateMessageResult =
           problems?: ChatBindingProblem[];
           /** With `characterVersionGone`: the snapshot the chat names. */
           versionId?: string;
+          /** With `staleEditedTranslation` and `editedTranslation`: the hand edit's `translationTextHash`. */
+          edit?: string;
       };
 
 /** How a run ends early: the abort reason of its controller, and a failure thrown inside it. */
@@ -750,8 +754,15 @@ export function createTranslationRunner(deps: {
                 translation: structuredClone(message.translation!),
             });
         }
-        if (!request.force && message.translation?.edited === true) {
-            return Promise.resolve(failure(409, "staleEditedTranslation"));
+        if (message.translation?.edited === true) {
+            // Only a hand edit the user agreed to replace may go. The tab asks about the one named here.
+            const edit = translationTextHash(message)!;
+            const error = !request.force
+                ? "staleEditedTranslation"
+                : request.replaces !== undefined && request.replaces !== edit
+                  ? "editedTranslation"
+                  : null;
+            if (error) return Promise.resolve({ ok: false, status: 409, error, edit });
         }
         // Providers receive independent request settings even when runs share the chat.
         if (batch?.multiple) scope = { ...scope, request: structuredClone(scope.request) };

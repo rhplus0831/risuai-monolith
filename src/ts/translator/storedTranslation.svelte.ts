@@ -1,9 +1,12 @@
-import isEqual from "lodash/isEqual";
 import { SvelteMap } from "svelte/reactivity";
 import type { MessageTranslation } from "../../../shared/database.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
-import { isMessageTranslation, storedTranslation } from "../../../shared/translation/messageTranslation.ts";
+import {
+    isMessageTranslation,
+    storedTranslation,
+    translationTextHash,
+} from "../../../shared/translation/messageTranslation.ts";
 import {
     isTranslateMessageAnswer,
     TRANSLATE_MESSAGE_PATH,
@@ -94,6 +97,8 @@ export type StoredTranslationStatus =
 /** The failure of the message's last request in this tab, and what the message held when it failed. */
 interface StoredTranslationFailure {
     force: boolean;
+    /** What the failed request could replace (`TranslateMessageBody.replaces`), for its Retry. */
+    replaces: string | null;
     sourceHash: string;
     /** The held translation's `translatedAt` at the failure, null when it held none. */
     translatedAt: number | null;
@@ -267,6 +272,10 @@ export function setStoredTranslationChoice(ref: ChatRef, messageId: string, show
  * `error: "EpochMismatch"` delegates to restore handling without another alert. Leaving the tab
  * or timing out does not cancel `server/src/translation/runner.ts`'s detached run.
  *
+ * `replaces`, with `force`: the translation the user agreed to replace (`translationTextHash`). Without it,
+ * what the message's failed request could replace (a Retry), else the held translation. Any other hand edit
+ * stays: the tab alerts when it holds one, and asks when the server refuses because of one.
+ *
  * `follow`: the server already runs it (a send's hand-off). The request joins that run (an unforced
  * request for a message in flight), so the tab gets its result or failure, reported through
  * `follow.report`. It skips the save barrier and the stability checks (the server translates its
@@ -284,7 +293,7 @@ export function setStoredTranslationChoice(ref: ChatRef, messageId: string, show
 export function requestStoredTranslation(
     ref: ChatRef,
     messageId: string,
-    options: { force: boolean; follow?: StoredTranslationFollow },
+    options: { force: boolean; replaces?: string | null; follow?: StoredTranslationFollow },
 ): Promise<boolean> {
     const key = messageKey(ref, messageId);
     const running = inFlight.get(key);
@@ -311,7 +320,7 @@ export function requestStoredTranslation(
     };
     // A withdrawn request settles at once; its work goes on (a save under way) without a word or a dispatch.
     const work = Promise.race([
-        runRequest(target, messageId, options.force, options.follow ?? null, attempt),
+        runRequest(target, messageId, options.force, options.follow ?? null, attempt, options.replaces),
         withdrawn,
     ]).finally(() => {
         inFlight.delete(key);
@@ -396,6 +405,8 @@ function noteRunEnd(end: TranslationRunEnd) {
     if (!held) return;
     failures.set(key, {
         force: storedTranslation(held) !== null,
+        // Nobody agreed here to lose a hand edit.
+        replaces: null,
         sourceHash: translationSourceHash(held.data),
         translatedAt: heldTranslatedAt(held),
     });
@@ -411,8 +422,8 @@ async function runRequest(
     force: boolean,
     follow: StoredTranslationFollow | null,
     attempt: StoredTranslationAttempt,
-    /** The forced request after the user agreed to replace a stale edit: the hand edit held when they were asked. */
-    confirmed?: { handEdit: MessageTranslation | undefined },
+    /** With `force`: the translation the user agreed to replace, by its `translationTextHash`. */
+    replaces?: string | null,
 ): Promise<boolean> {
     const report = follow ? (message: string) => follow.report(message) : alertError;
     const auxRefusal = auxRequestRefusal();
@@ -422,6 +433,7 @@ async function runRequest(
     }
     const key = messageKey(ref, messageId);
     const previous = requests.get(key);
+    if (force && replaces === undefined) replaces = failures.get(key)?.replaces;
     failures.delete(key);
     // A follow that takes over from a request for the message keeps its running time.
     const queuedAt = previous?.queuedAt ?? Date.now();
@@ -447,7 +459,6 @@ async function runRequest(
         return false;
     }
     let sourceHash: string | undefined;
-    let handEdit: MessageTranslation | undefined;
     /**
      * Reports a failure of the translation itself and keeps it for the row: the text it failed on
      * (the requested one, or a follow's current one) and the translation then held.
@@ -458,6 +469,7 @@ async function runRequest(
         if (!held) return;
         failures.set(key, {
             force,
+            replaces: replaces ?? null,
             sourceHash: sourceHash ?? translationSourceHash(held.data),
             translatedAt: heldTranslatedAt(held),
         });
@@ -468,10 +480,9 @@ async function runRequest(
             return false;
         }
         sourceHash = translationSourceHash(message.data);
-        // An edit that arrived while the question was open is not the one the user answered about.
-        if (confirmed) handEdit = confirmed.handEdit;
-        else if (message.translation?.edited) handEdit = { ...message.translation };
-        if (!force && handEdit && handEdit.sourceHash !== sourceHash) {
+        // An edit that arrives from here on is not the one the user agreed to replace.
+        if (replaces === undefined) replaces = translationTextHash(message);
+        if (!force && message.translation?.edited && message.translation.sourceHash !== sourceHash) {
             const replace = await alertConfirm(language.translationReplaceEdited);
             if (attempt.withdrawn || !replace) return false;
             force = true;
@@ -509,6 +520,7 @@ async function runRequest(
         modelPresetId: ids.modelPresetId,
         personaId: ids.personaId,
         force,
+        ...(force ? { replaces } : {}),
     };
     const epoch = getResourceEpoch();
     const deadline = Date.now() + ANSWER_TIMEOUT_MS;
@@ -531,14 +543,9 @@ async function runRequest(
                 alertError(language.translationSourceChanged);
                 return false;
             }
-            if (force && saved.translation?.edited && !isEqual(saved.translation, handEdit)) {
-                // The server refuses for an edit of an older text, which this tab may not have held when it
-                // asked. Such an edit arriving since is the one the user agreed to replace.
-                const answered = confirmed && handEdit === undefined && saved.translation.sourceHash !== sourceHash;
-                if (!answered) {
-                    alertError(language.translationEditPreserved);
-                    return false;
-                }
+            if (force && saved.translation?.edited && translationTextHash(saved) !== replaces) {
+                alertError(language.translationEditPreserved);
+                return false;
             }
             if (!sameIds(ids, chatDisplayIds(ref))) {
                 alertError(language.chatBinding.mismatch);
@@ -601,6 +608,7 @@ async function runRequest(
     const refusal = (typeof answer === "object" && answer !== null ? answer : {}) as {
         error?: unknown;
         epoch?: unknown;
+        edit?: unknown;
     };
     if (response.status === 412 && refusal.error === "EpochMismatch") {
         // A restore replaced the data: the app's restore handling takes over.
@@ -615,10 +623,10 @@ async function runRequest(
         }
         if (response.status === 409 && error === "generating") {
             report(language.chatGenerating);
-        } else if (response.status === 409 && error === "staleEditedTranslation") {
-            if (!follow && !force) {
+        } else if (response.status === 409 && (error === "staleEditedTranslation" || error === "editedTranslation")) {
+            if (!follow) {
                 // The run is over: the row waits while the question is open (a cancel withdraws it), and
-                // a yes starts a forced request.
+                // a yes starts a forced request for the hand edit the server named.
                 attempt.dispatched = false;
                 requests.set(key, {
                     characterId: ref.chaId,
@@ -627,9 +635,14 @@ async function runRequest(
                     queuedAt,
                     kind: "waiting",
                 });
-                const replace = await alertConfirm(language.translationReplaceEdited);
+                const replace = await alertConfirm(
+                    error === "editedTranslation"
+                        ? language.translationReplaceEditedElsewhere
+                        : language.translationReplaceEdited,
+                );
                 if (attempt.withdrawn) return false;
-                if (replace) return runRequest(ref, messageId, true, null, attempt, { handEdit });
+                const edit = typeof refusal.edit === "string" ? refusal.edit : null;
+                if (replace) return runRequest(ref, messageId, true, null, attempt, edit);
             }
             if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {
