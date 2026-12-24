@@ -24,6 +24,33 @@ import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 export const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 export const SLOW = 60_000;
 
+// Captured before any test fakes them: `JobOptions.realFallbackMs` must not follow a fake clock.
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
+/** One request as the fake provider received it (`providerState.record`). `at` follows a faked `Date`. */
+export type ProviderRecord = {
+    seq: number;
+    at: number;
+    url: string;
+    headers: http.IncomingHttpHeaders;
+    body: any;
+};
+/** A scripted answer: one JSON body, or whole SSE frames written at once (no timer, so no fake clock can hold it). */
+export type ProviderAnswer = { status?: number; json?: unknown; sse?: readonly string[] };
+/** A Claude Messages answer; without `usage` it reports a cache write and a cache read. */
+export const claudeAnswer = (
+    text: string,
+    usage: Record<string, number> = {
+        input_tokens: 5,
+        output_tokens: 3,
+        cache_creation_input_tokens: 128,
+        cache_read_input_tokens: 64,
+    },
+): ProviderAnswer => ({
+    json: { type: "message", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text }], usage },
+});
+
 export function deferred<T>() {
     let resolve!: (value: T) => void;
     let reject!: (error: unknown) => void;
@@ -66,15 +93,24 @@ export const providerState: {
     onRequest: (() => Promise<void>) | null;
     /** The text a non-streaming request (a translation's) gets instead of `mode.chunks` while set. */
     plainAnswer: ((body: any) => string) | null;
+    /** Pushes every request to `requests` while true. */
+    record: boolean;
+    /** Answers a request in place of `mode`; undefined leaves it to `mode`. */
+    respond: ((record: ProviderRecord) => ProviderAnswer | undefined) | null;
 } = {
     mode: { chunks: ["Hel", "lo"], delayMs: 0 },
     onRequest: null,
     plainAnswer: null,
+    record: false,
+    respond: null,
 };
 
 /** Resolves once the current job's owner socket is open (set per job by `job()`). */
 export let socketOpen: Promise<void> = Promise.resolve();
 export const bodies: any[] = [];
+/** Url, headers, body, time and sequence number of every request, while `providerState.record` is on. */
+export const requests: ProviderRecord[] = [];
+let requestSeq = 0;
 const provider = http.createServer(async (req, res) => {
     const parts: Buffer[] = [];
     for await (const chunk of req) {
@@ -82,11 +118,27 @@ const provider = http.createServer(async (req, res) => {
     }
     const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
     bodies.push(body);
+    const record: ProviderRecord = {
+        seq: ++requestSeq,
+        at: Date.now(),
+        url: req.url ?? "",
+        headers: req.headers,
+        body,
+    };
+    if (providerState.record) requests.push(record);
     // The owner socket of the job attaches after the create answered: wait for it, so every chunk is
     // observed as a `chunk` event (a chunk sent to no socket is folded into the attach's `accepted`).
     await socketOpen;
     if (providerState.onRequest) {
         await providerState.onRequest();
+    }
+    const scripted = providerState.respond?.(record);
+    if (scripted) {
+        res.writeHead(scripted.status ?? 200, {
+            "content-type": scripted.sse ? "text/event-stream" : "application/json",
+        });
+        res.end(scripted.sse ? scripted.sse.join("") : JSON.stringify(scripted.json ?? {}));
+        return;
     }
     // onRequest may choose this response; keep that choice fixed across subsequent chunk waits.
     const requestMode = providerState.mode;
@@ -137,6 +189,8 @@ export let rootDir = "";
 export let server: ReturnType<typeof createTestServer>;
 export let transformers: localModels.TransformersService;
 let node: http.Server;
+/** The fake provider's chat completions URL, which the seeded connection calls. */
+export let providerUrl = "";
 export let base = "";
 export let epoch = "";
 export let signer: Awaited<ReturnType<typeof createSigner>>;
@@ -396,6 +450,10 @@ export type JobOptions = {
     answerCallback?: (event: any) => Record<string, unknown> | Promise<Record<string, unknown>>;
     hooks?: typeof NO_GENERATION_HOOKS;
     presetId?: string;
+    /** Names this chat revision instead of reading the chat first (a chat in the trash). */
+    chatRevision?: string;
+    /** The fallback that ends the wait for a terminal runs on the real clock, after this long. */
+    realFallbackMs?: number;
 };
 /** Creates a job and follows its owner socket to the terminal. */
 export async function job(
@@ -404,7 +462,7 @@ export async function job(
     extra: Record<string, unknown> = {},
     options: JobOptions = {},
 ): Promise<{ status: number; body: any; events: any[]; terminal: GenerationTerminalEvent | undefined }> {
-    const chat = await readChat(chaId);
+    const chatRevision = options.chatRevision ?? (await readChat(chaId)).revision;
     // The provider waits for this job's owner socket: the gate is set before the job is admitted,
     // whose runner may reach the provider before the create's answer arrives here.
     let opened!: () => void;
@@ -443,7 +501,7 @@ export async function job(
                     personaId,
                     selectedPersonaId: personaId,
                     input: "",
-                    chatRevision: chat.revision,
+                    chatRevision,
                     ...extra,
                 },
             }),
@@ -462,7 +520,10 @@ export async function job(
         let chunks = 0;
         // Every frame is observed from the open on: the handler is set before the provider is released.
         const ended = new Promise<void>((resolve, reject) => {
-            fallback = setTimeout(resolve, 45_000);
+            fallback =
+                options.realFallbackMs === undefined
+                    ? setTimeout(resolve, 45_000)
+                    : realSetTimeout(resolve, options.realFallbackMs);
             ws.onmessage = async (message) => {
                 try {
                     const event = JSON.parse(String(message.data));
@@ -509,7 +570,7 @@ export async function job(
     } finally {
         // Also on a failed create or a throw: the provider never waits on this job's gate forever.
         opened();
-        clearTimeout(fallback);
+        (options.realFallbackMs === undefined ? clearTimeout : realClearTimeout)(fallback);
         socket?.close();
         countHold?.mockRestore();
     }
@@ -545,7 +606,7 @@ beforeAll(async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
     allowListenerOrigin(provider);
-    const providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
     rootDir = mkdtempSync(path.join(os.tmpdir(), "risu-prompt-runner-"));
     mkdirSync(path.join(rootDir, "dist"));
     writeFileSync(path.join(rootDir, "dist", "index.html"), "<!doctype html><html><head></head><body></body></html>");
@@ -653,6 +714,44 @@ beforeAll(async () => {
     expect(seededPresets.status, JSON.stringify(seededPresets.body)).toBe(200);
     await patchProviders({ useStreaming: true });
 }, SLOW);
+
+/**
+ * A restart: disposes the context (`server.close()` would delete the root), closes its listener, and boots a new
+ * server over the same root. Reassigns `server`, `node`, `base`, the runner's stores and `epoch`; the signer, the
+ * ids and the fake provider stay. A spy on a store factory must be installed again by the test before the call.
+ */
+export async function restartServer() {
+    await server.context.dispose();
+    node.closeAllConnections();
+    await node[Symbol.asyncDispose]();
+    const createdModels = vi.spyOn(localModels, "createTransformers");
+    const createdStore = vi.spyOn(resourceStores, "createResourceStore");
+    const createdCounter = vi.spyOn(tokenCounters, "createTokenCounter");
+    try {
+        server = createTestServer({
+            rootDir,
+            generationRandom: () => 0,
+            generationAbortGraceMs: 10 * 60_000,
+            scriptWorkerOptions: UNHURRIED_SCRIPT_WORKERS,
+            cbsTimeLimits: UNHURRIED_CBS,
+        });
+        transformers = createdModels.mock.results[0].value;
+        runnerStore = createdStore.mock.results[0].value;
+        runnerStoreOptions = createdStore.mock.calls[0][0];
+        runnerFeed = createdStore.mock.calls[0][0].feed!;
+        runnerTokens = createdCounter.mock.results[0].value;
+    } finally {
+        createdModels.mockRestore();
+        createdStore.mockRestore();
+        createdCounter.mockRestore();
+    }
+    node = serve({ fetch: server.app.fetch, port: 0, hostname: "127.0.0.1" }) as http.Server;
+    await new Promise<void>((resolve) => node.once("listening", () => resolve()));
+    allowListenerOrigin(node);
+    server.context.attachWebSocket(node);
+    base = `http://127.0.0.1:${(node.address() as { port: number }).port}`;
+    epoch = runnerStore.epoch();
+}
 
 afterAll(async () => {
     // Dispose the app first, then release every acquired resource even if setup or disposal failed.
