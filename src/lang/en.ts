@@ -2841,6 +2841,14 @@ export const languageEnglish = {
     hidePersonaNameFileNotice:
         "If you hide the persona name, you can view this HTML file but cannot import it as a chat.",
     triggerSwitchWarn: "Change trigger type?\n\nCurrent triggers will be cleared.",
+    triggerRemoveConfirm: (name: string) => `Remove the trigger "${name}"?\n\nThis cannot be undone.`,
+    triggerRemoveSelectedConfirm: (count: number) => `Remove the ${count} selected triggers?\n\nThis cannot be undone.`,
+    triggerEffectRemoveConfirm: (name: string, inside: number) =>
+        `Remove the effect "${name}"?\n\n` +
+        (inside > 0
+            ? `${inside === 1 ? "The 1 effect" : `The ${inside} effects`} inside it will stay and run without it.\n\n`
+            : "") +
+        "This cannot be undone.",
     triggerLegacyUnsupported:
         "This trigger list uses a legacy format that is no longer supported, and its legacy effects are ignored. Switching to V2 or Lua replaces this list.",
     codeMode: "Code",

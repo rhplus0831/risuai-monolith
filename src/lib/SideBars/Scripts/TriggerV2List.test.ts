@@ -13,7 +13,7 @@ vi.mock("src/ts/alert", async () =>
 );
 
 import { language } from "src/lang";
-import { alertError, terminalNotice } from "src/ts/alert";
+import { alertConfirm, alertError, terminalNotice } from "src/ts/alert";
 import { NEXT_DIALOG_GAP_MS } from "src/ts/alertQueue";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { initHotkey } from "src/ts/hotkey";
@@ -75,6 +75,19 @@ function press(on: EventTarget, key: string, init: KeyboardEventInit = {}) {
 }
 const inputWith = (value: string) =>
     [...document.querySelectorAll<HTMLInputElement>("input")].find((node) => node.value === value)!;
+
+/** Runs `act`, then lets it finish after an answer that is already given. */
+async function settled(act: () => unknown) {
+    act();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+}
+/** Runs `act` and answers whatever it asks with yes. */
+async function confirmed(act: () => unknown) {
+    vi.mocked(alertConfirm).mockResolvedValue(true);
+    await settled(act);
+    vi.mocked(alertConfirm).mockResolvedValue(false);
+}
 
 function openMenu(row: HTMLElement) {
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -155,7 +168,7 @@ it("uses zero spacing for a stored closing row with a malformed indent without r
 
 it.each([null, { indent: 1 }, { type: 5, indent: 1 }])(
     "keeps a malformed stored row %j removable inside a block",
-    (invalid) => {
+    async (invalid) => {
         const effects = [
             { type: "v2Loop", indent: 0 },
             invalid,
@@ -174,7 +187,7 @@ it.each([null, { indent: 1 }, { type: 5, indent: 1 }])(
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
         flushSync();
         expect(button(language.copy)).toBeUndefined();
-        click(button(language.remove)!);
+        await confirmed(() => click(button(language.remove)!));
         expect(props.value[1].effect).toEqual([effects[0], effects[2], effects[3]]);
     },
 );
@@ -581,7 +594,7 @@ it("refuses add/insert Save after remote replacement, preserves the pending effe
     ).toBe(true);
 });
 
-it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndIndent, supports inner delete, and clamps selection when deleting the last effect", () => {
+it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndIndent, supports inner delete, and clamps selection when deleting the last effect", async () => {
     const props = openTriggerEditor({
         comment: "Block Trigger",
         type: "input",
@@ -602,7 +615,7 @@ it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndInd
 
     // Select v2EndIndent (index 2) and press Delete -> must be blocked.
     click(effectButtons()[2]);
-    pressKey("Delete");
+    await confirmed(() => pressKey("Delete"));
     expect(props.value[1].effect).toHaveLength(4);
     expect(props.value[1].effect[2].type).toBe("v2EndIndent");
 
@@ -624,14 +637,12 @@ it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndInd
 
     // Normal inner delete removes index 1 without disturbing surrounding block structure.
     click(effectButtons()[1]);
-    pressKey("Delete");
+    await confirmed(() => pressKey("Delete"));
     expect(props.value[1].effect.map((entry) => entry.type)).toEqual(["v2If", "v2SetVar", "v2EndIndent", "v2SetVar"]);
     expect(props.value[1].effect[1]).toMatchObject({ var: "after", indent: 1 });
 
     // Deleting the remaining block and final effects clamps selection to -1 so subsequent keys do not throw.
-    pressKey("Delete");
-    pressKey("Delete");
-    pressKey("Delete");
+    for (let i = 0; i < 3; i++) await confirmed(() => pressKey("Delete"));
     expect(props.value[1].effect).toEqual([]);
     expect(() => {
         pressKey("c", { ctrlKey: true });
@@ -742,27 +753,28 @@ it.each<[string, triggerscript["effect"], triggerscript["effect"]]>([
         [ifRow, note("then", 1), closeRow(1), elseRow(1), note("else", 2), closeRow(2), note("after")],
         [note("then"), elseRow(1), note("else", 2), closeRow(2), note("after")],
     ],
-])("deletes %s", (_, effects, remaining) => {
+])("deletes %s", async (_, effects, remaining) => {
     const props = openTriggerEditor(noteTrigger("Branch", ...effects));
     click(effectRows()[0]);
-    press(document.body, "Delete");
+    await confirmed(() => press(document.body, "Delete"));
     expect(props.value[1].effect).toEqual(remaining);
 });
 
+const namesOf = (triggers: triggerscript[]) => triggers.slice(1).map((trigger) => trigger?.comment);
+const valuesOf = (trigger: triggerscript) => trigger.effect.map((effect) => (effect as { value: string }).value);
+/** The list as another device's change delivers it: the same rows as new objects. */
+const received = (...triggers: triggerscript[]) => structuredClone([noteTrigger("Header"), ...triggers]);
+
+/** Picks `first` to `last` as a click and a Shift+click do. */
+function pick(first: string, last: string) {
+    click(button(first)!);
+    button(last)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+    flushSync();
+}
+
 describe("rows picked before the list changes", () => {
-    const namesOf = (triggers: triggerscript[]) => triggers.slice(1).map((trigger) => trigger?.comment);
-    const valuesOf = (trigger: triggerscript) => trigger.effect.map((effect) => (effect as { value: string }).value);
     const highlighted = () =>
         [...document.querySelectorAll(".trigger-item.bg-selected")].map((row) => row.textContent?.trim());
-    /** The list as another device's change delivers it: the same rows as new objects. */
-    const received = (...triggers: triggerscript[]) => structuredClone([noteTrigger("Header"), ...triggers]);
-
-    /** Picks `first` to `last` as a click and a Shift+click do. */
-    function pick(first: string, last: string) {
-        click(button(first)!);
-        button(last)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
-        flushSync();
-    }
 
     /** Drops the row `name` on the slot above the row `target`. */
     function drag(name: string, target: string) {
@@ -792,24 +804,27 @@ describe("rows picked before the list changes", () => {
             },
             ["One", "Two", "Six", "Seven", "Eight"],
         ],
-    ] as const)("stay the ones that Remove deletes after %s moves another trigger past them", (_, move, remaining) => {
-        const names = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
-        const props = openTriggerEditor(...names.map((name) => noteTrigger(name)));
-        pick("Three", "Five");
-        move();
-        expect.soft(highlighted()).toEqual(["Three", "Four", "Five"]);
-        openMenu(button("Four")!);
-        click(button(language.remove)!);
-        expect(namesOf(props.value)).toEqual(remaining);
-    });
+    ] as const)(
+        "stay the ones that Remove deletes after %s moves another trigger past them",
+        async (_, move, remaining) => {
+            const names = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+            const props = openTriggerEditor(...names.map((name) => noteTrigger(name)));
+            pick("Three", "Five");
+            move();
+            expect.soft(highlighted()).toEqual(["Three", "Four", "Five"]);
+            openMenu(button("Four")!);
+            await confirmed(() => click(button(language.remove)!));
+            expect(namesOf(props.value)).toEqual(remaining);
+        },
+    );
 
-    it("let Remove delete nothing once another device replaced them", () => {
+    it("let Remove delete nothing once another device replaced them", async () => {
         const triggers = [noteTrigger("One"), noteTrigger("Two"), noteTrigger("Three")];
         const props = openTriggerEditor(...triggers);
         openMenu(button("Two")!);
         props.value = received(noteTrigger("New"), ...triggers);
         flushSync();
-        click(button(language.remove)!);
+        await confirmed(() => click(button(language.remove)!));
         expect(namesOf(props.value)).toEqual(["New", "One", "Two", "Three"]);
     });
 
@@ -835,16 +850,16 @@ describe("rows picked before the list changes", () => {
                 void (props.value = received(noteTrigger("First", note("New"), note("A"), note("B"), note("C")))),
             ["New", "A", "B", "C"],
         ],
-    ] as const)("let the Delete key remove %s", (_, change, remaining) => {
+    ] as const)("let the Delete key remove %s", async (_, change, remaining) => {
         const props = openTriggerEditor(noteTrigger("First", note("A"), note("B"), note("C")));
         click(effectRows()[1]);
         change(props);
         flushSync();
-        press(document.body, "Delete");
+        await confirmed(() => press(document.body, "Delete"));
         expect(valuesOf(props.value[1])).toEqual(remaining);
     });
 
-    it("are dropped when the editor moves to another character, also after the way back", () => {
+    it("are dropped when the editor moves to another character, also after the way back", async () => {
         const props = openTriggerEditor(noteTrigger("First", note("A"), note("B")), noteTrigger("Second"));
         props.popupEditorContext = "one";
         flushSync();
@@ -854,15 +869,200 @@ describe("rows picked before the list changes", () => {
         props.value = received(noteTrigger("Other", note("X"), note("Y")));
         props.popupEditorContext = "two";
         flushSync();
-        press(document.body, "Delete");
+        await confirmed(() => press(document.body, "Delete"));
         expect(valuesOf(props.value[1])).toEqual(["X", "Y"]);
 
         props.value = own;
         props.popupEditorContext = "one";
         flushSync();
         expect(highlighted()).toEqual([]);
-        press(document.body, "Delete");
+        await confirmed(() => press(document.body, "Delete"));
         expect(valuesOf(props.value[1])).toEqual(["A", "B"]);
+    });
+});
+
+describe("the question before deleting", () => {
+    const removeFromMenu = (row: () => HTMLElement) => () => {
+        openMenu(row());
+        click(button(language.remove)!);
+    };
+    const pressDelete = () => press(document.body, "Delete");
+    const clickFormDelete = () => click(button("Delete")!);
+    function openForm(row: HTMLElement) {
+        openMenu(row);
+        click(
+            [...document.querySelectorAll("button")]
+                .filter((node) => node.textContent?.trim() === language.edit)
+                .at(-1)!,
+        );
+    }
+
+    const branch: triggerscript["effect"] = [
+        ifRow,
+        note("then", 1),
+        { type: "v2Loop", indent: 1 },
+        note("deep", 2),
+        closeRow(2),
+        closeRow(1),
+        elseRow(0),
+        note("else", 1),
+        closeRow(1),
+    ];
+    const [one, two, unnamed, four] = [
+        noteTrigger("One", ...branch),
+        noteTrigger("Two"),
+        noteTrigger(""),
+        noteTrigger("Four"),
+    ];
+    const withEffects = (...effect: triggerscript["effect"]) => [{ ...one, effect }, two, unnamed, four];
+
+    it.each<[string, () => unknown, () => unknown, () => string, triggerscript[]]>([
+        [
+            "a trigger",
+            () => {},
+            removeFromMenu(() => button("Two")!),
+            () => language.triggerRemoveConfirm("Two"),
+            [one, unnamed, four],
+        ],
+        [
+            "a trigger without a name",
+            () => {},
+            removeFromMenu(() => button("Unnamed Trigger")!),
+            () => language.triggerRemoveConfirm("Unnamed Trigger"),
+            [one, two, four],
+        ],
+        [
+            "several triggers",
+            () => pick("Two", "Four"),
+            removeFromMenu(() => button("Two")!),
+            () => language.triggerRemoveSelectedConfirm(3),
+            [one],
+        ],
+        [
+            "an effect from the menu",
+            () => {},
+            removeFromMenu(() => effectRows()[1]),
+            () => language.triggerEffectRemoveConfirm(language.triggerDesc.v2Comment, 0),
+            withEffects(branch[0], ...branch.slice(2)),
+        ],
+        [
+            "an If with the Delete key, counting both branches",
+            () => click(effectRows()[0]),
+            pressDelete,
+            () => language.triggerEffectRemoveConfirm(language.triggerDesc.v2If, 4),
+            withEffects(note("then"), { type: "v2Loop", indent: 0 }, note("deep", 1), closeRow(1), note("else")),
+        ],
+        [
+            "an Else with the Delete key",
+            () => click(effectRows()[6]),
+            pressDelete,
+            () => language.triggerEffectRemoveConfirm(language.triggerDesc.v2Else, 1),
+            withEffects(...branch.slice(0, 6), note("else")),
+        ],
+        [
+            "a loop with the button in its form",
+            () => openForm(effectRows()[2]),
+            clickFormDelete,
+            () => language.triggerEffectRemoveConfirm(language.triggerDesc.v2Loop, 1),
+            withEffects(...branch.slice(0, 2), note("deep", 1), ...branch.slice(5)),
+        ],
+    ])("names %s and deletes only on yes", async (_, prepare, remove, question, remaining) => {
+        const triggers = [one, two, unnamed, four];
+        const props = openTriggerEditor(...triggers);
+        prepare();
+        vi.mocked(alertConfirm).mockClear();
+        await settled(remove);
+        expect.soft(props.value.slice(1)).toEqual(triggers);
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(question());
+
+        await confirmed(remove);
+        expect(props.value.slice(1)).toEqual(remaining);
+    });
+
+    describe.each<[string, () => unknown, () => unknown, () => unknown, string[], string[]]>([
+        [
+            "the picked triggers",
+            () => pick("Two", "Three"),
+            removeFromMenu(() => button("Two")!),
+            () => click(button("Four")!),
+            ["New", "One", "Four"],
+            ["A", "B", "C"],
+        ],
+        [
+            "the picked effect",
+            () => click(effectRows()[1]),
+            pressDelete,
+            () => click(effectRows()[2]),
+            ["New", "One", "Two", "Three", "Four"],
+            ["A", "C"],
+        ],
+        [
+            "the effect of the open form",
+            () => openForm(effectRows()[1]),
+            clickFormDelete,
+            () => {
+                click(document.querySelector<HTMLButtonElement>("button:has(.lucide-arrow-left)")!);
+                openForm(effectRows()[2]);
+            },
+            ["New", "One", "Two", "Three", "Four"],
+            ["A", "C"],
+        ],
+    ])("about %s", (_, prepare, remove, pickAnother, names, values) => {
+        const triggers = [
+            noteTrigger("One", note("A"), note("B"), note("C")),
+            noteTrigger("Two"),
+            noteTrigger("Three"),
+            noteTrigger("Four"),
+        ];
+        /** Raises the question, changes something while it is open, then answers yes. */
+        async function changeWhileAsked(change: () => unknown) {
+            let answer!: (yes: boolean) => void;
+            vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+            remove();
+            await change();
+            flushSync();
+            await settled(() => answer(true));
+        }
+
+        it("still means the same rows when another one comes in above them before the answer", async () => {
+            const props = openTriggerEditor(...triggers);
+            prepare();
+            await changeWhileAsked(() => props.value.splice(1, 0, noteTrigger("New")));
+            expect(namesOf(props.value)).toEqual(names);
+            expect(valuesOf(props.value[2])).toEqual(values);
+        });
+
+        it("deletes nothing when another device replaces the list before the answer", async () => {
+            const props = openTriggerEditor(...triggers);
+            prepare();
+            await changeWhileAsked(() => (props.value = received(...triggers)));
+            expect(props.value.slice(1)).toEqual(triggers);
+        });
+
+        it("deletes nothing when another row was picked before the answer", async () => {
+            const props = openTriggerEditor(...triggers);
+            prepare();
+            await changeWhileAsked(pickAnother);
+            expect(props.value.slice(1)).toEqual(triggers);
+        });
+
+        it("deletes nothing when the editor is gone before the answer", async () => {
+            const props = openTriggerEditor(...triggers);
+            prepare();
+            await changeWhileAsked(() => unmount(instance!));
+            instance = null;
+            expect(props.value.slice(1)).toEqual(triggers);
+        });
+    });
+
+    it("leaves the last trigger when the others are gone before the answer", async () => {
+        const props = openTriggerEditor(noteTrigger("One"), noteTrigger("Two"), noteTrigger("Three"));
+        pick("Two", "Three");
+        await confirmed(() => {
+            removeFromMenu(() => button("Two")!)();
+            props.value.splice(1, 1);
+        });
+        expect(namesOf(props.value)).toEqual(["Two", "Three"]);
     });
 });
 
@@ -904,14 +1104,14 @@ describe("returning to the trigger list", () => {
         expect(button("Second")).toBeUndefined();
     }
 
-    it("keeps the trigger and the effect selected once the restore ran", () => {
+    it("keeps the trigger and the effect selected once the restore ran", async () => {
         const { props, read } = returnFromPalette();
         read.mockClear();
         vi.advanceTimersByTime(1000);
         flushSync();
         expect(read).toHaveBeenCalled();
         expect(inputWith("Second")).toBeDefined();
-        press(document.body, "Delete");
+        await confirmed(() => press(document.body, "Delete"));
         expect(props.value[2].effect).toEqual([note("A")]);
     });
 

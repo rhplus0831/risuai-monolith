@@ -3,7 +3,7 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { PlusIcon, ArrowLeftIcon, DownloadIcon, UploadIcon } from "@lucide/svelte";
     import { language } from "src/lang";
-    import { alertError } from "src/ts/alert";
+    import { alertConfirm, alertError } from "src/ts/alert";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
     import OptionInput from "src/lib/UI/GUI/OptionInput.svelte";
@@ -275,6 +275,10 @@
         return end;
     }
 
+    /** An Else and the closing rows only shape a block. */
+    const countEffects = (rows: triggerEffect[]) =>
+        rows.filter((row) => row?.type !== "v2EndIndent" && row?.type !== "v2Else").length;
+
     function captureEffectTarget(mode: EffectEditTarget["mode"]): boolean {
         effectDraft.preserve();
         const trigger = value[selectedIndex];
@@ -400,6 +404,32 @@
         selectEffect(index);
         menuMode = 0;
         updateGuideLines();
+    }
+
+    async function deleteEditedEffect() {
+        const target = effectEditTarget;
+        let resolved = resolveEffectTarget();
+        if (resolved) {
+            const confirmed = await confirmEffectRemoval(resolved.trigger.effect, resolved.index);
+            if (!confirmed || effectEditTarget !== target) return;
+            resolved = resolveEffectTarget();
+        }
+        if (!resolved) {
+            effectDraft.preserve(true);
+            return;
+        }
+        selectedIndex = resolved.triggerIndex;
+        selectEffect(resolved.index);
+        deleteEffect();
+        effectDraft.discard();
+        effectEditTarget = null;
+        effectDraftBase = null;
+        initialEffectForm = null;
+        selectEffect(-1);
+        if (selectedIndex > 0) {
+            selectedTriggerIndex = selectedIndex;
+        }
+        menuMode = 0;
     }
 
     let selectMode = $state(0); //0 = trigger 1 = effect
@@ -1739,6 +1769,27 @@
         updateGuideLines();
     };
 
+    /** The rows inside a deleted block stay in the trigger, so the question gives their number. */
+    const confirmEffectRemoval = (effects: triggerEffect[], index: number) => {
+        const effect = effects[index];
+        const type = hasEffectType(effect) ? effect.type : "v2UnsupportedTrigger";
+        const inside = countEffects(effects.slice(index + 1, (affectedBlockEnd(effects, index) ?? index) + 1));
+        return alertConfirm(language.triggerEffectRemoveConfirm(language.triggerDesc[type] || type, inside));
+    };
+
+    const askDeleteEffect = async () => {
+        if (!canDeleteEffect) return;
+        const trigger = rowId(value[selectedIndex], selectedIndex);
+        const picked = selectedEffectId;
+        const confirmed = await confirmEffectRemoval(selectedEffects, selectedEffectIndex);
+        if (!confirmed || destroyed || selectedEffectId !== picked) return;
+        // Another trigger can stand at the old place by now. `deleteEffect` looks for the row in the shown one.
+        const triggerIndex = value.findIndex((row, i) => rowId(row, i) === trigger);
+        if (triggerIndex <= 0) return;
+        selectedIndex = triggerIndex;
+        deleteEffect();
+    };
+
     const copyEffect = () => {
         if (!canMoveRows) return;
         const type = value[selectedIndex]?.effect?.[selectedEffectIndex];
@@ -1896,11 +1947,18 @@
         clearTriggerSelection();
     };
 
-    const deleteTrigger = () => {
-        // The picked rows can be gone by now. The one shown in their place was never picked.
-        const indices = [...selectedTriggerIndices];
-        if (indices.length === 0 || indices.length >= value.length - 1) return;
-        for (const index of indices.reverse()) {
+    const deleteTrigger = async () => {
+        // The picked rows can be gone by now, or after the answer. The one shown in their place was never picked.
+        const canDelete = () => selectedTriggerIndices.length > 0 && selectedTriggerIndices.length < value.length - 1;
+        if (!canDelete()) return;
+        const picked = selectedTriggerIds;
+        const confirmed = await alertConfirm(
+            selectedTriggerIndices.length === 1
+                ? language.triggerRemoveConfirm(value[selectedTriggerIndices[0]]?.comment || "Unnamed Trigger")
+                : language.triggerRemoveSelectedConfirm(selectedTriggerIndices.length),
+        );
+        if (!confirmed || destroyed || selectedTriggerIds !== picked || !canDelete()) return;
+        for (const index of [...selectedTriggerIndices].reverse()) {
             value.splice(index, 1);
         }
 
@@ -2287,7 +2345,7 @@
                 e.preventDefault();
             }
             if (e.key === "Delete") {
-                deleteEffect();
+                askDeleteEffect();
                 e.preventDefault();
             }
         }
@@ -2497,7 +2555,7 @@
                                 class="text-textcolor2 hover:text-textcolor"
                                 onclick={(e) => {
                                     e.stopPropagation();
-                                    deleteEffect();
+                                    askDeleteEffect();
                                     contextMenu = false;
                                 }}
                             >
@@ -4226,28 +4284,7 @@
                         >
 
                         {#if menuMode === 3}
-                            <Button
-                                className="mt-2"
-                                onclick={() => {
-                                    const resolved = resolveEffectTarget();
-                                    if (!resolved) {
-                                        effectDraft.preserve(true);
-                                        return;
-                                    }
-                                    selectedIndex = resolved.triggerIndex;
-                                    selectEffect(resolved.index);
-                                    deleteEffect();
-                                    effectDraft.discard();
-                                    effectEditTarget = null;
-                                    effectDraftBase = null;
-                                    initialEffectForm = null;
-                                    selectEffect(-1);
-                                    if (selectedIndex > 0) {
-                                        selectedTriggerIndex = selectedIndex;
-                                    }
-                                    menuMode = 0;
-                                }}>Delete</Button
-                            >
+                            <Button className="mt-2" onclick={deleteEditedEffect}>Delete</Button>
                         {/if}
                     </div>
                 {/if}

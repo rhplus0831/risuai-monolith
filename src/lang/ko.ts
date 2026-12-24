@@ -2708,6 +2708,13 @@ export const languageKorean = {
     hidePersonaNameFileNotice:
         "페르소나 이름을 숨기면 HTML 파일을 열어 볼 수는 있지만 채팅으로 다시 가져올 수 없습니다.",
     triggerSwitchWarn: "트리거 방식을 변경할까요?\n\n현재 작성된 트리거 내용이 초기화됩니다.",
+    triggerRemoveConfirm: (name: string) => `"${name}" 트리거를 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.`,
+    triggerRemoveSelectedConfirm: (count: number) =>
+        `선택한 트리거 ${count}개를 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.`,
+    triggerEffectRemoveConfirm: (name: string, inside: number) =>
+        `"${name}" 효과를 삭제할까요?\n\n` +
+        (inside > 0 ? `안에 있는 효과 ${inside}개는 그대로 남아 이 조건이나 반복 없이 실행됩니다.\n\n` : "") +
+        "이 작업은 되돌릴 수 없습니다.",
     triggerLegacyUnsupported:
         "이 트리거 목록은 더 이상 지원되지 않는 구버전(V1) 형식이며 실행 시 무시됩니다. V2 또는 Lua로 전환하면 새 목록으로 대체됩니다.",
     codeMode: "코드",
