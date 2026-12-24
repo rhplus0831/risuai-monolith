@@ -172,11 +172,19 @@
     let destroyed = false;
     onDestroy(() => (destroyed = true));
     let selectedIndex = $state(0);
-    let selectedEffectIndex = $state(-1);
     const selectedEffects = $derived.by(() => {
         const rows = value?.[selectedIndex]?.effect;
         return Array.isArray(rows) ? rows : [];
     });
+    // Picked rows are kept by identity: a move or another device's change shifts the positions below it.
+    // A damaged row that is no object has only its position.
+    const rowId = (row: unknown, index: number): symbol | number =>
+        row !== null && typeof row === "object" ? recordValueIdentity(row) : index;
+    let selectedEffectId = $state.raw<symbol | number>(-1);
+    const selectedEffectIndex = $derived(selectedEffects.findIndex((row, i) => rowId(row, i) === selectedEffectId));
+    const selectEffect = (index: number) => {
+        selectedEffectId = index < 0 ? -1 : rowId(selectedEffects[index], index);
+    };
     const selectedEffect = $derived(selectedEffects[selectedEffectIndex]);
     const canDeleteEffect = $derived(
         selectedEffectIndex >= 0 &&
@@ -186,8 +194,14 @@
     );
     // A move can touch every member of a block, including a damaged row. Leave those rows removable.
     const canMoveRows = $derived(selectedEffects.every(hasEffectType));
-    let selectedTriggerIndices = $state<number[]>([]);
-    let lastSelectedTriggerIndex = $state(-1);
+    let selectedTriggerIds = $state.raw<(symbol | number)[]>([]);
+    let lastSelectedTriggerId = $state.raw<symbol | number>(-1);
+    const selectedTriggerIndices = $derived(
+        (value ?? []).flatMap((row, i) => (i > 0 && selectedTriggerIds.includes(rowId(row, i)) ? [i] : [])),
+    );
+    const lastSelectedTriggerIndex = $derived(
+        (value ?? []).findIndex((row, i) => rowId(row, i) === lastSelectedTriggerId),
+    );
     let menuMode = $state(0);
     let isDragging = $state(false);
     let dragOverIndex = $state(-1);
@@ -299,7 +313,6 @@
         effectDraftBase = draftSnapshot({ effect: editTrigger, addElse });
         initialEffectForm = null;
         selectedTriggerIndex = selectedIndex;
-        selectedEffectIndexSaved = selectedEffectIndex;
         leaveEffectList(3);
         contextMenu = false;
     }
@@ -384,7 +397,7 @@
         effectDraftBase = null;
         initialEffectForm = null;
         selectedIndex = selectedTriggerIndex = triggerIndex;
-        selectedEffectIndex = selectedEffectIndexSaved = index;
+        selectEffect(index);
         menuMode = 0;
         updateGuideLines();
     }
@@ -393,7 +406,6 @@
     let contextMenu = $state(false);
     let contextMenuLoc = $state({ x: 0, y: 0, style: "" });
     let selectedTriggerIndex = $state(0);
-    let selectedEffectIndexSaved = $state(-1);
     let effectElements = $state<HTMLButtonElement[]>([]);
     let guideLineKey = $state(0);
     let selectedCategory = $state("Control");
@@ -509,13 +521,6 @@
                         try {
                             if (value && value.length > selectedTriggerIndex) {
                                 selectedIndex = selectedTriggerIndex;
-                                if (
-                                    selectedEffectIndexSaved >= 0 &&
-                                    value[selectedTriggerIndex]?.effect &&
-                                    selectedEffectIndexSaved < value[selectedTriggerIndex].effect.length
-                                ) {
-                                    selectedEffectIndex = selectedEffectIndexSaved;
-                                }
                             } else if (value && value.length > 1) {
                                 selectedIndex = 1;
                                 selectedTriggerIndex = 1;
@@ -566,8 +571,18 @@
             value.length > selectedIndex
         ) {
             selectedTriggerIndex = selectedIndex;
-            selectedEffectIndex = -1;
+            selectEffect(-1);
         }
+    });
+
+    // svelte-ignore state_referenced_locally
+    let selectionContext = popupEditorContext;
+    $effect.pre(() => {
+        // Another character's rows are not the picked ones, and neither are the old ones after the way back.
+        if (Object.is(selectionContext, popupEditorContext)) return;
+        selectionContext = popupEditorContext;
+        clearTriggerSelection();
+        selectEffect(-1);
     });
 
     $effect(() => {
@@ -651,7 +666,6 @@
     const close = () => {
         selectedIndex = 0;
         selectedTriggerIndex = 0;
-        selectedEffectIndexSaved = -1;
     };
 
     const isMultipleSelected = () => {
@@ -663,8 +677,13 @@
     };
 
     const clearTriggerSelection = () => {
-        selectedTriggerIndices = [];
-        lastSelectedTriggerIndex = -1;
+        selectedTriggerIds = [];
+        lastSelectedTriggerId = -1;
+    };
+
+    const selectOnlyTrigger = (index: number) => {
+        lastSelectedTriggerId = rowId(value[index], index);
+        selectedTriggerIds = [lastSelectedTriggerId];
     };
 
     const importTriggers = () => {
@@ -723,7 +742,7 @@
                 range.push(i);
             }
         }
-        selectedTriggerIndices = range;
+        selectedTriggerIds = range.map((i) => rowId(value[i], i));
     };
 
     const handleTriggerClick = (index: number, event: MouseEvent) => {
@@ -733,8 +752,7 @@
         if (event.shiftKey && lastSelectedTriggerIndex !== -1) {
             selectTriggerRange(lastSelectedTriggerIndex, index);
         } else {
-            selectedTriggerIndices = [index];
-            lastSelectedTriggerIndex = index;
+            selectOnlyTrigger(index);
             selectedIndex = index;
             selectedTriggerIndex = index;
         }
@@ -1691,9 +1709,10 @@
     const deleteEffect = () => {
         if (!canDeleteEffect) return;
         const effects = selectedEffects;
-        const [removed] = effects.splice(selectedEffectIndex, 1);
+        const index = selectedEffectIndex;
+        const [removed] = effects.splice(index, 1);
         if (opensBlock(removed?.type)) {
-            let pointer = selectedEffectIndex;
+            let pointer = index;
             const indent = (removed as triggerEffectV2).indent;
             // An If owns at most one Else: the row right after its closing row, at its own indent.
             let mayOwnElse = isIf(removed.type);
@@ -1716,11 +1735,7 @@
             }
         }
 
-        if (effects.length === 0) {
-            selectedEffectIndex = -1;
-        } else {
-            selectedEffectIndex = Math.min(Math.max(selectedEffectIndex - 1, 0), effects.length - 1);
-        }
+        selectEffect(Math.min(Math.max(index - 1, 0), effects.length - 1));
         updateGuideLines();
     };
 
@@ -1848,7 +1863,7 @@
             }
         }
 
-        selectedEffectIndex = insertIndex - 1;
+        selectEffect(insertIndex - 1);
         updateGuideLines();
     };
 
@@ -1882,31 +1897,15 @@
     };
 
     const deleteTrigger = () => {
-        if (isMultipleSelected()) {
-            if (selectedTriggerIndices.length >= value.length - 1) {
-                return;
-            }
-
-            const sortedIndices = [...selectedTriggerIndices].sort((a, b) => b - a);
-            for (const index of sortedIndices) {
-                if (index > 0 && index < value.length) {
-                    value.splice(index, 1);
-                }
-            }
-
-            clearTriggerSelection();
-            selectedIndex = Math.max(1, Math.min(selectedIndex, value.length - 1));
-        } else {
-            if (value.length <= 2) {
-                return;
-            }
-            value.splice(selectedIndex, 1);
-            selectedIndex -= 1;
-            if (selectedIndex < 1) {
-                selectedIndex = 1;
-            }
-            clearTriggerSelection();
+        // The picked rows can be gone by now. The one shown in their place was never picked.
+        const indices = [...selectedTriggerIndices];
+        if (indices.length === 0 || indices.length >= value.length - 1) return;
+        for (const index of indices.reverse()) {
+            value.splice(index, 1);
         }
+
+        clearTriggerSelection();
+        selectedIndex = Math.max(1, Math.min(selectedIndex, value.length - 1));
     };
 
     const moveTrigger = (fromIndex: number, toIndex: number) => {
@@ -1937,7 +1936,7 @@
     };
 
     const moveMultipleTriggers = (toIndex: number) => {
-        const sortedIndices = [...selectedTriggerIndices].sort((a, b) => a - b);
+        const sortedIndices = selectedTriggerIndices;
         const triggersToMove = sortedIndices.map((index) => value[index]);
 
         let triggers = [...value];
@@ -1959,16 +1958,9 @@
             triggers.splice(insertIndex + i, 0, triggersToMove[i]);
         }
 
-        const newSelectedIndices = [];
-        for (let i = 0; i < triggersToMove.length; i++) {
-            newSelectedIndices.push(insertIndex + i);
-        }
-
-        selectedTriggerIndices = newSelectedIndices;
-        selectedIndex = newSelectedIndices[0];
-        lastSelectedTriggerIndex = newSelectedIndices[0];
-
         value = triggers;
+        selectedIndex = insertIndex;
+        lastSelectedTriggerId = rowId(value[insertIndex], insertIndex);
     };
 
     const isTriggerDrag = (e: DragEvent) => {
@@ -2162,15 +2154,6 @@
             });
 
             effects.splice(adjustedToIndex, 0, ...movedBlock);
-
-            if (selectedEffectIndex >= blockRange.start && selectedEffectIndex <= blockRange.end) {
-                const offsetInBlock = selectedEffectIndex - blockRange.start;
-                selectedEffectIndex = adjustedToIndex + offsetInBlock;
-            } else if (blockRange.start < selectedEffectIndex && adjustedToIndex >= selectedEffectIndex) {
-                selectedEffectIndex = selectedEffectIndex - blockSize;
-            } else if (blockRange.start > selectedEffectIndex && adjustedToIndex <= selectedEffectIndex) {
-                selectedEffectIndex = selectedEffectIndex + blockSize;
-            }
         } else {
             const targetIndent = getInsertIndent(toIndex);
 
@@ -2182,14 +2165,6 @@
             (movedItem as triggerEffectV2).indent = targetIndent;
 
             effects.splice(adjustedToIndex, 0, movedItem);
-
-            if (selectedEffectIndex === fromIndex) {
-                selectedEffectIndex = adjustedToIndex;
-            } else if (fromIndex < selectedEffectIndex && adjustedToIndex >= selectedEffectIndex) {
-                selectedEffectIndex = selectedEffectIndex - 1;
-            } else if (fromIndex > selectedEffectIndex && adjustedToIndex <= selectedEffectIndex) {
-                selectedEffectIndex = selectedEffectIndex + 1;
-            }
         }
 
         value[selectedIndex].effect = effects;
@@ -2257,7 +2232,6 @@
             contextMenu = false;
         } else if (menuMode !== 0) {
             selectedTriggerIndex = selectedIndex;
-            selectedEffectIndexSaved = selectedEffectIndex;
             leaveEffectForm(0);
         } else if (isEditableTarget(e.target)) {
             return;
@@ -2273,31 +2247,33 @@
         if (selectedIndex > 0 && selectedEffectIndex !== -1 && menuMode === 0 && selectMode === 1) {
             if (e.key === "ArrowUp") {
                 if (selectedEffectIndex > 0) {
-                    selectedEffectIndex -= 1;
+                    const index = selectedEffectIndex - 1;
 
                     if (e.altKey && canMoveRows) {
-                        const before = value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2;
-                        const after = value[selectedIndex].effect[selectedEffectIndex + 1] as triggerEffectV2;
+                        const before = value[selectedIndex].effect[index] as triggerEffectV2;
+                        const after = value[selectedIndex].effect[index + 1] as triggerEffectV2;
                         if (!isStructural(before.type) && !isStructural(after.type) && before.indent === after.indent) {
-                            value[selectedIndex].effect[selectedEffectIndex] = after;
-                            value[selectedIndex].effect[selectedEffectIndex + 1] = before;
+                            value[selectedIndex].effect[index] = after;
+                            value[selectedIndex].effect[index + 1] = before;
                         }
                     }
+                    selectEffect(index);
                 }
                 e.preventDefault();
             }
             if (e.key === "ArrowDown") {
                 if (selectedEffectIndex < value[selectedIndex].effect.length - 1) {
-                    selectedEffectIndex += 1;
+                    const index = selectedEffectIndex + 1;
 
                     if (e.altKey && canMoveRows) {
-                        const before = value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2;
-                        const after = value[selectedIndex].effect[selectedEffectIndex - 1] as triggerEffectV2;
+                        const before = value[selectedIndex].effect[index] as triggerEffectV2;
+                        const after = value[selectedIndex].effect[index - 1] as triggerEffectV2;
                         if (!isStructural(before.type) && !isStructural(after.type) && before.indent === after.indent) {
-                            value[selectedIndex].effect[selectedEffectIndex] = after;
-                            value[selectedIndex].effect[selectedEffectIndex - 1] = before;
+                            value[selectedIndex].effect[index] = after;
+                            value[selectedIndex].effect[index - 1] = before;
                         }
                     }
+                    selectEffect(index);
                 }
                 e.preventDefault();
             }
@@ -2377,11 +2353,10 @@
         };
 
         if (mode === 1) {
-            selectedEffectIndex = effectIndex;
+            selectEffect(effectIndex);
         } else if (mode === 0) {
             if (!isTriggerSelected(effectIndex)) {
-                selectedTriggerIndices = [effectIndex];
-                lastSelectedTriggerIndex = effectIndex;
+                selectOnlyTrigger(effectIndex);
                 selectedIndex = effectIndex;
             }
         }
@@ -2444,8 +2419,7 @@
             e.stopPropagation();
             menuMode = 0;
             selectedIndex = 1;
-            selectedTriggerIndices = [1];
-            lastSelectedTriggerIndex = 1;
+            selectOnlyTrigger(1);
             selectedTriggerIndex = 1;
         }}
     >
@@ -2808,7 +2782,7 @@
                             class="mb-0 grid grid-cols-2 items-stretch"
                             onclick={() => {
                                 selectMode = 1;
-                                selectedEffectIndex = -1;
+                                selectEffect(-1);
                             }}
                         >
                             <div class="p-2 flex flex-col h-full min-h-18">
@@ -2974,14 +2948,13 @@
                                             ) {
                                                 if (selectedIndex > 0) {
                                                     selectedTriggerIndex = selectedIndex;
-                                                    selectedEffectIndexSaved = selectedEffectIndex;
                                                 }
                                                 leaveEffectList(1);
                                             }
 
                                             selectMode = 1;
                                             lastClickTime = Date.now();
-                                            selectedEffectIndex = i;
+                                            selectEffect(i);
                                         }}
                                         oncontextmenu={(e) => handleContextMenu(e, 1, i, effect)}
                                     >
@@ -3087,10 +3060,9 @@
                                 onclick={() => {
                                     //add effect
                                     if (lastClickTime + 500 > Date.now()) {
-                                        selectedEffectIndex = -1;
+                                        selectEffect(-1);
                                         if (selectedIndex > 0) {
                                             selectedTriggerIndex = selectedIndex;
-                                            selectedEffectIndexSaved = selectedEffectIndex;
                                         }
                                         leaveEffectList(1);
                                     }
@@ -3111,7 +3083,6 @@
                                     onclick={() => {
                                         if (selectedIndex > 0) {
                                             selectedTriggerIndex = selectedIndex;
-                                            selectedEffectIndexSaved = selectedEffectIndex;
                                         }
                                         menuMode = 0;
                                     }}
@@ -3181,7 +3152,6 @@
                                             initialEffectForm = draftSnapshot({ effect: editTrigger, addElse });
                                             if (selectedIndex > 0) {
                                                 selectedTriggerIndex = selectedIndex;
-                                                selectedEffectIndexSaved = selectedEffectIndex;
                                             }
                                             menuMode = 2;
                                         }}
@@ -3214,7 +3184,6 @@
                                 onclick={() => {
                                     if (menuMode === 3 && selectedIndex > 0) {
                                         selectedTriggerIndex = selectedIndex;
-                                        selectedEffectIndexSaved = selectedEffectIndex;
                                     }
                                     leaveEffectForm(menuMode === 2 ? 1 : 0);
                                 }}
@@ -4266,16 +4235,15 @@
                                         return;
                                     }
                                     selectedIndex = resolved.triggerIndex;
-                                    selectedEffectIndex = resolved.index;
+                                    selectEffect(resolved.index);
                                     deleteEffect();
                                     effectDraft.discard();
                                     effectEditTarget = null;
                                     effectDraftBase = null;
                                     initialEffectForm = null;
-                                    selectedEffectIndex = -1;
+                                    selectEffect(-1);
                                     if (selectedIndex > 0) {
                                         selectedTriggerIndex = selectedIndex;
-                                        selectedEffectIndexSaved = selectedEffectIndex;
                                     }
                                     menuMode = 0;
                                 }}>Delete</Button

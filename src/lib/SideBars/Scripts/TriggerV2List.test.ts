@@ -48,7 +48,9 @@ function openTriggerEditor(...triggers: triggerscript[]) {
         conditions: [],
         effect: [{ type: "v2Header", code: "", indent: 0 }],
     };
-    const props = reactiveProps({ value: [header, ...triggers] });
+    const props = reactiveProps<{ value: triggerscript[]; popupEditorContext?: unknown }>({
+        value: [header, ...triggers],
+    });
     target = document.createElement("div");
     document.body.append(target);
     instance = mount(TriggerV2List, { target, props });
@@ -73,6 +75,11 @@ function press(on: EventTarget, key: string, init: KeyboardEventInit = {}) {
 }
 const inputWith = (value: string) =>
     [...document.querySelectorAll<HTMLInputElement>("input")].find((node) => node.value === value)!;
+
+function openMenu(row: HTMLElement) {
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    flushSync();
+}
 
 function editFirstEffect() {
     const row = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
@@ -740,6 +747,123 @@ it.each<[string, triggerscript["effect"], triggerscript["effect"]]>([
     click(effectRows()[0]);
     press(document.body, "Delete");
     expect(props.value[1].effect).toEqual(remaining);
+});
+
+describe("rows picked before the list changes", () => {
+    const namesOf = (triggers: triggerscript[]) => triggers.slice(1).map((trigger) => trigger?.comment);
+    const valuesOf = (trigger: triggerscript) => trigger.effect.map((effect) => (effect as { value: string }).value);
+    const highlighted = () =>
+        [...document.querySelectorAll(".trigger-item.bg-selected")].map((row) => row.textContent?.trim());
+    /** The list as another device's change delivers it: the same rows as new objects. */
+    const received = (...triggers: triggerscript[]) => structuredClone([noteTrigger("Header"), ...triggers]);
+
+    /** Picks `first` to `last` as a click and a Shift+click do. */
+    function pick(first: string, last: string) {
+        click(button(first)!);
+        button(last)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+        flushSync();
+    }
+
+    /** Drops the row `name` on the slot above the row `target`. */
+    function drag(name: string, target: string) {
+        const dataTransfer = new DataTransfer();
+        // happy-dom has no drag preview and does not install dataTransfer from DragEventInit.
+        dataTransfer.setDragImage = () => {};
+        const dispatch = (node: Element, type: string) => {
+            const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+            Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+            node.dispatchEvent(event);
+            flushSync();
+        };
+        const source = button(name)!;
+        dispatch(source, "dragstart");
+        vi.advanceTimersByTime(0);
+        dispatch(button(target)!.previousElementSibling!, "drop");
+        dispatch(source, "dragend");
+    }
+
+    it.each([
+        ["a drag", () => drag("Seven", "Two"), ["One", "Seven", "Two", "Six", "Eight"]],
+        [
+            "Alt+Arrow",
+            () => {
+                press(document.body, "ArrowUp");
+                press(document.body, "ArrowDown", { altKey: true });
+            },
+            ["One", "Two", "Six", "Seven", "Eight"],
+        ],
+    ] as const)("stay the ones that Remove deletes after %s moves another trigger past them", (_, move, remaining) => {
+        const names = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+        const props = openTriggerEditor(...names.map((name) => noteTrigger(name)));
+        pick("Three", "Five");
+        move();
+        expect.soft(highlighted()).toEqual(["Three", "Four", "Five"]);
+        openMenu(button("Four")!);
+        click(button(language.remove)!);
+        expect(namesOf(props.value)).toEqual(remaining);
+    });
+
+    it("let Remove delete nothing once another device replaced them", () => {
+        const triggers = [noteTrigger("One"), noteTrigger("Two"), noteTrigger("Three")];
+        const props = openTriggerEditor(...triggers);
+        openMenu(button("Two")!);
+        props.value = received(noteTrigger("New"), ...triggers);
+        flushSync();
+        click(button(language.remove)!);
+        expect(namesOf(props.value)).toEqual(["New", "One", "Two", "Three"]);
+    });
+
+    it("leave no empty entry behind when some of them are gone at the drop", () => {
+        const triggers = [noteTrigger("One"), noteTrigger("Two"), noteTrigger("Three"), noteTrigger("Four")];
+        const props = openTriggerEditor(...triggers);
+        pick("Two", "Four");
+        props.value = received(...triggers.slice(0, 2));
+        flushSync();
+        drag("Two", "One");
+        expect(namesOf(props.value)).toEqual(["Two", "One"]);
+    });
+
+    it.each([
+        [
+            "the effect after a new one came in above it",
+            (props: { value: triggerscript[] }) => void props.value[1].effect.unshift(note("New")),
+            ["New", "A", "C"],
+        ],
+        [
+            "nothing after another device replaced the effects",
+            (props: { value: triggerscript[] }) =>
+                void (props.value = received(noteTrigger("First", note("New"), note("A"), note("B"), note("C")))),
+            ["New", "A", "B", "C"],
+        ],
+    ] as const)("let the Delete key remove %s", (_, change, remaining) => {
+        const props = openTriggerEditor(noteTrigger("First", note("A"), note("B"), note("C")));
+        click(effectRows()[1]);
+        change(props);
+        flushSync();
+        press(document.body, "Delete");
+        expect(valuesOf(props.value[1])).toEqual(remaining);
+    });
+
+    it("are dropped when the editor moves to another character, also after the way back", () => {
+        const props = openTriggerEditor(noteTrigger("First", note("A"), note("B")), noteTrigger("Second"));
+        props.popupEditorContext = "one";
+        flushSync();
+        const own = props.value;
+        click(effectRows()[1]);
+
+        props.value = received(noteTrigger("Other", note("X"), note("Y")));
+        props.popupEditorContext = "two";
+        flushSync();
+        press(document.body, "Delete");
+        expect(valuesOf(props.value[1])).toEqual(["X", "Y"]);
+
+        props.value = own;
+        props.popupEditorContext = "one";
+        flushSync();
+        expect(highlighted()).toEqual([]);
+        press(document.body, "Delete");
+        expect(valuesOf(props.value[1])).toEqual(["A", "B"]);
+    });
 });
 
 describe("returning to the trigger list", () => {

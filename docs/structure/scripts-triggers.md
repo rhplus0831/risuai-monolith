@@ -237,6 +237,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 
 - Trigger mode changes and V2 imports capture the editor owner and backing-list identity before waiting, cancelling on
   owner/list replacement or editor destruction.
+- The v2 editor keeps the picked triggers and effect by `recordValueIdentity`, so Remove, copy and drag follow their
+  rows through a move. Rows that are gone are dropped, and a change of `popupEditorContext` clears the selection.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
   `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed.
 - `isRunTriggerTarget` requires nonblank names for `v2RunTrigger` Save and dispatch and for `/trigger` after pipe and
