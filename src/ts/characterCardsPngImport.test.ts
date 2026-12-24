@@ -260,6 +260,7 @@ describe("PNG streaming entry points", () => {
         const extra = { Comment: "details", Unknown: "other text" };
         const data = pngWithText({
             chara: cardV2("Old"),
+            persona: { name: "Me", personaPrompt: "Only for my own chats" },
             Comment: extra.Comment,
             "chara-ext-asset_:1": "one",
             ccv3: cardV3("New"),

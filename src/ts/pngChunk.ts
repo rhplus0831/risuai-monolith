@@ -10,14 +10,20 @@ import { blobToUint8Array } from "./util";
  * keyword from the first 70 bytes of a chunk's data (no NUL there: the empty key).
  *
  * The reader skips CRC checks. `write` drops every `tEXt` chunk of the image.
- * `streamWriter` drops only `chara` and `ccv3`.
+ * `streamWriter` drops only those of a card or a persona (`isCardTextKey`).
  */
+
+/** Whether a text chunk belongs to a card or a persona: its text, or a picture or sound the card embeds. */
+export function isCardTextKey(key: string): boolean {
+    return key === "chara" || key === "ccv3" || key === "persona" || key.startsWith("chara-ext-asset_");
+}
 
 /**
  * `PngChunk.streamWriter`, the card export's PNG writer, which writes to the stream as it goes. `init` copies every
- * chunk of the portrait whole, CRC included, up to `IEND`, except the `chara` and `ccv3` text chunks it replaces; that
- * keyword is read from the chunk's own start (at most 79 bytes, up to its NUL), so other `tEXt` chunks survive with
- * valid CRCs. `write` appends one `tEXt` chunk; `end` writes `IEND` and awaits the writer's close.
+ * chunk of the portrait whole, CRC included, up to `IEND`, except the text chunks of the card or persona file the
+ * portrait came from (`isCardTextKey`); that keyword is read from the chunk's own start (at most 79 bytes, up to its
+ * NUL), so other `tEXt` chunks survive with valid CRCs. `write` appends one `tEXt` chunk; `end` writes `IEND` and
+ * awaits the writer's close.
  */
 class StreamChunkWriter {
     constructor(
@@ -50,7 +56,7 @@ class StreamChunkWriter {
                     key += String.fromCharCode(data[keyOffset++]);
                 }
 
-                const isCardKey = keyOffset < dataEnd && data[keyOffset] === 0 && (key === "ccv3" || key === "chara");
+                const isCardKey = keyOffset < dataEnd && data[keyOffset] === 0 && isCardTextKey(key);
                 if (!isCardKey) {
                     await this.pushData(data.slice(chunkStart, endPos));
                 }

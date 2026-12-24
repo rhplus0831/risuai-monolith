@@ -643,9 +643,9 @@ describe("PNG export from a portrait with other text chunks", () => {
         ["chara", Buffer.from(JSON.stringify(cardV2("Old"))).toString("base64")],
     ];
 
-    async function exported(spec: "v2" | "v3") {
+    async function exported(spec: "v2" | "v3", foreign: [string, string][] = []) {
         const app = await boot();
-        vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait(text));
+        vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([...foreign, ...text]));
         const writer = new app.globalApi.VirtualWriter();
         await app.cards.exportCharacterCard(fixtureCharacter({ name: "PNG roundtrip" }), "png", { spec, writer });
         expect(alerts.error).not.toHaveBeenCalled();
@@ -673,4 +673,19 @@ describe("PNG export from a portrait with other text chunks", () => {
         expect(chunks.parameters).toBe("steps: 20, sampler: euler");
         expect(JSON.parse(Buffer.from(chunks.chara, "base64").toString("utf-8")).data.name).toBe("PNG roundtrip");
     });
+
+    it.each([
+        ["v3", "ccv3"],
+        ["v2", "chara"],
+    ] as const)(
+        "a %s card leaves out the persona and the assets of the file a stored portrait came from",
+        async (spec, key) => {
+            const persona = { name: "Me", personaPrompt: "Only for my own chats", note: "" };
+            const app = await exported(spec, [
+                ["persona", Buffer.from(JSON.stringify(persona)).toString("base64")],
+                ["chara-ext-asset_:9", Buffer.from("Another card's picture").toString("base64")],
+            ]);
+            expect(Object.keys(exportedPngText(app.output)).sort()).toEqual(["Comment", key, "parameters"].sort());
+        },
+    );
 });

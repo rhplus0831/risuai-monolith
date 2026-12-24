@@ -71,7 +71,7 @@ import {
 import { chatFileMemory, exportChatMemory, readStructuredMemoryFile } from "./process/structuredMemory.svelte";
 import { importCharacter } from "./characterCards";
 import { savePickedFiles } from "./storage/assetQueue";
-import { PngChunk } from "./pngChunk";
+import { isCardTextKey, PngChunk } from "./pngChunk";
 
 /**
  * Characters in the tab: creation (`createNewCharacter` and the add dialog
@@ -150,7 +150,7 @@ export async function selectCharImg(chaId: string) {
                 "Warning",
                 "Copyright",
             ];
-            // A picked card contributes its picture, never its card JSON or embedded assets.
+            // A picked card or persona contributes its picture, never its text or embedded assets.
             // Keep every other byte, including unrecognized text and its original CRC.
             const kept: Uint8Array[] = [];
             let from = 0;
@@ -160,7 +160,7 @@ export async function selectCharImg(chaId: string) {
             });
             for await (const chunk of gen) {
                 if (!chunk || chunk instanceof AppendableBuffer) continue;
-                if (chunk.key === "chara" || chunk.key === "ccv3" || chunk.key.startsWith("chara-ext-asset_")) {
+                if (isCardTextKey(chunk.key)) {
                     kept.push(img.subarray(from, chunk.start));
                     from = chunk.end;
                 } else if (allowedChunk.includes(chunk.key) && chunk.value.length <= 20_000) {
