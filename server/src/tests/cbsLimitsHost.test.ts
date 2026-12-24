@@ -20,7 +20,7 @@ import {
 } from "../jobs/cbsHost.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { type JobScope, loadJobScope } from "../jobs/jobScope.ts";
-import { createLuaBindings, type LuaBindingServices, LuaJobFatalError } from "../lua/bindings.ts";
+import { createLuaBindings, createTextReads, type LuaBindingServices, LuaJobFatalError } from "../lua/bindings.ts";
 import { createTriggerRuntime, type TriggerHost } from "../prompt/triggers.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
 
@@ -548,6 +548,7 @@ describe("the native effect loop", () => {
                 return true;
             },
             getChatVar: () => "null",
+            textReads: createTextReads(),
             patchCharacter: () => true,
             patchPersonaPrompt: () => true,
             ask: async () => undefined,

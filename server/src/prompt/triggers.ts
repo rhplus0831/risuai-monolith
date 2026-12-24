@@ -549,7 +549,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
             }
         });
         try {
-            return await run(char, mode, arg, modules);
+            return await services.textReads.during(() => run(char, mode, arg, modules));
         } finally {
             unobserve();
         }
@@ -577,11 +577,14 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                 console.warn("[Trigger] The chat is gone; a variable change was not saved");
                 return;
             }
-            services.writeChat(
-                (current) =>
-                    current.note === patch.note ? null : [{ op: "meta", set: patch as Record<string, unknown> }],
-                ctx,
-            );
+            services.writeChat((current) => {
+                if (current.note !== patch.note && services.textReads.edited("note", current.note)) {
+                    console.warn("[Trigger] The author's note changed since it was read; its change was not saved");
+                    return null;
+                }
+                services.textReads.wrote("note", patch.note);
+                return current.note === patch.note ? null : [{ op: "meta", set: patch as Record<string, unknown> }];
+            }, ctx);
         };
         // The character effects write the trigger's character (the copy's `chaId`), one field at a
         // time, and never in display and request runs.
@@ -590,7 +593,9 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                 return;
             }
             if (!services.patchCharacter(patch as Record<string, unknown>, ctx)) {
-                console.warn("[Trigger] The character is gone; a character change was not saved");
+                console.warn(
+                    "[Trigger] The character is gone or changed since it was read; a character change was not saved",
+                );
             }
         };
         const writeLore = (change: GlobalLoreChange) => {
@@ -1414,7 +1419,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         break;
                     }
                     case "v2GetCharacterDesc": {
-                        setVar(parse(effect.outputVar), char.desc);
+                        setVar(parse(effect.outputVar), services.textReads.read("desc", char.desc));
                         break;
                     }
                     case "v2SetCharacterDesc": {
@@ -1427,7 +1432,8 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         // As stored now, so an effect that adds to it keeps an edit saved since the job started.
                         const personaId = host.effectivePersonaId;
                         const stored = personaId ? services.personaPrompt(personaId) : undefined;
-                        setVar(parse(effect.outputVar), stored ?? host.selectedPersonaPrompt);
+                        const prompt = stored ?? host.selectedPersonaPrompt;
+                        setVar(parse(effect.outputVar), services.textReads.read("personaPrompt", prompt));
                         break;
                     }
                     case "v2SetPersonaDesc": {
@@ -1445,12 +1451,15 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                             break;
                         }
                         if (!services.patchPersonaPrompt(personaId, value, ctx)) {
-                            console.warn("[Trigger] The persona is gone; the persona description was not saved");
+                            console.warn(
+                                "[Trigger] The persona is gone or changed since it was read; the persona description was not saved",
+                            );
                         }
                         break;
                     }
                     case "v2GetReplaceGlobalNote": {
-                        setVar(parse(effect.outputVar), char.replaceGlobalNote ?? "");
+                        const note = services.textReads.read("replaceGlobalNote", char.replaceGlobalNote ?? "");
+                        setVar(parse(effect.outputVar), note);
                         break;
                     }
                     case "v2SetReplaceGlobalNote": {
@@ -2000,7 +2009,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         break;
                     }
                     case "v2GetAuthorNote": {
-                        setVar(parse(effect.outputVar), chat.note ?? "");
+                        setVar(parse(effect.outputVar), services.textReads.read("note", chat.note ?? ""));
                         break;
                     }
                     case "v2SetAuthorNote": {

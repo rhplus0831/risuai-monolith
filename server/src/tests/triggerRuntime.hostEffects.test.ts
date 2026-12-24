@@ -173,6 +173,71 @@ describe("concurrent lore effects", () => {
     });
 });
 
+describe("texts a person edits while a trigger waits", () => {
+    type Harness = ReturnType<typeof harness>;
+    /** Where the harness stores what each `v2Get…`/`v2Set…` pair reads and writes. */
+    const texts: { field: string; key: string; at: (h: Harness) => Record<string, unknown> }[] = [
+        { field: "CharacterDesc", key: "desc", at: (h) => h.stored as unknown as Record<string, unknown> },
+        {
+            field: "ReplaceGlobalNote",
+            key: "replaceGlobalNote",
+            at: (h) => h.stored as unknown as Record<string, unknown>,
+        },
+        { field: "PersonaDesc", key: "personaPrompt", at: (h) => h.state },
+        { field: "AuthorNote", key: "note", at: (h) => h.live as unknown as Record<string, unknown> },
+    ];
+    const pause = () => out("v2GetAlertInput", "answer", { display: "pause", displayType: "value" });
+    const read = (field: string) => out(`v2Get${field}`, "text");
+    const append = (field: string, mark: string) => ef(`v2Set${field}`, v(`{{getvar::text}}${mark}`));
+
+    it.each(texts)("keeps an edit of $key saved between the read and the write", async ({ field, key, at }) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const h = harness({ triggers: [trig([read(field), pause(), append(field, "+1"), append(field, "+2")])] });
+        at(h)[key] = "before";
+        h.answers.push(async () => {
+            at(h)[key] = "edited";
+            return "continue";
+        });
+        await h.run();
+        expect(at(h)[key]).toBe("edited");
+        expect(warn.mock.calls.map(([message]) => message)).toEqual([
+            expect.stringMatching(/changed since/),
+            expect.stringMatching(/changed since/),
+        ]);
+    });
+
+    it.each(texts)("still sets $key without having read it", async ({ field, key, at }) => {
+        const h = harness({ triggers: [trig([pause(), ef(`v2Set${field}`, v("reset"))])] });
+        h.answers.push(async () => {
+            at(h)[key] = "edited";
+            return "continue";
+        });
+        await h.run();
+        expect(at(h)[key]).toBe("reset");
+    });
+
+    it.each(texts)("adds to $key again after its own write and a nested trigger's", async ({ field, key, at }) => {
+        const h = harness({
+            triggers: [
+                trig([
+                    read(field),
+                    append(field, "+1"),
+                    pause(),
+                    read(field),
+                    append(field, "+2"),
+                    ef("v2RunTrigger", { target: "inner" }),
+                    append(field, "+3"),
+                ]),
+                trig([ef(`v2Set${field}`, v("inner"))], { comment: "inner" }),
+            ],
+        });
+        at(h)[key] = "before";
+        h.answers.push("continue");
+        await h.run();
+        expect(at(h)[key]).toBe("before+1+3");
+    });
+});
+
 describe("chat, character, persona, and UI effects", () => {
     it("edits the working copy: cut, modify, impersonate, and the message reads", async () => {
         const h = harness({

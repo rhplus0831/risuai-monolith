@@ -89,6 +89,8 @@ export type JobCbsOptions = {
     triggerId?: string | null;
     /** The evaluation limits (`serverCbsLimits` of the job's usage). */
     limits: CbsLimits;
+    /** Told the author's note each time a macro reads it. */
+    onNoteRead?: (note: string | undefined) => void;
 };
 
 /**
@@ -149,6 +151,7 @@ export function createJobCbsHost(
                 return stored.scriptstate;
             },
             get note() {
+                options.onNoteRead?.(stored.note);
                 return stored.note;
             },
             message: messages,

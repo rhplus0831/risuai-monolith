@@ -211,6 +211,43 @@ export function applyGlobalLoreChange(entries: loreBook[], change: GlobalLoreCha
     return next;
 }
 
+/**
+ * What a script run has read of the texts a person edits too: card fields, the persona prompt, the author's note. Its
+ * write of one is refused while the stored text is neither what it read nor what it last wrote itself, since someone
+ * saved an edit in between. A text the run has not read is written as always: cards reset a field that way.
+ */
+export function createTextReads() {
+    let reads: Map<string, { read: unknown; wrote?: unknown }> | null = null;
+    return {
+        /** One script run. A run started inside it (a nested trigger, its Lua) shares what it has read. */
+        async during<T>(run: () => Promise<T>): Promise<T> {
+            if (reads) return run();
+            reads = new Map();
+            try {
+                return await run();
+            } finally {
+                reads = null;
+            }
+        },
+        /** Records `text` as what the run read of `field`, and returns it. */
+        read<T>(field: string, text: T): T {
+            reads?.set(field, { ...reads.get(field), read: text ?? "" });
+            return text;
+        },
+        /** Whether `stored` is someone else's edit of a `field` the run has read. */
+        edited(field: string, stored: unknown): boolean {
+            const known = reads?.get(field);
+            const text = stored ?? "";
+            return !!known && text !== known.read && text !== known.wrote;
+        },
+        /** Records the run's own accepted write of `field`. */
+        wrote(field: string, text: unknown): void {
+            const known = reads?.get(field);
+            if (known) known.wrote = text;
+        },
+    };
+}
+
 /** The executing character's fields a Lua setter wrote (the trigger merges them into its copy). */
 export type CharacterPatchListener = (characterId: string, patch: Record<string, unknown>) => void;
 
@@ -233,8 +270,11 @@ export type LuaBindingServices = {
     /** The stored-merge `setChatVarOf` of the job's chat: true when it changed. */
     setChatVar(key: string, value: string, ctx?: HostContext): boolean;
     getChatVar(key: string): string;
+    /** What the script run in progress has read of the texts a person edits too. */
+    textReads: ReturnType<typeof createTextReads>;
     /** Patches the run's character, optionally one lore entry against the current record on each retry.
-     * False when the character or lore target is gone/changed, or when the patch would change the card of
+     * False when the character or lore target is gone/changed, when someone edited a text the run has read
+     * (`textReads`), or when the patch would change the card of
      * the job chat's owner while that chat is pinned to a character version snapshot (the chat reads the
      * snapshot's card, which nothing writes, and the owner's current card belongs to its other chats);
      * a refused write latches `LuaJobFatalError`.
@@ -242,7 +282,7 @@ export type LuaBindingServices = {
     patchCharacter(patch: Record<string, unknown>, ctx: HostContext, lore?: GlobalLoreChange): boolean;
     /** The stored `personaPrompt` of the persona `personaId`; undefined when detached or it is gone. */
     personaPrompt(personaId: string): string | undefined;
-    /** Sets `personaPrompt` of the persona `personaId`; false when it is gone. */
+    /** Sets `personaPrompt` of the persona `personaId`; false when it is gone or was edited since the run read it. */
     patchPersonaPrompt(personaId: string, value: string, ctx: HostContext): boolean;
     /** `options.signal` withdraws the question: an ordinary failure, not the job's. */
     ask(question: GenerationQuestion, ctx: HostContext, options?: { signal?: AbortSignal }): Promise<unknown>;
@@ -526,6 +566,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             }
         }
     };
+    const textReads = createTextReads();
     const engineCharacter = () => scope.db.characters.find((entry) => entry?.chaId === deps.engineCharacterId);
     const runCharacter = (): character | undefined => {
         if (!deps.runCharacterId) {
@@ -703,6 +744,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         client: job.context.client,
         triggerId: deps.triggerId ?? null,
         limits: serverCbsLimits(deps.cbsUsage ?? { usedMs: 0 }, deps.cbsTimeLimits),
+        onNoteRead: (note) => textReads.read("note", note),
     });
     const bounded = createCbsEvaluator(cbsHost);
     /**
@@ -729,7 +771,12 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             }
         },
     };
-    const parse = (text: string) => evaluator.risuChatParser(text, { chara: engineCharacter(), chatRef: ref });
+    /** `chara` for a script's macros: `{{description}}` counts as reading that text. */
+    const quoted = (chara: character | groupChat | null | undefined): character | groupChat | undefined =>
+        chara?.type === "character"
+            ? Object.create(chara, { desc: { get: () => textReads.read("desc", chara.desc) } })
+            : (chara ?? undefined);
+    const parse = (text: string) => evaluator.risuChatParser(text, { chara: quoted(engineCharacter()), chatRef: ref });
 
     const embeddingEnv = (ctx: HostContext): EmbeddingEnv => {
         if (!deps.embeddings) {
@@ -801,14 +848,32 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             const set = globalLore ? { ...patch, globalLore } : patch;
             if (Object.entries(set).every(([key, value]) => target[key as keyof character] === value))
                 return "unchanged";
+            if (Object.keys(patch).some((key) => textReads.edited(key, target[key as keyof character])))
+                return "refused";
             return { kind: charactersKind, id, baseRevision: row.revision, patch: { set } };
         });
         if (result === "refused") return false;
+        for (const [key, value] of Object.entries(patch)) textReads.wrote(key, value);
         refreshAll();
         if (result === "written") {
             job.emitRecords({ refs: [{ kind: RESOURCE_KIND.characters, id }] });
         }
         return true;
+    };
+
+    /** A Lua setter's write of one card text; the active triggers' copies follow it. */
+    const setCharacterText = (
+        field: "name" | "desc" | "firstMessage" | "backgroundHTML",
+        text: string,
+        ctx: HostContext,
+    ): boolean => {
+        const applied = patchCharacter({ [field]: text }, ctx);
+        if (applied) {
+            characterPatched({ [field]: text });
+        } else if (textReads.edited(field, runCharacter()?.[field])) {
+            console.warn("[Lua] A text change was refused: the character changed since it was read");
+        }
+        return applied;
     };
 
     const personaPrompt = (personaId: string): string | undefined => {
@@ -819,8 +884,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
 
     /**
-     * Updates the matching persona prompt and rereads the list on retry. Returns false when
-     * detached or the persona is gone, leaving the other entries untouched.
+     * Updates the matching persona prompt and rereads the list on retry. Returns false when detached, the
+     * persona is gone, or its prompt was edited since the run read it. The other entries stay untouched.
      */
     const patchPersonaPrompt = (personaId: string, value: string, ctx: HostContext): boolean => {
         fence(ctx);
@@ -833,15 +898,18 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             const index = list.findIndex((entry) => entry?.id === personaId);
             if (!row || index === -1) return "refused";
             if (list[index].personaPrompt === value) return "unchanged";
+            if (textReads.edited("personaPrompt", list[index].personaPrompt)) return "refused";
             const payload = itemIds(list)
                 ? { patch: { changes: [{ id: personaId, set: { personaPrompt: value } }] } }
                 : { data: list.map((entry, i) => (i === index ? { ...entry, personaPrompt: value } : entry)) };
             return { kind: personasKind, id: SINGLETON_RESOURCE_ID, baseRevision: row.revision, ...payload };
         });
+        if (result === "refused") return false;
+        textReads.wrote("personaPrompt", value);
         if (result === "written") {
             job.emitRecords({ refs: [{ kind: RESOURCE_KIND.personas, id: SINGLETON_RESOURCE_ID }] });
         }
-        return result !== "refused";
+        return true;
     };
 
     const isSafe = (ctx: HostContext) => ctx.access === "safe" || ctx.access === "lowLevel";
@@ -1836,7 +1904,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         },
         getName: () => {
             const target = runCharacter();
-            return target ? target.name : "";
+            return target ? textReads.read("name", target.name) : "";
         },
         setName: ([, name], ctx) => {
             if (!isSafe(ctx)) {
@@ -1845,9 +1913,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (typeof name !== "string") {
                 throw new Error("Invalid data type");
             }
-            if (patchCharacter({ name }, ctx)) {
-                characterPatched({ name });
-            }
+            setCharacterText("name", name, ctx);
             return undefined;
         },
         getDescription: (_args, ctx) => {
@@ -1855,7 +1921,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 return undefined;
             }
             const target = runCharacter();
-            return target ? target.desc : "";
+            return target ? textReads.read("desc", target.desc) : "";
         },
         /** With access allowed, a non-string description throws "Invalid data type" without writing. */
         setDescription: ([, desc], ctx) => {
@@ -1865,14 +1931,12 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (typeof desc !== "string") {
                 throw new Error("Invalid data type");
             }
-            if (patchCharacter({ desc }, ctx)) {
-                characterPatched({ desc });
-            }
+            setCharacterText("desc", desc, ctx);
             return undefined;
         },
         getCharacterFirstMessage: () => {
             const target = runCharacter();
-            return target ? target.firstMessage : "";
+            return target ? textReads.read("firstMessage", target.firstMessage) : "";
         },
         setCharacterFirstMessage: ([, data], ctx) => {
             if (!isSafe(ctx)) {
@@ -1881,21 +1945,17 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (typeof data !== "string") {
                 return false;
             }
-            const applied = patchCharacter({ firstMessage: data }, ctx);
-            if (applied) {
-                characterPatched({ firstMessage: data });
-            }
-            return applied;
+            return setCharacterText("firstMessage", data, ctx);
         },
         getPersonaName: () => cbsHost.getUserName(ref),
         getPersonaDescription: () => parse(cbsHost.getPersonaPrompt(ref)),
-        getAuthorsNote: () => engineChat()?.note ?? "",
+        getAuthorsNote: () => textReads.read("note", engineChat()?.note ?? ""),
         getBackgroundEmbedding: (_args, ctx) => {
             if (!isSafe(ctx)) {
                 return undefined;
             }
             const target = runCharacter();
-            return target ? target.backgroundHTML : "";
+            return target ? textReads.read("backgroundHTML", target.backgroundHTML) : "";
         },
         setBackgroundEmbedding: ([, data], ctx) => {
             if (!isSafe(ctx)) {
@@ -1904,11 +1964,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (typeof data !== "string") {
                 return false;
             }
-            const applied = patchCharacter({ backgroundHTML: data }, ctx);
-            if (applied) {
-                characterPatched({ backgroundHTML: data });
-            }
-            return applied;
+            return setCharacterText("backgroundHTML", data, ctx);
         },
         /**
          * Searches the chat's `localLore`, owner `globalLore` with chat `loreOverrides` merged by
@@ -2252,6 +2308,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         writeChat,
         setChatVar,
         getChatVar: (key) => cbsHost.getChatVar(key, ref),
+        textReads,
         patchCharacter,
         personaPrompt,
         patchPersonaPrompt,
@@ -2262,7 +2319,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         tokenize,
         activateLore: (ctx, options) => activateJobLore(engineCharacter() as character, ctx, options),
         parse: (text, chara, totalMessages) =>
-            evaluator.risuChatParser(text, { chara: chara ?? undefined, chatRef: ref, totalMessages }),
+            evaluator.risuChatParser(text, { chara: quoted(chara), chatRef: ref, totalMessages }),
         calc: (text) => cbsHost.calcString(text),
         embeddings: embeddingEnv,
         similarity,
@@ -2332,7 +2389,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 },
             });
             try {
-                return await run();
+                return await textReads.during(run);
             } finally {
                 stopObserving();
                 chatReadView = previous;

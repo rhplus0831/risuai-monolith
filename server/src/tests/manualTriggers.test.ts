@@ -817,6 +817,119 @@ describe("a manual trigger job", () => {
     );
 });
 
+describe("texts a person edits while a script waits for an answer", () => {
+    const ask = ef("v2GetAlertInput", { display: "wait", displayType: "value", outputVar: "answer" });
+    /** Saves every text a trigger can read and write back, as another tab does. */
+    async function editTexts(chaId: string, value: string) {
+        const card = await readCharacter(chaId);
+        const personas = await single("personas");
+        const saved = await api("/api/resources/batch", {
+            method: "POST",
+            body: JSON.stringify({
+                ops: [
+                    {
+                        kind: "characters",
+                        id: chaId,
+                        baseRevision: card.revision,
+                        data: { ...card.data, desc: value, replaceGlobalNote: value },
+                    },
+                    {
+                        kind: "personas",
+                        id: "main",
+                        baseRevision: personas.revision,
+                        data: personas.data.map((persona: any) =>
+                            persona.id === "bound" ? { ...persona, personaPrompt: value } : persona,
+                        ),
+                    },
+                ],
+                chats: [
+                    {
+                        characterId: chaId,
+                        chatId: "k",
+                        baseRevision: (await readChat(chaId)).revision,
+                        ops: [{ op: "meta", set: { note: value } }],
+                    },
+                ],
+            }),
+        });
+        expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    }
+    async function readTexts(chaId: string) {
+        const { desc, replaceGlobalNote } = (await readCharacter(chaId)).data;
+        const persona = (await single("personas")).data.find((entry: any) => entry.id === "bound").personaPrompt;
+        return { desc, replaceGlobalNote, persona, note: (await readChat(chaId)).data.note };
+    }
+    /** Runs `effects` on the texts "before", saving "edited" while the script waits for its answer. */
+    async function runWithEdit(effects: unknown[]) {
+        const chaId = await seedCharacter({ triggers: [trig("wait", effects)], bindPersona: true });
+        await editTexts(chaId, "before");
+        const { terminal, events } = await runManual(chaId, "wait", {
+            bound: true,
+            question: async () => {
+                await editTexts(chaId, "edited");
+                return { outcome: "answered", value: "go on" };
+            },
+        });
+        expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+        expect(events.filter((event) => event.type === "question")).toHaveLength(1);
+        return readTexts(chaId);
+    }
+    const edited = { desc: "edited", replaceGlobalNote: "edited", persona: "edited", note: "edited" };
+
+    it("keeps the edits of texts a trigger has read, and still lets it set the ones it has not", async () => {
+        const fields = ["CharacterDesc", "ReplaceGlobalNote", "PersonaDesc", "AuthorNote"];
+        const reads = fields.map((field) => ef(`v2Get${field}`, { outputVar: field }));
+        const appends = fields.map((field) => ef(`v2Set${field}`, v(`{{getvar::${field}}} [mark]`)));
+        expect(await runWithEdit([...reads, ask, ...appends])).toEqual(edited);
+        const resets = fields.map((field) => ef(`v2Set${field}`, v("reset")));
+        expect(await runWithEdit([ask, ...resets])).toEqual({
+            desc: "reset",
+            replaceGlobalNote: "reset",
+            persona: "reset",
+            note: "reset",
+        });
+    });
+
+    it("counts a macro in an effect's text as a read", async () => {
+        const texts = await runWithEdit([
+            setVar("desc", "=", "{{description}}"),
+            setVar("note", "=", "{{authornote}}"),
+            ask,
+            ef("v2SetCharacterDesc", v("{{getvar::desc}} [mark]")),
+            ef("v2SetAuthorNote", v("{{getvar::note}} [mark]")),
+        ]);
+        expect(texts).toEqual(edited);
+    });
+
+    it("keeps the edit of a description a Lua script kept across its wait", async () => {
+        const code = `
+            wait = async(function(id)
+                local desc = getDescription(id)
+                alertInput(id, "wait"):await()
+                setDescription(id, desc .. " [lua]")
+            end)
+        `;
+        expect(await runWithEdit([{ type: "triggerlua", code }])).toEqual(edited);
+        const reread = code.replace("desc .. ", "getDescription(id) .. ");
+        expect(await runWithEdit([{ type: "triggerlua", code: reread }])).toEqual({ ...edited, desc: "edited [lua]" });
+    });
+
+    it("does not take a Lua setter's write for an edit when the same trigger writes the text again", async () => {
+        const chaId = await seedCharacter({
+            triggers: [
+                trig("go", [
+                    ef("v2SetCharacterDesc", v("first")),
+                    ef("v2GetCharacterDesc", { outputVar: "desc" }),
+                    { type: "triggerlua", code: `function go(id) setDescription(id, "from lua") end` },
+                    ef("v2SetCharacterDesc", v("{{getvar::desc}} [mark]")),
+                ]),
+            ],
+        });
+        expect((await runManual(chaId, "go")).terminal?.type).toBe("done");
+        expect((await readCharacter(chaId)).data.desc).toBe("first [mark]");
+    });
+});
+
 describe("manual trigger command boundaries", () => {
     async function run(effects: unknown[], others: unknown[] = []): Promise<Chat> {
         const chaId = await seedCharacter({

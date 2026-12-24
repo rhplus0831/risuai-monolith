@@ -5,6 +5,7 @@ import type { RequestArgs } from "../../../shared/llm/request.ts";
 import type { triggerEffect, triggerscript } from "../../../shared/triggers.ts";
 import {
     applyGlobalLoreChange,
+    createTextReads,
     type LuaBindingServices,
     LuaJobFatalError,
     type LuaWorkingCopy,
@@ -121,7 +122,9 @@ export function harness(options: {
             throw latch(new LuaJobFatalError("request aborted"));
         }
     };
+    const textReads = createTextReads();
     const services: LuaBindingServices = {
+        textReads,
         fence,
         latch,
         liveChat: () => live,
@@ -157,6 +160,13 @@ export function harness(options: {
             if (state.characterGone) {
                 return false;
             }
+            const texts = Object.entries(patch);
+            if (texts.some(([key]) => textReads.edited(key, stored[key as keyof character]))) {
+                return false;
+            }
+            for (const [key, value] of texts) {
+                textReads.wrote(key, value);
+            }
             if (lore) {
                 const globalLore = applyGlobalLoreChange(stored.globalLore, lore);
                 if (!globalLore) return false;
@@ -169,9 +179,10 @@ export function harness(options: {
         personaPrompt: () => (state.personaGone ? undefined : state.personaPrompt),
         patchPersonaPrompt(personaId, value, ctx) {
             fence(ctx);
-            if (state.personaGone) {
+            if (state.personaGone || textReads.edited("personaPrompt", state.personaPrompt)) {
                 return false;
             }
+            textReads.wrote("personaPrompt", value);
             personaWrites.push([personaId, value]);
             state.personaPrompt = value;
             return true;
@@ -244,6 +255,9 @@ export function harness(options: {
     /** A Lua setter wrote the run's character: the bindings notify every running trigger. */
     const luaPatched = (patch: Record<string, unknown>) => {
         Object.assign(stored, patch);
+        for (const [key, value] of Object.entries(patch)) {
+            textReads.wrote(key, value);
+        }
         for (const listener of [...listeners]) {
             listener("c", patch);
         }

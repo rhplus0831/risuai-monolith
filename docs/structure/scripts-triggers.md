@@ -150,6 +150,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - Character, lore and persona setters compare with storage after flushing pending metadata and again on a write retry.
   An equal value succeeds without advancing the revision or emitting a record. The author's note effect compares against
   the live chat including pending changes.
+- `createTextReads` records which card texts, persona prompt and author's note a run has read, by effect, Lua getter,
+  `{{description}}` or `{{authornote}}`. The run's write of one is refused while the stored text is neither that nor its
+  own last write, so an edit saved during a wait survives. A text the run has not read is always written. Nested
+  triggers and Lua share the caller's reads.
 - `runOnCopy` applies pending copy edits before `v2Command` dispatch and refreshes the copy and baseline from storage
   after it. `createCommandExecutor` reads the live chat before each command. Message numbers, ranges and counts, in the
   composer too, refer to the messages the line started with, changed only by its own commands (`LineView`). Later
