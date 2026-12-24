@@ -12,6 +12,9 @@
     }
 
     let { value = $bindable(), numberMode = false, boolMode = false, marginBottom = false }: Props = $props();
+
+    /** What the last untick took away. The next tick puts it back; a parent showing another owner's value remounts. */
+    let kept: Props["value"] | null = null;
 </script>
 
 <div class="flex items-center justify-center" class:mb-4={marginBottom}>
@@ -23,7 +26,9 @@
             check={!(value === null || value === undefined)}
             onChange={() => {
                 if (value === null || value === undefined) {
-                    if (numberMode) {
+                    if (kept !== null) {
+                        value = kept;
+                    } else if (numberMode) {
                         value = 0;
                     } else if (boolMode) {
                         value = false;
@@ -31,6 +36,7 @@
                         value = "";
                     }
                 } else {
+                    kept = value;
                     value = null;
                 }
             }}

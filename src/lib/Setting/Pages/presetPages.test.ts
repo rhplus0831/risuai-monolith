@@ -1047,6 +1047,34 @@ describe("the Prompt page", () => {
         expect(settings.presets[0].ooba).toMatchObject({ ...ooba, ban_eos_token: true });
     });
 
+    it("puts an unticked Ooba text back in the preset it was typed for, never in another one", () => {
+        settings.modelProfiles[0].modelId = "ooba";
+        settings.presets.push(normalizePreset({ id: "p2" }));
+        settings.presets[0].reverseProxyOobaArgs = { mode: "instruct", negative_prompt: "No purple prose" };
+        settings.presets[1].reverseProxyOobaArgs = { mode: "instruct", negative_prompt: null };
+        const page = render(PromptPresetSettings);
+        const clickBox = () => {
+            const accordion = button(page, "Ooba Settings");
+            if (accordion.getAttribute("aria-expanded") === "false") accordion.click();
+            flushSync();
+            [...page.querySelectorAll("span")]
+                .find((label) => label.textContent === "negative_prompt")!
+                .nextElementSibling!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+                .click();
+            flushSync();
+        };
+        const texts = () => settings.presets.map((preset) => preset.reverseProxyOobaArgs.negative_prompt);
+        clickBox();
+        expect(texts()).toEqual([null, null]);
+        clickBox();
+        expect(texts()).toEqual(["No purple prose", null]);
+        clickBox();
+        selectPreset("p2");
+        flushSync();
+        clickBox();
+        expect(texts()).toEqual([null, ""]);
+    });
+
     it("initializes text to an empty string when a persona item is switched to chatML through the type select", () => {
         activePreset.promptTemplate = [{ type: "persona" }];
         const page = render(PromptPresetSettings);

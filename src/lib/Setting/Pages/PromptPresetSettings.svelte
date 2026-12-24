@@ -431,7 +431,10 @@
     {/if}
 
     {#if (settings.providers.reverseProxyOobaMode && modelInfo.id === "reverse_proxy") || modelInfo.id === "ooba"}
-        <OobaSettings instructionMode={modelInfo.id === "ooba"} />
+        <!-- An unticked field keeps its value for the next tick, which must not reach another preset. -->
+        {#key editedPreset.id}
+            <OobaSettings instructionMode={modelInfo.id === "ooba"} />
+        {/key}
     {/if}
 
     <div

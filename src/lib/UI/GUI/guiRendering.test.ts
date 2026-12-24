@@ -516,6 +516,30 @@ describe("GUI rendering without a browser session", () => {
         }
     });
 
+    it.each<{ stored: string | number | boolean; mode: GuiProps }>([
+        { stored: "Stay in the scene", mode: {} },
+        { stored: 0.7, mode: { numberMode: true } },
+        { stored: true, mode: { boolMode: true } },
+    ])("puts the optional value $stored back when its box is unticked and ticked again", async ({ stored, mode }) => {
+        const record = reactiveProps<{ value: string | number | boolean | null }>({ value: stored });
+        const view = renderGui(OptionalInput, {
+            get value() {
+                return record.value;
+            },
+            set value(next: string | number | boolean | null) {
+                record.value = next;
+            },
+            ...mode,
+        });
+        const box = view.getBySelector<HTMLInputElement>('input[type="checkbox"]');
+        box.click();
+        await tick();
+        expect(record.value).toBeNull();
+        box.click();
+        await tick();
+        expect(record.value).toBe(stored);
+    });
+
     it("leaves an absent select field unset until the user chooses even the first option", async () => {
         const row = reactiveProps<{ type?: string }>({});
         const write = vi.fn((next: string) => (row.type = next));
