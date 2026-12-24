@@ -312,8 +312,9 @@ pages for store open or a scheduled [asset mark](assets.md#asset-mark) to collec
 
 - Before normalization drops `apiKey`, startup and snapshot staging use
   `server/src/data/migrations/characterTtsCredentials.ts` to preserve legacy character TTS keys as named credentials.
-  Deterministic ids gain suffixes on type or key conflicts.
-- Every open runs this migration, deletes retired kinds and creates missing `materialize` singletons with defaults. A
+  Deterministic ids gain suffixes on type or key conflicts. `supaMemoryPromptRewrites` keeps a nonblank
+  `supaMemoryPrompt` the same way, as a new unselected HypaV3 preset.
+- Every open runs both migrations, deletes retired kinds and creates missing `materialize` singletons with defaults. A
   matching `normalizationStamp` skips only the full `normalizeStoredRecords` scan. Rewrites advance revisions, retain
   `seq` and epoch, count as writes and publish no feed rows. [Install](server-backups.md#install) runs no pass.
 - See `initialize` for layout checks and `assertSnapshotHeader` for restore checks.

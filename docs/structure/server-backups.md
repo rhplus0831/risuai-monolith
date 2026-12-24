@@ -116,9 +116,10 @@ Both use `checkAuth` and the authenticated limiter.
 - `walkSnapshotFile` checks the header and all tables, even skipped ones, before `integrity_check`. It refuses generated
   columns, table checks and virtual tables. Partial and expression indexes must match the store's definitions, including
   earlier unversioned memory writer indexes. Plain column indexes can vary.
-- The walk converts legacy character TTS keys before normalization. It stages converted records and any missing
-  credential singletons without changing the source. Restore validates checkpoint rows and stages their pages.
-  [Upstream export](#upstream-backups) uses the same walk through `readSnapshotFile` with a count-only checkpoint sink.
+- The walk converts legacy character TTS keys and a SupaMemory prompt before normalization. It stages converted records
+  and any missing credential or preset singletons without changing the source. Restore validates checkpoint rows and
+  stages their pages. [Upstream export](#upstream-backups) uses the same walk through `readSnapshotFile` with a
+  count-only checkpoint sink.
 
 ### Install
 

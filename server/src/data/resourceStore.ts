@@ -51,6 +51,7 @@ import {
 } from "../../../shared/characterVersions.ts";
 import type { character, groupChat, Message } from "../../../shared/database.ts";
 import { greetingIndex } from "../../../shared/greetings.ts";
+import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { HIDDEN_HYDRATION_KINDS } from "../../../shared/jobs.ts";
 import { findOrphanedOverrides, orphanedOverrideEntry } from "../../../shared/lore/overrides.ts";
 import type { HypaV3Preset } from "../../../shared/memory.ts";
@@ -640,7 +641,7 @@ export function snapshotTableGroup(
     return matched.size === 0 ? null : matched;
 }
 
-type CharacterTtsRewrite = { kind: ResourceKind; id: string; data: unknown };
+type LegacyRewrite = { kind: ResourceKind; id: string; data: unknown };
 
 // Each letter in either legacy key can be literal or a JSON Unicode escape.
 // This is only a prefilter. Conversion still checks the exact keys on the parsed object.
@@ -650,7 +651,7 @@ const ttsFields = ["apiKey", "oaiTTSConfig"].map((key) => {
 });
 
 /** Prefilter legacy rows in SQLite, including JSON-escaped field names. */
-function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry): CharacterTtsRewrite[] {
+function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry): LegacyRewrite[] {
     if (
         ![RESOURCE_KIND.characters, RESOURCE_KIND.credentials, RESOURCE_KIND.llmSecrets].every((name) =>
             kinds.has(name),
@@ -676,7 +677,7 @@ function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry)
             singleton(RESOURCE_KIND.credentials),
             singleton(RESOURCE_KIND.llmSecrets),
         );
-        const rewrites: CharacterTtsRewrite[] = [];
+        const rewrites: LegacyRewrite[] = [];
         for (const name of [RESOURCE_KIND.credentials, RESOURCE_KIND.llmSecrets] as const) {
             if (converted[name] !== undefined)
                 rewrites.push({ kind: kinds.get(name)!, id: SINGLETON_RESOURCE_ID, data: converted[name] });
@@ -690,6 +691,49 @@ function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry)
             `Character TTS credentials: ${error instanceof Error ? error.message : String(error)}`,
         );
     }
+}
+
+/**
+ * SupaMemory and HypaV2 shared one summary prompt, a field `memoryTranslateMedia` lost with them. A
+ * text the user wrote there goes into a new HypaV3 preset, left unselected, before it is dropped.
+ */
+function supaMemoryPromptRewrites(source: DatabaseSync, kinds: ResourceKindRegistry): LegacyRewrite[] {
+    const mediaKind = kinds.get(RESOURCE_KIND.memoryTranslateMedia);
+    const presetKind = kinds.get(RESOURCE_KIND.hypaV3Presets);
+    if (!mediaKind || !presetKind) return [];
+    const id = SINGLETON_RESOURCE_ID;
+    const select = "SELECT data FROM resources WHERE kind = ? AND id = ?";
+    const media = source.prepare(`${select} AND instr(data, '"supaMemoryPrompt"') > 0`).get(mediaKind.name, id) as
+        { data: string } | undefined;
+    if (!media) return [];
+    try {
+        const { supaMemoryPrompt: prompt, ...rest } = JSON.parse(media.data) as Record<string, unknown>;
+        if (typeof prompt !== "string" || prompt.trim() === "") return [];
+        const stored = source.prepare(select).get(presetKind.name, id) as { data: string } | undefined;
+        // An empty or missing list gets its default preset first, which then is the selected one.
+        const { items, selectedId } = normalizeInput(presetKind, stored && JSON.parse(stored.data), id) as {
+            items: HypaV3Preset[];
+            selectedId: string;
+        };
+        const rewrites: LegacyRewrite[] = [{ kind: mediaKind, id, data: rest }];
+        if (!items.some(({ settings }) => settings.summarizationPrompt === prompt)) {
+            const preset = createHypaV3Preset("SupaMemory/HypaV2 prompt", {
+                summarizationPrompt: prompt,
+                budgetMode: "tokens",
+            });
+            rewrites.push({ kind: presetKind, id, data: { items: [...items, preset], selectedId } });
+        }
+        return rewrites;
+    } catch (error) {
+        throw new ResourceValidationError(
+            `SupaMemory prompt: ${error instanceof Error ? error.message : String(error)}`,
+        );
+    }
+}
+
+/** Records whose legacy fields move elsewhere before normalization drops them. The two touch different kinds. */
+function legacyRewrites(source: DatabaseSync, kinds: ResourceKindRegistry): LegacyRewrite[] {
+    return [...characterTtsRewrites(source, kinds), ...supaMemoryPromptRewrites(source, kinds)];
 }
 
 let snapshotIndexes: ReadonlySet<string> | undefined;
@@ -755,8 +799,8 @@ function checkSnapshotExpressions(source: DatabaseSync): void {
 }
 
 /**
- * Opens a snapshot read-only and hands checked rows to `sink`. Before the resource walk, the TTS
- * migration (`characterTtsRewrites`) parses rows with possible legacy field names as one
+ * Opens a snapshot read-only and hands checked rows to `sink`. Before the resource walk, the legacy
+ * migrations (`legacyRewrites`) parse rows with possible legacy field names as one
  * batch, including matches without legacy speech keys. The walk retains only this
  * pass's converted records.
  *
@@ -814,9 +858,7 @@ export function walkSnapshotFile(
                 (source.prepare("SELECT COUNT(*) AS count FROM chatCheckpoints").get() as { count: number }).count,
             );
         }
-        const ttsRewrites = new Map(
-            characterTtsRewrites(source, kinds).map((row) => [`${row.kind.name}\u0000${row.id}`, row]),
-        );
+        const rewrites = new Map(legacyRewrites(source, kinds).map((row) => [`${row.kind.name}\u0000${row.id}`, row]));
         const seen = new Set<string>();
         const characterIds = new Set<string>();
         for (const [row, number] of snapshotRows(
@@ -858,7 +900,7 @@ export function walkSnapshotFile(
             }
             let text: string;
             try {
-                text = serialize(normalizeInput(kind, ttsRewrites.get(key)?.data ?? parsed, row.id)).text;
+                text = serialize(normalizeInput(kind, rewrites.get(key)?.data ?? parsed, row.id)).text;
             } catch (error) {
                 if (error instanceof ResourceValidationError) {
                     throw new ResourceValidationError(`${where}: ${error.message}`);
@@ -871,12 +913,12 @@ export function walkSnapshotFile(
             sink.resource({
                 kind: kind.name,
                 id: row.id,
-                revision: ttsRewrites.has(key) ? nextRevision(row.revision, 1) : row.revision,
+                revision: rewrites.has(key) ? nextRevision(row.revision, 1) : row.revision,
                 schemaVersion: kind.schemaVersion,
                 text,
             });
         }
-        for (const [key, row] of ttsRewrites) {
+        for (const [key, row] of rewrites) {
             if (seen.has(key)) continue;
             sink.resource({
                 kind: row.kind.name,
@@ -964,9 +1006,10 @@ export function readSnapshotFile(
  * The raw validated-row writer: checks the snapshot `source` (`walkSnapshotFile`) and writes its
  * checked rows into a new store at `output`, created exclusively, with the live schema. Chats and
  * checkpoints keep their source `seq`. Other rows take staged seqs in source order. Revisions carry
- * over. Legacy character TTS conversion and interrupted reroll recovery advance the affected
- * resource and chat revisions by one. Conversion can also add missing `credentials` and
- * `llmSecrets` singletons at revision 1. `replaceAll` materializes the remaining defaults.
+ * over. The legacy conversions (character TTS keys, the SupaMemory prompt) and interrupted reroll
+ * recovery advance the affected resource and chat revisions by one. A conversion can also add missing
+ * `credentials`, `llmSecrets` and `hypaV3Presets` singletons at revision 1. `replaceAll` materializes
+ * the remaining defaults.
  * Memory rows keep the source's `chatSeq`, a record its `data` text, and a source without the memory
  * or checkpoint tables leaves them empty. `chatGroups`, `chatRestoreFloors`, and `chatMemoryWrites`
  * stay empty (receipts belong to an incarnation, floors to an epoch, and only jobs write memory-write
@@ -977,7 +1020,7 @@ export function readSnapshotFile(
  * columns; its staging sink derives summaries from normalized metadata, ignoring source projections.
  * Checkpoint page text, manifests and memory record text keep their checked bytes; refs are rebuilt
  * from manifests (`data/checkpointStore.ts` createCheckpointStagingSink). Retired resource kinds are
- * skipped. Alongside the TTS rewrites described in `walkSnapshotFile`, validation tracks cross-row
+ * skipped. Alongside the legacy rewrites described in `walkSnapshotFile`, validation tracks cross-row
  * ids, hashes and reference claims. Each checkpoint page is staged as read and unreferenced pages
  * are swept at the end.
  */
@@ -1088,7 +1131,7 @@ export function normalizationStamp(
  * is the record's incarnation (a deleted and recreated record gets a new one), and `revision` counts
  * writes. A `put` updating an existing record must name its current token or fails with `ResourceConflictError`.
  *
- * Every open runs `migrateCharacterTts` before normalization, deletes retired kinds and creates
+ * Every open runs `migrateLegacyRecords` before normalization, deletes retired kinds and creates
  * missing `materialize` singletons. A matching `normalizationStamp` skips the full record scan in
  * `normalizeStoredRecords`. Chats and messages have separate tables behind this interface.
  *
@@ -1327,9 +1370,9 @@ export function createResourceStore(options: {
         return written;
     }
 
-    /** Moves legacy keys before normalization, including when the stored stamp already matches. */
-    function migrateCharacterTts(): number {
-        const rewrites = characterTtsRewrites(db, kinds);
+    /** Moves legacy fields before normalization, including when the stored stamp already matches. */
+    function migrateLegacyRecords(): number {
+        const rewrites = legacyRewrites(db, kinds);
         for (const { kind, id, data } of rewrites) {
             const row = db
                 .prepare("SELECT seq, revision, schemaVersion FROM resources WHERE kind = ? AND id = ?")
@@ -1371,7 +1414,7 @@ export function createResourceStore(options: {
         db.exec("BEGIN IMMEDIATE");
         const hadRecords = db.prepare("SELECT 1 FROM resources LIMIT 1").get() !== undefined;
         const stored = selectStamp.get() as { value: string } | undefined;
-        writeCount = migrateCharacterTts();
+        writeCount = migrateLegacyRecords();
         writeCount +=
             ownStamp !== null && stored?.value === ownStamp
                 ? deleteRetiredKinds() + materializeSingletons()

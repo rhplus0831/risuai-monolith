@@ -1170,3 +1170,67 @@ describe("legacy character speech credentials at store open and restore", () => 
         expect(rawRows(source)).toEqual(original);
     });
 });
+
+describe("the summary prompt of the removed SupaMemory and HypaV2 at store open and restore", () => {
+    const prompt = "Summarize this in the style of a chronicle: {{slot}}";
+    /** A store as a version before the removal left it, with the prompt the user typed. */
+    function seedPrompt(value: string) {
+        const file = path.join(tempDir(), "legacy.sqlite");
+        open(file, defaults, CLEAN_A);
+        stores.pop()!.close();
+        raw(
+            file,
+            "UPDATE resources SET data = json_set(data, '$.supaMemoryPrompt', ?) WHERE kind = 'memoryTranslateMedia'",
+            value,
+        );
+        return file;
+    }
+    type Presets = { items: { id: string; name: string; settings: Record<string, unknown> }[]; selectedId: string };
+    const presetsOf = (store: ResourceStore) =>
+        store.get(defaults.get("hypaV3Presets")!, "main")!.data as unknown as Presets;
+    const mediaOf = (store: ResourceStore) => store.get(defaults.get("memoryTranslateMedia")!, "main")!.data;
+
+    it("becomes a new HypaV3 preset once, without selecting it", () => {
+        const file = seedPrompt(prompt);
+        const store = open(file, defaults, CLEAN_B);
+        const { items, selectedId } = presetsOf(store);
+        expect(items.map(({ settings }) => settings.summarizationPrompt)).toEqual(["", prompt]);
+        expect(items[1].name).toContain("SupaMemory");
+        expect(selectedId).toBe(items[0].id);
+        expect(mediaOf(store)).not.toHaveProperty("supaMemoryPrompt");
+        const rows = rawRows(file);
+        stores.pop()!.close();
+        for (const identity of [CLEAN_B, CLEAN_A]) {
+            open(file, defaults, identity);
+            expect(rawRows(file)).toEqual(rows);
+            stores.pop()!.close();
+        }
+    });
+
+    it("becomes a HypaV3 preset when a snapshot from before the removal is restored", async () => {
+        const source = seedPrompt(prompt);
+        const original = rawRows(source);
+        const target = open(path.join(tempDir(), "target.sqlite"), defaults, CLEAN_A);
+        const staged = await stageSnapshot(source, defaults);
+        target.replaceAll(staged.file, staged.report);
+        const { items, selectedId } = presetsOf(target);
+        expect(items.map(({ settings }) => settings.summarizationPrompt)).toEqual(["", prompt]);
+        expect(selectedId).toBe(items[0].id);
+        expect(rawRows(source)).toEqual(original);
+    });
+
+    it("adds no preset for a blank prompt or for a text a preset already holds", () => {
+        const blank = open(seedPrompt("  \n"), defaults, CLEAN_B);
+        expect(presetsOf(blank).items).toHaveLength(1);
+
+        const file = seedPrompt(prompt);
+        raw(
+            file,
+            "UPDATE resources SET data = json_set(data, '$.items[0].settings.summarizationPrompt', ?) WHERE kind = 'hypaV3Presets'",
+            prompt,
+        );
+        const held = open(file, defaults, CLEAN_B);
+        expect(presetsOf(held).items.map(({ settings }) => settings.summarizationPrompt)).toEqual([prompt]);
+        expect(mediaOf(held)).not.toHaveProperty("supaMemoryPrompt");
+    });
+});

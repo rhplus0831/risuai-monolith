@@ -237,6 +237,8 @@ future prompts. A missing or invalid answer ends the job. See [the memory toggle
   `supaModelType`, `hypaMemory`, `hypav2`, `removePunctuationHypa`, `maxSupaChunkSize`, `hanuraiTokens`, `hanuraiSplit`,
   `hanuraiEnable`, `hypaAllocatedTokens`, `hypaChunkSize`, `hypaV3`, `memoryAlgorithmType`, `showMenuHypaMemoryModal`)
   are in `DROPPED_FIELDS` (`RemovedDatabaseField`).
+- A stored `supaMemoryPrompt` text becomes a HypaV3 preset before the field is dropped
+  ([store open](server-resources.md#store-open-and-normalization)).
 - `hypaV3Presets` and `hypaV3PresetId` travel in the `hypaV3Presets` record as `{ items, selectedId }`.
   `server/src/data/normalize/collections.ts` owns the empty-list seed and legacy budget mode. See
   [upstream export](backup-sync-hub.md#upstream-database-export) for ratio conversion.
