@@ -1,0 +1,27 @@
+# P3: A setting acts before you have finished typing
+
+Part of [the mistake sweeps of 2026-12-24](../mistake-sweeps-2026-12-24.md). Paths and lines are at commit `2713e782e`. A reader or two and a challenger read these; the merge looked at the main line only.
+
+- **P3-069 A blank row in OpenRouter's Allowed Providers is sent as a provider and can block every request**  
+  In an OpenRouter connection you open Allowed Providers, press plus and leave without choosing a provider. From then on each request says that only a provider with an empty name is allowed. OpenRouter should find none, so requests of this connection fail until you remove the row. _When:_ The blank row is the only entry in Allowed Providers. A blank row in the order or ignore list is sent too, but probably does no harm.  
+  `server/src/llm/openAI/requests.ts:588`, `src/lib/Setting/Pages/OpenrouterSettings.svelte:101`, `src/lib/Setting/Pages/OpenrouterSettings.svelte:67`, `src/lib/Setting/Pages/OpenrouterSettings.svelte:135`. _Fix:_ In requestOpenAI, drop blank entries from the order, only and ignore lists before testing their length. _On record:_ new. RisuAI does the same.
+
+- **P3-070 An empty Custom Stop Words row is sent and can end a reply at once**  
+  With an Ooba or Mancer model you tick Custom Stop Words, press plus and leave the new row empty. The request then carries an empty stop word. An empty text matches everywhere, so the server can stop the reply before the first word. _When:_ Custom Stop Words is on and at least one row is empty, also beside filled rows. How the server treats an empty stop word depends on its version.  
+  `server/src/llm/request.ts:180`, `server/src/llm/request.ts:1143`, `server/src/llm/request.ts:1318`, `src/lib/Setting/Pages/PromptPresetSettings.svelte:271`, `src/lib/Setting/Pages/OobaSettings.svelte:153`. _Fix:_ In parseStopStrings, leave out entries that are empty after the macros have been evaluated. _On record:_ new. RisuAI does the same.
+
+- **P3-071 An emptied number box stays empty while a default applies, such as 4000 tokens for Max Context Size**  
+  The user clears a number box, for example Max Context Size of a connection, and leaves it empty. The box stays empty, but the server silently uses its default. For the context size that is 4000 tokens, so long chats are cut short. The old number is not kept, and the page shows the value in use only after a reload. _When:_ A number box is cleared and left empty. This concerns Max Context Size, Max Response Size, Lorebook Max Tokens, the lorebook depth, the request retries and Generation Choices.  
+  `src/lib/Setting/Wrappers/SettingNumber.svelte:40`, `src/lib/Setting/Wrappers/SettingNumber.svelte:15`, `src/ts/setting/botSettingsParamsData.ts:359`, `src/ts/setting/botSettingsParamsData.ts:18`, `src/ts/setting/modelSettingsData.ts:14`. _Fix:_ In SettingNumber, do not write an empty value for any item whose field has a default, and put the stored number back when the box is left, as clampOnCommit items already do. Seed and the override size may stay empty, because empty means unset there. _On record:_ new.
+
+- **P3-072 A cleared Chunk Length box for Fish Speech is saved as empty and sent with every speech request**  
+  In a character's voice settings for Fish Speech you clear the Chunk Length box and leave it. The empty value is saved and sent with each speech request instead of the normal 200. The service may refuse the request. _When:_ The character uses Fish Speech and the box was left empty. How the service answers an empty value was not checked.  
+  `src/lib/SideBars/CharConfig.svelte:1758`, `src/ts/process/tts.ts:876`. _Fix:_ Keep the old value when the box gives something that is not a number, or fall back to 200 where the Fish Speech request is built in tts.ts. _On record:_ new. RisuAI does the same.
+
+- **P3-073 Clearing the number of a chat variable in the developer tools destroys the variable and its box**  
+  In the developer tools, under Variables, the user empties the box of a number to type a new one. The empty value is saved at once. The box turns into the word "Object", and the variable can no longer be edited there. Only a script or an import can set it again. _When:_ Enable Dev Tools is on and the variable is stored as a number.  
+  `src/lib/SideBars/DevTool.svelte:188`, `src/lib/SideBars/DevTool.svelte:203`, `src/lib/SideBars/DevTool.svelte:198`. _Fix:_ In setScriptVariable, ignore a value for a number row that is not a finite number. NumberInput already keeps showing what was typed. _On record:_ FI-95.
+
+- **P3-074 With an empty ComfyUI Timeout box every image fails at once, although ComfyUI makes it**  
+  The user clears the Timeout (sec) box for ComfyUI and leaves it empty. From then on every picture fails immediately with "Image generation took longer than expected". ComfyUI still does the work, but the picture is never fetched. A reload does not change it. _When:_ Image provider ComfyUI, with the Timeout box empty or set to 0. The default is 30.  
+  `src/ts/process/stableDiff.ts:749`, `src/ts/process/stableDiff.ts:756`, `src/lib/Setting/Pages/ImageGenerationSettings.svelte:905`, `src/lib/Setting/Pages/ImageGenerationSettings.svelte:961`, `server/src/data/normalize/memoryTranslateMedia.ts:78`. _Fix:_ Use the default of 30 when comfyConfig.timeout is not a positive number, both in the ComfyUI branch of generateAIImageForProvider and in normalizeMemoryTranslateMedia. _On record:_ new. RisuAI does the same.
