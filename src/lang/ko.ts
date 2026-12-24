@@ -5547,6 +5547,8 @@ export const languageKorean = {
     convertToModule: "모듈로 변환",
     applyAdditionalParamsToAll: "모든 모델 슬롯에 추가 파라미터 공통 적용",
     noMatchingLorebooks: "검색 조건과 일치하는 로어북 항목이 없습니다.",
+    comfyCorsHint:
+        "이 기기의 ComfyUI(localhost 또는 127.0.0.1)에서 이미지를 불러오려면 --enable-cors-header 옵션으로 실행해 주세요.",
     comfyWorkflow: "워크플로 (API)",
     comfyWorkflowUpload: "워크플로 파일 가져오기",
     invalidNovelAIVibe: "올바르지 않은 Vibe 파일입니다. 모델 인코딩이 포함된 버전 1 파일을 선택해 주세요.",

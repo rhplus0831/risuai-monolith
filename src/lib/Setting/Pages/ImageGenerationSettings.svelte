@@ -872,12 +872,8 @@
 
 {#if settings.memoryTranslateMedia.sdProvider === "comfyui"}
     <span class="text-textcolor mt-2">ComfyUI {language.providerURL}</span>
-    <TextInput
-        size="sm"
-        marginBottom
-        placeholder="http://127.0.0.1:8188"
-        bind:value={settings.memoryTranslateMedia.comfyUiUrl}
-    />
+    <TextInput size="sm" placeholder="http://127.0.0.1:8188" bind:value={settings.memoryTranslateMedia.comfyUiUrl} />
+    <span class="text-textcolor2 text-xs mt-1 mb-4">{language.comfyCorsHint}</span>
 
     <span class="text-textcolor">{language.comfyWorkflow} <Help key="comfyWorkflow" /></span>
     <TextAreaInput

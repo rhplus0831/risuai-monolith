@@ -65,6 +65,7 @@ import { ResourceEpochMismatchError } from "../storage/resourceClient";
 import { llmSecretState, setMaskedSecrets } from "../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { hostMode } from "../network/remoteHost";
+import { globalFetchFromResponse } from "../tests/globalApiMock";
 import { endJobChannel, handleChannelEvent } from "../network/jobChannel";
 import { generateAIImage, stableDiff, type ImageGenerationOptions } from "./stableDiff";
 import * as inlays from "./files/inlays";
@@ -94,6 +95,18 @@ function wavespeedTask(url: string) {
         return { ok: true, status: 200, data: { data: { status: "completed", outputs: [wavespeedOutput] } } };
     throw new Error(`Unexpected WaveSpeed operation URL ${url}`);
 }
+/** ComfyUI's answers in order: the submitted prompt's id, then one for each read of `/history` or `/view`. */
+function comfyAnswers(...reads: (Response | Error)[]) {
+    const answers = [Response.json({ prompt_id: "generated" }), ...reads];
+    const answer = async () => {
+        const next = answers.shift()!;
+        if (next instanceof Error) throw next;
+        return next;
+    };
+    deps.globalFetch.mockReset().mockImplementation((url, arg) => globalFetchFromResponse(answer, url, arg));
+}
+/** The paths read since ComfyUI took the prompt. */
+const comfyReads = () => deps.globalFetch.mock.calls.slice(1).map(([url]) => new URL(url).pathname);
 const jobs: string[] = [];
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -304,7 +317,23 @@ describe("generated image delivery", () => {
                 return result;
             }
             const bytes = () => new Response(new Uint8Array([1, 2, 3]));
-            deps.globalFetch.mockImplementation(async (url: string) => {
+            const comfy = async (url: string) => {
+                switch (new URL(url).pathname) {
+                    case "/prompt":
+                        return Response.json({ prompt_id: "generated" });
+                    case "/history/generated":
+                        return Response.json({
+                            generated: {
+                                outputs: {
+                                    "1": { images: [{ filename: "image.png", subfolder: "", type: "output" }] },
+                                },
+                            },
+                        });
+                    default:
+                        return delayed(bytes());
+                }
+            };
+            deps.globalFetch.mockImplementation(async (url: string, arg) => {
                 switch (provider) {
                     case "webui":
                         return delayed({ ok: true, data: { images: ["AQID"] } });
@@ -312,7 +341,7 @@ describe("generated image delivery", () => {
                         return { ok: true, data: new Uint8Array([1, 2, 3]) };
                     case "comfy":
                     case "comfyui":
-                        return { ok: true, data: { prompt_id: "generated" } };
+                        return globalFetchFromResponse(comfy, url, arg);
                     case "fal":
                         return delayed({ ok: true, data: { images: [{ url: "https://images.test/result.png" }] } });
                     case "openai-compat":
@@ -341,15 +370,6 @@ describe("generated image delivery", () => {
                 }
                 return delayed(bytes());
             });
-            deps.fetchNative.mockImplementation(async (url: string) =>
-                new URL(url).pathname === "/history/generated"
-                    ? Response.json({
-                          generated: {
-                              outputs: { "1": { images: [{ filename: "image.png", subfolder: "", type: "output" }] } },
-                          },
-                      })
-                    : delayed(bytes()),
-            );
             const work = generateAIImage("garden", char, "blurry", "");
             await vi.waitFor(() => {
                 expect(deps.alert, provider).not.toHaveBeenCalled();
@@ -719,10 +739,10 @@ describe("cancellable image generation", () => {
 
     it("alerts on a failed ComfyUI view response without delivering its HTTP error page", async () => {
         settings.memoryTranslateMedia.sdProvider = "comfyui";
-        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
         for (const delivery of ["", "inlay"]) {
             deps.alert.mockClear();
-            deps.fetchNative.mockResolvedValueOnce(Response.json(completedHistory)).mockResolvedValueOnce(
+            comfyAnswers(
+                Response.json(completedHistory),
                 new Response("<html>Service unavailable</html>", {
                     status: 503,
                     headers: { "content-type": "text/html" },
@@ -736,18 +756,37 @@ describe("cancellable image generation", () => {
         }
     });
 
+    it.each(["comfyui", "comfy"])(
+        "%s fetches the image from a ComfyUI on another computer, which the browser itself cannot read",
+        async (provider) => {
+            const url = "http://192.168.0.20:8188";
+            Object.assign(settings.memoryTranslateMedia, { sdProvider: provider, comfyUiUrl: url });
+            deps.fetchNative.mockRejectedValue(new TypeError("Failed to fetch"));
+            deps.fetch.mockRejectedValue(new TypeError("Failed to fetch"));
+            comfyAnswers(Response.json(completedHistory), bytes());
+
+            await expect(generateAIImage("garden", char, "blurry", "inlay")).resolves.toBe(uri);
+            expect(deps.globalFetch.mock.calls.map(([target]) => new URL(target).origin)).toEqual([url, url, url]);
+            expect(comfyReads()).toEqual(["/history/generated", "/view"]);
+            for (const [, options] of deps.globalFetch.mock.calls.slice(1)) {
+                // A raw read keeps the status of an answer that is not JSON, and a header would need a CORS preflight.
+                expect(options).toMatchObject({ method: "GET", rawResponse: true });
+                expect(options).not.toHaveProperty("headers");
+            }
+            expect(deps.alert).not.toHaveBeenCalled();
+        },
+    );
+
     it.each(["comfyui", "comfy"])("%s delivers the image of a later node than one with only text", async (provider) => {
         settings.memoryTranslateMedia.sdProvider = provider;
-        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
         const image = { filename: "image.png", subfolder: "", type: "output" };
-        deps.fetchNative
-            .mockResolvedValueOnce(
-                Response.json({ generated: { outputs: { "3": { text: ["ok"] }, "9": { images: [image] } } } }),
-            )
-            .mockResolvedValueOnce(bytes());
+        comfyAnswers(
+            Response.json({ generated: { outputs: { "3": { text: ["ok"] }, "9": { images: [image] } } } }),
+            bytes(),
+        );
 
         await expect(generateAIImage("garden", char, "blurry", "inlay")).resolves.toBe(uri);
-        const view = new URL(deps.fetchNative.mock.lastCall![0]);
+        const view = new URL(deps.globalFetch.mock.lastCall![0]);
         expect(view.pathname).toBe("/view");
         expect(Object.fromEntries(view.searchParams)).toEqual(image);
         expect(deps.alert).not.toHaveBeenCalled();
@@ -757,18 +796,14 @@ describe("cancellable image generation", () => {
         "%s alerts once and requests no view when a run ends without an image",
         async (provider) => {
             settings.memoryTranslateMedia.sdProvider = provider;
-            deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
             const before = get(CharEmotion);
             for (const outputs of [{}, { "3": { text: ["ok"] } }, { "9": { images: [] } }]) {
                 deps.alert.mockClear();
-                deps.fetchNative.mockClear();
-                deps.fetchNative.mockResolvedValueOnce(Response.json({ generated: { outputs } }));
+                comfyAnswers(Response.json({ generated: { outputs } }));
 
                 await expect(generateAIImage("garden", char, "blurry", "")).resolves.toBe(false);
                 expect(deps.alert).toHaveBeenCalledOnce();
-                expect(deps.fetchNative.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-                    "/history/generated",
-                ]);
+                expect(comfyReads()).toEqual(["/history/generated"]);
                 expect(get(CharEmotion)).toBe(before);
             }
         },
@@ -952,13 +987,15 @@ describe("cancellable image generation", () => {
     });
 
     const viaGlobalFetch = [[deps.globalFetch, "abortSignal", 1]] as const;
+    // The prompt, its history and the image.
+    const comfyRequests = [[deps.globalFetch, "abortSignal", 3]] as const;
     it.each([
         ["webui", viaGlobalFetch],
         ["novelai", viaGlobalFetch],
         ["dalle", [[deps.auxFetchJson, "signal", 1]]],
         ["stability", [[deps.auxFetch, "signal", 1]]],
-        ["comfy", viaGlobalFetch],
-        ["comfyui", viaGlobalFetch],
+        ["comfy", comfyRequests],
+        ["comfyui", comfyRequests],
         ["fal", viaGlobalFetch],
         ["Imagen", [[deps.auxFetchJson, "signal", 1]]],
         ["openai-compat", viaGlobalFetch],
@@ -973,7 +1010,8 @@ describe("cancellable image generation", () => {
     ] as const)("passes the caller's signal to every %s request", async (provider, transports) => {
         settings.memoryTranslateMedia.sdProvider = provider;
         const { signal } = new AbortController();
-        deps.globalFetch.mockImplementation(async (url: string) => {
+        const comfy = [Response.json({ prompt_id: "generated" }), Response.json(completedHistory), bytes()];
+        deps.globalFetch.mockImplementation(async (url: string, arg) => {
             switch (provider) {
                 case "webui":
                     return { ok: true, data: { images: ["AQID"] } };
@@ -981,7 +1019,7 @@ describe("cancellable image generation", () => {
                     return { ok: true, data: new Uint8Array([1, 2, 3]) };
                 case "comfy":
                 case "comfyui":
-                    return { ok: true, data: { prompt_id: "generated" } };
+                    return globalFetchFromResponse(async () => comfy.shift()!, url, arg);
                 case "fal":
                     return { ok: true, data: { images: [{ url: "https://images.test/result.png" }] } };
                 case "openai-compat":
@@ -1002,7 +1040,6 @@ describe("cancellable image generation", () => {
                   : { ok: true, data: { data: [{ b64_json: "AQID" }] } },
         );
         deps.auxFetch.mockImplementation(async () => bytes());
-        deps.fetchNative.mockResolvedValueOnce(Response.json(completedHistory)).mockResolvedValueOnce(bytes());
 
         await expect(generateAIImage("garden", char, "blurry", "inlay", { signal })).resolves.toBe(
             provider === "fal" ? "https://images.test/result.png" : uri,
@@ -1027,12 +1064,6 @@ describe("cancellable image generation", () => {
                 wavespeedKey,
             );
         }
-        if (provider === "comfy" || provider === "comfyui") {
-            expect(deps.fetchNative).toHaveBeenCalledTimes(2);
-            for (const [, options] of deps.fetchNative.mock.calls) {
-                expect(options.signal).toBe(signal);
-            }
-        }
     });
 
     it("passes the stableDiff signal to the prompt request and image generation", async () => {
@@ -1046,11 +1077,7 @@ describe("cancellable image generation", () => {
 
     it("rejects an abort during ComfyUI polling without another fetch or image delivery", async () => {
         settings.memoryTranslateMedia.sdProvider = "comfyui";
-        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
-        deps.fetchNative
-            .mockResolvedValueOnce(Response.json({}))
-            .mockResolvedValueOnce(Response.json(completedHistory))
-            .mockResolvedValueOnce(bytes());
+        comfyAnswers(Response.json({}), Response.json(completedHistory), bytes());
         const controller = new AbortController();
         const reason = { message: "Image cancelled by caller" };
         const writes = vi.fn();
@@ -1064,7 +1091,7 @@ describe("cancellable image generation", () => {
         );
         try {
             await vi.advanceTimersByTimeAsync(0);
-            expect(deps.fetchNative).toHaveBeenCalledTimes(1);
+            expect(comfyReads()).toHaveLength(1);
 
             controller.abort(reason);
             await vi.advanceTimersByTimeAsync(0);
@@ -1072,7 +1099,7 @@ describe("cancellable image generation", () => {
             expect(rejected.mock.calls[0][0]).toBe(reason);
             await vi.advanceTimersByTimeAsync(1000);
 
-            expect(deps.fetchNative).toHaveBeenCalledTimes(1);
+            expect(comfyReads()).toHaveLength(1);
             expect(delivered).not.toHaveBeenCalled();
             expect(writes).not.toHaveBeenCalled();
             expect(deps.alert).not.toHaveBeenCalled();
@@ -1085,59 +1112,52 @@ describe("cancellable image generation", () => {
 
     it("polls only the submitted ComfyUI prompt's scoped history", async () => {
         settings.memoryTranslateMedia.sdProvider = "comfyui";
-        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
-        deps.fetchNative
-            .mockResolvedValueOnce(Response.json({ unrelated: completedHistory.generated }))
-            .mockResolvedValueOnce(Response.json(completedHistory))
-            .mockResolvedValueOnce(bytes());
+        comfyAnswers(
+            Response.json({ unrelated: completedHistory.generated }),
+            Response.json(completedHistory),
+            bytes(),
+        );
 
         const work = generateAIImage("garden", char, "blurry", "inlay");
         await vi.runAllTimersAsync();
         await expect(work).resolves.toBe(uri);
-        expect(deps.fetchNative.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-            "/history/generated",
-            "/history/generated",
-            "/view",
-        ]);
+        expect(comfyReads()).toEqual(["/history/generated", "/history/generated", "/view"]);
     });
 
     it.each([404, 405])("keeps using unscoped ComfyUI history after a scoped %s response", async (status) => {
         settings.memoryTranslateMedia.sdProvider = "comfyui";
-        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
-        deps.fetchNative
-            .mockResolvedValueOnce(new Response("Scoped history is unsupported", { status }))
-            .mockResolvedValueOnce(Response.json({}))
-            .mockResolvedValueOnce(Response.json(completedHistory))
-            .mockResolvedValueOnce(bytes());
+        comfyAnswers(
+            new Response("Scoped history is unsupported", { status }),
+            Response.json({}),
+            Response.json(completedHistory),
+            bytes(),
+        );
 
         const work = generateAIImage("garden", char, "blurry", "inlay");
         await vi.runAllTimersAsync();
         await expect(work).resolves.toBe(uri);
-        expect(deps.fetchNative.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-            "/history/generated",
-            "/history",
-            "/history",
-            "/view",
-        ]);
+        expect(comfyReads()).toEqual(["/history/generated", "/history", "/history", "/view"]);
         expect(deps.alert).not.toHaveBeenCalled();
     });
 
-    it("alerts and stops on a ComfyUI history failure other than unsupported scoped history", async () => {
-        settings.memoryTranslateMedia.sdProvider = "comfyui";
-        deps.globalFetch.mockResolvedValue({ ok: true, data: { prompt_id: "generated" } });
-        deps.fetchNative
-            .mockResolvedValueOnce(Response.json({}, { status: 503 }))
-            .mockResolvedValueOnce(Response.json(completedHistory))
-            .mockResolvedValueOnce(bytes());
-        const before = get(CharEmotion);
+    it.each([
+        { failure: "an HTTP error", answer: () => Response.json({}, { status: 503 }), message: "503" },
+        { failure: "a lost connection", answer: () => new TypeError("Failed to fetch"), message: "Failed to fetch" },
+    ])(
+        "alerts and stops on a ComfyUI history failure other than unsupported scoped history: $failure",
+        async ({ answer, message }) => {
+            settings.memoryTranslateMedia.sdProvider = "comfyui";
+            comfyAnswers(answer(), Response.json(completedHistory), bytes());
+            const before = get(CharEmotion);
 
-        const work = generateAIImage("garden", char, "blurry", "");
-        await vi.runAllTimersAsync();
-        await work;
-        expect(deps.alert).toHaveBeenCalledOnce();
-        expect(deps.fetchNative).toHaveBeenCalledTimes(1);
-        expect(get(CharEmotion)).toBe(before);
-    });
+            const work = generateAIImage("garden", char, "blurry", "");
+            await vi.runAllTimersAsync();
+            await work;
+            expect(deps.alert.mock.calls.map(([error]) => String(error))).toEqual([expect.stringContaining(message)]);
+            expect(comfyReads()).toHaveLength(1);
+            expect(get(CharEmotion)).toBe(before);
+        },
+    );
 
     it.each([
         ["display", ""],

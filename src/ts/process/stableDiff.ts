@@ -706,6 +706,16 @@ async function generateAIImageForProvider(
             return response.data;
         };
 
+        // The raw bytes: an answer that is not JSON keeps its status that way. No header, which would cost a localhost
+        // ComfyUI a CORS preflight.
+        const fetchBytes = async (url: string) => {
+            const response = await globalFetch(url, { method: "GET", rawResponse: true, abortSignal: signal });
+            signal?.throwIfAborted();
+            // Without an answer, the data is the reason.
+            if (typeof response.data === "string") throw new Error(response.data);
+            return response;
+        };
+
         try {
             const prompt = JSON.parse(workflow);
             if (legacy) {
@@ -749,23 +759,17 @@ async function generateAIImageForProvider(
             const timeout = settings.memoryTranslateMedia.comfyConfig.timeout * 1000;
             // Check the deadline before every history request. Poll the URL-encoded
             // `/history/{prompt_id}` and read `[prompt_id]`; a scoped 404/405 switches
-            // once per run to `/history` before reading the body. All other non-OK
-            // history responses fail, including a 404/405 from the fallback endpoint.
+            // once per run to `/history`. All other non-OK history responses fail,
+            // including a 404/405 from the fallback endpoint.
             while (true) {
                 signal?.throwIfAborted();
                 if (Date.now() - startTime >= timeout) {
                     alertError("Error: Image generation took longer than expected.");
                     return false;
                 }
-                const historyResponse = await fetchNative(
+                const historyResponse = await fetchBytes(
                     createUrl(scopedHistory ? `/history/${encodeURIComponent(id)}` : "/history"),
-                    {
-                        headers: { "Content-Type": "application/json" },
-                        method: "GET",
-                        signal,
-                    },
                 );
-                signal?.throwIfAborted();
                 if (scopedHistory && (historyResponse.status === 404 || historyResponse.status === 405)) {
                     scopedHistory = false;
                     continue;
@@ -773,8 +777,7 @@ async function generateAIImageForProvider(
                 if (!historyResponse.ok) {
                     throw new Error(`ComfyUI history request failed with status ${historyResponse.status}`);
                 }
-                const history = await historyResponse.json();
-                signal?.throwIfAborted();
+                const history = JSON.parse(Buffer.from(historyResponse.data).toString());
                 item = history[id];
                 if (item) {
                     break;
@@ -791,26 +794,18 @@ async function generateAIImageForProvider(
                 return false;
             }
 
-            const imgResponse = await fetchNative(
+            const imgResponse = await fetchBytes(
                 createUrl("/view", {
                     filename: genImgInfo.filename,
                     subfolder: genImgInfo.subfolder,
                     type: genImgInfo.type,
                 }),
-                {
-                    headers: { "Content-Type": "application/json" },
-                    method: "GET",
-                    signal,
-                },
             );
-            signal?.throwIfAborted();
             // A non-OK `/view` reaches the failure alert before its body can be delivered as an image.
             if (!imgResponse.ok) {
                 throw new Error(`${language.errors.httpError} ${imgResponse.status}`);
             }
-            const imageBytes = await imgResponse.arrayBuffer();
-            signal?.throwIfAborted();
-            const img64 = Buffer.from(imageBytes).toString("base64");
+            const img64 = Buffer.from(imgResponse.data).toString("base64");
 
             return deliverGeneratedImage(`data:image/png;base64,${img64}`, currentChar, returnSdData, signal);
         } catch (error) {

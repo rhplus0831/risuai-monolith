@@ -204,7 +204,7 @@ describe("NovelAI image models", () => {
     });
 });
 
-describe("ComfyUI workflow upload", () => {
+describe("ComfyUI", () => {
     const originalWorkflow = '{\n  "1": { "class_type": "SaveImage" }\n}';
 
     beforeEach(async () => {
@@ -244,6 +244,10 @@ describe("ComfyUI workflow upload", () => {
         expect(picker).toHaveBeenCalledExactlyOnceWith(["json"]);
         return workflow!;
     }
+
+    it("says how to start a ComfyUI that the browser reaches itself", () => {
+        expect(mountPage().textContent).toContain("--enable-cors-header");
+    });
 
     it("imports valid UTF-8 JSON into the workflow textarea and stores the original text", async () => {
         const fileText = '{\n    "3": { "class_type" : "CLIPTextEncode", "inputs": { "text": "밤하늘" } }\n}\n';

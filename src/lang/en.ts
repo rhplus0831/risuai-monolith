@@ -5705,6 +5705,8 @@ export const languageEnglish = {
     convertToModule: "Convert to Module",
     applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
     noMatchingLorebooks: "No lorebook entries match the search.",
+    comfyCorsHint:
+        "To load images from a ComfyUI on this device (localhost or 127.0.0.1), start it with --enable-cors-header.",
     comfyWorkflow: "Workflow (API)",
     comfyWorkflowUpload: "Import workflow file",
     invalidNovelAIVibe: "This Vibe file is invalid. Choose a version 1 file with model encodings.",
