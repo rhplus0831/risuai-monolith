@@ -2466,7 +2466,9 @@ async function runSpeaker(arg: {
             let outputMessageId: string | undefined;
             // Only the selected sample uses live hooks and downstream output effects.
             if (!msgs[0]) return { type: "stop" };
-            const [role, mess] = msgs[0];
+            const [role, answer] = msgs[0];
+            // Trim a continue's answer alone, as `readReply` does: the text it extends stays whole.
+            const mess = arg.continueSend && db.removeIncompleteResponse ? trimUntilPunctuation(answer) : answer;
             // The message a continue extends (locked since the send started).
             const lastMessage = generation ? storedReply() : chatNow()?.message.at(-1);
             // Existing replies keep their source index even when comments or other rows follow them.
@@ -2535,7 +2537,7 @@ async function runSpeaker(arg: {
                 { messageId: outputMessageId! },
             );
             setup.check();
-            if (db.removeIncompleteResponse) {
+            if (!arg.continueSend && db.removeIncompleteResponse) {
                 result2.data = trimUntilPunctuation(result2.data);
             }
             result = result2.data;
@@ -2581,9 +2583,9 @@ async function runSpeaker(arg: {
                 if (outputIndex < 0) continue;
                 const privateCharacter = findCharacter(privateScope, currentChar.chaId);
                 if (!privateCharacter) continue;
+                const trimsRaw = streamedAlternatives || arg.continueSend;
                 const input = (
-                    alternativePrefix +
-                    (streamedAlternatives && db.removeIncompleteResponse ? trimUntilPunctuation(raw) : raw)
+                    alternativePrefix + (trimsRaw && db.removeIncompleteResponse ? trimUntilPunctuation(raw) : raw)
                 ).trim();
                 privateChat.message[outputIndex].data = input;
                 const processor = createScriptProcessor({
@@ -2607,7 +2609,7 @@ async function runSpeaker(arg: {
                 isolated.setup.check();
                 setup.check();
                 let text = transformed.data;
-                if (!streamedAlternatives && db.removeIncompleteResponse) text = trimUntilPunctuation(text);
+                if (!trimsRaw && db.removeIncompleteResponse) text = trimUntilPunctuation(text);
                 if (!streamedAlternatives) text = runInlayScreen(privateCharacter, text).text;
                 const chat = scopeChat(privateScope)!;
                 const reply = chat.message.find((message) => message.chatId === replyId);
@@ -2638,7 +2640,9 @@ async function runSpeaker(arg: {
         if (resultTokens !== null && db.autoContinueMinTokens > 0 && resultTokens < db.autoContinueMinTokens) {
             needsAutoContinue = true;
         }
-        if (resultTokens !== null && db.autoContinueChat && !isLastCharPunctuation(result)) {
+        // After a trimmed continue an unfinished end belongs to the text it extended: as for a stream, no new round.
+        const trimmedContinue = arg.continueSend && db.removeIncompleteResponse;
+        if (resultTokens !== null && db.autoContinueChat && !trimmedContinue && !isLastCharPunctuation(result)) {
             //if result doesn't end with punctuation or special characters, auto continue
             needsAutoContinue = true;
         }

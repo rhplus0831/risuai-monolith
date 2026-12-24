@@ -266,6 +266,42 @@ it("extends the user input submitted with a buffered Continue", async () => {
     expect(chat.message.map(({ chatId, data }) => [chatId, data])).toEqual([["typed", "Before. More."]]);
 });
 
+const unfinished = "One sentence. An unfinished tail";
+it.each([
+    { answer: "nothing", samples: [""], stored: [unfinished] },
+    { answer: "words without an end", samples: [" and then"], stored: [unfinished] },
+    { answer: "a sentence and a half", samples: [" ends. And"], stored: [`${unfinished} ends.`] },
+    { answer: "two samples", samples: [" ends. And", " and then"], stored: [`${unfinished} ends.`, unfinished] },
+])(
+    "keeps the whole text a Continue extends when Remove Incomplete Sentences is on and the model answers $answer",
+    async ({ samples, stored }) => {
+        const { useStreaming, removeIncompleteResponse, autoContinueChat } = (await single("providers")).data;
+        // Auto Continue must not take the kept unfinished end for this answer's and ask again.
+        await patchProviders({ useStreaming: false, removeIncompleteResponse: true, autoContinueChat: true });
+        onTestFinished(() => patchProviders({ useStreaming, removeIncompleteResponse, autoContinueChat }));
+        const chaId = await seedCharacter(
+            { name: "Ann", messages: [{ role: "char", chatId: "reply", data: unfinished }] },
+            inProcessBatch,
+        );
+        const upstream = vi
+            .spyOn(server.context.llmRequests, "runInJob")
+            .mockResolvedValue(
+                samples.length === 1
+                    ? { type: "success", result: samples[0] }
+                    : { type: "multiline", result: samples.map((text) => ["char", text]) },
+            );
+        onTestFinished(() => upstream.mockRestore());
+
+        expect(await runPromptJob("continue", chaId)).toMatchObject({ type: "done", messageId: "reply" });
+        const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
+        expect(chat.message).toHaveLength(1);
+        const { data, candidates } = chat.message[0];
+        expect(candidates?.map((candidate) => candidate.data) ?? [data]).toEqual(stored);
+        expect(data).toBe(stored[0]);
+        expect(upstream).toHaveBeenCalledTimes(1);
+    },
+);
+
 it("previews a prompt with a null stored memory source and preserves the event", async () => {
     await patchPreset("presets", presetId, { promptSettings: { ignoreDynamicSlotPreference: true } });
     onTestFinished(() => patchPreset("presets", presetId, { promptSettings: {} }));
