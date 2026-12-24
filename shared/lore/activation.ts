@@ -59,7 +59,21 @@ export type LoreHost = {
     tokenize: (text: string) => Promise<number>;
     /** A regex key's test; it throws (or rejects) for an invalid pattern, which matches nothing. */
     testRegex: (pattern: string, flags: string, text: string) => boolean | Promise<boolean>;
+    /**
+     * Lets other work run, awaited each time the activation has held the thread for `LORE_TURN_MS`. A rejection ends
+     * the activation. Only the server has it, where a lorebook made to take long would stop every device.
+     */
+    yieldTurn?: () => Promise<void>;
 };
+
+const LORE_TURN_MS = 50;
+
+/**
+ * The most steps of one activation: the entries examined in all rounds, and the matches logged. That is 100 rounds over
+ * 20,000 waiting entries, where a real lorebook needs a few rounds. Entries made to activate each other one at a time
+ * take half the square of their number.
+ */
+const MAX_LORE_STEPS = 2_000_000;
 
 /**
  * An entry activation examined (it reached the decorator parse), whether or not it activated: its
@@ -251,6 +265,18 @@ type ScanRow = {
 };
 
 /**
+ * How far a search has read. Each round of the recursion asks it again for every entry still waiting, and only the rows
+ * added since can change its answer.
+ */
+type SearchProgress = {
+    /** The first row to read: one added since, or the row that ended the search and ends it again. */
+    next: number;
+    /** What an `all` search found in the rows before `next`. Any other search found nothing there. */
+    allMatched: boolean;
+    matches: LoreMatch[];
+};
+
+/**
  * Whether `arg.keys` match the last `searchDepth` of `messages` and, unless `dontSearchWhenRecursive`,
  * `recursivePrompt`. A plain key matches lower-cased text without `{{//...}}` and `{{comment:...}}`,
  * including multiline comments, as a whole word under `fullWordMatching`, else as a substring with
@@ -273,6 +299,8 @@ function searchRows(
     messages: ScanMessages,
     arg: SearchOptions,
     { host, userName, charName, recursivePrompt, matchLog }: LoreSearchScope,
+    searches = new Map<string, SearchProgress>(),
+    turnIfDue?: () => Promise<void> | undefined,
 ): boolean | Promise<boolean> {
     // Keep the bounds of slice(max(0, length - depth)), including invalid @@scan_depth values.
     const messageCount = messages.length;
@@ -291,16 +319,27 @@ function searchRows(
         const row = rows[i];
         if (!row || row.data !== msg.data || row.source !== source || row.speaker !== speaker) {
             rows[i] = { source, speaker, prompt: `\x01{{${speaker}}}:${msg.data}\x01`, data: msg.data };
+            // A search may have read the message before it was edited.
+            if (row) searches.clear();
         }
     }
     for (let i = Math.max(rows.length, messageCount); i < end; i++) {
         rows[i] = { ...recursivePrompt[i - messageCount] };
     }
 
-    function log(index: number, activated: string, prompt: string) {
+    const query = JSON.stringify([start, arg]);
+    const search = searches.get(query) ?? { next: start, allMatched: arg.all ?? false, matches: [] };
+    searches.set(query, search);
+    // Every round logs all matches of a search, those of earlier rounds too.
+    for (const match of search.matches) matchLog.push(match);
+
+    function log(activated: string, prompt: string): LoreMatch {
+        const index = search.next;
         const row = rows[index];
         const source = index < messageCount ? `message ${index - start} by ${row.source}` : "lorebook " + row.source;
-        matchLog.push({ source, prompt, activated });
+        const match = { source, prompt, activated };
+        matchLog.push(match);
+        return match;
     }
 
     const keys = arg.keys.map((key) => key.trim()).filter(Boolean);
@@ -309,8 +348,8 @@ function searchRows(
         // (the client) and suspends only on a promise (the server's worker).
         return runSteps(
             (function* (): Generator<boolean | Promise<boolean>, boolean, boolean> {
-                for (let i = start; i < end; i++) {
-                    const row = rows[i];
+                for (; search.next < end; search.next++) {
+                    const row = rows[search.next];
                     for (const regexString of keys) {
                         let matched = row.regex?.get(regexString);
                         if (matched === undefined) {
@@ -332,7 +371,7 @@ function searchRows(
                             return false;
                         }
                         if (matched) {
-                            log(i, regexString, row.prompt);
+                            log(regexString, row.prompt);
                             return true;
                         }
                     }
@@ -346,27 +385,38 @@ function searchRows(
         const lower = key.toLocaleLowerCase();
         return arg.fullWordMatching ? lower : lower.replace(/ /g, "");
     });
-    let allMatched = arg.all ?? false;
-    for (let i = start; i < end; i++) {
-        const row = rows[i];
-        const data = (row.plainData ??= plainMatchText(row.data));
-        const haystack = arg.fullWordMatching
-            ? (row.words ??= new Set(data.split(" ")))
-            : (row.compact ??= data.replace(/ /g, ""));
-        for (let k = 0; k < keys.length; k++) {
-            const matched = typeof haystack === "string" ? haystack.includes(needles[k]) : haystack.has(needles[k]);
-            if (matched) {
-                row.plainPrompt ??= row.prompt === row.data ? data : plainMatchText(row.prompt);
-                log(i, keys[k], row.plainPrompt);
-                if (!arg.all) {
-                    return true;
+    function read(): boolean | Promise<boolean> {
+        while (search.next < end) {
+            const row = rows[search.next];
+            const data = (row.plainData ??= plainMatchText(row.data));
+            const haystack = arg.fullWordMatching
+                ? (row.words ??= new Set(data.split(" ")))
+                : (row.compact ??= data.replace(/ /g, ""));
+            for (let k = 0; k < keys.length; k++) {
+                const matched = typeof haystack === "string" ? haystack.includes(needles[k]) : haystack.has(needles[k]);
+                if (matched) {
+                    row.plainPrompt ??= row.prompt === row.data ? data : plainMatchText(row.prompt);
+                    if (!arg.all) {
+                        log(keys[k], row.plainPrompt);
+                        return true;
+                    }
+                    // One long key list can fill the log by itself.
+                    if (matchLog.length < MAX_LORE_STEPS) {
+                        search.matches.push(log(keys[k], row.plainPrompt));
+                    }
+                } else {
+                    search.allMatched = false;
                 }
-            } else {
-                allMatched = false;
+            }
+            search.next++;
+            const turn = turnIfDue?.();
+            if (turn) {
+                return turn.then(read);
             }
         }
+        return search.allMatched;
     }
-    return allMatched;
+    return read();
 }
 
 /**
@@ -405,6 +455,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     const currentChat = lorechat.message;
     const scanMessages = eligibleHistory(currentChat).messages;
     const scanRows: ScanRow[] = [];
+    const searches = new Map<string, SearchProgress>();
     const loreDepth = char.loreSettings?.scanDepth ?? input.loreBookDepth;
     const loreToken = char.loreSettings?.tokenBudget ?? input.loreBookToken;
     const fullWordMatchingSetting = char.loreSettings?.fullWordMatching ?? false;
@@ -424,12 +475,23 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     // later `@@priority` replaces the decorator's, and the same value can come from elsewhere.
     const droppableActives = new Set<LoreActive>();
     const pendingFlags = new Map<string, string>();
-    let activatedIndexes: number[] = [];
+    const activatedIndexes = new Set<number>();
     let disabledUIPrompts: string[] = [];
+    let steps = 0;
+    let turnDueAt = performance.now() + LORE_TURN_MS;
+    // Nothing is awaited until a turn is due, so that no change gets in between the searches of an ordinary lorebook.
+    const turnIfDue = () => {
+        if (!host.yieldTurn || performance.now() < turnDueAt) {
+            return undefined;
+        }
+        return host.yieldTurn().then(() => {
+            turnDueAt = performance.now() + LORE_TURN_MS;
+        });
+    };
     while (matching) {
         matching = false;
         for (let i = 0; i < fullLore.length; i++) {
-            if (activatedIndexes.includes(i)) {
+            if (activatedIndexes.has(i)) {
                 continue;
             }
             // A child link to an entry this chat turns off never activates, even when another entry
@@ -454,6 +516,17 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                     (entry.mode === "folder" && entry.content === "" && entry.key.startsWith("\uf000folder:")))
             ) {
                 continue;
+            }
+            const turn = turnIfDue();
+            if (turn) {
+                await turn;
+            }
+            if (++steps + matchLog.length > MAX_LORE_STEPS) {
+                console.warn(
+                    `[Lore] Stopped looking for more entries after ${MAX_LORE_STEPS} steps, with ${actives.length} active. Only a lorebook made to take long needs that many.`,
+                );
+                matching = false;
+                break;
             }
             let activated = true;
             let pos = "";
@@ -499,7 +572,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                 activated = false;
                 for (let j = 0; j < i; j++) {
                     if (fullLore[j].id === fullLore[i].id) {
-                        if (!activatedIndexes.includes(j)) {
+                        if (!activatedIndexes.has(j)) {
                             fullLore[i].comment = fullLore[j].comment;
                             fullLore[i].content = fullLore[j].content;
                             fullLore[i].alwaysActive = true;
@@ -783,9 +856,11 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                             dontSearchWhenRecursive: dontSearchWhenRecursive,
                         },
                         { host, userName: input.userName, charName: char.name, recursivePrompt, matchLog },
+                        searches,
+                        turnIfDue,
                     );
-                    // Awaited only when a regex test is asynchronous: a synchronous search does not
-                    // yield, so nothing can change the chat between two entries' searches.
+                    // Awaited only when a regex test is asynchronous or a turn was due: any other search
+                    // does not yield, so nothing can change the chat between two entries' searches.
                     const result = typeof searched === "boolean" ? searched : await searched;
                     if (query.negative) {
                         if (result) {
@@ -835,7 +910,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                 void count.catch(() => {});
                 pendingCounts.push({ active, count });
                 actives.push(active);
-                activatedIndexes.push(i);
+                activatedIndexes.add(i);
 
                 if (keepActivateAfterMatch) {
                     pendingFlags.set(

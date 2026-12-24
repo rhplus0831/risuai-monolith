@@ -1541,6 +1541,10 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                     }
                     return result.value === true;
                 },
+                yieldTurn: async () => {
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                    fence(ctx);
+                },
             },
         );
     };

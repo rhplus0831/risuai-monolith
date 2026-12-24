@@ -453,8 +453,9 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
   Found Issues Clearance (owner, 2026-11-09); Windowed Chat Completion (Limitations); owner, 2026-12-09,
   transport-traffic audit.
 - Server CBS evaluation runs on the main thread under cooperative limits, with no hard deadline or heap bound. Other
-  prompt work (Jinja rendering, non-worker lore matching) also runs there; local tokenizers run in a worker
-  ([tokenizers](tokenizers.md#flows)), so a read and a short count are answered while a long count runs
+  prompt work (Jinja rendering, non-worker lore matching) also runs there. Lore matching yields every 50 ms, up to
+  `MAX_LORE_STEPS`. Local tokenizers run in a worker ([tokenizers](tokenizers.md#flows)), so a read and a short count
+  are answered while a long count runs
   ([measured](../reports/measurements/server/tokenizer-worker-2026-11-22.md#a-read-and-a-short-count-during-a-long-count)).
   Decision: owner, 2026-11-10 (known-issues review): worker isolation is a separate design.
 

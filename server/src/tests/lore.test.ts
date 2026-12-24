@@ -26,6 +26,7 @@ import { warmScriptWorkers } from "./warmScriptWorkers.ts";
  * (the server's script worker, a timeout included) answers "no match" on failure. The browser
  * baseline (`fixtures/baseline/lore-regex.json` with the reviewed `deltas/lore-regex-fix.json`)
  * and the `lore` prompt delta (`deltas/lore-regex-fix-prompts.json`) are reproduced from here.
+ * A long recursion has its own suite: what it reads, its turns for other work, and its limit.
  */
 const FIXTURES = path.join(import.meta.dirname, "fixtures/baseline");
 const readJson = (file: string) => JSON.parse(readFileSync(path.join(FIXTURES, file), "utf8"));
@@ -1217,6 +1218,128 @@ describe("recursion", () => {
         );
         expect(result.actives.map((a) => [a.source, a.prompt])).toEqual([["parent", "parent text"]]);
     });
+});
+
+describe("a long recursion", () => {
+    /** Entries that each activate the one before them: every round of the recursion finds one more. */
+    const chain = (count: number) => Array.from({ length: count }, (_, i) => lore(`e${i}`, `key${i}.`, `key${i - 1}.`));
+
+    it("tests each row once for a waiting entry, however many rounds follow", async () => {
+        const includes = String.prototype.includes;
+        let tests = 0;
+        vi.spyOn(String.prototype, "includes").mockImplementation(function (this: string, needle, position) {
+            if (String(needle).startsWith("key")) tests++;
+            return includes.call(this, needle, position);
+        });
+        const result = await run(chain(100), [user("key99.")]);
+        expect(sources(result)).toEqual(Array.from({ length: 100 }, (_, i) => `e${i}`));
+        // The entry found in round n has read the message and n - 1 rows. Reading them all again in every round
+        // takes 171,700 tests.
+        expect(tests).toBe((100 * 101) / 2);
+    });
+
+    it("reads a message again when it was edited after an earlier round had read it", async () => {
+        const messages = [user("before")];
+        const testRegex = async () => {
+            messages[0].data = "after";
+            return true;
+        };
+        const entries = [lore("waiting", "after", "w"), regex("editing", "/x/")];
+        const result = await run(entries, messages, makeHost({ testRegex }));
+        expect(sources(result)).toEqual(["waiting", "editing"]);
+    });
+
+    it("finds, logs and flags the same as a scan that starts over for every search", async () => {
+        const words = ["ash", "birch", "cedar", "elm", "fir", "oak"];
+        for (let seed = 1; seed <= 300; seed++) {
+            let state = seed;
+            const random = () => (state = (state * 48271) % 2147483647) / 2147483647;
+            const pick = <T>(values: readonly T[]) => values[Math.floor(random() * values.length)];
+            const some = (count: number, separator: string) =>
+                Array.from({ length: 1 + Math.floor(random() * count) }, () => pick(words)).join(separator);
+            const entries = Array.from({ length: 14 }, (_, i) => {
+                const useRegex = random() < 0.25;
+                const keys = () => (useRegex ? pick(["/ash|elm/", "/birch/i", "bad", "/(/", "/oak$/"]) : some(2, ","));
+                const decorator = pick([
+                    ...["", "", "", "@@scan_depth 1", "@@match_full_word", "@@no_recursive_search", "@@unrecursive"],
+                    ...["@@keep_activate_after_match", "@@dont_activate_after_match", "@@probability 50"],
+                    ...["additional_keys", "exclude_keys", "exclude_keys_all"].map((name) => `@@${name} ${keys()}`),
+                ]);
+                return lore(`e${i}`, keys(), `${decorator}\n${some(3, " ")}`, {
+                    id: pick(["a", "b", "c", `e${i}`]),
+                    mode: random() < 0.1 ? "child" : "normal",
+                    selective: random() < 0.4,
+                    secondkey: keys(),
+                    useRegex,
+                });
+            });
+            const messages = [user(some(2, " ")), char("", { saying: "group" }), char(some(2, " "))];
+            const activate = async (findCharacterName: () => string) => {
+                state = seed;
+                vi.spyOn(Math, "random").mockImplementation(random);
+                const host = makeHost({ findCharacterName });
+                return { result: await run(entries, messages, host), vars: [...host.vars] };
+            };
+            // Every search starts over once a message has changed. Here that is the blank one, which matches no key:
+            // its speaker has another name each time it is read.
+            let name = 0;
+            const startingOver = await activate(() => `Name ${name++}`);
+            expect(await activate(() => "Name"), `seed ${seed}`).toEqual(startingOver);
+        }
+    });
+
+    it.each([
+        [
+            "between entries that need no search",
+            Array.from({ length: 40 }, () => lore("later", "x", "@@activate_only_after 99")),
+            [user("x")],
+        ],
+        ["inside one search", [lore("one", "absent", "x")], Array.from({ length: 40 }, () => user("text"))],
+        ["during a recursion", chain(40), [user("key39.")]],
+    ])("lets other work run after each 50 ms %s, with the same result", async (_name, entries, messages) => {
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += 10));
+        const yieldTurn = vi.fn(async () => {});
+        const result = await run(entries, messages, makeHost({ yieldTurn }), { loreBookDepth: 40 });
+        expect(yieldTurn.mock.calls.length).toBeGreaterThanOrEqual(5);
+        expect(result).toEqual(await run(entries, messages, makeHost(), { loreBookDepth: 40 }));
+    });
+
+    it("ends without writing a flag when the other work ended the job", async () => {
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += 10));
+        const stopped = new Error("stopped");
+        const host = makeHost({ yieldTurn: () => Promise.reject(stopped) });
+        const entries = [lore("kept", "key39.", "@@keep_activate_after_match\nk", { id: "k" }), ...chain(40)];
+        await expect(run(entries, [user("key39.")], host)).rejects.toBe(stopped);
+        expect([...host.vars]).toEqual([]);
+    });
+
+    it("stops with a warning at a number of steps that no real lorebook takes", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        // Every round logs all the matches of the excluded keys again, so the log alone reaches the limit.
+        const noisy = `@@exclude_keys_all ${"key,".repeat(1000)}absent\n`;
+        const entries = [...chain(80), lore("noisy", "absent", noisy)];
+        const result = await run(entries, [user("key79.")]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("[Lore]"));
+        // The entries found until then stay, from the end of the chain.
+        const found = sources(result);
+        expect(found.length).toBeLessThan(80);
+        expect(found).toEqual(Array.from({ length: found.length }, (_, i) => `e${80 - found.length + i}`));
+    });
+
+    // Two million real matches: one entry with 300,000 excluded keys once filled the memory of the whole process.
+    it(
+        "keeps the matches of a single search within the limit, without another result",
+        { tags: ["slow"], timeout: 60_000 },
+        async () => {
+            const entry = lore("noisy", "hit", `@@exclude_keys_all ${"hit,".repeat(2100)}absent\nx`);
+            const messages = Array.from({ length: 1000 }, () => user("hit"));
+            const result = await run([entry], messages, makeHost(), { loreBookDepth: 1000 });
+            expect(sources(result)).toEqual(["noisy"]);
+            expect(result.matchLog.length).toBeLessThan(2_000_100);
+        },
+    );
 });
 
 describe("@@inject_lore", () => {

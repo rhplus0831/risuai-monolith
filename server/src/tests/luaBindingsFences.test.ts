@@ -957,6 +957,28 @@ describe("the bindings' fences", () => {
         expect(chat().scriptstate ?? {}).toEqual({});
     });
 
+    it("gives other work a turn during a long lore activation, so that a stop ends it before its flags are written", async () => {
+        const entry = { comment: "", insertorder: 100, mode: "normal", secondkey: "", selective: false };
+        const { bindings, ctx, host, tokens, chat } = setup({
+            lore: [
+                { ...entry, key: "/slow/", content: "x", useRegex: true, alwaysActive: false },
+                { ...entry, key: "", content: "@@keep_activate_after_match\nAlways on", alwaysActive: true },
+            ],
+        });
+        tokens.release(3);
+        let now = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        cleanups.push(() => clock.mockRestore());
+        // The first entry holds the thread for longer than one turn's work.
+        ctx.regex = async () => {
+            now += 60;
+            return { value: false };
+        };
+        setImmediate(() => host.abort(new Error("stop during the activation")));
+        await expect(bindings.services.activateLore(ctx)).rejects.toBeInstanceOf(LuaJobFatalError);
+        expect(chat().scriptstate ?? {}).toEqual({});
+    });
+
     it("asks the tab for no image when the host call was aborted during the media check, and reports the abort as fatal", async () => {
         const { bindings, ctx, host, callbacks } = setup({ image: "assets/pic.png", inlay: true });
         const check = gate<boolean>();

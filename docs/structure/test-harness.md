@@ -339,6 +339,7 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
 | `hypaV3Limits.test.ts` "the %s loop..."                              | fresh Node process | `server/src/prompt/memory/hypav3.ts`                                 |
 | `hypaV3Limits.test.ts` "ends a catastrophic pattern..."              | real 100 ms limit  | `server/src/{prompt/memory/hypav3.ts,scripts/}`                      |
 | `lore.test.ts` "a worker timeout during activation..."               | real 200 ms limit  | `server/src/scripts/`, `shared/lore/`                                |
+| `lore.test.ts` "keeps the matches of a single search..."             | production limit   | `shared/lore/activation.ts`                                          |
 | `scriptWorker.test.ts` "terminates a ReDoS regex..."                 | real 1 s deadline  | `server/src/scripts/`                                                |
 | `scriptWorker.test.ts` "lets a plain Node process..."                | fresh Node process | `server/src/scripts/workerPool.ts`                                   |
 | `scriptWorker.test.ts` "does not charge an asynchronous..."          | real 1 s wait      | `server/src/{lua/runtime.ts,scripts/}`                               |
