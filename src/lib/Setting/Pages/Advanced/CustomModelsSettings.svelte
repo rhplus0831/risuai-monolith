@@ -1,5 +1,6 @@
 <script lang="ts">
     import { settings } from "src/ts/storage/settingsViews.svelte";
+    import { alertConfirm } from "src/ts/alert";
     import { language } from "src/lang";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -10,6 +11,7 @@
     import { PlusIcon, TrashIcon, ArrowUp, ArrowDown } from "@lucide/svelte";
     import type { LLMFlags, LLMFormat, LLMTokenizer } from "src/ts/model/types";
     import { v4 } from "uuid";
+    import type { CustomModel } from "../../../../../shared/database.ts";
 
     /**
      * Edits the `settings.customModels` entries (`shared/database.ts` `CustomModel`): definitions with no key; a
@@ -25,6 +27,25 @@
     }: {
         noAccordion?: boolean;
     } = $props();
+
+    async function removeModel({ id, name, internalId, url, params }: CustomModel) {
+        const uses = (settings.modelProfiles ?? [])
+            .filter((profile) => profile.modelId === id)
+            .map((profile) => profile.name || language.modelProfiles.unnamed)
+            .join("\n");
+        if (uses || name || internalId || url || params) {
+            if (!(await alertConfirm(language.customModelDeleteConfirm(name || internalId || "Unnamed", uses)))) return;
+        }
+        // Delete the captured definition; profiles that name it keep their model id.
+        let models = settings.customModels;
+        const at = models.findIndex((entry) => entry.id === id);
+        if (at !== -1) {
+            models.splice(at, 1);
+        }
+        settings.customModels = models;
+        openedModels.delete(id);
+        openedModels = new Set(openedModels);
+    }
 </script>
 
 {#snippet CustomFlagButton(index: number, name: string, flag: LLMFlags)}
@@ -96,16 +117,7 @@
                         styled="outlined"
                         onclick={(e) => {
                             e.stopPropagation();
-                            // Delete the captured definition; profiles that name it keep their model id.
-                            const id = model.id;
-                            let models = settings.customModels;
-                            const at = models.findIndex((entry) => entry.id === id);
-                            if (at !== -1) {
-                                models.splice(at, 1);
-                            }
-                            settings.customModels = models;
-                            openedModels.delete(model.id);
-                            openedModels = new Set(openedModels);
+                            void removeModel(model);
                         }}
                     >
                         <TrashIcon />

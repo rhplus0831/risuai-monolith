@@ -4759,6 +4759,10 @@ export const languageEnglish = {
     screenTooSmall: "Screen is too small to show the interface.",
     advancedModelSettings: "Advanced Model Settings",
     customModels: "Custom Models",
+    customModelDeleteConfirm: (name: string, uses: string) =>
+        uses
+            ? `Delete the custom model “${name}”?\n\nUsed by these connections:\n${uses}\n\nTheir requests will fail until you choose another model. This cannot be undone.`
+            : `Delete the custom model “${name}”?\n\nThis cannot be undone.`,
     igpPrompt: "IGP Prompt",
     useTokenizerCaching: "Tokenizer Caching",
     memoryEditRefused: "Memory changed elsewhere, so your edit could not be saved. The latest memory has been loaded.",

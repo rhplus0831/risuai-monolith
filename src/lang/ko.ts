@@ -4614,6 +4614,10 @@ export const languageKorean = {
     screenTooSmall: "화면이 너무 작아 인터페이스를 표시할 수 없습니다.",
     advancedModelSettings: "고급 모델 설정",
     customModels: "커스텀 모델",
+    customModelDeleteConfirm: (name: string, uses: string) =>
+        uses
+            ? `“${name}” 커스텀 모델을 삭제할까요?\n\n이 모델을 사용하는 연결:\n${uses}\n\n다른 모델을 선택할 때까지 이 연결의 요청이 실패합니다. 이 작업은 되돌릴 수 없습니다.`
+            : `“${name}” 커스텀 모델을 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.`,
     igpPrompt: "IGP 프롬프트",
     useTokenizerCaching: "토크나이저 캐싱 사용",
     memoryEditRefused: "다른 곳에서 메모리가 바뀌어 편집을 저장하지 못했습니다. 최신 내용을 불러왔습니다.",
