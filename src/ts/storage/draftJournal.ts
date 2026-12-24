@@ -68,7 +68,8 @@ import { isJournalEligible } from "./journalEligibility";
  *   Eviction for space removes recovery drafts and expired composer drafts, oldest first;
  *   never a mutation entry (its owner is alive or its rows wait for adoption) and never an unreadable
  *   row. `putDraft` reclaims only expired drafts and composer drafts. A row without a finite,
- *   nonnegative `size` is not counted.
+ *   nonnegative `size` is not counted. What leads a record layer back to its saved copy
+ *   (`RecordBefore`) is left out of a row that fits only without it.
  * - Expiry: `JOURNAL_ENTRY_TTL_MS` after `createdAt`, which every change (the user's own composer edits
  *   and sends excepted), adoption, and conversion to a draft keeps. Reads for recovery leave expired rows
  *   out; `purgeExpired` deletes them and fences owned mutation keys through the version counter captured
@@ -118,11 +119,25 @@ const COMPOSER_PREFIX = "composer\u0000";
 export type JournalScope = "record" | "chat" | "order";
 export type RecordOp = "create" | "update" | "delete";
 
+/**
+ * What leads from a layer's text back to the saved copy its edit was made on: a record patch
+ * (`shared/recordPatch.ts`) as JSON. Once the saved record has moved on, only this tells the edit from the
+ * rest of a draft (`mergeRecordDraft`). Absent for a create, a delete, a record without patches, a copy that
+ * may not be journaled, a row without room for it and a row of an older version.
+ */
+type RecordBefore = { before?: string };
+
 /** A record's layers: the write in flight, the newest local text, and the text the server refused. */
 export type RecordLayerValues = {
-    sent: { op: RecordOp; baseRevision: string | null; text: string | null; dispatched: true; inDoubt: boolean };
-    latest: { op: RecordOp; baseRevision: string | null; text: string | null };
-    refused: { op: RecordOp; text: string | null; reason: string };
+    sent: RecordBefore & {
+        op: RecordOp;
+        baseRevision: string | null;
+        text: string | null;
+        dispatched: true;
+        inDoubt: boolean;
+    };
+    latest: RecordBefore & { op: RecordOp; baseRevision: string | null; text: string | null };
+    refused: RecordBefore & { op: RecordOp; text: string | null; reason: string };
 };
 
 /**
@@ -470,7 +485,9 @@ function layersEligible(entry: ScopedLayers & { target: string }): boolean {
     return (
         kind !== null &&
         Object.values(entry.layers).every(
-            (layer) => !layer || isJournalEligible({ scope: "record", kind, text: layer.value.text }),
+            (layer) =>
+                !layer ||
+                isJournalEligible({ scope: "record", kind, text: layer.value.text, before: layer.value.before }),
         )
     );
 }
@@ -485,6 +502,24 @@ function recordKind(target: string): string | null {
 
 function sizeOf(row: Omit<JournalRow, "size">): number {
     return journalValueSize({ ...row, size: 0 });
+}
+
+/**
+ * `row` as it fits beside `others` bytes of the store: without what leads back to the saved copies
+ * (`RecordBefore`) when there is no room for it, so that it never costs the edit or another row its place.
+ */
+function fitBefores<R extends MutationEntry | ResourceDraft>(row: R, others: number): R {
+    const fits = row.size <= MAX_JOURNAL_ENTRY_BYTES && others + row.size <= MAX_JOURNAL_TOTAL_BYTES;
+    if (fits || row.scope !== "record") return row;
+    const layers = Object.fromEntries(
+        Object.entries(row.layers).map(([name, layer]) => {
+            const { before: _before, ...value } = layer.value;
+            return [name, { ...layer, value }];
+        }),
+    );
+    const slim = { ...row, layers } as R;
+    slim.size = sizeOf(slim);
+    return slim;
 }
 
 // --- The API ---
@@ -1340,7 +1375,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         !excluded &&
                         kind !== null &&
                         value &&
-                        isJournalEligible({ scope: "record", kind, text: (value as { text: string | null }).text })
+                        isJournalEligible({ scope: "record", kind, text: value.text, before: value.before })
                     ) {
                         eligible.add(name);
                     }
@@ -1427,14 +1462,15 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             draftAnswers.push("failed");
                             continue;
                         }
-                        const { row, key, previous, eligible, blocked } = capture;
+                        const { key, previous, eligible, blocked } = capture;
                         if (blocked || !eligible) {
                             draftAnswers.push(blocked ? "skipped" : "ineligible");
                             continue;
                         }
+                        total ??= await totalSize(store);
+                        const row = fitBefores(capture.row, total - (previous?.size ?? 0));
                         let skipped: SyncReason | null = row.size > MAX_JOURNAL_ENTRY_BYTES ? "tooLarge" : null;
                         if (!skipped) {
-                            total ??= await totalSize(store);
                             const needed = total - (previous?.size ?? 0) + row.size - MAX_JOURNAL_TOTAL_BYTES;
                             if (needed > 0) {
                                 reclaim ??= await prepareEviction(store, protectedDrafts, false);
@@ -1498,6 +1534,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             const result = applyWrite(current, key, item, eligible, removed.get(key), deferred);
                             let { row } = result;
                             let skipped: SyncReason | null = null;
+                            if (row && result.touched.length > 0) {
+                                total ??= await totalSize(store);
+                                row = fitBefores(row, total - replacedSize);
+                            }
                             if (row && result.touched.length > 0 && row.size > MAX_JOURNAL_ENTRY_BYTES) {
                                 skipped = "tooLarge";
                             } else if (row && result.touched.length > 0) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeItemCollection } from "../recordMerge";
+import { ABSENT, ENTRY_UNIT, mergeItemCollection, mergeRecordDraft, ORDER_UNIT } from "../recordMerge";
 
 describe("collection membership after merging", () => {
     it("refuses disjoint deletions that empty a required collection but permits an optional collection to become empty", () => {
@@ -44,5 +44,113 @@ describe("folder collection merging", () => {
         for (const kind of ["moduleFolders", "personaFolders"] as const) {
             expect(mergeItemCollection(kind, base, moved, renamed)).toBeNull();
         }
+    });
+});
+
+describe("applying a recovery draft", () => {
+    const item = (id: string, value = "old") => ({ id, value });
+    const base = [item("a"), item("b"), item("c")];
+
+    it.each<{
+        name: string;
+        kind: string;
+        base: unknown;
+        current: unknown;
+        draft: unknown;
+        data: unknown;
+        units: string[];
+    }>([
+        {
+            name: "a changed, a removed and an added item, each only where the draft changed the list",
+            kind: "modules",
+            base,
+            current: [item("a"), item("b", "theirs"), item("c"), item("d", "theirs")],
+            draft: [item("a", "ours"), item("b"), item("e", "ours")],
+            data: [item("a", "ours"), item("b", "theirs"), item("d", "theirs"), item("e", "ours")],
+            units: [],
+        },
+        {
+            name: "items both sides changed, removed or restored, naming each",
+            kind: "modules",
+            base,
+            current: [item("a", "theirs"), item("b", "theirs")],
+            draft: [item("a", "ours"), item("c", "ours")],
+            data: [item("a", "ours"), item("c", "ours")],
+            units: ["a", "b", "c"],
+        },
+        {
+            name: "two orders",
+            kind: "modules",
+            base,
+            current: [item("b"), item("a"), item("c")],
+            draft: [item("c"), item("b"), item("a")],
+            data: [item("c"), item("b"), item("a")],
+            units: [ORDER_UNIT],
+        },
+        {
+            name: "a list without its saved copy: nothing is removed, what differs is named",
+            kind: "modules",
+            base: ABSENT,
+            current: [item("a"), item("b", "theirs"), item("d", "theirs")],
+            draft: [item("a"), item("b"), item("e", "ours")],
+            data: [item("a"), item("b"), item("d", "theirs"), item("e", "ours")],
+            units: ["b"],
+        },
+        {
+            name: "a selection whose item the draft removed",
+            kind: "translatorPresets",
+            base: { items: base, selectedId: "a" },
+            current: { items: base, selectedId: "c" },
+            draft: { items: [item("a"), item("b")], selectedId: "a" },
+            data: { items: [item("a"), item("b")], selectedId: "a" },
+            units: [],
+        },
+        {
+            name: "coupled settings fields together, naming only the ones that differ",
+            kind: "ui",
+            base: { font: "old", customFont: "", theme: "", zoomsize: 100 },
+            current: { font: "theirs", customFont: "", theme: "", zoomsize: 120 },
+            draft: { font: "old", customFont: "ours", theme: "ours", zoomsize: 100 },
+            data: { font: "old", customFont: "ours", theme: "ours", zoomsize: 120 },
+            units: ["font", "customFont"],
+        },
+        {
+            name: "a list that has no ids, whole, naming the entries it loses",
+            kind: "loreBook",
+            base: [{ name: "one" }],
+            current: [{ name: "one" }, { name: "theirs" }],
+            draft: [{ name: "ours" }, { name: "one" }],
+            data: [{ name: "ours" }, { name: "one" }],
+            units: [`${ENTRY_UNIT}{"name":"theirs"}`],
+        },
+        {
+            name: "a whole list that both sides only reordered",
+            kind: "hotkeys",
+            base: [{ action: "a" }, { action: "b" }, { action: "c" }],
+            current: [{ action: "b" }, { action: "a" }, { action: "c" }],
+            draft: [{ action: "a" }, { action: "c" }, { action: "b" }],
+            data: [{ action: "a" }, { action: "c" }, { action: "b" }],
+            units: [ORDER_UNIT],
+        },
+        {
+            name: "a whole list nobody else changed",
+            kind: "loreBook",
+            base: [{ name: "one" }],
+            current: [{ name: "one" }],
+            draft: [],
+            data: [],
+            units: [],
+        },
+        {
+            name: "chat variables, whole, naming the ones it changes",
+            kind: "globalChatVariables",
+            base: { a: "old", b: "old" },
+            current: { a: "old", b: "theirs", c: "theirs" },
+            draft: { a: "ours", b: "old" },
+            data: { a: "ours", b: "old" },
+            units: ["b", "c"],
+        },
+    ])("takes $name", ({ kind, base, current, draft, data, units }) => {
+        expect(mergeRecordDraft(kind, base, current, draft)).toEqual({ data, overruled: units });
     });
 });

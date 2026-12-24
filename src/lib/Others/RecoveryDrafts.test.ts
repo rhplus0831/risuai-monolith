@@ -96,6 +96,10 @@ function holdResend(first: "failed" | "lost") {
     };
 }
 
+/** Applies a draft as if the question named, and the user confirmed, all it replaces. */
+const applyConfirmed = async (entry: DraftEntry) =>
+    recovery.applyRecoveryDraft(entry, (await recovery.recoveryDraftReplacements(entry)).units);
+
 /** An Apply whose save stays unanswered: it rejects at its save deadline, with the resend in flight. */
 async function expectApplyTimeout(entry: DraftEntry) {
     const { ResourceFlushTimeoutError } = await import("src/ts/storage/resourceFlushWait");
@@ -273,12 +277,40 @@ async function receive(kind: string, id = "main") {
     expect(h.sync.heldRecordSnapshot(kind, id)!.revision).toBe(h.fake.record(kind, id)!.revision);
 }
 
+/** This tab's edit meets another device's write: the server's copy wins and the edit is filed as a draft. */
+async function conflictDraft(edit: () => void, elsewhere: () => void) {
+    h.fake.beforeNextBatch = elsewhere;
+    edit();
+    await settleFlush(h.sync.flushResources());
+    await advanceUntil(() => drafts.recoveryDrafts.entries.length > 0);
+}
+
+/** Chooses Apply in the open dialog and waits for its notice. Returns the question it asked. */
+async function applyInDialog() {
+    const notices = () => io.normal.mock.calls.length + io.error.mock.calls.length;
+    const before = notices();
+    io.confirm.mockClear();
+    button(language.apply, row()).click();
+    await advanceUntil(() => notices() > before);
+    await settle();
+    expect(io.confirm).toHaveBeenCalledOnce();
+    return io.confirm.mock.calls[0][0] as string;
+}
+
+const moduleItem = (id: string, description: string) => ({ id, name: `Module ${id}`, description });
+const savedModules = () =>
+    (h.fake.record("modules", "main")!.data as ReturnType<typeof moduleItem>[]).map(({ id, description }) => [
+        id,
+        description,
+    ]);
+
 beforeAll(() =>
     warmMutationGraph(async () => {
         await import("src/ts/storage/journalRecovery");
         await import("./RecoveryDrafts.svelte");
         await import("./ReloadNotice.svelte");
         await import("src/ts/setting/advancedSettingsData");
+        await import("src/ts/setting/searchIndex");
     }),
 );
 
@@ -420,7 +452,7 @@ describe("recovery drafts", () => {
         const second = mergeCardElsewhere("e");
         await receive("characters", "c");
 
-        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [] });
+        expect(await applyConfirmed(entry)).toEqual({ skipped: [] });
         expect(h.fake.record("characters", "c")!.data).toMatchObject({
             desc: "durable edit",
             versions: [first, second],
@@ -556,23 +588,26 @@ describe("recovery drafts", () => {
         async (layer) => {
             const original = h.fake.record("ui", "main")!;
             const text = (theme: string) => JSON.stringify({ ...plain(original.data), theme });
+            const before = JSON.stringify({ set: { theme: original.data.theme } });
             const intent: RecordLayerValues["latest"] = {
                 op: "update",
                 baseRevision: original.revision,
                 text: text("sent"),
+                before,
             };
             const entry = await put({
                 epoch: epoch(),
                 scope: "record",
                 target: recordTarget,
                 layers: {
-                    refused: { op: "update", text: text("refused"), reason: "conflict" },
+                    refused: { op: "update", text: text("refused"), before, reason: "conflict" },
                     ...(layer !== "refused" ? { sent: { ...intent, dispatched: true, inDoubt: true } } : {}),
                     ...(layer === "latest" ? { latest: { ...intent, text: text("latest") } } : {}),
                 },
             });
             // A live update after the draft was listed moves the current copy again.
-            h.fake.set("ui", "main", { ...plain(original.data), theme: "server changed again" });
+            const changed = { theme: "server changed again", lineHeight: 1.75 };
+            h.fake.set("ui", "main", { ...plain(original.data), ...changed });
             const revision = h.fake.record("ui", "main")!.revision;
             h.sync.noteRemoteChanges({
                 resources: [
@@ -580,15 +615,16 @@ describe("recovery drafts", () => {
                         kind: "ui",
                         id: "main",
                         revision,
-                        patch: { baseRevision: original.revision, set: { theme: "server changed again" }, remove: [] },
+                        patch: { baseRevision: original.revision, set: changed, remove: [] },
                     },
                 ],
                 chats: [],
                 chatOrders: [],
             });
             expect(h.settings.ui.theme).toBe("server changed again");
+            expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [], superseded: true });
             h.fake.holdNextBatchResponse = true;
-            const applying = recovery.applyRecoveryDraft(entry);
+            const applying = applyConfirmed(entry);
             // Observe rejections immediately, and always release held I/O even if an assertion fails.
             void applying.catch(() => {});
             try {
@@ -599,7 +635,7 @@ describe("recovery drafts", () => {
                 // The normal adapter may send a field patch or the whole JSON record.
                 expect(ops[0].patch?.set?.theme ?? ops[0].data?.theme).toBe(layer);
                 expect(h.fake.releaseBatchResponse).not.toBeNull();
-                expect(h.fake.record("ui", "main")!.data).toEqual(JSON.parse(text(layer)));
+                expect(h.fake.record("ui", "main")!.data).toEqual({ ...JSON.parse(text(layer)), lineHeight: 1.75 });
                 expect((await journal.listDrafts()).map((draft) => draft.id)).toEqual([entry.id]);
                 expect(drafts.recoveryDrafts.entries.map((draft) => draft.id)).toEqual([entry.id]);
             } finally {
@@ -611,6 +647,162 @@ describe("recovery drafts", () => {
             expect(drafts.recoveryDrafts.entries).toEqual([]);
         },
     );
+
+    it("applies only what a list draft's edit changed and names the item another device changed too", async () => {
+        const ids = ["a", "b", "dropped", "contested"];
+        h.collectionStore.setModules(ids.map((id) => moduleItem(id, "old")));
+        await h.sync.flushResources();
+        await conflictDraft(
+            () => {
+                h.collectionStore.updateModule("a", { description: "mine" });
+                h.collectionStore.removeModule("dropped");
+                h.collectionStore.removeModule("contested");
+            },
+            () => {
+                const elsewhere = ids.map((id) => moduleItem(id, id === "dropped" ? "old" : "theirs"));
+                h.fake.set("modules", "main", elsewhere);
+            },
+        );
+        h.collectionStore.addModule(moduleItem("c", "added since"));
+        await h.sync.flushResources();
+        await render();
+
+        const question = await applyInDialog();
+        expect(savedModules()).toEqual([
+            ["a", "mine"],
+            ["b", "theirs"],
+            ["c", "added since"],
+        ]);
+        const lost = ["Module a", language.recoveryDrafts.replacedRemoved("Module contested")];
+        expect(question).toBe(
+            language.recoveryDrafts.applyReplaceConfirm(language.refusedData.recordKinds.modules, lost),
+        );
+        expect(io.normal).toHaveBeenCalledExactlyOnceWith(language.recoveryDrafts.applied);
+        expect(await journal.listDrafts()).toEqual([]);
+    });
+
+    it.each(["with", "without"])("keeps items added since when a draft %s its saved copy is applied", async (kind) => {
+        h.collectionStore.setModules([moduleItem("a", "old"), moduleItem("b", "old")]);
+        await h.sync.flushResources();
+        const base = h.fake.record("modules", "main")!;
+        const [a, b] = plain(base.data);
+        const text = JSON.stringify([{ ...a, description: "mine" }, b]);
+        const before = JSON.stringify({ changes: [{ id: "a", set: { description: "old" } }] });
+        await put({
+            epoch: epoch(),
+            scope: "record",
+            target: "modules\0main",
+            layers: {
+                latest: { op: "update", baseRevision: base.revision, text, ...(kind === "with" ? { before } : {}) },
+            },
+        });
+        h.collectionStore.addModule(moduleItem("c", "added since"));
+        await h.sync.flushResources();
+        await render();
+
+        const question = await applyInDialog();
+        expect(savedModules()).toEqual([
+            ["a", "mine"],
+            ["b", "old"],
+            ["c", "added since"],
+        ]);
+        // A draft of an older version cannot tell its edit from the rest: what differs is named.
+        expect(question.includes("Module a")).toBe(kind === "without");
+        expect(question).not.toContain("Module c");
+    });
+
+    it("names the entries a list without ids loses to a draft, and counts the ones past the tenth", async () => {
+        const book = (name: string) => ({ name, data: [] });
+        h.settings.loreBook = [book("Shared")];
+        await h.sync.flushResources();
+        const base = h.fake.record("loreBook", "main")!;
+        await put({
+            epoch: epoch(),
+            scope: "record",
+            target: "loreBook\0main",
+            layers: {
+                latest: {
+                    op: "update",
+                    baseRevision: base.revision,
+                    text: JSON.stringify([book("Mine"), book("Shared")]),
+                },
+            },
+        });
+        const added = Array.from({ length: 12 }, (_, index) => `Book ${index}`);
+        h.settings.loreBook = [book("Shared"), ...added.map(book)];
+        await h.sync.flushResources();
+        await render();
+
+        expect(await applyInDialog()).toBe(
+            language.recoveryDrafts.applyReplaceConfirm(language.refusedData.recordKinds.loreBook, [
+                ...added.slice(0, 10),
+                language.recoveryDrafts.replacedMore(2),
+            ]),
+        );
+        expect(h.fake.record("loreBook", "main")!.data).toMatchObject([{ name: "Mine" }, { name: "Shared" }]);
+    });
+
+    it("applies a card draft's own fields and keeps the fields another device changed", async () => {
+        await conflictDraft(
+            () => h.characterStore.updateCharacter("c", { desc: "mine", notes: "my note" }),
+            () =>
+                h.fake.set("characters", "c", {
+                    ...plain(h.fake.record("characters", "c")!.data),
+                    desc: "theirs",
+                    firstMessage: "their greeting",
+                }),
+        );
+        expect(h.characterStore.findCharacter("c")).toMatchObject({ desc: "theirs" });
+        await render();
+
+        const question = await applyInDialog();
+        expect(h.fake.record("characters", "c")!.data).toMatchObject({
+            desc: "mine",
+            notes: "my note",
+            firstMessage: "their greeting",
+        });
+        expect(question).toContain(language.description);
+        expect(question).not.toContain(language.firstMessage);
+    });
+
+    it("asks again when another device changed something else after the question", async () => {
+        const { getLabel } = await import("src/ts/setting/utils");
+        const { getFullSettingsData } = await import("src/ts/setting/searchIndex");
+        const label = (field: string) => getLabel(getFullSettingsData().find((item) => item.bindKey === field)!);
+        h.collectionStore.updateSettings({ zoomsize: 100, lineHeight: 1.25 });
+        await h.sync.flushResources();
+        const saved = plain(h.fake.record("ui", "main")!.data);
+        await put({
+            epoch: epoch(),
+            scope: "record",
+            target: recordTarget,
+            layers: {
+                latest: {
+                    op: "update",
+                    baseRevision: h.fake.record("ui", "main")!.revision,
+                    text: JSON.stringify({ ...saved, zoomsize: 90, lineHeight: 2 }),
+                    before: JSON.stringify({ set: { zoomsize: 100, lineHeight: 1.25 } }),
+                },
+            },
+        });
+        await render();
+        expect(row().querySelector("h3")!.textContent).toBe(language.refusedData.recordKinds.ui);
+        io.confirm.mockImplementationOnce(async () => {
+            h.fake.set("ui", "main", { ...saved, zoomsize: 120, lineHeight: 1.5 });
+            await receive("ui");
+            return true;
+        });
+
+        expect(await applyInDialog()).not.toContain(label("zoomsize"));
+        expect(io.error).toHaveBeenCalledExactlyOnceWith(language.recoveryDrafts.superseded);
+        expect(h.fake.record("ui", "main")!.data).toMatchObject({ zoomsize: 120, lineHeight: 1.5 });
+        expect(await journal.listDrafts()).toHaveLength(1);
+
+        const question = await applyInDialog();
+        for (const field of ["zoomsize", "lineHeight"]) expect(question).toContain(label(field));
+        expect(h.fake.record("ui", "main")!.data).toMatchObject({ zoomsize: 90, lineHeight: 2 });
+        expect(await journal.listDrafts()).toEqual([]);
+    });
 
     it("keeps the source draft when Apply's save response misses the deadline", async () => {
         const entry = await put(recordInput());
@@ -1552,7 +1744,7 @@ describe("recovery drafts", () => {
         expect(drafts.recoveryDrafts.entries.map((draft) => draft.id)).toEqual([entry.id]);
         expect(h.fake.record("ui", "main")!.data.theme).not.toBe("recovered");
         if (outcome === "conflict") {
-            await recovery.applyRecoveryDraft(entry);
+            await applyConfirmed(entry);
             expect(h.fake.record("ui", "main")!.data.theme).toBe("recovered");
             // The applied draft is gone; the first Apply's conflict kept its dropped text as a draft of its own.
             const left = await journal.listDrafts();
@@ -1766,7 +1958,7 @@ describe("recovery drafts", () => {
         const input = recordInput();
         const entry = await put({ ...input, createdAt });
         await render();
-        expect(row().querySelector("h3")!.textContent).toBe("ui");
+        expect(row().querySelector("h3")!.textContent).toBe(language.refusedData.recordKinds.ui);
         expect(row().querySelector("time")!.getAttribute("datetime")).toBe(new Date(createdAt).toISOString());
         expect(row().querySelector("time")!.textContent).toBe(new Date(createdAt).toLocaleString());
         expect(row().textContent).toContain(language.recoveryDrafts.expiresIn(0, 2));

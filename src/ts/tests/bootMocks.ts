@@ -62,6 +62,7 @@ const factories: BootFactories = {
                 vi.fn() as unknown as BootModules["resourceSync"]["submitCharacterVersionChange"],
 
             seedResources: vi.fn<BootModules["resourceSync"]["seedResources"]>(),
+            currentRecordText: vi.fn<BootModules["resourceSync"]["currentRecordText"]>(),
             heldRecordSnapshot: vi.fn<BootModules["resourceSync"]["heldRecordSnapshot"]>(),
             watchRecoverySave: vi.fn<BootModules["resourceSync"]["watchRecoverySave"]>(),
             adoptRecoveredRecord: vi.fn<BootModules["resourceSync"]["adoptRecoveredRecord"]>(),

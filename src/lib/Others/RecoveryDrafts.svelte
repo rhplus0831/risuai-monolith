@@ -6,16 +6,24 @@
     import { alertConfirm, alertError, alertNormal, terminalNotice } from "src/ts/alert";
     import { alertStore } from "src/ts/stores.svelte";
     import { JOURNAL_ENTRY_TTL_MS, type DraftEntry } from "src/ts/storage/draftJournal";
-    import { applyRecoveryDraft, recoveryDraftDetails } from "src/ts/storage/journalRecovery";
+    import {
+        applyRecoveryDraft,
+        recoveryDraftDetails,
+        recoveryDraftReplacements,
+    } from "src/ts/storage/journalRecovery";
     import { exportDrafts, recoveryApplyAttempts, recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
 
     /**
      * The recovery drafts modal over `recoveryDrafts` (`src/ts/storage/recoveryDrafts.svelte.ts`). It sits below
      * alerts so its confirmations stay visible. While it is open no key reaches the
-     * app's shortcuts, even with focus moved outside it, except while an alert or the terminal notice is up. Apply
+     * app's shortcuts, even with focus moved outside it, except while an alert or the terminal notice is up. The
+     * question before Apply names what the draft replaces although it changed since. Apply
      * reports the operations `applyRecoveryDraft` (`src/ts/storage/journalRecovery.ts`) skipped and
      * whether skipped content or refused memory was kept as a recovery draft.
      */
+
+    /** The names a question lists before it only counts the rest. */
+    const MAX_NAMED = 10;
 
     let busy = $state(false);
     const disabled = $derived(busy || recoveryDrafts.refreshing);
@@ -87,17 +95,22 @@
                 recoveryDrafts.close();
                 return;
             }
+            let replaced: string[] = [];
             // Checking the earlier save cannot replay its writes. Only fresh writes need confirmation.
-            if (
-                !recoveryApplyAttempts.get(entry.id)?.confirm &&
-                !(await alertConfirm(
-                    deletion
-                        ? language.recoveryDrafts.applyDeletionConfirm(name)
-                        : language.recoveryDrafts.applyConfirm(name),
-                ))
-            )
-                return;
-            const { skipped, memoryKept, kept, superseded, applied } = await applyRecoveryDraft(entry);
+            if (!recoveryApplyAttempts.get(entry.id)?.confirm) {
+                const { units, names } = await recoveryDraftReplacements(entry);
+                replaced = units;
+                const listed = names.slice(0, MAX_NAMED);
+                if (names.length > MAX_NAMED)
+                    listed.push(language.recoveryDrafts.replacedMore(names.length - MAX_NAMED));
+                const question = deletion
+                    ? language.recoveryDrafts.applyDeletionConfirm(name)
+                    : listed.length > 0
+                      ? language.recoveryDrafts.applyReplaceConfirm(name, listed)
+                      : language.recoveryDrafts.applyConfirm(name);
+                if (!(await alertConfirm(question))) return;
+            }
+            const { skipped, memoryKept, kept, superseded, applied } = await applyRecoveryDraft(entry, replaced);
             if (superseded) {
                 alertError(language.recoveryDrafts.superseded);
                 return;

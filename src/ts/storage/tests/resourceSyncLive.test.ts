@@ -582,6 +582,7 @@ describe("records another writer committed", () => {
         expect(await journal.start()).toBe(true);
         const base = fake.record("ui", "main")!;
         const text = JSON.stringify({ ...base.data, iconsize: 77 });
+        const before = JSON.stringify({ set: { iconsize: base.data.iconsize }, remove: [] });
         try {
             intercept.hold = (path) => path === "/api/resources/read";
             editUi(fake, { iconsize: 200 });
@@ -613,7 +614,7 @@ describe("records another writer committed", () => {
             expect(
                 Object.fromEntries(Object.entries(drafts[0].layers).map(([name, layer]) => [name, layer.value])),
             ).toEqual({
-                sent: { op: "update", baseRevision: base.revision, text, dispatched: true, inDoubt: false },
+                sent: { op: "update", baseRevision: base.revision, text, before, dispatched: true, inDoubt: false },
             });
             await settle(fake);
             await sync.flushResources();

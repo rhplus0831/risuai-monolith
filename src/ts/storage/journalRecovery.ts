@@ -1,5 +1,11 @@
 import { changeLanguage, language } from "src/lang";
 import { v4 as uuidv4 } from "uuid";
+import {
+    applyFieldPatch,
+    applyItemPatch,
+    checkRecordWritePatch,
+    type CheckedRecordWritePatch,
+} from "../../../shared/recordPatch.ts";
 import { chatMemoryAlgorithm, type ChatMemoryInput } from "../../../shared/chatMemory.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import type { ChatOp } from "../../../shared/chats.ts";
@@ -14,7 +20,12 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isMessageTranslation, dropInvalidTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { isValidResourceId, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
-import { COLLECTION_KIND, COLLECTION_SELECTION_FIELDS, SECTION_KIND } from "../../../shared/sections.ts";
+import {
+    COLLECTION_KIND,
+    COLLECTION_SELECTION_FIELDS,
+    SECTION_FIELDS,
+    SECTION_KIND,
+} from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -23,6 +34,7 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import { recordClientEvent } from "../diagnostics/collector";
 import { applyDisplaySettings } from "../gui/displayApply";
+import { getLabel, languageText } from "../setting/utils";
 import { sleep } from "../util";
 import {
     characterList,
@@ -88,6 +100,7 @@ import {
     type JournalRelease,
 } from "./draftJournal";
 import { isJournalEligible } from "./journalEligibility";
+import { ABSENT, ENTRY_UNIT, mergeRecordDraft, ORDER_UNIT } from "./recordMerge";
 import { replaceRecord, type RecordKind } from "./records.svelte";
 import {
     composerDraftLanded,
@@ -103,6 +116,7 @@ import {
     MAX_BATCH_OPERATIONS,
     assertSaveAdmission,
     beginMutationScope,
+    currentRecordText,
     flushResources,
     hasChatJournal,
     heldRecordSnapshot,
@@ -836,9 +850,105 @@ function draftRecord(entry: RecordDraft) {
     }
     return {
         ...address,
+        intent,
         text: intent.text,
         value: intent.text === null ? undefined : checkedValue(kind, id, intent.text),
     };
+}
+
+/**
+ * The saved copy a record draft's edit was made on: the held one at the same revision, else what the draft's
+ * `before` leads back to. ABSENT when neither tells, as for a row of an older version.
+ */
+function draftBase(kind: string, id: string, intent: ReturnType<typeof draftRecord>["intent"]): unknown {
+    const held = heldRecordSnapshot(kind, id);
+    if (held && "baseRevision" in intent && intent.baseRevision === held.revision) return JSON.parse(held.text);
+    if (typeof intent.before !== "string" || intent.text === null) return ABSENT;
+    const draft: unknown = JSON.parse(intent.text);
+    try {
+        const patch: CheckedRecordWritePatch = checkRecordWritePatch(JSON.parse(intent.before));
+        return patch.type === "fields" ? applyFieldPatch(draft, patch) : applyItemPatch(draft, patch);
+    } catch {
+        return ABSENT;
+    }
+}
+
+/** A record draft merged into the record as this tab holds it now (`mergeRecordDraft`), if there is one. */
+function mergeDraft({ kind, id, intent, text, value }: ReturnType<typeof draftRecord>) {
+    const held = text === null ? undefined : currentRecordText(kind, id);
+    if (held === undefined) return { data: value, overruled: [], current: undefined };
+    const current: unknown = JSON.parse(held);
+    const base = draftBase(kind, id, intent);
+    if (kind === "characters" && isPlainObject(current)) {
+        // The server keeps its own trash mark and version list, whatever a draft says.
+        for (const record of [base, value]) {
+            if (!isPlainObject(record)) continue;
+            for (const field of ["trashTime", "versions"]) {
+                if (Object.hasOwn(current, field)) record[field] = current[field];
+                else delete record[field];
+            }
+        }
+    }
+    return { ...mergeRecordDraft(kind, base, current, value), current };
+}
+
+/** Language keys of card fields that are labelled under another name. */
+const FIELD_LABEL_KEYS: Readonly<Record<string, string>> = {
+    desc: "description",
+    emotionImages: "emotionImage",
+    globalLore: "loreBook",
+    customscript: "regexScript",
+    triggerscript: "triggerScript",
+    depth_prompt: "depthPrompt",
+};
+
+/** The item of a list, or of a list that carries its selection, with `id`. */
+function itemOf(record: unknown, id: string): { name?: string } | undefined {
+    const list = isPlainObject(record) ? record.items : record;
+    return Array.isArray(list) ? list.find((item) => item?.id === id) : undefined;
+}
+
+/** A readable name of a list entry without an id of its own: a character, a module, a script, a shortcut. */
+function entryName(entry: unknown): string {
+    if (typeof entry === "string") {
+        return findCharacter(entry)?.name || itemOf(settings.modules, entry)?.name || entry;
+    }
+    const { name, comment, action } = isPlainObject(entry) ? entry : {};
+    return String(name || comment || action || language.unnamedCharacter);
+}
+
+/**
+ * What applying a record draft replaces although the record changed there after the draft's edit: `units`,
+ * which `applyRecoveryDraft` compares with right before it writes, and their `names` for the question before
+ * it. A draft that cannot tell its edit from the rest names everything that differs.
+ */
+export async function recoveryDraftReplacements(entry: DraftEntry): Promise<{ units: string[]; names: string[] }> {
+    if (entry.scope !== "record") return { units: [], names: [] };
+    const draft = draftRecord(entry);
+    const { data, overruled, current } = mergeDraft(draft);
+    if (overruled.length === 0) return { units: [], names: [] };
+    const isSection = Object.hasOwn(SECTION_FIELDS, draft.kind);
+    // The settings pages know what their fields are called; without them the stored name has to do.
+    const settingItems = isSection
+        ? await import("../setting/searchIndex").then(
+              (index) => index.getFullSettingsData(),
+              () => [],
+          )
+        : [];
+    const names = overruled.map((unit) => {
+        if (unit === ORDER_UNIT) return language.recoveryDrafts.replacedOrder;
+        if (unit.startsWith(ENTRY_UNIT)) return entryName(JSON.parse(unit.slice(ENTRY_UNIT.length)));
+        const item = itemOf(draft.value, unit) ?? itemOf(current, unit);
+        if (item) {
+            const name = item.name || language.unnamedCharacter;
+            return itemOf(data, unit) ? name : language.recoveryDrafts.replacedRemoved(name);
+        }
+        // The keys of any other record are the user's own, such as chat variables.
+        if (!isSection && draft.kind !== "characters") return unit;
+        const setting = settingItems.find((other) => other.bindKey === unit && getLabel(other));
+        return (setting && getLabel(setting)) || languageText(FIELD_LABEL_KEYS[unit] ?? unit) || unit;
+    });
+    return { units: overruled, names: [...new Set(names)] };
 }
 
 /** What the ops of a draft replaced, for `mergeChatLists`. */
@@ -914,7 +1024,9 @@ export function recoveryDraftDetails(entry: DraftEntry): {
             return { name, canApply: false, blocked: false, reason: language.recoveryDrafts.unavailable };
         return { name, canApply: true, blocked: false };
     }
-    let name = entry.target.split("\u0000")[0];
+    const [recordKind] = entry.target.split("\u0000");
+    const kindNames: Readonly<Record<string, string>> = language.refusedData.recordKinds;
+    let name = Object.hasOwn(kindNames, recordKind) ? kindNames[recordKind] : recordKind;
     let reason: string | undefined;
     let deletion = false;
     try {
@@ -1382,6 +1494,8 @@ export type RecoveryApplyAttempt = {
 
 /**
  * Applies confirmed intent through the normal writers, retaining the draft until saving succeeds.
+ * `confirmed` are the `units` of `recoveryDraftReplacements` the user was asked about: a record draft that
+ * would replace another newer change writes nothing and answers `superseded`.
  * Admission and expiry are checked before opening a mutation scope. Record priority is latest,
  * sent, refused; chat order is resend, refused, pending. Existing chats are loaded and pinned, then
  * admission, epoch, owner lifetime and generation are checked again before fresh by-id writes.
@@ -1398,7 +1512,7 @@ export type RecoveryApplyAttempt = {
  * only the source still holds, and appliedNotRemoved advises discarding it. After reload the durable
  * draft is available again.
  */
-export async function applyRecoveryDraft(entry: DraftEntry): Promise<ApplyResult> {
+export async function applyRecoveryDraft(entry: DraftEntry, confirmed: readonly string[] = []): Promise<ApplyResult> {
     assertSaveAdmission();
     const details = recoveryDraftDetails(entry);
     if (!details.canApply) throw new Error(details.reason);
@@ -1415,7 +1529,7 @@ export async function applyRecoveryDraft(entry: DraftEntry): Promise<ApplyResult
     if (attempt.running) return attempt.running;
     recoveryApplyAttempts.set(entry.id, attempt);
     try {
-        attempt.running = attempt.confirm ? attempt.confirm() : writeRecoveryDraft(entry, attempt);
+        attempt.running = attempt.confirm ? attempt.confirm() : writeRecoveryDraft(entry, attempt, confirmed);
         return await attempt.running;
     } finally {
         delete attempt.running;
@@ -1426,6 +1540,7 @@ export async function applyRecoveryDraft(entry: DraftEntry): Promise<ApplyResult
 async function writeRecoveryDraft(
     entry: Exclude<DraftEntry, { scope: "composer" }>,
     attempt: RecoveryApplyAttempt,
+    confirmed: readonly string[],
 ): Promise<ApplyResult> {
     const progress = entry.scope === "chat" ? await pageDraftJournal().readChatDraftRetry(entry.id) : null;
     if (entry.scope === "chat") {
@@ -1447,7 +1562,11 @@ async function writeRecoveryDraft(
     let release: (() => void) | undefined;
     try {
         if (entry.scope === "record") {
-            const { kind, id, text, value } = draftRecord(entry);
+            const draft = draftRecord(entry);
+            const { kind, id, text } = draft;
+            const { data, overruled } = mergeDraft(draft);
+            // Something else changed since the question: nothing is written before it was named.
+            if (overruled.some((unit) => !confirmed.includes(unit))) return { skipped: [], superseded: true };
             keys.add(`${kind}/${id}`);
             if (kind === "characters") {
                 if (isCharacterGenerating(id)) throw new Error(language.chatGenerating);
@@ -1456,13 +1575,13 @@ async function writeRecoveryDraft(
                     keys.add(`characterOrder/${SINGLETON_RESOURCE_ID}`);
                     if (!removeCharacters([id]).includes(id)) throw new Error(language.recoveryDrafts.missingCharacter);
                 } else if (findCharacter(id)) {
-                    if (!replaceCharacterFields(value)) throw new Error(language.recoveryDrafts.missingCharacter);
+                    if (!replaceCharacterFields(data)) throw new Error(language.recoveryDrafts.missingCharacter);
                 } else {
-                    addCharacter(value);
+                    addCharacter(data);
                     changedMembership.add(id);
                     keys.add(`characterOrder/${SINGLETON_RESOURCE_ID}`);
                 }
-            } else replaceRecord(kind as RecordKind, value);
+            } else replaceRecord(kind as RecordKind, data);
             reconcileSelection();
             void changeLanguage(settings.ui.language);
             if (kind === SECTION_KIND.ui) applyDisplaySettings();

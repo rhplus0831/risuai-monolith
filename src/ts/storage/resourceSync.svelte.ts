@@ -712,14 +712,25 @@ function captureRecordConflict(key: string, op?: PendingOp, gone = false): Draft
     const [kind, id] = key.split("\u0000");
     const base = persisted.get(key);
     const character = kind === RESOURCE_KIND.characters ? findMirrorCharacter(id) : undefined;
-    const text = journalProjection(key, kind, id, character)?.text ?? null;
+    const projection = journalProjection(key, kind, id, character);
+    const text = projection?.text ?? null;
     const doubt = inDoubt.get(key);
     const refusal = quarantinedRecords.get(key);
     const sent = doubt
-        ? { ...journalOperation(doubt.text, doubt.baseRevision), dispatched: true as const, inDoubt: true }
+        ? {
+              ...journalOperation(doubt.text, doubt.baseRevision),
+              ...journalBefore(kind, doubt, base),
+              dispatched: true as const,
+              inDoubt: true,
+          }
         : (view.dispatched ??
           (op
-              ? { ...journalOperation(op.text, op.baseRevision), dispatched: true as const, inDoubt: false }
+              ? {
+                    ...journalOperation(op.text, op.baseRevision),
+                    ...journalBefore(kind, op, base),
+                    dispatched: true as const,
+                    inDoubt: false,
+                }
               : undefined));
     const membership = kind === RESOURCE_KIND.characters && (text === null) !== (base === undefined);
     if (gone && text === null) return;
@@ -730,10 +741,14 @@ function captureRecordConflict(key: string, op?: PendingOp, gone = false): Draft
         layers.refused = {
             op: view.desired.refused?.op ?? journalOperation(refusal.text, base?.revision ?? null).op,
             text: refusal.text,
+            ...journalBefore(kind, refusal, base),
             reason: refusal.error.message,
         };
     if (sent ? text !== sent.text : !refusal || text !== refusal.text) {
-        layers.latest = journalOperation(text, base?.revision ?? null);
+        layers.latest = {
+            ...journalOperation(text, base?.revision ?? null),
+            ...journalBefore(kind, projection, base),
+        };
     }
     return { scope: "record", target: recordTarget(kind, id), epoch: view.epoch, layers };
 }
@@ -880,6 +895,23 @@ const journalOperation = (text: string | null, baseRevision: string | null): Rec
     text,
 });
 
+/**
+ * The record patch that leads from a local text back to the saved copy it was made on (`RecordBefore` in
+ * `draftJournal.ts`). Nothing where there is no such patch or the journal may not hold it; the edit itself
+ * is journaled all the same.
+ */
+function journalBefore(
+    kind: string,
+    local: { text: string | null; parts?: RecordParts | null } | undefined,
+    base: Persisted | undefined,
+): { before?: string } {
+    if (!base || !local || local.text === null) return {};
+    const from = local.parts ?? baseParts(kind, { revision: base.revision, text: local.text });
+    const to = from && baseParts(kind, base);
+    const before = to && recordPatchText(from, to);
+    return before && isJournalEligible({ scope: "record", kind, text: null, before }) ? { before } : {};
+}
+
 /** One synchronous pass. Only build an index when the pass can need multiple lookups. */
 function journalCharacterLookup(size: number): typeof findMirrorCharacter {
     if (size < 2) return findMirrorCharacter;
@@ -930,7 +962,12 @@ function refreshJournalRecord(key: string, view: JournalRecordView, lookup: type
         ? undefined
         : (view.dispatched ??
           (doubt
-              ? { ...journalOperation(doubt.text, doubt.baseRevision), dispatched: true as const, inDoubt: true }
+              ? {
+                    ...journalOperation(doubt.text, doubt.baseRevision),
+                    ...journalBefore(kind, doubt, current),
+                    dispatched: true as const,
+                    inDoubt: true,
+                }
               : undefined));
     const held = projection !== undefined || (kind === RESOURCE_KIND.characters && (current || sent));
     const intent = held ? journalOperation(text, current?.revision ?? null) : undefined;
@@ -940,7 +977,7 @@ function refreshJournalRecord(key: string, view: JournalRecordView, lookup: type
         (sent
             ? intent.text !== sent.text || intent.baseRevision !== sent.baseRevision
             : intent.text !== (current?.text ?? null))
-            ? intent
+            ? { ...intent, ...journalBefore(kind, projection, current) }
             : undefined;
     view.desired = {
         sent,
@@ -949,6 +986,7 @@ function refreshJournalRecord(key: string, view: JournalRecordView, lookup: type
             ? {
                   op: view.desired.refused?.op ?? journalOperation(text, current?.revision ?? null).op,
                   text,
+                  ...journalBefore(kind, projection, current),
                   reason: refused.message,
               }
             : undefined,
@@ -962,6 +1000,7 @@ function journalDispatched(ops: readonly PendingOp[]) {
             const doubt = inDoubt.get(op.key);
             view.dispatched = {
                 ...journalOperation(op.text, op.baseRevision),
+                ...journalBefore(op.kind, op, persisted.get(op.key)),
                 dispatched: true,
                 inDoubt: doubt?.text === op.text && doubt.baseRevision === op.baseRevision,
             };
@@ -997,6 +1036,7 @@ function sameJournalLayer(a: RecordLayerValues[keyof RecordLayerValues] | undefi
     return (
         a.op === b.op &&
         a.text === b.text &&
+        a.before === b.before &&
         ("baseRevision" in a ? "baseRevision" in b && a.baseRevision === b.baseRevision : !("baseRevision" in b)) &&
         ("inDoubt" in a ? "inDoubt" in b && a.inDoubt === b.inDoubt : !("inDoubt" in b)) &&
         ("reason" in a ? "reason" in b && a.reason === b.reason : !("reason" in b))
@@ -1361,11 +1401,14 @@ async function writeRestoreJournal(snapshot: RestoreJournalItem[], drafts: Confl
         write.version = version;
         if (write.scope === "record") {
             const layers = Object.fromEntries(
-                Object.entries(write.layers)
-                    .filter(([, value]) => value != null)
-                    .map(([name, value]) => [name, { version, value }]),
+                Object.entries(write.layers).flatMap(([name, layer]) => {
+                    if (layer == null) return [];
+                    const { before: _before, ...value } = layer;
+                    return [[name, { version, value }]];
+                }),
             );
-            // Match the stored row's UTF-8 size, including its envelope. Rewriting an unchanged
+            // Match the stored row's UTF-8 size, including its envelope; the journal itself leaves out
+            // what leads back to the saved copy when there is no room for it. Rewriting an unchanged
             // layer into an oversized row would let the journal trim it along with the changes.
             const size = journalValueSize({
                 ...write,
@@ -1474,6 +1517,11 @@ export function seedResources(result: ResourceReadKindsResult, recordTexts?: Wea
             });
         }
     }
+}
+
+/** The record as this tab would save it now, unsaved edits included; undefined when it holds none. */
+export function currentRecordText(kind: string, id: string): string | undefined {
+    return projectEntry(kind, id)?.text;
 }
 
 /** A detached view of the server baseline; recovery must never seed it with local intent. */

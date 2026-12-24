@@ -1294,6 +1294,44 @@ describe("budgets and expiry", () => {
         expect(tab.events).toHaveLength(2);
     });
 
+    it("stores an entry and a draft without the way back to the saved copy when only that has no room, evicting nothing", async () => {
+        const h = harness();
+        const { journal, events } = await started(h);
+        const huge = { ...latest("edit"), before: big(MAX_JOURNAL_ENTRY_BYTES) };
+        const capture: ConflictDraft = {
+            id: "conflict-id",
+            epoch: EPOCH,
+            scope: "record",
+            target: CHARACTER,
+            layers: { latest: huge },
+        };
+        const version = journal.nextVersion();
+        expect(await journal.write([characterWrite(version, { latest: huge })], [], [capture])).toMatchObject({
+            writes: ["written"],
+            drafts: ["written"],
+        });
+        expect((await journal.readOwn())[0].layers).toEqual({ latest: { version, value: latest("edit") } });
+        expect((await journal.listDrafts())[0].layers).toEqual({
+            latest: { version: expect.any(Number), value: latest("edit") },
+        });
+
+        // Little room is left in the store: a small way back fits it, a larger one is left out.
+        const total = Object.values(await rows(h.factory)).reduce<number>((sum, row) => sum + (row as any).size, 0);
+        await rawPut(h.factory, "opaque", { ...UNKNOWN_FORMAT_ROW, size: MAX_JOURNAL_TOTAL_BYTES - total - 2048 });
+        for (const [bytes, kept] of [
+            [16, true],
+            [4096, false],
+        ] as const) {
+            const next = { ...latest("newer edit"), before: big(bytes) };
+            const at = journal.nextVersion();
+            expect(await writeEntries(journal, [characterWrite(at, { latest: next })])).toEqual(["written"]);
+            const [row] = await journal.readOwn();
+            expect(row.layers).toEqual({ latest: { version: at, value: kept ? next : latest("newer edit") } });
+        }
+        expect((await journal.listDrafts()).map((draft) => draft.id)).toEqual([capture.id]);
+        expect(events).toEqual([]);
+    });
+
     it("scans eviction candidates once and evicts the oldest eligible rows only when a write can fit", async () => {
         const h = harness();
         const { journal } = await started(h);

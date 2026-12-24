@@ -14,9 +14,17 @@ import type { CollectionKind, SectionKind } from "../../../shared/sections.ts";
  */
 
 export const ABSENT = Symbol("absent");
+/** Units of `mergeRecordDraft` that are no field or item id: a list's order, and a list entry as its JSON. */
+export const ORDER_UNIT = "\u0000order";
+export const ENTRY_UNIT = "\u0000entry";
 const CONFLICT = Symbol("conflict");
 type Fields = Record<string, unknown>;
 type Groups = readonly (readonly string[])[];
+/**
+ * What an applied recovery draft does where a merge would conflict: `ours` wins, and this hears which
+ * fields or item ids it takes over (or `ORDER_UNIT`). Without it a conflict ends the merge.
+ */
+type Overrule = (units: readonly string[]) => void;
 
 /** Selector/configuration tuples are atomic; every unlisted field is an independent unit. */
 const SECTION_MERGE_GROUPS = {
@@ -107,28 +115,43 @@ function mergeFields(
     mergeField: (field: string, base: unknown, theirs: unknown, ours: unknown) => unknown = (_field, b, t, o) =>
         mergeUnit(b, t, o),
     excluded: readonly string[] = [],
+    overrule?: Overrule,
 ): Fields | null {
     const entries = new Map<string, unknown>();
     const grouped = new Set([...groups.flat(), ...excluded]);
     for (const group of groups) {
         const tuple = (record: Fields) => group.map((field) => fieldOf(record, field));
-        const merged = mergeUnit(tuple(base), tuple(theirs), tuple(ours));
-        if (merged === CONFLICT) return null;
+        let merged = mergeUnit(tuple(base), tuple(theirs), tuple(ours));
+        if (merged === CONFLICT) {
+            if (!overrule) return null;
+            overrule(group.filter((field) => !isEqual(fieldOf(theirs, field), fieldOf(ours, field))));
+            merged = tuple(ours);
+        }
         group.forEach((field, index) => entries.set(field, (merged as unknown[])[index]));
     }
     for (const field of new Set([...Object.keys(base), ...Object.keys(theirs), ...Object.keys(ours)])) {
         if (grouped.has(field)) continue;
-        const value = mergeField(field, fieldOf(base, field), fieldOf(theirs, field), fieldOf(ours, field));
-        if (value === CONFLICT) return null;
+        let value = mergeField(field, fieldOf(base, field), fieldOf(theirs, field), fieldOf(ours, field));
+        if (value === CONFLICT) {
+            if (!overrule) return null;
+            overrule([field]);
+            value = fieldOf(ours, field);
+        }
         entries.set(field, value);
     }
     return Object.fromEntries([...entries].filter(([, value]) => value !== ABSENT));
 }
 
 /** Sections merge unknown fields too; llmSecrets uses its separate sibling-body contract. */
-export function mergeSectionFields(kind: SectionKind, base: unknown, theirs: unknown, ours: unknown): Fields | null {
+export function mergeSectionFields(
+    kind: SectionKind,
+    base: unknown,
+    theirs: unknown,
+    ours: unknown,
+    overrule?: Overrule,
+): Fields | null {
     if (!isPlainObject(base) || !isPlainObject(theirs) || !isPlainObject(ours)) return null;
-    return mergeFields(base, theirs, ours, SECTION_MERGE_GROUPS[kind]);
+    return mergeFields(base, theirs, ours, SECTION_MERGE_GROUPS[kind], undefined, undefined, overrule);
 }
 
 /** Fixed identity/kind fields must agree; other fields use the ordinary three-way merge. */
@@ -138,8 +161,8 @@ function mergeCharacterField(field: string, base: unknown, theirs: unknown, ours
 }
 
 /** Stored character fields merge atomically by tuple or field. */
-export function mergeCharacterFields(base: Fields, theirs: Fields, ours: Fields): Fields | null {
-    return mergeFields(base, theirs, ours, CHARACTER_MERGE_GROUPS, mergeCharacterField);
+export function mergeCharacterFields(base: Fields, theirs: Fields, ours: Fields, overrule?: Overrule): Fields | null {
+    return mergeFields(base, theirs, ours, CHARACTER_MERGE_GROUPS, mergeCharacterField, undefined, overrule);
 }
 
 /** Only explicitly id-addressed kinds participate in item merging. */
@@ -156,15 +179,19 @@ export function isItemMergeKind(kind: string): kind is keyof typeof COLLECTION_M
  * Start from the winning side's full id order, then append unseen ids from the other side.
  * Unchanged items can accept the other side's deletion.
  */
-function mergeItems(base: unknown, theirs: unknown, ours: unknown): Fields[] | null {
+function mergeItems(base: unknown, theirs: unknown, ours: unknown, overrule?: Overrule): Fields[] | null {
     const [baseIds, theirIds, ourIds] = [itemIds(base), itemIds(theirs), itemIds(ours)];
     if (!baseIds || !theirIds || !ourIds) return null;
     const byId = (list: unknown, ids: string[]) => new Map(ids.map((id, index) => [id, (list as Fields[])[index]]));
     const [saved, remote, local] = [byId(base, baseIds), byId(theirs, theirIds), byId(ours, ourIds)];
     const merged = new Map<string, Fields>();
     for (const id of new Set([...baseIds, ...theirIds, ...ourIds])) {
-        const value = mergeUnit(saved.get(id) ?? ABSENT, remote.get(id) ?? ABSENT, local.get(id) ?? ABSENT);
-        if (value === CONFLICT) return null;
+        let value = mergeUnit(saved.get(id) ?? ABSENT, remote.get(id) ?? ABSENT, local.get(id) ?? ABSENT);
+        if (value === CONFLICT) {
+            if (!overrule) return null;
+            overrule([id]);
+            value = local.get(id) ?? ABSENT;
+        }
         if (value !== ABSENT) merged.set(id, value as Fields);
     }
     const surviving = baseIds.filter((id) => merged.has(id));
@@ -176,21 +203,26 @@ function mergeItems(base: unknown, theirs: unknown, ours: unknown): Fields[] | n
         );
     const theirReorder = reordered(theirIds);
     const ourReorder = reordered(ourIds);
-    if (theirReorder && ourReorder) return null;
+    if (theirReorder && ourReorder) {
+        if (!overrule) return null;
+        overrule([ORDER_UNIT]);
+    }
     const [first, second] = ourReorder ? [ourIds, theirIds] : [theirIds, ourIds];
     return [...new Set([...first, ...second])].filter((id) => merged.has(id)).map((id) => merged.get(id)!);
 }
 
 /** Selectable lists keep a sole surviving local selection change; otherwise remote selection must survive. */
-function mergeSelectedItems(base: unknown, theirs: unknown, ours: unknown): Fields | null {
+function mergeSelectedItems(base: unknown, theirs: unknown, ours: unknown, overrule?: Overrule): Fields | null {
     if (!isPlainObject(base) || !isPlainObject(theirs) || !isPlainObject(ours)) return null;
-    const items = mergeItems(fieldOf(base, "items"), fieldOf(theirs, "items"), fieldOf(ours, "items"));
+    const items = mergeItems(fieldOf(base, "items"), fieldOf(theirs, "items"), fieldOf(ours, "items"), overrule);
     if (!items || items.length === 0) return null;
     const [b, t, o] = [base, theirs, ours].map((record) => fieldOf(record, "selectedId"));
     const exists = (id: unknown) => items.some((item) => item.id === id);
-    const selectedId = !isEqual(o, b) && isEqual(t, b) && exists(o) ? o : t;
-    if (!exists(selectedId)) return null;
-    const fields = mergeFields(base, theirs, ours, [], undefined, ["items", "selectedId"]);
+    const preferred = !isEqual(o, b) && isEqual(t, b) && exists(o) ? o : t;
+    // An applied draft can remove the item that is selected now.
+    const selectedId = [preferred, ...(overrule ? [o, items[0].id] : [])].find(exists);
+    if (selectedId === undefined) return null;
+    const fields = mergeFields(base, theirs, ours, [], undefined, ["items", "selectedId"], overrule);
     return fields && { ...fields, items, selectedId };
 }
 
@@ -200,10 +232,62 @@ export function mergeItemCollection(
     base: unknown,
     theirs: unknown,
     ours: unknown,
+    overrule?: Overrule,
 ): Fields[] | Fields | null {
     const policy = COLLECTION_MERGE_POLICIES[kind];
-    if (policy === "selectedItems") return mergeSelectedItems(base === ABSENT ? { items: [] } : base, theirs, ours);
+    if (policy === "selectedItems")
+        return mergeSelectedItems(base === ABSENT ? { items: [] } : base, theirs, ours, overrule);
     if (policy !== "items" && policy !== "nonemptyItems") return null;
-    const items = mergeItems(base === ABSENT ? [] : base, theirs, ours);
+    const items = mergeItems(base === ABSENT ? [] : base, theirs, ours, overrule);
     return items && (items.length > 0 || policy === "items") ? items : null;
+}
+
+/** What `current` changed against `base` and a whole replacement by `draft` undoes: fields, entries or the order. */
+function replacedUnits(base: unknown, current: unknown, draft: unknown): string[] {
+    if (isPlainObject(current) && isPlainObject(draft)) {
+        const saved = isPlainObject(base) ? base : {};
+        return [...new Set([...Object.keys(current), ...Object.keys(draft)])].filter((field) => {
+            const value = fieldOf(current, field);
+            return !isEqual(value, fieldOf(draft, field)) && !isEqual(value, fieldOf(saved, field));
+        });
+    }
+    const [before, now, next] = [base, current, draft].map(
+        (list) => new Set(Array.isArray(list) ? list.map((entry) => JSON.stringify(entry)) : []),
+    );
+    const entries = [...new Set([...now, ...next])].filter(
+        (entry) => now.has(entry) !== next.has(entry) && now.has(entry) !== before.has(entry),
+    );
+    if (entries.length > 0) return entries.map((entry) => ENTRY_UNIT + entry);
+    const common = (list: Set<string>, other: Set<string>) => [...list].filter((entry) => other.has(entry));
+    return isEqual(common(now, next), common(next, now)) ? [] : [ORDER_UNIT];
+}
+
+/**
+ * A recovery draft applied to the record as it is now (`current`): only what the draft changed against
+ * `base`, the saved copy its edit was made on, goes in. Where the current record changed too, the draft wins
+ * and `overruled` names the unit, for the question before it. Without a base (ABSENT) nothing counts as
+ * removed and every difference is named. What does not merge by units goes in whole.
+ */
+export function mergeRecordDraft(
+    kind: string,
+    base: unknown,
+    current: unknown,
+    draft: unknown,
+): { data: unknown; overruled: string[] } {
+    const overruled: string[] = [];
+    const overrule: Overrule = (units) => overruled.push(...units);
+    const fields = base === ABSENT ? {} : base;
+    let data: unknown = null;
+    if (Object.hasOwn(SECTION_MERGE_GROUPS, kind)) {
+        data = mergeSectionFields(kind as SectionKind, fields, current, draft, overrule);
+    } else if (isItemMergeKind(kind)) {
+        data = mergeItemCollection(kind, base, current, draft, overrule);
+    } else if (kind === "characters" && isPlainObject(fields) && isPlainObject(current) && isPlainObject(draft)) {
+        data = mergeCharacterFields(fields, current, draft, overrule);
+    }
+    if (data !== null) return { data, overruled };
+    const whole = mergeUnit(base, current, draft);
+    return whole === CONFLICT
+        ? { data: draft, overruled: replacedUnits(base, current, draft) }
+        : { data: whole, overruled: [] };
 }

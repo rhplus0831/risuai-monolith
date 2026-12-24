@@ -10,6 +10,7 @@ import {
     JOURNAL_DB_NAME,
     MAX_JOURNAL_ENTRY_BYTES,
     MAX_JOURNAL_TOTAL_BYTES,
+    type DraftEntry,
     type DraftJournal,
     type RecordLayerValues,
     type ChatLayerValues,
@@ -112,11 +113,18 @@ async function rows() {
     return journal.readOwn();
 }
 
+/** Layer values without what leads back to the saved copy, which has a test of its own. */
+const intents = (stored: DraftEntry["layers"]) =>
+    Object.fromEntries(
+        Object.entries(stored).map(([name, { value }]) => {
+            const { before: _before, ...intent } = value;
+            return [name, intent];
+        }),
+    );
+
 async function layers(key: string) {
     const row = (await rows()).find((entry) => entry.scope === "record" && entry.target === key);
-    return row?.scope === "record"
-        ? Object.fromEntries(Object.entries(row.layers).map(([name, layer]) => [name, layer.value]))
-        : {};
+    return row?.scope === "record" ? intents(row.layers) : {};
 }
 
 async function chatLayers(ref = refK): Promise<Partial<ChatLayerValues>> {
@@ -141,9 +149,7 @@ async function draft(scope: "record" | "chat" | "order", target: string, epoch: 
     expect(matches).toHaveLength(1);
     const row = matches[0];
     expect(row).toMatchObject({ id: expect.any(String), epoch, scope, target });
-    expect(Object.fromEntries(Object.entries(row.layers).map(([name, layer]) => [name, layer.value]))).toEqual(
-        expected,
-    );
+    expect(intents(row.layers)).toEqual(expected);
     return row;
 }
 
@@ -707,6 +713,57 @@ describe("resource save journal", () => {
         await draft("record", CHARACTER, fake.store.epoch(), expected);
         expect(await layers(CHARACTER)).toEqual({});
         expect(characterList()).toEqual([]);
+    });
+
+    it("stores with each record layer and conflict draft what leads back to the saved copy its edit was made on", async () => {
+        const { fake, sync, settings } = await boot();
+        const base = fake.record("ui", "main")!;
+        const { iconsize } = base.data as { iconsize: number };
+        const stored = async () => (await rows()).find((entry) => entry.target === UI)!.layers as any;
+        const back = (theme: string) => ({ set: { theme }, remove: [] });
+        const before = (layer: { value: { before: string } }) => JSON.parse(layer.value.before);
+        const theme = base.data.theme as string;
+        fake.failNext = { status: 400, times: 1, match: batchPath, body: { error: "ops[0] is refused" } };
+        settings.ui.theme = "refused";
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(before((await stored()).refused)).toEqual(back(theme));
+
+        fake.holdNextBatch = true;
+        settings.ui.theme = "sent";
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        settings.ui.iconsize = iconsize + 1;
+        await flushJournal();
+        const layers = await stored();
+        expect(before(layers.sent)).toEqual(back(theme));
+        expect(before(layers.latest)).toEqual({ set: { iconsize, theme }, remove: [] });
+
+        // The theme set elsewhere meanwhile makes this save a real conflict, whose draft keeps both ways back.
+        fake.set("ui", "main", { ...plain(base.data), theme: "theirs" });
+        fake.releaseBatch!();
+        await vi.advanceTimersByTimeAsync(0);
+        await cleanup(sync);
+        const conflict = (await journal.listDrafts())[0].layers as any;
+        expect(before(conflict.sent)).toEqual(back(theme));
+        expect(before(conflict.latest)).toEqual({ set: { iconsize, theme }, remove: [] });
+    });
+
+    it("journals an edit that removes a `header::` parameter without the saved copy that still holds it", async () => {
+        const { fake, sync, settings } = await boot();
+        const secret = "never-journal-this-key";
+        const models = (params: string) => [{ id: "custom", internalId: "custom", name: "Custom", params }];
+        settings.customModels = models(`header::Authorization=${secret}`) as any;
+        await sync.flushResources();
+        await flushJournal();
+        expect(fake.record("customModels", "main")!.data).toMatchObject(models(`header::Authorization=${secret}`));
+
+        fake.holdNextBatch = true;
+        settings.customModels = models("temperature=1") as any;
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        await flushJournal();
+        const [row] = await rows();
+        expect(row).toMatchObject({ target: target("customModels"), layers: { sent: { value: { op: "update" } } } });
+        expect(Object.keys((row.layers as any).sent.value)).not.toContain("before");
+        expect(JSON.stringify(row)).not.toContain(secret);
     });
 
     it("does not draft credential-bearing `providers` text (a `header::` parameter) discarded by a conflict", async () => {

@@ -102,6 +102,18 @@ describe("isJournalEligible", () => {
         expect(record(RESOURCE_KIND.customModels, JSON.stringify([{ id: "m1", params: 7 }]))).toBe(true);
     });
 
+    it("refuses an edit that removed a `header::` parameter when it comes with the way back to the saved copy holding it", () => {
+        for (const kind of [RESOURCE_KIND.providers, RESOURCE_KIND.customModels]) {
+            const edit = { scope: "record", kind, text: null } as const;
+            expect(isJournalEligible(edit)).toBe(true);
+            expect(isJournalEligible({ ...edit, before: '{"set":{"note":"plain"}}' })).toBe(true);
+            expect(isJournalEligible({ ...edit, before: `{"set":{"params":"header::A=${SECRET}"}}` })).toBe(false);
+            expect(isJournalEligible({ ...edit, before: `{"set":{"params":"\\u0068eader::A=${SECRET}"}}` })).toBe(
+                false,
+            );
+        }
+    });
+
     it("refuses a checked kind's text that names the marker and is not JSON, or parses to the wrong shape, and accepts one without the marker unparsed", () => {
         expect(record(RESOURCE_KIND.providers, '{"additionalParams":[["header::A","b"]')).toBe(false);
         expect(record(RESOURCE_KIND.customModels, "[{header::A=b")).toBe(false);

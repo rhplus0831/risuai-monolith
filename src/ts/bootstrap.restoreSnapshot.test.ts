@@ -243,7 +243,13 @@ describe("boot after a restore snapshot", () => {
                 scope,
                 target,
                 epoch,
-                layers: Object.fromEntries(Object.entries(layers).map(([name, layer]) => [name, layer.value])),
+                // What leads back to the saved copy has its own test in the journal's.
+                layers: Object.fromEntries(
+                    Object.entries(layers).map(([name, layer]) => {
+                        const { before: _before, ...value } = layer.value;
+                        return [name, value];
+                    }),
+                ),
             })),
         ).toEqual(
             expect.arrayContaining([

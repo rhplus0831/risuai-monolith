@@ -1023,6 +1023,12 @@ export const languageKorean = {
             statics: "사용 통계",
             modelPresets: "모델 프리셋",
             modelProfiles: "모델 연결",
+            inputHooks: "입력 훅",
+            moduleFolders: "모듈 폴더",
+            personaFolders: "페르소나 폴더",
+            presetFolders: "프롬프트 프리셋 폴더",
+            modelPresetFolders: "모델 프리셋 폴더",
+            pluginFolders: "플러그인 폴더",
         },
     },
     chatCreateRefused:
@@ -2649,6 +2655,11 @@ export const languageKorean = {
         notSaved: "충돌로 인해 복구 변경 사항을 반영하지 못했습니다. 초안은 보관했으니 다시 적용해 볼 수 있습니다.",
         deletion: "캐릭터 삭제",
         applyConfirm: (name: string) => `현재 저장된 내용 위에 “${name}”을(를) 덮어써서 적용할까요?`,
+        applyReplaceConfirm: (name: string, changes: string[]) =>
+            `“${name}” 초안을 적용하면 다음 항목의 현재 내용이 초안의 내용으로 바뀝니다.\n- ${changes.join("\n- ")}\n\n이 작업은 되돌릴 수 없습니다. 적용할까요?`,
+        replacedOrder: "목록 순서",
+        replacedRemoved: (name: string) => `${name} (삭제 예정)`,
+        replacedMore: (count: number) => `외 ${count}개`,
         applyDeletionConfirm: (name: string) =>
             `“${name}” 캐릭터와 이 캐릭터의 모든 채팅을 영구 삭제할까요?\n\n휴지통으로 이동하지 않으며, 이 작업은 되돌릴 수 없습니다.`,
         superseded: "이 초안을 적용하기 전에 새 수정 사항이 저장되었습니다. 덮어쓰려면 '적용'을 다시 선택해 주세요.",

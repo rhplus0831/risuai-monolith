@@ -21,9 +21,12 @@ export const JOURNAL_EXCLUDED_KINDS: ReadonlySet<string> = new Set([
     RESOURCE_KIND.plugins,
 ]);
 
-/** What is to be journaled: a record's text (`null` for a delete) by its kind, or a chat, order, or composer value. */
+/**
+ * What is to be journaled: a record's text (`null` for a delete) by its kind, with what leads back to the
+ * saved copy it was made on (`before`), or a chat, order, or composer value.
+ */
 export type JournalSubject =
-    { scope: "record"; kind: string; text: string | null } | { scope: "chat" | "order" | "composer" };
+    { scope: "record"; kind: string; text: string | null; before?: string } | { scope: "chat" | "order" | "composer" };
 
 const HEADER_MARKER = "header::";
 /**
@@ -91,8 +94,13 @@ export function isJournalEligible(subject: JournalSubject): boolean {
     if (subject.scope !== "record") {
         return true;
     }
-    const { kind, text } = subject;
+    const { kind, text, before } = subject;
     if (JOURNAL_EXCLUDED_KINDS.has(kind)) {
+        return false;
+    }
+    // The saved copy can hold a header the edit removed. No shape is checked here: a patch has another one.
+    const holdsHeaders = kind === RESOURCE_KIND.providers || kind === RESOURCE_KIND.customModels;
+    if (before !== undefined && holdsHeaders && mayHold(before, HEADER_MARKER)) {
         return false;
     }
     if (text === null) {

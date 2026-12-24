@@ -86,6 +86,8 @@
 - The save cycle flushes pending deltas before its first dispatch, including conservative `sent` marks for every batch
   in that cycle. Creates alone wait for IndexedDB, bounded to 200 ms by `waitForCreateJournal`; chat prefixes also
   require [split confirmation](#split-confirmation).
+- A record layer's `before` (`journalBefore`) is the patch back to the saved copy its edit was made on. It is left out
+  when it could hold a header the journal may not store, or when the row fits only without it.
 - Later outcomes and changes outside a cycle use the 500 ms journal timer. After a failed transaction automatic retries
   start at 1 s and double up to 30 s until a write commits. Pre-dispatch and split confirmation flushes can still run
   immediately. `visibilitychange` to hidden and `pagehide` flush even during a running save, including deferred large
@@ -220,6 +222,11 @@
 - A draft holds a chat's lore, lore overrides, bookmarks and modules as whole lists. `mergeChatLists` applies only what
   the edit changed, by entry id and compared with its `before`, so entries added since stay. Without a `before` nothing
   counts as removed.
+- A record draft goes into the current record by the units of a [live merge](resource-sync.md#record-merge)
+  (`mergeRecordDraft`), compared with the held copy at its base revision or else the one its `before` leads back to. The
+  draft wins a unit that changed since, `recoveryDraftReplacements` names it in the question, and a unit the question
+  did not name returns `superseded` before any write. Without either copy nothing counts as removed and every difference
+  is named.
 - Memo pin changes use the [targeted memo write](chat-store.md#map-merges) to preserve concurrent edits. Apply reports
   missing memo ids and keeps their flags as skipped work. If no write is possible, it keeps the original draft.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it
@@ -238,7 +245,7 @@
 - If removing the source fails after a confirmed save, `appliedNotRemoved` tells the user to discard it. If filing
   skipped content fails, `appliedNotFiled` names the items only the source still holds and asks to export it first.
   Either way Apply is disabled for the page (`recoveryDrafts.markApplied` keeps the reason); after reload, a record
-  Apply can repeat the write over later edits.
+  Apply asks before it replaces later edits.
 
 ## State
 
