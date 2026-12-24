@@ -687,14 +687,21 @@ function deepFreeze<T>(value: T): T {
  */
 export const BASE_LLM_MODELS: readonly LLMModel[] = deepFreeze(LLMModels);
 
+/** The version an Anthropic model id names, 4.6 as 406. Eight digits after it are a date, not a minor version. */
+function claudeVersion(internalID: string): number {
+    const [, major, minor] = /^claude-(?:[a-z]+-)?v?(\d+)(?:[-.](\d{1,2}))?(?!\d)/.exec(internalID) ?? [];
+    return major === undefined ? Infinity : Number(major) * 100 + Number(minor ?? 0);
+}
+
 /**
  * The one discovery template builder, shared by the tab registry (`src/ts/model/modellist.ts`
  * `registerModelDynamic`) and every server model scope. It answers `null` for any other id:
  * - `dynamic_google_<id>`: a Google model; the upstream id is the suffix without a leading `models/`.
  * - `dynamic_anthropic_<id>`: an Anthropic model. A suffix matching an Anthropic static entry's `internalID` or `id`
  *   inherits that entry's capabilities (flags, parameters, format, tokenizer) but keeps its own `id` and the suffix
- *   as `internalID`; an unknown suffix gets the generic budget/adaptive thinking template without
- *   `claudeThinkingOnByDefault`.
+ *   as `internalID`. An unknown suffix up to Claude 4.6 gets sampling and budget/adaptive thinking, from Claude 4 on
+ *   with `claudeTemperatureOrTopP`. Any other gets adaptive thinking alone: newer models refuse sampling values and
+ *   budgets, and most refuse the disabled mode, so it has no `claudeThinkingOnByDefault`.
  * - `gpt-<id>` / `gpt-<id>-response-api`: OpenAI Chat / Responses; the upstream id drops the Responses suffix.
  *
  * Each suffix must be nonempty. Resolution through `resolveModelInfo` needs no tab descriptor or
@@ -736,6 +743,8 @@ export function dynamicModelOf(id: string): LLMModel | null {
         if (known) {
             return { ...structuredClone(known), ...base, internalID };
         }
+        const version = claudeVersion(internalID);
+        const upTo46 = version <= 406;
         return {
             ...base,
             internalID,
@@ -745,10 +754,11 @@ export function dynamicModelOf(id: string): LLMModel | null {
                 LLMFlags.hasImageInput,
                 LLMFlags.hasFirstSystemPrompt,
                 LLMFlags.hasStreaming,
-                LLMFlags.claudeThinking,
                 LLMFlags.claudeAdaptiveThinking,
+                upTo46 ? LLMFlags.claudeThinking : LLMFlags.claudeXHighEffort,
+                ...(upTo46 && version >= 400 ? [LLMFlags.claudeTemperatureOrTopP] : []),
             ],
-            parameters: [...ClaudeParameters, "thinking_tokens"],
+            parameters: upTo46 ? [...ClaudeParameters, "thinking_tokens"] : [],
             tokenizer: LLMTokenizer.Claude,
         };
     }

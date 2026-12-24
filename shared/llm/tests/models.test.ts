@@ -254,29 +254,61 @@ describe("discovered model ids", () => {
         }
     });
 
-    it("keeps the generic Anthropic capabilities without default-on thinking for an unknown dynamic id", () => {
-        const id = "dynamic_anthropic_claude-unknown";
+    const anthropicBase = [LLMFlags.hasImageInput, LLMFlags.hasFirstSystemPrompt, LLMFlags.hasStreaming];
+    it.each([
+        "claude-unknown",
+        "claude-mythos-preview",
+        "claude-opus-4-7-20260401",
+        "claude-opus-4-10",
+        "claude-sonnet-5",
+        "claude-haiku-5-5-20261001",
+        "claude-fable-5-2",
+        "claude-opus-46",
+    ])("gives the discovered %s adaptive thinking only, without sampling or a disabled mode", (internalID) => {
+        const id = `dynamic_anthropic_${internalID}`;
         for (const model of [dynamicModelOf(id), resolveModelInfo(id)]) {
             expect(model).toMatchObject({
                 id,
-                internalID: "claude-unknown",
+                internalID,
                 provider: LLMProvider.Anthropic,
                 format: LLMFormat.Anthropic,
                 tokenizer: LLMTokenizer.Claude,
-                parameters: [...ClaudeParameters, "thinking_tokens"],
+                parameters: [],
             });
             expect(model!.flags.toSorted()).toEqual(
-                [
-                    LLMFlags.hasImageInput,
-                    LLMFlags.hasFirstSystemPrompt,
-                    LLMFlags.hasStreaming,
-                    LLMFlags.claudeThinking,
-                    LLMFlags.claudeAdaptiveThinking,
-                ].sort(),
+                [...anthropicBase, LLMFlags.claudeAdaptiveThinking, LLMFlags.claudeXHighEffort].sort(),
             );
             expect(model!.flags).not.toContain(LLMFlags.claudeThinkingOnByDefault);
         }
     });
+
+    it.each([
+        ["claude-opus-4-6-20260205", true],
+        ["claude-haiku-4-5", true],
+        ["claude-opus-4-1", true],
+        ["claude-sonnet-4-0", true],
+        ["claude-sonnet-4-20250515", true],
+        ["claude-4-opus-20250514", true],
+        ["claude-3-7-sonnet-20250220", false],
+        ["claude-3-opus-latest", false],
+        ["claude-2.0", false],
+        ["claude-instant-1.1", false],
+        ["claude-v1.3", false],
+    ])(
+        "keeps sampling and thinking budgets for the discovered %s (refuses the pair: %s)",
+        (internalID, refusesPair) => {
+            const model = dynamicModelOf(`dynamic_anthropic_${internalID}`)!;
+            expect(model.parameters).toEqual([...ClaudeParameters, "thinking_tokens"]);
+            expect(model.flags.toSorted()).toEqual(
+                [
+                    ...anthropicBase,
+                    LLMFlags.claudeThinking,
+                    LLMFlags.claudeAdaptiveThinking,
+                    ...(refusesPair ? [LLMFlags.claudeTemperatureOrTopP] : []),
+                ].sort(),
+            );
+        },
+    );
 
     it.each([
         [
@@ -304,7 +336,7 @@ describe("discovered model ids", () => {
             LLMFormat.Anthropic,
             LLMTokenizer.Claude,
             LLMFlags.claudeAdaptiveThinking,
-            "thinking_tokens",
+            undefined,
         ],
         [
             "gpt-future",
@@ -332,7 +364,8 @@ describe("discovered model ids", () => {
                 expect(model!.flags).toEqual(
                     expect.arrayContaining([LLMFlags.hasImageInput, LLMFlags.hasStreaming, flag]),
                 );
-                expect(model!.parameters).toContain(parameter);
+                if (parameter) expect(model!.parameters).toContain(parameter);
+                else expect(model!.parameters).toEqual([]);
                 expect(model!.endpoint).toBeUndefined();
                 expect(model!.keyIdentifier).toBeUndefined();
             }

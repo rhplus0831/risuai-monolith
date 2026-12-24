@@ -1527,6 +1527,43 @@ describe("discovered models on the server", () => {
         expect(bodies[1]).toEqual(bodies[0]);
     });
 
+    it.each([
+        {
+            title: "adaptive thinking and no sampling to a model newer than the catalogue",
+            id: "claude-opus-5-5",
+            preset: {},
+            expected: { thinking: { type: "adaptive", display: "summarized" }, output_config: { effort: "high" } },
+        },
+        {
+            title: "neither thinking nor sampling to a newer model with thinking off, which refuses the disabled mode",
+            id: "claude-opus-5-5",
+            preset: { thinkingType: "off" },
+            expected: {},
+        },
+        {
+            title: "sampling without the refused pair to an older model under an unlisted name",
+            id: "claude-opus-4-5",
+            preset: {},
+            expected: { temperature: 0.8, top_k: 0 },
+        },
+    ])("sends $title", async ({ id, preset, expected }) => {
+        const records = makeRecords({
+            preset: { aiModel: `dynamic_anthropic_${id}`, ...preset },
+            secrets: { claudeAPIKey: "anthropic-key" },
+        });
+        const { registry, calls } = harness(records, () => Response.json({ content: [{ type: "text", text: "ok" }] }));
+        try {
+            const { events } = await run(registry, body());
+            expect(terminal(events)).toEqual([{ type: "result", response: { type: "success", result: "ok" } }]);
+            expect(calls).toHaveLength(1);
+            const { model, messages, max_tokens, stream, ...settings } = JSON.parse(calls[0].body);
+            expect(model).toBe(id);
+            expect(settings).toEqual(expected);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     const cases = [
         {
             id: "dynamic_anthropic_claude-future",
