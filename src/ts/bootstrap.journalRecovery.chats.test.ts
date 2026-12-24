@@ -1042,6 +1042,110 @@ describe("boot recovery of chat work", () => {
         expect(await page.journal.readOwn()).toEqual([row]);
     });
 
+    type Page = Awaited<ReturnType<typeof openPage>>;
+    const lore = (comment: string, content: string, id?: string) => ({
+        key: "",
+        secondkey: "",
+        insertorder: 100,
+        comment,
+        content,
+        mode: "normal" as const,
+        alwaysActive: true,
+        selective: false,
+        ...(id ? { id } : {}),
+    });
+    const summary = (text: string) => ({ text, chatMemos: ["m"], isImportant: false });
+    const memo = { text: "stored", createdAt: 1, updatedAt: 1 };
+    /** What a crash left unsaved on the `stored` fields, and the next edit, made from what the page shows. */
+    const changes: Record<
+        "note" | "chat name" | "HypaV3 summary" | "lore entry" | "memo",
+        {
+            stored: Partial<Chat>;
+            left: Omit<Extract<ChatOp, { op: "meta" }>, "op">;
+            type: (page: Page, chat: DeepReadonly<Chat>) => unknown;
+            saved: object;
+        }
+    > = {
+        note: {
+            stored: { note: "stored" },
+            left: { set: { note: "stored, recovered" } },
+            type: (page, { note }) => page.chat.setChatMeta(ref(), { note: `${note}, typed` }),
+            saved: { note: "stored, recovered, typed" },
+        },
+        "chat name": {
+            stored: { name: "stored" },
+            left: { set: { name: "stored, recovered" } },
+            type: (page, { name }) => page.chat.setChatMeta(ref(), { name: `${name}, typed` }),
+            saved: { name: "stored, recovered, typed" },
+        },
+        "HypaV3 summary": {
+            stored: { hypaV3Data: { summaries: [summary("stored"), summary("other")] } },
+            left: { set: { hypaV3Data: { summaries: [summary("stored, recovered"), summary("other")] } } },
+            type: (page, { hypaV3Data }) =>
+                page.chat.setChatMeta(ref(), {
+                    hypaV3Data: { summaries: [hypaV3Data!.summaries[0], summary("other, typed")] },
+                }),
+            saved: { hypaV3Data: { summaries: [summary("stored, recovered"), summary("other, typed")] } },
+        },
+        "lore entry": {
+            stored: { localLore: [lore("Castle", "stored"), lore("Tower", "other")] },
+            left: { set: { localLore: [lore("Castle", "stored, recovered", "a"), lore("Tower", "other")] } },
+            type: (page, { localLore }) =>
+                page.chat.setChatMeta(ref(), { localLore: [localLore[0], lore("Tower", "other, typed", "b")] }),
+            saved: {
+                localLore: [lore("Castle", "stored, recovered", "a"), lore("Tower", "other, typed", "b")],
+            },
+        },
+        memo: {
+            stored: { memos: { a: memo, b: memo } },
+            left: { merge: { memos: { a: { ...memo, text: "stored, recovered" } } } },
+            type: async (_page, { memos }) =>
+                (await import("./chatMemos")).saveChatMemo(ref(), "a", `${memos!.a.text}, typed`),
+            saved: { memos: { a: { text: "stored, recovered, typed" }, b: memo } },
+        },
+    };
+
+    describe.each(["waits", "is on its way"] as const)("while a change sent before the crash %s", (state) => {
+        it.each(Object.keys(changes) as (keyof typeof changes)[])(
+            "starts the next edit in the opened chat from the recovered %s",
+            async (name) => {
+                const { stored, left, type, saved } = changes[name];
+                seedChats();
+                remoteChat([{ op: "meta", set: stored }]);
+                const { page } = await stageBootWrite({
+                    scope: "chat",
+                    target: "c\0chat",
+                    layers: {
+                        resend: {
+                            ops: [{ op: "meta", ...left }],
+                            baseRevision: server.chat("c", "chat")!.revision,
+                            groupId: "sent",
+                            seq: 1,
+                            inDoubt: true,
+                        },
+                    },
+                });
+                await boot(page);
+                if (state === "is on its way") {
+                    server.holdNextBatch = true;
+                    await vi.advanceTimersByTimeAsync(500);
+                    await drain();
+                }
+                await page.chat.ensureChatWindowLoaded(ref());
+                // Left out of the window, never held in part.
+                expect(page.chat.findChat(ref())!.memos).toBeUndefined();
+                await page.chat.ensureChatMetaLoaded(ref(), ["memos"]);
+                await type(page, page.chat.findChat(ref())!);
+                server.releaseBatch?.();
+                await drain();
+                await flush();
+                expect(server.chat("c", "chat")!.data).toMatchObject(saved);
+                expect(await page.journal.listDrafts()).toEqual([]);
+                expect(await page.journal.readOwn()).toEqual([]);
+            },
+        );
+    });
+
     describe("while a chat cannot be read", () => {
         const pendingEdit = (
             chatId: string,
@@ -1182,63 +1286,6 @@ describe("boot recovery of chat work", () => {
         });
 
         describe("and its waiting change is recovered later", () => {
-            type Page = Awaited<ReturnType<typeof openPage>>;
-            const lore = (comment: string, content: string, id?: string) => ({
-                key: "",
-                secondkey: "",
-                insertorder: 100,
-                comment,
-                content,
-                mode: "normal" as const,
-                alwaysActive: true,
-                selective: false,
-                ...(id ? { id } : {}),
-            });
-            const summary = (text: string) => ({ text, chatMemos: ["m"], isImportant: false });
-            const memo = { text: "stored", createdAt: 1, updatedAt: 1 };
-            /** The change the crash left on the `stored` fields, and the next edit, made from what the page shows. */
-            const changes: Record<
-                "note" | "HypaV3 summary" | "lore entry" | "memo",
-                {
-                    stored: Partial<Chat>;
-                    left: Omit<Extract<ChatOp, { op: "meta" }>, "op">;
-                    type: (page: Page, chat: DeepReadonly<Chat>) => unknown;
-                    saved: object;
-                }
-            > = {
-                note: {
-                    stored: { note: "stored" },
-                    left: { set: { note: "stored, recovered" } },
-                    type: (page, { note }) => page.chat.setChatMeta(ref(), { note: `${note}, typed` }),
-                    saved: { note: "stored, recovered, typed" },
-                },
-                "HypaV3 summary": {
-                    stored: { hypaV3Data: { summaries: [summary("stored"), summary("other")] } },
-                    left: { set: { hypaV3Data: { summaries: [summary("stored, recovered"), summary("other")] } } },
-                    type: (page, { hypaV3Data }) =>
-                        page.chat.setChatMeta(ref(), {
-                            hypaV3Data: { summaries: [hypaV3Data!.summaries[0], summary("other, typed")] },
-                        }),
-                    saved: { hypaV3Data: { summaries: [summary("stored, recovered"), summary("other, typed")] } },
-                },
-                "lore entry": {
-                    stored: { localLore: [lore("Castle", "stored"), lore("Tower", "other")] },
-                    left: { set: { localLore: [lore("Castle", "stored, recovered", "a"), lore("Tower", "other")] } },
-                    type: (page, { localLore }) =>
-                        page.chat.setChatMeta(ref(), { localLore: [localLore[0], lore("Tower", "other, typed", "b")] }),
-                    saved: {
-                        localLore: [lore("Castle", "stored, recovered", "a"), lore("Tower", "other, typed", "b")],
-                    },
-                },
-                memo: {
-                    stored: { memos: { a: memo, b: memo } },
-                    left: { merge: { memos: { a: { ...memo, text: "stored, recovered" } } } },
-                    type: async (_page, { memos }) =>
-                        (await import("./chatMemos")).saveChatMemo(ref(), "a", `${memos!.a.text}, typed`),
-                    saved: { memos: { a: { text: "stored, recovered, typed" }, b: memo } },
-                },
-            };
-
             /** Types on once the change is on its way to the server; `release` lets it through. */
             async function typeOn(
                 name: keyof typeof changes,

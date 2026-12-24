@@ -6122,15 +6122,13 @@ export function reconcileCharacterChats(
 // Boot
 
 /**
- * Puts a recovered resend's fields, map entries and lore entries in the mirror. An edit writes such a value whole, so
- * one made on the older value would replace the recovered one. The mirror must hold the revision the resend was made
- * on: on another one, a different writer may have changed the same value.
+ * Puts a recovered resend's fields, map entries and lore entries in `chat`, its chat's fields as stored at `revision`.
+ * An edit writes such a value whole, so one made on the older value would replace the recovered one. Only the revision
+ * the resend was made on fits: on another one, a different writer may have changed the same value.
  */
-function showRecoveredFields(ref: ChatRef) {
-    const key = keyOf(ref.chaId, ref.chatId);
-    const resend = pending.get(key)?.resend;
-    const chat = heldChat(ref) as unknown as Record<string, unknown> | undefined;
-    if (!chat || !resend || resend.baseRevision !== chatRevisions.get(key)) return;
+function showRecoveredFields(key: string, chat: Record<string, unknown>, revision: string | undefined) {
+    const resend = inflight.get(key) ?? pending.get(key)?.resend;
+    if (resend?.recoveredAt === undefined || resend.baseRevision !== revision) return;
     for (const op of resend.ops) {
         if (op.op === "patchLore") {
             const { field, order, set = {} } = op;
@@ -6151,14 +6149,14 @@ function showRecoveredFields(ref: ChatRef) {
                 const kept = isPlainRecord(stored) ? Object.entries(stored).filter(([id]) => !dropped.has(id)) : [];
                 chat[field] = Object.fromEntries([...kept, ...Object.entries(clone(added ?? {}))]);
             }
-        } else continue;
-        changed(key);
+        }
     }
 }
 
 /**
- * Installs classified boot intent under its original identity. Of a resend the mirror shows the chat's fields at once
- * (`showRecoveredFields`), and its message edits with the read after its acknowledgement.
+ * Installs classified boot intent under its original identity. Of a resend a held chat or the chat list shows the
+ * fields at once, and a chat loaded before its acknowledgement with that read (`showRecoveredFields`). Its message
+ * edits appear with the read after the acknowledgement.
  * Even pending batches may already have reached the server, so they become isolated in-doubt
  * resends with their original id/base and retry identity. src/ts/storage/journalRecovery.ts drafts
  * dependent pending work first. Creates install their original snapshot/id; deletes remove the
@@ -6216,7 +6214,15 @@ export function installRecoveredChat(
             ? { resend: null, recoveredAt: createdAt }
             : { resend: { ...copy, seq, inDoubt: true, recoveredAt: createdAt } }),
     });
-    showRecoveredFields(ref);
+    if (!create && !deleting) {
+        // The list shows an unloaded chat's fields from its summary.
+        const { chats, summaries } = holdingOf(ref.chaId);
+        const id = slot(ref.chatId);
+        const fields = (chats[id] ?? { ...summaries[id] }) as unknown as Record<string, unknown>;
+        showRecoveredFields(key, fields, chatRevisions.get(key));
+        if (!chats[id]) summaries[id] = metaOf(fields);
+        changed(key);
+    }
     syncSelection(ref.chaId);
     notifyWork();
 }
@@ -9903,7 +9909,8 @@ async function readUnloaded(chaId: string, ids: readonly string[], lifetime: str
  * with a deletion pending here); "gone" (removed: the server no longer has it); "retry" (the read is
  * older than the held revision or than an acknowledgement of this client's edit, or an overtaken
  * deletion). A chat with local work keeps its list fields: an unloaded chat's summary is the local
- * truth of those fields, laid over the read. Its work keeps the held base revision so the server
+ * truth of those fields, laid over the read. A recovered resend's fields are laid over it as well
+ * (`showRecoveredFields`). Its work keeps the held base revision so the server
  * can still reject edits from before a checkpoint restore. Feed locks take the read's stamped
  * snapshot independently of that held base, using the same ordering fence as a loaded chat.
  */
@@ -9948,6 +9955,9 @@ function installRead(
     if (busy) {
         const summary = holding.summaries[slot(id)] ?? metaOf({});
         const fields = chat as unknown as Record<string, unknown>;
+        // Before the list fields, which can be newer. A map the window leaves out must not be held in part.
+        showRecoveredFields(key, fields, server.revision);
+        for (const field of window?.omittedMeta ?? []) delete fields[field];
         for (const field of Object.keys(SUMMARY_FIELD_TYPES)) {
             const value = (summary as Record<string, unknown>)[field];
             if (value === undefined) {
@@ -10090,8 +10100,10 @@ export async function ensureChatMetaLoaded(ref: ChatRef, fields: readonly ("memo
                 }
                 continue;
             }
+            const stored: Record<string, unknown> = { ...answer.metaFields?.set };
+            showRecoveredFields(keyOf(ref.chaId, ref.chatId), stored, revision);
             for (const field of missing) {
-                const value = answer.metaFields?.set[field];
+                const value = stored[field];
                 if (value === undefined) delete chat[field];
                 else Object.assign(chat, { [field]: value });
             }

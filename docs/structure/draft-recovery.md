@@ -181,9 +181,9 @@
 - Resends preserve original ops, base and id for `retry: true`. Newer pending work must move to a draft first. A pending
   `selectCandidate` also goes to a draft even on an unchanged chat. Apply reports this click as skipped and leaves the
   current selection alone.
-- An installed resend puts its fields, map entries and lore entries in a chat held at its base revision
-  (`showRecoveredFields`), so an edit typed before it is saved starts from them. Its message edits, list ids and memo
-  pins appear with the read after the acknowledgement.
+- An installed resend puts its fields, map entries and lore entries in the chat's summary and in a chat that is held or
+  loaded at its base revision before the acknowledgement (`showRecoveredFields`), so an edit typed meanwhile starts from
+  them. Its message edits, list ids and memo pins appear with the read after the acknowledgement.
 - A legacy journaled hard delete can still reach `installRecoveredChat`, together with its character's order. Once boot
   is over, both become drafts instead. The batch route refuses a fresh hard delete with `useTrash` for a retained chat.
   Readback captures abandoned work and restores the chat's server position. See
