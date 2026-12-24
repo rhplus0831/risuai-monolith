@@ -588,6 +588,30 @@ it.each([
     },
 );
 
+it.each(["input[type=text]", "textarea"])(
+    "saves the text typed into %s when a press outside closes the settings",
+    (field) => {
+        fixture.definitionsText = "mood=Mood=text\nscene=Scene=textarea";
+        fixture.chat.oocToggles = { mood: "calm", scene: "calm" };
+        render();
+        settingsButton()!.click();
+        flushSync();
+        const input = element<HTMLInputElement | HTMLTextAreaElement>(`#ooc-toggle-settings ${field}`);
+        // A browser reports the change when the field loses focus, but Safari and Firefox not when it is removed.
+        input.addEventListener("blur", () => input.dispatchEvent(new Event("change", { bubbles: true })));
+        input.focus();
+        input.value = "stormy";
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        flushSync();
+        expect(document.querySelector("#ooc-toggle-settings")).toBeNull();
+        expect(fixture.chat.oocToggles).toEqual({
+            mood: "calm",
+            scene: "calm",
+            [field === "textarea" ? "scene" : "mood"]: "stormy",
+        });
+    },
+);
+
 it("hides toggle settings and suggestions for group chats", () => {
     installPanelDatabase("group");
     fixture.definitionsText = "ooc=OOC mode";

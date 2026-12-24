@@ -214,6 +214,9 @@
 
     function closeSettingsOutside(event: PointerEvent) {
         if (settingsOpen && event.target instanceof Node && !settingsContainer?.contains(event.target)) {
+            // A field saves its text when it is left. Safari and Firefox report no change for one that is removed.
+            const field = document.activeElement;
+            if (field instanceof HTMLElement && settingsPopover?.contains(field)) field.blur();
             settingsFor = null;
         }
     }
