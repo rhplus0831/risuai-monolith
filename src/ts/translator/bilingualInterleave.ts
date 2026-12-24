@@ -1,3 +1,4 @@
+import { reasoningSpans } from "../../../shared/translation/pipeline.ts";
 import { insertSentenceParagraphBreaks } from "../parser/sentenceBreaks";
 
 /**
@@ -32,6 +33,7 @@ export interface BilingualInterleaveOptions {
 interface BilingualUnit {
     content: string;
     blank: boolean;
+    reasoning?: boolean;
 }
 
 function tableColumns(header: string, delimiter: string | undefined): number {
@@ -56,6 +58,13 @@ function openingFence(line: string): string | undefined {
     return marker;
 }
 
+/** The fence still open after `line`, given the one open before it. */
+function fenceAfter(line: string, fence: string | undefined): string | undefined {
+    if (!fence) return openingFence(line);
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+    return close?.startsWith(fence) ? undefined : fence;
+}
+
 function isTableRow(line: string, columns: number): boolean {
     // A one-column row can omit both outer pipes. Keep plain prose after wider tables pairable.
     if (columns > 1 && !line.includes("|")) return false;
@@ -77,15 +86,11 @@ function readBlock(lines: string[], start: number): { content: string; end: numb
         // A literal closing tag in fenced code must not end the surrounding disclosure.
         do {
             const line = lines[end++];
-            if (fence) {
-                const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-                if (close?.startsWith(fence)) fence = undefined;
-            } else {
-                fence = openingFence(line);
-                if (fence) continue;
-                for (const tag of line.matchAll(/<(\/?)details(?=[\s>])/gi)) {
-                    details = tag[1] ? Math.max(0, details - 1) : details + 1;
-                }
+            const fenced = fence;
+            fence = fenceAfter(line, fence);
+            if (fenced || fence) continue;
+            for (const tag of line.matchAll(/<(\/?)details(?=[\s>])/gi)) {
+                details = tag[1] ? Math.max(0, details - 1) : details + 1;
             }
         } while (end < lines.length && (fence || details));
     } else {
@@ -120,6 +125,33 @@ function splitBilingualUnits(text: string, sentencesPerParagraph?: number): Bili
     }
     appendProse(lines.length);
     return units;
+}
+
+/**
+ * The units of `text` with its reasoning as units of its own, each in one piece and apart from text on the same
+ * line. A tag in fenced code is a literal.
+ */
+function splitAroundReasoning(text: string, sentencesPerParagraph?: number): BilingualUnit[] {
+    text = text.replace(/\r\n?/g, "\n");
+    const parts: BilingualUnit[][] = [];
+    let from = 0;
+    let read = 0;
+    let fence: string | undefined;
+    for (const { start, end } of reasoningSpans(text)) {
+        for (const line of text.slice(read, start).split("\n")) fence = fenceAfter(line, fence);
+        read = start;
+        if (fence) continue;
+        // The line breaks beside a block end its own lines.
+        if (start > from) {
+            parts.push(splitBilingualUnits(text.slice(from, start).replace(/\n$/, ""), sentencesPerParagraph));
+        }
+        parts.push([{ content: text.slice(start, end), blank: false, reasoning: true }]);
+        read = from = text[end] === "\n" ? end + 1 : end;
+    }
+    if (from < text.length || !parts.length) {
+        parts.push(splitBilingualUnits(text.slice(from), sentencesPerParagraph));
+    }
+    return parts.flat();
 }
 
 function wrappedUnit(content: string, classes: readonly string[]): string {
@@ -217,7 +249,9 @@ export function pruneEmptyBilingualPairsIn(root: ParentNode): void {
 /**
  * Pair non-blank source and translation units by position. Keep the source's blank lines
  * between pairs and append leftover translation units in their own pairs. Fences, tables and
- * disclosures stay intact. Sentence breaks apply only to prose outside those blocks.
+ * disclosures stay intact. Sentence breaks apply only to prose outside those blocks. The source's
+ * reasoning stays in one piece and takes no translation: the translator either leaves it out or keeps
+ * it untranslated, and then it is shown once.
  * `emphasize: "original"` shows the source as it is and the translation muted; `"translation"` the
  * translation first and the source muted.
  */
@@ -228,13 +262,16 @@ export function bilingualInterleave(
 ): string {
     const emphasize = options.emphasize ?? "original";
     const count = options.sentenceBreaks?.sentencesPerParagraph;
-    const originalUnits = splitBilingualUnits(originalText, count);
-    const translatedUnits = splitBilingualUnits(translatedText, count).filter((unit) => !unit.blank);
+    const originalUnits = splitAroundReasoning(originalText, count);
+    let shownReasoning = originalUnits.filter((unit) => unit.reasoning).length;
+    const translatedUnits = splitAroundReasoning(translatedText, count).filter(
+        (unit) => !unit.blank && !(unit.reasoning && shownReasoning-- > 0),
+    );
     const composite: string[] = [];
     let translatedIndex = 0;
 
     for (const original of originalUnits) {
-        if (original.blank) {
+        if (original.blank || original.reasoning) {
             composite.push(original.content);
             continue;
         }

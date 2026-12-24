@@ -248,7 +248,7 @@ export function stripTranslatorReasoning(text: string): string {
  * tags paired as the message row pairs them (`parseThoughtsAndTools` in `src/ts/parser/parser.svelte.ts`), and
  * the tag alone where a block is never closed, so the text after it is still translated.
  */
-function reasoningSpans(text: string): { start: number; end: number }[] {
+export function reasoningSpans(text: string): { start: number; end: number }[] {
     const opened: { start: number; end: number }[] = [];
     const blocks: { start: number; end: number }[] = [];
     for (const match of text.matchAll(REASONING_TAG_PATTERN)) {

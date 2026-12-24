@@ -303,8 +303,9 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
    source after the row's display CBS pre-pass (`displaya`), plus the chat's emphasis and pairing, to `ChatBody`.
 2. `src/lib/ChatScreens/ChatBody.svelte` applies `edittrans` to the translation, calls `bilingualInterleave` (sentence
    grouping via `src/ts/parser/sentenceBreaks.ts`), then renders through the display path. Tables, fenced code and
-   `<details>` blocks each form a single unit. The display copy closes unfinished fences and disclosures before
-   inserting the pair wrappers. Display scripts see those wrappers.
+   `<details>` blocks each form a single unit. The source's reasoning blocks are shown once, unpaired, whether or not
+   the translation keeps them. The display copy closes unfinished fences and disclosures before inserting the pair
+   wrappers. Display scripts see those wrappers.
 3. `ChatBody` prunes through `pruneEmptyBilingualPairs` after string sanitization, or through
    `pruneEmptyBilingualPairsIn` during [style sharing](cbs-rendering/display.md#shared-styles), before the styles are
    taken out.

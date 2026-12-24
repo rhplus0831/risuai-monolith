@@ -187,6 +187,39 @@ describe("bilingualInterleave", () => {
         );
     });
 
+    it("keeps reasoning in one piece, shown once, and pairs each reply line with its own translation", () => {
+        const reasoning = "<Thoughts>\nplan\n\nmore plan\n</Thoughts>";
+        const source = `${reasoning}\n\nHello\nBye`;
+        const shown = [
+            reasoning,
+            "",
+            pair("Hello", translated("안녕하세요", true)),
+            pair("Bye", translated("안녕히 가세요", true)),
+        ].join("\n");
+        expect(bilingualInterleave(source, "안녕하세요\n안녕히 가세요")).toBe(shown);
+        // The translator can also keep the source's reasoning, untranslated.
+        expect(bilingualInterleave(source, `${reasoning}\n\n안녕하세요\n안녕히 가세요`)).toBe(shown);
+    });
+
+    it("pairs the text that shares a line with reasoning, and shows reasoning only the translation has", () => {
+        expect(
+            bilingualInterleave("One. Two.\r\n<think>\r\na. b.\r\n</think>Three.", "하나. 둘.\n셋.", {
+                sentenceBreaks: { sentencesPerParagraph: 1 },
+            }),
+        ).toBe(
+            [
+                pair("One.", translated("하나.", true)),
+                "",
+                pair("Two.", translated("둘.", true)),
+                "<think>\na. b.\n</think>",
+                pair("Three.", translated("셋.", true)),
+            ].join("\n"),
+        );
+        expect(bilingualInterleave("One", "하나\n<think>메모</think>")).toBe(
+            [pair("One", translated("하나", true)), pair(translated("<think>메모</think>", true))].join("\n"),
+        );
+    });
+
     it("uses the opening fence's marker and length, including a missing closing fence", () => {
         const source = "````\n```\ntext\n`````";
         const translation = "~~~example\n```\nOne. Two.";
@@ -195,6 +228,13 @@ describe("bilingualInterleave", () => {
                 sentenceBreaks: { sentencesPerParagraph: 1 },
             }),
         ).toBe(pair(source, translated(translation + "\n~~~", true)));
+    });
+
+    it("leaves a reasoning tag in fenced code alone", () => {
+        const fence = "```xml\n<Thoughts>\nplan\n</Thoughts>\n```";
+        expect(bilingualInterleave(`${fence}\nNext`, `${fence}\n다음`)).toBe(
+            [pair(fence, translated(fence, true)), pair("Next", translated("다음", true))].join("\n"),
+        );
     });
 
     it("treats fenced code blocks as indivisible units on either side", () => {

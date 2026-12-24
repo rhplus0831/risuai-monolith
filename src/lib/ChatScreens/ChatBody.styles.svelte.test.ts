@@ -439,6 +439,26 @@ describe("ChatBody stored bilingual Markdown", () => {
         expect(disclosures[1].textContent).toContain("본문");
     });
 
+    it("keeps the reply's reasoning folded above the pairs", async () => {
+        const { target } = await finishedBody("안녕\n잘 가", {
+            storedPath: true,
+            storedTranslationShown: true,
+            bilingual: { source: "<Thoughts>\nfirst plan\n\nsecond plan\n</Thoughts>\n\nHello\nBye", options: {} },
+        });
+        const disclosures = target.querySelectorAll("details");
+        expect(disclosures).toHaveLength(1);
+        expect(disclosures[0].textContent).toContain("first plan");
+        expect(disclosures[0].textContent).toContain("second plan");
+        expect(
+            [...target.querySelectorAll(".x-risu-bilingual-pair")].map((pair) =>
+                pair.textContent?.trim().split(/\s*\n\s*/),
+            ),
+        ).toEqual([
+            ["Hello", "안녕"],
+            ["Bye", "잘 가"],
+        ]);
+    });
+
     it("closes a trailing fence before inserting the translated side", async () => {
         const { target } = await finishedBody("번역", {
             storedPath: true,
