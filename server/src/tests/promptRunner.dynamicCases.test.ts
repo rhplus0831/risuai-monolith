@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Fixed sequences for the dynamic section test device. The acceptance set shows that the device sees what is known
-// of the base commit: the known defects (`KNOWN_DEFECTS` in `shrink.ts`), each reported under its rule, and five
+// of the product: the known defects (`KNOWN_DEFECTS` in `shrink.ts`), each reported under its rule, and five
 // behaviors it has to accept. The first group describes defects, so they fail once those are fixed: the set runs only when asked for.
 //   DYNAMIC_ACCEPTANCE=1 pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicCases.test.ts
 import { describe, expect, it } from "vitest";
@@ -75,7 +75,7 @@ function only({ trace, judgement }: Run, kind: RequestKind) {
     return { text: JSON.stringify(found[0].entries), expectation, classed };
 }
 
-describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("acceptance on the base commit", () => {
+describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, allowed behaviors accepted", () => {
     describe("reports", () => {
         const MEMORY = { ...WARMED, pages: [PAGE] };
         const GOAL: RecordSeed = {
@@ -135,7 +135,7 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("acceptance on the base c
         });
     });
 
-    // Defects this audit confirmed at the base commit. Each case names the product line behind it.
+    // Confirmed product defects. Each case names the product line behind it.
     describe("reports what the sections keep", () => {
         const verdicts = (run: Run) => failed(run).map(({ check, rule, kind, item }) => [check, rule, kind, item]);
         /** The sweep takes every one of the verdicts for a known defect, and names which. */

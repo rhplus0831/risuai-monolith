@@ -1,7 +1,8 @@
 // @vitest-environment node
-// Fixed cases of the second hunt for requests other than an ordinary send. All of them pass on the unmutated product.
-// Each drives a state that seeds reach seldom or never.
-//   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsR2Requests.test.ts
+// Fixed cases for requests that follow an earlier one: a Continue, a reroll, a tool follow-up, a question about a
+// past span, a preview, and a send on another connection. All of them pass on the unchanged product. Each drives a
+// state that seeds reach seldom or never.
+//   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsFollowUps.test.ts
 import { describe, expect, it, vi } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";
@@ -49,7 +50,7 @@ const failed = ({ judgement }: Run) =>
         });
 const of = ({ trace }: Run, kind: RequestKind) => trace.requests.filter((record) => record.kind === kind);
 
-describe("second hunt: requests other than an ordinary send", () => {
+describe("requests that follow an earlier one", () => {
     it("another main connection starts its own section while the auxiliary one stays (R-01)", async () => {
         const start = world({ auxiliaryStays: true });
         const run = await play(start, [send("L1"), send("L2"), { type: "connection", to: "B" }, send("L2")]);

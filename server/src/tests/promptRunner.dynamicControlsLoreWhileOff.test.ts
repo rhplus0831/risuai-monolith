@@ -1,7 +1,7 @@
 // @vitest-environment node
-// Fixed sequences for the lore items of the dynamic section that the second round of mutations found the generated ones
-// to miss: a kept entry rendered anew (its injected text, its share of the lore budget), what a preview's scan reads,
-// an injecting entry with rules of its own, and an entry sent at a position.
+// Fixed sequences for the lore items of the dynamic section that generated sequences reach seldom or never while an
+// entry is off: a kept entry rendered anew (its injected text, its share of the lore budget), what a preview's scan
+// reads, an injecting entry with rules of its own, and an entry sent at a position.
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";

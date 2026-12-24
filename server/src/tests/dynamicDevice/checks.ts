@@ -708,7 +708,7 @@ export const DECIDING_RULES: Record<ActionType, RuleId | null> = {
     dropUndo: "M-04",
 };
 
-/** The counts rule of R2, over one or many judged traces: action types a rule decides that never got a verdict. */
+/** Action types a rule decides that never got a verdict, over one or many judged traces. */
 export function undecidedTypes(counts: ClassCounts, exercised: Iterable<ActionType>): ActionType[] {
     return [...new Set(exercised)].filter((type) => {
         const rows = counts.filter((row) => row.type === type);

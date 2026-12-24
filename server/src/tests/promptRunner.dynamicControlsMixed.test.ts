@@ -1,8 +1,8 @@
 // @vitest-environment node
-// Fixed cases of version 3 of the dynamic section test device: planted defects that only one or two generated
-// sequences in several hundred notice, and situations the reference model learned with this version. All pass on the
-// unchanged product. One character is one token.
-//   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsV3.test.ts
+// Fixed cases of the dynamic section test device across its areas: situations that only one or two generated
+// sequences in several hundred reach (the name of a rebuild, an entry sent at a position, injected text, a question's
+// own exchanges, a goal the memory writer drops). All pass on the unchanged product. One character is one token.
+//   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsMixed.test.ts
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";

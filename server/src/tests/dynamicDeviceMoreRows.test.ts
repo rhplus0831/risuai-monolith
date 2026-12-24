@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Wrong inputs for what the second round of validation showed the judge to miss, each beside a correct one that
-// differs in as little as possible. The builders are those of the other two tables.
+// Wrong inputs for checks the other two tables do not hold, each beside a correct one that differs in as little as
+// possible. The builders are those of the other two tables.
 import { describe, expect, it } from "vitest";
 import { KNOWN_DEFECTS, runCase, type Run } from "./dynamicDevice/shrink.ts";
 import { judge } from "./dynamicDevice/judge.ts";

@@ -1,7 +1,8 @@
 // @vitest-environment node
-// Fixed cases of the second round of mutation hunting, for the planning and accounting of the dynamic section. Each
-// drives a situation that generated sequences draw seldom or never. One character is one token.
-//   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsR2Planning.test.ts
+// Fixed cases for what the planning of the dynamic section reuses: a removed entry's name, a section with nothing to
+// leave out, and a section at the lore budget's limit. Each drives a situation that generated sequences draw seldom or
+// never. One character is one token.
+//   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsPlanningReuse.test.ts
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { type Run } from "./dynamicDevice/shrink.ts";
@@ -68,7 +69,7 @@ describe("changed text in front of a section with nothing to leave out (R-09)", 
     it("reports the section as reused, not as composed anew", async () => {
         const always = lore("L3", "Mk0003x", "", { activation: "always" });
         const run = await play(world(L1, always), send("L1"), edit("L3", "Mk0013x"), send("L1"));
-        // Soft, so that a mutation shows both what the judge says and what the report says.
+        // Soft, so that a broken product shows both what the judge says and what the report says.
         expect.soft(failed(run), "the judge").toEqual([]);
         expect.soft(lastReport(run), "the report").toEqual({ action: "reuse", reason: undefined });
     });

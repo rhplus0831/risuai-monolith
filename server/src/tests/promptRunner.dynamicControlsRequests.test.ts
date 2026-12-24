@@ -1,7 +1,7 @@
 // @vitest-environment node
-// Fixed control cases for requests other than an ordinary send. All of them pass on the base commit: each holds a
-// state that a planted defect of the runner or of the cache warmer turns into a failing verdict, and that seeds
-// reach seldom or never (a refused send, a wait long enough for every warm call).
+// Fixed control cases for requests other than an ordinary send. All of them pass on the unchanged product: each holds
+// a state that a planted defect of the runner or of the cache warmer turns into a failing verdict, and that seeds reach
+// seldom or never (a refused send, a wait long enough for every warm call).
 //   pnpm --silent test:agent --force --no-rerun server/src/tests/promptRunner.dynamicControlsRequests.test.ts
 import { describe, expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.

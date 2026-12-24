@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Fixed control cases of the dynamic section test device for Structured Memory's items, from the second round of
-// planted defects: what the generated sequences do not draw. Each case names the line it is about.
+// Fixed control cases of the dynamic section test device for a person's edits to Structured Memory (reword, delete,
+// write anew, rename): what the generated sequences do not draw. Each case names the line it is about.
 import { expect, it } from "vitest";
 // The generator comes first (through `shrink.ts`): fast-check keeps the timers it finds when it loads.
 import { executeWith, type Run } from "./dynamicDevice/shrink.ts";

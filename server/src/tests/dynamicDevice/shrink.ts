@@ -25,7 +25,7 @@ export const sameSignature = (a: Signature, b: Signature) =>
     a.check === b.check && a.rule === b.rule && a.kind === b.kind;
 
 /**
- * A defect the base commit is known to have. A verdict it explains is counted, not followed. `item` and `causes`
+ * A defect the product is known to have. A verdict it explains is counted, not followed. `item` and `causes`
  * narrow it, because a signature alone would also hide a new defect of the same rule.
  */
 export type KnownDefect = {
