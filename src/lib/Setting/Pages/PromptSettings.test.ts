@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { flushSync, mount, unmount } from "svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { typeWithPendingChange } from "src/lib/UI/tests/pendingChange";
+import { alertConfirm } from "src/ts/alert";
 import { installBootRecords } from "src/ts/bootstrap";
 import { RISU_PROMPT_DRAG_TYPE } from "src/ts/dragTypes";
 import * as prompt from "src/ts/process/prompt";
@@ -19,7 +20,7 @@ import {
     stopResourceSync,
 } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selectPreset } from "src/ts/storage/selection.svelte";
-import { activeMainProfile, activePreset, editedPreset } from "src/ts/storage/settingsViews.svelte";
+import { activeMainProfile, activePreset, editedPreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import type { botPreset } from "../../../../shared/database.ts";
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("src/ts/storage
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
 );
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 let component: ReturnType<typeof mount> | undefined;
 let target: HTMLDivElement | undefined;
@@ -53,7 +55,7 @@ const promptHandles = (page: HTMLElement) => [
     ...page.querySelectorAll<HTMLElement>('[draggable="true"][style*="cursor"]'),
 ];
 
-it("expands and collapses every prompt editor and disables controls at the limits", () => {
+it("expands and collapses every prompt editor and disables controls at the limits", async () => {
     vi.useFakeTimers();
     installFlatDatabase({ characters: [], promptTemplate: [] });
     const page = render();
@@ -85,7 +87,9 @@ it("expands and collapses every prompt editor and disables controls at the limit
     expand.click();
     flushSync();
     for (const handle of promptHandles(page).reverse()) {
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
         handle.querySelector("button")!.click();
+        await tick();
         flushSync();
     }
     expect(promptHandles(page)).toHaveLength(0);
@@ -99,6 +103,98 @@ it("expands and collapses every prompt editor and disables controls at the limit
     editedPreset.promptTemplate = [];
     flushSync();
     expect(disabled()).toEqual([true, true]);
+});
+
+describe("the X of a block", () => {
+    const plain = (text: string): PromptItem => ({ type: "plain", type2: "normal", role: "system", text });
+    const texts = () => editedPreset.promptTemplate!.map((item) => (item.type === "plain" ? item.text : item.type));
+
+    /** Presses X on the first block; the returned function answers its question. */
+    function pressRemove(page: HTMLElement) {
+        let answer!: (confirmed: boolean) => void;
+        vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        promptHandles(page)[0].querySelector("button")!.click();
+        flushSync();
+        return async (confirmed: boolean) => {
+            answer(confirmed);
+            await tick();
+            flushSync();
+        };
+    }
+
+    it.each<{ holds: string; item: PromptItem; name: string }>([
+        { holds: "a text", item: plain("Main rules"), name: language.formating.plain },
+        {
+            holds: "a name",
+            item: { type: "chat", rangeStart: -1000, rangeEnd: "end", name: "History" },
+            name: "History",
+        },
+        {
+            holds: "a default text",
+            item: { type: "authornote", defaultText: "Stay in the scene" },
+            name: language.formating.authorNote,
+        },
+        {
+            holds: "a format of its own",
+            item: { type: "persona", innerFormat: "<user>{{slot}}</user>" },
+            name: language.formating.personaPrompt,
+        },
+    ])("asks when the block holds $holds", async ({ item, name }) => {
+        installFlatDatabase({ characters: [], promptTemplate: [item, plain("Last")] });
+        const page = render();
+        const answer = pressRemove(page);
+        expect(editedPreset.promptTemplate).toEqual([item, plain("Last")]);
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.removeConfirm + name);
+        await answer(false);
+        expect(editedPreset.promptTemplate).toEqual([item, plain("Last")]);
+        await pressRemove(page)(true);
+        expect(editedPreset.promptTemplate).toEqual([plain("Last")]);
+    });
+
+    it("removes blocks without any text at once", () => {
+        installFlatDatabase({
+            characters: [],
+            promptTemplate: [
+                plain(""),
+                { type: "persona", innerFormat: "{{slot}}", role2: "system" },
+                { type: "cache", name: "", depth: 1, role: "all" },
+                { type: "dynamic" },
+            ],
+        });
+        const page = render();
+        for (const left of [3, 2, 1, 0]) {
+            promptHandles(page)[0].querySelector("button")!.click();
+            flushSync();
+            expect(editedPreset.promptTemplate).toHaveLength(left);
+        }
+        expect(alertConfirm).not.toHaveBeenCalled();
+    });
+
+    it.each<{ change: string; next: (rows: PromptItem[]) => PromptItem[]; left: string[] }>([
+        { change: "moved the block", next: (rows) => [rows[1], rows[0]], left: ["Second"] },
+        { change: "removed the block", next: (rows) => [rows[1]], left: ["Second"] },
+    ])("removes only the block it asked about after a change elsewhere $change", async ({ next, left }) => {
+        installFlatDatabase({ characters: [], promptTemplate: [plain("First"), plain("Second")] });
+        const answer = pressRemove(render());
+        editedPreset.promptTemplate = next(editedPreset.promptTemplate!);
+        flushSync();
+        await answer(true);
+        expect(texts()).toEqual(left);
+    });
+
+    it("leaves another preset alone that is edited by the time of the answer", async () => {
+        installFlatDatabase({
+            characters: [],
+            botPresets: ["a", "b"].map((id) => ({ id, name: id, promptTemplate: [plain(id)] })),
+        });
+        selectPreset("a");
+        const answer = pressRemove(render());
+        selectPreset("b");
+        flushSync();
+        expect(texts()).toEqual(["b"]);
+        await answer(true);
+        expect(settings.presets.map((preset) => preset.promptTemplate?.length)).toEqual([1, 1]);
+    });
 });
 
 it("adds a prompt of the selected type with defaults and opens its editor", () => {

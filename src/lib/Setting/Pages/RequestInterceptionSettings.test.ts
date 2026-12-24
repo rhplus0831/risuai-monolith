@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>() }));
@@ -15,6 +15,7 @@ vi.mock("src/ts/process/modules", async (original) => ({
 }));
 
 import { changeLanguage, language } from "src/lang";
+import { alertConfirm } from "src/ts/alert";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import PopupEditor from "src/lib/Others/PopupEditor.svelte";
 import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
@@ -280,7 +281,7 @@ describe("RequestInterceptionSettings", () => {
         }
     });
 
-    it("writes reordered and removed rules without losing their prompts", () => {
+    it("writes reordered and removed rules without losing their prompts", async () => {
         render();
         const ids = () =>
             [...target.querySelectorAll("[data-request-interception]")].map((row) =>
@@ -292,9 +293,44 @@ describe("RequestInterceptionSettings", () => {
         rowAction("first", "arrow-up");
         assertStored([first(), second()]);
         expect(ids()).toEqual(["first", "second"]);
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
         rowAction("second", "x");
+        await tick();
+        flushSync();
         assertStored([first()]);
         expect(ids()).toEqual(["first"]);
+    });
+
+    it.each([
+        { answer: false, expected: [second(), first()] },
+        { answer: true, expected: [first()] },
+    ])("asks before X removes a rule and finds it again after a reorder (answer: $answer)", async (row) => {
+        render();
+        let answer!: (confirmed: boolean) => void;
+        vi.mocked(alertConfirm).mockReset();
+        vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        rowAction("second", "x");
+        assertStored([first(), second()]);
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.removeConfirm + "Second rule");
+        applyRaw("providers", { requestInterceptions: [second(), first()] });
+        flushSync();
+        answer(row.answer);
+        await tick();
+        flushSync();
+        assertStored(row.expected);
+    });
+
+    it("leaves the other rules when the rule X asked about was removed elsewhere", async () => {
+        render();
+        let answer!: (confirmed: boolean) => void;
+        vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        rowAction("first", "x");
+        applyRaw("providers", { requestInterceptions: [second()] });
+        flushSync();
+        answer(true);
+        await tick();
+        flushSync();
+        assertStored([second()]);
     });
 
     it("keeps the remaining rules when the server removes the dragged rule", () => {

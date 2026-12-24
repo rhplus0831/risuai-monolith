@@ -1,5 +1,6 @@
 <script lang="ts">
     import { settings, editedPreset } from "src/ts/storage/settingsViews.svelte";
+    import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import { ArrowLeft, PlusIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
@@ -84,6 +85,29 @@
         const value = [...templateItems(), { ...itemDefaults[newItemType] }];
         editedPreset.promptTemplate = value;
         openedItemIndices = new Set([...openedItemIndices, value.length - 1]);
+    }
+
+    /** Removes the block with this identity, wherever it is now; nothing when it or its preset is gone. */
+    function removeItem(row: symbol) {
+        let templates = editedPreset.promptTemplate;
+        const removedIndex = templateItems().findIndex((item) => recordValueIdentity(item) === row);
+        if (removedIndex === -1) return;
+        templates.splice(removedIndex, 1);
+        editedPreset.promptTemplate = templates;
+
+        const newOpenedIndices = new Set<number>();
+        openedItemIndices.forEach((index) => {
+            if (index === removedIndex) {
+                return;
+            } else if (index > removedIndex) {
+                newOpenedIndices.add(index - 1);
+            } else {
+                newOpenedIndices.add(index);
+            }
+        });
+        openedItemIndices = newOpenedIndices;
+
+        clearDrag();
     }
 
     function clearDrag() {
@@ -297,25 +321,7 @@
                 currentIndex={originalIndex}
                 onDragStart={() => (draggedPresetId = editedPreset.id)}
                 onDrop={handlePromptDrop}
-                onRemove={() => {
-                    let templates = editedPreset.promptTemplate;
-                    templates.splice(originalIndex, 1);
-                    editedPreset.promptTemplate = templates;
-
-                    const newOpenedIndices = new Set<number>();
-                    openedItemIndices.forEach((index) => {
-                        if (index === originalIndex) {
-                            return;
-                        } else if (index > originalIndex) {
-                            newOpenedIndices.add(index - 1);
-                        } else {
-                            newOpenedIndices.add(index);
-                        }
-                    });
-                    openedItemIndices = newOpenedIndices;
-
-                    clearDrag();
-                }}
+                onRemove={removeItem}
                 moveDown={() => {
                     if (originalIndex === editedPreset.promptTemplate.length - 1) {
                         return;

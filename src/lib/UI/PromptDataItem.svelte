@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { Snippet } from "svelte";
+    import { alertConfirm } from "src/ts/alert";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import type { PromptItem, PromptItemChat, PromptRole, PromptSettings, PromptType } from "src/ts/process/prompt";
     import OptionInput from "./GUI/OptionInput.svelte";
@@ -39,7 +40,8 @@
 
     interface Props {
         promptItem: PromptItem;
-        onRemove?: () => void;
+        /** Gets the row's `recordValueIdentity` as X was pressed: the list can change during the question. */
+        onRemove?: (row: symbol) => void;
         moveUp?: () => void;
         moveDown?: () => void;
         onDragStart?: () => void;
@@ -220,6 +222,23 @@
         return "";
     }
 
+    /** Whether the item holds something typed, also in a field its current type does not show. */
+    function holdsText(item: PromptItem): boolean {
+        const typed = item as { name?: unknown; text?: unknown; defaultText?: unknown; innerFormat?: unknown };
+        return [
+            typed.name,
+            typed.text,
+            typed.defaultText,
+            typed.innerFormat === "{{slot}}" ? "" : typed.innerFormat,
+        ].some((value) => typeof value === "string" && value.trim() !== "");
+    }
+
+    async function remove() {
+        const row = recordValueIdentity(promptItem);
+        if (holdsText(promptItem) && !(await alertConfirm(language.removeConfirm + getName(promptItem)))) return;
+        onRemove(row);
+    }
+
     const isPromptDrag = (e: DragEvent) => {
         return e.dataTransfer?.types.includes(RISU_PROMPT_DRAG_TYPE) ?? false;
     };
@@ -330,7 +349,7 @@
             <button
                 onclick={(e) => {
                     e.stopPropagation();
-                    onRemove();
+                    void remove();
                 }}><XIcon /></button
             >
             <button
