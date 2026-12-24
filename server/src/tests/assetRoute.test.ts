@@ -582,18 +582,32 @@ describe("missing asset checks", () => {
         );
     });
 
-    it("reports absent, empty, corrupt and non-canonical files missing and recognizes a repaired file", async () => {
+    it("reports absent, emptied, corrupt and non-canonical files missing and recognizes a repaired file", async () => {
         const absent = `assets/${sha256("absent")}.png`;
-        const empty = `assets/${sha256("")}.png`;
+        const emptied = `assets/${sha256("emptied")}.png`;
         const corrupt = `assets/${sha256("repaired")}.png`;
         const custom = "assets/custom.png";
-        await writeOnDisk(empty, "");
+        await writeOnDisk(emptied, "");
         await writeOnDisk(corrupt, "corrupt!");
         await writeOnDisk(custom, "custom");
-        const names = [absent, empty, corrupt, custom, `assets/${sha256("uppercase").toUpperCase()}.png`];
+        const names = [absent, emptied, corrupt, custom, `assets/${sha256("uppercase").toUpperCase()}.png`];
         expect(await (await missing(names)).json()).toEqual({ missing: names });
         await write(corrupt, "repaired");
         expect(await (await missing(names)).json()).toEqual({ missing: names.filter((name) => name !== corrupt) });
+    });
+
+    it("recognizes the stored empty asset, but no other bytes under its name", async () => {
+        const stored = `assets/${sha256("")}.png`;
+        const cold = `assets/${sha256("")}.mp4`;
+        const absent = `assets/${sha256("")}.ogg`;
+        const wrong = `assets/${sha256("")}.webp`;
+        await write(stored, "");
+        await writeOnDisk(cold, "");
+        await writeOnDisk(wrong, "not empty");
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const response = await missing([stored, cold, absent, wrong]);
+            expect(await response.json()).toEqual({ missing: [absent, wrong] });
+        }
     });
 
     it("reports a file larger than the 256 MiB read budget missing without reading it", async () => {

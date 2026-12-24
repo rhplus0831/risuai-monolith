@@ -358,6 +358,15 @@ describe("CharX files through the server and real records", () => {
         },
     );
 
+    it("saves nothing for the folder entries of a file zipped again with a tool that stores folders", async () => {
+        const b = await boot();
+        const zip = charx(fixtureCard(), { "assets/": new Uint8Array(0), "assets/background.webp": payload });
+        const id = await b.cards.importCharacterProcess({ name: "local.charx", data: zip });
+        expect(b.saveAsset.mock.calls.map(([data]) => keyOf(data))).toEqual([keyOf(payload)]);
+        expect(b.character(id)).toMatchObject({ additionalAssets: [["Backdrop", keyOf(payload), "webp"]] });
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
     it.each([
         ["with", lowLevelAccessAnswer.with, true],
         ["without", lowLevelAccessAnswer.without, false],

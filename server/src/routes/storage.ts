@@ -1033,8 +1033,9 @@ export function registerStorageRoutes(
     // `checkAuth`) answers `{ missing }`, each name not proven present once, in the order first asked.
     // Only a canonical content name (`contentNameHash`) with a storage location can be present, and
     // only when `assetVerification.verifyFiles` proves its bytes now (four hashes at once and 256 MiB
-    // of reads per request by default): an absent, empty, symlinked, corrupt, changed, or over-budget
-    // file is missing, so the tab uploads it again and the upload repairs it. The app's `privateNoStore`
+    // of reads per request by default): an absent, emptied, symlinked, corrupt, changed, or over-budget
+    // file is missing, so the tab uploads it again and the upload repairs it. The stored empty asset is
+    // present: a card that holds one could otherwise never pass its import check. The app's `privateNoStore`
     // policy covers errors too. Sorted, abortable key locks cover verification and the lease of
     // every present answer. The route stays open during maintenance because it leaves resources
     // unchanged. A client that leaves stops the hashes not yet started.

@@ -162,7 +162,8 @@ export class AssetVerification {
     /**
      * Fresh-stat verification, reserving unknown files' read budgets in input order: the subset of
      * `files` (as absolute paths) whose bytes hash to their `expectedHex` now. A file opens without
-     * following symlinks, and only a non-empty regular file can count. A recorded result, verified or
+     * following symlinks, and only a regular file can count, an empty one only under the name of the
+     * empty asset (under any other name it is a damaged file). A recorded result, verified or
      * mismatched, is reused only against the fresh handle's stat; any other file reserves its size,
      * and one larger than the budget left is not hashed and does not count. At most `concurrency`
      * hashes run at once, each reading at most its reservation. A file whose handle stat or path
@@ -217,7 +218,7 @@ export class AssetVerification {
                     try {
                         handle = await fs.open(file, STORAGE_READ_FLAGS);
                         const stat = await handle.stat({ bigint: true });
-                        if (!stat.isFile() || stat.size === 0n) {
+                        if (!stat.isFile() || (stat.size === 0n && expectedHex !== EMPTY_SHA256)) {
                             continue;
                         }
                         result.openedStat = stat;

@@ -363,7 +363,10 @@ describe("CharX export names its assets as the zip writer wrote them", () => {
                 ["a_", "assets/b.gif", "png"],
             ],
             // A CC asset keeps an empty `ext` (an extra asset's empty ext becomes `png`).
-            ccAssets: [{ type: "background", uri: "assets/c.gif", name: "bare", ext: "" }],
+            ccAssets: [
+                { type: "background", uri: "assets/c.gif", name: "bare", ext: "" },
+                { type: "background", uri: "assets/d.gif", name: "scenes/", ext: "" },
+            ],
         });
         const writer = new app.globalApi.VirtualWriter();
         await app.cards.exportCharacterCard(char, "charx", { spec: "v3", writer });
@@ -372,11 +375,13 @@ describe("CharX export names its assets as the zip writer wrote them", () => {
         const zip = fflate.unzipSync(bytes);
         const card = JSON.parse(new TextDecoder().decode(zip["card.json"]));
         const uriOf = (name: string) => card.data.assets.find((asset: any) => asset.name === name)?.uri;
-        expect(["smile?", "a?", "a_", "bare"].map(uriOf)).toEqual([
+        expect(["smile?", "a?", "a_", "bare", "scenes/"].map(uriOf)).toEqual([
             "embeded://assets/other/image/smile_.gif",
             "embeded://assets/other/image/a_.png",
             "embeded://assets/other/image/a__1.png",
             "embeded://assets/background/other/bare",
+            // A name ending in `/` would be a folder, which importers ignore.
+            "embeded://assets/background/other/scenes",
         ]);
         for (const asset of card.data.assets) {
             if (asset.uri.startsWith("embeded://")) {
@@ -396,12 +401,14 @@ describe("CharX export names its assets as the zip writer wrote them", () => {
                 ["a_", expect.stringMatching(/^asset-\d+$/), "png"],
             ],
         });
-        expect((imported as any).ccAssets).toContainEqual({
-            type: "background",
-            name: "bare",
-            ext: "",
-            uri: expect.stringMatching(/^asset-\d+$/),
-        });
+        for (const name of ["bare", "scenes/"]) {
+            expect((imported as any).ccAssets).toContainEqual({
+                type: "background",
+                name,
+                ext: "",
+                uri: expect.stringMatching(/^asset-\d+$/),
+            });
+        }
     });
 });
 

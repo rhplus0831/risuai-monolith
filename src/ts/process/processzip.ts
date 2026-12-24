@@ -4,7 +4,7 @@ import { asBuffer } from "../util";
 import { alertStore } from "../alert";
 import { AssetSaveQueue } from "../storage/assetQueue";
 // The entry cap both CharX readers share (50MB; the server's is `POST /api/import/charx`).
-import { MAX_CHARX_ENTRY_BYTES as MAX_ASSET_SIZE_BYTES } from "../../../shared/charxImport.ts";
+import { charxEntryKind, MAX_CHARX_ENTRY_BYTES as MAX_ASSET_SIZE_BYTES } from "../../../shared/charxImport.ts";
 
 /**
  * The in-tab CharX zip codec: `CharXImporter` reads one (bytes and streams only; a CharX file goes to the server's
@@ -51,10 +51,10 @@ export async function processZip(dataArray: Uint8Array): Promise<string> {
 
 /**
  * Writes a CharX zip to a stream as it goes (`exportCharacterCard`). `write` sanitizes the member name (characters
- * Windows refuses, reserved device names, trailing dots and spaces), renames a name already written (`name_1.ext`),
- * and returns the name it wrote: an `embeded://` reference is built from that return value. A zip callback error is
- * kept and rethrown by the `write` that caused it or the next `write` or `end`. `writeJpeg` writes the portrait as a
- * JPEG ahead of the zip (a CharX-JPEG).
+ * Windows refuses, reserved device names, trailing dots and spaces, and trailing slashes, as a name ending in `/` is a
+ * folder, which readers ignore), renames a name already written (`name_1.ext`), and returns the name it wrote: an
+ * `embeded://` reference is built from that return value. A zip callback error is kept and rethrown by the `write` that
+ * caused it or the next `write` or `end`. `writeJpeg` writes the portrait as a JPEG ahead of the zip (a CharX-JPEG).
  */
 export class CharXWriter {
     zip: fflate.Zip;
@@ -137,7 +137,7 @@ export class CharXWriter {
 
     #sanitizeZipFilename(filename: string) {
         let sanitized = filename.replace(/[<>:"\\|?*\x00-\x1F]/g, "_");
-        sanitized = sanitized.replace(/[. ]+$/, "");
+        sanitized = sanitized.replace(/[. /]+$/, "");
         const reservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
         if (reservedNames.test(sanitized)) {
             sanitized = "_" + sanitized;
@@ -443,8 +443,8 @@ export class CharXImporter {
             this.cardData = new TextDecoder().decode(assetData);
         } else if (fileName === "module.risum") {
             this.moduleData = assetData;
-        } else if (fileName.endsWith(".json")) {
-            // Ignore other JSON files
+        } else if (charxEntryKind(fileName) === "ignored") {
+            // Ignore other JSON files and folders
         } else {
             // All other files are treated as assets (images, etc.)
             this.#processAssetQueue({

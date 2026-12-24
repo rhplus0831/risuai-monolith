@@ -16,7 +16,8 @@
  *
  * - `card.json`: the card, as UTF-8 text (`TextDecoder`'s defaults);
  * - `module.risum`: the embedded module's bytes (the client reads them with `readModule`);
- * - any other name ending in `.json` (the exporter's `x_meta/*.json`): ignored;
+ * - any other name ending in `.json` (the exporter's `x_meta/*.json`), and a folder (a name ending in
+ *   `/`, which some zip tools store): ignored;
  * - every other entry: an asset, stored under `assets/<SHA-256 hex of its bytes>.png` (the key the
  *   client's `saveAsset` gives it; the extension is never sniffed) and mapped from its entry name.
  *
@@ -441,7 +442,7 @@ export function charxEntryKind(name: string): CharxEntryKind {
     if (name === "module.risum") {
         return "module";
     }
-    return name.endsWith(".json") ? "ignored" : "asset";
+    return name.endsWith(".json") || name.endsWith("/") ? "ignored" : "asset";
 }
 
 /**

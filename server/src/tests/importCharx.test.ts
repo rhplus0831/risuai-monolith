@@ -176,6 +176,18 @@ describe("POST /api/import/charx", () => {
         }
     });
 
+    it("ignores the folder entries of a file zipped again with a tool that stores folders", async () => {
+        const s = await server();
+        const payload = bytes("a clip");
+        const folder = Buffer.alloc(0);
+        const zip = archive({ "assets/": folder, "assets/other/": folder, "assets/other/clip.mp4": payload });
+        const answer = await lines(await post(s, zip));
+
+        expect(answer.at(-2)).toEqual({ done: 1, total: 1 });
+        expect(answer.at(-1)).toEqual({ ...emptyResult, assets: { "assets/other/clip.mp4": keyOf(payload) } });
+        expect(assetFiles(s)).toEqual([path.basename(keyOf(payload))]);
+    });
+
     it("returns a streaming ZIP member named __proto__ as an own asset key", async () => {
         const s = await server();
         const payload = bytes("prototype-named ZIP member");
