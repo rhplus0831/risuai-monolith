@@ -61,8 +61,8 @@ See [embeddings](embeddings.md) for vector caches and local Transformers.js mode
 - Selecting another chat ends a bulk re-summary. Its request is aborted and its spinner, result and failure alert go.
 - `HypaV3Modal.svelte` still offers `HypaV2 → HypaV3` conversion (`convertHypaV2ToV3`) when stored `hypaV2Data` exists
   and `hypaV3Data.summaries` is empty.
-- The modal shows missing or malformed `summaries` and `chatMemos` lists as empty without saving on open. Search
-  temporarily reveals a filtered match and expands connected messages for an ID match. Covered IDs use
+- The modal shows missing data and missing or malformed `summaries` and `chatMemos` lists as empty without saving on
+  open. Search temporarily reveals a filtered match and expands connected messages for an ID match. Covered IDs use
   [the message index](chat-store.md#by-id-ops). On an external update, `reuseRows` keeps matching rows without previews
   mounted. The new copy still has fresh summary objects for delete confirmations and bulk actions. Reroll status text
   stays read-only. Only a successful preview can be edited, translated or applied to the summary.

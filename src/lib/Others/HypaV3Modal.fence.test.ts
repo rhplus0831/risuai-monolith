@@ -9,10 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The modal's half of the generation fence (`docs/structure/memory.md`, UI and Invariants): over the real
 // chat module, the HypaV3 modal writes nothing while a send of this tab (a `localSends` entry) or a job this
 // tab follows (`followedJobs` → `generatingChatKeys`) runs in the chat. A change made meanwhile is undone
-// in the copy with the `chatGenerating` notice and is not replayed when the fence drops; the empty default
-// of a chat without memory data is never written by the saving effect (the immediate initialization write
-// is quietly refused while fenced and the chat keeps no `hypaV3Data` after the job), while an unfenced open
-// still initializes it; the V2→V3 conversion is disabled while fenced.
+// in the copy with the `chatGenerating` notice and is not replayed when the fence drops; opening the window
+// never writes the empty default of a chat without memory data, fenced or not; the V2→V3 conversion is
+// disabled while fenced.
 
 const mocks = vi.hoisted(() => ({
     alertError: vi.fn(),
@@ -1137,11 +1136,35 @@ describe("HypaV3Modal's write fence", () => {
         expect(chatWork).not.toHaveBeenCalled();
     });
 
-    it("initializes a chat without memory data at once when nothing runs in it", () => {
-        open(withoutData);
-        expect((findChat(withoutData)?.hypaV3Data as any)?.summaries).toEqual([]);
-        expect(findChat(withoutData)?.hypaV3Data).not.toHaveProperty("lastSelectedSummaries");
+    it("opens a chat without memory data without writing to it, and saves the first edit", async () => {
+        const write = vi.spyOn(chatStore, "setChatMeta");
+        releases.push(() => write.mockRestore());
+        const modal = open(withoutData);
+        // Another device may have made the chat's summaries since this tab read it.
+        expect(findChat(withoutData)?.hypaV3Data).toBeUndefined();
+        expect(write).not.toHaveBeenCalled();
+        expect(chatWork).not.toHaveBeenCalled();
         expect(mocks.alertError).not.toHaveBeenCalled();
+
+        buttonWithIcon(modal.target, "tag").click();
+        flushSync();
+        const manager = modal.target.querySelector("h2")!.parentElement!.parentElement!;
+        buttonWithIcon(manager, "plus").click();
+        flushSync();
+        const name = `input[placeholder="${language.hypaV3Modal.categoryName}"]`;
+        typeIn(manager.querySelector<HTMLInputElement>(name)!, "Harbor");
+        await tick();
+        buttonWithIcon(manager, "check").click();
+        flushSync();
+        expect(findChat(withoutData)?.hypaV3Data).toEqual({
+            summaries: [],
+            categories: [
+                { id: "", name: language.hypaV3Modal.unclassified },
+                { id: expect.any(String), name: "Harbor" },
+            ],
+        });
+        expect(write).toHaveBeenCalledOnce();
+        expect(chatWork).toHaveBeenCalled();
     });
 });
 
@@ -1763,7 +1786,7 @@ describe("HypaV3Modal's memory task fence", () => {
     });
 });
 
-it("opens a held projection as empty HypaV3 data after switching algorithms", () => {
+it("opens a held projection as empty HypaV3 data after switching algorithms, without writing over it", () => {
     acceptRemoteChat({
         characterId: "c",
         id: "k",
@@ -1771,12 +1794,18 @@ it("opens a held projection as empty HypaV3 data after switching algorithms", ()
         data: {
             ...JSON.parse(JSON.stringify(findChat(withData))),
             memoryMode: "hypaV3",
+            hypaV2Data,
             hypaV3Data: sealHypaV3Data({ summaries: summaries() }),
         },
     });
-    const { target } = open(withData);
+    chatWork.mockClear();
+    const { target, convertButton } = open(withData);
     expect([...target.querySelectorAll("textarea")].map((input) => input.value)).not.toContain("one");
     expect([...target.querySelectorAll("textarea")].map((input) => input.value)).not.toContain("two");
-    expect(findChat(withData)!.hypaV3Data!.summaries).toEqual([]);
+    expect(findChat(withData)!.hypaV3Data).toHaveProperty("structuredMemoryProjection");
+    expect(chatWork).not.toHaveBeenCalled();
+    convertButton()!.click();
+    flushSync();
+    expect(storedSummaries(withData)).toEqual(["chunk"]);
     expect(findChat(withData)!.hypaV3Data).not.toHaveProperty("structuredMemoryProjection");
 });

@@ -72,8 +72,9 @@
      *
      * - A change of the copy is saved by the saving effect. Text typed in a summary is the exception:
      *   its row holds it and `commitSummaryText` writes it once per burst, to the chat it was typed in.
-     * - The saving effect never writes the empty default of a chat without memory data; the immediate
-     *   initialization write is quietly refused while fenced. A refused conversion reports no success.
+     * - Opening writes nothing. The empty default of a chat without memory data stays in the copy until
+     *   the first edit: this tab may be behind, and the server would take the empty value over summaries
+     *   made elsewhere. A refused conversion reports no success.
      * - A replacement of the copy by another writer, or a fenced edit's undo, clears the bulk-edit
      *   selection and closes the tag manager; a bulk resummary's Apply closes it too. A fenced text
      *   edit is dropped in its row and leaves the copy, the selection and the tag manager as they are.
@@ -243,7 +244,7 @@
             if (text === syncedHypaV3Text || text === undefined || !ref) {
                 return;
             }
-            // The empty default is not an edit, even after a fenced initialization was refused.
+            // The empty default is not an edit.
             const chatText = syncedHypaV3Text ?? JSON.stringify(emptyHypaV3Data());
             if (text === chatText) {
                 return;
@@ -299,17 +300,15 @@
 
     /**
      * Writes new memory data to the supplied chat, or the selected chat (the copy follows). False when nothing was written:
-     * no chat, or it is fenced (`memoryWriteFence`; with the notice, unless `quiet`).
+     * no chat, or it is fenced (`memoryWriteFence`; with the notice).
      */
-    function writeHypaV3Data(data: SerializableHypaV3Data, quiet = false, ref = currentChatRef()): boolean {
+    function writeHypaV3Data(data: SerializableHypaV3Data, ref = currentChatRef()): boolean {
         if (!ref) {
             return false;
         }
         const fence = untrack(() => memoryWriteFence(ref));
         if (fence !== null) {
-            if (!quiet) {
-                alertError(fence);
-            }
+            alertError(fence);
             return false;
         }
         setChatMeta(ref, { hypaV3Data: data });
@@ -449,10 +448,6 @@
         filterSelected;
 
         untrack(() => {
-            if (!chatHypaV3Data) {
-                writeHypaV3Data(emptyHypaV3Data(), true);
-            }
-
             expandedMessageState = null;
             searchState = null;
 
@@ -824,7 +819,7 @@
         ) {
             const current = currentChatRef();
             if (current?.chaId !== ref.chaId || current?.chatId !== ref.chatId) return;
-            writeHypaV3Data({ summaries: [] }, false, ref);
+            writeHypaV3Data({ summaries: [] }, ref);
         }
     }
 
@@ -1032,7 +1027,7 @@
     function isHypaV2ConversionPossible(): boolean {
         const chat = selectedChat();
 
-        return (chat?.hypaV3Data?.summaries?.length ?? 0) === 0 && chat?.hypaV2Data != null;
+        return (chatHypaV3Data?.summaries.length ?? 0) === 0 && chat?.hypaV2Data != null;
     }
 
     function convertHypaV2ToV3(): { success: boolean; error?: string } {
@@ -1040,7 +1035,7 @@
             const chat = selectedChat();
             const hypaV2Data = chat.hypaV2Data;
 
-            if (chat.hypaV3Data?.summaries?.length > 0) {
+            if (chatHypaV3Data?.summaries.length > 0) {
                 return {
                     success: false,
                     error: "HypaV3 data already exists.",
