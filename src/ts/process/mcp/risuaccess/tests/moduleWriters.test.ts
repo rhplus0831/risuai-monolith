@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "src/lang/en";
 import { plain } from "src/ts/storage/tests/mutationStoresHarness";
-import { lore, luaTrigger, regex, textTool } from "./writerHarness";
+import { faultyCalls, lore, luaTrigger, regex, textTool } from "./writerHarness";
 
 // The RisuAccess module write tools (`modules.ts`) against the real save adapter and the real
 // server store (`storeBackedServer.ts`); the read tools are `modules.test.ts`. Every write tool
@@ -237,14 +237,22 @@ describe("nothing is written", () => {
         expect(record("enabledModules")).toEqual([]);
     });
 
-    it("when the mutation refuses a non-data value in a list patch", async () => {
-        const { call, unchanged } = await boot();
-        expect(
-            await unchanged(() => call("risu-set-module-lorebook", { id: "m", name: "L", content: 1n as any })),
-        ).toMatch(/^Error: lorebook: the value is not JSON data/);
-        expect(
-            await unchanged(() => call("risu-set-module-regex-script", { id: "m", name: "a", out: () => 1 })),
-        ).toMatch(/^Error: regex: the value is not JSON data/);
+    it("when a lorebook, regex or Lua argument does not fit the tool's schema, without a prompt", async () => {
+        const { call, unchangedEach } = await boot();
+        const bad = faultyCalls(
+            "risu-set-module-lorebook",
+            "risu-set-module-regex-script",
+            "risu-set-module-lua-script",
+        );
+        const answers = await unchangedEach(
+            bad.map(
+                ([tool, , args]) =>
+                    () =>
+                        call(tool, { id: "m", ...args }),
+            ),
+        );
+        expect(answers).toEqual(bad.map(([, name]) => expect.stringMatching(`^Error: Argument ${name} must be `)));
+        expect(writer.confirm).not.toHaveBeenCalled();
     });
 
     it("refuses modifying lowLevelAccess via risu-set-module-info immediately without prompting", async () => {

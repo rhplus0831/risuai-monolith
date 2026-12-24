@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "src/lang/en";
 import { plain } from "src/ts/storage/tests/mutationStoresHarness";
-import { lore, luaTrigger, regex, textTool } from "./writerHarness";
+import { faultyCalls, lore, luaTrigger, regex, textTool } from "./writerHarness";
 
 // The RisuAccess character tools (`characters.ts`) against the real save adapter and the real
 // server store (`storeBackedServer.ts`). Every write tool on a character that is not selected lands
@@ -196,6 +196,10 @@ describe("write tools on a character that is not selected", () => {
         expect(saved(other).desc).toBe("selected");
         // `c` keeps its default description.
         expect(saved("c").desc).toBe("");
+        // The setters that check their arguments still take a missing id for the selected character too.
+        expect(await call("risu-set-character-lorebook", { name: "Town", content: "t" })).toBe(
+            'Successfully added lorebook entry "Town" to character Other',
+        );
     });
 });
 
@@ -298,16 +302,37 @@ describe("nothing is written", () => {
         },
     );
 
-    it("when a value is not JSON data (refused by the field check or the mutation) or the id names a group", async () => {
+    it("when a lorebook, regex or Lua argument does not fit the tool's schema, without a prompt", async () => {
+        const { call, unchangedEach, characterStore, sync } = await boot();
+        characterStore.updateCharacter("c", {
+            globalLore: [lore("Town", "t", "town")],
+            customscript: [regex("a")],
+            triggerscript: [luaTrigger("-- old")],
+        });
+        await sync.flushResources();
+        const bad = faultyCalls(
+            "risu-set-character-lorebook",
+            "risu-set-character-regex-scripts",
+            "risu-set-character-lua-script",
+        );
+        const answers = await unchangedEach(
+            bad.map(
+                ([tool, , args]) =>
+                    () =>
+                        call(tool, { id: "c", ...args }),
+            ),
+        );
+        expect(answers).toEqual(bad.map(([, name]) => expect.stringMatching(`^Error: Argument ${name} must be `)));
+        expect(writer.confirm).not.toHaveBeenCalled();
+    });
+
+    it("when a value is not JSON data or the id names a group", async () => {
         const { call, unchanged, characterStore, sync } = await boot();
         expect(
             await unchanged(() =>
                 call("risu-set-character-info", { id: "c", data: { name: "ok", description: () => 1 } }),
             ),
         ).toBe("Error: Field description must be a string.");
-        expect(
-            await unchanged(() => call("risu-set-character-lorebook", { id: "c", name: "L", content: 1n as any })),
-        ).toMatch(/^Error: globalLore: the value is not JSON data/);
         characterStore.addCharacter({ chaId: "g", name: "Group", type: "group", characters: [] });
         await sync.flushResources();
         expect(await unchanged(() => call("risu-set-character-info", { id: "g", data: { name: "x" } }))).toBe(
@@ -316,7 +341,7 @@ describe("nothing is written", () => {
         expect(await unchanged(() => call("risu-set-character-info", { id: "nope", data: { name: "x" } }))).toBe(
             "Error: Character with ID nope not found.",
         );
-        expect(writer.confirm).toHaveBeenCalledTimes(2);
+        expect(writer.confirm).toHaveBeenCalledTimes(1);
     });
 });
 

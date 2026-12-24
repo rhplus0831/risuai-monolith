@@ -15,6 +15,35 @@ export type MCPTool = {
 export abstract class MCPToolHandler {
     abstract getTools(): MCPTool[];
     abstract handle(toolName: string, args: any): Promise<RPCToolCallContent[] | null>;
+
+    /**
+     * The refusal of arguments that do not fit the tool's own schema, or null when they do. Nothing before a handler
+     * checks them, and a null sent for a text would be stored in the text's place. A missing `id` is left to the
+     * lookup, where it means the current character.
+     */
+    protected argumentError(toolName: string, args: Record<string, unknown>): RPCToolCallContent[] | null {
+        const { properties, required } = this.getTools().find((tool) => tool.name === toolName)!.inputSchema;
+        for (const [name, { type, enum: choices }] of Object.entries<{ type: string; enum?: unknown[] }>(properties)) {
+            const value = args[name];
+            const optional = !required.includes(name);
+            if (value === undefined && (optional || name === "id")) continue;
+
+            const list = type === "array";
+            const fits = list
+                ? Array.isArray(value) && value.every((item) => typeof item === "string")
+                : typeof value === type && (!choices || choices.includes(value));
+            if (fits) continue;
+
+            const expected = list ? "an array of strings" : choices ? `one of ${choices.join(", ")}` : `a ${type}`;
+            return [
+                {
+                    type: "text",
+                    text: `Error: Argument ${name} must be ${expected}${optional ? ", or left out" : ""}.`,
+                },
+            ];
+        }
+        return null;
+    }
 }
 
 /** The outcome of a host write: done, no such record, or a refused value (nothing was changed). */

@@ -202,9 +202,11 @@ presence see [generation channels](server-generation.md#generation-channels).
   a revision-checked resource batch in `createInternalMcps`. Both return `Error:` for a refused value without writing.
   `ModuleHandler` (`shared/mcp/risuaccess/modules.ts`) shows `lowLevelAccess` in `risu-get-module-info`, excludes it
   from the `risu-set-module-info` schema and rejects an own `lowLevelAccess` property before `writeConfirmed`.
-- `risu-set-character-info` checks each field against the tool schema's type, because nothing before the handler does:
-  strings, and an array of strings for `alternateGreetings`. One wrong type refuses the whole call with `Error:`.
-  `undefined` passes because the shared writers remove a field patched with it.
+- Nothing before a handler checks a call's arguments. The lorebook, regex and Lua setters check theirs against the
+  tool's own schema before they ask (`argumentError` in `shared/mcp/risuaccess/host.ts`). `risu-set-character-info`
+  checks each field against the tool schema's type: strings, and an array of strings for `alternateGreetings`. One wrong
+  type refuses the whole call with `Error:`. `undefined` passes in that tool because the shared writers remove a field
+  patched with it.
 - GraphMem keys by exact name. `writeMemory` replaces summary and connections (empty if omitted). Reads use the last
   duplicate in the first occurrence's position without changing storage. The next write saves one entry per name.
   `readMemory` returns up to 20 ranked entries per term across connection depths. A limited result sets

@@ -690,9 +690,11 @@ export class CharacterHandler extends MCPToolHandler {
         newName?: string,
         alwaysActive?: boolean,
     ): Promise<RPCToolCallContent[]> {
+        const tool = "risu-set-character-lorebook";
+        const args = { id, name, content, keys, newName, alwaysActive };
         return await this.writeConfirmed(
             id,
-            "risu-set-character-lorebook",
+            tool,
             (charName) => `add/modify character (${charName}) global lorebook (${name})`,
             (char, entryIndex) => {
                 const lorebook = char.globalLore ?? [];
@@ -739,7 +741,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully updated lorebook entry "${name}" for character ${char.name || char.chaId}`,
                 );
             },
-            (char) => namedEntryIndex(name, char.globalLore, lorebookName),
+            (char) => this.argumentError(tool, args) ?? namedEntryIndex(name, char.globalLore, lorebookName),
         );
     }
 
@@ -817,9 +819,11 @@ export class CharacterHandler extends MCPToolHandler {
         flag?: string,
         ableFlag?: boolean,
     ): Promise<RPCToolCallContent[]> {
+        const tool = "risu-set-character-regex-scripts";
+        const args = { id, name, newName, in: regexIn, out: regexOut, type, flag, ableFlag };
         return await this.writeConfirmed(
             id,
-            "risu-set-character-regex-scripts",
+            tool,
             (charName) => `add/modify character (${charName}) regex script (${name})`,
             (char, scriptIndex) => {
                 const scripts = char.customscript ?? [];
@@ -855,7 +859,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully updated regex script "${name}" for character ${char.name || char.chaId}`,
                 );
             },
-            (char) => namedEntryIndex(name, char.customscript, scriptName),
+            (char) => this.argumentError(tool, args) ?? namedEntryIndex(name, char.customscript, scriptName),
         );
     }
 
@@ -982,9 +986,10 @@ export class CharacterHandler extends MCPToolHandler {
     }
 
     async setCharacterLuaScript(id: string, code: string): Promise<RPCToolCallContent[]> {
+        const tool = "risu-set-character-lua-script";
         return await this.writeConfirmed(
             id,
-            "risu-set-character-lua-script",
+            tool,
             (name) => `modify character (${name}) lua script`,
             (char) => {
                 const firstTrigger = char.triggerscript?.[0];
@@ -1007,6 +1012,7 @@ export class CharacterHandler extends MCPToolHandler {
                     },
                 ];
             },
+            () => this.argumentError(tool, { id, code }) ?? 0,
         );
     }
 

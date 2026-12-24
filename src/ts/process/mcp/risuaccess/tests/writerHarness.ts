@@ -122,3 +122,37 @@ export const luaTrigger = (code: string) => ({
         { type: "setvar", var: "y", value: "2", operator: "=" },
     ],
 });
+
+/**
+ * Calls of the lorebook, regex and Lua setters, each with one argument that does not fit the tool's schema: the tool,
+ * that argument's name, and the arguments. They address the entry `Town`, the script `a` and a first Lua trigger.
+ */
+export const faultyCalls = (
+    setLore: string,
+    setRegex: string,
+    setLua: string,
+): [tool: string, argument: string, args: Record<string, unknown>][] => [
+    [setLore, "content", { name: "Town", content: null }],
+    [setLore, "content", { name: "Town", content: { text: "x" }, keys: ["x"] }],
+    [setLore, "content", { name: "Town", content: 1n }],
+    [setLore, "keys", { name: "Town", content: "x", keys: null }],
+    [setLore, "keys", { name: "Town", keys: "town" }],
+    [setLore, "keys", { name: "Town", keys: ["town", 5] }],
+    [setLore, "newName", { name: "Town", newName: null }],
+    [setLore, "alwaysActive", { name: "Town", alwaysActive: null }],
+    [setLore, "alwaysActive", { name: "Town", alwaysActive: "true" }],
+    [setLore, "name", { name: null, content: "x" }],
+    [setLore, "name", { content: "x" }],
+    [setRegex, "in", { name: "a", in: null }],
+    [setRegex, "out", { name: "a", in: "x", out: null }],
+    [setRegex, "out", { name: "a", out: () => 1 }],
+    [setRegex, "type", { name: "a", type: null }],
+    [setRegex, "type", { name: "a", type: "" }],
+    [setRegex, "flag", { name: "a", flag: null }],
+    [setRegex, "ableFlag", { name: "a", ableFlag: "false" }],
+    [setRegex, "newName", { name: "a", newName: 5 }],
+    [setRegex, "name", { in: "x", out: "y" }],
+    [setLua, "code", {}],
+    [setLua, "code", { code: null }],
+    [setLua, "code", { code: ["-- x"] }],
+];

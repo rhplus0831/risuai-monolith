@@ -626,9 +626,11 @@ export class ModuleHandler extends MCPToolHandler {
         newName?: string,
         alwaysActive?: boolean,
     ): Promise<RPCToolCallContent[]> {
+        const tool = "risu-set-module-lorebook";
+        const args = { id, name, content, keys, newName, alwaysActive };
         return await this.writeConfirmed(
             id,
-            "risu-set-module-lorebook",
+            tool,
             (moduleName) => `add/modify module (${moduleName}) lorebook (${name})`,
             (module, index) => {
                 const lorebook = module.lorebook ?? [];
@@ -676,7 +678,7 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully updated lorebook entry "${name}" in module ${module.name}`,
                 );
             },
-            (module) => namedEntryIndex(name, module.lorebook, lorebookName),
+            (module) => this.argumentError(tool, args) ?? namedEntryIndex(name, module.lorebook, lorebookName),
         );
     }
 
@@ -743,9 +745,11 @@ export class ModuleHandler extends MCPToolHandler {
         flag?: string,
         ableFlag?: boolean,
     ): Promise<RPCToolCallContent[]> {
+        const tool = "risu-set-module-regex-script";
+        const args = { id, name, newName, in: regexIn, out: regexOut, type, flag, ableFlag };
         return await this.writeConfirmed(
             id,
-            "risu-set-module-regex-script",
+            tool,
             (moduleName) => `add/modify module (${moduleName}) regex script (${name})`,
             (module, index) => {
                 const regex = module.regex ?? [];
@@ -781,7 +785,7 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully updated regex script "${name}" in module ${module.name}`,
                 );
             },
-            (module) => namedEntryIndex(name, module.regex, scriptName),
+            (module) => this.argumentError(tool, args) ?? namedEntryIndex(name, module.regex, scriptName),
         );
     }
 
@@ -837,9 +841,10 @@ export class ModuleHandler extends MCPToolHandler {
     }
 
     async setModuleLuaScript(id: string, code: string): Promise<RPCToolCallContent[]> {
+        const tool = "risu-set-module-lua-script";
         return await this.writeConfirmed(
             id,
-            "risu-set-module-lua-script",
+            tool,
             (name) => `modify module (${name}) lua script`,
             (module) => {
                 const firstTrigger = module.trigger?.[0];
@@ -862,6 +867,7 @@ export class ModuleHandler extends MCPToolHandler {
                     },
                 ];
             },
+            () => this.argumentError(tool, { id, code }) ?? 0,
         );
     }
 }
