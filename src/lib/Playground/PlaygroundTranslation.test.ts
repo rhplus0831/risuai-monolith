@@ -1,10 +1,18 @@
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { language } from "src/lang";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
+import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { clearLLMCache } from "src/ts/translator/translator";
 import PlaygroundTranslation from "./PlaygroundTranslation.svelte";
 
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/translator/translator", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/translator/translator")>()),
+    clearLLMCache: vi.fn(async () => {}),
+}));
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
         getLanguageCodes: () => [
@@ -64,3 +72,42 @@ it.each([
         expect(result.value).toBe(translated.join("\n\n"));
     },
 );
+
+it.each([
+    { result: "clears nothing", confirmed: false, failure: undefined, normal: [], error: [] },
+    {
+        result: "reports success",
+        confirmed: true,
+        failure: undefined,
+        normal: [[language.clearTranslationCacheSuccess]],
+        error: [],
+    },
+    {
+        result: "reports the failure",
+        confirmed: true,
+        failure: "Storage is full",
+        normal: [],
+        error: [["Storage is full"]],
+    },
+])("asks before Clear Cache and $result (answer: $confirmed)", async ({ confirmed, failure, normal, error }) => {
+    vi.clearAllMocks();
+    if (failure) vi.mocked(clearLLMCache).mockRejectedValueOnce(new Error(failure));
+    let answer!: (confirmed: boolean) => void;
+    vi.mocked(alertConfirm).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    installFlatDatabase({ characters: [] });
+    const target = document.body.appendChild(document.createElement("div"));
+    const component = mount(PlaygroundTranslation, { target });
+    onTestFinished(async () => {
+        await unmount(component);
+        target.remove();
+    });
+    flushSync();
+    [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Clear Cache")!.click();
+    expect(clearLLMCache).not.toHaveBeenCalled();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.clearTranslationCacheConfirm);
+    answer(confirmed);
+    for (let i = 0; i < 4; i++) await tick();
+    expect(clearLLMCache).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    expect(vi.mocked(alertNormal).mock.calls).toEqual(normal);
+    expect(vi.mocked(alertError).mock.calls).toEqual(error);
+});

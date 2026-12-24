@@ -1,5 +1,6 @@
 <script lang="ts">
     import { language } from "src/lang";
+    import { alertConfirm, alertError, alertNormal, alertWait } from "src/ts/alert";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { clearLLMCache, runTranslator } from "src/ts/translator/translator";
     import Button from "../UI/GUI/Button.svelte";
@@ -30,6 +31,18 @@
     function translateText(text: string, translatorNote?: string) {
         // runTranslator's reverse=true uses the supplied languages in source-to-output order.
         return runTranslator(text, true, sourceLang, outputLang, { globalPreset: true, translatorNote });
+    }
+
+    /** The cache is the one chats use too, so this asks and reports as the translation settings do. */
+    async function clearCache() {
+        if (!(await alertConfirm(language.clearTranslationCacheConfirm))) return;
+        alertWait(language.loading);
+        try {
+            await clearLLMCache();
+            alertNormal(language.clearTranslationCacheSuccess);
+        } catch (error) {
+            alertError(error instanceof Error ? error.message : String(error));
+        }
     }
 </script>
 
@@ -157,11 +170,4 @@
         Translate
     {/if}
 </Button>
-<Button
-    className="mt-4"
-    onclick={() => {
-        void clearLLMCache();
-    }}
->
-    Clear Cache
-</Button>
+<Button className="mt-4" onclick={clearCache}>Clear Cache</Button>
