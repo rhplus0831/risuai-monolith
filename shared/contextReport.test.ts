@@ -126,6 +126,7 @@ describe("parseContextReport", () => {
                                     condition: "empty",
                                     relationships: "filtered",
                                     goals: "not-matched",
+                                    abilities: "budget",
                                 },
                             },
                         },
@@ -147,7 +148,7 @@ describe("parseContextReport", () => {
         ["sparse included", { slots: { included: Array(1) } }],
         ["array omitted", { slots: { included: [], omitted: [] } }],
         ["unknown omitted slot", { slots: { included: [], omitted: { biography: "cold" } } }],
-        ["unknown omission reason", { slots: { included: [], omitted: { inventory: "budget" } } }],
+        ["unknown omission reason", { slots: { included: [], omitted: { inventory: "forgotten" } } }],
         ["included and omitted overlap", { slots: { included: ["inventory"], omitted: { inventory: "cold" } } }],
     ])("rejects slot diagnostics with %s", (_problem, fields) => {
         const { slots, ...memoryFields } = fields as Record<string, unknown>;

@@ -70,11 +70,11 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    evidence (`rawWindow` in `shared/structuredMemory.ts`, `evidenceItems` in `retrieve.ts`). A chat with
    `firstMessageDisabled` sends no greeting entry, so the read has no greeting source
    ([writer windows](writer.md#the-writers-windows)).
-2. Before embedding, `selectMemory` raises `memoryRequiredOverCap` with pages and token counts if required pages exceed
-   `requiredCap` or the required frame exceeds the total budget, including in previews and after a gap run. Individual
-   lines and character fragments strip line-leading `[m:...]` tracking tags and subtract per-message framing overhead so
-   preflight, selection, and final recheck agree on actual sent tokens. `preflightMemoryCard` disables similarity when
-   no enabled optional frame has room.
+2. Before embedding, `selectMemory` raises `memoryRequiredOverCap` with each page's tokens if required pages exceed
+   `requiredCap` or their frame the total budget, in previews and after a gap run too. If only old sections of `always`
+   pages (`isOldSection`) do not fit, it leaves them out and reports the pages. Lines and fragments count without
+   `[m:...]` tags and message framing, so preflight, selection and final recheck agree. `preflightMemoryCard` disables
+   similarity when no enabled optional frame has room.
 3. The card enters history as `memo: "supaMemory"`. With a template `dynamic` card (`useDynamicSlot`), `longTerm` sits
    in the `memory` card (omitted when empty; `RULE_HEADER` leads the first populated tier), while `midTerm`
    (`Ongoing details:`) and `volatile` land at the first `dynamic` card as its [section](#dynamic-section-placement), or
@@ -222,10 +222,9 @@ tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reach
   `never` subject. `unawareFacts` denies an on-stage character a secret if another holder is visible and no fact of that
   text is open to it.
 
-For `CHARACTER_SECTION_SLOTS`, `characterSlots` reports inclusion or `empty`, `filtered`, `cold` or `not-matched`
-without text. Suppressed-only slots have no report. Once the transcript is complete,
-[Pages](panel.md#pages-timeline-and-threads) shows only verified slots from the newest valid report
-(`memoryPageSlotsUsed`).
+For `CHARACTER_SECTION_SLOTS`, `characterSlots` reports inclusion or a `MEMORY_SLOT_OMISSION_REASONS` code without text.
+Suppressed-only slots have no report. Once the transcript is complete, [Pages](panel.md#pages-timeline-and-threads)
+shows only verified slots from the newest valid report (`memoryPageSlotsUsed`).
 
 ### Receipts
 

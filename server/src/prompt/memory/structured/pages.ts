@@ -688,6 +688,13 @@ export function standsAsSection(page: MemoryPage, section: MemorySection): boole
     return !page.entries?.some(({ slot }) => slot === heading);
 }
 
+/** Whether `section` is one the page's type has no place for any more: a list from before entries, or another heading. */
+export const isOldSection = ({ type }: Pick<MemoryPage, "type">, { heading }: MemorySection): boolean =>
+    !isFreeHeadingPageType(type) &&
+    type !== "scene" &&
+    !isPageProseSlot(type, heading) &&
+    !(heading === "relationships" && PAGE_SLOT_SCHEMAS[type].hasRelationships);
+
 export const proseSections = (page: MemoryPage): MemorySection[] =>
     shownSections(page).filter((section) => standsAsSection(page, section));
 

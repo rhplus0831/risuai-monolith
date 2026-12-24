@@ -203,18 +203,21 @@ describe("Structured Memory in the context meter", () => {
         expect(panel()!.querySelector("[data-memory-manifest]")).toBeNull();
     });
 
-    it("shows the on-hold exclusion label in the memory manifest", async () => {
+    it("shows the on-hold exclusion label and what a required page left out in the memory manifest", async () => {
         const memory: NonNullable<ContextReport["memory"]> = {
             kind: "structuredMemory",
             coverage: "covered",
             tokens: 137,
-            excluded: [{ id: "promise", kind: "thread", lane: "threads", reason: "on-hold" }],
-            excludedTotal: 1,
+            excluded: [
+                { id: "promise", kind: "thread", lane: "threads", reason: "on-hold" },
+                { id: "ada", kind: "page", lane: "required", reason: "budget" },
+            ],
+            excludedTotal: 2,
         };
         mocks.authFetch.mockReset().mockResolvedValueOnce(
             Response.json({
                 revision: "r1",
-                pages: [],
+                pages: [{ id: "ada", title: "Ada" }],
                 events: [],
                 threads: [{ id: "promise", title: "Keep the promise" }],
                 runs: [],
@@ -223,10 +226,13 @@ describe("Structured Memory in the context meter", () => {
         install([reply("m1", { context: report({ memory }) })]);
         render();
         const opened = await openPanel();
-        const row = opened.querySelector('[data-memory-manifest-excluded="on-hold"]');
-        expect([...(row?.children ?? [])].map((cell) => cell.textContent?.trim())).toContain(
-            language.structuredMemory.manifest.exclusions["on-hold"],
-        );
+        const cells = (reason: string) =>
+            [...opened.querySelector(`[data-memory-manifest-excluded="${reason}"]`)!.children].map((cell) =>
+                cell.textContent?.trim(),
+            );
+        const text = language.structuredMemory.manifest;
+        expect(cells("on-hold")).toContain(text.exclusions["on-hold"]);
+        expect(cells("budget")).toEqual(["Ada", text.lanes.required, text.olderSections]);
     });
 });
 

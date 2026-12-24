@@ -39,6 +39,7 @@ import {
 } from "./card.ts";
 import { memoryDynamicRecords, memoryDynamicSelection, type MemoryDynamicSelection } from "./dynamicItems.ts";
 import { factsFromEvents } from "./facts.ts";
+import { isOldSection } from "./pages.ts";
 import {
     buildPlacedMemoryCard,
     type MemoryCoalesceReason,
@@ -92,7 +93,9 @@ import { chatAdoptionHold, writerPaused } from "./writer.ts";
  *   frame exhausts capacity, similarity is off, including both evidence passes. Record misses share
  *   the job's foreground allowance; the result reports deferred texts for detached warming.
  * - Required pages that do not fit end the send naming them, whatever `inlayErrorResponse` says: only a
- *   person can shorten or demote a page, so no reply may stand in for that.
+ *   person can shorten or demote a page, so no reply may stand in for that. The old sections of `always`
+ *   pages (`isOldSection`) alone end no send, since they came back to pages that had fit without them: a
+ *   send that does not fit with them leaves them all out, and its report lists the pages.
  */
 
 /** The English text of `language.structuredMemory.requiredOverCap`, which the server cannot import. */
@@ -394,10 +397,27 @@ export async function selectMemory(
     return (await selectMemoryWithCoalesce(input, records)).selection;
 }
 
-/** Same read as `selectMemory`, also returning a lightweight coalescing rerun after fast prefix reuse. */
+/**
+ * Same read as `selectMemory`, also returning a lightweight coalescing rerun after fast prefix reuse. Where the
+ * required pages do not fit, a second read leaves their old sections out.
+ */
 export async function selectMemoryWithCoalesce(
     input: MemorySelectionInput,
     records: Pick<MemoryRecords, "events" | "threads" | "pages" | "trash" | "facts" | "stage">,
+): Promise<MemorySelectionSession> {
+    const session = await selectionSession(input, records);
+    if (session.selection.type !== "alert") return session;
+    const old = records.pages.some(
+        (page) => page.contextMode === "always" && page.sections.some((section) => isOldSection(page, section)),
+    );
+    const lighter = old ? await selectionSession(input, records, true) : session;
+    return lighter.selection.type === "alert" ? session : lighter;
+}
+
+async function selectionSession(
+    input: MemorySelectionInput,
+    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "trash" | "facts" | "stage">,
+    withoutOldSections = false,
 ): Promise<MemorySelectionSession> {
     const { host, settings, tokenizer, chats, historyStart, entries, maxContextTokens, continueMessageId } = input;
     const structured = normalizeStructuredMemorySettings(settings.structured);
@@ -423,6 +443,7 @@ export async function selectMemoryWithCoalesce(
         settings: structured,
         targets,
         useDynamicSlot,
+        withoutOldSections,
     };
     const prepared = await prepareRetrieval(retrievalInput);
     const requiredAlert = (card: RequiredOverLimit): MemorySelection => ({
@@ -593,9 +614,11 @@ export async function selectMemoryWithCoalesce(
             budget: { maximum, reduced: reduced.filter(({ field }) => field === "memory") },
             items: card.items,
             ...(card.itemFragments ? { itemFragments: card.itemFragments } : {}),
+            // A required page listed here is in the card without its old sections.
             excluded: [...retrieved.excluded, ...card.excluded].filter(
                 ({ lane, id, kind }) =>
-                    (lane !== "events" || !timeline.has(id)) && !(kind === "page" && admittedPages.has(id)),
+                    (lane !== "events" || !timeline.has(id)) &&
+                    !(kind === "page" && lane !== "required" && admittedPages.has(id)),
             ),
             lanes: card.spend,
             eventsStatus: retrieved.eventsStatus,

@@ -2335,7 +2335,7 @@ export type StructuredMemoryRunDetail = Pick<StructuredMemoryRunsRound, "revisio
 };
 
 /** Persisted slot omission codes. Append new values; never rename existing values. */
-export const MEMORY_SLOT_OMISSION_REASONS = ["not-matched", "empty", "filtered", "cold"] as const;
+export const MEMORY_SLOT_OMISSION_REASONS = ["not-matched", "empty", "filtered", "cold", "budget"] as const;
 export type MemorySlotOmissionReason = (typeof MEMORY_SLOT_OMISSION_REASONS)[number];
 
 /** Persisted events-lane decisions. Append new values; never rename existing values. */

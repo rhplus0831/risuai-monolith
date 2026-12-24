@@ -3440,6 +3440,7 @@ export const languageEnglish = {
                 empty: "empty",
                 filtered: "filtered for this cast",
                 cold: "embedding unavailable",
+                budget: "over budget",
             },
             eventsStatus: "Earlier events status",
             eventsStatuses: {
@@ -3474,6 +3475,7 @@ export const languageEnglish = {
                 budget: "over budget",
                 "not-relevant": "low relevance",
             },
+            olderSections: "older sections over budget",
             lanesTitle: "Tokens by item",
             lanes: {
                 required: "Required pages",

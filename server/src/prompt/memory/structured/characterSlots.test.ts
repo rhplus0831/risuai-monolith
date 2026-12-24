@@ -865,6 +865,58 @@ describe("tight-budget fast reuse, required cap, and split-slot edge cases", () 
         expect(reqTurn2.midTerm!.content).toContain("Wax seal of the guild");
     });
 
+    it("gives up the old sections of always pages before it refuses them", async () => {
+        const old = (id: string, title: string): MemoryPage =>
+            page(id, {
+                type: "character",
+                title,
+                contextMode: "always",
+                sections: [
+                    section("identity", "Archivist"),
+                    section("goals", "- Key: Find the brass key"),
+                    section("Notes", "Hums when nervous"),
+                ],
+            });
+        const records = {
+            events: [],
+            pages: [old("ada", "Ada"), old("ben", "Ben")],
+            threads: [],
+            facts: [],
+            stage: [],
+        };
+        type Selected = Awaited<ReturnType<typeof runSelect>>;
+        const sent = ({ chats, midTerm, volatile }: Selected) =>
+            [chats[0], midTerm, volatile].map((chat) => stripCardItemTags(chat?.content ?? "")).join("");
+        const spent = ({ items }: Selected) => items.reduce((sum, { tokens }) => sum + tokens, 0);
+
+        const whole = await runSelect(baseMessages, records);
+        expect(sent(whole)).toMatch(/Archivist.*brass key.*Hums/s);
+        expect(whole.excluded).toEqual([]);
+
+        // One token over the limit of the required pages, then over the whole memory budget.
+        for (const options of [
+            { structured: { requiredCap: spent(whole) - 1 } },
+            { memoryTokens: sent(whole).length - 1 },
+        ]) {
+            const lighter = await runSelect(baseMessages, records, options);
+            expect(sent(lighter)).toContain("Archivist");
+            expect(sent(lighter)).not.toMatch(/brass key|Hums/);
+            expect(lighter.excluded).toEqual(
+                ["ada", "ben"].map((id) => ({ id, kind: "page", lane: "required", reason: "budget" })),
+            );
+            expect(lighter.items.map(({ slots }) => slots!.omitted!.goals)).toEqual(["budget", "budget"]);
+
+            const refused = await selectMemory(
+                buildSelectionInput(baseMessages, { structured: { requiredCap: spent(lighter) - 1 } }),
+                records,
+            );
+            expect(refused).toMatchObject({
+                code: "memoryRequiredOverCap",
+                error: expect.stringContaining(`need ${spent(whole)} tokens`),
+            });
+        }
+    });
+
     it("preserves pinned character fragments when selection reason shifts from onStage to named", async () => {
         const ada = fullCharacter(1, { id: "ada", title: "Ada" });
         const turn1 = await runSelect(baseMessages, {

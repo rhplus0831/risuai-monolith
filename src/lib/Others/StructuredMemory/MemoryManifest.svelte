@@ -136,7 +136,12 @@
                     <li class="flex min-w-0 items-center gap-2" data-memory-manifest-excluded={entry.reason}>
                         <span class="min-w-0 grow truncate" {title}>{title ?? ""}</span>
                         <span class="shrink-0 text-textcolor2">{text.lanes[entry.lane]}</span>
-                        <span class="shrink-0 text-textcolor2">{text.exclusions[entry.reason]}</span>
+                        <!-- A required page itself is sent or ends the send: over budget were its older sections. -->
+                        <span class="shrink-0 text-textcolor2"
+                            >{entry.lane === "required" && entry.reason === "budget"
+                                ? text.olderSections
+                                : text.exclusions[entry.reason]}</span
+                        >
                         {#if entry.staleReason !== undefined}
                             {@const reason = memoryReasonText(entry.staleReason)}
                             <span

@@ -66,6 +66,7 @@ import type { CommittedPrefixItem } from "./placementState.ts";
 import {
     namesKey,
     entryVectorText,
+    isOldSection,
     pageNamedInTexts,
     prepareMentionText,
     proseSections,
@@ -235,6 +236,8 @@ type RetrievalInput = {
     targets: StructuredMemorySettings["laneTargets"];
     /** Whether the prompt template has a `dynamic` slot that receives split dynamic memory. */
     useDynamicSlot?: boolean;
+    /** Whether the `always` pages leave out their old sections (`isOldSection`), so that the rest fits. */
+    withoutOldSections?: boolean;
 };
 
 type RetrievedLanes = {
@@ -296,6 +299,8 @@ export type PageReading = {
     /** The pages in the trash, for the names split placement must not give (`pagesMeant`). */
     trash: readonly MemoryPage[];
     splitCharacterTiers: boolean;
+    /** `RetrievalInput.withoutOldSections`: only the lane leaves them out, so what was sent of them stands. */
+    withoutOldSections: boolean;
 };
 
 /** A rendered page, its text-free stored-section breakdown, and optional tier fragments. */
@@ -1042,6 +1047,12 @@ function relationshipBody(body: string, page: MemoryPage, { visibleNameKeys, cas
         .join("\n");
 }
 
+/** The sections of an `always` page that this send leaves out to fit the required limit. */
+const leftOutSections = (reading: PageReading, page: MemoryPage): MemorySection[] =>
+    reading.withoutOldSections && page.contextMode === "always"
+        ? proseSections(page).filter((section) => isOldSection(page, section))
+        : [];
+
 /**
  * The stored slots actually rendered, after relationship filtering. Duplicate headings count once;
  * a suppressed duplicate cannot hide a shown one. If any unselected duplicate was scored, its slot
@@ -1057,7 +1068,12 @@ function characterSlots(
 ): NonNullable<MemoryManifestItem["slots"]> {
     const included: CharacterSectionSlot[] = [];
     const omitted: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
+    const leftOut = leftOutSections(reading, page);
     for (const slot of CHARACTER_SECTION_SLOTS) {
+        if (leftOut.some(({ heading }) => heading === slot)) {
+            omitted[slot] = "budget";
+            continue;
+        }
         const old = page.sections.some((section) => section.heading === slot && standsAsSection(page, section));
         if ((CHARACTER_ENTRY_SLOTS as readonly string[]).includes(slot) && !old) {
             if (renderedEntries.some((entry) => entry.slot === slot)) {
@@ -1335,10 +1351,15 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
     const excluded: ExcludedItem[] = [];
     const offer = (page: MemoryPage, reason: "scene" | "always", present?: readonly string[]) => {
         const { id } = page;
-        const parts = lineParts(reading, page, proseSections(page), present, best);
-        if (typeof parts === "string") {
+        const leftOut = leftOutSections(reading, page);
+        const sections = proseSections(page).filter((section) => !leftOut.includes(section));
+        const parts = lineParts(reading, page, sections, present, best);
+        if (leftOut.length > 0) {
+            excluded.push({ id, kind: "page", lane: "required", reason: "budget" });
+        } else if (typeof parts === "string") {
             excluded.push({ id, kind: "page", lane: "required", reason: parts });
-        } else {
+        }
+        if (typeof parts !== "string") {
             items.push({
                 id,
                 kind: "page",
@@ -1742,6 +1763,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
         standingEvents: new Set(events.filter(({ status }) => status === "active").map(({ id }) => id)),
         trash,
         splitCharacterTiers: Boolean(input.useDynamicSlot),
+        withoutOldSections: Boolean(input.withoutOldSections),
     };
     const required = requiredPages(reading);
     const lanes: Lane<LaneCandidate>[] = [
@@ -1861,7 +1883,7 @@ export async function retrieveLanes(
             },
             { lane: "threads", target: targets.threads, items: openThreads.items },
         ],
-        excluded: [...excluded, ...openThreads.excluded, ...required.excluded, ...related.excluded],
+        excluded: [...required.excluded, ...excluded, ...openThreads.excluded, ...related.excluded],
         evidence,
         get similarity() {
             return embeddings.state.similarity;

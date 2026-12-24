@@ -926,6 +926,45 @@ describe("the context report", () => {
             }
         });
 
+        it("sends and previews without the old sections of always pages where the rest fits, and reports the pages", async () => {
+            for (const preview of [false, true]) {
+                const [ada, mill] = memoryRecords(["ada", "mill"]).pages;
+                const section = (heading: string, body: string) => ({ ...ada.sections[0], heading, body });
+                Object.assign(ada, {
+                    type: "character",
+                    title: "Ada",
+                    contextMode: "always",
+                    sections: [section("currentState", "Waiting"), section("goals", "- Find the key\n".repeat(20))],
+                });
+                Object.assign(mill, {
+                    type: "location",
+                    title: "Mill",
+                    contextMode: "always",
+                    sections: [section("Secrets", "A hatch behind the wheel. ".repeat(10))],
+                });
+                const result = await structuredAssembly({
+                    messages: fiveMessages,
+                    maxContext: 10000,
+                    preview,
+                    records: { ...stored([]), pages: [ada, mill] },
+                    settings: { requiredCap: 200, flowEvents: 0 },
+                }).run();
+                expect(result.texts.join("\n")).toContain("Ada | currentState: Waiting");
+                expect(result.texts.join("\n")).not.toMatch(/Find the key|hatch/);
+                expect(result.report.memory).toMatchObject({
+                    items: [
+                        {
+                            id: "ada",
+                            lane: "required",
+                            verified: true,
+                            slots: { included: ["currentState"], omitted: { goals: "budget" } },
+                        },
+                    ],
+                    excluded: ["ada", "mill"].map((id) => ({ id, kind: "page", lane: "required", reason: "budget" })),
+                });
+            }
+        });
+
         it("drops only active unsuppressed coverage, retaining the assistant window and an older continue target", async () => {
             const messages: Entry[] = Array.from({ length: 6 }, (_, i) => [
                 { chatId: `u${i + 1}`, data: `User ${i + 1}`, role: "user" as const },

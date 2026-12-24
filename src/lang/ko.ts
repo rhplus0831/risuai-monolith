@@ -3310,6 +3310,7 @@ export const languageKorean = {
                 empty: "비어 있음",
                 filtered: "현재 등장인물 기준으로 제외됨",
                 cold: "임베딩을 사용할 수 없음",
+                budget: "예산 초과",
             },
             eventsStatus: "이전 사건 검색 상태",
             eventsStatuses: {
@@ -3344,6 +3345,7 @@ export const languageKorean = {
                 budget: "예산 초과",
                 "not-relevant": "관련도 낮음",
             },
+            olderSections: "이전 형식 섹션 예산 초과",
             lanesTitle: "항목별 토큰 사용량",
             lanes: {
                 required: "필수 문서",

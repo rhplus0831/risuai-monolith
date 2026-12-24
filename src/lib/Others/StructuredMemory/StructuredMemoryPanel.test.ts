@@ -730,6 +730,7 @@ it.each(["Preview", "context meter"] as const)(
                             condition: "empty",
                             relationships: "filtered",
                             goals: "not-matched",
+                            abilities: "budget",
                         },
                     },
                 },
@@ -776,6 +777,7 @@ it.each(["Preview", "context meter"] as const)(
             ["condition", "empty"],
             ["relationships", "filtered"],
             ["goals", "not-matched"],
+            ["abilities", "budget"],
         ] as const) {
             expect(
                 slots.querySelector(`[data-memory-slot-omitted="${slot}"]`)?.textContent?.replace(/\s+/g, " ").trim(),

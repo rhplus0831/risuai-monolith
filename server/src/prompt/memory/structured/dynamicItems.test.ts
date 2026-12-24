@@ -1600,6 +1600,22 @@ describe("knowledge", () => {
     });
 });
 
+it("leaves an old section it has sent in place when a later send has no room for it", async () => {
+    const ada = character("ada", "Ada", {
+        contextMode: "always",
+        sections: [section("goals", "- Find the brass key\n".repeat(20)), section("currentState", "Waits on the pier")],
+    });
+    const mill = page("mill", { type: "location", title: "Mill", contextMode: "always" });
+    const chat = conversation({ records: { pages: [ada, mill], stage: [] } });
+    const first = await chat.send();
+    expect(first.sent).toContain("Find the brass key");
+    chat.setPage({ ...mill, sections: [section("currentState", "The wheel turns. ".repeat(80))] });
+    const second = await chat.send();
+    expect(second.selection.stable).toContain("The wheel turns.");
+    expect(second.selected.excluded).toEqual([{ id: "ada", kind: "page", lane: "required", reason: "budget" }]);
+    expectUnchanged(first, second);
+});
+
 describe("the memory budget", () => {
     const memoryTokens = (sent: Sent) =>
         sent.selection.stable.length +
