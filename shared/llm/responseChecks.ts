@@ -56,6 +56,7 @@ export type ResponseCheckSettings = Pick<Database, "banCharacterset" | MinRespon
 
 const THOUGHTS_TAG = /<\/?Thoughts>/g;
 const THOUGHTS_OPEN = "<Thoughts>";
+const THOUGHTS_CLOSE = "</Thoughts>";
 const TOOL_CALL_OPEN = "<tool_call>";
 const TOOL_CALL_CLOSE = "</tool_call>";
 
@@ -67,15 +68,15 @@ const INLAY_MARKER =
     /\{\{(?:inlay|inlayed|inlayeddata)::.+?\}\}|\uE9B8\uE9B8(?:inlay|inlayed|inlayeddata)::.+?\uE9B9\uE9B9/g;
 
 /**
- * `text` without its `<Thoughts>…</Thoughts>` blocks, paired as the tab renderer pairs them (`parseThoughtsAndTools`
- * in `src/ts/parser/parser.svelte.ts`): an opening tag closes where the count of exact tags after it returns to
- * zero, so a nested block leaves with its outer block, two blocks in a row leave separately (the text between them
- * stays), and a tag without a partner stays as text. Pairing every closing tag with the nearest open one still
- * waiting gives the same pairs in one pass over the tags.
+ * `text` without its `<Thoughts>…</Thoughts>` blocks, and what each held, paired as the tab renderer pairs them
+ * (`parseThoughtsAndTools` in `src/ts/parser/parser.svelte.ts`): an opening tag closes where the count of exact tags
+ * after it returns to zero, so a nested block leaves with its outer block, two blocks in a row leave separately (the
+ * text between them stays), and a tag without a partner stays as text. Pairing every closing tag with the nearest open
+ * one still waiting gives the same pairs in one pass over the tags.
  */
-export function removeThoughtsBlocks(text: string): string {
-    if (!text.includes("</Thoughts>")) {
-        return text;
+function takeThoughtsBlocks(text: string, keepEmpty: boolean): { text: string; thoughts: string[] } {
+    if (!text.includes(THOUGHTS_CLOSE)) {
+        return { text, thoughts: [] };
     }
     // Per opening tag, in text order: where it starts, and where its block ends (-1 without a closing tag).
     const blockStart: number[] = [];
@@ -93,6 +94,7 @@ export function removeThoughtsBlocks(text: string): string {
             blockEnd[opening] = tag.index + tag[0].length;
         }
     }
+    const thoughts: string[] = [];
     let kept = "";
     let cursor = 0;
     for (let block = 0; block < blockStart.length; block++) {
@@ -100,10 +102,29 @@ export function removeThoughtsBlocks(text: string): string {
         if (blockEnd[block] < 0 || blockStart[block] < cursor) {
             continue;
         }
+        const thought = text.slice(blockStart[block] + THOUGHTS_OPEN.length, blockEnd[block] - THOUGHTS_CLOSE.length);
+        if (keepEmpty && !thought) {
+            continue;
+        }
+        thoughts.push(thought);
         kept += text.slice(cursor, blockStart[block]);
         cursor = blockEnd[block];
     }
-    return kept + text.slice(cursor);
+    return { text: kept + text.slice(cursor), thoughts };
+}
+
+/** `text` without its `<Thoughts>…</Thoughts>` blocks. */
+export function removeThoughtsBlocks(text: string): string {
+    return takeThoughtsBlocks(text, false).text;
+}
+
+/**
+ * A message as the prompt takes it: its text without the `<Thoughts>` blocks, and one capture per block. An empty
+ * block holds no reasoning and stays in the text. Prompt assembly, both ChatML parsers and the context meter's
+ * estimate share this, so they agree on what is sent.
+ */
+export function stripThoughtsBlock(text: string): { text: string; thoughts: string[] } {
+    return takeThoughtsBlocks(text, true);
 }
 
 /** `text` without its `<tool_call>…</tool_call>` records: each runs from an opening tag to the first closing tag. */

@@ -54,6 +54,7 @@
         type ContextReport,
         type ContextSectionKind,
     } from "../../../shared/contextReport.ts";
+    import { stripThoughtsBlock } from "../../../shared/llm/responseChecks.ts";
     import { maxContextOverrideOf } from "../../../shared/sections.ts";
     import { supaMemoryOnCount } from "../../../shared/characters.ts";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
@@ -344,17 +345,8 @@
         key: string;
     };
 
-    /** Assembly counts a message without its `<Thoughts>` block (`server/src/prompt/thoughts.ts`). */
-    function stripThoughts(text: string): string {
-        const start = text.indexOf("<Thoughts>");
-        if (start < 0) {
-            return text;
-        }
-        const close = text.lastIndexOf("</Thoughts>");
-        return close <= start + "<Thoughts>".length
-            ? text
-            : text.slice(0, start) + text.slice(close + "</Thoughts>".length);
-    }
+    /** Assembly counts a message without its `<Thoughts>` blocks (`server/src/prompt/thoughts.ts`). */
+    const stripThoughts = (text: string) => stripThoughtsBlock(text).text;
 
     /** The main model's context size as the job's database has it (the prompt preset's override applied). */
     const effectiveMaxContext = () =>

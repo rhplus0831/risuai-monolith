@@ -405,6 +405,14 @@ describe("the displacement estimate", () => {
         expect(texts()).toEqual([REPLY, "visible"]);
     });
 
+    it("counts the text between two Thoughts blocks, as the prompt sends it", () => {
+        installEstimate(QUEUE);
+        patchMessage(bound, "m2", { data: `<Thoughts>a</Thoughts>${REPLY}<Thoughts>b</Thoughts>` });
+        flushSync();
+        render({ draft: "<Thoughts>a</Thoughts>one<Thoughts>b</Thoughts>two" });
+        expect(texts()).toEqual([REPLY, "onetwo"]);
+    });
+
     it("shows the three outcomes: within the queue, fitting (in both units), and past the saved queue", async () => {
         autoCount = byLength;
         // Fits: a headroom above the 36 added tokens.

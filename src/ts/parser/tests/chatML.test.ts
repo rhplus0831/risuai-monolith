@@ -38,6 +38,10 @@ test("type-checks standalone and returns shared OpenAI messages", () => {
             path.resolve("src/ts/storage/chatStore.svelte.ts"),
             "export interface ChatRef { chaId: string; chatId: string; }",
         ],
+        [
+            path.resolve("shared/llm/responseChecks.ts"),
+            "export declare function stripThoughtsBlock(text: string): { text: string; thoughts: string[] };",
+        ],
     ]);
     host.getSourceFile = (file, target, onError, fresh) => {
         const source = boundaries.get(file);
@@ -154,10 +158,10 @@ test("extracts thoughts", () => {
     );
 });
 
-test("captures from the first opening thought tag to the last closing tag in a message", () => {
+test("captures each thought block on its own and keeps the text between them", () => {
     const input = `<|im_start|>assistant<|im_sep|>Start <Thoughts>Thought 1</Thoughts> Middle <Thoughts>Thought 2</Thoughts> End<|im_end|>`;
     expect(parseChatML(input)).toEqual([
-        { role: "assistant", content: "Start  End", thoughts: ["Thought 1</Thoughts> Middle <Thoughts>Thought 2"] },
+        { role: "assistant", content: "Start  Middle  End", thoughts: ["Thought 1", "Thought 2"] },
     ]);
 });
 

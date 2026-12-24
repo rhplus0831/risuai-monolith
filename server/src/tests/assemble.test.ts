@@ -421,6 +421,36 @@ it("assembles the valid Bias pairs from a preset saved with malformed rows", asy
     });
 });
 
+it.each([
+    [
+        "the text between two reasoning blocks",
+        "<Thoughts>a</Thoughts>one<Thoughts>b</Thoughts>two",
+        "onetwo",
+        ["a", "b"],
+    ],
+    [
+        "text that names a closing tag",
+        "<Thoughts>a</Thoughts>End it with </Thoughts> now.",
+        "End it with </Thoughts> now.",
+        ["a"],
+    ],
+    [
+        "text that names an opening tag",
+        "Open <Thoughts> first.<Thoughts>b</Thoughts>two",
+        "Open <Thoughts> first.two",
+        ["b"],
+    ],
+])("keeps %s of a stored reply in the history", async (_name, data, content, thoughts) => {
+    const { run } = contextAssembly({
+        messages: [
+            { chatId: "u1", data: "Question" },
+            { chatId: "r1", role: "char", data },
+            { chatId: "u2", data: "Next" },
+        ],
+    });
+    expect((await run()).formated.find((entry) => entry.memo === "r1")).toMatchObject({ content, thoughts });
+});
+
 describe("assemblePrompt final token recheck", () => {
     it("allows a memory step to retry a rejected token count within the same assembly", async () => {
         const { run, counts } = contextAssembly({

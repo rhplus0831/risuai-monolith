@@ -1,3 +1,4 @@
+import { stripThoughtsBlock } from "../../../shared/llm/responseChecks.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { risuChatParser } from "./parser.svelte";
 import type { ChatRef } from "../storage/chatStore.svelte";
@@ -6,9 +7,9 @@ import type { ChatRef } from "../storage/chatStore.svelte";
  * `chatRef`: the chat whose CBS the contents parse with (`risuChatParser`), else the selected chat's.
  * Null unless the trimmed text starts with `<|im_start|>`. Each part's role is `user`, `system`, or `assistant`
  * followed by `<|im_sep|>`, a space, or a newline (else `user`, with no prefix taken off); the part is trimmed, then
- * a trailing `<|im_end|>` is cut (whitespace before it stays). In each part, everything from its first `<Thoughts>`
- * to its last `</Thoughts>` moves to `thoughts` (when there is something between them: an empty
- * `<Thoughts></Thoughts>` stays) before the content is CBS-parsed; a `CbsLimitError` reaches the caller.
+ * a trailing `<|im_end|>` is cut (whitespace before it stays). In each part, what each `<Thoughts>` block holds moves
+ * to `thoughts` (`stripThoughtsBlock`: an empty block stays) before the content is CBS-parsed; a `CbsLimitError`
+ * reaches the caller.
  */
 export function parseChatML(data: string, chatRef?: ChatRef | null): OpenAIChat[] | null {
     const starter = "<|im_start|>";
@@ -54,15 +55,11 @@ export function parseChatML(data: string, chatRef?: ChatRef | null): OpenAIChat[
                 v = v.substring(0, v.length - ender.length);
             }
 
-            let thoughts: string[] = [];
-            v = v.replace(/<Thoughts>(.+)<\/Thoughts>/gms, (_, p1) => {
-                thoughts.push(p1);
-                return "";
-            });
+            const { text, thoughts } = stripThoughtsBlock(v);
 
             return {
                 role: role,
-                content: risuChatParser(v, chatRef ? { chatRef } : {}),
+                content: risuChatParser(text, chatRef ? { chatRef } : {}),
                 thoughts: thoughts,
             };
         });

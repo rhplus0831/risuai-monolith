@@ -34,9 +34,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML and Playgroun
 ### Other parsers and editors
 
 - `src/ts/parser/chatML.ts` supplies `parseChatML` to `src/ts/process/memory/hypav3.ts`. Keep it aligned with
-  `server/src/prompt/triggers.ts` and its `stripThoughtsBlock` helper. The server splitter takes a CBS callback from
-  callers including `server/src/prompt/assemble.ts` for prompt cards and `server/src/prompt/memory/memoryTaskHost.ts`
-  for memory tasks.
+  `server/src/prompt/triggers.ts`. Both take reasoning out with `stripThoughtsBlock` (`shared/llm/responseChecks.ts`).
+  The server splitter takes a CBS callback from callers including `server/src/prompt/assemble.ts` for prompt cards and
+  `server/src/prompt/memory/memoryTaskHost.ts` for memory tasks.
 - `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live descriptions, including `doc_only` entries.
   Search matches names and aliases.
 - The popup's CBS preview displays parsed text in a `pre`. For `src/lib/Others/MonacoEditor.svelte`, see
@@ -141,8 +141,8 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - `src/ts/parser/tests/chatML.test.ts` checks role separators even when messages omit `<|im_end|>`. A final bare
   `assistant` stays user content.
 - Compare that suite with `server/src/tests/thoughts.test.ts` for `<Thoughts>` extraction. Within each part, both
-  splitters take everything between the first opening and last closing tag as one capture. A lone empty block stays
-  intact. Two empty blocks produce a capture containing the intervening tags.
+  splitters pair the tags as the renderer does and take one capture per block. The text between two blocks, a tag
+  without a partner and an empty block stay in the content.
 
 See [message rendering](display.md#tests) for the parser suite and editor tests. Many registry functions have no direct
 tests.
