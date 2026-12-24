@@ -48,7 +48,7 @@ import {
     threadLine,
 } from "./card.ts";
 import { factShown, pageParts, toldRelationshipLines, toldRelationships } from "./dynamicItems.ts";
-import { factKey, factVectorText, openTexts, promptFacts } from "./facts.ts";
+import { canTellFact, factKey, factVectorText, openTexts, promptFacts } from "./facts.ts";
 import {
     type CommittedCharacterLongTerm,
     type ExcludedItem,
@@ -911,6 +911,7 @@ export function recordVectorTexts(
     const titles = new Map(
         records.pages.filter(({ contextMode }) => contextMode !== "never").map(({ id, title }) => [id, title]),
     );
+    const pagesById = new Map(records.pages.map((page) => [page.id, page]));
     const items = lanes.pages
         ? records.pages
               .filter((page) => page !== scene && page.contextMode !== "always" && page.contextMode !== "never")
@@ -950,7 +951,7 @@ export function recordVectorTexts(
             ...new Set([
                 ...(lanes.pages
                     ? promptFacts(
-                          (records.facts ?? []).filter((fact) => fact.fact.trim()),
+                          (records.facts ?? []).filter((fact) => canTellFact(fact, pagesById)),
                           new Set(scene?.participants ?? []),
                           Infinity,
                       ).listed.map((fact) => factVectorText(fact, titles))

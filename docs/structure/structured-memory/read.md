@@ -457,9 +457,10 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 
 - The evidence lane's older-message search requires lexical overlap and embeds at most `lexicalCandidates` excerpts per
   pass for semantic reranking; sources of retrieved events bypass the lexical gate. The pages lane has similarity as a
-  channel of its own. `evidenceItems` in `server/src/prompt/memory/structured/retrieve.ts` owns both evidence paths.
-- Keep `eventVectorTexts` and the page filters shared with the writer. For changed page rows, `changedSectionTexts`
-  skips scene, `always`, `never` and suppressed rows but keeps visible target names.
+  channel of its own. `evidenceItems` owns both evidence paths.
+- Keep `eventVectorTexts`, `canTellFact` and the page filters shared with the writer: no hidden fact is embedded. For
+  changed page rows, `changedSectionTexts` skips scene, `always`, `never` and suppressed rows but keeps visible target
+  names.
 - Every number in `RETRIEVAL_LIMITS` is a starting value, and a cosine threshold does not mean the same on every model.
 - Each reply's stored context report grows with `items` and `excluded`. `lastMemoryManifest` in
   `server/src/data/memoryStore.ts` reads the newest report with an items list, including an empty list.

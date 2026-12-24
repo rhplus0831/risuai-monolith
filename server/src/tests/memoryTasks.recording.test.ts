@@ -929,6 +929,31 @@ describe("structured memory tasks", () => {
         });
     });
 
+    it("gives a hidden fact's text to no embedding model when the story tells it again", async () => {
+        const t = structuredHarness();
+        const hidden = {
+            id: "hidden",
+            fact: "The mill is haunted",
+            visibility: "secret" as const,
+            holders: [{ pageId: "cara", stance: "knows" as const }],
+            quote: "",
+            provenance: [],
+            sources: [],
+            locked: false,
+            suppressed: true,
+            updatedAt: 1,
+        };
+        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["cara", "farm"]).pages, facts: [hidden] });
+        const quote = "Char line 2 of the story.";
+        await recordOnly(t, analysis({ knowledge: [{ pageId: "farm", fact: hidden.fact, stance: "knows", quote }] }));
+        expect(t.store.memory.readRecord("c", "k1", "facts", hidden.id)!.data).toMatchObject({
+            suppressed: true,
+            holders: [{ pageId: "cara" }, { pageId: "farm" }],
+        });
+        expect(t.embeddings.bodies).toHaveLength(1);
+        expect(t.embeddings.bodies[0].input).not.toContain(hidden.fact);
+    });
+
     describe("in a chat whose events know more than its empty fact list", () => {
         const oldEvent = (t: Harness, id: string, fact: string, from: number): MemoryEventWrite => ({
             ...event(

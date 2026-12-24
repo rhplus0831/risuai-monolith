@@ -33,7 +33,7 @@ import type { ReadEntry } from "./lanes.ts";
 import { inheritedRecords } from "./inherit.ts";
 import { applyPageTool } from "./pages.ts";
 import { reconcileMessageChanges } from "./reconcile.ts";
-import { prepareRetrieval, retrieveLanes } from "./retrieve.ts";
+import { prepareRetrieval, recordVectorTexts, retrieveLanes } from "./retrieve.ts";
 import { readMemoryRecords } from "./step.ts";
 
 const baseFact = (id: string, fact: string, fields: Partial<MemoryFact> = {}): MemoryFact => ({
@@ -281,6 +281,34 @@ describe("promptFacts, flagUnsupportedFacts, and remapFactsOnMerge", () => {
                 holders: [{ pageId: "dst", stance: "knows", sinceEventId: "e1" }],
                 updatedAt: 50,
             },
+        ]);
+    });
+
+    it("embeds no fact that no prompt can tell", () => {
+        const pages = ["Ada", "Ben"].map((id): MemoryPage => ({
+            ...memoryRecords([id], id).pages[0],
+            type: "character",
+            contextMode: id === "Ben" ? "never" : "auto",
+            sections: [],
+        }));
+        const held = (id: string): Partial<MemoryFact> => ({ holders: [{ pageId: id, stance: "knows" }] });
+        const facts = [
+            baseFact("f1", "The gate is open"),
+            baseFact("f2", "Cid left", { subjectPageId: "gone" }),
+            baseFact("f3", "Ada limps", { ...held("Ben"), subjectPageId: "Ada" }),
+            baseFact("f4", "The crown is fake", { ...held("Ada"), visibility: "secret" }),
+            baseFact("h1", "Hidden by a person", { ...held("Ada"), suppressed: true }),
+            baseFact("h2", "Secret of a hidden page", { ...held("Ben"), visibility: "secret" }),
+            baseFact("h3", "Common on a hidden page", held("Ben")),
+            baseFact("h4", "About a hidden page", { subjectPageId: "Ben" }),
+            baseFact("h5", "Secret of nobody", { visibility: "secret" }),
+        ];
+        const warmed = recordVectorTexts({ events: [], pages, facts }, { events: false, pages: true });
+        expect(warmed.pages.toSorted()).toEqual([
+            "Ada — Ada limps",
+            "Cid left",
+            "The crown is fake",
+            "The gate is open",
         ]);
     });
 

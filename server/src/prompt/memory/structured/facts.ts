@@ -36,6 +36,22 @@ export function factVectorText(
     return title?.trim() ? `${title} — ${fact.fact.trim()}` : fact.fact.trim();
 }
 
+/**
+ * Whether a prompt could tell `fact` on some send, with the chat's live `pages` by id. A fact that a person hid,
+ * or that belongs to `never` pages alone, is told by none, so its text is not given to an embedding model either.
+ */
+export function canTellFact(
+    { fact, visibility, suppressed, subjectPageId, holders }: MemoryFact,
+    pages: ReadonlyMap<string, Pick<MemoryPage, "contextMode">>,
+): boolean {
+    if (suppressed || fact.trim() === "") return false;
+    const shown = (id: string) => (pages.get(id)?.contextMode ?? "never") !== "never";
+    if (holders.some(({ pageId }) => shown(pageId))) return true;
+    if (visibility !== "common") return false;
+    // Without a holder the scene tells it, also when the subject's page is gone.
+    return subjectPageId !== undefined && pages.has(subjectPageId) ? shown(subjectPageId) : holders.length === 0;
+}
+
 export function promptFacts(
     facts: readonly MemoryFact[],
     stage: ReadonlySet<string>,
