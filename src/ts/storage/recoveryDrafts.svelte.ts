@@ -169,6 +169,7 @@ export const recoveryDrafts = {
             // listDrafts already includes in-memory composer drafts.
             if (!journal.enabled) rows.push(...drafts.filter((entry) => entry.scope !== "composer"));
             if (version === refreshVersion) recoveryDrafts.replace(rows, getResourceEpoch());
+            recoveryDrafts.noteWaiting(journal);
         } finally {
             activeRefreshes -= 1;
             refreshing = activeRefreshes > 0;

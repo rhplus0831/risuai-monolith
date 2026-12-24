@@ -376,6 +376,77 @@ describe("record recovery ownership", () => {
         ).toEqual(["skipped"]);
         expect(await journal.readOwn()).toEqual(reserved);
     });
+
+    describe("once recovery has ended without an answer for a row", () => {
+        async function leftBehind() {
+            const old = await start();
+            await writeEntries(old, [
+                { ...record, version: old.nextVersion(), layers: { latest: latest("last copy") } },
+            ]);
+            await old.close();
+            const journal = await start();
+            const reserved = await journal.readOwn();
+            journal.yieldReserved();
+            return { journal, reserved };
+        }
+        const write = (journal: DraftJournal, text: string) =>
+            journal.write(
+                [{ ...record, version: journal.nextVersion(), layers: { latest: latest(text) } }],
+                [{ ...record, version: journal.nextVersion(), layers: ["sent"] }],
+                [],
+            );
+
+        it("gives its key to a newer write and keeps the old row as a draft", async () => {
+            const { journal, reserved } = await leftBehind();
+            // A removal alone still leaves it alone: only newer work can take its place.
+            await journal.write([], [{ ...record, version: journal.nextVersion() }], []);
+            expect(await journal.readOwn()).toEqual(reserved);
+            expect(await write(journal, "newer")).toMatchObject({ writes: ["written"], displaced: 1 });
+            expect(await journal.readOwn()).toMatchObject([{ layers: { latest: { value: latest("newer") } } }]);
+            expect(await journal.listDrafts()).toMatchObject([
+                { target: record.target, createdAt: reserved[0].createdAt, layers: reserved[0].layers },
+            ]);
+            expect(journal.reserved.size).toBe(0);
+            expect(await write(journal, "newest")).not.toHaveProperty("displaced");
+            await journal.write([], [{ ...record, version: journal.nextVersion() }], []);
+            expect(await journal.readOwn()).toEqual([]);
+            expect(await journal.listDrafts()).toHaveLength(1);
+        });
+
+        it.each(["has no room", "aborts"] as const)(
+            "keeps the old row in place when the newer write %s",
+            async (how) => {
+                const { journal, reserved } = await leftBehind();
+                if (how === "has no room") await occupyBudget(MAX_JOURNAL_TOTAL_BYTES - reserved[0].size);
+                else {
+                    const put = IDBObjectStore.prototype.put;
+                    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(function (...args) {
+                        const request = put.apply(this, args);
+                        this.transaction.abort();
+                        return request;
+                    });
+                }
+                expect((await write(journal, "newer")).writes).toEqual([how === "has no room" ? "skipped" : "failed"]);
+                expect(await journal.readOwn()).toEqual(reserved);
+                expect(await journal.listDrafts()).toEqual([]);
+                expect(journal.reserved.size).toBe(1);
+            },
+        );
+
+        it("does not evict the draft it just made for a later write of the same batch", async () => {
+            const { journal, reserved } = await leftBehind();
+            const other = { ...record, target: "characters\0other" };
+            const fill = latest("x".repeat(MAX_JOURNAL_ENTRY_BYTES / 2));
+            await occupyBudget(MAX_JOURNAL_TOTAL_BYTES - MAX_JOURNAL_ENTRY_BYTES / 2);
+            expect(
+                await writeEntries(journal, [
+                    { ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } },
+                    { ...other, version: journal.nextVersion(), layers: { latest: fill } },
+                ]),
+            ).toEqual(["written", "skipped"]);
+            expect(await journal.listDrafts()).toMatchObject([{ layers: reserved[0].layers }]);
+        });
+    });
 });
 
 describe("atomic refusal replacement", () => {

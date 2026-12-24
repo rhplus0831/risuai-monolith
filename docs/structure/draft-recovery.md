@@ -76,7 +76,8 @@
   [Boot recovery](#boot-recovery) hands old rows to the adapter.
 - `DraftJournal.write(items, removals, drafts)` returns commit status and outcomes for writes and drafts. `writeBatch`
   stages a key's replacement and paired removals together. It checks budgets in write order and stores the final row
-  once. If a replacement exceeds budget, its source row and removal fences stay unchanged.
+  once. If a replacement exceeds budget, its source row and removal fences stay unchanged. `flushJournal` tries a
+  skipped write again when its target changes, at hide, and after 30 s.
 - The save cycle flushes pending deltas before its first dispatch, including conservative `sent` marks for every batch
   in that cycle. Creates alone wait for IndexedDB, bounded to 200 ms by `waitForCreateJournal`; chat prefixes also
   require [split confirmation](#split-confirmation).
@@ -147,7 +148,9 @@
   record cannot move to drafts and its source survives, it stays reserved and reports `journalFailed` with reason
   `write`. So does a chat whose newer pending work could not move to its draft. The other entries are still recovered. A
   failed whole chat or order move stops installation. On failure or the shared 5 s deadline, boot continues and a
-  healthy journal stays open for composer writes.
+  healthy journal stays open for this page's writes.
+- Once recovery has ended (`yieldReserved`), newer work for a target whose row is still reserved takes the row's key and
+  moves the row to a recovery draft in the same transaction. The other reserved rows wait for the next boot.
 - A row that needs its chat's whole text is settled after everything else was installed, each chat on its own. Boot
   waits for these reads until the deadline. A chat still unread keeps its row and is read again at growing intervals
   while the page lives. By then this page may have edited the chat (`hasChatJournal`), which makes the old row a draft.

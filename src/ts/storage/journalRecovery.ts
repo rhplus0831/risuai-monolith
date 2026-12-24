@@ -1928,12 +1928,13 @@ export async function recoverJournal(
             phase: "journalFailed",
             reason: error instanceof RecoveryTimeout ? "timeout" : "readFailed",
         });
-        // A late read cannot pass check(). Healthy IDB remains available for page-lifetime composer
-        // writes; startup/adopted mutations stay reserved until a later boot resolves them.
+        // A late read cannot pass check(). Healthy IDB remains available for this page's writes;
+        // startup/adopted mutations stay reserved until a later boot or newer work for their target.
         if (!journal.enabled) await journal.close();
     } finally {
         active = false;
         clearTimeout(timer);
+        journal.yieldReserved();
         recoveryDrafts.noteWaiting(journal);
     }
 }

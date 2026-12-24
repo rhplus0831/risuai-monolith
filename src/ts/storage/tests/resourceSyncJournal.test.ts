@@ -7,7 +7,9 @@ import {
     checkJournalRow,
     recordTarget,
     orderTarget,
+    JOURNAL_DB_NAME,
     MAX_JOURNAL_ENTRY_BYTES,
+    MAX_JOURNAL_TOTAL_BYTES,
     type DraftJournal,
     type RecordLayerValues,
     type ChatLayerValues,
@@ -179,6 +181,18 @@ function holdJournalCommit() {
 async function flushJournal() {
     hide();
     return rows();
+}
+
+/** Counts `size` bytes against the total budget, in a row no write can evict. */
+async function occupyBudget(size: number) {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open(JOURNAL_DB_NAME);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    db.transaction("entries", "readwrite").objectStore("entries").put({ format: 99, size }, "opaque");
+    await rows();
+    db.close();
 }
 
 function writeTransactions() {
@@ -884,6 +898,87 @@ describe("resource save journal", () => {
             expect(remaining).toEqual({ sent: inFlight });
         },
     );
+
+    describe("when the journal has no room for a write", () => {
+        const refusals = () =>
+            diagnostics.record.mock.calls.filter(
+                ([event]) => event.phase === "journalSkipped" && event.reason === "budget",
+            );
+        const edits = [
+            {
+                scope: "record",
+                edit: ({ settings }: Awaited<ReturnType<typeof boot>>, text: string) => (settings.ui.theme = text),
+                stored: async () => JSON.stringify(await layers(UI)),
+            },
+            {
+                scope: "chat",
+                edit: ({ chat }: Awaited<ReturnType<typeof boot>>, text: string) =>
+                    chat.setMessageText(refK, "a", text),
+                stored: async () => JSON.stringify(await chatLayers()),
+            },
+        ];
+
+        it.each(edits.flatMap((item) => ["after 30 s", "at hide"].map((when) => ({ ...item, when }))))(
+            "tries a $scope again $when although it did not change",
+            async ({ edit, stored, when }) => {
+                const h = await boot();
+                await h.chat.ensureChatLoaded(refK);
+                h.fake.holdNextBatch = true;
+                await occupyBudget(MAX_JOURNAL_TOTAL_BYTES);
+                edit(h, "no room yet");
+                await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+                expect(await rows()).toEqual([]);
+                await vi.advanceTimersByTimeAsync(29_000);
+                // Not with every flush: a retry can be as large as the whole budget.
+                expect(refusals()).toHaveLength(1);
+                await occupyBudget(0);
+                if (when === "at hide") hide();
+                else await vi.advanceTimersByTimeAsync(1000);
+                expect(await stored()).toContain("no room yet");
+            },
+        );
+
+        it.each(edits)("stores a $scope's earlier text again when an edit is undone", async ({ edit, stored }) => {
+            const h = await boot();
+            await h.chat.ensureChatLoaded(refK);
+            h.fake.holdNextBatch = true;
+            edit(h, "sending");
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            edit(h, "typed");
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(await stored()).toContain("typed");
+            await occupyBudget(MAX_JOURNAL_TOTAL_BYTES);
+            edit(h, "typed more");
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(await stored()).not.toContain("typed");
+            await occupyBudget(0);
+            edit(h, "typed");
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(await stored()).toContain("typed");
+        });
+
+        it.each(edits)("leaves no outdated copy of a $scope behind once it is saved", async ({ edit, stored }) => {
+            const h = await boot();
+            await h.chat.ensureChatLoaded(refK);
+            h.fake.holdNextBatch = true;
+            edit(h, "first");
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            edit(h, "second");
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            const both = await stored();
+            expect(both).toContain("first");
+            expect(both).toContain("second");
+            // The first save is answered and the second one leaves, which replaces both layers.
+            await occupyBudget(MAX_JOURNAL_TOTAL_BYTES);
+            h.fake.releaseBatch!();
+            await vi.advanceTimersByTimeAsync(0);
+            await h.sync.flushResources();
+            await rows();
+            expect(refusals()).not.toHaveLength(0);
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            expect(await rows()).toEqual([]);
+        });
+    });
 
     it("waits for a create's dispatched mark to commit on an open journal before sending", async () => {
         const { fake, characterStore, sync } = await boot();

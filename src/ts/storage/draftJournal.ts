@@ -50,7 +50,9 @@ import { isJournalEligible } from "./journalEligibility";
  *   An over-budget draft is skipped and reported while the surrounding cleanup still commits.
  *   Startup and adopted mutation keys are reserved until recovery installs them and calls
  *   `release`. A committed whole move to drafts or expiry also frees the reservation; a partial
- *   move atomically drafts only its named layers and leaves the remaining row reserved.
+ *   move atomically drafts only its named layers and leaves the remaining row reserved. Recovery ends
+ *   with `yieldReserved`: a later write takes the key of a row still reserved and moves that row to a
+ *   recovery draft in the same transaction. If the write is not admitted, the row stays as it was.
  * - Eligibility: every record text goes through `isJournalEligible`. An ineligible layer is not
  *   written and its older value is removed (the journal never holds an older text than the one the tab
  *   would send); a kind that is never journaled loses its whole entry.
@@ -484,7 +486,13 @@ export type DraftInput = { epoch: string; target: string; createdAt?: number } &
 
 /** A conflict capture has a stable id across failed flushes and a restore snapshot. */
 export type ConflictDraft = DraftInput & { id: string };
-export type JournalWriteResult = { committed: boolean; writes: WriteOutcome[]; drafts: WriteOutcome[] };
+export type JournalWriteResult = {
+    committed: boolean;
+    writes: WriteOutcome[];
+    drafts: WriteOutcome[];
+    /** How many keys the writes took from rows recovery had left reserved; absent when none. */
+    displaced?: number;
+};
 
 /** Moves the named layers (all when omitted) to a draft unless one was written after `version`. */
 export type DraftMove = JournalRemoval;
@@ -507,6 +515,8 @@ export interface DraftJournal {
     readonly tabId: string | null;
     /** The keys of the mutation rows recovery has not settled yet: reserved, and neither released nor moved. */
     readonly reserved: ReadonlySet<string>;
+    /** Recovery is over: newer work may take the keys it left reserved, moving their rows to recovery drafts. */
+    yieldReserved(): void;
     /** The next per-tab version; a caller captures it with what it writes. */
     nextVersion(): number;
     /**
@@ -535,9 +545,9 @@ export interface DraftJournal {
     /** Converts entries to drafts, each in the same transaction as its removal; answers each draft's id or null. */
     moveToDrafts(items: DraftMove[]): Promise<(string | null)[]>;
     /**
-     * Startup and adopted mutation keys are reserved; writes and removals skip the whole key,
-     * rechecking after the transaction's row read. Release reads chat/order layers and versions
-     * before freeing installed keys after commit; failure keeps them reserved. Expired rows
+     * Startup and adopted mutation keys are reserved; writes (until `yieldReserved`) and removals skip
+     * the whole key, rechecking after the transaction's row read. Release reads chat/order layers and
+     * versions before freeing installed keys after commit; failure keeps them reserved. Expired rows
      * are fenced/deleted. Empty answer on failure or off.
      */
     release(items: JournalRelease[]): Promise<(StoredLayers<"chat"> | StoredLayers<"order"> | null)[]>;
@@ -809,6 +819,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     const fences = new Map<string, number>();
     /** Mutation rows held before this page's writes still belong to recovery. */
     const reserved = new Set<string>();
+    /** Set when recovery is over (`yieldReserved`). */
+    let yielding = false;
 
     const report = (event: DiagnosticEventInput) => {
         try {
@@ -1295,6 +1307,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
         return tracked(outcome("off"), async (): Promise<JournalWriteResult> => {
             const events: DiagnosticEventInput[] = [];
+            const taken: string[] = [];
             try {
                 const outcomes = await withDatabase("readwrite", async (store) => {
                     // Read provenance before cleanup, including when the row is removed in full.
@@ -1372,9 +1385,16 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             : [];
                         const raw: unknown = await requestValue(store.get(key));
                         const checked = checkJournalRow(raw);
-                        const original = checked?.type === "mutation" ? checked : null;
+                        const stored = checked?.type === "mutation" ? checked : null;
+                        const unknown = raw !== undefined && !stored;
+                        // A row recovery left behind makes room for newer work, and a draft keeps what it held.
+                        const takesOver = yielding && !unknown && reserved.has(key) && replacements.has(key);
+                        const displaced =
+                            takesOver && stored && layersEligible(stored) ? draftOf(stored, mintId()) : null;
+                        const original = takesOver ? null : stored;
+                        const replacedSize = (stored?.size ?? 0) - (displaced?.size ?? 0);
                         // Adoption may have reserved the key while the transaction waited. Unknown rows stay intact.
-                        const blocked = reserved.has(key) || (raw !== undefined && !original);
+                        const blocked = unknown || (reserved.has(key) && !takesOver);
                         // Stage this key's edits in order. Until admission, both the store and total still
                         // include the original row, even if a removal would have cleared its last layer.
                         let current = original;
@@ -1409,11 +1429,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                                 skipped = "tooLarge";
                             } else if (row && result.touched.length > 0) {
                                 total ??= await totalSize(store);
-                                const after = total - (original?.size ?? 0) + row.size;
+                                const after = total - replacedSize + row.size;
                                 if (after > MAX_JOURNAL_TOTAL_BYTES) {
                                     reclaim ??= await prepareEviction(store, protectedDrafts, false);
                                     total -= reclaim(after - MAX_JOURNAL_TOTAL_BYTES);
-                                    if (total - (original?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) {
+                                    if (total - replacedSize + row.size > MAX_JOURNAL_TOTAL_BYTES) {
                                         skipped = "budget";
                                     }
                                 }
@@ -1444,7 +1464,13 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             for (const { index } of group) answers[index] = "skipped";
                         } else {
                             if (current !== original) {
-                                if (total !== undefined) total -= original?.size ?? 0;
+                                if (total !== undefined) total -= replacedSize;
+                                if (takesOver) taken.push(key);
+                                if (displaced) {
+                                    const id = draftKey(displaced.id);
+                                    protectedDrafts.add(id);
+                                    store.put(displaced, id);
+                                }
                                 if (current) {
                                     if (current.size === 0) current.size = sizeOf(current);
                                     store.put(current, key);
@@ -1457,8 +1483,14 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             });
                         }
                     }
-                    return { committed: true, writes: answers, drafts: draftAnswers };
+                    return {
+                        committed: true,
+                        writes: answers,
+                        drafts: draftAnswers,
+                        ...(taken.length > 0 ? { displaced: taken.length } : {}),
+                    };
                 });
+                for (const key of taken) reserved.delete(key);
                 events.forEach(report);
                 return outcomes;
             } catch (error) {
@@ -2564,6 +2596,9 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             return tabId;
         },
         reserved,
+        yieldReserved() {
+            yielding = true;
+        },
         nextVersion: () => ++counter,
         write: writeBatch,
         readOwn,

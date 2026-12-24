@@ -756,7 +756,7 @@ describe("boot recovery ownership and isolation", () => {
         ]);
     });
 
-    it("reports a failed record move and reserves the surviving last copy against later writes", async () => {
+    it("reports a failed record move and files the surviving last copy once newer work needs its key", async () => {
         const page = await openPage();
         expect(await page.journal.start()).toBe(true);
         const ui = plain(server.record("ui", "main"));
@@ -783,8 +783,11 @@ describe("boot recovery ownership and isolation", () => {
                     layers: { latest: intent(JSON.stringify({ ...ui.data, theme: "newer" }), ui.revision) },
                 },
             ]),
-        ).toEqual(["skipped"]);
-        expect(await page.journal.readOwn()).toEqual(reserved);
+        ).toEqual(["written"]);
+        expect(await page.journal.readOwn()).toMatchObject([
+            { layers: { latest: { value: { text: expect.stringContaining("newer") } } } },
+        ]);
+        expect(await page.journal.listDrafts()).toMatchObject([{ target: UI, layers: reserved[0].layers }]);
     });
 
     it("continues boot at the recovery deadline with reserved mutations and a working composer journal", async () => {
@@ -819,17 +822,6 @@ describe("boot recovery ownership and isolation", () => {
         expect(page.recoveryDrafts.entries).toEqual([]);
         await flush();
         expect(ops("ui")).toEqual([]);
-        expect(
-            await writeEntries(page.journal, [
-                {
-                    epoch: server.store.epoch(),
-                    scope: "record",
-                    target: UI,
-                    version: page.journal.nextVersion(),
-                    layers: { latest: intent(JSON.stringify({ ...ui.data, theme: "overwrite" }), ui.revision) },
-                },
-            ]),
-        ).toEqual(["skipped"]);
         await page.journal.write(
             [],
             [{ epoch: server.store.epoch(), scope: "record", target: UI, version: page.journal.nextVersion() }],
@@ -852,5 +844,17 @@ describe("boot recovery ownership and isolation", () => {
         } finally {
             composer.destroy();
         }
+        expect(
+            await writeEntries(page.journal, [
+                {
+                    epoch: server.store.epoch(),
+                    scope: "record",
+                    target: UI,
+                    version: page.journal.nextVersion(),
+                    layers: { latest: intent(JSON.stringify({ ...ui.data, theme: "overwrite" }), ui.revision) },
+                },
+            ]),
+        ).toEqual(["written"]);
+        expect(await page.journal.listDrafts()).toMatchObject([{ target: UI, layers: reserved[0].layers }]);
     });
 });

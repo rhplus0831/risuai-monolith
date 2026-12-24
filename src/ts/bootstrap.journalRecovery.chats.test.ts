@@ -1053,6 +1053,50 @@ describe("boot recovery of chat work", () => {
             },
         );
 
+        it("journals edits made after a failed recovery beside the older ones it left", async () => {
+            seedChats(["chat", "other"]);
+            const { page } = await crashedPage(() => {});
+            const old = await page.journal.readOwn();
+            const stalled = latch();
+            const release = latch();
+            releases.push(release.resolve);
+            vi.spyOn(page.journal, "listDrafts").mockImplementationOnce(async () => {
+                stalled.resolve();
+                await release.promise;
+                return [];
+            });
+            const loading = page.loadData();
+            await stalled.promise;
+            await vi.advanceTimersByTimeAsync(5000);
+            await loading;
+            expect(await page.journal.readOwn()).toEqual(old);
+            expect(page.recoveryDrafts.waiting).toBe(3);
+
+            await page.chat.ensureChatLoaded(ref());
+            page.settings.ui.theme = "typed since";
+            page.chat.setMessageText(ref(), "m", "typed since");
+            const rows = await hideUnsent();
+            const row = (target: string, from = rows) => from.find((entry) => entry.target === target)!;
+            expect(JSON.stringify(row("ui\0main").layers)).toContain("typed since");
+            expect(JSON.stringify(row("c\0chat").layers)).toContain("typed since");
+            expect(row("c\0other")).toEqual(row("c\0other", old));
+            const displaced = ["ui\0main", "c\0chat"].map((target) => {
+                const { layers, createdAt } = row(target, old);
+                return expect.objectContaining({ target, layers, createdAt });
+            });
+            expect(await page.journal.listDrafts()).toEqual(expect.arrayContaining(displaced));
+            expect(page.recoveryDrafts.entries).toHaveLength(2);
+            expect(page.recoveryDrafts.waiting).toBe(1);
+
+            // The page is lost once more before anything was saved.
+            const second = await reload();
+            await flush();
+            expect(server.record("ui", "main")!.data.theme).toBe("typed since");
+            expect(server.texts("c", "chat")[0]).toBe("typed since");
+            expect(server.texts("c", "other")[0]).toBe("quick edit");
+            expect(second.recoveryDrafts.entries).toEqual(expect.arrayContaining(displaced));
+        });
+
         it("drops the waiting edit when its chat turns out to hold it already", async () => {
             seedChats(["chat", "other"]);
             let reachable = false;

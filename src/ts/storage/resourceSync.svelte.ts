@@ -660,6 +660,14 @@ type JournalChatView = {
  */
 const journalChatViews = new Map<string, JournalChatView>();
 const journalChatPending = new Set<string>();
+/**
+ * Record and chat/order keys whose write was skipped, for want of room in most cases. They are pending
+ * again once they change, at hide and at `journalSkipRetryAt`, not with every flush: one can be as
+ * large as the whole entry budget.
+ */
+const journalSkippedRecords = new Set<string>();
+const journalSkippedChats = new Set<string>();
+let journalSkipRetryAt = Infinity;
 /** Includes captures in a transaction until its commit is known, so restore can snapshot them too. */
 const conflictDrafts = new Map<string, ConflictDraft>();
 
@@ -759,8 +767,9 @@ function disableChatJournal() {
     chatJournal.setConflictListener(null);
 }
 
+const hasJournalSkipped = () => journalSkippedRecords.size > 0 || journalSkippedChats.size > 0;
 function hasJournalPending() {
-    return journalPending.size > 0 || journalChatPending.size > 0 || conflictDrafts.size > 0;
+    return journalPending.size > 0 || journalChatPending.size > 0 || conflictDrafts.size > 0 || hasJournalSkipped();
 }
 let journalQueue: Promise<void> = Promise.resolve();
 let journalOff = false;
@@ -1007,7 +1016,8 @@ function sameJournalLayer(a: RecordLayerValues[keyof RecordLayerValues] | undefi
  * changed layers and remove their prior values while retaining unchanged layers, reporting tooLarge
  * once per key/content generation. src/ts/storage/draftJournal.ts still owns full eligibility and
  * exact UTF-8 budgets. A transaction failure retains conflict captures and unadvanced record
- * bookkeeping; failed chat writes retry. Split prefixes require an actual per-item write outcome.
+ * bookkeeping; failed chat writes retry. A skipped write leaves the view on what is still stored and
+ * retries (`journalSkippedRecords`). Split prefixes require an actual per-item write outcome.
  */
 function flushJournal(onHide = false): Promise<void> {
     if (journalTimer) {
@@ -1045,12 +1055,19 @@ function flushJournal(onHide = false): Promise<void> {
                 view: JournalRecordView;
                 written: StoredLayers<"record">;
                 largeWriteAt?: number;
+                index?: number;
             }[] = [];
             const drafts = [...conflictDrafts.values()];
             let nextDelay = Infinity;
             const now = Date.now();
+            if (onHide || now >= journalSkipRetryAt) {
+                for (const key of journalSkippedRecords) journalPending.add(key);
+                for (const scoped of journalSkippedChats) journalChatPending.add(scoped);
+                journalSkipRetryAt = Infinity;
+            }
             const lookup = journalCharacterLookup(journalPending.size);
             for (const key of journalPending) {
+                journalSkippedRecords.delete(key);
                 const view = journalRecords.get(key)!;
                 const written = { ...view.written };
                 let largeWriteAt = view.largeWriteAt;
@@ -1106,6 +1123,7 @@ function flushJournal(onHide = false): Promise<void> {
                 }
                 if (Object.keys(layers).length > 0) {
                     const version = journal.nextVersion();
+                    recordChanges[recordChanges.length - 1].index = writes.length;
                     writes.push({ epoch: view.epoch, scope: "record", target: key, version, layers });
                     for (const name of RECORD_JOURNAL_LAYERS) {
                         if (layers[name]) {
@@ -1138,6 +1156,7 @@ function flushJournal(onHide = false): Promise<void> {
                 splitGroupId?: string;
             }[] = [];
             for (const scoped of journalChatPending) {
+                journalSkippedChats.delete(scoped);
                 const view = journalChatViews.get(scoped)!;
                 const projection = chatJournal.project(view.key);
                 const desired: Record<string, unknown> = projection.layers;
@@ -1174,11 +1193,18 @@ function flushJournal(onHide = false): Promise<void> {
                     journalBackoff = 0;
                     journalRetryAt = 0;
                     for (const item of recordChanges) {
+                        if (item.index !== undefined && outcomes[item.index] === "skipped") {
+                            const { written } = item.view;
+                            const removed = Object.keys(written).some((name) => !Object.hasOwn(item.written, name));
+                            if (!removed) dropSkippedLayers(written, writes[item.index].layers);
+                            journalSkippedRecords.add(item.key);
+                            continue;
+                        }
                         item.view.written = item.written;
                         item.view.largeWriteAt = item.largeWriteAt;
                     }
                     for (const draft of drafts) conflictDrafts.delete(draft.id);
-                    if (result.drafts.includes("written")) {
+                    if (result.drafts.includes("written") || result.displaced) {
                         void import("./recoveryDrafts.svelte")
                             .then(({ recoveryDrafts }) => {
                                 if (!halted) return recoveryDrafts.refresh();
@@ -1212,9 +1238,14 @@ function flushJournal(onHide = false): Promise<void> {
                         }
                         continue;
                     }
-                    for (const name of item.removed) delete item.view.written[name];
-                    for (const [name, value] of Object.entries(item.layers)) {
-                        if (value !== undefined) item.view.written[name] = { version: item.version, value };
+                    if (outcome === "skipped" && Object.keys(item.layers).length > 0) {
+                        if (item.removed.length === 0) dropSkippedLayers(item.view.written, item.layers);
+                        journalSkippedChats.add(item.scoped);
+                    } else {
+                        for (const name of item.removed) delete item.view.written[name];
+                        for (const [name, value] of Object.entries(item.layers)) {
+                            if (value !== undefined) item.view.written[name] = { version: item.version, value };
+                        }
                     }
                     if (item.splitGroupId) {
                         if (outcome === "written" || outcome === "skipped" || outcome === "ineligible") {
@@ -1235,6 +1266,10 @@ function flushJournal(onHide = false): Promise<void> {
             if (Number.isFinite(nextDelay)) {
                 scheduleJournal(Math.max(0, now + nextDelay - Date.now()));
             }
+            if (hasJournalSkipped()) {
+                journalSkipRetryAt = Math.min(journalSkipRetryAt, Date.now() + MAX_BACKOFF_MS);
+                scheduleJournal(Math.max(0, journalSkipRetryAt - Date.now()));
+            }
         })
         .catch((error) => {
             // Journaling must never reject a save or leave a rejected queue behind it.
@@ -1242,6 +1277,14 @@ function flushJournal(onHide = false): Promise<void> {
             recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write" });
         });
     return journalQueue;
+}
+
+/**
+ * A skipped write stored nothing, and removals sent with it were held back: the row is what the view
+ * says. Without a removal, the older values of the layers it names are gone from the row.
+ */
+function dropSkippedLayers(written: Record<string, unknown>, layers: object) {
+    for (const name of Object.keys(layers)) delete written[name];
 }
 
 type RestoreJournalItem = {
@@ -1301,8 +1344,8 @@ function captureRestoreJournal(): RestoreJournalItem[] {
  * prevent this attempt; IndexedDB transaction serialization still applies. After startup seeds the
  * counter, one fresh version writes or nulls every scope layer under its old epoch, superseding
  * pre-halt writes/removals even if they finish later. Oversized records drop changed layers while
- * preserving unchanged ones. src/ts/storage/draftJournal.ts skips reserved chat/order keys; the
- * next boot drafts old-epoch rows instead of replaying them.
+ * preserving unchanged ones. A row recovery left reserved moves to a draft first; the next boot
+ * drafts old-epoch rows instead of replaying them.
  */
 async function writeRestoreJournal(snapshot: RestoreJournalItem[], drafts: ConflictDraft[]) {
     if (journalOff || (snapshot.length === 0 && drafts.length === 0)) return;
