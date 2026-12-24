@@ -52,6 +52,7 @@ import {
     chatEntry,
     chatHydrationHold,
     chatOwnerToken,
+    chatWindow,
     createChat,
     ensureChatLoaded,
     findChat,
@@ -63,6 +64,7 @@ import {
     isChatBehind,
     isChatGenerating,
     isChatKnownAbsent,
+    loadChat,
     lorePatch,
     memberIds,
     mergeChatMeta,
@@ -2169,7 +2171,11 @@ export async function recoverJournal(
         try {
             const read = new Map(
                 await Promise.all(
-                    refs.map(async (ref) => [chatTarget(ref.chaId, ref.chatId), await ensureChatLoaded(ref)] as const),
+                    refs.map(async (ref) => {
+                        // A copy held whole would answer as it is, also when another device changed the chat since.
+                        if (findChat(ref) && !chatWindow(ref)) await loadChat(ref);
+                        return [chatTarget(ref.chaId, ref.chatId), await ensureChatLoaded(ref)] as const;
+                    }),
                 ),
             );
             const waiting = rows.filter(({ key }) => journal.reserved.has(key));

@@ -1159,6 +1159,28 @@ describe("boot recovery of chat work", () => {
             },
         );
 
+        it("keeps another device's newer note when this page read the whole chat before it", async () => {
+            seedChats(["chat", "other"]);
+            let reachable = false;
+            const { page } = await crashedPage(() => {
+                if (!reachable) throw new TypeError("Failed to fetch");
+            }, [{ op: { op: "meta", set: { note: "waiting note" } }, before: { value: { note: "" } } }]);
+            const [waiting] = await chatRow(page);
+            await boot(page);
+            await flush();
+            reachable = true;
+            await page.chat.ensureChatLoaded(ref());
+            // The page gets no word of this change.
+            remoteChat([{ op: "meta", set: { note: "newer note" } }]);
+            await vi.advanceTimersByTimeAsync(60_000);
+            await drain();
+            await flush();
+            expect(server.chat("c", "chat")!.data.note).toBe("newer note");
+            expect(page.chat.findChat(ref())!.note).toBe("newer note");
+            expect(await page.journal.listDrafts()).toMatchObject([{ target: waiting.target, layers: waiting.layers }]);
+            expect(await page.journal.readOwn()).toEqual([]);
+        });
+
         describe("and its waiting change is recovered later", () => {
             type Page = Awaited<ReturnType<typeof openPage>>;
             const lore = (comment: string, content: string, id?: string) => ({
