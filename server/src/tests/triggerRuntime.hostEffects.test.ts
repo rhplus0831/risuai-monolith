@@ -371,20 +371,22 @@ describe("chat, character, persona, and UI effects", () => {
         expect(warn).toHaveBeenCalledWith(expect.stringMatching(/character is gone/));
     });
 
-    it("writes the persona description to the job's effective persona and reads the frozen selected one; none or a gone persona warns", async () => {
+    it("writes the persona description to the job's effective persona and reads it as stored; none or a gone persona warns", async () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const h = harness({
             triggers: [trig([ef("v2SetPersonaDesc", v("new prompt")), out("v2GetPersonaDesc", "p")])],
             effectivePersonaId: "bound",
         });
-        expect((await h.run())?.chat.scriptstate).toEqual({ $p: "selected persona" });
+        expect((await h.run())?.chat.scriptstate).toEqual({ $p: "new prompt" });
         expect(h.personaWrites).toEqual([["bound", "new prompt"]]);
 
-        const none = harness({ triggers: [trig([ef("v2SetPersonaDesc", v("x"))])], effectivePersonaId: null });
-        await none.run();
-        const gone = harness({ triggers: [trig([ef("v2SetPersonaDesc", v("x"))])] });
+        // Without a stored persona the getter answers the prompt the job was loaded with.
+        const triggers = [trig([ef("v2SetPersonaDesc", v("x")), out("v2GetPersonaDesc", "p")])];
+        const none = harness({ triggers, effectivePersonaId: null });
+        expect((await none.run())?.chat.scriptstate).toEqual({ $p: "selected persona" });
+        const gone = harness({ triggers });
         gone.state.personaGone = true;
-        await gone.run();
+        expect((await gone.run())?.chat.scriptstate).toEqual({ $p: "selected persona" });
         expect(none.personaWrites).toEqual([]);
         expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
             expect.stringMatching(/No persona is selected/),

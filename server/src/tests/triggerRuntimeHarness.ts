@@ -66,6 +66,8 @@ export function harness(options: {
         chatGone: false,
         characterGone: false,
         personaGone: false,
+        /** The effective persona's prompt as stored. */
+        personaPrompt: options.selectedPersonaPrompt ?? "selected persona",
         fatal: null as LuaJobFatalError | null,
         requestAnswer: { type: "success", result: "llm said" } as unknown,
         imageAnswer: "inlay-1" as string | null,
@@ -164,12 +166,14 @@ export function harness(options: {
             Object.assign(stored, structuredClone(patch));
             return true;
         },
+        personaPrompt: () => (state.personaGone ? undefined : state.personaPrompt),
         patchPersonaPrompt(personaId, value, ctx) {
             fence(ctx);
             if (state.personaGone) {
                 return false;
             }
             personaWrites.push([personaId, value]);
+            state.personaPrompt = value;
             return true;
         },
         async ask(question, ctx) {

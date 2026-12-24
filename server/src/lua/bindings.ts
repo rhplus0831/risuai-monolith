@@ -240,6 +240,8 @@ export type LuaBindingServices = {
      * a refused write latches `LuaJobFatalError`.
      */
     patchCharacter(patch: Record<string, unknown>, ctx: HostContext, lore?: GlobalLoreChange): boolean;
+    /** The stored `personaPrompt` of the persona `personaId`; undefined when detached or it is gone. */
+    personaPrompt(personaId: string): string | undefined;
     /** Sets `personaPrompt` of the persona `personaId`; false when it is gone. */
     patchPersonaPrompt(personaId: string, value: string, ctx: HostContext): boolean;
     /** `options.signal` withdraws the question: an ordinary failure, not the job's. */
@@ -807,6 +809,13 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             job.emitRecords({ refs: [{ kind: RESOURCE_KIND.characters, id }] });
         }
         return true;
+    };
+
+    const personaPrompt = (personaId: string): string | undefined => {
+        if (scope.detached) return undefined;
+        const list = store.get(personasKind, SINGLETON_RESOURCE_ID)?.data;
+        const persona = Array.isArray(list) ? list.find((entry) => entry?.id === personaId) : undefined;
+        return persona && (persona.personaPrompt ?? "");
     };
 
     /**
@@ -2244,6 +2253,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         setChatVar,
         getChatVar: (key) => cbsHost.getChatVar(key, ref),
         patchCharacter,
+        personaPrompt,
         patchPersonaPrompt,
         ask,
         notice: (notice) => job.channel.notice(notice),

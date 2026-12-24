@@ -48,6 +48,7 @@ import {
     readChat,
     texts,
     job,
+    runPromptJob,
     notices,
 } from "./promptRunnerHarness.ts";
 
@@ -652,6 +653,93 @@ it.each([undefined, false, true])(
         }
     },
 );
+
+describe("a card edited while its reply is written", () => {
+    /** Reads one field and writes it back with a mark, as a card's own bookkeeping trigger does. */
+    const append = (field: string, mark: string) => [
+        ef(`v2Get${field}`, { outputVar: "text" }),
+        ef(`v2Set${field}`, v(`{{getvar::text}}${mark}`)),
+    ];
+    const readCard = async (chaId: string) => (await api(`/api/resources/characters/${chaId}`)).body;
+    async function editCard(chaId: string, patch: Record<string, unknown>) {
+        const { revision, data } = await readCard(chaId);
+        const op = { kind: "characters", id: chaId, baseRevision: revision, data: { ...data, ...patch } };
+        expect((await batch({ ops: [op] })).status).toBe(200);
+    }
+    async function editPersonaPrompt(personaPrompt: string) {
+        const { revision, data } = await single("personas");
+        const personas = data.map((entry: any) => (entry.id === personaId ? { ...entry, personaPrompt } : entry));
+        const op = { kind: "personas", id: "main", baseRevision: revision, data: personas };
+        expect((await batch({ ops: [op] })).status).toBe(200);
+    }
+    const readPersonaPrompt = async () =>
+        (await single("personas")).data.find((entry: any) => entry.id === personaId).personaPrompt;
+    /** Runs `edit` once, while the first request of the send is held. */
+    function editDuringRequest(edit: () => Promise<void>) {
+        providerState.onRequest = async () => {
+            providerState.onRequest = null;
+            await edit();
+        };
+        onTestFinished(() => {
+            providerState.onRequest = null;
+        });
+    }
+
+    it("appends an output trigger's text to the description, global note, and persona prompt saved meanwhile", async () => {
+        await prepareLoreBudgetJob();
+        const persona = (await readPersonaPrompt()) ?? "";
+        onTestFinished(() => editPersonaPrompt(persona));
+        await editPersonaPrompt("Old persona");
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { desc: "Old description", replaceGlobalNote: "Old note" },
+            triggerscript: [
+                trig("output", [
+                    ...append("CharacterDesc", " [mark]"),
+                    ...append("ReplaceGlobalNote", " [mark]"),
+                    ...append("PersonaDesc", " [mark]"),
+                ]),
+            ],
+        });
+        editDuringRequest(async () => {
+            await editCard(chaId, { desc: "New description", replaceGlobalNote: "New note" });
+            await editPersonaPrompt("New persona");
+        });
+        expect(await runPromptJob("send", chaId, { input: "hello" })).toMatchObject({ type: "done" });
+        const { desc, replaceGlobalNote } = (await readCard(chaId)).data;
+        expect({ desc, replaceGlobalNote, persona: await readPersonaPrompt() }).toEqual({
+            desc: "New description [mark]",
+            replaceGlobalNote: "New note [mark]",
+            persona: "New persona [mark]",
+        });
+    });
+
+    it("keeps what the start trigger wrote, and an auto-continue round starts from the card as saved", async () => {
+        await prepareLoreBudgetJob();
+        await patchProviders({ autoContinueChat: true });
+        providerState.mode = { chunks: ["No end"], delayMs: 0 };
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { desc: "Old" },
+            triggerscript: [
+                trig("start", append("CharacterDesc", " [start]")),
+                trig("output", append("CharacterDesc", " [output]")),
+            ],
+        });
+        const requests = bodies.length;
+        editDuringRequest(async () => {
+            expect((await readCard(chaId)).data.desc).toBe("Old [start]");
+            await editCard(chaId, { desc: "New" });
+            // The second round's answer ends the reply.
+            providerState.onRequest = async () => {
+                providerState.mode = { chunks: ["Done."], delayMs: 0 };
+            };
+        });
+        expect(await runPromptJob("send", chaId, { input: "hello" })).toMatchObject({ type: "done" });
+        expect(bodies).toHaveLength(requests + 2);
+        expect((await readCard(chaId)).data.desc).toBe("New [output] [start] [output]");
+    });
+});
 
 describe("automatic translation of a send's messages", () => {
     /** Polls the chat until `condition` holds on it. */

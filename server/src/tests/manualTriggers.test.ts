@@ -22,7 +22,7 @@ import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 // questions answered in order and one not answered ending the job with the immediate writes kept;
 // `v2Command` with a nested `/trigger`; the six regex sites through the worker and an invalid
 // pattern ending the job; an abort during `v2Wait` applying nothing; the persona write to the
-// effective persona beside the frozen getter; Lua on the working copy with a native getter reading
+// effective persona and its getter; Lua on the working copy with a native getter reading
 // its `setDescription`; a Lua load failure versus a handler error; and the effect limit ending the
 // job. The runtime's effect switch is pinned in `triggerRuntime.test.ts`, the applier in
 // `chatResult.test.ts`, the executor in `commandExecutor.test.ts`.
@@ -709,7 +709,7 @@ describe("a manual trigger job", () => {
     );
 
     it(
-        "writes the persona description to the job's (bound) persona while the getter reads that persona's prompt as frozen at the job's start",
+        "writes the persona description to the job's (bound) persona, and the getter reads that persona's prompt as stored then",
         async () => {
             const chaId = await seedCharacter({
                 triggers: [
@@ -728,9 +728,9 @@ describe("a manual trigger job", () => {
             expect(personas.find((persona: any) => persona.id === defaultPersonaId).personaPrompt ?? "").toBe(
                 defaultPersonaPrompt,
             );
-            // The job has one persona, the chat's bound one: the forwarded `personaPrompt` the getter
-            // reads is its prompt as loaded, not the tab's selected persona's.
-            expect(texts(await readChat(chaId)).at(-1)).toBe("char:pd=[bound prompt]");
+            // The job has one persona, the chat's bound one: the getter reads its prompt, not the tab's
+            // selected persona's, and sees the trigger's own write.
+            expect(texts(await readChat(chaId)).at(-1)).toBe("char:pd=[pp]");
         },
         SLOW,
     );

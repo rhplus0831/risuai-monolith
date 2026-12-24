@@ -1122,6 +1122,11 @@ async function runSpeaker(arg: {
     arg.onSetup(setup);
     const { bindings, nativeCtx } = setup;
     const { services, evaluator } = bindings;
+    /** The speaker as stored now: a trigger that adds to a card field starts from the text saved last. */
+    const storedSpeaker = () => {
+        services.refresh();
+        return findCharacter(scope, currentChar.chaId) ?? currentChar;
+    };
 
     // Holds and the push queue keep this object until delivery serializes it. A synchronous final
     // write can stamp it first. Delivery during an awaited tail callback gets no revision, so the
@@ -1729,7 +1734,7 @@ async function runSpeaker(arg: {
                         return null;
                     }
                     const result = await setup.runOnCopy(
-                        currentChar,
+                        storedSpeaker(),
                         "start",
                         {},
                         generation ? { generation: owned } : {},
@@ -2338,7 +2343,7 @@ async function runSpeaker(arg: {
         /** The `output` trigger on a copy of the chat, its changes applied with the reply's generation. */
         const runOutputTrigger = async () => {
             const triggerResult = await setup.runOnCopy(
-                currentChar,
+                storedSpeaker(),
                 "output",
                 {},
                 generation && !generation.final ? { generation: owned } : {},

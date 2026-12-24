@@ -99,9 +99,9 @@ export type TriggerHost = {
     /** The job's module triggers, each with its module's `lowLevelAccess` (`moduleTriggers` in `runSetup.ts`). */
     moduleTriggers(): triggerscript[];
     templateDefaultVariables: string | undefined;
-    /** `v2GetPersonaDesc`: the selected persona's prompt (the forwarded field), frozen with the job. */
+    /** `v2GetPersonaDesc` when no persona is stored for the job: the prompt it was loaded with. */
     selectedPersonaPrompt: string;
-    /** `v2SetPersonaDesc`: the job's effective persona (a bound persona wins). */
+    /** `v2GetPersonaDesc` and `v2SetPersonaDesc`: the job's effective persona (a bound persona wins). */
     effectivePersonaId: string | null;
     /** `v2Command`: a command line on the job's chat, with the initiating trigger's grant and depth. */
     runCommand(line: string, lowLevelAccess: boolean, triggerDepth: number): Promise<unknown>;
@@ -1424,8 +1424,10 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         break;
                     }
                     case "v2GetPersonaDesc": {
-                        // The selected persona's prompt (the forwarded field), as the job froze it.
-                        setVar(parse(effect.outputVar), host.selectedPersonaPrompt);
+                        // As stored now, so an effect that adds to it keeps an edit saved since the job started.
+                        const personaId = host.effectivePersonaId;
+                        const stored = personaId ? services.personaPrompt(personaId) : undefined;
+                        setVar(parse(effect.outputVar), stored ?? host.selectedPersonaPrompt);
                         break;
                     }
                     case "v2SetPersonaDesc": {

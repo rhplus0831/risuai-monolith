@@ -110,7 +110,7 @@ memory step recovers or completes, a later error keeps its own status.
 - `loadJobScope` and display overlay the owner alone before naming it in request settings. `JobScope.characterVersion`
   tracks the snapshot id and revision. `refreshCharacter` reloads on a changed owner revision, pin or snapshot revision.
   A vanished snapshot leaves the current projection intact. Captured objects such as a round's speaker and request names
-  stay as loaded.
+  stay as loaded, but `runSpeaker` refreshes the card it passes to a start or output trigger (`storedSpeaker`).
 - The runner's `readSource`, detached memory greeting checks, `commitWindow`, Structured Memory routes and cost previews
   resolve the same card. Detached tasks skip work when the snapshot is missing. Chat History restore drops an
   unavailable pin. `loadRequestDb` uses the effective name. Transform, translation, OOC and Structured Memory routes map

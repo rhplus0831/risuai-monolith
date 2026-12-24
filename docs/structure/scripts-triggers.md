@@ -226,7 +226,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `v2Command` must pass the initiating trigger's grant and nesting depth to the server's `processMultiCommand`. Without
   the owner's grant, `/speak` preserves the pipe and skips provider work. Later commands still run.
 - `v2SetPersonaDesc` (Low Level) needs that grant to write the effective shared persona. `v2GetPersonaDesc` (Data) reads
-  the prompt frozen at job setup, even after a setter.
+  that persona's prompt as stored then. `{{persona}}` keeps the prompt frozen at job setup.
 - Without the owner's grant, Lua `getTokens`, `v2Tokenize`, `/test_lorebook`, and trigger-added system-prompt slots use
   the model's local counting fallback without changing settings. Mixed or unknown slot provenance stays local across
   nested runs.
