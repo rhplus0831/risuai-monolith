@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../../shared/characters.ts";
@@ -654,7 +655,7 @@ describe("chat defaults on the client", () => {
         await settle();
         // Sets of the defaults, no unset. The emptied list goes out as the entry it removes.
         expect(chatGroups(fake).flatMap((group: any) => group.ops)).toEqual([
-            { op: "meta", set: { name: "", note: "" }, unset: [] },
+            expectedMetaEdit({ name: "", note: "" }, { name: "named", note: "noted" }),
             { op: "patchLore", field: "localLore", order: [], remove: [expect.any(String)] },
             { op: "meta", set: { fmIndex: -1 }, unset: [] },
         ]);

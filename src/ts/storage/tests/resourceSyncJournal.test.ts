@@ -1,4 +1,5 @@
 import { expectedTextEdit } from "./expectedTextEdit";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -1802,7 +1803,10 @@ describe("chat save journal", () => {
                 before: { value: { data: "A2" } },
             },
             {
-                op: { op: "meta", set: { note: "second", scriptstate: { $x: "2" }, name: "renamed" }, unset: [] },
+                op: expectedMetaEdit(
+                    { note: "second", scriptstate: { $x: "2" }, name: "renamed" },
+                    { note: "", name: "K" },
+                ),
                 before: { value: { note: "", name: "K" } },
             },
             { op: { op: "setMessage", message: m("b", "B2") }, before: { value: m("b", "B") } },
@@ -1884,7 +1888,7 @@ describe("chat save journal", () => {
             { op: { op: "remove", ids: ["b", "c"] } },
         ]);
         expect(j.ops).toEqual([
-            { op: { op: "meta", set: { note: "eligible prefix" }, unset: [] }, before: { value: { note: "" } } },
+            { op: expectedMetaEdit({ note: "eligible prefix" }, { note: "" }), before: { value: { note: "" } } },
             {
                 op: { op: "append", messages: [m("large", "x".repeat(70_000))], anchor: { end: true } },
                 before: { absent: true },

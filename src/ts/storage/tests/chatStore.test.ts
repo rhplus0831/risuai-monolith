@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_OOC_EXCHANGE_BYTES } from "../../../../shared/ooc.ts";
@@ -855,7 +856,7 @@ describe("mirror and queue", () => {
             expectedTextEdit("a", "A", "two"),
             { op: "setMessage", message: m("b", "B2") },
             expectedTextEdit("b", "B2", "B3"),
-            { op: "meta", set: { name: "N" }, unset: ["scriptstate"] },
+            expectedMetaEdit({ name: "N" }, { name: "K" }, ["scriptstate"]),
             { op: "append", messages: [m("x", "X"), m("y", "Y")], anchor: { end: true } },
         ]);
         const saved = server.chat("c", "k")!.data as any;

@@ -21,6 +21,7 @@ import type {
     ChatRecord,
     ChatSummary,
     CheckpointOutcome,
+    HeldExpectation,
     TargetOutcome,
     TranslationOutcome,
     TextEditExpectation,
@@ -29,9 +30,11 @@ import {
     CHAT_META_LIST_KEYS,
     CHAT_META_MERGE_KEYS,
     formatChatMessagePreview,
+    heldHash,
     loreEntryId,
     loreEntryNames,
     patchIdList,
+    sortedJson,
 } from "../../../shared/chats.ts";
 import { historyDigestPages } from "../../../shared/contextReport.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
@@ -512,6 +515,7 @@ type PreparedOp =
           op: "meta";
           set: Record<string, unknown>;
           unset: string[];
+          expect?: HeldExpectation;
           merge: Record<string, Record<string, unknown>>;
           mergeUnset: Record<string, string[]>;
           listAdd?: Record<string, string[]>;
@@ -732,19 +736,6 @@ type TokenFunctions = {
     token(seq: number, revision: number): string;
     parse(value: string): { seq: number; revision: number } | null;
 };
-
-/** JSON with object keys sorted, for comparing stored values whatever their key order. */
-function sortedJson(value: unknown): string {
-    return JSON.stringify(value, (_key, entry: unknown) =>
-        isPlainObject(entry)
-            ? Object.fromEntries(
-                  Object.keys(entry)
-                      .sort()
-                      .map((key) => [key, entry[key]]),
-              )
-            : entry,
-    );
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1074,6 +1065,13 @@ function prepareTextExpectation(raw: Record<string, unknown>): TextEditExpectati
     };
 }
 
+function prepareHeldExpectation(value: unknown, what: string): HeldExpectation {
+    if (!isPlainObject(value) || !Object.values(value).every((hash) => typeof hash === "string")) {
+        throw new ResourceValidationError(`${what} must map names to hashes`);
+    }
+    return value as HeldExpectation;
+}
+
 function prepareOp(raw: unknown, chatId: string): PreparedOp {
     if (!isPlainObject(raw) || typeof raw.op !== "string") {
         throw new ResourceValidationError("must be an object with an op");
@@ -1200,6 +1198,7 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                 // A set this leaves empty still applies: the op moves the revision as sent.
                 set: withoutProjection(set),
                 unset,
+                ...(raw.expect !== undefined ? { expect: prepareHeldExpectation(raw.expect, "meta.expect") } : {}),
                 merge: merge as Record<string, Record<string, unknown>>,
                 mergeUnset: mergeUnset as Record<string, string[]>,
                 ...(raw.listAdd !== undefined ? { listAdd: raw.listAdd as Record<string, string[]> } : {}),
@@ -3517,6 +3516,10 @@ export function createChatTables(
                         ? Object.assign(Object.create(null), targetedAfter)
                         : JSON.parse(row!.meta);
                     if (op.expectFolderId !== undefined && current.folderId !== op.expectFolderId) break;
+                    for (const key of op.expect ? [...Object.keys(op.set), ...op.unset] : []) {
+                        const expected = Object.hasOwn(op.expect!, key) ? op.expect![key] : undefined;
+                        if (expected !== undefined && expected !== heldHash(current[key])) conflictHere(row);
+                    }
                     if (op.memoPins && isPlainObject(current.memos)) {
                         // Pin edits must not mutate the original values used by the feed.
                         const memos = { ...current.memos };

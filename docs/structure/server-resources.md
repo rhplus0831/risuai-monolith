@@ -148,7 +148,8 @@ falls back to the frozen `lastInteraction`.
   below the checkpoint floor conflicts (`selectRestoreFloor`).
 - `omitUnchangedMessageIds` suppresses the `create` or `replace` id list, including on replay, unless ids changed.
   `setText` and `patchText` check supplied `TextEditExpectation` fields (text length and hash, selected candidate id,
-  candidate revision) against the stored row. A mismatch conflicts even on an otherwise eligible by-id edit.
+  candidate revision) against the stored row. A mismatch conflicts even on an otherwise eligible by-id edit. So does a
+  `meta` field whose stored value has another `heldHash` than the op's `expect` names for it.
 - Conditional OOC merges keep the first answer. A stale metadata op skips each `hypaV2Data` or `supaMemoryData` set or
   unset superseded by a job since the base. Other eligible fields still apply. `rememberGroup` stores `refusedMeta`
   indices and refused memory fields for [Recovery Apply](draft-recovery.md#apply).

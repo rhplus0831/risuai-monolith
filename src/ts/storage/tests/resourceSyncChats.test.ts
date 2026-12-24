@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { tick } from "svelte";
@@ -649,7 +650,7 @@ describe("pagehide", () => {
                     chatId: "j",
                     baseRevision: expect.any(String),
                     groupId: expect.any(String),
-                    ops: [{ op: "meta", set: { note: "j is not held" }, unset: [] }],
+                    ops: [expectedMetaEdit({ note: "j is not held" }, { note: "" })],
                 },
             ],
         });

@@ -1,5 +1,6 @@
 import { deferred } from "./fakeResourceServer";
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedHeld } from "./expectedMetaEdit";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
 import { setupChatStoreTests, boot, clone, ids, texts, type ServerHolder } from "./chatStoreHarness";
@@ -640,6 +641,7 @@ describe("chat memory modes", () => {
                             ...(mode === "structuredMemory" ? { note: patch.note } : {}),
                         },
                         unset: [],
+                        ...(mode === "structuredMemory" ? { expect: expectedHeld({ note: "" }) } : {}),
                     },
                 ]);
                 expect(vi.mocked(alertToast)).toHaveBeenCalledTimes(mode === "structuredMemory" ? 1 : 0);

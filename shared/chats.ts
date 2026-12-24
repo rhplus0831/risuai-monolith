@@ -109,6 +109,31 @@ export type TextEditExpectation = {
 };
 
 /**
+ * What a chat change replaces: by name, the hash (`heldHash`) of the value its writer saw. The group conflicts
+ * while the server stores another one, so a device that is behind cannot undo a change it has not seen. A
+ * change without a hash is unconditional.
+ */
+export type HeldExpectation = Record<string, string>;
+
+/** JSON with object keys sorted, for comparing stored values whatever their key order. */
+export function sortedJson(value: unknown): string {
+    return JSON.stringify(value, (_key, entry: unknown) =>
+        isPlainObject(entry)
+            ? Object.fromEntries(
+                  Object.keys(entry)
+                      .sort()
+                      .map((key) => [key, entry[key]]),
+              )
+            : entry,
+    );
+}
+
+/** A stored value's hash for `HeldExpectation`. A missing value, null and an empty text are the same. */
+export function heldHash(value: unknown): string {
+    return textHash(typeof value === "string" ? value : value == null ? "" : sortedJson(value));
+}
+
+/**
  * One chat operation. `create`, `delete`, `replace`, and a `remove` of several ids need the chat's
  * current revision; the others apply on a stale revision, except a `begin` that starts a generation
  * the message does not know yet: it needs the current revision unless the message was inserted by
@@ -118,7 +143,8 @@ export type TextEditExpectation = {
  * A `setText`, `patchText`, `setMessage`, `patchMessage`, or `setTranslation` whose message is gone when it runs
  * changes nothing and is reported `missing` (`ChatGroupResult.targets`); the rest of the group still
  * applies. A single-id `remove` of a missing message is a no-op. These still conflict (the whole
- * batch rolls back): an `append` whose `after` anchor is gone, a `remove` of several ids one of which
+ * batch rolls back): an op whose expectation (`TextEditExpectation`, `HeldExpectation`) the stored
+ * value does not meet, an `append` whose `after` anchor is gone, a `remove` of several ids one of which
  * is missing, and a `begin` of a missing message (its writer, a generation job, takes the message's
  * lock before the write and needs the refusal to give it back).
  *
@@ -143,6 +169,8 @@ export type ChatOp =
           op: "meta";
           set?: Record<string, unknown>;
           unset?: string[];
+          /** What `set` and `unset` replace, by field. */
+          expect?: HeldExpectation;
           merge?: Record<string, Record<string, unknown>>;
           mergeUnset?: Record<string, string[]>;
           listAdd?: Record<string, string[]>;

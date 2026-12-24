@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { advanceUntil, settleFlush } from "./flushRetry";
@@ -150,7 +151,6 @@ describe("group idempotency ids", () => {
             .flatMap((body) => body.chats ?? [])
             .filter((group: any) => group.chatId === chatId);
     const texts = (chat: ChatModule, ref = refK) => chat.findChat(ref)!.message.map((message) => message.data);
-    const note = (value: string) => ({ op: "meta", set: { note: value }, unset: [] });
     /** Another tab's write on the current revision of `k`, with its own group id. */
     const elsewhere = (fake: StoreBackedServer, ops: any[], groupId: string) =>
         fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision: fake.chat("c", "k")!.revision, ops, groupId }]);
@@ -182,7 +182,7 @@ describe("group idempotency ids", () => {
             chatId: "k",
             baseRevision: landed,
             groupId: expect.any(String),
-            ops: [note("typed during the flight")],
+            ops: [expectedMetaEdit({ note: "typed during the flight" }, { note: "" })],
         });
         expect(sent[2].groupId).not.toBe(lost.groupId);
         expect(fake.texts("c", "k")).toEqual(["A", "B", "C", "edited"]);
@@ -306,7 +306,7 @@ describe("group idempotency ids", () => {
             expect.objectContaining({
                 baseRevision: landed,
                 groupId: expect.any(String),
-                ops: [note("after the page came back")],
+                ops: [expectedMetaEdit({ note: "after the page came back" }, { note: "" })],
             }),
         ]);
         expect(sent[2].groupId).not.toBe(lost.groupId);
@@ -362,7 +362,14 @@ describe("group idempotency ids", () => {
         expect(fake.texts("c", "k")).toEqual(["A", "B", "D", "C"]);
         // Another tab removes the anchor and changes the note, then writes enough identified groups
         // for the chat to forget this tab's id.
-        elsewhere(fake, [{ op: "remove", ids: ["b"] }, note("theirs")], "other-0");
+        elsewhere(
+            fake,
+            [
+                { op: "remove", ids: ["b"] },
+                { op: "meta", set: { note: "theirs" } },
+            ],
+            "other-0",
+        );
         for (let index = 1; index <= 100; index += 1) {
             elsewhere(fake, [{ op: "setText", id: "a", text: `a${index}` }], `other-${index}`);
         }

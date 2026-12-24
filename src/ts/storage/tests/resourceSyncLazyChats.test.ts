@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
@@ -613,6 +614,31 @@ describe("live updates of chats that are not loaded", () => {
         expect(reads().length).toBeGreaterThan(0);
         expect(reads().length).toBeLessThanOrEqual(3);
         noNotice();
+    });
+
+    it("a rename of an unloaded chat that another device renamed first keeps that name, and the next rename is saved", async () => {
+        const { fake, sync, chat, live, remoteMeta } = await boot();
+        const refused = vi.fn();
+        chat.chatJournal.setConflictListener(refused);
+        const target = { chaId: "c", chatId: "n1" };
+        live.paused = true;
+        remoteMeta("c", "n1", { name: "N1 remote" });
+        chat.setChatMeta(target, { name: "Mine" });
+        expect((await sync.flushResources()).discarded).toEqual(["chats/c/n1"]);
+        expect(fake.chat("c", "n1")!.data.name).toBe("N1 remote");
+        expect(chat.chatEntry(target)?.name).toBe("N1 remote");
+        expect(refused).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                target: "c\0n1",
+                layers: {
+                    resend: expect.objectContaining({ ops: [expectedMetaEdit({ name: "Mine" }, { name: "N1" })] }),
+                },
+            }),
+        );
+        chat.setChatMeta(target, { name: "Mine after all" });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(fake.chat("c", "n1")!.data.name).toBe("Mine after all");
+        expectNoChatWork(chat);
     });
 
     it("this tab's own save of an unloaded chat's list field: the echo costs at most one summary list read, and nothing is written back", async () => {

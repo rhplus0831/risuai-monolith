@@ -38,6 +38,7 @@ import {
     loreEntryId,
     loreEntryNames,
     patchIdList,
+    sortedJson,
     type LoreListField,
 } from "../../../shared/chats.ts";
 import { chatMetaError, loreOverridesError } from "../../../shared/chatValidation.ts";
@@ -83,6 +84,7 @@ import { language } from "src/lang";
 import { alertConfirm, alertError, alertReloadNotice, alertToast } from "../alert";
 import type { character, Chat, groupChat, Message, MessageTranslation } from "./database.svelte";
 import { characterData, setCharacterChatView } from "./records.svelte";
+import { expectationOf } from "./chatExpectation";
 import { getResourceEpoch, readRefs, ResourceEpochMismatchError } from "./resourceClient";
 import {
     chatTarget,
@@ -1289,15 +1291,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** JSON with object keys sorted, for comparing a chat with the server's copy whatever the key order. */
-function canonical(value: unknown): string {
-    return JSON.stringify(value, (_key, entry: unknown) =>
-        entry && typeof entry === "object" && !Array.isArray(entry)
-            ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-            : entry,
-    );
-}
-
 /** The raw character, untracked; a matching index hint avoids searching for its id. */
 function findCharacter(chaId: string, indexHint?: number): AnyCharacter | undefined {
     const characters = characterData();
@@ -2259,6 +2252,11 @@ function copyOpBefore<T extends ChatOp>(source: ChatOp, copy: T): T {
     const before = beforeValues.get(source);
     if (before) beforeValues.set(copy, clone<JournalBefore>(before));
     return copy;
+}
+
+/** Names on ops about to be sent what each one replaced here; in place, since the maps above know them by identity. */
+function nameExpectations(ops: readonly ChatOp[]) {
+    for (const op of ops) Object.assign(op, expectationOf(op, beforeValues.get(op)));
 }
 
 /** Queues an explicit local edit after its admitted mirror write; writers preflight with planChatRefusalRelease. */
@@ -4344,6 +4342,7 @@ export function unloadPendingChatWork(limitBytes: number): { body: string; work:
         ) {
             continue;
         }
+        nameExpectations(ops);
         const group = sentGroup(key, entry, base, ops, entry.groupId);
         const work = { groups: [group], orders: [] };
         const body = `{"chats":[${chatWorkBody(work).chats.join(",")}]}`;
@@ -7237,6 +7236,7 @@ export function takeChatWork(
             deletedHere.add(key);
         }
         const ops = deleting ? [{ op: "delete" } as ChatOp] : entry.ops;
+        nameExpectations(ops);
         if (ops.length > maxOps) {
             // The old id must not reach the server as a prefix while its recoverable row still
             // names the whole batch. Journal the split before sending the prefix, whose sequence
@@ -7346,7 +7346,7 @@ function canonicalChat(chat: Chat): string {
     copy.localLore ??= [];
     copy.fmIndex ??= -1;
     copy.message?.forEach((message) => dropInvalidTranslation(message));
-    return canonical(copy);
+    return sortedJson(copy);
 }
 
 /** The JSON of the `chats` and `chatOrders` parts of a batch body. */

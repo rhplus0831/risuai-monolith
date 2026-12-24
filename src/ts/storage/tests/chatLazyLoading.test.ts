@@ -1,5 +1,6 @@
 import { deferred } from "./fakeResourceServer";
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
@@ -697,7 +698,7 @@ describe("list-field writes on unloaded chats", () => {
         expect(chat.hasUnsavedChatWork()).toBe(true);
         const { work } = commit();
         expect(work.groups).toHaveLength(1);
-        expect(work.groups[0].ops).toEqual([{ op: "meta", set: listFields, unset: [] }]);
+        expect(work.groups[0].ops).toEqual([expectedMetaEdit(listFields, { name: "K5" })]);
         expect(work.groups[0].baseRevision).toBe(before.revision);
         const after = server.chat("c", "k5")!;
         expect(after.data).toMatchObject(listFields);
@@ -726,11 +727,13 @@ describe("list-field writes on unloaded chats", () => {
         expect(chat.chatEntry(target)).toEqual({ id: "k5", name: "", fmIndex: -1 });
         const second = commit();
         expect(second.work.groups[0].ops).toEqual([
-            {
-                op: "meta",
-                set: { name: "", fmIndex: -1 },
-                unset: ["folderId", "bindedPersona", "promptPresetId", "modelPresetId", "bindingReview"],
-            },
+            expectedMetaEdit({ name: "", fmIndex: -1 }, { name: "Renamed" }, [
+                "folderId",
+                "bindedPersona",
+                "promptPresetId",
+                "modelPresetId",
+                "bindingReview",
+            ]),
         ]);
         for (const field of ["folderId", "bindedPersona", "promptPresetId", "modelPresetId", "bindingReview"]) {
             expect(server.chat("c", "k5")!.data, field).not.toHaveProperty(field);

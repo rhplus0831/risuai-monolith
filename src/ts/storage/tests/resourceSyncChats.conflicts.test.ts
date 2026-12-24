@@ -1,7 +1,9 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { flushSync, tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import type { Chat, ChatLoreOverride, loreBook } from "../../../../shared/database.ts";
+import { createFakeLockManager } from "./fakeLockManager";
 import { advanceUntil, settleFlush } from "./flushRetry";
 import { m, recoverOldDelete, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
 import { setupResourceSyncChatsTests, warnsOnUnload, type ChatModule, type Sync } from "./resourceSyncChatsHarness";
@@ -744,6 +746,85 @@ describe("one chat's trouble does not block the rest", () => {
     });
 });
 
+const stored = (fake: StoreBackedServer) => fake.chat("c", "k")!.data as unknown as Chat;
+/** What another device saves in chat `k`; this tab has not received it. */
+const saveElsewhere = (fake: StoreBackedServer, set: Partial<Chat>) =>
+    fake.chatBatch([
+        { characterId: "c", chatId: "k", baseRevision: fake.chat("c", "k")!.revision, ops: [{ op: "meta", set }] },
+    ]);
+
+describe("chat text of a tab that is behind another device", () => {
+    it.each(["note", "name"] as const)(
+        "keeps the %s the other device saved and puts the one typed here under Recovered changes",
+        async (field) => {
+            vi.stubGlobal("indexedDB", new IDBFactory());
+            vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+            vi.spyOn(navigator, "locks", "get").mockReturnValue(createFakeLockManager());
+            const { fake, sync, chat } = await boot();
+            const journal = (await import("../draftJournal")).pageDraftJournal();
+            expect(await journal.start()).toBe(true);
+            try {
+                saveElsewhere(fake, { [field]: "Theirs" });
+                for (const text of ["M", "Mi", "Mine"]) chat.setChatMeta(refK, { [field]: text });
+                chat.setMessageText(refK, "b", "Sent along");
+                const result = await sync.flushResources();
+                expect(stored(fake)[field]).toBe("Theirs");
+                expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
+                expect(chat.findChat(refK)![field]).toBe("Theirs");
+                // A read waits for the write before it, so the draft's own write starts on the timer below.
+                await journal.listDrafts();
+                await vi.advanceTimersByTimeAsync(500);
+                const drafts = await journal.listDrafts();
+                expect(drafts).toMatchObject([
+                    {
+                        target: "c\0k",
+                        layers: {
+                            resend: {
+                                value: {
+                                    ops: [
+                                        { op: "meta", set: { [field]: "Mine" } },
+                                        { op: "setText", id: "b", text: "Sent along" },
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                ]);
+
+                // The next edit starts from the text this tab shows now.
+                chat.setChatMeta(refK, { [field]: "Theirs and mine" });
+                expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+                expect(stored(fake)[field]).toBe("Theirs and mine");
+            } finally {
+                sync.stopResourceSync();
+                await journal.close();
+            }
+        },
+    );
+
+    it.each(["is held", "is lost", "never arrives"])(
+        "saves every edit of a note when the first save %s while the person types on",
+        async (outcome) => {
+            const { fake, sync, chat } = await boot();
+            if (outcome === "is held") fake.holdNextBatchResponse = true;
+            if (outcome === "is lost") fake.dropNextBatchResponse = true;
+            if (outcome === "never arrives")
+                fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+            chat.setChatMeta(refK, { note: "One" });
+            const flushing = sync.flushResources();
+            await advanceUntil(() => fake.batchCount() === 1);
+            for (const note of ["One two", "One", "One two three"]) chat.setChatMeta(refK, { note });
+            // A reply that ends meanwhile writes the same chat.
+            fake.writeJobChatMeta("c", "k", { scriptstate: { $mood: "calm" } });
+            fake.releaseBatchResponse?.();
+            expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+            expect(await settleFlush(sync.flushResources())).toEqual({ discarded: [], refused: [] });
+            expect(stored(fake)).toMatchObject({ note: "One two three", scriptstate: { $mood: "calm" } });
+            expect(alerts.normal).not.toHaveBeenCalled();
+        },
+    );
+});
+
 describe("lorebook changes of a tab that is behind another device", () => {
     const entry = (comment: string, extra: Partial<loreBook> = {}): loreBook => ({
         key: comment.toLowerCase(),
@@ -760,18 +841,6 @@ describe("lorebook changes of a tab that is behind another device", () => {
         entry: entry(comment, { id: comment.toLowerCase() }),
         off: true,
     });
-    const stored = (fake: StoreBackedServer) => fake.chat("c", "k")!.data as unknown as Chat;
-    /** What another device saves in chat `k`; this tab has not received it. */
-    const saveElsewhere = (fake: StoreBackedServer, set: Partial<Chat>) =>
-        fake.chatBatch([
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: fake.chat("c", "k")!.revision,
-                ops: [{ op: "meta", set }],
-            },
-        ]);
-
     it("keeps the other device's switch when a version pick removes this chat's only one", async () => {
         const { fake, sync, chat } = await boot((fake) => saveElsewhere(fake, { loreOverrides: [off("Harbor")] }));
         const drafts = vi.fn();

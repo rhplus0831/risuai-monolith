@@ -107,7 +107,8 @@
 - Compact wire ops (`patchText`, `patchLore`) use whole values in `journalForms`. An in-flight, requeued or parked
   resend containing `patchText` projects as `refused`. Boot drafts it because replaying the whole value would bypass the
   wire preconditions. A `patchLore` resend keeps its op, and boot replays an unsent lore list as the entries it changed
-  (`replayedOp`), so an entry saved elsewhere refuses it.
+  (`replayedOp`), so an entry saved elsewhere refuses it. Other unsent ops go out with the
+  [expectation](chat-store.md#by-id-ops) from their `before`.
 - Chat/order deltas share the adapter's journal queue and transaction. See `flushJournal` for layer bookkeeping.
 - A lost reorder answer returns the current vector to `latest`. The older attempts used by conflict readback stay in
   `lostOrderAttempts` in memory. See [By-id ops](chat-store.md#by-id-ops) for live reconciliation and
@@ -183,7 +184,8 @@
   current selection alone.
 - An installed resend puts its fields, map entries and lore entries in the chat's summary and in a chat that is held or
   loaded at its base revision before the acknowledgement (`showRecoveredFields`), so an edit typed meanwhile starts from
-  them. Its message edits, list ids and memo pins appear with the read after the acknowledgement.
+  them. On another revision the older value stays shown, and an edit that [names it](chat-store.md#by-id-ops) conflicts
+  once the resend has landed. Its message edits, list ids and memo pins appear with the read after the acknowledgement.
 - A legacy journaled hard delete can still reach `installRecoveredChat`, together with its character's order. Once boot
   is over, both become drafts instead. The batch route refuses a fresh hard delete with `useTrash` for a retained chat.
   Readback captures abandoned work and restores the chat's server position. See

@@ -2,7 +2,7 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { loreEntryNames, type ChatOp } from "../../../shared/chats.ts";
+import { heldHash, loreEntryNames, type ChatOp } from "../../../shared/chats.ts";
 import type { loreBook } from "../../../shared/database.ts";
 import { MAX_OOC_EXCHANGES, oocPrune, type OocExchange } from "../../../shared/ooc.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
@@ -949,6 +949,77 @@ describe("meta mergeUnset and scriptstate merge", () => {
                 },
             },
         ]);
+    });
+});
+
+describe("changes that name the value they replace", () => {
+    /** A `meta` set of one field, made on a copy that held `from`. */
+    const change = (field: string, from: unknown, value: unknown): ChatOp => ({
+        op: "meta",
+        set: { [field]: value },
+        expect: { [field]: heldHash(from) },
+    });
+
+    it.each(["note", "name"] as const)("refuses the whole group when another writer changed the %s first", (field) => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const held = chat(store, "k")!.data[field];
+        store.applyChanges({ chats: [group("k", base, [change(field, held, "Newer")])] });
+        const before = snapshotState(store);
+        const behind: ChatOp[][] = [
+            [{ op: "setText", id: "a", text: "Sent along" }, change(field, held, "Older")],
+            // Also beside a write that makes the store read the metadata whole.
+            [
+                { op: "patchLore", field: "localLore", order: [] },
+                { op: "meta", unset: [field], expect: { [field]: heldHash(held) } },
+            ],
+        ];
+        for (const ops of behind) {
+            expect(() => store.applyChanges({ chats: [group("k", base, ops)] })).toThrow(ResourceBatchConflictError);
+            expect(snapshotState(store)).toBe(before);
+        }
+    });
+
+    it("takes edits that follow each other in one group, and answers a resend of it after a newer note", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const edits = {
+            ...group("k", base, [change("note", undefined, "One"), change("note", "One", "Two")]),
+            groupId: "two-edits",
+        };
+        const receipt = store.applyChanges({ chats: [edits] }).chats[0];
+        expect(chat(store, "k")!.data.note).toBe("Two");
+        store.applyChanges({ chats: [group("k", base, [change("note", "Two", "Newer")])] });
+        expect(store.applyChanges({ chats: [{ ...edits, retry: true }] }).chats[0]).toEqual(receipt);
+        expect(chat(store, "k")!.data.note).toBe("Newer");
+    });
+
+    it("takes a change that names no value, as a page from before the check sends it", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        store.applyChanges({ chats: [group("k", base, [change("note", "", "Newer")])] });
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", set: { note: "Older page" } }])] });
+        expect(chat(store, "k")!.data.note).toBe("Older page");
+        // A hash for a field the change leaves alone is no condition.
+        store.applyChanges({
+            chats: [
+                group("k", base, [{ op: "meta", set: { name: "Renamed" }, expect: { note: heldHash("Another") } }]),
+            ],
+        });
+        expect(chat(store, "k")!.data.name).toBe("Renamed");
+    });
+
+    it("refuses an expectation that is no map of hashes", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        for (const expect of [["note"], { note: 1 }, "note"])
+            rejects(
+                () =>
+                    store.applyChanges({
+                        chats: [group("k", base, [{ op: "meta", set: { note: "New" }, expect } as never])],
+                    }),
+                "chats[0].ops[0]: meta.expect must map names to hashes",
+            );
     });
 });
 

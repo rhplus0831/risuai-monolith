@@ -1,5 +1,6 @@
 import { observeMessagePositions } from "./observeMessagePositions";
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageTranslation } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -166,7 +167,10 @@ describe("map merges", () => {
         expect(chat.findChat(ref)!.toolCalls).toEqual({ a: record("a"), b: record("b") });
         const { work } = commit();
         expect(work.groups[0].ops).toEqual([
-            { op: "meta", set: { note: "n" }, unset: [], merge: { toolCalls: { a: record("a"), b: record("b") } } },
+            {
+                ...expectedMetaEdit({ note: "n" }, { note: "" }),
+                merge: { toolCalls: { a: record("a"), b: record("b") } },
+            },
         ]);
         expect(stored(server)).toEqual({ a: record("a"), b: record("b") });
         // Another device adds `x` meanwhile; this tab's base is older: the merge keeps `x`.
@@ -438,7 +442,7 @@ describe("field patches and entry removals", () => {
             { op: "meta", mergeUnset: { scriptstate: ["$nothere"] } },
             { op: "meta", merge: { scriptstate: { $d: "4" } } },
             { op: "meta", mergeUnset: { scriptstate: ["$a"] } },
-            { op: "meta", set: { note: "after" }, unset: [] },
+            expectedMetaEdit({ note: "after" }, { note: "" }),
         ]);
         expect(scriptstate(server)).toEqual({ $x: "x", $b: "2", $d: "4" });
 

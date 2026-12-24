@@ -81,6 +81,7 @@ import {
     type ChatRef,
     type RecoveryChatWrite,
 } from "./chatStore.svelte";
+import { expectationOf } from "./chatExpectation";
 import {
     CHAT_LIST_FIELDS,
     chatTarget,
@@ -687,12 +688,16 @@ export function decideChatRecovery(
     };
 }
 
-/** An unsent lore list as the entries it changed: whole, it would drop an entry saved elsewhere since the boot read. */
+/**
+ * An unsent op as it goes out now, naming what it replaced: another device can write between the boot read and
+ * this send. A lore list goes as the entries it changed, since whole it would drop one saved elsewhere.
+ */
 function replayedOp({ op, before }: JournalChatOp): ChatOp {
-    if (op.op !== "meta" || !op.set?.localLore || !before || !("value" in before)) return op;
+    const sent = { ...op, ...expectationOf(op, before) } as ChatOp;
+    if (op.op !== "meta" || !op.set?.localLore || !before || !("value" in before)) return sent;
     // An older page can have journaled other fields in the same op, which then goes out as it is.
-    if (Object.keys(op.set).length > 1 || op.unset?.length || op.merge || op.mergeUnset) return op;
-    return lorePatch("localLore", (before.value as Partial<Chat>).localLore, op.set.localLore) ?? op;
+    if (Object.keys(op.set).length > 1 || op.unset?.length || op.merge || op.mergeUnset) return sent;
+    return lorePatch("localLore", (before.value as Partial<Chat>).localLore, op.set.localLore) ?? sent;
 }
 
 /**

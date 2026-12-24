@@ -79,6 +79,9 @@
   `textExpectation`. A stored row that differs conflicts the group, so the edit reaches
   [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting another writer or a switched
   candidate. `coalesce` folds two `setText` ops only when the second accepts the first's output.
+- A change of a chat's `name` or `note` carries `expect` (`HeldExpectation`): the `heldHash` of the value it replaced,
+  which `expectationOf` takes from the [journal before value](draft-recovery.md#chat-journal) when the op leaves the
+  queue. Another stored value conflicts the group in the same way.
 - A stale acknowledgement keeps the old save base. `ackChatWork` records the newer result in `ackedRevisions`, so an
   idle read cannot replace the mirror with a copy that lacks that edit. A message edit answered as `missing` becomes a
   recovery draft via the conflict listener. See [conflict recovery](resource-sync.md#chat-and-order-conflicts) for

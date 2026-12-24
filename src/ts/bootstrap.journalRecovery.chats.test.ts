@@ -1,4 +1,5 @@
 import { expectedTextEdit } from "./storage/tests/expectedTextEdit";
+import { expectedMetaEdit } from "./storage/tests/expectedMetaEdit";
 import { get } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../shared/chats.ts";
@@ -770,9 +771,9 @@ describe("recovery of conditional OOC answers", () => {
         await flush();
         const [sent, replay] = chatGroups();
         expect(sent.ops).toEqual([
-            { op: "meta", set: { note: "Offline note" }, unset: [] },
+            expectedMetaEdit({ note: "Offline note" }, { note: "" }),
             savedAnswer,
-            { op: "meta", set: { name: "Offline name" }, unset: [] },
+            expectedMetaEdit({ name: "Offline name" }, { name: "chat" }),
         ]);
         expect(replay).toMatchObject({ groupId: sent.groupId, retry: true });
         expect(server.chat("c", "chat")!.data).toMatchObject({
@@ -897,6 +898,64 @@ describe("boot recovery of chat lore changes", () => {
         addElsewhere();
         await flush();
         expect(storedLore()).toEqual([entry("Dragon"), entry("Tower"), castle]);
+        expect(await second.journal.listDrafts()).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
+    });
+});
+
+describe("boot recovery of the author's note and the chat name", () => {
+    const typed = { name: "Named before the page closed", note: "Typed before the page closed" };
+    const elsewhere = { name: "Named on the other device", note: "Typed on the other device" };
+    const stored = () => {
+        const { name, note } = server.chat("c", "chat")!.data;
+        return { name, note };
+    };
+    async function openChat() {
+        seedChats();
+        const page = await boot();
+        await flush();
+        await page.chat.ensureChatLoaded(ref());
+        return page;
+    }
+
+    it.each(["lost", "lost, changed elsewhere", "landed, changed elsewhere"] as const)(
+        "sends an edit again whose save had no answer when the page closed: %s",
+        async (outcome) => {
+            const first = await openChat();
+            io.fetch = async (path, init) => {
+                if (!batchPath(path)) return transport.fetch(path, init);
+                if (outcome.startsWith("landed")) await transport.fetch(path, init);
+                throw new TypeError("Lost answer");
+            };
+            first.chat.setChatMeta(ref(), typed);
+            await vi.advanceTimersByTimeAsync(500);
+            await drain();
+            io.fetch = transport.fetch;
+            if (outcome !== "lost") remoteChat([{ op: "meta", set: elsewhere }]);
+
+            const second = await reload();
+            await flush();
+            expect(stored()).toEqual(outcome === "lost" ? typed : elsewhere);
+            const drafts = await second.journal.listDrafts();
+            if (outcome !== "lost, changed elsewhere") {
+                expect(drafts).toEqual([]);
+                return;
+            }
+            expect(drafts).toHaveLength(1);
+            const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+            expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+            expect(stored()).toEqual(typed);
+            expect(await second.journal.listDrafts()).toEqual([]);
+        },
+    );
+
+    it("keeps what was saved elsewhere between the boot and the replay of an unsent edit", async () => {
+        const first = await openChat();
+        first.chat.setChatMeta(ref(), typed);
+        await hideUnsent();
+        const second = await reload();
+        remoteChat([{ op: "meta", set: elsewhere }]);
+        await flush();
+        expect(stored()).toEqual(elsewhere);
         expect(await second.journal.listDrafts()).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
     });
 });
@@ -1145,6 +1204,46 @@ describe("boot recovery of chat work", () => {
             },
         );
     });
+
+    it.each(["note", "chat name"] as const)(
+        "keeps the recovered %s of a chat changed elsewhere, and files an edit made on the older one",
+        async (name) => {
+            const { stored, left, type } = changes[name];
+            seedChats();
+            remoteChat([{ op: "meta", set: stored }]);
+            const { page } = await stageBootWrite({
+                scope: "chat",
+                target: "c\0chat",
+                layers: {
+                    resend: {
+                        ops: [{ op: "meta", ...left }],
+                        baseRevision: server.chat("c", "chat")!.revision,
+                        groupId: "sent",
+                        seq: 1,
+                        inDoubt: true,
+                    },
+                },
+            });
+            // The page does not show a recovered value in a chat that another device changed meanwhile.
+            remoteChat([{ op: "setText", id: "n", text: "remote edit" }]);
+            await boot(page);
+            server.holdNextBatch = true;
+            await vi.advanceTimersByTimeAsync(500);
+            await drain();
+            await page.chat.ensureChatLoaded(ref());
+            await type(page, page.chat.findChat(ref())!);
+            server.releaseBatch!();
+            await drain();
+            await flush();
+            const saved = JSON.stringify(server.chat("c", "chat")!.data);
+            expect(saved).toContain("stored, recovered");
+            expect(saved).not.toContain("typed");
+            const drafts = await page.journal.listDrafts();
+            expect(drafts).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
+            expect(JSON.stringify(drafts)).toContain("typed");
+            expect(await page.journal.readOwn()).toEqual([]);
+        },
+    );
 
     describe("while a chat cannot be read", () => {
         const pendingEdit = (

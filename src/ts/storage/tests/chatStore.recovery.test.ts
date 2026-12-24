@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
+import { expectedMetaEdit } from "./expectedMetaEdit";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_META_LIST_KEYS, type ChatOp } from "../../../../shared/chats.ts";
@@ -597,9 +598,7 @@ describe("applyChatResult", () => {
         // folded into the same `meta` op as the set and the unset.
         expect(work.groups[0].ops).toEqual([
             {
-                op: "meta",
-                set: { note: "hook note" },
-                unset: ["hypaV3Data"],
+                ...expectedMetaEdit({ note: "hook note" }, { note: "" }, ["hypaV3Data"]),
                 merge: { scriptstate: { $count: "1" } },
             },
         ]);
@@ -968,7 +967,7 @@ describe("unload work (pagehide)", () => {
         // The note goes out on the revision the unload write produced: not stale.
         const note = commit();
         expect(note.work.groups[0].ops).toEqual([
-            { op: "meta", set: { note: "edited while the answer is out" }, unset: [] },
+            expectedMetaEdit({ note: "edited while the answer is out" }, { note: "" }),
         ]);
         expect(note.result.chats[0].stale).toBeUndefined();
 
@@ -1005,7 +1004,7 @@ describe("unload work (pagehide)", () => {
         expect(server.texts("c", "k")[0]).toBe("unload write");
         const note = commit();
         expect(note.work.groups.map((group) => group.ops)).toEqual([
-            [{ op: "meta", set: { note: "after the lost answer" }, unset: [] }],
+            [expectedMetaEdit({ note: "after the lost answer" }, { note: "" })],
         ]);
         expect(note.work.groups[0].groupId).not.toBe(sentBody.groupId);
         expect(note.result.chats[0].stale).toBeUndefined();
@@ -1243,7 +1242,7 @@ describe("a lost delete with the chat created again under its id, and a lost cre
         expect(chat.chatDiscardsSince(0)).toEqual([]);
         const note = commit();
         expect(note.work.groups.map((group) => group.ops)).toEqual([
-            [{ op: "meta", set: { note: "behind the resend" }, unset: [] }],
+            [expectedMetaEdit({ note: "behind the resend" }, { note: "" })],
         ]);
         expect(note.result.chats[0].stale).toBeUndefined();
         expect((server.chat("c", "j")!.data as any).note).toBe("behind the resend");
