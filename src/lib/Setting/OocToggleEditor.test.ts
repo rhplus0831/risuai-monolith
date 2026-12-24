@@ -129,6 +129,32 @@ it("forces an inherited toggle to the chosen option and removes the key when ret
     expect(value).toEqual({ unrelated: "keep" });
 });
 
+it("puts each row's text back when it goes to the chat's value and is forced again", () => {
+    const { props, onchange } = render({ name: "Mira", notes: "First line\nSecond line", ooc: "1" });
+    const pick = (key: string, option: string) => {
+        const select = choice(key);
+        change(select, [...select.options].find((entry) => entry.textContent === option)!.value);
+        props.value = onchange.mock.lastCall![0];
+        flushSync();
+    };
+    pick("notes", "As in the chat");
+    pick("name", "As in the chat");
+    pick("ooc", "As in the chat");
+    expect(props.value).toEqual({});
+    pick("notes", "Forced value");
+    pick("name", "Forced value");
+    expect(onchange.mock.lastCall![0]).toEqual({ name: "Mira", notes: "First line\nSecond line" });
+    expect(control<HTMLTextAreaElement>("notes", "textarea").value).toBe("First line\nSecond line");
+
+    // The text of the last switch counts, also an emptied one.
+    change(control<HTMLInputElement>("name", 'input[type="text"]'), "");
+    props.value = onchange.mock.lastCall![0];
+    flushSync();
+    pick("name", "As in the chat");
+    pick("name", "Forced value");
+    expect(onchange.mock.lastCall![0]).toEqual({ name: "", notes: "First line\nSecond line" });
+});
+
 it("keeps a forced value its toggle kind cannot show selected and distinct from the chat's value", () => {
     // A text value left on a toggle that became a checkbox, option indices the select no longer has, and a stored
     // value equal to the select's own "as in the chat" option value.

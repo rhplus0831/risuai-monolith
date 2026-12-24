@@ -38,11 +38,16 @@
         onchange(next);
     }
 
+    /** The text of each row last set back to the chat's value, for its next "Forced value" while the editor is open. */
+    const keptTexts = new Map<string, string>();
+
     function choose(key: string, kind: ToggleKind, option: string) {
         if (!definedKeys.has(key)) return;
-        if (option === CHAT) remove(key);
-        else if (!isText(kind)) onchange({ ...value, [key]: option.slice(FORCED.length) });
-        else if (!Object.hasOwn(value, key)) onchange({ ...value, [key]: "" });
+        if (option === CHAT) {
+            if (isText(kind) && Object.hasOwn(value, key)) keptTexts.set(key, value[key]);
+            remove(key);
+        } else if (!isText(kind)) onchange({ ...value, [key]: option.slice(FORCED.length) });
+        else if (!Object.hasOwn(value, key)) onchange({ ...value, [key]: keptTexts.get(key) ?? "" });
     }
 
     const isOptionIndex = (stored: string, options: readonly string[]) =>
