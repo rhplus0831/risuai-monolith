@@ -208,22 +208,36 @@ describe("tab request text and streaming", () => {
         expect(after).toHaveBeenCalledExactlyOnceWith("{{user}} (hello)", "model");
     });
 
-    it("returns cumulative plugin snapshots without applying after-request replacers even for a buffered caller", async () => {
-        stubs.hooks.providers.set("prov-1", async () => ({
-            success: true,
-            content: new ReadableStream<string>({
-                start(controller) {
-                    controller.enqueue("{{user}} ");
-                    controller.enqueue("(hello)");
-                    controller.close();
+    /** A plugin provider's answer sent piece by piece, which stays open unless it ends (`close`) or breaks off. */
+    const pieces = (chunks: (string | Uint8Array)[], end: "close" | "open" | Error = "close") => {
+        const cancel = vi.fn();
+        const content = new ReadableStream<string | Uint8Array>(
+            {
+                pull(controller) {
+                    if (chunks.length > 0) controller.enqueue(chunks.shift()!);
+                    else if (end === "close") controller.close();
+                    else if (end !== "open") controller.error(end);
                 },
-            }),
-        }));
+                cancel,
+            },
+            { highWaterMark: 0 },
+        );
+        return { answer: { success: true, content }, cancel };
+    };
+    const translate = (extra: Record<string, unknown> = {}, signal: AbortSignal | null = null) =>
+        requestChatData(
+            { formated: [], bias: {}, requestIds: requestIds(), profileId: "prof-1", ...extra },
+            "translate",
+            signal,
+        );
+
+    it("returns cumulative plugin snapshots without applying after-request replacers to a caller that reads a stream", async () => {
+        stubs.hooks.providers.set("prov-1", async () => pieces(["{{user}} ", "(hello)"]).answer);
         const after = vi.fn(async (text: string) => text.replace("(hello)", "replaced"));
         stubs.hooks.replacerafterRequest.add(after);
 
         const response = await requestChatData(
-            { formated: [], bias: {}, requestIds: requestIds(), useStreaming: false },
+            { formated: [], bias: {}, requestIds: requestIds(), useStreaming: true },
             "model",
         );
         expect(response).toMatchObject({ type: "streaming", model: "custom" });
@@ -233,6 +247,60 @@ describe("tab request text and streaming", () => {
         expect(await reader.read()).toEqual({ done: false, value: { "0": "{{user}} (hello)" } });
         expect((await reader.read()).done).toBe(true);
         expect(after).not.toHaveBeenCalled();
+    });
+
+    const encoded = new TextEncoder().encode("{{user}} (hello) 한");
+    it.each([
+        { kind: "text", chunks: ["{{user}} ", "(hello) 한"] },
+        { kind: "bytes", chunks: [encoded.slice(0, -1), encoded.slice(-1)] },
+    ])(
+        "joins a plugin stream of $kind for a caller that reads one answer and passes it to the replacer",
+        async ({ chunks }) => {
+            stubs.hooks.providers.set("prov-1", async () => pieces([...chunks]).answer);
+            const after = vi.fn(async (text: string) => text.replace("(hello)", "replaced"));
+            stubs.hooks.replacerafterRequest.add(after);
+
+            for (const caller of [{ useStreaming: false }, {}]) {
+                expect(await translate(caller)).toEqual({
+                    type: "success",
+                    result: "{{user}} replaced 한",
+                    model: "custom",
+                });
+                expect(after).toHaveBeenLastCalledWith("{{user}} (hello) 한", "translate");
+            }
+            expect(after).toHaveBeenCalledTimes(2);
+        },
+    );
+
+    it("retries a joined plugin stream that broke off or fails the response checks, as a buffered answer", async () => {
+        Object.assign(trackedRecord<Record<string, unknown>>("providers")!, {
+            requestRetrys: 2,
+            minResponseLengthTranslate: 4,
+        });
+        const provider = vi
+            .fn()
+            .mockResolvedValueOnce(pieces(["Half an"], new Error("The provider hung up")).answer)
+            .mockResolvedValueOnce(pieces(["N", "o."]).answer)
+            .mockResolvedValueOnce(pieces(["The whole ", "answer"]).answer);
+        stubs.hooks.providers.set("prov-1", provider);
+        expect(await translate()).toEqual({ type: "success", result: "The whole answer", model: "custom" });
+        expect(provider).toHaveBeenCalledTimes(3);
+
+        trackedRecord<{ requestRetrys: number }>("providers")!.requestRetrys = 0;
+        provider.mockResolvedValueOnce(pieces(["Half an"], new Error("The provider hung up")).answer);
+        expect(await translate()).toEqual({ type: "fail", result: "The provider hung up", model: "custom" });
+    });
+
+    it("stops reading a plugin stream for a buffered caller when the request is aborted", async () => {
+        const stream = pieces(["Half an"], "open");
+        stubs.hooks.providers.set("prov-1", async () => stream.answer);
+        const controller = new AbortController();
+        const pending = translate({}, controller.signal);
+        await vi.waitFor(() => expect(stream.answer.content.locked).toBe(true));
+        controller.abort(new Error("stopped"));
+
+        expect(await pending).toEqual({ type: "fail", result: "Aborted" });
+        expect(stream.cancel).toHaveBeenCalledOnce();
     });
 });
 

@@ -69,7 +69,7 @@ import { language } from "src/lang";
 import { LLMFlags, LLMFormat } from "src/ts/model/types";
 import { setChannelCallSource } from "src/ts/network/channelCallSource";
 import { chatBindingPatch } from "src/ts/storage/chatBinding.svelte";
-import { selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
+import { installCharacterChats, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../../shared/presets";
@@ -361,6 +361,25 @@ describe("the send guard of a chat's request", () => {
         expect(await requestChatData(argOf({ pluginContext: context }), "model")).toEqual(chatGone);
         expect(await requestChatDataMain(argOf({ pluginContext: context }), "model")).toEqual(chatGone);
         nothingRan();
+    });
+
+    it("drops a plugin stream read for a buffered caller, and cancels it, once the chat is replaced", async () => {
+        let controller!: ReadableStreamDefaultController<string>;
+        const cancel = vi.fn();
+        const content = new ReadableStream<string>({ start: (c) => void (controller = c), cancel });
+        stubs.hooks.providers.set("prov-1", async () => ({ success: true, content }));
+        const after = vi.fn(async (text: string) => text);
+        stubs.hooks.replacerafterRequest.add(after);
+
+        const pending = requestChatData(argOf({ chatRef: refBound }), "model");
+        await vi.waitFor(() => expect(content.locked).toBe(true));
+        controller.enqueue("Half an");
+        installCharacterChats("a", [chat("bound")] as never, { firstMsgIndex: -1 });
+        controller.enqueue(" answer");
+
+        expect(await pending).toEqual(chatGone);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(after).not.toHaveBeenCalled();
     });
 
     it("selects the model from the chat's binding for a direct `requestChatDataMain` call with a `chatRef` and no context, capturing the binding as its context", async () => {

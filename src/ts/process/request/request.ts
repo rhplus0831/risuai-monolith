@@ -179,8 +179,10 @@ export interface StreamResponseChunk {
  * trigger runs only for a server job's requests (`server/src/llm/outer.ts`); the tab's own requests go out without it.
  * The response checks (`responseRejection` of `shared/llm/responseChecks.ts`: a banned script of `banCharacterset`,
  * then the minimum length of the request's kind) read a buffered success after the replacers. A rejected answer
- * becomes an ordinary failure with the rejection as its text and uses one retry of `requestRetrys`. A stream or
- * `multiline` answer passes through without after-request replacers or response checks.
+ * becomes an ordinary failure with the rejection as its text and uses one retry of `requestRetrys`. A stream the
+ * caller asked for (`useStreaming`) or a `multiline` answer passes through without after-request replacers or
+ * response checks. A plugin provider can stream unasked: that stream is read to its end and goes on as a buffered
+ * answer.
  */
 export async function requestChatData(
     arg: requestDataArgument,
@@ -516,6 +518,9 @@ async function requestPinnedChatData(
             model,
             abortSignal,
         );
+        if (da.type === "streaming" && !arg.useStreaming) {
+            da = await bufferStreamedAnswer(da, abortSignal, held);
+        }
 
         if (abortSignal?.aborted) {
             return {
@@ -573,6 +578,47 @@ async function requestPinnedChatData(
             }
             return da;
         }
+    }
+}
+
+/**
+ * A streamed answer read to its end as a buffered one: a `success` with the last cumulative snapshot's text, or a
+ * `fail` with the stream's error text; `model` and `special` carry over. An abort, or a chat that is no longer
+ * `held`, cancels the stream and ends the read early; the caller refuses such an answer.
+ */
+async function bufferStreamedAnswer(
+    da: Extract<requestDataResponse, { type: "streaming" }>,
+    abortSignal: AbortSignal | null,
+    held: () => boolean,
+): Promise<requestDataResponse> {
+    const { result: stream, ...fields } = da;
+    const reader = stream.getReader();
+    const cancel = () => {
+        reader.cancel(abortSignal?.reason).catch(() => {});
+    };
+    abortSignal?.addEventListener("abort", cancel, { once: true });
+    let text = "";
+    try {
+        if (abortSignal?.aborted) {
+            cancel();
+        }
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+                break;
+            }
+            if (!held()) {
+                cancel();
+                break;
+            }
+            text = value[Object.keys(value)[0]] ?? text;
+        }
+        return { ...fields, type: "success", result: text };
+    } catch (error) {
+        return { ...fields, type: "fail", result: error instanceof Error ? error.message : `${error}` };
+    } finally {
+        abortSignal?.removeEventListener("abort", cancel);
+        reader.releaseLock();
     }
 }
 
@@ -883,9 +929,11 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
             };
         } else if (d.content instanceof ReadableStream) {
             let fullText = "";
-            const piper = new TransformStream<string, StreamResponseChunk>({
+            const decoder = new TextDecoder();
+            const piper = new TransformStream<string | Uint8Array, StreamResponseChunk>({
                 transform(chunk, control) {
-                    fullText += chunk;
+                    // Bytes would otherwise join as numbers, and a buffered caller stores the joined text.
+                    fullText += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
                     control.enqueue({
                         "0": fullText,
                     });

@@ -158,9 +158,11 @@
 ### Response checks
 
 - Both outer loops run `responseRejection` after replacers on buffered successes. The script ban covers the whole
-  answer. The minimum measures trimmed visible code points and skips continues. Tab streams pass through. Server
-  `requestChatDataOuter` skips preview checks and, with `escape`, buffers streams and escapes replies before replacers.
-  Rejections keep attempt metadata for job errors and can trigger a fresh attempt even after a successful tool round.
+  answer. The minimum measures trimmed visible code points and skips continues. Tab streams pass through to a caller
+  with `useStreaming`. A Plugin provider can stream unasked: the tab reads that answer to its end and treats it as
+  buffered. Server `requestChatDataOuter` skips preview checks and, with `escape`, buffers streams and escapes replies
+  before replacers. Rejections keep attempt metadata for job errors and can trigger a fresh attempt even after a
+  successful tool round.
 - `runSpeaker` in `server/src/prompt/runner.ts` checks the first raw choice of the last reply snapshot, ignoring `__`
   metadata, `removeIncompleteResponse` and the continue prefix. A rejected visible stream fails without retry or
   `risuerror` text. The job keeps the text or restores the prior reroll candidate and reports the rejection and request
