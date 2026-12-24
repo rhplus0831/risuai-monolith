@@ -1398,6 +1398,44 @@ describe("a job's plugin provider model (runInJob)", () => {
         await registry.dispose();
     });
 
+    it("joins a stream its caller did not ask for into one answer, retries one that broke off, and releases the requests", async () => {
+        const records = pluginRecords();
+        const { registry } = harness(records, () => chat("never"));
+        const { spec, calls } = providerSpec(records);
+        spec.loaded.db.requestRetrys = 1;
+        const afterRequest = vi.fn(async (text: string) => `${text}!`);
+        const request = () =>
+            requestChatDataOuter(spec.arg, spec.mode, {
+                db: spec.loaded.db,
+                signal: spec.signal,
+                afterRequest,
+                attempt: (arg) => registry.runInJob({ ...spec, arg }),
+            });
+        const answer = async (index: number, value: { success: boolean; content?: string; streamed?: true }) => {
+            await waitFor(() => calls.length === index + 1);
+            calls[index].options.onChunk!("The whole");
+            calls[index].options.onChunk!("The whole answer");
+            calls[index].settle({ outcome: "answered", value });
+        };
+        const joined = { type: "success", result: "The whole answer!", model: "pluginmodel:::prov" };
+        try {
+            const first = request();
+            await answer(0, { success: true, streamed: true });
+            expect(await first).toMatchObject(joined);
+            expect(afterRequest).toHaveBeenCalledExactlyOnceWith("The whole answer", "model");
+            expect(registry.liveCount()).toBe(0);
+
+            const second = request();
+            await answer(1, { success: false, content: "The provider hung up" });
+            await answer(2, { success: true, streamed: true });
+            expect(await second).toMatchObject(joined);
+            expect(afterRequest).toHaveBeenCalledTimes(2);
+            expect(registry.liveCount()).toBe(0);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("ends an empty stream at once, errors the stream with a failure's (redacted) text after chunks, fails it for an answer over the cap, and aborts the callback when the reader cancels (later chunks dropped)", async () => {
         const empty = await startProvider(pluginRecords());
         empty.call.options.onChunk!("");

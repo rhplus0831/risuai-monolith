@@ -333,6 +333,42 @@ describe("HypaV3", () => {
     );
 
     it(
+        "stores the summaries of a memory model that streams unasked (a plugin provider) and sends",
+        async () => {
+            await patchSettings({ hypaV3: true });
+            const chaId = await seedCharacter();
+            const { llmRequests } = server.context;
+            const { runInJob } = llmRequests;
+            let made = 0;
+            const spy = vi.spyOn(llmRequests, "runInJob").mockImplementation(async (spec) => {
+                if (spec.mode !== "memory") return runInJob(spec);
+                const texts = ["Streamed", `Streamed summary ${++made}.`];
+                return {
+                    type: "streaming",
+                    result: new ReadableStream({
+                        start(controller) {
+                            for (const text of texts) controller.enqueue({ "0": text });
+                            controller.close();
+                        },
+                    }),
+                };
+            });
+            onTestFinished(() => spy.mockRestore());
+
+            const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            const { summaries: stored } = (await readChat(chaId)).data.hypaV3Data;
+            expect(stored.length).toBeGreaterThan(0);
+            expect(stored.map((summary: any) => summary.text)).toEqual(
+                Array.from({ length: made }, (_, index) => `Streamed summary ${index + 1}.`),
+            );
+            expect(mains()).toHaveLength(1);
+        },
+        SLOW,
+    );
+
+    it(
         "refuses a WebLLM summarization model where a summary is needed, and serves a chat that needs none",
         async () => {
             await patchSettings({ hypaV3: true });

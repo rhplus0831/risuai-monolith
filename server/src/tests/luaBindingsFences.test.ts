@@ -1115,6 +1115,20 @@ it("Lua LLMMain takes the final reply for index zero and releases the stream", a
     expect(stream.locked).toBe(false);
 });
 
+it("Lua simpleLLM returns the whole text of a model that streams unasked", async () => {
+    const { bindings, deps, ctx } = setup();
+    const stream = new ReadableStream<Record<string, string>>({
+        start(controller) {
+            controller.enqueue({ "0": "part" });
+            controller.enqueue({ "0": "complete" });
+            controller.close();
+        },
+    });
+    vi.mocked(deps.llm.runInJob).mockResolvedValueOnce({ type: "streaming", result: stream });
+    const response = await bindings.host.async!.simpleLLMMain(["id", "prompt"], ctx);
+    expect(JSON.parse(String(response))).toEqual({ success: true, result: "complete" });
+});
+
 describe("withheld-plugin request refusals", () => {
     const request = { formated: [{ role: "user" as const, content: "probe" }], bias: {}, useStreaming: false };
     const hooks = { ...NO_GENERATION_HOOKS, pluginsWithheld: true };

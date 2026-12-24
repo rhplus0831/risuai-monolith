@@ -343,10 +343,12 @@ describe("requestChatDataOuter", () => {
         };
         const afterRequest = async (text: string) => text.replace("\uE9BAhello\uE9BB", "replaced");
 
-        // Without escape the same stream passes straight through, ready for the caller to read.
-        const passthrough = await run([answer], { banCharacterset: [], afterRequest });
-        expect(passthrough.result).toBe(answer);
-        expect(passthrough.attempts).toBe(1);
+        // Without escape the same stream passes straight through to a caller that asked for one, ready to read.
+        for (const input of [{ useStreaming: true }, { forceStreaming: true }]) {
+            const passthrough = await run([answer], { input, banCharacterset: [], afterRequest });
+            expect(passthrough.result).toBe(answer);
+            expect(passthrough.attempts).toBe(1);
+        }
 
         expect(await run([answer], { input: { escape: true }, banCharacterset: [], afterRequest })).toEqual({
             result: { type: "success", result: "\uE9B8\uE9B8user\uE9B9\uE9B9 replaced" },

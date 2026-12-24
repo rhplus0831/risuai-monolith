@@ -14,7 +14,7 @@ import { hasNoRetry } from "./shared.ts";
  * attempt throws propagate. Abort returns an `Aborted` failure when observed between attempts/after an attempt.
  * Only successes get escaping, after-replacers, and response checks (banned script and minimum length, through
  * `shared/llm/responseChecks.ts`); a `previewBody` request skips the checks, since its success is a request body or
- * a diagnostic, not an answer. Without `escape` a stream returns to the caller immediately.
+ * a diagnostic, not an answer. A stream returns to the caller immediately only if the caller asked for one.
  */
 
 const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -135,9 +135,9 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
  * escaping and the after-replacers. A rejected answer becomes an ordinary failure with the rejection as its text, so
  * it uses one retry of `requestRetrys` and is returned once they run out. A `previewBody` request skips the checks:
  * its success is a redacted request body or a diagnostic, not an answer. A `multiline` answer is not checked.
- * `escape` clears `useStreaming` and `forceStreaming`. An attempt that streams anyway (a plugin provider) is read to
- * its last snapshot and continues as a buffered success (escaping, after-replacers, response checks) or, for a stream
- * error, as an ordinary failure. Without `escape` a stream returns as it is, unchecked.
+ * `escape` clears `useStreaming` and `forceStreaming`. Without either, an attempt that streams anyway (a plugin
+ * provider) is read to its last snapshot and continues as a buffered success (escaping, after-replacers, response
+ * checks) or, for a stream error, as an ordinary failure. A stream the caller asked for returns as it is, unchecked.
  * `deps.reportRetry` runs right before every attempt after the first, once that turn's abort check, replacers, and
  * trigger are through, so only an attempt that goes out is reported. With `deps.resent` (the caller sends again a
  * request whose streamed answer it rejected) the first attempt is reported in the same place.
@@ -237,7 +237,8 @@ export async function requestChatDataOuter(
             return { type: "fail", result: "Aborted" };
         }
 
-        if (escape && da.type === "streaming") {
+        if (da.type === "streaming" && !arg.useStreaming && !arg.forceStreaming) {
+            // Reading it to its end also releases the job's request.
             da = await bufferStreamedAnswer(da, deps.signal);
             if (deps.signal.aborted) {
                 return { type: "fail", result: "Aborted" };
