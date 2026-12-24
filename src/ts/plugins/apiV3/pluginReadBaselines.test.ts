@@ -5,8 +5,10 @@ import {
     consumePluginRead,
     openPluginReads,
     pluginReadAvailable,
+    rememberDatabaseRead,
     rememberPluginRead,
     revokePluginReads,
+    type PluginDatabaseRead,
     type PluginReadBaseline,
 } from "./pluginReadBaselines";
 
@@ -111,4 +113,11 @@ it("keeps FIFO eviction across captures and gives oversized reads no authority",
     expect(capturePluginRead(other, second)).toBeDefined();
     expect(capturePluginRead(owner, third)).toBeDefined();
     expect(capturePluginRead(other, fourth)).toBeDefined();
+});
+
+it("keeps the newest 500 database reads", () => {
+    const reads = new Map<string, PluginDatabaseRead>();
+    const read = { scope: { presetId: "a", modelPresetId: "a" }, copy: {}, app: {} };
+    const tokens = Array.from({ length: 501 }, () => rememberDatabaseRead(reads, read));
+    expect([...reads.keys()]).toEqual(tokens.slice(1));
 });

@@ -1,6 +1,9 @@
 import { v4 as uuid } from "uuid";
 import type { ChatBaseline } from "../../storage/chatStore.svelte";
+import { mergeItemCollection } from "../../storage/recordMerge";
+import type { PresetScope } from "../../storage/settingsViews.svelte";
 import { utf8ByteLength } from "../../storage/utf8ByteLength";
+import { textHash } from "../../../../shared/textHash.ts";
 
 export type PluginWriteOptions = { readToken?: string };
 export type PluginWriteResult = { applied: boolean; conflicts: string[] };
@@ -9,6 +12,8 @@ export type PluginWriteResult = { applied: boolean; conflicts: string[] };
 export const PLUGIN_READ_TOKEN = "__risuReadToken";
 /** Kept outside the enumerable database fields and carried separately over RPC. */
 export const PLUGIN_STORAGE_REVISION = "__risuPluginStorageRevision";
+/** Carried like the storage revision. The sandbox keeps it under a symbol, which a spread copy takes along. */
+export const PLUGIN_DATABASE_READ = "__risuPluginDatabaseRead";
 export type PluginReadBaseline = Readonly<{
     instance: object;
     kind: "character" | "chat";
@@ -153,4 +158,62 @@ export function stripPluginReadTokens<T>(value: T, seen = new WeakSet<object>())
 export function takeDatabaseValue(value: unknown, rpcObjects?: WeakSet<object>): unknown {
     if (rpcObjects && stripTokens(value, rpcObjects, true)) return value;
     return stripPluginReadTokens(structuredClone(value));
+}
+
+/**
+ * What a save of a database read is compared with, for the keys without a token or revision of their own. It keeps
+ * prints of the values (`databaseValuePrint`), so many reads of a large module list cost little.
+ */
+export type PluginDatabaseRead = Readonly<{
+    /** The presets its preset settings came from, where changed ones are saved. */
+    scope: PresetScope;
+    /** What the plugin's object holds per key: the value read, then the one it last saved. */
+    copy: Record<string, string>;
+    /** What the app held per key at that time. Another value there now is a newer edit. */
+    app: Record<string, string>;
+}>;
+
+/** Enough that a plugin polling its data does not push out the read of a save that waits for an answer. */
+const MAX_DATABASE_READS = 500;
+
+/** Adds a read to those of its API instance and returns the token its object carries. The oldest one makes room. */
+export function rememberDatabaseRead(reads: Map<string, PluginDatabaseRead>, read: PluginDatabaseRead): string {
+    const token = uuid();
+    reads.set(token, read);
+    if (reads.size > MAX_DATABASE_READS) reads.delete(reads.keys().next().value!);
+    return token;
+}
+
+/** The lists a save merges by entry id (`mergeDatabaseList`). Their print holds the id and the hash of every entry. */
+export function isMergedDatabaseList(key: string): key is "personas" | "modules" {
+    return key === "personas" || key === "modules";
+}
+
+/** A value that is no JSON data has no hash: it counts as changed, and its setter refuses it. */
+function hashOf(value: unknown): string {
+    try {
+        return textHash(JSON.stringify(value) ?? "");
+    } catch {
+        return "";
+    }
+}
+
+/** Two prints of a key differ when its value changed. */
+export function databaseValuePrint(key: string, value: unknown): string {
+    if (!isMergedDatabaseList(key)) return hashOf(value);
+    return JSON.stringify((Array.isArray(value) ? value : []).map((entry) => [entry?.id, hashOf(entry)]));
+}
+
+/**
+ * Merges a list that the plugin (`incoming`) and somebody else (`current`) changed since the read with the print
+ * `read`. Null when both changed the same entry or the order, or an entry has no id. The entry that was read is the
+ * one that either side left alone; one that both changed is unlike either.
+ */
+export function mergeDatabaseList(key: string, read: string, current: unknown, incoming: unknown) {
+    if (!isMergedDatabaseList(key) || !Array.isArray(current) || !Array.isArray(incoming)) return null;
+    const entries = [...current, ...incoming];
+    const base = (JSON.parse(read) as [string, string][]).map(
+        ([id, hash]) => entries.find((entry) => entry?.id === id && hashOf(entry) === hash) ?? { id },
+    );
+    return mergeItemCollection(key, base, current, incoming);
 }

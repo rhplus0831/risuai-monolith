@@ -223,6 +223,16 @@ passes the error message to the plugin in a JavaScript `Error`.
 
 After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
 
+- Settings and lists are compared with your `getDatabase()` read, so you can hand back the whole object to change one
+  key. A key you did not change keeps the value the app holds now, even if somebody edited it after your read. If both
+  of you changed `personas` or `modules`, they merge by `id`: entries you did not add, change or remove stay as they
+  are now. Any other key, and an entry or an order you both changed, keeps the current value and appears in
+  `conflicts`. Read again before you retry.
+- This comparison needs the object that `getDatabase()` returned, or a copy made by spreading it. An object you build
+  yourself or restore from storage replaces every key it names. The host remembers your newest 500 reads.
+- A setting that only your plugin changed after the read is not a newer edit. Hand in the unchanged read to put it
+  back. In `personas` and `modules`, entries your other saves added stay.
+- Prompt and model settings go back to the presets you read them from, even if other presets are selected by then.
 - A key whose value is not valid is refused with a console warning (`[Plugin] Refused ...` or `[Settings] Refused ...; the previous value was kept`) and keeps its old value. The other keys still apply. Invalid means, for example, data that is not plain JSON, a value of the wrong kind for a preset setting (a string for `temperature`), or `null` for a setting that cannot be cleared.
 - `characters`: existing characters are merged using their [read tokens](#write-tokens-and-conflicts), and new ones
   are added at the end. Omitted characters stay unless the user enables legacy unsafe writes for the plugin; even

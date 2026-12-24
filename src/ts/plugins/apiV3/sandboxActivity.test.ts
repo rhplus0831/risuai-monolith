@@ -2,7 +2,7 @@ import { createContext, runInContext } from "node:vm";
 import { MessageChannel as NodeMessageChannel, MessagePort as NodeMessagePort } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxHost } from "./factory";
-import { PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
+import { PLUGIN_DATABASE_READ, PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
 import { controlCollection } from "./tests/controlledCollection";
 import { createGuestDocument, srcdocScripts } from "./tests/guestDocument";
 
@@ -133,14 +133,10 @@ it("keeps direct binary results and nested callback buffers in the transfer list
     expect(transfers).toEqual([audio.buffer]);
 });
 
-it("round-trips a database storage observation through the sandbox without enumerating it", async () => {
-    const data = { pluginCustomStorage: { key: "before" } };
-    Object.defineProperty(data, PLUGIN_STORAGE_REVISION, { value: 73 });
-    api.getDatabase = () => data;
+/** `rpc` is the API a plugin sees, from the real guest script over structured clones. It cannot be awaited itself. */
+async function startGuest() {
     api._getPropertiesForInitialization = () => ({ list: [] });
     api._getAliases = () => ({});
-    api.setDatabase = vi.fn((db) => db[PLUGIN_STORAGE_REVISION]);
-    api.setDatabaseLite = vi.fn((db) => db[PLUGIN_STORAGE_REVISION]);
     const parent = { postMessage: (message: unknown) => send(structuredClone(message)) };
     let receive!: (event: { source: unknown; data: unknown }) => void;
     const guest = {
@@ -159,7 +155,16 @@ it("round-trips a database storage observation through the sandbox without enume
         runInContext(code, context);
     }).runParsed(srcdocScripts(guestHtml)[0]);
     expect(await host.startup).toBe("ready");
-    const rpc = (guest as typeof guest & { risuai: typeof api }).risuai;
+    return { rpc: (guest as typeof guest & { risuai: typeof api }).risuai };
+}
+
+it("round-trips a database storage observation through the sandbox without enumerating it", async () => {
+    const data = { pluginCustomStorage: { key: "before" } };
+    Object.defineProperty(data, PLUGIN_STORAGE_REVISION, { value: 73 });
+    api.getDatabase = () => data;
+    api.setDatabase = vi.fn((db) => db[PLUGIN_STORAGE_REVISION]);
+    api.setDatabaseLite = vi.fn((db) => db[PLUGIN_STORAGE_REVISION]);
+    const { rpc } = await startGuest();
     const observed = (await rpc.getDatabase()) as typeof data;
     expect(Object.keys(observed)).toEqual(["pluginCustomStorage"]);
     expect(observed).toEqual(data);
@@ -168,6 +173,18 @@ it("round-trips a database storage observation through the sandbox without enume
     expect(await rpc.setDatabaseLite(observed)).toBe(73);
     expect(api.setDatabase).toHaveBeenCalledWith({ pluginCustomStorage: { key: "after" } });
     expect(api.setDatabaseLite).toHaveBeenCalledWith({ pluginCustomStorage: { key: "after" } });
+});
+
+it("tells the host which read a database or a spread copy of it came from, and shows the plugin nothing of it", async () => {
+    api.getDatabase = () => Object.defineProperty({ theme: "dark" }, PLUGIN_DATABASE_READ, { value: "read" });
+    api.setDatabaseLite = vi.fn((db) => [db[PLUGIN_DATABASE_READ], Object.keys(db)]);
+    const { rpc } = await startGuest();
+    const observed = (await rpc.getDatabase()) as { theme: string };
+    expect(Object.entries(observed)).toEqual([["theme", "dark"]]);
+    expect(await rpc.setDatabaseLite(observed)).toEqual(["read", ["theme"]]);
+    expect(await rpc.setDatabaseLite({ ...observed, lineHeight: 2 })).toEqual(["read", ["theme", "lineHeight"]]);
+    for (const other of [{ theme: "dark" }, structuredClone(observed)])
+        expect(await rpc.setDatabaseLite(other)).toEqual([undefined, ["theme"]]);
 });
 
 describe("another document in the sandbox frame", () => {

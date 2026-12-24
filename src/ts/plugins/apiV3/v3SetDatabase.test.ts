@@ -42,10 +42,20 @@ import { activeMainProfile, activePreset, settings } from "src/ts/storage/settin
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets.ts";
 import { assembleChats, seedChats } from "src/ts/storage/chatStore.svelte";
+import {
+    addModule,
+    addPersona,
+    removeModule,
+    removePersona,
+    setCharacterOrder,
+    setModuleEnabled,
+    updateModule,
+    updateSettings,
+} from "src/ts/storage/collectionStore.svelte";
 import { MutationTargetGoneError } from "src/ts/storage/mutationValidation";
 import * as resourceClient from "src/ts/storage/resourceClient";
 import { loadV3Plugins, executePluginV3 } from "./v3.svelte";
-import { characterList } from "src/ts/storage/characterStore.svelte";
+import { addCharacter, characterList } from "src/ts/storage/characterStore.svelte";
 import { seedPluginPermissions } from "./permissionStore";
 
 unloadGuestsAfterEach(loadV3Plugins);
@@ -595,5 +605,284 @@ describe("the plugin setDatabase host setter", () => {
         } finally {
             warn.mockRestore();
         }
+    });
+});
+
+describe("a plugin's save of data it read earlier", () => {
+    const persona = (id: string, personaPrompt = "") => ({ id, name: id, icon: "", note: "", personaPrompt });
+    const folder = (id: string) => ({ id, name: id, color: "", data: [] });
+    const idsOf = (list: { id?: string }[]) => list.map(({ id }) => id);
+    const editPersona = (id: string, personaPrompt: string) => {
+        settings.personas.find((entry) => entry.id === id)!.personaPrompt = personaPrompt;
+    };
+
+    beforeEach(() => {
+        settings.personas = [persona("p1"), persona("p2")] as any;
+        settings.modules = [
+            { id: "m1", name: "M1", description: "" },
+            { id: "m2", name: "M2", description: "" },
+        ];
+        settings.enabledModules = ["m1"];
+        setCharacterOrder([folder("f1")]);
+        updateSettings({ customCSS: "old css", lineHeight: 1.25 });
+        selectPersona("p1");
+    });
+
+    it.each(["setDatabase", "setDatabaseLite"])(
+        "%s keeps newer values of the keys the plugin hands back as it read them",
+        async (setter) => {
+            const db = await captured.api!.getDatabase();
+            addPersona(persona("p3"));
+            editPersona("p2", "newer text");
+            removeModule("m2");
+            setModuleEnabled("m1", false);
+            setCharacterOrder([folder("f2"), folder("f1")]);
+            updateSettings({ customCSS: "newer css" });
+            selectPersona("p2");
+
+            db.lineHeight = 1.5;
+            expect(await captured.api![setter](db, {})).toEqual({ applied: true, conflicts: [] });
+
+            expect(settings.personas).toEqual([persona("p1"), persona("p2", "newer text"), persona("p3")]);
+            expect(idsOf(settings.modules)).toEqual(["m1"]);
+            expect(settings.enabledModules).toEqual([]);
+            expect(idsOf(settings.characterOrder as any)).toEqual(["f2", "f1"]);
+            expect(settings.ui.customCSS).toBe("newer css");
+            expect(selection.personaId).toBe("p2");
+            expect(settings.ui.lineHeight).toBe(1.5);
+        },
+    );
+
+    it("merges a list the plugin and somebody else changed by entry, so only entries the plugin touched are replaced", async () => {
+        settings.personas = [persona("p1"), persona("p2"), persona("p3")] as any;
+        const db = await captured.api!.getDatabase(["personas", "modules"]);
+        editPersona("p3", "newer text");
+        addPersona(persona("p4"));
+        addModule({ id: "m3", name: "M3", description: "" });
+
+        db.personas = [persona("own"), { ...db.personas[0], personaPrompt: "plugin text" }, db.personas[2]];
+        db.modules = [];
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+
+        expect(settings.personas).toEqual([
+            persona("p1", "plugin text"),
+            persona("p3", "newer text"),
+            persona("p4"),
+            persona("own"),
+        ]);
+        expect(idsOf(settings.modules)).toEqual(["m3"]);
+    });
+
+    it("keeps both entries of two overlapping saves that each add one", async () => {
+        const [first, second] = [
+            await captured.api!.getDatabase(["personas"]),
+            await captured.api!.getDatabase(["personas"]),
+        ];
+        first.personas.push(persona("first"));
+        second.personas.push(persona("second"));
+        await captured.api!.setDatabaseLite(first);
+        expect(await captured.api!.setDatabaseLite(second, {})).toEqual({ applied: true, conflicts: [] });
+        expect(idsOf(settings.personas).toSorted()).toEqual(["first", "p1", "p2", "second"]);
+    });
+
+    it("keeps the newer value and reports the key when the plugin changed the same thing", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const db = await captured.api!.getDatabase([
+            "personas",
+            "modules",
+            "customCSS",
+            "characterOrder",
+            "lineHeight",
+        ]);
+        editPersona("p2", "newer text");
+        updateModule("m1", { description: "newer" });
+        updateSettings({ customCSS: "newer css" });
+        setCharacterOrder([folder("f1"), folder("f2")]);
+
+        db.personas[1].personaPrompt = "plugin text";
+        db.modules.shift();
+        db.customCSS = "plugin css";
+        db.characterOrder = [folder("f3")];
+        db.lineHeight = 1.5;
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({
+            applied: true,
+            conflicts: ["modules", "personas", "customCSS", "characterOrder"],
+        });
+
+        expect(settings.personas).toEqual([persona("p1"), persona("p2", "newer text")]);
+        expect(settings.modules[0]).toEqual({ id: "m1", name: "M1", description: "newer" });
+        expect(settings.ui.customCSS).toBe("newer css");
+        expect(idsOf(settings.characterOrder as any)).toEqual(["f1", "f2"]);
+        expect(settings.ui.lineHeight).toBe(1.5);
+        expect(warn.mock.calls.map(([text]) => String(text))).toEqual(
+            ["modules", "personas", "customCSS", "characterOrder"].map((key) =>
+                expect.stringContaining(`Refused the database key ${key}`),
+            ),
+        );
+    });
+
+    it("writes a preset setting to the preset it was read from, and leaves the one selected since alone", async () => {
+        const untouched = await captured.api!.getDatabase(["temperature", "maxContext", "lineHeight"]);
+        const changed = await captured.api!.getDatabase(["temperature", "maxContext"]);
+        selectPreset("b");
+        selectModelPreset("b");
+
+        untouched.lineHeight = 1.5;
+        await captured.api!.setDatabaseLite(untouched);
+        expect(settings.ui.lineHeight).toBe(1.5);
+        expect(preset("b").temperature).toBe(50);
+        expect(mainProfile("b").maxContext).toBe(5000);
+
+        changed.temperature = 91;
+        changed.maxContext = 9100;
+        expect(await captured.api!.setDatabaseLite(changed, {})).toEqual({ applied: true, conflicts: [] });
+        expect([preset("a").temperature, preset("b").temperature]).toEqual([91, 50]);
+        expect([mainProfile("a").maxContext, mainProfile("b").maxContext]).toEqual([9100, 5000]);
+    });
+
+    it("lets a plugin put back what it read after changes of its own, but not over a newer one", async () => {
+        const before = await captured.api!.getDatabase(["temperature", "customCSS", "enabledModules"]);
+        await captured.api!.setDatabaseLite({ temperature: 0, customCSS: "preview", enabledModules: ["m1", "m2"] });
+        await captured.api!.setDatabaseLite(before);
+        expect(preset("a").temperature).toBe(80);
+        expect(settings.ui.customCSS).toBe("old css");
+        expect(settings.enabledModules).toEqual(["m1"]);
+
+        await captured.api!.setDatabaseLite({ temperature: 0, customCSS: "preview" });
+        updateSettings({ customCSS: "newer css" });
+        expect(await captured.api!.setDatabaseLite(before, {})).toEqual({ applied: true, conflicts: [] });
+        expect(preset("a").temperature).toBe(80);
+        expect(settings.ui.customCSS).toBe("newer css");
+    });
+
+    it("saves the same object again and again, with entries that have no id yet", async () => {
+        const db = await captured.api!.getDatabase(["personas"]);
+        db.personas.push({ name: "New", personaPrompt: "one" });
+        await captured.api!.setDatabaseLite(db);
+        db.personas[2].personaPrompt = "two";
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(settings.personas.map(({ personaPrompt }) => personaPrompt)).toEqual(["", "", "two"]);
+
+        addPersona(persona("p3"));
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(settings.personas.map(({ name }) => name)).toEqual(["p1", "p2", "New", "p3"]);
+    });
+
+    it("does not bring back an entry that was deleted after a merged save", async () => {
+        const db = await captured.api!.getDatabase(["personas"]);
+        addPersona(persona("p3"));
+        db.personas.push(persona("own"));
+        await captured.api!.setDatabaseLite(db);
+        expect(idsOf(settings.personas)).toEqual(["p1", "p2", "p3", "own"]);
+        removePersona("p3");
+        removePersona("own");
+        await captured.api!.setDatabaseLite(db);
+        expect(idsOf(settings.personas)).toEqual(["p1", "p2"]);
+    });
+
+    it("needs the preset a setting was read from only when the plugin changed the setting", async () => {
+        const db = await captured.api!.getDatabase(["maxContext", "lineHeight"]);
+        selectModelPreset("b");
+        removeModelPreset("a");
+        db.lineHeight = 1.5;
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(settings.ui.lineHeight).toBe(1.5);
+
+        Object.assign(db, { lineHeight: 2, maxContext: 9100 });
+        await expect(captured.api!.setDatabaseLite(db)).rejects.toThrow(MutationTargetGoneError);
+        expect(settings.ui.lineHeight).toBe(1.5);
+        expect(mainProfile("b").maxContext).toBe(5000);
+    });
+
+    it("selects the persona the plugin's index named in its own list", async () => {
+        const db = await captured.api!.getDatabase(["personas", "selectedPersona"]);
+        addPersona(persona("p3"));
+        db.selectedPersona = db.personas.push(persona("own")) - 1;
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(idsOf(settings.personas)).toEqual(["p1", "p2", "p3", "own"]);
+        expect(selection.personaId).toBe("own");
+    });
+
+    describe("while the save waits", () => {
+        /** A character whose one chat is on the server only, so a save with that chat waits for its load. */
+        async function holdChatLoad() {
+            const chat = { id: "chat", name: "Chat", message: [], note: "", localLore: [], fmIndex: -1 };
+            const character = { chaId: "loading", name: "Loading", type: "character" };
+            const revision = "00000000-0000-4000-8000-000000000000:1:1";
+            const summaries = [{ characterId: "loading", id: chat.id, revision, name: chat.name, fmIndex: -1 }];
+            const orders = [{ characterId: "loading", revision, ids: [chat.id] }];
+            const [started, answer] = [deferred(), deferred()];
+            addCharacter(character);
+            assembleChats([character], summaries, orders);
+            seedChats(summaries, orders);
+            const read = vi.spyOn(resourceClient, "readRefs").mockImplementation(async () => {
+                started.resolve();
+                await answer.promise;
+                return {
+                    epoch: "",
+                    items: [],
+                    chats: [{ characterId: "loading", id: chat.id, revision, trashedAt: null, data: chat }],
+                };
+            });
+            onTestFinished(() => {
+                answer.resolve();
+                read.mockRestore();
+                assembleChats([], [], []);
+            });
+            const [held] = (await captured.api!.getDatabase(["characters"], { chats: "summaries" })).characters;
+            return { characters: [{ ...held, chats: [chat] }], started: started.promise, finish: answer.resolve };
+        }
+        const plugin = { name: "asked", script: "s", version: "3.0", arguments: {}, realArg: {}, customLink: [] };
+
+        async function saveDuring(wait: string, values: Record<string, unknown>, edit: () => void) {
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+            let pending: Promise<{ applied: boolean; conflicts: string[] }>;
+            if (wait === "the install question") {
+                const prompt = holdConfirmation();
+                pending = captured.api!.setDatabase(Object.assign(values, { plugins: [plugin] }), {});
+                await prompt.waitFor(pending);
+                edit();
+                prompt.accept();
+            } else {
+                const load = await holdChatLoad();
+                pending = captured.api!.setDatabase(Object.assign(values, { characters: load.characters }), {});
+                await load.started;
+                edit();
+                load.finish();
+            }
+            const { applied, conflicts } = await pending;
+            // The chat only makes the save wait: its summaries read does not authorize a chat write.
+            return { applied, conflicts: conflicts.filter((conflict) => !conflict.startsWith("character loading")) };
+        }
+
+        it.each(["the install question", "the chat load"])(
+            "keeps a list and a setting changed during %s and reports them",
+            async (wait) => {
+                const values = { personas: [persona("p1", "plugin text")], customCSS: "plugin css", lineHeight: 1.5 };
+                const result = await saveDuring(wait, values, () => {
+                    addPersona(persona("p3"));
+                    updateSettings({ customCSS: "newer css" });
+                });
+                expect(result).toEqual({ applied: true, conflicts: ["personas", "customCSS"] });
+                expect(idsOf(settings.personas)).toEqual(["p1", "p2", "p3"]);
+                expect(settings.ui.customCSS).toBe("newer css");
+                expect(settings.ui.lineHeight).toBe(1.5);
+            },
+        );
+
+        it.each(["the install question", "the chat load"])(
+            "merges a list the plugin read before with one changed during %s",
+            async (wait) => {
+                const db = await captured.api!.getDatabase(["personas", "customCSS"]);
+                db.personas[0].personaPrompt = "plugin text";
+                const result = await saveDuring(wait, db, () => {
+                    addPersona(persona("p3"));
+                    updateSettings({ customCSS: "newer css" });
+                });
+                expect(result).toEqual({ applied: true, conflicts: [] });
+                expect(settings.personas).toEqual([persona("p1", "plugin text"), persona("p2"), persona("p3")]);
+                expect(settings.ui.customCSS).toBe("newer css");
+            },
+        );
     });
 });

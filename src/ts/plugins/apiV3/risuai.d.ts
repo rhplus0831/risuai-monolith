@@ -1691,6 +1691,9 @@ interface RisuaiPluginAPI {
      * Individual custom keys override `pluginCustomStorage` in the same call. To add, change or
      * remove reserved namespace entries, update the object returned by `getDatabase(["pluginCustomStorage"])`
      * and pass the same object back. Spreading it loses the required storage revision.
+     * Settings and lists in an object from getDatabase() (or a spread copy) are compared with that read. Keys you did
+     * not change keep their current value, and `personas` and `modules` merge by id. A key both sides changed keeps the
+     * current value and appears in `conflicts`. Preset settings go back to the presets they were read from.
      * The `plugins` property is ignored.
      * Both database setters preserve archived groups. A group entry or a group chaId refuses the characters key.
      * Existing characters with chats omitted or undefined keep their chats without loading them.

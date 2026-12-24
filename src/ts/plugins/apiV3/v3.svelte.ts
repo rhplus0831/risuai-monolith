@@ -29,9 +29,14 @@ import { provideJobChatInstances, type JobChatInstances } from "../jobChatInstan
 import { hostCallSignal, SandboxHost, type GuestStartup } from "./factory";
 import { databaseAccessRecorderScript } from "./developMode";
 import {
+    PLUGIN_DATABASE_READ,
     PLUGIN_READ_TOKEN,
     PLUGIN_STORAGE_REVISION,
     RPC_DATABASE_INPUT,
+    databaseValuePrint,
+    isMergedDatabaseList,
+    mergeDatabaseList,
+    rememberDatabaseRead,
     takeDatabaseValue,
     openPluginReads,
     revokePluginReads,
@@ -41,6 +46,7 @@ import {
     consumePluginRead,
     stripPluginReadTokens,
     type CapturedPluginRead,
+    type PluginDatabaseRead,
     type PluginWriteOptions,
     type PluginWriteResult,
 } from "./pluginReadBaselines";
@@ -2475,6 +2481,11 @@ type PluginWriteSafety = {
     result: PluginWriteResult;
     entryOwners?: ReadonlyMap<string, string>;
     storageRevision?: number;
+    /** Every database read this instance still knows, and the one the handed-in object came from. */
+    databaseReads: ReadonlyMap<string, PluginDatabaseRead>;
+    databaseRead?: PluginDatabaseRead;
+    /** What the app held at the call, for the keys that did not come from a read. */
+    entryValues: Map<string, unknown>;
 };
 
 function currentPluginRead(
@@ -3005,14 +3016,105 @@ function selectPersonaAt(index: unknown) {
     selectPersona(persona.id);
 }
 
-/** Read the same owner a database key writes, keeping forwarded roots on the captured presets. */
+/** Database keys whose writes have their own check: read tokens, the installed script and the storage revision. */
+const selfCheckedDbKeys = ["characters", "plugins", "pluginCustomStorage"];
+const settingsDbKeys = () => allowedDbKeys.filter((key) => !selfCheckedDbKeys.includes(key));
+
+/**
+ * Read the same owner a database key writes, keeping forwarded roots on the captured presets. The selected persona
+ * is its id: its index moves with the list.
+ */
 function pluginDatabaseValue(key: string, scope: PresetScope): unknown {
-    if (key === "selectedPersona") return selectedPersonaIndex();
+    if (key === "selectedPersona") return settings.personas?.[selectedPersonaIndex()]?.id;
     if (allowedDbKeys.includes(key)) {
         return isForwardedPresetRoot(key) ? readPresetFieldOf(scope, key) : readSettingsRoot(key);
     }
     const storage = settings.pluginStorage;
     return storage && Object.hasOwn(storage, key) ? storage[key] : undefined;
+}
+
+/** What a later save of `result`, a read of `keys`, is compared with. */
+function pluginDatabaseRead(
+    result: Record<string, unknown>,
+    keys: readonly string[],
+    { presetId, modelPresetId }: PresetScope,
+): PluginDatabaseRead {
+    const scope = { presetId, modelPresetId };
+    const copy = Object.fromEntries(keys.map((key) => [key, databaseValuePrint(key, result[key])]));
+    // Some values reach the plugin in another form, such as the persona's index. The two lists, the largest, do not.
+    const appPrint = (key: string) =>
+        isMergedDatabaseList(key) ? copy[key] : databaseValuePrint(key, pluginDatabaseValue(key, scope));
+    return { scope, copy, app: Object.fromEntries(keys.map((key) => [key, appPrint(key)])) };
+}
+
+/**
+ * Runs a write of this plugin. To its database reads that is no newer edit, so a plugin can change a setting for a
+ * while and put back what it read. Lists merged by entry are left out: a read from before must not take away the
+ * entry that another save of the plugin added.
+ */
+function ownDatabaseWrite(
+    reads: ReadonlyMap<string, PluginDatabaseRead>,
+    scopeOf: (key: string) => PresetScope,
+    write: () => void,
+) {
+    const printOf = (key: string) => databaseValuePrint(key, pluginDatabaseValue(key, scopeOf(key)));
+    // All of them: writing characters, modules or personas can change the order, the enabled modules or the selection.
+    const keys = settingsDbKeys().filter((key) => !isMergedDatabaseList(key));
+    const before = new Map(keys.map((key) => [key, printOf(key)]));
+    write();
+    for (const [key, held] of before) {
+        const { presetId, modelPresetId } = scopeOf(key);
+        const now = printOf(key);
+        for (const { app, scope } of reads.values()) {
+            const samePresets = scope.presetId === presetId && scope.modelPresetId === modelPresetId;
+            if (app[key] === held && (samePresets || !isForwardedPresetRoot(key))) app[key] = now;
+        }
+    }
+}
+
+/**
+ * The keys of `newDb` a plugin's save writes, with their values. Nothing waits after this, so one comparison covers
+ * the time since the plugin's read and every wait of the save. Where the app holds something newer, a key handed
+ * back as it was read is left out, a list merges by entry, and any other key is refused as a conflict. A key
+ * without a read is compared with the value at the call and never merges: what the plugin changed is unknown.
+ */
+function settledDatabaseKeys(newDb: Record<string, unknown>, scope: PresetScope, safety: PluginWriteSafety) {
+    const { databaseRead: read, entryValues } = safety;
+    const settled = { ...newDb };
+    const changedSinceCall = (key: string) =>
+        !isEqual(plainClone(pluginDatabaseValue(key, scope)), entryValues.get(key));
+    const personas = read && Object.hasOwn(read.copy, "personas") ? newDb.personas : undefined;
+    for (const key of Object.keys(newDb).filter((key) => !selfCheckedDbKeys.includes(key))) {
+        const known = read && Object.hasOwn(read.copy, key) ? read : undefined;
+        const current = pluginDatabaseValue(key, known?.scope ?? scope);
+        // Without the plugin's own list a persona index counts in the list there was at the call.
+        const otherList = key === "selectedPersona" && !Array.isArray(personas) && changedSinceCall("personas");
+        const newer = known ? databaseValuePrint(key, current) !== known.app[key] : changedSinceCall(key);
+        if (!newer && !otherList) continue;
+        const incoming = databaseValuePrint(key, newDb[key]);
+        const unchanged = known && [known.copy[key], databaseValuePrint(key, current)].includes(incoming);
+        // A preset that is gone refuses the whole call instead.
+        if (!unchanged && isForwardedPresetRoot(key) && missingPresetTarget(known?.scope ?? scope, [key])) continue;
+        const merged =
+            known && !unchanged ? mergeDatabaseList(key, known.copy[key], plainClone(current), newDb[key]) : null;
+        if (merged) settled[key] = merged;
+        else delete settled[key];
+        // Nothing the plugin wanted was refused.
+        if (unchanged) safety.result.applied = true;
+        if (unchanged || merged) continue;
+        warnMutationRefused(
+            `the database key ${key}`,
+            new MutationValidationError(key, `changed since the plugin ${known ? "read it" : "asked to write it"}`),
+        );
+        if (!safety.result.conflicts.includes(key)) safety.result.conflicts.push(key);
+    }
+    if (Array.isArray(personas) && settled.personas !== personas && Object.hasOwn(settled, "selectedPersona")) {
+        // The index names a persona of the plugin's list, which is not the list that is left.
+        const { id } = personas[settled.selectedPersona as number] ?? {};
+        const list = (settled.personas ?? settings.personas) as { id?: string }[];
+        settled.selectedPersona = list.findIndex((persona) => persona?.id === id);
+    }
+    return settled;
 }
 
 /**
@@ -3105,10 +3207,11 @@ function applyPluginKey(
 
 /**
  * Both database setters: the lite setter has already dropped `plugins`, and the full setter holds
- * only the plugins its install handler confirmed. Each key is applied on its own, so a refused value (warned
- * about) keeps that key's previous value and the other keys still apply. Forwarded preset keys use
- * the captured scope. Before any key applies, a missing preset needed by those keys refuses the
- * entire call: `PluginTargetGoneError` inside a hook (`context`), `MutationTargetGoneError` otherwise.
+ * only the plugins its install handler confirmed. Newer values stay (`settledDatabaseKeys`). Each key is
+ * applied on its own, so a refused value (warned about) keeps that key's previous value and the other keys
+ * still apply. Forwarded preset keys use the presets they were read from, else the captured scope. Before any
+ * key applies, a missing preset needed by those keys refuses the entire call: `PluginTargetGoneError` inside a
+ * hook (`context`), `MutationTargetGoneError` otherwise.
  * With no forwarded preset keys, missing presets do not refuse the call. Unexpected errors reach the plugin.
  */
 function applyPluginDatabase(
@@ -3121,25 +3224,41 @@ function applyPluginDatabase(
     expectedPluginScripts?: ReadonlyMap<string, string | null>,
 ) {
     if (!safety.active() || safety.epoch !== getResourceEpoch()) return;
-    const missing = missingPresetTarget(
-        scope,
-        Object.keys(newDb).filter((key) => allowedDbKeys.includes(key) && isForwardedPresetRoot(key)),
-    );
-    if (missing !== undefined) {
+    const { databaseRead: read } = safety;
+    const scopeOf = (key: string) => (read && Object.hasOwn(read.copy, key) ? read.scope : scope);
+    const settled = settledDatabaseKeys(newDb, scope, safety);
+    for (const key of Object.keys(settled).filter((key) => allowedDbKeys.includes(key) && isForwardedPresetRoot(key))) {
+        const { presetId, modelPresetId } = scopeOf(key);
+        const missing = missingPresetTarget(scopeOf(key), [key]);
+        if (missing === undefined) continue;
         if (context) {
             throw new PluginTargetGoneError(missing);
         }
-        throw new MutationTargetGoneError(`${missing} ${missing === "preset" ? scope.presetId : scope.modelPresetId}`);
+        throw new MutationTargetGoneError(`${missing} ${missing === "preset" ? presetId : modelPresetId}`);
     }
     // One queued write per settings record the call changed (`records.svelte.ts`).
-    batchRecordWrites(() => {
-        for (const key of pluginKeyOrder(newDb)) {
+    const apply = () => {
+        for (const key of pluginKeyOrder(settled)) {
             warnRefused(`the database key ${key}`, () => {
-                applyPluginKey(key, newDb[key], scope, vanished, unchangedChats, safety, expectedPluginScripts);
+                applyPluginKey(
+                    key,
+                    settled[key],
+                    scopeOf(key),
+                    vanished,
+                    unchangedChats,
+                    safety,
+                    expectedPluginScripts,
+                );
                 if (key !== "characters") safety.result.applied = true;
+                if (!read || !Object.hasOwn(read.copy, key)) return;
+                read.copy[key] = databaseValuePrint(key, newDb[key]);
+                // A merged list has entries the plugin does not know of, so its next save has to merge again.
+                const merged = isMergedDatabaseList(key) && settled[key] !== newDb[key];
+                read.app[key] = merged ? "" : databaseValuePrint(key, pluginDatabaseValue(key, scopeOf(key)));
             });
         }
-    });
+    };
+    ownDatabaseWrite(safety.databaseReads, scopeOf, () => batchRecordWrites(apply));
 }
 
 /** The existing characters targeted by a plugin's `characters` list. */
@@ -3510,6 +3629,7 @@ export const makeRisuaiAPIV3 = (
     const hookWrappers = new WeakMap<Function, Function>();
     const { contextOwner } = instance;
     const readOwner = {};
+    const databaseReads = new Map<string, PluginDatabaseRead>();
     openPluginReads(readOwner);
     addPluginUnloadCallback(instance, () => revokePluginReads(readOwner));
     const legacyUnsafeWrites = () =>
@@ -3534,6 +3654,8 @@ export const makeRisuaiAPIV3 = (
             epoch: getResourceEpoch(),
             active: () => !unloading,
             result,
+            databaseReads,
+            entryValues: new Map(),
             blocked: (what) => {
                 result.conflicts.push(what);
                 blockedUnsafeWrite(what);
@@ -3685,6 +3807,7 @@ export const makeRisuaiAPIV3 = (
         const safety = writeSafety();
         if (typeof newDb?.[PLUGIN_STORAGE_REVISION] === "number")
             safety.storageRevision = newDb[PLUGIN_STORAGE_REVISION];
+        safety.databaseRead = databaseReads.get(newDb?.[PLUGIN_DATABASE_READ]);
         for (const char of Array.isArray(newDb?.characters) ? newDb.characters : [])
             captureCharacterWrite(safety, char, options);
         safety.entryOwners = new Map(pluginCharacterList().map((char) => [char.chaId, chatOwnerToken(char.chaId)]));
@@ -3694,7 +3817,7 @@ export const makeRisuaiAPIV3 = (
             const rpcObjects = newDb[RPC_DATABASE_INPUT] ? new WeakSet<object>() : undefined;
             newDb = Object.fromEntries(
                 Object.entries(newDb)
-                    .filter(([key]) => key !== PLUGIN_STORAGE_REVISION)
+                    .filter(([key]) => key !== PLUGIN_STORAGE_REVISION && key !== PLUGIN_DATABASE_READ)
                     .flatMap(([key, value]) => {
                         try {
                             return [[key, takeDatabaseValue(value, rpcObjects)]];
@@ -3709,31 +3832,13 @@ export const makeRisuaiAPIV3 = (
         const targets = archivedAtEntry === -1 ? charactersReconciled(newDb) : [];
         const owners = new Map(targets.map((chaId) => [chaId, chatOwnerToken(chaId)]));
         const unchangedChats = archivedAtEntry === -1 ? captureUnchangedPluginChats(newDb, owners) : new Set<string>();
-        const baselines = new Map<string, unknown>();
         if (validDatabase) {
-            const keys = new Set(
-                Object.keys(newDb).filter((key) => !["characters", "plugins", "pluginCustomStorage"].includes(key)),
-            );
+            const keys = new Set(Object.keys(newDb).filter((key) => !selfCheckedDbKeys.includes(key)));
             if (keys.has("selectedPersona")) keys.add("personas");
-            for (const key of keys) baselines.set(key, plainClone(pluginDatabaseValue(key, scope)));
+            for (const key of keys) safety.entryValues.set(key, plainClone(pluginDatabaseValue(key, scope)));
         }
         if (await refuseDbWrite(api)) return;
         if (unloading) return;
-        const changedKeys = new Set<string>();
-        for (const [key, baseline] of baselines) {
-            if (!isEqual(plainClone(pluginDatabaseValue(key, scope)), baseline)) changedKeys.add(key);
-        }
-        // A changed supplied persona list is refused too, leaving no accepted list for this index.
-        if (changedKeys.has("personas")) changedKeys.add("selectedPersona");
-        for (const key of changedKeys) {
-            if (!Object.hasOwn(newDb, key)) continue;
-            delete newDb[key];
-            warnMutationRefused(
-                `the database key ${key}`,
-                new MutationValidationError(key, "changed while waiting for database write permission"),
-            );
-            if (!safety.result.conflicts.includes(key)) safety.result.conflicts.push(key);
-        }
         if (!validDatabase) {
             warnMutationRefused("the database", new MutationValidationError("database", "expected an object"));
             return;
@@ -4083,6 +4188,13 @@ export const makeRisuaiAPIV3 = (
                 }
                 if (included("pluginCustomStorage"))
                     Object.defineProperty(result, PLUGIN_STORAGE_REVISION, { value: pluginStorageRevision() });
+                const settingsKeys = settingsDbKeys().filter(included);
+                if (settingsKeys.length > 0) {
+                    const read = pluginDatabaseRead(result, settingsKeys, context ?? settingsWriteScope());
+                    Object.defineProperty(result, PLUGIN_DATABASE_READ, {
+                        value: rememberDatabaseRead(databaseReads, read),
+                    });
+                }
                 if (Array.isArray(result.characters))
                     for (const character of result.characters) {
                         rememberCharacterReads(readOwner, character, options?.chats === "summaries");

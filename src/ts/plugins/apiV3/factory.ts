@@ -20,7 +20,7 @@
  * elements the bootstrap creates, so none of their text is parsed as HTML (see `SandboxHost.run`).
  */
 
-import { PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
+import { PLUGIN_DATABASE_READ, PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
 import { chatOutputArguments } from "../pluginHooks";
 
 // These API reads return JSON data. Other APIs and arbitrary IPC callbacks can carry nested buffers.
@@ -56,6 +56,7 @@ interface RpcMessage {
     error?: string;
     abortId?: string;
     storageRevision?: number;
+    databaseRead?: string;
     // `SCRIPT_SETTLED`: the top-level script threw, or never ran.
     failed?: boolean;
 }
@@ -111,6 +112,8 @@ function getInstanceMethod(instance: any, method: unknown): Function | undefined
 const GUEST_BRIDGE_SCRIPT = `
 await (async function() {
     const storageRevisionKey = '${PLUGIN_STORAGE_REVISION}';
+    // A spread copy of the database takes a symbol property along, and nothing lists or clones it.
+    const databaseReadKey = Symbol('databaseRead');
     const pendingRequests = new Map();
     const callbackRegistry = new Map();
     const callbackIdByFunction = new WeakMap();
@@ -396,9 +399,11 @@ await (async function() {
             pendingRequests.set(reqId, { resolve, reject, removeAbortListeners });
 
             try {
-                const revision = type === 'CALL_ROOT' &&
+                const database = type === 'CALL_ROOT' &&
                     (payload.method === 'setDatabase' || payload.method === 'setDatabaseLite') &&
-                    payload.args?.[0]?.[storageRevisionKey];
+                    payload.args?.[0];
+                const revision = database?.[storageRevisionKey];
+                const databaseRead = database?.[databaseReadKey];
                 // postMessage cannot clone the legacy nested callback. Token counting uses the tokenizer name.
                 const provider = type === 'CALL_ROOT' && payload.method === 'addProvider' && payload.args?.[2];
                 if (provider && Object.hasOwn(provider, 'tokenizerFunc')) {
@@ -410,6 +415,7 @@ await (async function() {
                 }
                 const message = { type: type, reqId: reqId, ...payload };
                 if (typeof revision === 'number') message.storageRevision = revision;
+                if (typeof databaseRead === 'string') message.databaseRead = databaseRead;
                 const transferables = collectTransferables(message);
                 send(message, transferables);
             } catch (error) {
@@ -444,6 +450,9 @@ await (async function() {
                         const result = deserializeResult(reconstructStreamsFromPorts(data.result, event.ports, req.removeAbortListeners));
                         if (typeof data.storageRevision === 'number' && result && typeof result === 'object') {
                             Object.defineProperty(result, storageRevisionKey, { value: data.storageRevision });
+                        }
+                        if (typeof data.databaseRead === 'string' && result && typeof result === 'object') {
+                            result[databaseReadKey] = data.databaseRead;
                         }
                         req.resolve(result);
                     } catch (e) {
@@ -1274,6 +1283,8 @@ export class SandboxHost {
                     ) {
                         if (typeof data.storageRevision === "number")
                             Object.defineProperty(args[0], PLUGIN_STORAGE_REVISION, { value: data.storageRevision });
+                        if (typeof data.databaseRead === "string")
+                            Object.defineProperty(args[0], PLUGIN_DATABASE_READ, { value: data.databaseRead });
                         // Deserialization can substitute a host instance or a signal-bearing object.
                         if (args[0] === data.args?.[0] && Object.getPrototypeOf(args[0]) === Object.prototype)
                             Object.defineProperty(args[0], RPC_DATABASE_INPUT, { value: true });
@@ -1311,6 +1322,8 @@ export class SandboxHost {
                     if (data.type === "CALL_ROOT" && methodName === "getDatabase") {
                         const revision = result?.[PLUGIN_STORAGE_REVISION];
                         if (typeof revision === "number") response.storageRevision = revision;
+                        const databaseRead = result?.[PLUGIN_DATABASE_READ];
+                        if (typeof databaseRead === "string") response.databaseRead = databaseRead;
                     }
                     const {
                         result: streamResult,
