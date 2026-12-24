@@ -974,7 +974,7 @@ describe("missing targets and gone anchors", () => {
         // server copy, and only the removal is discarded.
         const later = await sync.flushResources();
         expect(later.discarded).toEqual(["chats/c/k"]);
-        expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+        expect(alerts.normal).toHaveBeenCalledWith("Not saved in K:\n- Message deletion");
         expect(sentOps(fake)).toHaveLength(3);
         expect(sentOps(fake)[2]).toEqual([{ op: "remove", ids: ["a", "c"] }]);
         expect(fake.texts("c", "k")).toEqual(["A", "C", "D"]);

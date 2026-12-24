@@ -1,4 +1,5 @@
 import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
+import { expectedRemoval } from "src/ts/storage/tests/expectedTextEdit";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -277,7 +278,11 @@ describe("/cut and /del", () => {
             expect(
                 work.groups.flatMap(({ ops }) => ops).filter(({ op }) => op === "remove"),
                 command,
-            ).toEqual([{ op: "remove", ids: expected }]);
+            ).toEqual([
+                expected.length === 1
+                    ? expectedRemoval(expected[0], expected[0].toUpperCase())
+                    : { op: "remove", ids: expected },
+            ]);
             expect(
                 server.chat("c", ref.chatId)!.data.message.every((message) => !expected.includes(message.chatId!)),
                 command,
@@ -296,10 +301,7 @@ describe("/cut and /del", () => {
         expect(await processMultiCommand("/cut 7")).toBe("");
         expect(texts(ref)).toEqual(["A", "C"]);
         const { work } = commit();
-        expect(work.groups[0].ops).toEqual([
-            { op: "remove", ids: ["b"] },
-            { op: "remove", ids: ["d"] },
-        ]);
+        expect(work.groups[0].ops).toEqual([expectedRemoval("b", "B"), expectedRemoval("d", "D")]);
         expect(server.texts("c", ref.chatId)).toEqual(["A", "C"]);
         // A negative index removes the last message of a fresh chat.
         const negativeRef = freshChat();

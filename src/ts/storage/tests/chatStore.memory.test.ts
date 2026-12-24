@@ -1,6 +1,7 @@
 import { deferred } from "./fakeResourceServer";
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedHeld } from "./expectedMetaEdit";
+import { expectedRemoval } from "./expectedTextEdit";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
 import { setupChatStoreTests, boot, clone, ids, texts, type ServerHolder } from "./chatStoreHarness";
@@ -74,7 +75,7 @@ describe("deleting cited messages", () => {
         expect(ids(chat.findChat(branch))).toEqual(["a", "b", "c"]);
         const { work } = commit();
         expect(work.groups.map(({ characterId, chatId, ops }) => ({ characterId, chatId, ops }))).toEqual([
-            { characterId: "c", chatId: "k", ops: [{ op: "remove", ids: ["a"], retract: true }] },
+            { characterId: "c", chatId: "k", ops: [{ ...expectedRemoval("a", "A"), retract: true }] },
         ]);
         expect(server.texts("c", "k")).toEqual(["B", "C"]);
         expect(server.texts("c", "j")).toEqual(["A", "B", "C"]);
@@ -215,8 +216,7 @@ describe("deleting cited messages", () => {
                     : [
                           [
                               {
-                                  op: "remove",
-                                  ids: ["a"],
+                                  ...expectedRemoval("a", "A"),
                                   ...(answer === "confirmed" ? { retract: true } : {}),
                               },
                           ],
@@ -240,7 +240,7 @@ describe("deleting cited messages", () => {
             expect(() => chat.removeMessages(ref, ["a"]), String(memoryMode)).toThrow(/being generated/);
             expect(chat.removeMessages(ref, ["b"]), String(memoryMode)).toBeUndefined();
             expect(ids(chat.findChat(ref)), String(memoryMode)).toEqual(["a", "c"]);
-            expect(take().groups[0].ops).toEqual([{ op: "remove", ids: ["b"] }]);
+            expect(take().groups[0].ops).toEqual([expectedRemoval("b", "B")]);
             expect(fetch).not.toHaveBeenCalled();
             expect(alertConfirm).not.toHaveBeenCalled();
             chat.endServerJob("J");
@@ -694,7 +694,7 @@ describe("chat memory modes", () => {
         confirm.mockClear();
         chat.removeMessages(ref, ["a"]);
         expect(ids(chat.findChat(ref))).toEqual(["b", "c"]);
-        expect(take().groups[0].ops).toEqual([{ op: "remove", ids: ["a"] }]);
+        expect(take().groups[0].ops).toEqual([expectedRemoval("a", "A")]);
         expect(requests).not.toHaveBeenCalled();
         expect(confirm).not.toHaveBeenCalled();
     });

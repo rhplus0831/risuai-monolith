@@ -1,6 +1,7 @@
 import { observeMessagePositions } from "./observeMessagePositions";
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedMetaEdit } from "./expectedMetaEdit";
+import { expectedRemoval } from "./expectedTextEdit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageTranslation } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -821,8 +822,93 @@ describe("message positions", () => {
         expect(survivors).toHaveLength(count - 1);
         expect(survivors[0].chatId).toBe("row-0");
         expect(survivors.at(-1)!.chatId).toBe(`row-${count - 2}`);
-        expect(take().groups.map((group) => group.ops)).toEqual([[{ op: "remove", ids: [`row-${count - 1}`] }]]);
+        expect(take().groups.map((group) => group.ops)).toEqual([[expectedRemoval(`row-${count - 1}`, "")]]);
     });
+
+    it("deletes a message right after this tab edited it, in the same save or behind it", async () => {
+        for (const inFlight of [false, true]) {
+            const { chat, ref, server, take, commit, apply, ack } = await boot();
+            chat.setMessageText(ref, "c", "Edited here");
+            const edit = inFlight ? take() : null;
+            chat.setMessageText(ref, "c", "Edited again");
+            chat.removeMessages(ref, ["c"]);
+            if (edit) ack(edit, apply(edit));
+            commit();
+            expect(server.texts("c", "k")).toEqual(["A", "B"]);
+            expectNoChatWork(chat);
+        }
+    });
+
+    it("deletes a reply with rerolls after this tab wrote below it or put it back, for which the server counts a change of them", async () => {
+        const candidates = ["C", "Second"].map((data, index) => ({
+            id: `reroll-${index}`,
+            data,
+            scriptstateAfter: { $mood: data },
+        }));
+        for (const inFlight of [false, true]) {
+            const { chat, ref, server, take, commit, apply, ack } = await boot();
+            server.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: server.chat("c", "k")!.revision,
+                    ops: [
+                        { op: "begin", id: "c", generationId: "reply" },
+                        {
+                            op: "setMessage",
+                            message: { ...m("c", "C", "char"), candidates, selected: 0 },
+                            generation: { id: "reply", seq: 1, final: true },
+                        },
+                    ],
+                },
+            ]);
+            chat.acceptRemoteChat(server.chat("c", "k")!);
+            expect(chat.findChat(ref)!.message[2].candidates).toEqual(candidates);
+
+            chat.appendMessage(ref, m("d", "Next"));
+            chat.appendMessage(ref, { ...m("e", "C", "char"), candidates, selected: 0, candidatesRevision: 3 });
+            const append = inFlight ? take() : null;
+            chat.removeMessages(ref, ["c"]);
+            chat.removeMessages(ref, ["e"]);
+            if (append) ack(append, apply(append));
+            commit();
+            expect(server.texts("c", "k")).toEqual(["A", "B", "Next"]);
+            expectNoChatWork(chat);
+        }
+    });
+
+    it.each(["a copy that met unsent work", "no copy"])(
+        "deletes a reply that ended with %s, though the server stored another text than it streamed",
+        async (end) => {
+            const { chat, ref, server, commit } = await boot();
+            const generation = { id: "reply", seq: 2, final: true };
+            const streamed = { messageId: "c", generationId: generation.id, text: "Streamed", seq: 1 };
+            chat.applyServerGeneration(ref, { jobId: "J", ...streamed });
+            server.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: server.chat("c", "k")!.revision,
+                    ops: [
+                        { op: "begin", id: "c", generationId: generation.id },
+                        { op: "setText", id: "c", text: "Changed by an output script", generation },
+                    ],
+                },
+            ]);
+            chat.setChatMeta(ref, { note: "Typed while it ran" });
+            if (end !== "no copy") {
+                const copy = { ...server.chat("c", "k")!, characterId: "c", id: "k" };
+                expect(chat.hydrateChat(copy, { jobId: "J", streaming: [] })).toBe(false);
+            }
+            chat.endServerJob("J");
+            expect(texts(chat.findChat(ref))).toEqual(["A", "B", "Streamed"]);
+
+            chat.removeMessages(ref, ["c"]);
+            commit();
+            expect(server.texts("c", "k")).toEqual(["A", "B"]);
+            expect(server.chat("c", "k")!.data.note).toBe("Typed while it ran");
+        },
+    );
 
     it("removes discontiguous ids in one op while preserving survivor order", async () => {
         const { chat, ref, server, take } = await boot();

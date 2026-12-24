@@ -10,6 +10,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import type { DraftEntry, DraftInput, DraftJournal, RecordLayerValues } from "src/ts/storage/draftJournal";
+import { expectedRemoval } from "src/ts/storage/tests/expectedTextEdit";
 import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
 import { characterTrashTransport } from "src/ts/storage/tests/fakeResourceServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
@@ -1689,7 +1690,8 @@ describe("recovery drafts", () => {
         await h.sync.flushResources();
         for (const retract of [undefined, true] as const) {
             const id = retract ? "b" : "a";
-            const op = { op: "remove" as const, ids: [id], ...(retract ? { retract } : {}) };
+            const mark = retract ? { retract } : {};
+            const op = { op: "remove" as const, ids: [id], ...mark };
             const entry = await put(chatInput([op]));
             const fetch = vi.spyOn(h.fake, "fetch");
             const before = h.fake.batchBodies().length;
@@ -1700,13 +1702,28 @@ describe("recovery drafts", () => {
                     .slice(before)
                     .flatMap((body) => body.chats ?? [])
                     .flatMap((group) => group.ops),
-            ).toEqual([op]);
+            ).toEqual([{ ...expectedRemoval(id, id.toUpperCase()), ...mark }]);
             expect(h.fake.chat("c", "k")!.data.message.some((message) => message.chatId === id)).toBe(false);
             expect(fetch.mock.calls.some(([path]) => path.includes("/coverage"))).toBe(false);
             expect(io.confirm).not.toHaveBeenCalled();
             expect(await journal.listDrafts()).toEqual([]);
             fetch.mockRestore();
         }
+    });
+
+    it("deletes a message of a recovered delete only while it holds the text the delete was made on", async () => {
+        h.chat.setMessageText(refK, "a", "Written since");
+        await h.sync.flushResources();
+        const input = chatInput([]);
+        input.layers.pending!.ops = [m("a", "A", "char"), m("b", "B")].map((row) => ({
+            op: { op: "remove", ids: [row.chatId] },
+            before: { value: row },
+        }));
+        const entry = await put(input);
+
+        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: ["remove: a"] });
+        expect(h.fake.texts("c", "k")).toEqual(["Written since", "C"]);
+        expect(await journal.listDrafts()).toEqual([]);
     });
 
     it("restores a gone chat's snapshot under a new id", async () => {

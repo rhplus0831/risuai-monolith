@@ -1,4 +1,4 @@
-import { expectedTextEdit } from "./expectedTextEdit";
+import { expectedRemoval, expectedTextEdit } from "./expectedTextEdit";
 import { expectedMetaEdit } from "./expectedMetaEdit";
 import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1810,7 +1810,7 @@ describe("chat save journal", () => {
                 before: { value: { note: "", name: "K" } },
             },
             { op: { op: "setMessage", message: m("b", "B2") }, before: { value: m("b", "B") } },
-            { op: { op: "remove", ids: ["c"] }, before: { value: m("c", "C", "char") } },
+            { op: expectedRemoval("c", "C"), before: { value: m("c", "C", "char") } },
             { op: { op: "append", messages: [m("new", "appended")], anchor: { end: true } }, before: { absent: true } },
             { op: { op: "setTranslation", id: "a", translation }, before: { absent: true } },
             { op: { op: "setTranslation", id: "a", translation: null }, before: { value: translation } },
@@ -1948,7 +1948,7 @@ describe("chat save journal", () => {
             pending: {
                 baseRevision: base,
                 groupId: beforeAck.pending!.groupId,
-                ops: [{ op: { op: "remove", ids: [serverId] }, before: { value: m(serverId, "remove me") } }],
+                ops: [{ op: expectedRemoval(serverId, "remove me"), before: { value: m(serverId, "remove me") } }],
             },
         });
         await sync.flushResources();
@@ -1958,7 +1958,7 @@ describe("chat save journal", () => {
                 chatId: "new",
                 baseRevision: base,
                 groupId: beforeAck.pending!.groupId,
-                ops: [{ op: "remove", ids: [serverId] }],
+                ops: [expectedRemoval(serverId, "remove me")],
             },
         ]);
         expect(fake.texts("c", "new")).toEqual([]);

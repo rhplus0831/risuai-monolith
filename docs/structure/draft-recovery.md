@@ -238,6 +238,8 @@
   own, so the draft's newer value goes in without being named.
 - Memo pin changes use the [targeted memo write](chat-store.md#map-merges) to preserve concurrent edits. Apply reports
   missing memo ids and keeps their flags as skipped work. If no write is possible, it keeps the original draft.
+- A recovered delete leaves a message whose text changed since the delete was made. Apply reports it as skipped, like a
+  missing one.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it
   without issuing fresh edits or asking for confirmation. Once a partial answer settles, a fresh Apply sends only the
   durable remainder, including after reload.

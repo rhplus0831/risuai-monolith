@@ -49,7 +49,15 @@ vi.mock("../../alert", async () =>
     }),
 );
 vi.mock("src/lang", () => ({
-    language: { resourceReloaded: "reloaded", resourceRestored: "restored", chatGenerating: "generating" },
+    language: {
+        resourceReloaded: "reloaded",
+        resourceRestored: "restored",
+        chatGenerating: "generating",
+        chatChangesRefused: {
+            notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
+            deletion: "Message deletion",
+        },
+    },
     changeLanguage: vi.fn<(typeof import("src/lang"))["changeLanguage"]>(),
 }));
 vi.mock("../../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());

@@ -56,6 +56,7 @@ vi.mock("src/lang", () => ({
             recovered: "See Recovered changes",
             notKept: (text: string) => `Copy it now:\n${text}`,
             messageText: "Message text",
+            deletion: "Message deletion",
             other: "Other changes",
         },
     },
@@ -584,7 +585,7 @@ describe("the reload notice", () => {
         await vi.advanceTimersByTimeAsync(3000);
         expect(reads).toHaveLength(2);
         expect(mirrorChat()!.message.map((m) => m.data)).toEqual(["A", "remote", "C"]);
-        expect(get(reloadNotice)).toBe("reloaded");
+        expect(get(reloadNotice)).toBe("Not saved in K:\n- Message deletion");
     });
 
     /** Another device saves chat `k`'s message `b`; this tab, which has not received it, saves `text` there. */

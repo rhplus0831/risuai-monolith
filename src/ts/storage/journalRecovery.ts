@@ -26,6 +26,7 @@ import {
     SECTION_FIELDS,
     SECTION_KIND,
 } from "../../../shared/sections.ts";
+import { textHash } from "../../../shared/textHash.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -1094,8 +1095,8 @@ export function recoveryDraftDetails(entry: DraftEntry): {
  * Explicit Apply makes fresh by-id writes: append only absent messages and remove only present ids.
  * Returns skipped strings for reporting and narrowed ops for content that did not land, so the
  * caller can keep that content after saving. A conflicting whole-chat replacement is retained;
- * control/create/delete skips and absent removals are report-only, as are appends whose exact
- * content is already present. Memo pins target current cards and keep missing ids for review.
+ * control/create/delete skips and removals of absent or rewritten messages are report-only, as are
+ * appends whose exact content is already present. Memo pins target current cards and keep missing ids for review.
  * Whole lists are merged into the current ones by entry (`mergeChatLists`).
  * Metadata uses the recovery source, without plugin notices. The last meta naming hypaV3Data wins, including
  * an unset; only a final refused unsealed value is returned for the caller to preserve as a draft.
@@ -1164,8 +1165,12 @@ function applyChatOps(
             }
             if (kept.size > 0) skippedOps.push({ ...op, messages: op.messages.filter((message) => kept.has(message)) });
         } else if (op.op === "remove") {
-            const ids = op.ids.filter((id) => present.has(id));
-            const missing = op.ids.filter((id) => !present.has(id));
+            // A message whose text changed since the delete was made stays, and is reported like a missing one.
+            const text = op.expectBaseHash ?? expectationOf(op, draftBefores.get(op)).expectBaseHash;
+            const removable = (id: string) =>
+                present.has(id) && (text === undefined || textHash(present.get(id)!.data) === text);
+            const ids = op.ids.filter(removable);
+            const missing = op.ids.filter((id) => !removable(id));
             if (missing.length > 0) skipped.push(`${op.op}: ${missing.join(", ")}`);
             if (ids.length > 0) {
                 removeMessagesUnasked(ref, ids, op.retract ? { retract: true } : {});

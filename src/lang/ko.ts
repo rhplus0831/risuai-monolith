@@ -2631,6 +2631,7 @@ export const languageKorean = {
         notKept: (text: string) =>
             `작성한 내용은 이제 이 알림에만 남아 있습니다. 알림을 닫기 전에 복사해 주세요.\n\n${text}`,
         messageText: "메시지 내용",
+        deletion: "메시지 삭제",
         localLore: "채팅 로어북",
         other: "그 밖의 변경 사항",
     },

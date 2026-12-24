@@ -1,6 +1,6 @@
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedMetaEdit } from "./expectedMetaEdit";
-import { expectedTextEdit } from "./expectedTextEdit";
+import { expectedRemoval, expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_META_LIST_KEYS, type ChatOp } from "../../../../shared/chats.ts";
 import type { ChatLoreOverride } from "../../../../shared/database.ts";
@@ -253,7 +253,9 @@ describe("conflict recovery", () => {
         // The refused note has a notice of its own, so the general one is not owed.
         expect(reloaded).toBe(false);
         expect(chat.takeRefusedChanges()).toEqual([
-            expect.stringMatching(/“K”.*\n- Author's Note\n- Other changes\n[^]*local note, discarded with the chat$/),
+            expect.stringMatching(
+                /“K”.*\n- Message deletion\n- Author's Note\n\n[^]*local note, discarded with the chat$/,
+            ),
         ]);
         expect(texts(chat.findChat(ref))).toEqual(["remote", "B", "C"]);
         expect((chat.findChat(ref) as any).note).toBe("");
@@ -769,7 +771,7 @@ describe("applyChatResult", () => {
         chat.applyChatResult(baseline, result);
         expect(chat.findChat(ref)!.message[0]).toEqual({ ...m("a", "A", "char"), disabled: true });
         expect(take().groups[0].ops).toEqual([
-            { op: "remove", ids: ["c"] },
+            expectedRemoval("c", "C"),
             { op: "patchMessage", id: "a", set: { disabled: true } },
         ]);
     });

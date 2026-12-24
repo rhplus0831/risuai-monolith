@@ -100,7 +100,7 @@ export type MessageAnchor = { start: true } | { end: true } | { after: string };
  */
 export type MessageGeneration = { id: string; seq: number; final?: boolean };
 
-/** An editor's observed reply identity. Omission keeps internal writes unconditional. */
+/** The message an editor or a delete saw, down to its reroll. Omission keeps internal writes unconditional. */
 export type TextEditExpectation = {
     expectBaseLength?: number;
     expectBaseHash?: string;
@@ -228,9 +228,9 @@ export type ChatOp =
       }
     /**
      * `retract`: a person confirmed that what cites these messages is retracted. Without it what cites
-     * them stays as it is and reads as missing its source.
+     * them stays as it is and reads as missing its source. The expectation goes with a single id.
      */
-    | { op: "remove"; ids: string[]; retract?: true }
+    | ({ op: "remove"; ids: string[]; retract?: true } & TextEditExpectation)
     | { op: "begin"; id: string; generationId: string }
     /**
      * Sets or clears a message's stored translation. A translation lands only while its

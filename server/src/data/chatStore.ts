@@ -532,7 +532,7 @@ type PreparedOp =
     | (Extract<ChatOp, { op: "patchText" }> & { generation: null })
     | Extract<ChatOp, { op: "patchLore" }>
     | { op: "patchMessage"; id: string; set: Record<string, unknown>; unset: string[] }
-    | { op: "remove"; ids: string[]; retract: boolean }
+    | ({ op: "remove"; ids: string[]; retract: boolean } & TextEditExpectation)
     | { op: "begin"; id: string; generationId: string }
     | {
           op: "setTranslation";
@@ -1071,6 +1071,18 @@ function prepareTextExpectation(raw: Record<string, unknown>): TextEditExpectati
     };
 }
 
+/** Whether a stored message is still the one its writer saw. */
+function meetsTextExpectation(message: Message, expected: TextEditExpectation): boolean {
+    return (
+        (expected.expectBaseLength === undefined || message.data.length === expected.expectBaseLength) &&
+        (expected.expectBaseHash === undefined || textHash(message.data) === expected.expectBaseHash) &&
+        (expected.expectCandidateId === undefined ||
+            (message.candidates?.[message.selected ?? 0]?.id ?? null) === expected.expectCandidateId) &&
+        (expected.expectCandidatesRevision === undefined ||
+            (message.candidatesRevision ?? 0) === expected.expectCandidatesRevision)
+    );
+}
+
 function prepareHeldExpectation(value: unknown, what: string): HeldExpectation {
     if (!isPlainObject(value) || !Object.values(value).every((hash) => typeof hash === "string")) {
         throw new ResourceValidationError(`${what} must map names to hashes`);
@@ -1329,7 +1341,12 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
             if (raw.retract !== undefined && raw.retract !== true) {
                 throw new ResourceValidationError("remove.retract must be true");
             }
-            return { op: "remove", ids: prepareIdList(raw.ids, "remove.ids"), retract: raw.retract === true };
+            return {
+                op: "remove",
+                ids: prepareIdList(raw.ids, "remove.ids"),
+                retract: raw.retract === true,
+                ...prepareTextExpectation(raw),
+            };
         case "begin":
             if (!isValidResourceId(raw.id) || !isValidResourceId(raw.generationId)) {
                 throw new ResourceValidationError("begin must be { id, generationId }");
@@ -3839,19 +3856,7 @@ export function createChatTables(
                         text = serialize(normalizeMessage(message, true)).text;
                     } else {
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
-                        const storedMessage = message as unknown as Message;
-                        if (
-                            (op.expectBaseLength !== undefined &&
-                                (message.data as string).length !== op.expectBaseLength) ||
-                            (op.expectBaseHash !== undefined &&
-                                textHash(message.data as string) !== op.expectBaseHash) ||
-                            (op.expectCandidateId !== undefined &&
-                                (storedMessage.candidates?.[storedMessage.selected ?? 0]?.id ?? null) !==
-                                    op.expectCandidateId) ||
-                            (op.expectCandidatesRevision !== undefined &&
-                                (storedMessage.candidatesRevision ?? 0) !== op.expectCandidatesRevision)
-                        )
-                            conflictHere(row);
+                        if (!meetsTextExpectation(message as unknown as Message, op)) conflictHere(row);
                         let value: string;
                         if (op.op === "patchText") {
                             const stored = message.data;
@@ -3916,6 +3921,10 @@ export function createChatTables(
                     if (op.ids.length > 1) {
                         // Before any id is deleted: a capture is of the chat as last committed.
                         hooks?.beforeChatLoss?.(characterId, chatId);
+                    }
+                    if (op.ids.length === 1) {
+                        const existing = selectMessage.get(chatSeq, op.ids[0]) as MessageRow | undefined;
+                        if (existing && !meetsTextExpectation(JSON.parse(existing.data), op)) conflictHere(row);
                     }
                     // A single missing id is a replay or a message another tab removed: a no-op.
                     // Several are removed only under the current revision, where a missing id is a

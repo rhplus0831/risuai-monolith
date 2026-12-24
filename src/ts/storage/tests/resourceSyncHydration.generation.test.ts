@@ -1,5 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
-import { expectedTextEdit } from "./expectedTextEdit";
+import { expectedRemoval, expectedTextEdit } from "./expectedTextEdit";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import { m, recoverOldDelete, refK } from "./mutationStoresHarness";
@@ -974,7 +974,7 @@ describe("a refused edit of the locked message is dropped", () => {
             await vi.advanceTimersByTimeAsync(6000);
             expect(fake.batchBodies().at(-1).chats[0].ops).toEqual([
                 expectedTextEdit("a", "A", "mine"),
-                { op: "remove", ids: ["e"] },
+                expectedRemoval("e", "E"),
                 {
                     op: "append",
                     messages: [expect.objectContaining({ chatId: "e", data: "E" })],

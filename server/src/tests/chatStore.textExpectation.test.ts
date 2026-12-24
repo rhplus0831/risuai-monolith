@@ -2,6 +2,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { ResourceBatchResult, ResourceReadRefsResult } from "../../../shared/resources.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
+import type { Message } from "../../../shared/database.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { ResourceBatchConflictError } from "../data/resourceStore.ts";
 import { chat, group, memoryStore, registerChatStoreHooks, seed } from "./chatStoreHarness.ts";
@@ -147,6 +148,44 @@ describe("manual text expectations", () => {
                 ],
             });
             expect(chat(store, "k")!.data.message[2].data).toBe("Manual edit");
+        },
+    );
+
+    it.each(["edit", "reroll", "switch back to the first of its rerolls"])(
+        "keeps a message whose delete was made before its latest %s",
+        (change) => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const read = () => chat(store, "k")!.data.message.find((message) => message.chatId === "c")!;
+            const apply = (op: ChatOp) => store.applyChanges({ chats: [group("k", base, [op])] });
+            /** A delete of the message as the sender held it. */
+            const remove = ({ data, candidates, selected }: Message): ChatOp => ({
+                op: "remove",
+                ids: ["c"],
+                expectBaseLength: data.length,
+                expectBaseHash: textHash(data),
+                expectCandidateId: candidates?.[selected!].id ?? null,
+            });
+            const seen = read();
+            const rerolled = [seen.data, "Second"].map((data, index) => ({ id: `reroll-${index}`, data }));
+            const selected = change === "reroll" ? 1 : 0;
+            const set = { data: rerolled[selected].data, candidates: rerolled, selected };
+            apply(
+                change === "edit"
+                    ? { op: "setText", id: "c", text: "Corrected" }
+                    : { op: "patchMessage", id: "c", set },
+            );
+            const before = chat(store, "k")!;
+
+            const behind: ChatOp[] = [{ op: "meta", set: { note: "Sent along" } }, remove(seen)];
+            expect(() => store.applyChanges({ chats: [group("k", base, behind)] })).toThrow(ResourceBatchConflictError);
+            expect(chat(store, "k")).toEqual(before);
+            // The message as it is now can be deleted, and a delete that finds nothing changes nothing.
+            apply(remove(read()));
+            const removed = chat(store, "k")!.data.message;
+            expect(removed.map((message) => message.chatId)).toEqual(["a", "b"]);
+            apply(remove(seen));
+            expect(chat(store, "k")!.data.message).toEqual(removed);
         },
     );
 });

@@ -80,8 +80,10 @@
   [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting another writer or a switched
   candidate. `coalesce` folds two `setText` ops only when the second accepts the first's output.
 - A change of a chat's `name` or `note`, or of a memo, carries the `heldHash` of the value it replaced (`expect`,
-  `expectMemos`), which `expectationOf` takes from the [journal before value](draft-recovery.md#chat-journal) when the
-  op leaves the queue. Another stored value conflicts the group in the same way.
+  `expectMemos`), and a `remove` of one message the `TextEditExpectation` of the row it deleted. `expectationOf` takes
+  them from the [journal before value](draft-recovery.md#chat-journal) when the op leaves the queue. Another stored
+  value conflicts the group in the same way. A delete does not name what the server changes on its own:
+  `candidatesRevision`, and the text of a finished reply that still shows its stream (`unstoredReplies`).
 - A stale acknowledgement keeps the old save base. `ackChatWork` records the newer result in `ackedRevisions`, so an
   idle read cannot replace the mirror with a copy that lacks that edit. A message edit answered as `missing` becomes a
   recovery draft via the conflict listener. See [conflict recovery](resource-sync.md#chat-and-order-conflicts) for

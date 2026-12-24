@@ -346,7 +346,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(result.discarded).toEqual(["chats/c/k"]);
         expect(chat.findChat(refK)!.message.map((message) => message.data)).toEqual(["A", "B", "C"]);
         expect((chat.findChat(refK) as any).note).toBe("remote");
-        expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+        expect(alerts.normal).toHaveBeenCalledWith("Not saved in K:\n- Message deletion");
         expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
         expectNoChatWork(chat);
     });
@@ -828,6 +828,30 @@ describe("chat text of a tab that is behind another device", () => {
             (fake) => saveElsewhere(fake, { memos: { plot: memo("Plot"), cast: memo("Cast") } }),
         );
     });
+
+    it("keeps a reply rewritten elsewhere while its delete waited here, and Apply leaves the newer text", () =>
+        withRecoveredChanges(async ({ fake, sync, chat, drafts }) => {
+            fake.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: fake.chat("c", "k")!.revision,
+                    ops: [{ op: "setText", id: "c", text: "Rerolled there" }],
+                },
+            ]);
+            chat.removeMessages(refK, ["c"]);
+            const result = await sync.flushResources();
+            expect(fake.texts("c", "k")).toEqual(["A", "B", "Rerolled there"]);
+            expect(result.discarded).toEqual(["chats/c/k"]);
+            expect(chat.findChat(refK)!.message.map((message) => message.data)).toEqual(["A", "B", "Rerolled there"]);
+            expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Message deletion See Recovered changes"]]);
+
+            const [draft, ...more] = await drafts();
+            expect(more).toEqual([]);
+            const { applyRecoveryDraft } = await import("../journalRecovery");
+            expect(await applyRecoveryDraft(draft)).toEqual({ skipped: ["remove: c"] });
+            expect(fake.texts("c", "k")).toEqual(["A", "B", "Rerolled there"]);
+        }));
 
     it.each(["is held", "is lost", "never arrives"])(
         "saves every edit of a note when the first save %s while the person types on",

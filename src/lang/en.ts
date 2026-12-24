@@ -2118,6 +2118,7 @@ export const languageEnglish = {
         notKept: (text: string) =>
             `Your text is only in this notice now. Copy it before you dismiss the notice:\n\n${text}`,
         messageText: "Message text",
+        deletion: "Message deletion",
         localLore: "Chat lorebook",
         other: "Other changes",
     },

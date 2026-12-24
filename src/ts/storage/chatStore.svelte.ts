@@ -633,6 +633,11 @@ const serverWatermarks = new Map<string, { generationId: string; seq: number }>(
  */
 const storedGenerationText = new Map<string, { generationId: string; seq: number | undefined; text: string }>();
 /**
+ * Messages (`messageKeyOf`) whose generation ended without a stored copy reaching the mirror, which had local
+ * work: they show the stream until the read that the chat's stale mark asks for.
+ */
+const unstoredReplies = new Set<string>();
+/**
  * Server generations this tab's job events said are over (`retireGeneration`): their late events are
  * dropped, and so is a feed lock that names one.
  */
@@ -2202,6 +2207,16 @@ function fieldsBefore(target: object, fields: Iterable<string>): JournalBefore {
     };
 }
 
+/**
+ * Leaves the text of an `unstoredReplies` message out of what an edit replaces: the server holds another one, and
+ * an edit that named the stream as the text it was made on would be refused.
+ */
+function withoutUnstoredText(ref: ChatRef, id: string, before: JournalBefore): JournalBefore {
+    if ("value" in before && staleChats.has(keyOf(ref.chaId, ref.chatId)) && unstoredReplies.has(messageKeyOf(ref, id)))
+        delete (before.value as Partial<Message>).data;
+    return before;
+}
+
 function touchedFields(op: ChatOp): string[] {
     if (op.op === "setText" || op.op === "patchText") return ["data"];
     if (op.op === "patchLore") return [op.field];
@@ -2761,6 +2776,7 @@ export function endServerJob(jobId: string) {
     let released = false;
     for (const [messageKey, entry] of [...serverGenerations]) {
         if (entry.jobId === jobId) {
+            unstoredReplies.add(messageKey);
             serverGenerations.delete(messageKey);
             serverWatermarks.delete(messageKey);
             storedGenerationText.delete(messageKey);
@@ -3290,6 +3306,7 @@ function settleJobHydration(
             }
             const still = streaming.get(messageKey.slice(prefix.length));
             if (!still || still.generationId !== entry.generationId) {
+                if (outcome === "busy") unstoredReplies.add(messageKey);
                 serverGenerations.delete(messageKey);
                 serverWatermarks.delete(messageKey);
                 storedGenerationText.delete(messageKey);
@@ -5050,7 +5067,10 @@ function applyRemoval(ref: ChatRef, chat: Chat, present: readonly string[], mark
     planChatRefusalRelease(ref);
     const removing = new Set(present);
     const positions = [...removing].map((id) => indexOfMessage(ref, chat, id));
-    const before = removing.size === 1 ? { value: clone(chat.message[positions[0]]) } : undefined;
+    const before =
+        removing.size === 1
+            ? withoutUnstoredText(ref, present[0], { value: clone(chat.message[positions[0]]) })
+            : undefined;
     const removedPositions = new Set(positions.filter((position) => position >= 0));
     let first = chat.message.length;
     for (const position of removedPositions) first = Math.min(first, position);
@@ -8100,11 +8120,12 @@ function changedLoreLabels(chaId: string, op: Extract<ChatOp, { op: "patchLore" 
     });
 }
 
-/** What the notice calls refused work, by chat field (`data`: a message's text). Work without a title is another change. */
+/** What the notice calls refused work, by chat field (`data`: a message's text) or op. Work without a title is another change. */
 const refusedTitles: Record<string, () => string> = {
     localLore: () => language.chatChangesRefused.localLore,
     loreOverrides: () => language.chatLoreOverrides.title,
     data: () => language.chatChangesRefused.messageText,
+    remove: () => language.chatChangesRefused.deletion,
     note: () => language.authorNote,
     name: () => language.openChat.name,
     memos: () => language.chatMemos.title,
