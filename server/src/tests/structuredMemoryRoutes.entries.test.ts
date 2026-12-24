@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
-import type { MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
+import type { MemoryPage, MemoryPageEntry, MemorySection, MemoryThread } from "../../../shared/structuredMemory.ts";
 import { greetingSourceHash } from "../data/memoryStore.ts";
 import {
     answer,
@@ -95,6 +95,15 @@ it("applies entryAdd, entryEdit, entryLock, entryKeep, entryRelease, and entryDe
         }),
     );
     revision = addedGoalOnLegacy.revision;
+    // The old goal stays as an entry of its own beside the person's
+    expect(addedGoalOnLegacy.data.entries.map(({ label, text }: MemoryPageEntry) => [label, text])).toEqual([
+        ["Pier", "Go to pier"],
+        ["Old legacy goal", "Old legacy goal"],
+    ]);
+    expect(addedGoalOnLegacy.data.sections.map(({ heading }: MemorySection) => heading)).toEqual([
+        "identity",
+        "condition",
+    ]);
     await answer(
         await s.json(`${base}/edits`, {
             revision,

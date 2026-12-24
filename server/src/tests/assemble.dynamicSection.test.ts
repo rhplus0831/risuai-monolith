@@ -1332,7 +1332,7 @@ describe("what a send hands over to commit", () => {
         const fay = charPage("fay", "Fay", "Pilot", "never");
         const pages = [{ ...legacy, sections: [...ada.sections, line] }, ...others, fay];
         let cards = 0;
-        for (let maxContext = 600; maxContext < 840; maxContext += 10) {
+        for (let maxContext = 720; maxContext < 960; maxContext += 10) {
             const [card, offered] = await Promise.all(
                 [undefined, UNLIMITED].map((section) =>
                     chatOf({ maxContext, pages, threads: [], section, lore: [cloud] }).sendRaw("quiet"),

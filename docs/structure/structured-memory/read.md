@@ -210,13 +210,13 @@ tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reach
   follows `page.links`, shown entries' `targetPageId`, and pinned, shown page relationships once. Similarity alone can
   find a page but does not extend the cast.
 - The required lane offers the scene unless `never`, then all `always` pages with their shown prose and entries. Both
-  page lanes filter relationships and ignore legacy non-slot headings on typed pages. A `never` page supplies no target
-  title for entry vectors or labels.
-- On an `auto` character, `currentState`, shown `condition` entries, and `onStage` `identity` qualify directly;
-  off-stage `identity` needs `pageSimilarity`. Other entries (`abilities`, etc.) share `entriesPerCharacter` places,
-  which `relatedEntries` also applies per `auto` location, faction, item or concept page. Pin, cast link, recent label
-  mention or similarity qualify an entry (ranked by pin, cast link, similarity, recency and id). The
-  [writer's cast](writer.md#pages-and-calls) has its own limits.
+  page lanes filter relationships and show the legacy sections `standsAsSection` admits. A `never` page supplies no
+  target title for entry vectors or labels.
+- On an `auto` character, `currentState`, shown `condition`, and `onStage` `identity` qualify directly; off-stage
+  `identity` needs `pageSimilarity`, as does the best legacy section. Other entries (`abilities`, etc.) share
+  `entriesPerCharacter` places, which `relatedEntries` also applies per `auto` location, faction, item or concept page.
+  Pin, cast link, recent label mention or similarity qualify an entry (ranked by pin, cast link, similarity, recency and
+  id). The [writer's cast](writer.md#pages-and-calls) has its own limits.
 - `knownFacts` adds unsuppressed `MemoryFact` records. A subject can show a common fact even if it also holds it
   offstage. Only on-stage holders show a stance. Holderless common facts fall back to the scene when no subject is in
   the cast, except for a `never` subject. `unawareFacts` can show an on-stage character's ignorance of a secret only

@@ -120,9 +120,9 @@ retraction during the run counts.
   threads' `who` and retained facts' holders and subjects.
 - **Entries and relationships.** `restoreMarkedRows` matches ID or key (slot and label for entries, target for
   relationships), taking the first live mark on disagreement. Unmatched marks follow in live order. `withMarkedSections`
-  meets `entriesPerPage` by dropping the oldest unmarked staged entries and their history. Structured relationships
-  supersede legacy `relationships` sections and history, except locked legacy sections. The rule leaves `note` pages
-  alone.
+  meets `entriesPerPage` by dropping the oldest unmarked staged entries and their history. A marked legacy section whose
+  slot the rebuild filled returns as its lines' entries. Structured relationships supersede legacy `relationships`
+  sections and history, except locked legacy sections. The rule leaves `note` pages alone.
 - **Threads.** The seed includes threads without `openedBy` and those a retained entry names by `targetThreadId`, with
   their [reminder answers](threads.md#state). The writer must regenerate unlinked automatic threads. The swap installs
   staged threads.

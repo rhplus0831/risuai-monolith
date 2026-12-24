@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { MemoryFact, MemoryKnowledge } from "../../../../../shared/structuredMemory.ts";
-import { RETRIEVAL_LIMITS, retrieveLanes, shareRecordEmbeddingAllowance } from "./retrieve.ts";
+import type { MemoryFact, MemoryKnowledge, MemoryPage, MemorySection } from "../../../../../shared/structuredMemory.ts";
+import { changeEntry, type PageChanges } from "./pages.ts";
+import { prepareRetrieval, RETRIEVAL_LIMITS, retrieveLanes, shareRecordEmbeddingAllowance } from "./retrieve.ts";
 import {
     entry,
     event,
@@ -253,7 +254,92 @@ describe("structured memory page, entry, and fact retrieval", () => {
         }
     });
 
-    it("ignores legacy stored character knowledge sections while matching note custom knowledge headings", async () => {
+    it("sends a slot's old section until the slot has an entry, then its lines as entries beside the new one", async () => {
+        const requiredLine = async (ada: MemoryPage) =>
+            (await prepareRetrieval(input({ events: [], pages: [ada] }))).required.items[0].line;
+        const ada = page("Ada", {
+            type: "character",
+            contextMode: "always",
+            sections: [
+                section("currentState", "At the gate"),
+                section("goals", "- Find the brass key\n- Oath: Guard the harbor"),
+            ],
+        });
+        expect(await requiredLine(ada)).toContain("goals: - Find the brass key - Oath: Guard the harbor");
+
+        const changes: PageChanges = new Map();
+        let id = 0;
+        changeEntry(
+            changes,
+            ada,
+            { target: { slot: "goals", label: "Letter" }, text: "Deliver the sealed letter", kind: "create" },
+            { eventId: "e2", sources: [], at: 2, newId: () => `id-${++id}` },
+        );
+        const written = changes.get("Ada")!.page;
+        expect(written.entries?.map(({ slot, label, text }) => [slot, label, text])).toEqual([
+            ["goals", "Find the brass key", "Find the brass key"],
+            ["goals", "Oath", "Guard the harbor"],
+            ["goals", "Letter", "Deliver the sealed letter"],
+        ]);
+        expect(written.sections.map(({ heading }) => heading)).toEqual(["currentState"]);
+        const line = await requiredLine(written);
+        expect(line).toContain("- Oath: Guard the harbor");
+        expect(line).toContain("- Letter: Deliver the sealed letter");
+    });
+
+    it("leaves out a place's old current state once it is written anew, unless a person kept it", async () => {
+        const line = async (...sections: MemorySection[]) => {
+            const harbor = page("Harbor", { type: "location", contextMode: "always", sections });
+            return (await prepareRetrieval(input({ events: [], pages: [harbor] }))).required.items[0].line;
+        };
+        const old = section("current state", "Closed by a storm");
+        const written = section("currentState", "Open again");
+        expect(await line(old)).toBe("[m:Harbor] Harbor | current state: Closed by a storm");
+        expect(await line(old, written)).toBe("[m:Harbor] Harbor | currentState: Open again");
+        expect(await line({ ...old, userCorrected: true }, written)).toBe(
+            "[m:Harbor] Harbor | currentState: Open again | current state: Closed by a storm",
+        );
+    });
+
+    it("shows a found character's old condition and the old list that matches best, each in its tier", async () => {
+        const ada = page("Ada", {
+            type: "character",
+            sections: [
+                section("currentState", "At the gate"),
+                section("condition", "- HP: 40/100"),
+                section("goals", "- Find the brass key"),
+                section("inventory", "- A lantern"),
+                section("knowledge", "- The vault opens at dawn"),
+            ],
+        });
+        const shown = async (options: { embeddings: boolean; useDynamicSlot?: boolean }) => {
+            const { useDynamicSlot, embeddings } = options;
+            const h = harness((text) =>
+                text.includes("lantern") ? [0, 1] : text.includes("vault") ? [0.8, 0.6] : [1, 0],
+            );
+            const pages = { events: [], settings: pageSettings(), stage: ["Ada"], pages: [ada], useDynamicSlot };
+            return items(await retrieveLanes(h.host, input(pages), { embeddings }), "pages")[0];
+        };
+        const matched = await shown({ embeddings: true });
+        expect(matched.line).toBe(
+            "[m:Ada] Ada | currentState: At the gate | condition: - HP: 40/100 | goals: - Find the brass key",
+        );
+        expect(matched.slots).toMatchObject({
+            included: ["currentState", "condition", "goals"],
+            omitted: { inventory: "not-matched", openContinuity: "empty" },
+        });
+        expect((await shown({ embeddings: false })).slots).toMatchObject({
+            included: ["currentState", "condition"],
+            omitted: { goals: "cold", inventory: "cold" },
+        });
+        const split = await shown({ embeddings: true, useDynamicSlot: true });
+        expect(split.fragments?.map(({ key, slots, parts }) => [key, slots, parts?.map(({ slot }) => slot)])).toEqual([
+            ["midTerm", ["goals"], ["goals"]],
+            ["dynamic", ["currentState", "condition"], ["currentState", "condition"]],
+        ]);
+    });
+
+    it("sends an old character knowledge section like a note's custom knowledge heading", async () => {
         const h = harness();
         const result = await retrieveLanes(
             h.host,
@@ -274,7 +360,7 @@ describe("structured memory page, entry, and fact retrieval", () => {
         );
         expect(items(result, "pages").find(({ id }) => id === "Ada")).toMatchObject({
             id: "Ada",
-            line: "[m:Ada] Ada | currentState: At the gate",
+            line: "[m:Ada] Ada | currentState: At the gate | knowledge: The vault opens at dawn",
             slots: { included: ["currentState"] },
         });
         expect(items(result, "pages").find(({ id }) => id === "Harbor")).toMatchObject({

@@ -9,8 +9,6 @@ import {
     PAGE_SLOT_SCHEMAS,
     allowedEntrySlots,
     formatStoryDate,
-    isFreeHeadingPageType,
-    isPageProseSlot,
     itemFragmentTag,
     type MemoryPageEntry,
     type CharacterSectionSlot,
@@ -73,7 +71,7 @@ import {
     proseSections,
     shownEntries,
     shownRelationships,
-    shownSections,
+    standsAsSection,
     relationshipTargetLabel,
     relationshipVectorText,
     sectionVectorText,
@@ -957,23 +955,29 @@ export function recordVectorTexts(
     };
 }
 
+/** The sections a found character always shows; `condition` is one only until it has entries. */
+const RELATED_SECTIONS: ReadonlySet<string> = new Set(["currentState", "condition", "relationships"]);
+
 function relatedSections(
     page: MemoryPage,
     best: ReadonlyMap<string, number> | null,
     match: PageMatch,
 ): MemorySection[] {
     const sections = proseSections(page);
-    return page.type === "character"
-        ? sections.filter(
-              (section) =>
-                  section.heading === "currentState" ||
-                  section.heading === "relationships" ||
-                  (section.heading === "identity" &&
-                      (match === "onStage" ||
-                          (best !== null &&
-                              (best.get(sectionVectorText(page, section)) ?? 0) >= RETRIEVAL_LIMITS.pageSimilarity))),
-          )
-        : sections;
+    if (page.type !== "character") return sections;
+    const similarity = (section: MemorySection) => best?.get(sectionVectorText(page, section)) ?? 0;
+    const matching = sections.filter((section) => similarity(section) >= RETRIEVAL_LIMITS.pageSimilarity);
+    // An old list section has no entries to pick from, so the one that matches best shows whole.
+    const old = matching
+        .filter(({ heading }) => heading !== "identity" && !RELATED_SECTIONS.has(heading))
+        .toSorted((a, b) => similarity(b) - similarity(a))
+        .at(0);
+    return sections.filter(
+        (section) =>
+            RELATED_SECTIONS.has(section.heading) ||
+            section === old ||
+            (section.heading === "identity" && (match === "onStage" || matching.includes(section))),
+    );
 }
 
 function entryMatches(
@@ -1053,7 +1057,8 @@ function characterSlots(
     const included: CharacterSectionSlot[] = [];
     const omitted: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
     for (const slot of CHARACTER_SECTION_SLOTS) {
-        if ((CHARACTER_ENTRY_SLOTS as readonly string[]).includes(slot)) {
+        const old = page.sections.some((section) => section.heading === slot && standsAsSection(page, section));
+        if ((CHARACTER_ENTRY_SLOTS as readonly string[]).includes(slot) && !old) {
             if (renderedEntries.some((entry) => entry.slot === slot)) {
                 included.push(slot);
                 continue;
@@ -1131,20 +1136,22 @@ function characterFragments(
     const longTermSlots: readonly string[] = CHARACTER_LONG_TERM_SLOTS;
     const midTermSlots: readonly string[] = CHARACTER_MID_TERM_SLOTS;
 
-    const longTermSections = sections.filter(({ heading }) => heading === "identity");
+    const longTermSections = sections.filter(({ heading }) => longTermSlots.includes(heading));
     const longTermEntries = entries.filter(({ slot }) =>
         (CHARACTER_LONG_TERM_SLOTS as readonly string[]).includes(slot),
     );
     if (longTermSections.length + longTermEntries.length > 0) {
         const tag = itemFragmentTag({ lane: "pages", id: page.id }, "longTerm");
-        const slots = CHARACTER_LONG_TERM_SLOTS.filter((slot) =>
-            slot === "identity" ? longTermSections.length > 0 : longTermEntries.some((entry) => entry.slot === slot),
+        const slots = CHARACTER_LONG_TERM_SLOTS.filter(
+            (slot) =>
+                longTermSections.some(({ heading }) => heading === slot) ||
+                longTermEntries.some((entry) => entry.slot === slot),
         );
         const abilityIds = [
             ...new Set(renderedEntries.filter(({ slot }) => slot === "abilities").map(({ id }) => id)),
         ].sort(byCodePoint);
         const longTermMeta: CommittedCharacterLongTerm = {
-            identity: longTermSections.length > 0,
+            identity: longTermSections.some(({ heading }) => heading === "identity"),
             abilityIds,
         };
         fragments.push({
@@ -1162,14 +1169,15 @@ function characterFragments(
         });
     }
 
-    const midTermSections = sections.filter(({ heading }) => heading === "relationships");
+    const midTermSections = sections.filter(({ heading }) => midTermSlots.includes(heading));
     const midTermEntries = entries.filter(({ slot }) => (CHARACTER_MID_TERM_SLOTS as readonly string[]).includes(slot));
     if (midTermSections.length + relationships.length + midTermEntries.length > 0) {
         const tag = itemFragmentTag({ lane: "pages", id: page.id }, "midTerm");
-        const slots = CHARACTER_MID_TERM_SLOTS.filter((slot) =>
-            slot === "relationships"
-                ? relationships.length > 0 || midTermSections.length > 0
-                : midTermEntries.some((entry) => entry.slot === slot),
+        const slots = CHARACTER_MID_TERM_SLOTS.filter(
+            (slot) =>
+                midTermSections.some(({ heading }) => heading === slot) ||
+                (slot === "relationships" && relationships.length > 0) ||
+                midTermEntries.some((entry) => entry.slot === slot),
         );
         fragments.push({
             key: "midTerm",
@@ -1192,12 +1200,16 @@ function characterFragments(
         });
     }
 
-    const dynamicSections = sections.filter(({ heading }) => heading === "currentState");
+    const dynamicSections = sections.filter(
+        (section) => !longTermSections.includes(section) && !midTermSections.includes(section),
+    );
     const dynamicEntries = entries.filter(({ slot }) => (CHARACTER_DYNAMIC_SLOTS as readonly string[]).includes(slot));
     if (dynamicSections.length + dynamicEntries.length + knowledge.length + unaware.length > 0) {
         const tag = itemFragmentTag({ lane: "pages", id: page.id }, "dynamic");
-        const slots = CHARACTER_DYNAMIC_SLOTS.filter((slot) =>
-            slot === "currentState" ? dynamicSections.length > 0 : dynamicEntries.some((entry) => entry.slot === slot),
+        const slots = CHARACTER_DYNAMIC_SLOTS.filter(
+            (slot) =>
+                dynamicSections.some(({ heading }) => heading === slot) ||
+                dynamicEntries.some((entry) => entry.slot === slot),
         );
         fragments.push({
             key: "dynamic",
@@ -1236,14 +1248,6 @@ function lineParts(
 ): LineParts | "never" | "not-relevant" {
     const split = reading.splitCharacterTiers;
     let withheld = false;
-    if (!isFreeHeadingPageType(page.type) && page.type !== "scene")
-        sections = sections.filter(
-            ({ heading }) =>
-                isPageProseSlot(page.type, heading) ||
-                (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
-                    page.relationships === undefined &&
-                    heading === "relationships"),
-        );
     let renderedRelationships: MemoryRelationship[] = [];
     let relationships: PageLineRelationship[] = [];
     if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined) {
@@ -1330,7 +1334,7 @@ function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> |
     const excluded: ExcludedItem[] = [];
     const offer = (page: MemoryPage, reason: "scene" | "always", present?: readonly string[]) => {
         const { id } = page;
-        const parts = lineParts(reading, page, shownSections(page), present, best);
+        const parts = lineParts(reading, page, proseSections(page), present, best);
         if (typeof parts === "string") {
             excluded.push({ id, kind: "page", lane: "required", reason: parts });
         } else {

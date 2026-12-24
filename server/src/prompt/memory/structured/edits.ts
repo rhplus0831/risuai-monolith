@@ -34,7 +34,14 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
-import { bodyHash, entrySnapshot, prunePageHistory, relationshipSnapshot, sectionSnapshot } from "./pages.ts";
+import {
+    bodyHash,
+    entrySnapshot,
+    prunePageHistory,
+    relationshipSnapshot,
+    sectionSnapshot,
+    withSectionLines,
+} from "./pages.ts";
 
 /**
  * What a person's edit does to a record, without any I/O: what is kept of a request's edit, and what
@@ -52,6 +59,7 @@ import { bodyHash, entrySnapshot, prunePageHistory, relationshipSnapshot, sectio
  * - Adding a section marks it user-corrected with empty evidence and an `edit` entry with no prior text
  *   or event. Characters add only identity and currentState prose; relationships and entries have separate controls.
  *   Scene headings cannot be added or deleted; other pages need a new heading and room.
+ * - Adding or editing an entry turns an unlocked old section of its slot into entries, which need room too.
  * - Keeping an unsupported section clears its flag and drops retracted provenance, retaining all text,
  *   sources, and other marks. It optionally sets `userCorrected` for a full rebuild and takes no history.
  * - Releasing a section removes `userCorrected` and nothing else: the text is the writer's to change,
@@ -635,10 +643,14 @@ function applyEntryEdit(
         else if (edit[field] !== undefined) written[field] = edit[field];
     }
     delete written.disputed;
+    const kept = before ? entries.map((item) => (item === before ? written : item)) : [...entries, written];
+    const withLines = withSectionLines(kept, legacySections, stamp.newId);
+    if (withLines.length > kept.length && withLines.length > LIMITS.entriesPerPage)
+        throw new MemoryEditRefusal("invalid", "The page has no room for the lines of its old section");
     return {
         ...page,
         sections: page.sections.filter((section) => !legacySections.includes(section)),
-        entries: before ? entries.map((item) => (item === before ? written : item)) : [...entries, written],
+        entries: withLines,
         history: entryEditHistory(page, written, before ?? null, stamp, legacySections),
     };
 }

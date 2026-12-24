@@ -12,6 +12,7 @@ import {
     type MemoryEvent,
     type MemoryPage,
     type MemoryPageEntry,
+    type MemoryPatch,
     type MemorySection,
     type MemorySource,
     type MemoryThread,
@@ -28,6 +29,7 @@ import { inheritedRecords } from "./inherit.ts";
 import { parseMemoryPackage } from "./importPackage.ts";
 import {
     applyPageTool,
+    castSlice,
     changedSectionTexts,
     changeEntry,
     MemoryPageToolRefusal,
@@ -364,6 +366,7 @@ it("enforces legacy character slot locks even after entries exist and snapshots 
     );
     const initialized = invChanges.get("ada")!.page;
     expect(initialized.sections.map(({ heading }) => heading)).toEqual(["identity", "condition"]);
+    expect(initialized.entries!.map(({ label }) => label)).toEqual(["Old rope", "Compass"]);
     expect(initialized.history).toEqual(
         expect.arrayContaining([
             expect.objectContaining({
@@ -373,7 +376,7 @@ it("enforces legacy character slot locks even after entries exist and snapshots 
             }),
             expect.objectContaining({
                 heading: "inventory",
-                entryId: initialized.entries![0].id,
+                entryId: initialized.entries![1].id,
                 kind: "create",
             }),
         ]),
@@ -393,6 +396,129 @@ it("enforces legacy character slot locks even after entries exist and snapshots 
     });
     expect(condWarnings).toEqual([expect.objectContaining({ kind: "lockedSection", heading: "condition" })]);
     expect(condChanges.has("ada")).toBe(false);
+});
+
+const patchPage = (page: MemoryPage, patches: Omit<MemoryPatch, "pageId">[]) => {
+    const shown = showTargets([{ page, candidate: { targetId: page.id, confidence: 1, reason: "Check" } }]);
+    const changes: PageChanges = new Map();
+    const warnings = applyPatches({
+        changes,
+        pages: new Map([[page.id, page]]),
+        patches: patches.map((patch) => ({ pageId: page.id, ...patch })),
+        seen: shown.seen,
+        seenEntries: shown.seenEntries,
+        stamp: stamp(),
+    });
+    return { row: shown.rows[0], warnings, written: changes.get(page.id)?.page };
+};
+
+it("shows both writer calls an old list section and keeps the lines a patch leaves alone", () => {
+    const goals: MemorySection = {
+        ...sec(
+            "goals",
+            [
+                "- Find the brass key",
+                "- Oath: Guard the harbor",
+                "• Meet Ben at 10:30",
+                "(was: - Find the map",
+                "- Oath: Leave the harbor)",
+            ].join("\n"),
+        ),
+        userCorrected: true,
+    };
+    const ada = charPage("ada", "Ada", {
+        sections: [sec("identity", "Scout"), goals, sec("knowledge", "The vault opens at dawn")],
+    });
+    expect(castSlice([{ ...ada, contextMode: "always" }], [])[0].sections.map(({ heading }) => heading)).toEqual([
+        "identity",
+        "goals",
+        "knowledge",
+    ]);
+    const { row, warnings, written } = patchPage(ada, [
+        { heading: "goals", entryLabel: "Oath", op: "upsert", body: "Guard the lighthouse", conflict: "change" },
+        { heading: "goals", entryLabel: "Find the brass key", op: "delete" },
+        { heading: "goals", entryLabel: "Letter", op: "upsert", body: "Deliver the letter" },
+        { heading: "knowledge", op: "upsert", body: "The vault opens at dusk" },
+    ]);
+    expect(row.sections).toContainEqual({ heading: "knowledge", body: "The vault opens at dawn" });
+    expect(row.entries).toEqual([
+        { slot: "goals", label: "Find the brass key", text: "Find the brass key", userCorrected: true },
+        { slot: "goals", label: "Oath", text: "Guard the harbor", userCorrected: true },
+        { slot: "goals", label: "Meet Ben at 10:30", text: "Meet Ben at 10:30", userCorrected: true },
+    ]);
+    expect(warnings).toEqual([]);
+    expect(written!.entries!.map(({ label, text }) => [label, text])).toEqual([
+        ["Oath", "Guard the lighthouse"],
+        ["Meet Ben at 10:30", "Meet Ben at 10:30"],
+        ["Letter", "Deliver the letter"],
+    ]);
+    const { heading, body, ...kept } = goals;
+    expect(written!.entries![1]).toEqual({ ...kept, ...written!.entries![1] });
+    expect(written!.sections.map(({ heading, body }) => [heading, body])).toEqual([
+        ["identity", "Scout"],
+        ["knowledge", "The vault opens at dusk"],
+    ]);
+    expect(written!.history.filter(({ heading, entryId }) => heading === "goals" && !entryId)).toEqual([
+        expect.objectContaining({ kind: "delete", before: expect.objectContaining({ body: goals.body }) }),
+    ]);
+    expect(parseRestoredRecords({ pages: [written!], events: [], threads: [] })).not.toBeNull();
+});
+
+it("keeps every text an old list section holds for one item, a disputed one with its mark", () => {
+    const body = "- HP: 80/100\n- Scar: left arm\n- scar: right leg\n- Fatigue:\n[disputed] - HP: 20/100";
+    const ada = charPage("ada", "Ada", { sections: [{ ...sec("condition", body), disputed: true }] });
+    const { written } = patchPage(ada, [{ heading: "condition", entryLabel: "Mood", op: "upsert", body: "Calm" }]);
+    expect(written!.entries!.map(({ label, text, disputed }) => [label, text, !!disputed])).toEqual([
+        ["HP", "80/100\n[disputed] 20/100", true],
+        ["Scar", "left arm\nright leg", true],
+        ["Fatigue:", "Fatigue:", true],
+        ["Mood", "Calm", false],
+    ]);
+});
+
+it("keeps an old list section whole when its lines and the new entry have no room", () => {
+    const body = Array.from({ length: LIMITS.entriesPerPage }, (_, i) => `- Item ${i}: Kept`).join("\n");
+    const ada = charPage("ada", "Ada", {
+        sections: [sec("identity", "Scout"), sec("inventory", body)],
+        entries: [entry("g1", "goals", "Harbor", "Reach the harbor")],
+    });
+    const add = { heading: "inventory", entryLabel: "Lantern", op: "upsert", body: "Brass" } as const;
+    const goal = { heading: "goals", entryLabel: "Harbor", op: "upsert", body: "Leave the harbor" } as const;
+    const full = patchPage(ada, [add, goal]);
+    expect(full.warnings).toEqual([expect.objectContaining({ kind: "tooManyEntries", heading: "inventory" })]);
+    expect(full.written!.sections.at(-1)).toEqual(ada.sections[1]);
+    expect(full.written!.entries!.map(({ text }) => text)).toEqual(["Leave the harbor"]);
+
+    const removals = [0, 1].map((i) => ({ heading: "inventory", entryLabel: `Item ${i}`, op: "delete" }) as const);
+    const freed = patchPage(ada, [...removals, add]);
+    expect(freed.warnings).toEqual([]);
+    expect(freed.written!.entries).toHaveLength(LIMITS.entriesPerPage);
+    expect(freed.written!.sections.map(({ heading }) => heading)).toEqual(["identity"]);
+});
+
+it("keeps a person's old list section through a rebuild whose writer filled the slot", () => {
+    const goals = { ...sec("goals", "- Oath: Guard the harbor\n- Find the brass key"), userCorrected: true as const };
+    const swap = (staged: MemoryPageEntry[]) =>
+        rebuildChanges(
+            "rebuild",
+            { pages: [charPage("ada", "Ada", { sections: [goals] })], events: [], threads: [] },
+            {
+                pages: [charPage("ada", "Ada", { sections: [], entries: staged })],
+                events: [{ ...memoryRecords(["s1"]).events[0], createdRevision: 1 }],
+                threads: [],
+            },
+        )!.pages![0];
+    const swapped = swap([
+        entry("s-oath", "goals", "Oath", "Leave the harbor"),
+        entry("s-new", "goals", "Letter", "Deliver the letter"),
+    ]);
+    expect(swapped.entries!.map(({ label, text, userCorrected }) => [label, text, !!userCorrected])).toEqual([
+        ["Oath", "Guard the harbor", true],
+        ["Letter", "Deliver the letter", false],
+        ["Find the brass key", "Find the brass key", true],
+    ]);
+    expect(swapped.sections).toEqual([]);
+    expect(swap([entry("s-key", "inventory", "Key", "Brass")]).sections).toEqual([goals]);
 });
 
 it("handles entry merge lock preservation, external snapshot remapping, splitPages, revert, and compaction skip", () => {
@@ -909,14 +1035,26 @@ it.each([
             expect(merged.sections.find(({ heading }) => heading === "goals")?.body).toContain("Guard"),
     },
     {
-        name: "converts an unlocked legacy goals section in favor of structured entries",
+        name: "turns an unlocked legacy goals section into entries beside the structured ones",
         pages: () => [
             charPage("a", "Ada Unlocked", { sections: [sec("identity", "Scout"), sec("goals", "- Legacy", false)] }),
             charPage("b", "Ada Entries", { entries: [entry("g1", "goals", "Harbor", "Reach the harbor")] }),
         ],
         check: (merged: MemoryPage) => {
             expect(merged.sections.some(({ heading }) => heading === "goals")).toBe(false);
-            expect(merged.entries?.map(({ label }) => label)).toEqual(["Harbor"]);
+            expect(merged.entries?.map(({ label }) => label)).toEqual(["Harbor", "Legacy"]);
+        },
+    },
+    {
+        name: "turns the target's own legacy goals section into entries for the source's",
+        pages: () => [
+            charPage("a", "Ada Entries", { entries: [entry("g1", "goals", "Harbor", "Reach the harbor")] }),
+            charPage("b", "Ada Unlocked", { sections: [sec("identity", "Scout"), sec("goals", "- Legacy", false)] }),
+        ],
+        check: (merged: MemoryPage) => {
+            expect(merged.sections.some(({ heading }) => heading === "goals")).toBe(false);
+            expect(merged.entries?.map(({ label }) => label)).toEqual(["Legacy", "Harbor"]);
+            expect(merged.history.some(({ before }) => before?.body === "- Legacy")).toBe(true);
         },
     },
     {

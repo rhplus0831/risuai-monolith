@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Chat, Message } from "../../../../../shared/database.ts";
 import type { GenerationCommand, MemoryChatRef, StructuredMemoryTaskInput } from "../../../../../shared/jobs.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
@@ -39,7 +40,7 @@ import { requireEffectiveCharacter, scopeChat } from "../../../jobs/jobScope.ts"
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
-import { pruneHeldCandidates, prunePageHistory } from "./pages.ts";
+import { pruneHeldCandidates, prunePageHistory, withSectionLines } from "./pages.ts";
 import { factKey, mergeFactEvidence, mergeFactHolders } from "./facts.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
@@ -588,7 +589,13 @@ function restoreMarkedRows<T extends { id: string }>(
 function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     const marked = new Map(live.sections.filter(sectionMarked).map((section) => [section.heading, section]));
     const markedRelationships = live.relationships?.filter(relationshipMarked) ?? [];
-    const markedEntries = live.entries?.filter(relationshipMarked) ?? [];
+    // An old list section whose slot the rebuild filled goes back as its lines, since the two cannot share it.
+    const filledSlots = new Set(staged.entries?.map(({ slot }) => slot));
+    const markedEntries = withSectionLines(
+        live.entries?.filter(relationshipMarked) ?? [],
+        [...marked.values()].filter(({ heading }) => filledSlots.has(heading)),
+        randomUUID,
+    );
     if (marked.size === 0 && markedRelationships.length === 0 && markedEntries.length === 0) {
         return staged;
     }

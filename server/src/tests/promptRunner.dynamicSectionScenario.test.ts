@@ -135,6 +135,7 @@ const page = (id: string, title: string, fields: Partial<MemoryPage> = {}): Memo
     title,
     type: "character",
     contextMode: "auto",
+    sections: [],
     relationships: [],
     entries: [],
     ...fields,

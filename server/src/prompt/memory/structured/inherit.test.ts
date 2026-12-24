@@ -18,6 +18,7 @@ import { inheritedRecords } from "./inherit.ts";
 import {
     addPage,
     applyPageTool,
+    changeEntry,
     changeRelationship,
     changeSection,
     newScenePage,
@@ -122,6 +123,54 @@ it("keeps independent edits and deletions when a branch rewinds converted relati
         { id: ben.id, standing: "Brother", userCorrected: true },
         { standing: "Pilot", userCorrected: true },
     ]);
+});
+
+it("rewinds the entries an old list section became to its lines at the branch point", () => {
+    const sourceMessages = [message("early", "Arrival"), message("late", "Reunion"), message("last", "Farewell")];
+    const events = sourceMessages.map((m, index) => event(m.chatId!, [anchor(m, index)]));
+    const ada: MemoryPage = { ...page("ada"), type: "character" };
+    const early = change(ada, "goals", "- Oath: Guard the harbor\n- Find the key", events[0], 1);
+    const late = change(early, "goals", "- Oath: Leave the harbor\n- Find the key\n- Meet Ben", events[1], 2);
+    let id = 0;
+    const changes: PageChanges = new Map();
+    changeEntry(
+        changes,
+        late,
+        { target: { slot: "goals", label: "Letter" }, text: "Deliver it", kind: "create" },
+        { ...stamp(events[2], 3), newId: () => `id-${++id}` },
+    );
+    const converted = changes.get(ada.id)!.page;
+    const branch = (source: MemoryPage, length: number) => {
+        const { sections, entries } = inheritedRecords({
+            pages: [source],
+            threads: [],
+            events,
+            sourceMessages,
+            messages: sourceMessages.slice(0, length),
+            hashOf,
+        }).pages![0];
+        return { sections, entries: entries?.map(({ label, text }) => `${label}: ${text}`) };
+    };
+    expect(branch(converted, 2)).toEqual({
+        sections: [],
+        entries: ["Oath: Leave the harbor", "Find the key: Find the key", "Meet Ben: Meet Ben"],
+    });
+    expect(branch(converted, 1)).toEqual({
+        sections: [],
+        entries: ["Oath: Guard the harbor", "Find the key: Find the key"],
+    });
+    expect(branch(converted, 0)).toEqual({ sections: [], entries: [] });
+
+    // What a person did to a line after the conversion stands at any branch point.
+    const [oath, key] = converted.entries!;
+    const edit = { now: 4, newId: () => `id-${++id}` };
+    const edited = applyPageEdit(
+        converted,
+        { kind: "entryEdit", pageId: ada.id, entryId: oath.id, text: "Guard the lighthouse" },
+        edit,
+    )!;
+    const deleted = applyPageEdit(edited, { kind: "entryDelete", pageId: ada.id, entryId: key.id }, edit)!;
+    expect(branch(deleted, 1)).toEqual({ sections: [], entries: ["Oath: Guard the lighthouse"] });
 });
 
 it("maps ids before positions, requires identical role and text, and never borrows another source message", () => {

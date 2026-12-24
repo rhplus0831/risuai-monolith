@@ -38,6 +38,7 @@ import {
     changeEntry,
     entryWarning,
     changeSection,
+    currentSectionLines,
     DISPUTED_LINE,
     disputedStanding,
     newScenePage,
@@ -53,7 +54,9 @@ import {
     revertEntries,
     rewriteScene,
     sectionWarning,
+    standsAsSection,
     type Warning,
+    withSectionLines,
 } from "./pages.ts";
 
 /**
@@ -82,6 +85,8 @@ import {
  * - Character relationships are per-target upserts or deletes. Only relevant targets reach
  *   the prompt; omitted and locked targets stay unseen. A new target must name a live non-scene page
  *   other than the character. Standing text uses its own hard cap and never appends a `(was: ...)` line.
+ * - List items were lines of a section before they were entries. An unlocked section left in an entry slot
+ *   shows as the entries its first write makes of it, so a patch names one line and leaves the others.
  * - A page with no editable section and no room for a legal new one is refused `allLocked` before it
  *   spends any prompt budget. If every target is refused, no patch call is needed; the event still commits.
  * - What a person took back of a kept target reaches the call, so a reverted change is not proposed again.
@@ -89,6 +94,8 @@ import {
  *   short locked excerpts for context. Code does not compare a patch with taken-back text: a change can
  *   come true later. Locked headings stay unseen for admission even when their excerpts fit.
  */
+
+export { currentSectionLines };
 
 /** An editable body with optional size guidance, a locked heading with a possible excerpt, or an empty prose slot. */
 type PatchRowSection =
@@ -182,6 +189,14 @@ type GroupEdit =
 
 const entrySlotLocked = (page: Pick<MemoryPage, "sections">, slot: string): boolean =>
     page.sections.some(({ heading, locked }) => heading === slot && locked);
+
+/** An unlocked old list section shows as the entries its first write turns it into (`changeEntry`). */
+const effectivePageEntries = (page: MemoryPage): MemoryPageEntry[] =>
+    withSectionLines(
+        page.entries ?? [],
+        page.sections.filter(({ heading, locked }) => !locked && isPageEntrySlot(page.type, heading)),
+        () => "",
+    );
 
 /** Whether a target has an editable section or can add one under `resolveGroup`'s rules. */
 export function writablePage(page: MemoryPage): boolean {
@@ -333,7 +348,8 @@ function patchMentions({ events = [], texts = [] }: ShowTargetsContext = {}) {
  * order, then empty prose slots. A page with no editable sections but room for a legal addition
  * stays in the list. Character relationships use the same budget after sections, filtered to targets
  * named by the events or mentioned in context; without events, every target is relevant. Unlocked
- * legacy relationship sections expose virtual targets until a relationship patch converts them.
+ * legacy relationship sections expose virtual targets until a relationship patch converts them, and legacy
+ * list sections their lines as entries until an entry patch does.
  */
 export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsContext): ShownPages {
     const rows: PatchRow[] = [];
@@ -391,7 +407,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
                 (relevantThreadIds.has(targetThreadId) || texts.some(({ text }) => text.includes(targetThreadId)))
             ) ||
             pageNamedInTexts({ title: label, aliases: [] }, texts);
-        const entries = (page.entries ?? [])
+        const entries = effectivePageEntries(page)
             .filter((entry) => isPageEntrySlot(page.type, entry.slot))
             .map((entry) => ({
                 entry: entrySlotLocked(page, entry.slot) ? { ...entry, locked: true } : entry,
@@ -409,12 +425,11 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
             entries.map(({ entry }) => entry),
         );
     }
-    const showSection = (page: MemoryPage, heading: string, locked: boolean) =>
-        isFreeHeadingPageType(page.type) ||
-        page.type === "scene" ||
-        isPageProseSlot(page.type, heading) ||
-        (locked && isPageEntrySlot(page.type, heading)) ||
-        (locked && PAGE_SLOT_SCHEMAS[page.type].hasRelationships && heading === "relationships");
+    const showSection = (page: MemoryPage, section: MemorySection) =>
+        isPageEntrySlot(page.type, section.heading) ||
+        (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && section.heading === "relationships")
+            ? section.locked
+            : standsAsSection(page, section);
     const targetFields = (target: MemoryRelationshipTarget) =>
         target.kind === "page"
             ? { targetPageId: target.pageId, targetTitle: relationshipTargetLabel(target, titles) }
@@ -503,8 +518,9 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
         }
         let editable = 0;
         let shown = 0;
-        for (const { heading, body, locked } of page.sections) {
-            if (!showSection(page, heading, locked)) continue;
+        for (const section of page.sections) {
+            const { heading, body, locked } = section;
+            if (!showSection(page, section)) continue;
             if (relState && !relState.legacyLocked && heading === "relationships") continue;
             headings.set(heading, null);
             if (locked) continue;
@@ -561,8 +577,9 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
         const relState = relationshipStates.get(id);
         const sections: PatchRowSection[] = [];
         const notShown: string[] = [];
-        for (const { heading, body, locked, userCorrected, disputed } of page.sections) {
-            if (!showSection(page, heading, locked)) continue;
+        for (const section of page.sections) {
+            const { heading, body, locked, userCorrected, disputed } = section;
+            if (!showSection(page, section)) continue;
             if (relState && !relState.legacyLocked && heading === "relationships") continue;
             if (locked) {
                 const excerpt = clampText(body, LIMITS.promptSectionSummaryChars);
@@ -772,34 +789,6 @@ function withoutWasLines(body: string): string {
     return currentSectionLines(body).join("\n").trim();
 }
 
-/** Current lines, blanks included, without whole "(was: ...)" records that may span several lines. */
-export function currentSectionLines(body: string): string[] {
-    const lines = body.split("\n");
-    const current: string[] = [];
-    for (let index = 0; index < lines.length; index++) {
-        if (!/^\s*\(was:/.test(lines[index])) {
-            current.push(lines[index]);
-            continue;
-        }
-        let depth = 0;
-        let closed = false;
-        let end = index;
-        for (; end < lines.length; end++) {
-            for (const char of lines[end]) {
-                if (char === "(") depth++;
-                if (char === ")" && --depth === 0) {
-                    closed = true;
-                    break;
-                }
-            }
-            if (closed) break;
-        }
-        // An unbalanced record can still be the appended tail; otherwise only its opening line goes.
-        index = closed ? end : body.trimEnd().endsWith(")") ? lines.length : index;
-    }
-    return current;
-}
-
 /**
  * What an upsert makes of `section`, or `sectionTooLong` when a joined body would not fit. `keepsWas` is
  * false for a section whose every change replaces it whole, where the line would only repeat the last
@@ -837,6 +826,7 @@ function resolveGroup(
 ): (GroupEdit | string)[] {
     const relState = effectivePageRelationships(page, [...livePageMap.values()]);
     const effectiveRels = relState?.entries ?? [];
+    const effectiveEntries = effectivePageEntries(page);
     const outcomes = group.map((patch): GroupEdit | string => {
         const { heading, op } = patch;
         if (op !== "upsert" && op !== "delete") return "malformed";
@@ -859,7 +849,7 @@ function resolveGroup(
             )
                 return "invalidEntryTarget";
             const key = pageEntryKey(heading, patch.entryLabel);
-            const existing = page.entries?.find((entry) => pageEntryKey(entry.slot, entry.label) === key);
+            const existing = effectiveEntries.find((entry) => pageEntryKey(entry.slot, entry.label) === key);
             if (existing?.locked) return "lockedSection";
             if (existing ? seenEntries.get(key) !== existing.text : seenEntries.has(key) || op === "delete")
                 return "unseenSection";
@@ -989,19 +979,34 @@ function resolveGroup(
                   : "duplicateHeading";
         else keys.add(key);
     }
-    // Only admitted deletes make room, and refused writes reserve neither a key nor capacity.
-    let entryCount =
-        (page.entries?.length ?? 0) -
-        outcomes.filter((edit) => typeof edit !== "string" && edit.isEntry && edit.text === null).length;
+    // Only admitted deletes make room, and refused writes reserve neither a key nor capacity. The first
+    // write in a slot brings in the lines of its old section, which count from there.
+    const deletedKeys = new Set(
+        outcomes.flatMap((edit) =>
+            typeof edit !== "string" && edit.isEntry && edit.text === null
+                ? pageEntryKey(edit.target.slot, edit.target.label)
+                : [],
+        ),
+    );
+    let entryCount = 0;
+    const oldLines = new Map<string, number>();
+    for (const entry of effectiveEntries) {
+        if (deletedKeys.has(pageEntryKey(entry.slot, entry.label))) continue;
+        if (page.entries?.includes(entry)) entryCount++;
+        else oldLines.set(entry.slot, (oldLines.get(entry.slot) ?? 0) + 1);
+    }
     let relCount =
         effectiveRels.length -
         outcomes.filter((edit) => typeof edit !== "string" && edit.isRelationship && edit.standing === null).length;
     const admitted = outcomes.map((edit): GroupEdit | string => {
-        if (typeof edit === "string" || edit.kind !== "create") return edit;
+        if (typeof edit === "string") return edit;
         if (edit.isEntry) {
-            if (entryCount >= LIMITS.entriesPerPage) return "tooManyEntries";
-            entryCount++;
-        } else if (edit.isRelationship) {
+            const { slot } = edit.target;
+            const added = (oldLines.get(slot) ?? 0) + Number(edit.kind === "create");
+            if (added > 0 && entryCount + added > LIMITS.entriesPerPage) return "tooManyEntries";
+            entryCount += added;
+            oldLines.delete(slot);
+        } else if (edit.isRelationship && edit.kind === "create") {
             if (relCount >= LIMITS.relationshipsPerPage) return "tooManyRelationships";
             relCount++;
         }
@@ -1044,7 +1049,7 @@ function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: r
     const relationships = new Set(
         (effectivePageRelationships(page, livePages)?.entries ?? []).map(({ target }) => relationshipTargetKey(target)),
     );
-    const entries = new Set((page.entries ?? []).map((entry) => pageEntryKey(entry.slot, entry.label)));
+    const entries = new Set(effectivePageEntries(page).map((entry) => pageEntryKey(entry.slot, entry.label)));
     for (const edit of edits) {
         if (edit.isEntry) {
             const key = pageEntryKey(edit.target.slot, edit.target.label);

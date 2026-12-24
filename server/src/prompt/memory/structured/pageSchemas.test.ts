@@ -119,6 +119,7 @@ it("shows empty prose slots and structured entries on non-character typed pages,
     ]);
     const harborRow = shown.rows.find(({ id }) => id === "harbor")!;
     expect(harborRow.sections).toEqual([
+        { heading: "LegacyNotes", body: "Old note" },
         { heading: "features", locked: true, excerpt: "Locked pier" },
         { heading: "overview", empty: true },
         { heading: "currentState", empty: true },
@@ -346,7 +347,7 @@ it("includes non-character entries in castSlice/lastState, remaps target history
     const unlockedHarbor: MemoryPage = { ...harbor, sections: [sec("features", "Unlocked legacy", false)] };
     const revertedUnlocked = revertChange(unlockedHarbor, "h-del", { now: 500, newId: () => `ru-${++seq}` })!;
     expect(revertedUnlocked.page.sections).toEqual([]);
-    expect(revertedUnlocked.page.entries!.map(({ label }) => label)).toContain("Bell");
+    expect(revertedUnlocked.page.entries!.map(({ label }) => label)).toEqual(["Pier", "Bell", "Unlocked legacy"]);
     expect(
         revertedUnlocked.page.history.some(
             ({ heading, kind, before }) =>
@@ -494,14 +495,14 @@ it("retrieves auto/always non-character prose+entries, traverses typed 1-hop lin
     });
     const vaultConcept = typedPage("pact", "concept", "Sea Pact", {
         contextMode: "always",
-        sections: [sec("overview", "Binding sea rule"), sec("LegacyFree", "Should be ignored on always too")],
+        sections: [sec("overview", "Binding sea rule"), sec("LegacyFree", "Signed before the flood")],
         entries: [
             entry("c-ex", "examples", "Ada Pledge", "Sworn at the pier", { targetPageId: "ada" }),
             entry("c-sec", "examples", "Vault Clause", "Kept silent", { targetPageId: "hidden" }),
         ],
     });
     const guild = typedPage("guild", "faction", "Harbor Guild", {
-        sections: [sec("overview", "Controls docks"), sec("LegacyNote", "Ignored legacy heading")],
+        sections: [sec("overview", "Controls docks"), sec("LegacyNote", "Founded by smugglers")],
         entries: [
             entry("f-mem1", "members", "Ada Liaison", "Coordinates watch", { targetPageId: "ada", updatedAt: 20 }),
             entry("f-mem2", "members", "Beacon Warden", "Tends beacon", {
@@ -531,7 +532,7 @@ it("retrieves auto/always non-character prose+entries, traverses typed 1-hop lin
     const requiredItems = result.lanes.find(({ lane }) => lane === "required")!.items;
     const pactItem = requiredItems.find(({ id }) => id === "pact")!;
     expect(pactItem.line).toContain("overview: Binding sea rule");
-    expect(pactItem.line).not.toContain("LegacyFree");
+    expect(pactItem.line).toContain("LegacyFree: Signed before the flood");
     expect(pactItem.line).toContain("Vault Clause: Kept silent");
     expect(pactItem.line).not.toContain("Hidden Agent");
 
@@ -539,7 +540,7 @@ it("retrieves auto/always non-character prose+entries, traverses typed 1-hop lin
     const guildItem = pageItems.find(({ id }) => id === "guild")!;
     expect(guildItem.reason).toBe("named");
     expect(guildItem.line).toContain("overview: Controls docks");
-    expect(guildItem.line).not.toContain("LegacyNote");
+    expect(guildItem.line).toContain("LegacyNote: Founded by smugglers");
     expect(guildItem.line).toContain("- Beacon Warden (Red Lantern): Tenders".replace("Tenders", "Tends beacon"));
     expect(guildItem.line).not.toContain("Distant scheme");
 

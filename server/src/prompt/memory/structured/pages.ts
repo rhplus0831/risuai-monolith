@@ -312,9 +312,7 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
                   standing: clampText(rel.standing, LIMITS.promptSectionSummaryChars),
               }))
         : [];
-    const prose = sections.filter(
-        ({ heading }) => isFreeHeadingPageType(type) || type === "scene" || isPageProseSlot(type, heading),
-    );
+    const prose = sections.filter((section) => standsAsSection(page, section));
     const ordered = (page.entries ?? [])
         .filter((entry) => !entry.suppressed)
         .sort((a, b) => Number(b.slot === "condition") - Number(a.slot === "condition") || b.updatedAt - a.updatedAt);
@@ -675,15 +673,93 @@ export const shownEntries = (page: MemoryPage) =>
 export const shownRelationships = ({ relationships }: Pick<MemoryPage, "relationships">) =>
     (relationships ?? []).filter(({ suppressed, standing }) => !suppressed && standing.trim() !== "");
 
-export function proseSections(page: MemoryPage): MemorySection[] {
-    if (isFreeHeadingPageType(page.type) || page.type === "scene") return shownSections(page);
-    return shownSections(page).filter(
-        ({ heading }) =>
-            isPageProseSlot(page.type, heading) ||
-            (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
-                page.relationships === undefined &&
-                heading === "relationships"),
-    );
+/**
+ * Whether `section` still speaks for `page`. List slots were sections before they held entries, and typed
+ * pages once took any heading: such a section stands until its slot has an entry.
+ */
+export function standsAsSection(page: MemoryPage, section: MemorySection): boolean {
+    const { heading, locked, pinned, userCorrected } = section;
+    if (isFreeHeadingPageType(page.type) || page.type === "scene") return true;
+    if (heading === "relationships" && PAGE_SLOT_SCHEMAS[page.type].hasRelationships)
+        return page.relationships === undefined;
+    // The old rules' name for `currentState`: newer text there leaves it out of date, unless a person kept it.
+    if (heading.toLowerCase() === "current state" && !locked && !pinned && !userCorrected)
+        return !page.sections.some(({ heading, body }) => heading === "currentState" && body.trim() !== "");
+    return !page.entries?.some(({ slot }) => slot === heading);
+}
+
+export const proseSections = (page: MemoryPage): MemorySection[] =>
+    shownSections(page).filter((section) => standsAsSection(page, section));
+
+/** Current lines, blanks included, without whole "(was: ...)" records that may span several lines. */
+export function currentSectionLines(body: string): string[] {
+    const lines = body.split("\n");
+    const current: string[] = [];
+    for (let index = 0; index < lines.length; index++) {
+        if (!/^\s*\(was:/.test(lines[index])) {
+            current.push(lines[index]);
+            continue;
+        }
+        let depth = 0;
+        let closed = false;
+        let end = index;
+        for (; end < lines.length; end++) {
+            for (const char of lines[end]) {
+                if (char === "(") depth++;
+                if (char === ")" && --depth === 0) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (closed) break;
+        }
+        // An unbalanced record can still be the appended tail; otherwise only its opening line goes.
+        index = closed ? end : body.trimEnd().endsWith(")") ? lines.length : index;
+    }
+    return current;
+}
+
+/** The first colon that names a line's item: not the one of a time. */
+const NAMING_COLON = /(?<!\d)[:：]|[:：](?!\d)/;
+
+/**
+ * `entries` with the lines of `sections` added, old list sections of the same page: each line is an entry
+ * with the section's evidence and marks. A line that names its item (`- <name>: <value>`) gives the label,
+ * any other its beginning, and lines of one label share an entry. One whose label is taken is left out:
+ * the entry there is newer, and the caller's history keeps the section.
+ */
+export function withSectionLines(
+    entries: readonly MemoryPageEntry[],
+    sections: readonly MemorySection[],
+    newId: () => string,
+): MemoryPageEntry[] {
+    const taken = new Set(entries.map(({ slot, label }) => pageEntryKey(slot, label)));
+    const added = new Map<string, MemoryPageEntry>();
+    for (const { heading: slot, body, ...kept } of sections) {
+        for (const line of currentSectionLines(body)) {
+            const disputed = line.trimStart().startsWith(DISPUTED_LINE) ? `${DISPUTED_LINE} ` : "";
+            const item = line
+                .trim()
+                .slice(disputed.trim().length)
+                .trim()
+                .replace(/^[-*•]\s+/, "");
+            if (item === "") continue;
+            const colon = item.search(NAMING_COLON);
+            const name = item.slice(0, Math.max(0, colon)).trim();
+            const value = item.slice(colon + 1).trim();
+            const named = name !== "" && name.length <= LIMITS.labelChars && value !== "";
+            const label = named ? name : clampText(item, 48).trim();
+            const text = `${disputed}${named ? value : item}`;
+            const key = pageEntryKey(slot, label);
+            const same = added.get(key);
+            if (same) {
+                if (!same.text.split("\n").includes(text)) same.text += `\n${text}`;
+            } else if (!taken.has(key)) {
+                added.set(key, { ...structuredClone(kept), id: newId(), slot, label, text });
+            }
+        }
+    }
+    return [...entries, ...added.values()];
 }
 
 /** The text embedded for a section: retrieval must embed exactly this, or the vector warmed here goes unused. */
@@ -1050,7 +1126,7 @@ export function changeRelationship(
     ]);
 }
 
-/** Writes one list item with its own evidence, marks and history. */
+/** Writes one list item with its own evidence, marks and history. The slot's old section becomes entries first. */
 export function changeEntry(
     changes: PageChanges,
     page: MemoryPage,
@@ -1076,7 +1152,7 @@ export function changeEntry(
             false,
         ),
     );
-    const stored = page.entries ?? [];
+    const stored = withSectionLines(page.entries ?? [], legacySections, stamp.newId);
     const before = stored.find(
         (entry) => pageEntryKey(entry.slot, entry.label) === pageEntryKey(edit.target.slot, edit.target.label),
     );
@@ -1483,11 +1559,18 @@ export function revertChange(
             highlighted: false,
             at: now,
         }));
-        const written = restored
-            ? live
-                ? entries.map((rel) => (rel === live ? restored : rel))
-                : [...entries, restored]
-            : entries.filter((rel) => rel !== live);
+        const written = withSectionLines(
+            restored
+                ? live
+                    ? entries.map((rel) => (rel === live ? restored : rel))
+                    : [...entries, restored]
+                : entries.filter((rel) => rel !== live),
+            legacySections,
+            newId,
+        );
+        if (legacySections.length > 0 && written.length > LIMITS.entriesPerPage) {
+            throw new MemoryRevertRefusal("invalid", "The page has no room for the lines of its old section");
+        }
         const entry: MemoryPageHistoryEntry = {
             id: newId(),
             heading: before?.slot ?? live?.slot ?? heading,
@@ -2056,7 +2139,6 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     if (source.type !== target.type) {
         throw new MemoryPageToolRefusal("invalid", "Only pages of one type can be merged");
     }
-    checkMergeLimit("entries", target.entries?.length ?? 0);
     const entrySlots = new Set<string>();
     for (const item of target.entries ?? []) entrySlots.add(item.slot);
     for (const item of source.entries ?? []) entrySlots.add(item.slot);
@@ -2064,6 +2146,14 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     if (entrySlots.size && (target.sections.some(lockedEntrySlot) || source.sections.some(lockedEntrySlot))) {
         throw new MemoryPageToolRefusal("invalid", "The legacy section for this entry slot is locked");
     }
+    // Only one of the two forms can hold a slot, so what either page still has as a section joins as entries.
+    const withEntries = (page: MemoryPage): MemoryPage => {
+        const old = page.sections.filter(({ heading }) => entrySlots.has(heading));
+        return old.length ? { ...page, entries: withSectionLines(page.entries ?? [], old, stamp.newId) } : page;
+    };
+    source = withEntries(source);
+    target = withEntries(target);
+    checkMergeLimit("entries", target.entries?.length ?? 0);
     const structuredRelationships =
         PAGE_SLOT_SCHEMAS[source.type].hasRelationships &&
         (source.relationships !== undefined || target.relationships !== undefined);

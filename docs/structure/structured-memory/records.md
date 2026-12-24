@@ -143,10 +143,10 @@ See `edits.ts` for bounds and [Limitations](#limitations) for rebuild and compac
   and `relationshipRelease`. Adding or patching converts a legacy `relationships` section once. A manual add reads live
   pages' aliases for that conversion.
 - `applyEntryEdit` handles `entryAdd`, `entryEdit`, `entryDelete`, `entryLock`, `entryKeep` and `entryRelease`. A locked
-  legacy section sharing the slot blocks adds and edits. Otherwise the edit snapshots and removes the section. Labels
-  are unique per slot under `pageEntryKey`. Adds stop at 64 entries per page. User text may reach 4,000 characters.
-  Edits preserve evidence, mark corrections and clear disputes. Links must name another live non-scene page or a listed
-  thread. Passing null clears a link.
+  legacy section sharing the slot blocks adds and edits. Otherwise the edit snapshots the section and turns its lines
+  into [entries](page-updates.md#structured-entries). Labels are unique per slot under `pageEntryKey`. Adds stop at 64
+  entries per page. User text may reach 4,000 characters. Edits preserve evidence, mark corrections and clear disputes.
+  Links must name another live non-scene page or a listed thread. Passing null clears a link.
 
 ### The revert route
 

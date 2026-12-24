@@ -21,7 +21,13 @@ import {
     storedMemoryGreeting,
 } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.ts";
-import { historyTargetKey, revertedEntry, revertedRelationship, withScenePlaceLink } from "./pages.ts";
+import {
+    historyTargetKey,
+    revertedEntry,
+    revertedRelationship,
+    withScenePlaceLink,
+    withSectionLines,
+} from "./pages.ts";
 import { mergeFactEvidence, rewindFact } from "./facts.ts";
 
 /**
@@ -198,6 +204,43 @@ function rewindConvertedRelationships(
 }
 
 /**
+ * `entries` after rewinding the old section of `slot` to `cut`. Its lines became entries without history of
+ * their own, so those take the section's text at the cut, keeping their ids and live controls, or go when
+ * only a removed change gave them. An item whose own change survives keeps that instead.
+ */
+function rewindConvertedEntries(
+    page: MemoryPage,
+    slot: string,
+    cut: MemoryPageHistoryEntry,
+    entries: readonly MemoryPageEntry[],
+    history: readonly MemoryPageHistoryEntry[],
+): MemoryPageEntry[] {
+    const lines = cut.before ? withSectionLines([], [restoredSection(slot, cut.before, cut.at)], randomUUID) : [];
+    const byKey = new Map(lines.map((entry) => [pageEntryKey(entry.slot, entry.label), entry]));
+    const edited = new Set<string>();
+    for (const { entryId, entryBefore } of history) {
+        if (entryId === undefined) continue;
+        edited.add(entryId);
+        if (entryBefore) byKey.delete(pageEntryKey(entryBefore.slot, entryBefore.label));
+    }
+    const removed = new Set(
+        page.history
+            .slice(page.history.indexOf(cut))
+            .flatMap((entry) => (historyTargetKey(entry) === slot ? (entry.eventId ?? []) : [])),
+    );
+    const kept = entries.flatMap((entry) => {
+        if (entry.slot !== slot) return [entry];
+        const key = pageEntryKey(entry.slot, entry.label);
+        const line = byKey.get(key);
+        byKey.delete(key);
+        if (edited.has(entry.id)) return [entry];
+        if (line) return [revertedEntry(entry.id, line, entry, cut.at)];
+        return entry.provenance.some((id) => removed.has(id)) ? [] : [entry];
+    });
+    return [...kept, ...[...byKey.values()].slice(0, Math.max(0, LIMITS.entriesPerPage - kept.length))];
+}
+
+/**
  * Restores each heading at its cut's `before` and removes that cut and the heading's later history.
  * Shared by a branch and a confirmed tail delete; neither records a person's revert.
  */
@@ -280,7 +323,7 @@ export function rewindPageHeadings(
     if (convertedCut) {
         relationships = rewindConvertedRelationships(page, convertedCut, relationships, history, livePages);
     }
-    const entries: MemoryPageEntry[] = [];
+    let entries: MemoryPageEntry[] = [];
     const discardedEntryIds = new Set<string>();
     const protectedEntry = (entry: MemoryPageEntry) => entry.locked || entry.userCorrected;
     const retainEntry = (entry: MemoryPageEntry) => {
@@ -321,6 +364,12 @@ export function rewindPageHeadings(
             retainEntry(revertedEntry(entryId, entryBefore, undefined, at));
     }
     const entrySlots = new Set(entries.map(({ slot }) => slot));
+    for (const row of history) if (row.entryId !== undefined && row.heading !== null) entrySlots.add(row.heading);
+    // An old list section comes back whole only to a slot that no entry speaks for.
+    for (const slot of entrySlots) {
+        const cut = cuts.get(slot);
+        if (cut) entries = rewindConvertedEntries(page, slot, cut, entries, history);
+    }
     const place = cuts.get("place");
     if (page.type === "scene" && place) page = withScenePlaceLink(page, place.placePageIdBefore);
     return {

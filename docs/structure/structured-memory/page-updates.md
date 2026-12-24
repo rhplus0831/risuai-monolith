@@ -104,10 +104,11 @@ correction even if the text is the same, clearing the mark and highlighting the 
 entry's own links.
 
 `showTargets` prioritizes `condition`, then relevant entries, then other unlocked entries. Locked entries and
-`entriesNotShown` stay unseen for admission. `seenEntries` checks text and existence again at commit. Writer rows omit
-editable non-slot legacy sections and `knowledge`. A locked legacy section remains visible and blocks edits in its slot
-even with `entries` present. Conversion removes unlocked legacy sections, freeing `sectionsPerPage` capacity and
-preserving evidence and marks in history. Undo entries in that slot before reverting its legacy removal.
+`entriesNotShown` stay unseen for admission. `seenEntries` checks text and existence again at commit. Writer rows show
+an unlocked legacy section of an entry slot as the entries `withSectionLines` makes of its lines, and other legacy
+headings as editable sections. A locked one stays visible and blocks its slot. The slot's first write stores those
+entries with the section's evidence and marks, if they fit, and moves the section to history. Undo them before reverting
+that.
 
 The writer aims for 150 characters and refuses submissions over 400. Disputed joins keep the standing text and newest
 challenger within `sectionBodyChars`. Only valid writes reserve keys or consume capacity. Only valid deletes make room

@@ -93,8 +93,9 @@ original references.
 A merge matches each source section against the first original target section with that heading. Entries match by slot
 and label. Relationships match by target. Both join the first matching row, including rows moved earlier. If either
 character already uses structured relationships, `convertLegacyRelationshipsSection` converts the other's legacy
-standings first, and a `merge` history entry keeps the target's old section text. An addition past `sectionsPerPage`,
-`entriesPerPage` or `relationshipsPerPage` stops the merge before the write.
+standings first, and a `merge` history entry keeps the target's old section text. In a slot where either page has
+entries, `withSectionLines` does the same for a legacy section. An addition past `sectionsPerPage`, `entriesPerPage` or
+`relationshipsPerPage` stops the merge before the write.
 
 Entry merges preserve evidence and marks and leave `entryId`/`entryBefore` history. Page links to the source remap on
 every live page. Self-links on the target clear. The merge also updates `entryBefore.targetPageId` snapshots on the
