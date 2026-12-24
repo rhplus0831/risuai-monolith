@@ -1,5 +1,6 @@
-import type { customscript, loreBook } from "../../database.ts";
+import type { customscript, loreBook, triggerscript } from "../../database.ts";
 import { pickHashRand } from "../../hashRand.ts";
+import type { DeepReadonly } from "../../readonly.ts";
 import type { RPCToolCallContent } from "./host.ts";
 
 // Lists and writes must agree on the names of entries without a label.
@@ -9,6 +10,36 @@ export const scriptName = (script: customscript) =>
     script.comment || "Unnamed " + pickHashRand(5515, script.in + script.out);
 export const assetDisplayName = (asset: readonly string[]) =>
     asset[0] || "Unnamed " + pickHashRand(5515, asset[1] + asset[2]);
+
+/** A lore entry as the tools show it, by their names for its fields. */
+export const lorebookRow = (entry: Pick<loreBook, "alwaysActive" | "comment" | "content" | "key">) => ({
+    alwaysActive: entry.alwaysActive,
+    content: entry.content,
+    keys: entry.key,
+    name: lorebookName(entry),
+});
+/** A regex script as the tools show it. */
+export const scriptRow = (script: customscript) => ({
+    comment: scriptName(script),
+    in: script.in,
+    out: script.out,
+    type: script.type,
+    flag: script.flag,
+    ableFlag: script.ableFlag,
+});
+
+/** The effect whose code the Lua tools read and write, while the first trigger runs Lua. */
+export function luaEffect(triggers: DeepReadonly<triggerscript[]> | undefined) {
+    const effect = triggers?.[0]?.effect?.[0];
+    return effect?.type === "triggerlua" ? effect : undefined;
+}
+
+/** The fields a set call gives an entry: every argument but the two that address it. */
+export const givenFields = ({ id: _id, name: _name, ...fields }: Record<string, unknown>) =>
+    Object.keys(fields).filter((field) => fields[field] !== undefined);
+
+/** The fields a write sets, as the question to the user names them. */
+export const fieldList = (fields: readonly string[]) => (fields.length > 0 ? `: ${fields.join(", ")}` : "");
 
 /**
  * The character a name stands for among the active ones that have it (`named`). Several cannot identify one, so the
@@ -24,11 +55,15 @@ export function onlyCharacterNamed<T extends { type?: unknown }>(name: string, n
     return characters[0] ?? named[0];
 }
 
-/** A missing name (-1) permits creation. A repeated name cannot identify a write target. */
+/**
+ * A missing name (-1) permits creation. A repeated name cannot identify a write target, and `refuse` can turn the
+ * write of the entry it found down.
+ */
 export function namedEntryIndex<T>(
     name: string,
     entries: readonly T[] | undefined,
-    displayName: (entry: T) => string,
+    displayName: (entry: NoInfer<T>) => string,
+    refuse?: (entry: NoInfer<T>) => RPCToolCallContent[] | null,
 ): number | RPCToolCallContent[] {
     let index = -1;
     for (const [i, entry] of (entries ?? []).entries()) {
@@ -43,5 +78,6 @@ export function namedEntryIndex<T>(
         }
         index = i;
     }
-    return index;
+    if (index === -1) return index;
+    return refuse?.(entries![index]) ?? index;
 }

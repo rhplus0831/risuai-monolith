@@ -1,6 +1,15 @@
 import type { RisuModule } from "../../modules.ts";
 import type { DeepReadonly } from "../../readonly.ts";
-import { lorebookName, namedEntryIndex, scriptName } from "./entries.ts";
+import {
+    fieldList,
+    givenFields,
+    lorebookName,
+    lorebookRow,
+    luaEffect,
+    namedEntryIndex,
+    scriptName,
+    scriptRow,
+} from "./entries.ts";
 import { type MCPTool, MCPToolHandler, type RisuAccessHost, type RPCToolCallContent } from "./host.ts";
 
 type ReadModule = DeepReadonly<RisuModule>;
@@ -11,6 +20,11 @@ const moduleNotFound = (id: string): RPCToolCallContent[] => [
         text: `Error: Module with ID ${id} not found.`,
     },
 ];
+
+/** The targets of the chat's `ReadMemory`: a module, a lore entry of it, and a regex script of it. */
+const ownKey = (id: string) => ["module", id];
+const loreKey = (id: string, name: string) => ["module", id, "lorebook", name];
+const scriptKey = (id: string, name: string) => ["module", id, "regex", name];
 
 /** The fields `risu-set-module-info` sets, with the types its schema declares. */
 const infoFieldTypes: Record<string, "string" | "boolean"> = {
@@ -58,15 +72,21 @@ export class ModuleHandler extends MCPToolHandler {
         return null;
     }
 
-    private patchModule(id: string, patch: Record<string, unknown>, done: string): RPCToolCallContent[] {
-        return (
-            this.moduleWriteError(id, patch) ?? [
-                {
-                    type: "text",
-                    text: done,
-                },
-            ]
-        );
+    private patchModule(
+        id: string,
+        patch: Record<string, unknown>,
+        done: string,
+        remember?: () => void,
+    ): RPCToolCallContent[] {
+        const error = this.moduleWriteError(id, patch);
+        if (error) return error;
+        remember?.();
+        return [
+            {
+                type: "text",
+                text: done,
+            },
+        ];
     }
 
     /**
@@ -454,6 +474,7 @@ export class ModuleHandler extends MCPToolHandler {
             description: m.description,
             enabled: enabledModules.has(m.id),
         }));
+        for (const row of result) this.host.reads.remember(ownKey(row.id), row);
 
         return [
             {
@@ -491,13 +512,12 @@ export class ModuleHandler extends MCPToolHandler {
             if (field === "enabled") {
                 obj.enabled = enabledModules.has(module.id);
             } else {
-                const val = (module as Record<string, unknown>)[field];
-                if (val !== undefined) {
-                    obj[field] = val;
-                }
+                // A missing field drops out of the JSON text, but the model saw that it is missing.
+                obj[field] = (module as Record<string, unknown>)[field];
             }
         }
 
+        this.host.reads.remember(ownKey(id), obj);
         return [
             {
                 type: "text",
@@ -516,29 +536,21 @@ export class ModuleHandler extends MCPToolHandler {
             ];
         }
 
+        // `data` is unchecked: it is read only once the module was found.
+        const given = () => Object.keys(data).filter((key) => Object.hasOwn(infoFieldTypes, key));
+
         return await this.writeConfirmed(
             id,
             "risu-set-module-info",
-            (name) => `modify module (${name}) information`,
+            (name) => `modify module (${name}) information${fieldList(given())}`,
             (module) => {
                 const patch: Record<string, unknown> = {};
                 let enabled: boolean | undefined;
-                for (const [key, value] of Object.entries(data)) {
-                    if (!Object.hasOwn(infoFieldTypes, key)) continue;
-
-                    // The tool schema's types, checked before anything is written.
-                    if (typeof value !== infoFieldTypes[key]) {
-                        return [
-                            {
-                                type: "text",
-                                text: `Error: Field ${key} must be a ${infoFieldTypes[key]}.`,
-                            },
-                        ];
-                    }
+                for (const key of given()) {
                     if (key === "enabled") {
-                        enabled = value as boolean;
+                        enabled = data[key];
                     } else {
-                        patch[key] = value;
+                        patch[key] = data[key];
                     }
                 }
 
@@ -548,6 +560,7 @@ export class ModuleHandler extends MCPToolHandler {
                     return error;
                 }
 
+                this.host.reads.remember(ownKey(id), data, given());
                 const name = typeof patch.name === "string" ? patch.name : module.name;
                 return [
                     {
@@ -555,6 +568,22 @@ export class ModuleHandler extends MCPToolHandler {
                         text: `Successfully updated module ${name || id}`,
                     },
                 ];
+            },
+            (module) => {
+                // The tool schema's types, checked before the question and before anything is written.
+                for (const key of given()) {
+                    if (typeof data[key] !== infoFieldTypes[key]) {
+                        return [
+                            {
+                                type: "text",
+                                text: `Error: Field ${key} must be a ${infoFieldTypes[key]}.`,
+                            },
+                        ];
+                    }
+                }
+
+                const stored = { ...module, enabled: this.host.enabledModules().includes(id) };
+                return this.host.reads.refusal(ownKey(id), stored, given()) ?? 0;
             },
         );
     }
@@ -577,6 +606,7 @@ export class ModuleHandler extends MCPToolHandler {
                 name: lorebookName(entry),
             };
         });
+        for (const row of organized) this.host.reads.remember(loreKey(id, row.name), row);
 
         return [
             {
@@ -603,12 +633,8 @@ export class ModuleHandler extends MCPToolHandler {
             ];
         }
 
-        const result = entries.map((entry) => ({
-            alwaysActive: entry.alwaysActive,
-            content: entry.content,
-            keys: entry.key,
-            name: lorebookName(entry),
-        }));
+        const result = entries.map(lorebookRow);
+        for (const row of result) this.host.reads.remember(loreKey(id, row.name), row);
 
         return [
             {
@@ -628,10 +654,11 @@ export class ModuleHandler extends MCPToolHandler {
     ): Promise<RPCToolCallContent[]> {
         const tool = "risu-set-module-lorebook";
         const args = { id, name, content, keys, newName, alwaysActive };
+        const given = givenFields(args);
         return await this.writeConfirmed(
             id,
             tool,
-            (moduleName) => `add/modify module (${moduleName}) lorebook (${name})`,
+            (moduleName) => `add/modify module (${moduleName}) lorebook (${name})${fieldList(given)}`,
             (module, index) => {
                 const lorebook = module.lorebook ?? [];
 
@@ -651,6 +678,7 @@ export class ModuleHandler extends MCPToolHandler {
                         id,
                         { lorebook: [...lorebook, newEntry] },
                         `Successfully added lorebook entry "${newName || name}" to module ${module.name}`,
+                        () => this.host.reads.remember(loreKey(id, lorebookName(newEntry)), lorebookRow(newEntry)),
                     );
                 }
 
@@ -673,9 +701,20 @@ export class ModuleHandler extends MCPToolHandler {
                     id,
                     { lorebook: lorebook.map((other, i) => (i === index ? entry : other)) },
                     `Successfully updated lorebook entry "${name}" in module ${module.name}`,
+                    () =>
+                        this.host.reads.remember(
+                            loreKey(id, lorebookName(entry)),
+                            lorebookRow(entry),
+                            [...given, "name"],
+                            loreKey(id, name),
+                        ),
                 );
             },
-            (module) => this.argumentError(tool, args) ?? namedEntryIndex(name, module.lorebook, lorebookName),
+            (module) =>
+                this.argumentError(tool, args) ??
+                namedEntryIndex(name, module.lorebook, lorebookName, (entry) =>
+                    this.host.reads.refusal(loreKey(id, name), lorebookRow(entry), given),
+                ),
         );
     }
 
@@ -702,7 +741,10 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully deleted lorebook entry "${name}" from module ${module.name}`,
                 );
             },
-            (module) => namedEntryIndex(name, module.lorebook, lorebookName),
+            (module) =>
+                namedEntryIndex(name, module.lorebook, lorebookName, (entry) =>
+                    this.host.reads.refusal(loreKey(id, name), lorebookRow(entry)),
+                ),
         );
     }
 
@@ -713,16 +755,8 @@ export class ModuleHandler extends MCPToolHandler {
             return moduleNotFound(id);
         }
 
-        const organized = (module.regex || []).map((script) => {
-            return {
-                comment: scriptName(script),
-                in: script.in,
-                out: script.out,
-                type: script.type,
-                flag: script.flag,
-                ableFlag: script.ableFlag,
-            };
-        });
+        const organized = (module.regex || []).map(scriptRow);
+        for (const row of organized) this.host.reads.remember(scriptKey(id, row.comment), row);
 
         return [
             {
@@ -744,10 +778,11 @@ export class ModuleHandler extends MCPToolHandler {
     ): Promise<RPCToolCallContent[]> {
         const tool = "risu-set-module-regex-script";
         const args = { id, name, newName, in: regexIn, out: regexOut, type, flag, ableFlag };
+        const given = givenFields(args);
         return await this.writeConfirmed(
             id,
             tool,
-            (moduleName) => `add/modify module (${moduleName}) regex script (${name})`,
+            (moduleName) => `add/modify module (${moduleName}) regex script (${name})${fieldList(given)}`,
             (module, index) => {
                 const regex = module.regex ?? [];
 
@@ -764,6 +799,7 @@ export class ModuleHandler extends MCPToolHandler {
                         id,
                         { regex: [...regex, newScript] },
                         `Successfully added regex script "${newName || name}" to module ${module.name}`,
+                        () => this.host.reads.remember(scriptKey(id, scriptName(newScript)), scriptRow(newScript)),
                     );
                 }
 
@@ -780,9 +816,20 @@ export class ModuleHandler extends MCPToolHandler {
                     id,
                     { regex: regex.map((other, i) => (i === index ? script : other)) },
                     `Successfully updated regex script "${name}" in module ${module.name}`,
+                    () =>
+                        this.host.reads.remember(
+                            scriptKey(id, scriptName(script)),
+                            scriptRow(script),
+                            [...given, "comment"],
+                            scriptKey(id, name),
+                        ),
                 );
             },
-            (module) => this.argumentError(tool, args) ?? namedEntryIndex(name, module.regex, scriptName),
+            (module) =>
+                this.argumentError(tool, args) ??
+                namedEntryIndex(name, module.regex, scriptName, (script) =>
+                    this.host.reads.refusal(scriptKey(id, name), scriptRow(script), given),
+                ),
         );
     }
 
@@ -809,7 +856,10 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully deleted regex script "${name}" from module ${module.name}`,
                 );
             },
-            (module) => namedEntryIndex(name, module.regex, scriptName),
+            (module) =>
+                namedEntryIndex(name, module.regex, scriptName, (script) =>
+                    this.host.reads.refusal(scriptKey(id, name), scriptRow(script)),
+                ),
         );
     }
 
@@ -818,6 +868,9 @@ export class ModuleHandler extends MCPToolHandler {
         if (!module || module.mcp) {
             return moduleNotFound(id);
         }
+
+        const lua = luaEffect(module.trigger);
+        if (lua) this.host.reads.remember(ownKey(id), { code: lua.code });
 
         const firstTrigger = module.trigger?.[0];
         if (firstTrigger?.effect?.[0]?.type === "triggerlua" && firstTrigger.effect[0].code.trim().length > 0) {
@@ -854,6 +907,7 @@ export class ModuleHandler extends MCPToolHandler {
                         id,
                         { trigger: (module.trigger ?? []).map((other, i) => (i === 0 ? trigger : other)) },
                         `Successfully updated Lua script for module ${module.name}`,
+                        () => this.host.reads.remember(ownKey(id), { code }),
                     );
                 }
 
@@ -864,7 +918,14 @@ export class ModuleHandler extends MCPToolHandler {
                     },
                 ];
             },
-            () => this.argumentError(tool, { id, code }) ?? 0,
+            (module) => {
+                const lua = luaEffect(module.trigger);
+                return (
+                    this.argumentError(tool, { id, code }) ??
+                    (lua && this.host.reads.refusal(ownKey(id), { code: lua.code })) ??
+                    0
+                );
+            },
         );
     }
 }

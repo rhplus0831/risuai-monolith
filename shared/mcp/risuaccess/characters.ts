@@ -1,7 +1,17 @@
 import { isValidCharacterTrashTime } from "../../characters.ts";
 import type { character, loreBook } from "../../database.ts";
 import type { DeepReadonly } from "../../readonly.ts";
-import { assetDisplayName, lorebookName, namedEntryIndex, scriptName } from "./entries.ts";
+import {
+    assetDisplayName,
+    fieldList,
+    givenFields,
+    lorebookName,
+    lorebookRow,
+    luaEffect,
+    namedEntryIndex,
+    scriptName,
+    scriptRow,
+} from "./entries.ts";
 import { type MCPTool, MCPToolHandler, type RisuAccessHost, type RPCToolCallContent } from "./host.ts";
 
 type ReadCharacter = DeepReadonly<Omit<character, "chats" | "chatPage">>;
@@ -14,6 +24,11 @@ const characterNotFound = (id: string): RPCToolCallContent[] => [
         text: `Error: Character with ID ${id} not found.`,
     },
 ];
+
+/** The targets of the chat's `ReadMemory`: a character, a lore entry of it, and a regex script of it. */
+const ownKey = (char: { chaId: string }) => ["character", char.chaId];
+const loreKey = (char: ReadCharacter, name: string) => ["character", char.chaId, "lorebook", name];
+const scriptKey = (char: ReadCharacter, name: string) => ["character", char.chaId, "regex", name];
 
 const notACharacter = (): RPCToolCallContent[] => [
     {
@@ -36,7 +51,12 @@ export class CharacterHandler extends MCPToolHandler {
     }
 
     /** Writes a patch to a character the write tool resolved; a refused value changes nothing and answers an error. */
-    private patchCharacter(chaId: string, patch: Record<string, unknown>, done: string): RPCToolCallContent[] {
+    private patchCharacter(
+        chaId: string,
+        patch: Record<string, unknown>,
+        done: string,
+        remember?: () => void,
+    ): RPCToolCallContent[] {
         const written = this.host.updateCharacter(chaId, patch);
         if ("notFound" in written) {
             return characterNotFound(chaId);
@@ -49,6 +69,7 @@ export class CharacterHandler extends MCPToolHandler {
                 },
             ];
         }
+        remember?.();
         return [
             {
                 type: "text",
@@ -530,6 +551,7 @@ export class CharacterHandler extends MCPToolHandler {
             }
         }
 
+        this.host.reads.remember(ownKey(char), response);
         return [
             {
                 type: "text",
@@ -569,6 +591,7 @@ export class CharacterHandler extends MCPToolHandler {
                 name: lorebookName(entry),
             };
         });
+        for (const row of organized) this.host.reads.remember(loreKey(char, row.name), row);
 
         return [
             {
@@ -608,12 +631,8 @@ export class CharacterHandler extends MCPToolHandler {
             ];
         }
 
-        const result = entries.map((entry) => ({
-            alwaysActive: entry.alwaysActive,
-            content: entry.content,
-            keys: entry.key,
-            name: lorebookName(entry),
-        }));
+        const result = entries.map(lorebookRow);
+        for (const row of result) this.host.reads.remember(loreKey(char, row.name), row);
 
         return [
             {
@@ -633,23 +652,37 @@ export class CharacterHandler extends MCPToolHandler {
             ];
         }
 
+        const fieldRemap = {
+            name: "name",
+            greeting: "firstMessage",
+            description: "desc",
+            replaceGlobalNote: "replaceGlobalNote",
+            alternateGreetings: "alternateGreetings",
+            backgroundEmbedding: "backgroundHTML",
+        } as const;
+        const given = Object.keys(data);
+
         return await this.writeConfirmed(
             id,
             "risu-set-character-info",
-            (name) => `modify character (${name}) information`,
+            (name) => `modify character (${name}) information${fieldList(given)}`,
             (char) => {
-                const fieldRemap = {
-                    name: "name",
-                    greeting: "firstMessage",
-                    description: "desc",
-                    replaceGlobalNote: "replaceGlobalNote",
-                    alternateGreetings: "alternateGreetings",
-                    backgroundEmbedding: "backgroundHTML",
-                } as const;
-
-                // Every field is checked before any is written: one refused field changes nothing. Only the
-                // map's own keys count (not `constructor`, `toString`, or a parsed `__proto__`).
                 const patch: Record<string, unknown> = {};
+                for (const field of given) {
+                    patch[fieldRemap[field as keyof typeof fieldRemap]] = data[field];
+                }
+
+                const name = typeof patch.name === "string" ? patch.name : char.name;
+                return this.patchCharacter(
+                    char.chaId,
+                    patch,
+                    `Successfully updated character ${name || char.chaId}`,
+                    () => this.host.reads.remember(ownKey(char), data),
+                );
+            },
+            (char) => {
+                // Every field is checked before the question and before any is written: one refused field changes
+                // nothing. Only the map's own keys count (not `constructor`, `toString`, or a parsed `__proto__`).
                 for (const [field, value] of Object.entries(data)) {
                     if (!Object.hasOwn(fieldRemap, field)) {
                         return [
@@ -674,11 +707,10 @@ export class CharacterHandler extends MCPToolHandler {
                             },
                         ];
                     }
-                    patch[fieldRemap[field as keyof typeof fieldRemap]] = value;
                 }
 
-                const name = typeof patch.name === "string" ? patch.name : char.name;
-                return this.patchCharacter(char.chaId, patch, `Successfully updated character ${name || char.chaId}`);
+                const stored = Object.fromEntries(Object.entries(fieldRemap).map(([field, own]) => [field, char[own]]));
+                return this.host.reads.refusal(ownKey(char), stored, given) ?? 0;
             },
         );
     }
@@ -693,10 +725,11 @@ export class CharacterHandler extends MCPToolHandler {
     ): Promise<RPCToolCallContent[]> {
         const tool = "risu-set-character-lorebook";
         const args = { id, name, content, keys, newName, alwaysActive };
+        const given = givenFields(args);
         return await this.writeConfirmed(
             id,
             tool,
-            (charName) => `add/modify character (${charName}) global lorebook (${name})`,
+            (charName) => `add/modify character (${charName}) global lorebook (${name})${fieldList(given)}`,
             (char, entryIndex) => {
                 const lorebook = char.globalLore ?? [];
                 if (entryIndex === -1) {
@@ -715,6 +748,7 @@ export class CharacterHandler extends MCPToolHandler {
                         char.chaId,
                         { globalLore: [...lorebook, newEntry] },
                         `Successfully added lorebook entry "${newName || name}" to character ${char.name || char.chaId}`,
+                        () => this.host.reads.remember(loreKey(char, lorebookName(newEntry)), lorebookRow(newEntry)),
                     );
                 }
 
@@ -737,9 +771,20 @@ export class CharacterHandler extends MCPToolHandler {
                     char.chaId,
                     { globalLore: lorebook.map((other, i) => (i === entryIndex ? entry : other)) },
                     `Successfully updated lorebook entry "${name}" for character ${char.name || char.chaId}`,
+                    () =>
+                        this.host.reads.remember(
+                            loreKey(char, lorebookName(entry)),
+                            lorebookRow(entry),
+                            [...given, "name"],
+                            loreKey(char, name),
+                        ),
                 );
             },
-            (char) => this.argumentError(tool, args) ?? namedEntryIndex(name, char.globalLore, lorebookName),
+            (char) =>
+                this.argumentError(tool, args) ??
+                namedEntryIndex(name, char.globalLore, lorebookName, (entry) =>
+                    this.host.reads.refusal(loreKey(char, name), lorebookRow(entry), given),
+                ),
         );
     }
 
@@ -765,7 +810,10 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully deleted lorebook entry "${name}" from character ${char.name || char.chaId}`,
                 );
             },
-            (char) => namedEntryIndex(name, char.globalLore, lorebookName),
+            (char) =>
+                namedEntryIndex(name, char.globalLore, lorebookName, (entry) =>
+                    this.host.reads.refusal(loreKey(char, name), lorebookRow(entry)),
+                ),
         );
     }
 
@@ -788,16 +836,8 @@ export class CharacterHandler extends MCPToolHandler {
             ];
         }
 
-        const organized = (char.customscript || []).map((script) => {
-            return {
-                comment: scriptName(script),
-                in: script.in,
-                out: script.out,
-                type: script.type,
-                flag: script.flag,
-                ableFlag: script.ableFlag,
-            };
-        });
+        const organized = (char.customscript || []).map(scriptRow);
+        for (const row of organized) this.host.reads.remember(scriptKey(char, row.comment), row);
 
         return [
             {
@@ -819,10 +859,11 @@ export class CharacterHandler extends MCPToolHandler {
     ): Promise<RPCToolCallContent[]> {
         const tool = "risu-set-character-regex-scripts";
         const args = { id, name, newName, in: regexIn, out: regexOut, type, flag, ableFlag };
+        const given = givenFields(args);
         return await this.writeConfirmed(
             id,
             tool,
-            (charName) => `add/modify character (${charName}) regex script (${name})`,
+            (charName) => `add/modify character (${charName}) regex script (${name})${fieldList(given)}`,
             (char, scriptIndex) => {
                 const scripts = char.customscript ?? [];
                 if (scriptIndex === -1) {
@@ -839,6 +880,7 @@ export class CharacterHandler extends MCPToolHandler {
                         char.chaId,
                         { customscript: [...scripts, newScript] },
                         `Successfully added regex script "${newName || name}" to character ${char.name || char.chaId}`,
+                        () => this.host.reads.remember(scriptKey(char, scriptName(newScript)), scriptRow(newScript)),
                     );
                 }
 
@@ -855,9 +897,20 @@ export class CharacterHandler extends MCPToolHandler {
                     char.chaId,
                     { customscript: scripts.map((other, i) => (i === scriptIndex ? script : other)) },
                     `Successfully updated regex script "${name}" for character ${char.name || char.chaId}`,
+                    () =>
+                        this.host.reads.remember(
+                            scriptKey(char, scriptName(script)),
+                            scriptRow(script),
+                            [...given, "comment"],
+                            scriptKey(char, name),
+                        ),
                 );
             },
-            (char) => this.argumentError(tool, args) ?? namedEntryIndex(name, char.customscript, scriptName),
+            (char) =>
+                this.argumentError(tool, args) ??
+                namedEntryIndex(name, char.customscript, scriptName, (script) =>
+                    this.host.reads.refusal(scriptKey(char, name), scriptRow(script), given),
+                ),
         );
     }
 
@@ -883,7 +936,10 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully deleted regex script "${name}" from character ${char.name || char.chaId}`,
                 );
             },
-            (char) => namedEntryIndex(name, char.customscript, scriptName),
+            (char) =>
+                namedEntryIndex(name, char.customscript, scriptName, (script) =>
+                    this.host.reads.refusal(scriptKey(char, name), scriptRow(script)),
+                ),
         );
     }
 
@@ -965,6 +1021,9 @@ export class CharacterHandler extends MCPToolHandler {
             ];
         }
 
+        const lua = luaEffect(char.triggerscript);
+        if (lua) this.host.reads.remember(ownKey(char), { code: lua.code });
+
         const firstTrigger = char.triggerscript?.[0];
         if (firstTrigger?.effect?.[0]?.type === "triggerlua" && firstTrigger.effect[0].code.trim().length > 0) {
             return [
@@ -1000,6 +1059,7 @@ export class CharacterHandler extends MCPToolHandler {
                         char.chaId,
                         { triggerscript: char.triggerscript.map((other, i) => (i === 0 ? trigger : other)) },
                         `Successfully updated Lua script for character ${char.name || char.chaId}`,
+                        () => this.host.reads.remember(ownKey(char), { code }),
                     );
                 }
 
@@ -1010,7 +1070,14 @@ export class CharacterHandler extends MCPToolHandler {
                     },
                 ];
             },
-            () => this.argumentError(tool, { id, code }) ?? 0,
+            (char) => {
+                const lua = luaEffect(char.triggerscript);
+                return (
+                    this.argumentError(tool, { id, code }) ??
+                    (lua && this.host.reads.refusal(ownKey(char), { code: lua.code })) ??
+                    0
+                );
+            },
         );
     }
 
@@ -1019,15 +1086,16 @@ export class CharacterHandler extends MCPToolHandler {
         if (count < 1) count = 1;
         if (offset < 0) offset = 0;
 
-        const characters = this.host
+        const listed = this.host
             .characters()
             .filter((char) => char.type !== "group" && !isValidCharacterTrashTime(char.trashTime))
-            .slice(offset, offset + count)
-            .map((char) => ({
-                id: char.chaId,
-                name: char.name || "Unnamed",
-                type: char.type,
-            }));
+            .slice(offset, offset + count);
+        for (const char of listed) this.host.reads.remember(ownKey(char), { name: char.name });
+        const characters = listed.map((char) => ({
+            id: char.chaId,
+            name: char.name || "Unnamed",
+            type: char.type,
+        }));
 
         return [
             {

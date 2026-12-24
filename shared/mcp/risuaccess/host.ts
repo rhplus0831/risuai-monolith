@@ -2,6 +2,7 @@ import type { character, groupChat, Message } from "../../database.ts";
 import type { RPCToolCallContent, ToolDescriptor } from "../../llm/request.ts";
 import type { RisuModule } from "../../modules.ts";
 import type { DeepReadonly } from "../../readonly.ts";
+import type { ReadMemory } from "./reads.ts";
 
 /** An MCP tool as a client lists it (`inputSchema` is a JSON schema). */
 export type MCPTool = {
@@ -90,6 +91,8 @@ export type RisuAccessHost = {
      * globally after the fields were accepted: both or neither.
      */
     updateModule(id: string, patch: Record<string, unknown>, enabled?: boolean): RisuAccessWrite;
+    /** What the model of the chat this host serves last read; it outlives the host, which is built per call or job. */
+    reads: ReadMemory;
     /** Asks the user whether `tool` may do `action`. */
     confirm(tool: string, action: string): Promise<boolean>;
 };

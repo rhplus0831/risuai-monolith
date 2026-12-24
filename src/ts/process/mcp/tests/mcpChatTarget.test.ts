@@ -16,7 +16,8 @@ import { capturePluginContext } from "src/ts/plugins/apiV3/pluginContext";
 // id names the request chat's character and its history is the request's chat (not the character's
 // selected chat), the same character named explicitly too; another character's history is its
 // selected chat; null names no character for an empty id; a group-owned request keeps the group
-// rejection. The embedding server is faked as in `graphmemHost.test.ts`. The argument contract of
+// rejection; what a chat's model last read is kept for that chat between calls, and a write over a
+// field edited since is refused. The embedding server is faked as in `graphmemHost.test.ts`. The argument contract of
 // the other internal clients (`internal:fs`, `internal:googlesearch`: exactly `(name, args)`) is
 // pinned by `src/ts/plugins/apiV3/mcpContext.test.ts`.
 
@@ -304,6 +305,41 @@ describe("callMCPTool and internal:risuai", () => {
             }
         },
     );
+
+    it("refuses a write over a field edited since this chat's model read it, and lets another chat's write go on", async () => {
+        const { alertStore } = await import("src/ts/stores.svelte");
+        const { createAlertQueue } = await import("src/ts/alertQueue");
+        const { findCharacter, updateCharacter } = await import("src/ts/storage/characterStore.svelte");
+        const queue = createAlertQueue({ type: "none", msg: "" });
+        const open = vi.spyOn(alertStore, "open").mockImplementation((data) => {
+            const dialog = queue.open(data);
+            queue.answerConfirm(true);
+            return dialog;
+        });
+        const call = async (tool: string, args: object, chatRef: { chaId: string; chatId: string } | null) =>
+            text(await mcp.callMCPTool(tool, args, chatRef, capturePluginContext(chatRef)));
+        const write = { id: "", data: { description: "from the model" } };
+        try {
+            updateCharacter("a", { desc: "first" });
+            expect(await call("risu-get-character-info", { id: "" }, A1)).toContain('"description":"first"');
+            updateCharacter("a", { desc: "by hand" });
+            expect(await call("risu-set-character-info", write, A1)).toMatch(/^Error: .*description.*read .*again/i);
+            expect(findCharacter("a")).toMatchObject({ desc: "by hand" });
+            expect(open).not.toHaveBeenCalled();
+
+            // The other chat's model never read the field.
+            expect(await call("risu-set-character-info", write, A2)).toBe("Successfully updated character A");
+            expect(findCharacter("a")).toMatchObject({ desc: "from the model" });
+            expect(open).toHaveBeenCalledOnce();
+
+            // Requests without a chat share one memory.
+            await call("risu-get-character-info", { id: "a" }, null);
+            updateCharacter("a", { desc: "by hand" });
+            expect(await call("risu-set-character-info", { ...write, id: "a" }, null)).toMatch(/^Error: .*again/);
+        } finally {
+            open.mockRestore();
+        }
+    });
 
     it("resolves an empty id to the request chat's character and its history to the request's chat while B is selected", async () => {
         expect(history(await chatHistory("", A1))).toEqual(["A: a1 second", "User: a1 first"]);

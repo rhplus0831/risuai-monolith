@@ -204,10 +204,15 @@ presence see [generation channels](server-generation.md#generation-channels).
   `ModuleHandler` (`shared/mcp/risuaccess/modules.ts`) shows `lowLevelAccess` in `risu-get-module-info`, excludes it
   from the `risu-set-module-info` schema and rejects an own `lowLevelAccess` property before `writeConfirmed`.
 - Nothing before a handler checks a call's arguments. The lorebook, regex and Lua setters check theirs against the
-  tool's own schema before they ask (`argumentError` in `shared/mcp/risuaccess/host.ts`). `risu-set-character-info`
-  checks each field against the tool schema's type: strings, and an array of strings for `alternateGreetings`. One wrong
-  type refuses the whole call with `Error:`. `undefined` passes in that tool because the shared writers remove a field
-  patched with it.
+  tool's own schema before they ask (`argumentError` in `shared/mcp/risuaccess/host.ts`). The info setters check each
+  field before they ask too, for characters strings, and an array of strings for `alternateGreetings`. One wrong type
+  refuses the whole call with `Error:`. `undefined` passes in `risu-set-character-info` because the shared writers
+  remove a field patched with it.
+- A write over a field that was edited after the chat's model last read or wrote it answers an error that tells the
+  model to read it again. `ReadMemory` in `shared/mcp/risuaccess/reads.ts` keeps hashes of those fields per chat, for as
+  long as the tab or the server process runs. The set tools and the lorebook and regex delete tools compare before they
+  ask and again after consent. A field without an earlier read is written as it is. Read tools call `remember` for what
+  they show, and a write does for what it set.
 - GraphMem keys by exact name. `writeMemory` replaces summary and connections (empty if omitted). Reads use the last
   duplicate in the first occurrence's position without changing storage. The next write saves one entry per name.
   `readMemory` returns up to 20 ranked entries per term across connection depths. A limited result sets
@@ -269,8 +274,8 @@ presence see [generation channels](server-generation.md#generation-channels).
 - `googlesearchclient.test.ts` mocks `auxFetch` and `auxSecretSet` for the keyed search and the first-use key prompt.
 - `filesystemclient.test.ts` uses a mock `FileSystemDirectoryHandle` and mocked PDF and raster conversion for
   [filesystem tool](#filesystem-tools) checks, including confirmations, same-entry refusals and subdirectory searches.
-- `shared/mcp/risuaccess/index.test.ts` uses a local host to test read defaults, history limits and duplicate names,
-  including a duplicate added during confirmation.
+- `shared/mcp/risuaccess/index.test.ts` uses a local host to test read defaults, history limits, duplicate names,
+  including a duplicate added during confirmation, and edits made between a model's read and its write.
 - `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real OS
   directory pickers and user-granted folders, PDF rendering, and cancellation while the job channel's dynamic MCP
   registry import is pending.

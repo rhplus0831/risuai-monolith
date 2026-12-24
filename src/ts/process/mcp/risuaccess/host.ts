@@ -10,6 +10,7 @@ import {
 } from "src/ts/storage/characterVersions.svelte";
 import { CHARACTER_FIXED_FIELDS, MutationValidationError } from "src/ts/storage/mutationValidation";
 import type { RisuAccessHost, RisuAccessWrite } from "../../../../../shared/mcp/risuaccess/host.ts";
+import { createChatReads } from "../../../../../shared/mcp/risuaccess/reads.ts";
 import { getCharacter } from "./utils";
 import {
     type ChatRef,
@@ -82,6 +83,8 @@ function written(write: () => boolean): RisuAccessWrite {
         throw error;
     }
 }
+
+const readsOf = createChatReads();
 
 /**
  * The RisuAccess tools' host in the tab (`shared/mcp/risuaccess/host.ts`): the mirror records, the
@@ -161,6 +164,8 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal
             }
             return result;
         },
+        // Calls without a chat share one memory.
+        reads: readsOf(chatRef?.chaId, chatRef?.chatId),
         confirm: (tool, action) => {
             const prompt = language.mcpAccessPrompt.replace("{{tool}}", () => tool).replace("{{action}}", () => action);
             if (!signal) return alertConfirm(prompt);

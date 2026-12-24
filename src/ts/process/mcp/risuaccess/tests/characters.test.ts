@@ -60,7 +60,10 @@ describe("write tools on a character that is not selected", () => {
         expect(writer.confirm).toHaveBeenCalledExactlyOnceWith(
             languageEnglish.mcpAccessPrompt
                 .replace("{{tool}}", "risu-set-character-info")
-                .replace("{{action}}", "modify character (C) information"),
+                .replace(
+                    "{{action}}",
+                    "modify character (C) information: name, greeting, description, replaceGlobalNote, alternateGreetings, backgroundEmbedding",
+                ),
         );
         await sync.flushResources();
         expect(saved()).toMatchObject({
@@ -96,7 +99,7 @@ describe("write tools on a character that is not selected", () => {
         const { tabRisuAccessHostFor } = await import("../host");
         await tabRisuAccessHostFor(null).confirm("tool $& $' $$", "act $& $' $$");
         expect(writer.confirm.mock.calls.map(([message]) => message)).toEqual([
-            `risu-set-character-info wants to "modify character (${name}) information". Allow this?`,
+            `risu-set-character-info wants to "modify character (${name}) information: description". Allow this?`,
             `tool $& $' $$ wants to "act $& $' $$". Allow this?`,
         ]);
     });
@@ -423,7 +426,7 @@ describe("nothing is written", () => {
         expect(await unchanged(() => call("risu-set-character-info", { id: "nope", data: { name: "x" } }))).toBe(
             "Error: Character with ID nope not found.",
         );
-        expect(writer.confirm).toHaveBeenCalledTimes(1);
+        expect(writer.confirm).not.toHaveBeenCalled();
     });
 });
 

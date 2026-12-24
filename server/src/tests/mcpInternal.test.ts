@@ -289,7 +289,7 @@ function setup(options: { attached?: boolean; embeddings?: EmbeddingsService; le
         onClientMessage: () => () => {},
     };
     const state = createJobToolState();
-    const bindings = createLuaBindings({
+    const jobDeps: Parameters<typeof createLuaBindings>[0] & { mcp: object } = {
         job,
         scope,
         store,
@@ -316,7 +316,18 @@ function setup(options: { attached?: boolean; embeddings?: EmbeddingsService; le
             state,
         },
         ...(options.embeddings ? { embeddings: options.embeddings } : {}),
-    });
+    };
+    let bindings = createLuaBindings(jobDeps);
+    /** Ends this job for `tool`: its next call is made by a new one, the next reply in `chatId` of the owner. */
+    const nextJob = (chatId: string) => {
+        const next = { ...context, chatId, chatRevision: store.chatRevision("c", chatId)! };
+        bindings = createLuaBindings({
+            ...jobDeps,
+            job: { ...job, context: next },
+            scope: loadJobScope(store, testKinds, next),
+            mcp: { ...jobDeps.mcp, state: createJobToolState() },
+        });
+    };
     const ctx: HostContext = {
         access: "lowLevel",
         signal: new AbortController().signal,
@@ -361,6 +372,7 @@ function setup(options: { attached?: boolean; embeddings?: EmbeddingsService; le
         controller,
         ctx,
         tool,
+        nextJob,
         text,
         stored,
         storedModules,
@@ -735,7 +747,7 @@ describe("internal:risuai on the server: consent and writes", () => {
                 kind: "alertConfirm",
                 payload: {
                     message:
-                        'risu-set-character-lorebook is trying to "add/modify character (Other) global lorebook (A)". Do you want to allow this?',
+                        'risu-set-character-lorebook is trying to "add/modify character (Other) global lorebook (A): content". Do you want to allow this?',
                 },
             },
         ]);
@@ -753,6 +765,33 @@ describe("internal:risuai on the server: consent and writes", () => {
         expect(s.bindings.fatal()).toBeNull();
     });
 
+    it("refuses a write over a text edited since an earlier reply in the chat read it, and lets another chat's write go on", async () => {
+        const s = setup();
+        const chat = { id: "k2", modelPresetId: "m", promptPresetId: "p", bindedPersona: "u", message: [] };
+        s.store.applyChanges({
+            chats: [{ characterId: "c", chatId: "k2", baseRevision: null, ops: [{ op: "create", chat }] }],
+        });
+        const read = () => s.tool("risu-get-character-lorebook", { id: "o", names: ["A"] });
+        const write = async () =>
+            s.text(await s.tool("risu-set-character-lorebook", { id: "o", name: "A", content: "from the model" }));
+        const edited = [lore("A", "by hand")];
+
+        await read();
+        s.put(RESOURCE_KIND.characters, "o", { ...s.stored("o"), globalLore: edited });
+        s.nextJob("k");
+        expect(await write()).toMatch(/^Error: .*content.*read .*again/i);
+        expect(s.log.questions).toEqual([]);
+        expect(s.stored("o").globalLore).toEqual(edited);
+        await read();
+        expect(await write()).toContain("Successfully");
+
+        // The other chat's model never read the entry.
+        s.put(RESOURCE_KIND.characters, "o", { ...s.stored("o"), globalLore: edited });
+        s.nextJob("k2");
+        expect(await write()).toContain("Successfully");
+        expect(s.stored("o").globalLore).toEqual([lore("A", "from the model")]);
+    });
+
     it("shows replacement patterns in a character's name as written in the question", async () => {
         const s = setup();
         const name = "Cash $& $' $$ $1";
@@ -762,7 +801,7 @@ describe("internal:risuai on the server: consent and writes", () => {
             {
                 kind: "alertConfirm",
                 payload: {
-                    message: `risu-set-character-info is trying to "modify character (${name}) information". Do you want to allow this?`,
+                    message: `risu-set-character-info is trying to "modify character (${name}) information: description". Do you want to allow this?`,
                 },
             },
         ]);

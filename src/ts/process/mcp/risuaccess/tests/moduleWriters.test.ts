@@ -70,7 +70,10 @@ describe("write tools", () => {
         expect(writer.confirm).toHaveBeenCalledExactlyOnceWith(
             languageEnglish.mcpAccessPrompt
                 .replace("{{tool}}", "risu-set-module-info")
-                .replace("{{action}}", "modify module (Mod) information"),
+                .replace(
+                    "{{action}}",
+                    "modify module (Mod) information: name, description, backgroundEmbedding, customModuleToggle, enabled",
+                ),
         );
         await sync.flushResources();
         expect(savedModule()).toMatchObject({

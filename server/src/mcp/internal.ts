@@ -11,6 +11,7 @@ import { callGraphMemTool, GRAPHMEM_TOOLS } from "../../../shared/mcp/graphmem.t
 import { onlyCharacterNamed } from "../../../shared/mcp/risuaccess/entries.ts";
 import type { MCPTool, RisuAccessHost, RisuAccessWrite } from "../../../shared/mcp/risuaccess/host.ts";
 import { createRisuAccess } from "../../../shared/mcp/risuaccess/index.ts";
+import { createChatReads, ReadMemory } from "../../../shared/mcp/risuaccess/reads.ts";
 import type { RisuModule } from "../../../shared/modules.ts";
 import { CHARACTER_FIXED_FIELDS, detachPatch, MutationValidationError } from "../../../shared/mutationValidation.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
@@ -98,6 +99,9 @@ function entryPatch(entries: readonly (readonly [string, unknown])[]) {
     };
 }
 
+/** What the model of each chat last read through `internal:risuai`: a later job of the chat may do the write. */
+const chatReads = new WeakMap<ResourceStore, ReturnType<typeof createChatReads>>();
+
 /**
  * The internal MCPs that run on the server for a job: `internal:aiaccess`, `internal:risuai`, and
  * `internal:graphmem`. The tools and their logic are the tab's (`shared/mcp/`); what differs is the
@@ -133,6 +137,8 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
     const charactersKind = kindOf(RESOURCE_KIND.characters);
     const modulesKind = kindOf(RESOURCE_KIND.modules);
     const enabledKind = kindOf(RESOURCE_KIND.enabledModules);
+    const readsOf = chatReads.get(store) ?? createChatReads();
+    chatReads.set(store, readsOf);
 
     /** A failure that is the job's (latched, or its end) is raised again; anything else is the tool's own. */
     const fatal = (ctx: HostContext) => () => {
@@ -366,6 +372,7 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
                 { kind: RESOURCE_KIND.enabledModules, id: SINGLETON_RESOURCE_ID },
             ]);
         },
+        reads: readsOf(scope.characterId, scope.chatId),
         confirm: async (tool, action) => {
             const answer = await services.ask(
                 {
@@ -395,6 +402,7 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
             enabledModules: () => [],
             findModule: () => undefined,
             updateModule: () => ({ ok: false, notFound: true }),
+            reads: new ReadMemory(),
             confirm: async () => false,
         }).tools(),
     );
