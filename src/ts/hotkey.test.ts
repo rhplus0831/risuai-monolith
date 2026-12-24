@@ -295,6 +295,37 @@ describe("the stored hotkeys and their ui toggle", () => {
     });
 });
 
+describe("a shortcut that is held down", () => {
+    it.each([
+        ["remove", "d"],
+        ["reroll", "r"],
+        ["send", "Enter"],
+    ])("runs %s once and keeps every repeat from the browser", (action, key) => {
+        // A click takes its row away, as a removal without a question does: the next click hits the next row.
+        const rows = ["newest", "middle", "oldest"].map((text) => {
+            const row = document.createElement("div");
+            const button = document.createElement("button");
+            button.className = `button-icon-${action}`;
+            button.addEventListener("click", () => row.remove());
+            row.append(text, button);
+            document.body.append(row);
+            return row;
+        });
+        try {
+            const strokes = [false, true, true].map((repeat) => {
+                const stroke = { key, ctrlKey: true, altKey: true, repeat, bubbles: true, cancelable: true };
+                const event = new KeyboardEvent("keydown", stroke);
+                document.dispatchEvent(event);
+                return event.defaultPrevented;
+            });
+            expect(rows.filter((row) => row.isConnected).map((row) => row.textContent)).toEqual(["middle", "oldest"]);
+            expect(strokes).toEqual([true, true, true]);
+        } finally {
+            for (const row of rows) row.remove();
+        }
+    });
+});
+
 describe("hotkeys hidden from settings", () => {
     // The panel is gone, but Ctrl+Q stays a built-in hotkey: the dispatch still matches the stored
     // `quickSettings` entry, keeps the key from the browser, and only says where the panel's parts went.
@@ -338,8 +369,10 @@ describe("Home and previous/next character hotkeys", () => {
     // `prevChar` (Ctrl+[) and `nextChar` (Ctrl+]) step through a copy of the character list sorted by
     // name and select by `chaId`. Their bounds: previous does nothing from the first
     // character or from home, next does nothing from the last and selects the first from home.
-    const pressChar = (key: "[" | "]") =>
-        document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }));
+    const pressChar = (key: "[" | "]", repeat = false) =>
+        document.dispatchEvent(
+            new KeyboardEvent("keydown", { key, ctrlKey: true, repeat, bubbles: true, cancelable: true }),
+        );
     const character = (chaId: string, name: string) => ({ chaId, name, type: "character", chats: [], chatPage: 0 });
 
     beforeEach(() => {
@@ -386,6 +419,16 @@ describe("Home and previous/next character hotkeys", () => {
         expect(selection.characterId).toBe("c");
         // The list itself is not sorted (the plugin index APIs address its positions).
         expect(characterList().map((entry) => entry.chaId)).toEqual(["c", "a", "b"]);
+    });
+
+    it("keeps stepping while the shortcut is held", () => {
+        pressChar("]");
+        pressChar("]", true);
+        pressChar("]", true);
+        expect(selection.characterId).toBe("c");
+        pressChar("[");
+        pressChar("[", true);
+        expect(selection.characterId).toBe("a");
     });
 
     it("previous steps back by name, does nothing from the first, and does nothing from home", () => {

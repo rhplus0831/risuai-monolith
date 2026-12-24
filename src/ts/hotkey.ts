@@ -68,7 +68,8 @@ import { hostMode } from "./network/remoteHost";
  * - otherwise on Escape answers the shown dialog (when the key gate accepts the stroke), then, with no dialog and no
  *   binding layer left, closes settings, else the grid. A handled Escape always stops at its owning layer,
  *   but that stroke never closes the grid;
- * - never fires a plain-key hotkey in a text field.
+ * - never fires a plain-key hotkey in a text field;
+ * - runs the actions of `onePerPress` once while their shortcut is held, and still keeps the browser's default off.
  */
 export function initHotkey() {
     // Every stroke of Enter and Escape, seen before any element can stop it: a dialog takes a key only
@@ -244,6 +245,10 @@ export function initHotkey() {
             }
             if (!checkedModal && editorNavigationBlocked()) return;
             checkedModal = true;
+            if (ev.repeat && onePerPress.has(hotkey.action)) {
+                hotkeyRan = true;
+                break;
+            }
             switch (hotkey.action) {
                 case "reroll": {
                     clickQuery(".button-icon-reroll");
@@ -495,6 +500,9 @@ function sortedByName(): { name: string; chaId: string }[] {
         .map((v) => ({ name: v.name, chaId: v.chaId }))
         .sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/** The keyboard repeats a held shortcut, and each repeat of these would act on one more message. */
+const onePerPress = new Set(["remove", "reroll", "send"]);
 
 /**
  * The hotkeys the key handler matches: `scrollToActiveChar` only while its feature is on. The stored
