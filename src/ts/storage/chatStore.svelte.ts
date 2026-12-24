@@ -31,11 +31,13 @@ import type {
 } from "../../../shared/chats.ts";
 import {
     CHAT_META_FORBIDDEN_KEYS,
+    CHAT_META_LIST_KEYS,
     CHAT_META_MERGE_KEYS,
     formatChatMessagePreview,
     loreContentName,
     loreEntryId,
     loreEntryNames,
+    patchIdList,
     type LoreListField,
 } from "../../../shared/chats.ts";
 import { chatMetaError, loreOverridesError } from "../../../shared/chatValidation.ts";
@@ -2215,6 +2217,7 @@ function touchedFields(op: ChatOp): string[] {
             ...Object.keys(op.set ?? {}),
             ...(op.unset ?? []),
             ...(op.op === "meta" ? [...Object.keys(op.merge ?? {}), ...Object.keys(op.mergeUnset ?? {})] : []),
+            ...(op.op === "meta" ? Object.keys({ ...op.listAdd, ...op.listRemove }) : []),
         ];
     }
     return [];
@@ -2400,8 +2403,8 @@ function coalesce(last: ChatOp, next: ChatOp): boolean {
         last.message = message as unknown as Message;
         return true;
     }
-    // Entry removals (`mergeUnset`) are not folded: each such op is sent as it was queued. Nor are
-    // entries merged into a field an earlier op sets to something that is not a map: the server
+    // Entry removals (`mergeUnset`) and list ids are not folded: each such op is sent as it was queued.
+    // Nor are entries merged into a field an earlier op sets to something that is not a map: the server
     // replaces that value with the entries, a fold would spread it into them.
     if (
         last.op === "meta" &&
@@ -2410,6 +2413,7 @@ function coalesce(last: ChatOp, next: ChatOp): boolean {
         next.ifOocUnanswered === undefined &&
         !last.mergeUnset &&
         !next.mergeUnset &&
+        [last, next].every((op) => !op.listAdd && !op.listRemove) &&
         Object.keys(next.merge ?? {}).every(
             (key) => !Object.hasOwn(last.set ?? {}, key) || isPlainRecord(last.set![key]),
         )
@@ -5600,6 +5604,46 @@ export function mergeChatMeta(
     enqueueLocalEdit(ref, op, before);
 }
 
+/**
+ * Adds ids to, and removes ids from, a chat list field named by `CHAT_META_LIST_KEYS`. The server
+ * does the same to the list as stored (`patchIdList`), so the ids this call does not name stay as
+ * another device left them, where a `meta` set would replace the list.
+ */
+export function patchChatList(ref: ChatRef, key: string, added: readonly string[], removed: readonly string[] = []) {
+    if (!CHAT_META_LIST_KEYS.includes(key)) {
+        throw new Error(`patchChatList cannot change ${key}`);
+    }
+    if (added.length === 0 && removed.length === 0) {
+        return;
+    }
+    const chat = requireChat(ref) as unknown as Record<string, unknown>;
+    planChatRefusalRelease(ref);
+    const before = fieldsBefore(chat, [key]);
+    const list = patchIdList(chat[key], added, removed);
+    if (list !== undefined) {
+        chat[key] = list;
+        changed(keyOf(ref.chaId, ref.chatId));
+    }
+    const op: Extract<ChatOp, { op: "meta" }> = { op: "meta" };
+    if (added.length > 0) {
+        op.listAdd = { [key]: [...added] };
+    }
+    if (removed.length > 0) {
+        op.listRemove = { [key]: [...removed] };
+    }
+    enqueueLocalEdit(ref, op, before);
+}
+
+/** How a result changed a list of ids, or null when ids cannot say it: a new order, or a value that is no such list. */
+function changedListIds(before: unknown, after: unknown): { added: string[]; removed: string[] } | null {
+    const isIds = (list: unknown): list is string[] =>
+        Array.isArray(list) && list.every((id) => typeof id === "string");
+    if (!isIds(before) || !isIds(after)) return null;
+    const added = after.filter((id) => !before.includes(id));
+    const removed = before.filter((id) => !after.includes(id));
+    return isEqual(patchIdList(before, added, removed), after) ? { added, removed } : null;
+}
+
 /** Reject a partial window. The caller handles a missing chat. */
 function assertCompleteChat(ref: ChatRef) {
     const chat = heldChat(ref);
@@ -5695,8 +5739,9 @@ export type ChatResult = { applied: boolean; conflicts: string[] };
  * (`baseline`), onto the chat as it is now: messages the hook removed are removed, added ones are
  * inserted after their predecessor, changed message fields are sent as a field patch of the current
  * message (`patchMessage`), changed chat fields are set or removed, a changed map field
- * (`CHAT_META_MERGE_KEYS`) entry by entry (`mergeChatMeta`). A map the hook dropped is treated as an
- * emptied map: its baseline entries are removed, while entries others added meanwhile are kept.
+ * (`CHAT_META_MERGE_KEYS`) entry by entry (`mergeChatMeta`), a changed id list (`CHAT_META_LIST_KEYS`)
+ * id by id (`patchChatList`) unless it was reordered. A map or list the hook dropped is treated as an
+ * emptied one: its baseline entries are removed, while entries others added meanwhile are kept.
  * Changes made meanwhile by others are kept. When the hook reordered surviving messages, the whole
  * chat is replaced, but only if it has not changed since the baseline and no generation runs in it
  * (otherwise the order change is dropped with a warning). The locks and the message patches are
@@ -5861,6 +5906,7 @@ export function applyChatResult(
     const set: Record<string, unknown> = {};
     const unset: string[] = [];
     const merges: { key: string; entries: Record<string, unknown>; removals: string[] }[] = [];
+    const lists: { key: string; added: string[]; removed: string[] }[] = [];
     const baseFields = baseline.chat as unknown as Record<string, unknown>;
     const nextFields = next as unknown as Record<string, unknown>;
     for (const key of new Set([...Object.keys(baseFields), ...Object.keys(nextFields)])) {
@@ -5909,7 +5955,10 @@ export function applyChatResult(
             conflict(key);
             continue;
         }
-        if (Object.hasOwn(nextFields, key) && after !== undefined) {
+        const ids = CHAT_META_LIST_KEYS.includes(key) ? changedListIds(before ?? [], after ?? []) : null;
+        if (ids) {
+            lists.push({ key, ...ids });
+        } else if (Object.hasOwn(nextFields, key) && after !== undefined) {
             set[key] = after;
         } else if (key === "loreOverrides") {
             // Removes the switches held here one by one: an unset would drop those saved elsewhere too.
@@ -5962,6 +6011,9 @@ export function applyChatResult(
     }
     for (const { key, entries, removals } of merges) {
         mergeChatMeta(ref, key, entries, removals);
+    }
+    for (const { key, added, removed } of lists) {
+        patchChatList(ref, key, added, removed);
     }
     if (refusedProjection) noticeRefusedProjection(refusedProjection);
     return { applied: true, conflicts };

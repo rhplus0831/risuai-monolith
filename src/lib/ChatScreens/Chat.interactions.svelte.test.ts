@@ -2,7 +2,7 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import type { MemoryReceipt } from "../../../shared/structuredMemory.ts";
 import type { TransformRequest, TransformResponse } from "../../../shared/transform.ts";
@@ -38,6 +38,7 @@ import { chatCheckpointsDialog } from "src/ts/checkpoints/chatCheckpoints.svelte
 import { cancelMessageJump, pendingMessageJump } from "src/ts/messageSearch.svelte";
 import { runServerButton, runServerJob, runServerManualTrigger } from "src/ts/process/serverCommands";
 import { characterList, updateCharacter } from "src/ts/storage/characterStore.svelte";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import {
     appendMessage,
     createChat,
@@ -54,7 +55,9 @@ import {
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { memoPanelOpen } from "src/ts/screenVisibility";
+import { createChatSaveCycle } from "src/ts/storage/tests/chatStoreSave";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import {
     bookmarkListOpen,
     chatBindingDialog,
@@ -172,6 +175,22 @@ function renderBookmarks() {
     mounted.push(mount(BookmarkList, { target: element }));
     flushSync();
     return element;
+}
+
+/** The server's display answer for each row of a chat it holds: the text as sent. */
+function answerTransforms() {
+    vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
+        expect(path).toBe("/api/transform");
+        const body = JSON.parse(init!.body as string) as TransformRequest;
+        const results: TransformResponse["results"] = [];
+        const same: TransformResponse["same"] = [];
+        for (const { id, knownKey, source } of body.targets) {
+            // A cached message can send only its digest. Confirm the existing text in that case.
+            if (source === undefined) same.push({ id, key: knownKey! });
+            else results.push({ id, ok: true, text: source, emotions: [], key: id, cached: false });
+        }
+        return Response.json({ results, same });
+    });
 }
 
 function click(element: Element, selector: string) {
@@ -1056,6 +1075,56 @@ describe("display transform recovery", () => {
 });
 
 describe("bookmark list interactions", () => {
+    beforeAll(() => StoreBackedServer.preload());
+
+    it.each([
+        { action: "adding", held: ["old"], elsewhere: ["old", "new"], expected: ["old", "new", "message"] },
+        { action: "removing", held: ["message", "old"], elsewhere: ["message", "new"], expected: ["new"] },
+    ])("keeps the bookmarks and names another tab changed when $action one", async (row) => {
+        settings.ui.enableBookmark = true;
+        const server = await StoreBackedServer.create();
+        onTestFinished(() => server.close());
+        const names = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, `Name of ${id}`]));
+        for (const { chaId, chatId } of [ref, otherRef]) {
+            const chat = JSON.parse(JSON.stringify(findChat({ chaId, chatId })));
+            Object.assign(chat, { bookmarks: row.held, bookmarkNames: names(row.held) });
+            // The other tests of this file leave unsaved work behind.
+            chatStore.forgetCharacter(chaId);
+            server.set("characters", chaId, { chaId, name: chaId });
+            server.chatBatch([{ characterId: chaId, chatId, baseRevision: null, ops: [{ op: "create", chat }] }]);
+        }
+        const read = server.store.readKinds([], { chats: true });
+        seedChats(read.chats!, read.chatOrders!);
+        chatStore.assembleChats(characterList(), read.chats!, read.chatOrders!);
+        const stored = () => server.chat(ref.chaId, ref.chatId)!;
+        // Another tab changes the list. This one has not received it.
+        server.chatBatch([
+            {
+                characterId: ref.chaId,
+                chatId: ref.chatId,
+                baseRevision: stored().revision,
+                ops: [{ op: "meta", set: { bookmarks: row.elsewhere, bookmarkNames: names(row.elsewhere) } }],
+            },
+        ]);
+
+        if (row.action === "adding") vi.mocked(alertInput).mockResolvedValueOnce("Name of message");
+        else vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        answerTransforms();
+        const { element } = renderChat();
+        await settle(16);
+        click(element, ".button-icon-menu");
+        await settle();
+        const menu = target();
+        mounted.push(mount(PopupList, { target: menu }));
+        await settle();
+        click(menu, ".button-icon-bookmark");
+        await settle(1);
+        const { take, applyAndAck } = createChatSaveCycle(chatStore, server.store);
+        applyAndAck(take());
+        expect(stored().data.bookmarks).toEqual(row.expected);
+        expect(stored().data.bookmarkNames).toEqual(names(row.expected));
+    });
+
     it.each([
         { action: "another bookmark is added", removed: false },
         { action: "the target message is removed", removed: true },
@@ -1292,18 +1361,7 @@ describe("actions from a historical message window", () => {
     beforeEach(() => {
         vi.mocked(alertSelect).mockReset();
         vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(0);
-        vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
-            expect(path).toBe("/api/transform");
-            const body = JSON.parse(init!.body as string) as TransformRequest;
-            const results: TransformResponse["results"] = [];
-            const same: TransformResponse["same"] = [];
-            for (const { id, knownKey, source } of body.targets) {
-                // A cached message can send only its digest. Confirm the existing text in that case.
-                if (source === undefined) same.push({ id, key: knownKey! });
-                else results.push({ id, ok: true, text: source, emotions: [], key: id, cached: false });
-            }
-            return Response.json({ results, same });
-        });
+        answerTransforms();
     });
 
     async function windowedChat(bookmarks: string[] = [], startIndex = 1, limit = 1) {

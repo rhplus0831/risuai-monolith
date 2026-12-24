@@ -174,6 +174,7 @@
         isStreamingMessage,
         loadChatWindow,
         mergeChatMeta,
+        patchChatList,
         patchMessage,
         pinChat,
         removeMessages,
@@ -1992,14 +1993,10 @@
             chat = findChat(target.ref);
             if (!isActiveChat(target.ref) || !chat?.bookmarks?.includes(bookmarkedId)) return;
         }
-        const currentBookmarks = chat.bookmarks ?? [];
-        const bookmarkIndex = currentBookmarks.indexOf(bookmarkedId);
-        if (bookmarkIndex >= 0) {
-            const bookmarks = [...currentBookmarks];
-            const bookmarkNames = { ...(chat.bookmarkNames ?? {}) };
-            bookmarks.splice(bookmarkIndex, 1);
-            delete bookmarkNames[bookmarkedId];
-            setChatMeta(target.ref, { bookmarks, bookmarkNames });
+        if (chat.bookmarks?.includes(bookmarkedId)) {
+            // Only this bookmark and its name are sent, so those another tab changed meanwhile stay.
+            patchChatList(target.ref, "bookmarks", [], [bookmarkedId]);
+            mergeChatMeta(target.ref, "bookmarkNames", {}, [bookmarkedId]);
             return;
         }
 
@@ -2065,9 +2062,7 @@
                 }
                 bookmarkName = msgSender + "| " + defaultName;
             }
-            if (!live.bookmarks?.includes(bookmarkedId)) {
-                setChatMeta(target.ref, { bookmarks: [...(live.bookmarks ?? []), bookmarkedId] });
-            }
+            patchChatList(target.ref, "bookmarks", [bookmarkedId]);
             mergeChatMeta(target.ref, "bookmarkNames", { [bookmarkedId]: bookmarkName });
         } finally {
             release();

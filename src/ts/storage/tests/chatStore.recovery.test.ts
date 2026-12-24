@@ -1,6 +1,7 @@
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
+import { CHAT_META_LIST_KEYS } from "../../../../shared/chats.ts";
 import type { ChatLoreOverride } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
@@ -837,6 +838,41 @@ describe("applyChatResult", () => {
         expect(commit().work.groups).toEqual([]);
         expect(saved().scriptstate).toEqual({ $f: "6" });
     });
+
+    it.each(CHAT_META_LIST_KEYS)(
+        "sends the ids a result adds to or drops from %s, so those another device changed stay, and a new order whole",
+        async (key) => {
+            const { server, chat, ref, commit } = await boot();
+            const hold = (list: string[]) => {
+                chat.setChatMeta(ref, { [key]: list });
+                commit();
+            };
+            const elsewhere = (list: string[]) =>
+                server.chatBatch([
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: server.chat("c", "k")!.revision,
+                        ops: [{ op: "meta", set: { [key]: list } }],
+                    },
+                ]);
+            const saveResult = (list?: string[]) => {
+                const baseline = chat.captureChatBaseline(ref);
+                chat.applyChatResult(baseline, { ...clone(baseline.chat), [key]: list });
+                commit();
+                return (server.chat("c", "k")!.data as any)[key];
+            };
+            hold(["a", "b"]);
+            elsewhere(["b", "pc"]);
+            expect(saveResult(["b", "c"])).toEqual(["b", "pc", "c"]);
+            // A list the hook dropped is an emptied one, as with a map.
+            hold(["a", "b"]);
+            elsewhere(["a", "b", "pc"]);
+            expect(saveResult()).toEqual(["pc"]);
+            hold(["a", "b"]);
+            expect(saveResult(["b", "a"])).toEqual(["b", "a"]);
+        },
+    );
 });
 
 describe("unload work (pagehide)", () => {

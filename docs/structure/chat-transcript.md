@@ -117,7 +117,7 @@
 - While the held window lacks the newest rows (`chatWindow(...).hasNewer`), `Chats` gives no row the reroll controls
   (`rerollRowId`), since the tail is not loaded.
 - Adding a bookmark pins the target chat across the name prompt. Before writing, `Chat.svelte` rechecks the chat owner
-  and message, appends to the live bookmark list if needed, and merges the name by message ID.
+  and message. It sends only the message ID it adds or removes (`patchChatList`) and merges the name by that ID.
 
 ### Editor viewport
 

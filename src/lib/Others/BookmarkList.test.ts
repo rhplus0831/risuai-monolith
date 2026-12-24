@@ -164,6 +164,33 @@ it("keeps a named bookmark until its removal is confirmed", async () => {
     expect(chatStore.findChat(ref)).toMatchObject({ bookmarks: ["m0", "m1"], bookmarkNames: names });
 });
 
+it.each([
+    { change: "added", bookmarks: ["m0", "m1", "m2"], names: { m2: "Tower" }, removed: [], left: ["m1", "m2"] },
+    { change: "removed", bookmarks: ["m0"], names: {}, removed: ["m1"], left: [] },
+])("keeps the bookmark another tab $change when removing a different one", async (row) => {
+    // A page that still runs older code sends its whole list.
+    server.chatBatch([
+        {
+            characterId: "c",
+            chatId: "k",
+            baseRevision: stored().revision,
+            ops: [
+                { op: "append", messages: [{ role: "user", data: "third", chatId: "m2" }], anchor: { end: true } },
+                {
+                    op: "meta",
+                    set: { bookmarks: row.bookmarks },
+                    merge: { bookmarkNames: row.names },
+                    mergeUnset: { bookmarkNames: row.removed },
+                },
+            ],
+        },
+    ]);
+    await askRemoval()(true);
+    save();
+    expect(stored().data.bookmarks).toEqual(row.left);
+    expect(Object.keys(stored().data.bookmarkNames!)).toEqual(row.left);
+});
+
 it("removes a bookmark without a name at once", () => {
     chatStore.mergeChatMeta(ref, "bookmarkNames", {}, ["m0"]);
     button("trash").click();

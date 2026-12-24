@@ -165,8 +165,8 @@ Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and
 ## Recipes
 
 - Add a field to `Chat` and check `ChatMeta`. Decide its validation in `chatMetaError` and align write defaults in
-  `normalizeChatMeta` and `SERVER_META_DEFAULTS`. For maps check `CHAT_META_MERGE_KEYS` and
-  [map merges](chat-store.md#map-merges).
+  `normalizeChatMeta` and `SERVER_META_DEFAULTS`. For maps check `CHAT_META_MERGE_KEYS`, for id lists
+  `CHAT_META_LIST_KEYS` ([map merges](chat-store.md#map-merges)).
 - Classify it in `CHECKPOINT_CHAT_FIELDS` and `SETTINGS_COPY_CHAT_FIELDS`. Check
   [creation](#creating-and-restoring-chats), [plugins](plugin-data-access.md) and
   [upstream interchange](backup-sync-hub.md#recipes).

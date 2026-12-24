@@ -34,6 +34,20 @@ export const CHAT_META_MERGE_KEYS = [
     "memos",
 ];
 
+/** The chat fields that are lists of ids: a `meta` op adds and removes single ids (`listAdd`, `listRemove`). */
+export const CHAT_META_LIST_KEYS = ["bookmarks"];
+
+/**
+ * A list field without the removed ids and with the added ones it lacks at its end. An id in both ends up in
+ * the list. A value that is not a list is an empty one for an addition, and stays as it is for removals alone.
+ */
+export function patchIdList(stored: unknown, added: readonly string[] = [], removed: readonly string[] = []): unknown {
+    if (!Array.isArray(stored) && added.length === 0) return stored;
+    const list: unknown[] = Array.isArray(stored) ? stored : [];
+    const kept = list.filter((id) => added.includes(id as string) || !removed.includes(id as string));
+    return [...kept, ...new Set(added.filter((id) => !kept.includes(id)))];
+}
+
 /** The largest remembered tool call (`toolCalls[id]`), as serialized JSON, in UTF-8 bytes. */
 export const MAX_TOOL_CALL_RECORD_BYTES = 1024 * 1024;
 
@@ -120,7 +134,9 @@ export type ChatOp =
      * its other entries as stored, so two writers adding different entries do not replace each
      * other's. `mergeUnset` removes entries from such a field as stored, before `merge` adds its
      * entries (an id in both ends up added); removals alone leave a field that is not a map as it is.
-     * A field named by `merge` or `mergeUnset` may not also be in `set` or `unset`.
+     * `listAdd` and `listRemove` do the same for the ids of a field that is a list
+     * (`CHAT_META_LIST_KEYS`, `patchIdList`), so two devices that each change one do not undo each other.
+     * A field named by one of the four may not also be in `set` or `unset`.
      */
     | {
           op: "meta";
@@ -128,6 +144,8 @@ export type ChatOp =
           unset?: string[];
           merge?: Record<string, Record<string, unknown>>;
           mergeUnset?: Record<string, string[]>;
+          listAdd?: Record<string, string[]>;
+          listRemove?: Record<string, string[]>;
           /** Apply this single OOC answer merge only to an existing, unanswered exchange. */
           ifOocUnanswered?: string;
           /** Remove only the folder assignment the caller observed. */

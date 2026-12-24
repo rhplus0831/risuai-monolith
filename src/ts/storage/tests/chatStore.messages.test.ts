@@ -498,6 +498,31 @@ describe("field patches and entry removals", () => {
         commit();
         expect(JSON.stringify(scriptstate(server))).toBe(JSON.stringify(held));
     });
+
+    it("patchChatList sends the ids it adds and removes, and never folds them into another change of the list", async () => {
+        const { server, chat, ref, take, commit } = await boot();
+        const held = () => chat.findChat(ref)!.bookmarks;
+        const stored = () => server.chat("c", "k")!.data.bookmarks;
+        chat.patchChatList(ref, "bookmarks", [], ["none"]);
+        expect(chat.findChat(ref)).not.toHaveProperty("bookmarks");
+        chat.patchChatList(ref, "bookmarks", ["a"]);
+        chat.patchChatList(ref, "bookmarks", ["b"], ["a"]);
+        expect(held()).toEqual(["b"]);
+        chat.setChatMeta(ref, { bookmarks: ["b", "c"] });
+        chat.patchChatList(ref, "bookmarks", ["d", "b"]);
+        expect(held()).toEqual(["b", "c", "d"]);
+        expect(commit().work.groups[0].ops).toEqual([
+            { op: "meta", listRemove: { bookmarks: ["none"] } },
+            { op: "meta", listAdd: { bookmarks: ["a"] } },
+            { op: "meta", listAdd: { bookmarks: ["b"] }, listRemove: { bookmarks: ["a"] } },
+            { op: "meta", set: { bookmarks: ["b", "c"] }, unset: [] },
+            { op: "meta", listAdd: { bookmarks: ["d", "b"] } },
+        ]);
+        expect(stored()).toEqual(held());
+        chat.patchChatList(ref, "bookmarks", []);
+        expect(() => chat.patchChatList(ref, "suggestMessages", ["a"])).toThrow(/cannot change suggestMessages/);
+        expect(take().groups).toEqual([]);
+    });
 });
 
 describe("message translations", () => {

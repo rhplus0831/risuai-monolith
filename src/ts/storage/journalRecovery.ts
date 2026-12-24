@@ -3,7 +3,13 @@ import { v4 as uuidv4 } from "uuid";
 import { chatMemoryAlgorithm, type ChatMemoryInput } from "../../../shared/chatMemory.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import type { ChatOp } from "../../../shared/chats.ts";
-import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS, loreEntryNames } from "../../../shared/chats.ts";
+import {
+    CHAT_META_FORBIDDEN_KEYS,
+    CHAT_META_LIST_KEYS,
+    CHAT_META_MERGE_KEYS,
+    loreEntryNames,
+    patchIdList,
+} from "../../../shared/chats.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isMessageTranslation, dropInvalidTranslation } from "../../../shared/translation/messageTranslation.ts";
@@ -49,6 +55,7 @@ import {
     memberIds,
     mergeChatMeta,
     messagePositionOf,
+    patchChatList,
     patchMessage,
     pinChat,
     removeMessagesUnasked,
@@ -347,6 +354,14 @@ function validRecoveryOp(value: unknown, chatId: string): value is ChatOp {
                 ) &&
                 Object.entries(mergeUnset).every(
                     ([key, keys]) => CHAT_META_MERGE_KEYS.includes(key) && !fields.includes(key) && strings(keys),
+                ) &&
+                [value.listAdd ?? {}, value.listRemove ?? {}].every(
+                    (lists) =>
+                        isPlainObject(lists) &&
+                        Object.entries(lists).every(
+                            ([key, keys]) =>
+                                CHAT_META_LIST_KEYS.includes(key) && !fields.includes(key) && strings(keys),
+                        ),
                 )
             );
         }
@@ -467,6 +482,7 @@ export function decideChatOpsRecovery(
                     ...Object.keys(op.set ?? {}),
                     ...(op.unset ?? []),
                     ...(op.op === "meta" ? [...Object.keys(op.merge ?? {}), ...Object.keys(op.mergeUnset ?? {})] : []),
+                    ...(op.op === "meta" ? Object.keys({ ...op.listAdd, ...op.listRemove }) : []),
                 ]),
             ];
             if (fields.length === 0 || Object.keys(before.value).some((key) => !fields.includes(key))) return "draft";
@@ -497,6 +513,11 @@ export function decideChatOpsRecovery(
                     const map = isPlainObject(prior) ? copyJson(prior) : {};
                     for (const name of op.mergeUnset?.[key] ?? []) delete map[name];
                     record[key] = { ...map, ...copyJson(op.merge?.[key] ?? {}) };
+                }
+                for (const key of Object.keys({ ...op.listAdd, ...op.listRemove })) {
+                    const list = patchIdList(before.value[key], op.listAdd?.[key], op.listRemove?.[key]);
+                    if (list === undefined) delete record[key];
+                    else record[key] = list;
                 }
             } else writeMessage(op.id, updated as Message);
             touch(id, fields);
@@ -1074,6 +1095,8 @@ function applyChatOps(
                     op.ifOocUnanswered,
                     "recovery",
                 );
+            for (const field of Object.keys({ ...op.listAdd, ...op.listRemove }))
+                patchChatList(ref, field, op.listAdd?.[field] ?? [], op.listRemove?.[field] ?? []);
         } else {
             const id = op.op === "setMessage" ? op.message.chatId : op.id;
             if (!id || !present.has(id)) {
@@ -1260,7 +1283,9 @@ function onlyHypaV3Data(ops: ChatOp[]): boolean {
             (op.op === "meta" &&
                 [...Object.keys(op.set ?? {}), ...(op.unset ?? [])].every((key) => key === "hypaV3Data") &&
                 Object.keys(op.merge ?? {}).length === 0 &&
-                Object.keys(op.mergeUnset ?? {}).length === 0),
+                Object.keys(op.mergeUnset ?? {}).length === 0 &&
+                !op.listAdd &&
+                !op.listRemove),
     );
 }
 

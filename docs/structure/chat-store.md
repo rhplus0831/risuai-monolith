@@ -99,6 +99,9 @@
 
 - Use `mergeChatMeta` for entries in `CHAT_META_MERGE_KEYS`. `applyChatResult` also emits merges, as do `setChatVar` and
   `setChatVarOf` for `scriptstate`. The server validates `toolCalls` and `oocLog` without evicting entries.
+- Use `patchChatList` for single ids of a list in `CHAT_META_LIST_KEYS`. The server applies `listAdd` and `listRemove`
+  to the stored list (`patchIdList`), so a tab that is behind keeps ids changed elsewhere. `applyChatResult` sends ids
+  too, unless the result reordered the list.
 - `src/ts/ooc/oocSession.svelte.ts` writes `oocSegment` via `setChatMeta`. It adds a question within the
   [size slack](ooc-session.md#gotchas), merges the answered exchange with prune removals and removes deleted exchanges.
   `oocExchangeError` checks each entry first because a refused merge blocks the chat's queued work.
@@ -333,7 +336,7 @@
   same step: `isMember` answers from a set that call drops, and reactive readers of membership re-run on it.
 - Only `chatStore.svelte.ts` writes the chats; writing, defining, or deleting `chats`/`chatPage` on a character wrapper
   throws. A changed copy goes through `applyChatResult` or `chatEdits.ts`, a chat field through `setChatMeta`, a map
-  entry through `mergeChatMeta`, and some fields of a message through `patchMessage`.
+  entry through `mergeChatMeta`, a list id through `patchChatList`, and some fields of a message through `patchMessage`.
 - Use `activeChatList`, `activeChatCount`, and `isActiveChat` for visible lists, counts, and opening a chat, and
   `trashedChatList` for [the sidebar trash view](ui-theming.md#sidebar). `chatList`, `chatEntry`, `chatCount`, and
   `memberIds` keep the full membership for structural readers. Use `reorderActiveChats` for drag and plugin writes so

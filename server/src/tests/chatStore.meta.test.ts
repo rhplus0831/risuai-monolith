@@ -717,6 +717,57 @@ describe("lore patches", () => {
     });
 });
 
+describe("meta list ids", () => {
+    const bookmarks = (store: ResourceStore) => chat(store, "k")!.data.bookmarks;
+    const change = (store: ResourceStore, base: string, op: Omit<Extract<ChatOp, { op: "meta" }>, "op">) =>
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", ...op }])] }).chats[0];
+
+    it("adds and removes ids on the list as stored, so two devices that hold the same old list keep each other's change", () => {
+        const store = memoryStore();
+        const base = change(store, seed(store).chat, { set: { bookmarks: ["a", "b"] } }).revision!;
+        change(store, base, { listAdd: { bookmarks: ["c", "a"] } });
+        expect(bookmarks(store)).toEqual(["a", "b", "c"]);
+        expect(change(store, base, { listRemove: { bookmarks: ["b", "gone"] } })).toMatchObject({ stale: true });
+        expect(bookmarks(store)).toEqual(["a", "c"]);
+        // An id in both ends up in the list. The other halves of the op apply as well.
+        change(store, base, {
+            listAdd: { bookmarks: ["d", "a", "d"] },
+            listRemove: { bookmarks: ["a", "c"] },
+            merge: { bookmarkNames: { d: "Dock" } },
+        });
+        expect(chat(store, "k")!.data).toMatchObject({ bookmarks: ["a", "d"], bookmarkNames: { d: "Dock" } });
+    });
+
+    it("starts a missing list with the first id, and leaves a value that is no list to removals as it is", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        change(store, base, { listRemove: { bookmarks: ["a"] } });
+        expect(chat(store, "k")!.data).not.toHaveProperty("bookmarks");
+        change(store, base, { listAdd: { bookmarks: ["a"] } });
+        expect(bookmarks(store)).toEqual(["a"]);
+        change(store, chat(store, "k")!.revision!, { set: { bookmarks: "text" } });
+        change(store, base, { listRemove: { bookmarks: ["a"] } });
+        expect(bookmarks(store)).toBe("text");
+    });
+
+    it("refuses ids for another field, malformed ids, and a list the op also sets", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const refuse = (op: Record<string, unknown>, error: string) =>
+            rejects(() => change(store, base, op), `chats[0].ops[0]: ${error}`);
+        const shape = "meta.listAdd and meta.listRemove take ids for bookmarks";
+        refuse({ listAdd: { suggestMessages: ["a"] } }, shape);
+        refuse({ listAdd: ["a"] }, shape);
+        refuse({ listRemove: { bookmarks: [1] } }, shape);
+        const both = "meta changes the ids of a list it also sets or unsets";
+        refuse({ listAdd: { bookmarks: ["a"] }, set: { bookmarks: [] } }, both);
+        refuse({ listRemove: { bookmarks: ["a"] }, unset: ["bookmarks"] }, both);
+        const conditional = "a conditional meta takes no list ids";
+        refuse({ listAdd: { bookmarks: ["a"] }, unset: ["folderId"], expectFolderId: "f" }, conditional);
+        refuse({ listAdd: { bookmarks: ["a"] }, memoPins: {} }, conditional);
+    });
+});
+
 describe("meta mergeUnset and scriptstate merge", () => {
     const record = (id: string, text = id) => ({
         call: { id, name: "t", arg: {} },

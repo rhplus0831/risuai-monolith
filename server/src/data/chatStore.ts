@@ -22,7 +22,14 @@ import type {
     TranslationOutcome,
     TextEditExpectation,
 } from "../../../shared/chats.ts";
-import { CHAT_META_MERGE_KEYS, formatChatMessagePreview, loreEntryId, loreEntryNames } from "../../../shared/chats.ts";
+import {
+    CHAT_META_LIST_KEYS,
+    CHAT_META_MERGE_KEYS,
+    formatChatMessagePreview,
+    loreEntryId,
+    loreEntryNames,
+    patchIdList,
+} from "../../../shared/chats.ts";
 import { historyDigestPages } from "../../../shared/contextReport.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
 import type { Chat, ChatLoreOverride, Message, MessageTranslation } from "../../../shared/database.ts";
@@ -504,6 +511,8 @@ type PreparedOp =
           unset: string[];
           merge: Record<string, Record<string, unknown>>;
           mergeUnset: Record<string, string[]>;
+          listAdd?: Record<string, string[]>;
+          listRemove?: Record<string, string[]>;
           ifOocUnanswered?: string;
           expectFolderId?: string;
           memoPins?: Record<string, boolean>;
@@ -1115,6 +1124,27 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
             ) {
                 throw new ResourceValidationError("meta merges a field it also sets or unsets");
             }
+            // `listAdd`, `listRemove`: ids added to and removed from a list field as stored.
+            const lists = [raw.listAdd, raw.listRemove].filter((ids) => ids !== undefined);
+            for (const ids of lists) {
+                if (
+                    !isPlainObject(ids) ||
+                    !Object.keys(ids).every((key) => CHAT_META_LIST_KEYS.includes(key) && isStringArray(ids[key]))
+                ) {
+                    throw new ResourceValidationError(
+                        `meta.listAdd and meta.listRemove take ids for ${CHAT_META_LIST_KEYS.join(", ")}`,
+                    );
+                }
+                if (Object.keys(ids).some((key) => Object.hasOwn(set, key) || unset.includes(key))) {
+                    throw new ResourceValidationError("meta changes the ids of a list it also sets or unsets");
+                }
+            }
+            if (
+                lists.length > 0 &&
+                [raw.expectFolderId, raw.memoPins, raw.ifOocUnanswered].some((condition) => condition !== undefined)
+            ) {
+                throw new ResourceValidationError("a conditional meta takes no list ids");
+            }
             if (
                 raw.expectFolderId !== undefined &&
                 (typeof raw.expectFolderId !== "string" ||
@@ -1169,6 +1199,8 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                 unset,
                 merge: merge as Record<string, Record<string, unknown>>,
                 mergeUnset: mergeUnset as Record<string, string[]>,
+                ...(raw.listAdd !== undefined ? { listAdd: raw.listAdd as Record<string, string[]> } : {}),
+                ...(raw.listRemove !== undefined ? { listRemove: raw.listRemove as Record<string, string[]> } : {}),
             };
         }
         case "append": {
@@ -3168,6 +3200,8 @@ export function createChatTables(
                 ...op.unset,
                 ...Object.keys(op.merge),
                 ...Object.keys(op.mergeUnset),
+                ...Object.keys(op.listAdd ?? {}),
+                ...Object.keys(op.listRemove ?? {}),
             ])
                 metaKeys.add(key);
             if (op.memoPins) metaKeys.add("memos");
@@ -3445,7 +3479,9 @@ export function createChatTables(
                                 !Object.keys(set).length &&
                                 !unset.length &&
                                 !Object.keys(op.merge).length &&
-                                !Object.keys(op.mergeUnset).length
+                                !Object.keys(op.mergeUnset).length &&
+                                !op.listAdd &&
+                                !op.listRemove
                             )
                                 break;
                         }
@@ -3488,6 +3524,10 @@ export function createChatTables(
                             map[id] = entries![id];
                         }
                         current[key] = { ...map };
+                    }
+                    for (const key of Object.keys({ ...op.listAdd, ...op.listRemove })) {
+                        const list = patchIdList(current[key], op.listAdd?.[key], op.listRemove?.[key]);
+                        if (list !== undefined) current[key] = list;
                     }
                     const checkMemos =
                         Object.hasOwn(op.set, "memos") ||

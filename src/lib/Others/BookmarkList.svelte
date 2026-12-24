@@ -31,8 +31,8 @@
         isActiveChat,
         isStreamingMessage,
         mergeChatMeta,
+        patchChatList,
         selectedChat,
-        setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
 
     // The open chat's card: a chat pinned to a character version shows its snapshot's name, image, and scripts.
@@ -151,10 +151,9 @@
             chat = await ensureChatWindowLoaded(ref);
             if (!chat || !isActiveChat(ref)) return;
         }
-        const index = (chat.bookmarks ?? []).indexOf(chatId);
-        if (index > -1) {
-            setChatMeta(ref, { bookmarks: chat.bookmarks.filter((id) => id !== chatId) });
-            // Only this name is removed, so names another tab changed meanwhile stay.
+        if (chat.bookmarks?.includes(chatId)) {
+            // Only this bookmark and its name are sent, so those another tab changed meanwhile stay.
+            patchChatList(ref, "bookmarks", [], [chatId]);
             mergeChatMeta(ref, "bookmarkNames", {}, [chatId]);
         }
     }

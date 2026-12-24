@@ -899,6 +899,38 @@ describe("boot recovery of chat lore changes", () => {
     });
 });
 
+describe("boot recovery of single list ids", () => {
+    it.each(["unchanged", "landed", "changed elsewhere"])(
+        "puts an unsent bookmark change on the list as stored: %s",
+        async (state) => {
+            const bookmarks = () => server.chat("c", "chat")!.data.bookmarks;
+            seedChats();
+            remoteChat([{ op: "meta", set: { bookmarks: ["a", "b"] } }]);
+            const first = await boot();
+            await flush();
+            await first.chat.ensureChatLoaded(ref());
+            first.chat.patchChatList(ref(), "bookmarks", ["c"], ["a"]);
+            await hideUnsent();
+            if (state === "landed") remoteChat([{ op: "meta", set: { bookmarks: ["b", "c"] } }]);
+            if (state === "changed elsewhere") remoteChat([{ op: "meta", set: { bookmarks: ["a", "b", "x"] } }]);
+            const second = await reload();
+            await flush();
+            const drafts = await second.journal.listDrafts();
+            if (state !== "changed elsewhere") {
+                expect(bookmarks()).toEqual(["b", "c"]);
+                expect(drafts).toEqual([]);
+                return;
+            }
+            expect(bookmarks()).toEqual(["a", "b", "x"]);
+            expect(drafts).toHaveLength(1);
+            const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+            expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+            expect(bookmarks()).toEqual(["b", "x", "c"]);
+            expect(await second.journal.listDrafts()).toEqual([]);
+        },
+    );
+});
+
 describe("boot recovery of chat work", () => {
     it("drafts a candidate selection with a multi-message removal on an unchanged chat", async () => {
         seedChats();
