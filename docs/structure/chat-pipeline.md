@@ -363,11 +363,11 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
 `shared/lore/activation.ts` defines matching and flag writes at `searchRows`, `activateLore`, and `LoreBudget`.
 Activation snapshots matching fields and skips empty editor folder markers. It drops orphaned overrides, which
 [admission](#invariants) refuses. Child entries and keep or don't-activate decorators use matched-entry identities. See
-`searchMatch` for plain keys and CBS comments. Unchanged rows keep their normalized text and regex results, and later
-rounds read only added rows. A failed test ends its query on every pass. `@@inject_replace` inserts literal text at the
-first match in a lore entry or prompt card. `scanned` lists each examined entry's stored fields (read before a child
-link copies its linked entry) and its text without decorators. Each `LoreActive` names its `entry` and sets `constant`
-and `cacheable`. `/test_lorebook` returns the whole activation as JSON.
+`searchMatch` for plain keys and CBS comments. Unchanged rows keep normalized text and regex results; later rounds read
+only added rows. A failed test ends its query on every pass. `@@inject_replace` inserts literal text at the first match
+in a lore entry or prompt card. `scanned` lists each examined entry's stored fields (read before a child link copies its
+entry) and its text without decorators. Each `LoreActive` sets `entry`, `constant` and `cacheable`. `/test_lorebook`
+returns the activation as JSON.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per
