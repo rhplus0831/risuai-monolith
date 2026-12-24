@@ -17,7 +17,7 @@ import type {
 import { credentialSlotOf, type CredentialSlotName } from "../../../../shared/llm/credentialSlots.ts";
 import { resolveModelInfo } from "../../../../shared/llm/models.ts";
 import { FLAT_SECRET_FIELDS, NESTED_SECRET_FIELDS } from "../../../../shared/llmSecrets.ts";
-import { isAdditionalHeaderParam, redactUrlCredentials } from "../../../../shared/logRedaction.ts";
+import { isAdditionalHeaderParam, shortenAddress, shortenMcpAddress } from "../../../../shared/logRedaction.ts";
 import { transpilePluginCode } from "../../../../shared/pluginCodeTranspiler.ts";
 import { normalizePersonas } from "../../../../shared/personas.ts";
 import {
@@ -503,7 +503,7 @@ export function buildUpstreamDatabase(
     if (!options.includeSecrets) {
         clearAuxiliaryKeys(db, report);
         clearPluginSettings(plugins, report);
-        clearRequestCredentials(db);
+        clearRequestCredentials(db, report);
         if (Object.keys(db.pluginCustomStorage as Root).length > 0) report.pluginDataKept = true;
     }
 
@@ -878,8 +878,11 @@ function clearPluginSettings(plugins: readonly Root[], report: UpstreamExportRep
     }
 }
 
-/** Removes header overrides and URL credentials from the request settings carried by the backup. */
-function clearRequestCredentials(db: Root): void {
+/**
+ * Removes header overrides from the request settings carried by the backup and shortens their
+ * addresses (`shortenAddress`, `shortenMcpAddress`), reporting the shortened ones.
+ */
+function clearRequestCredentials(db: Root, report: UpstreamExportReport): void {
     const presets = asList<Root>(db.botPresets);
     const customModels = asList<CustomModel>(db.customModels);
     for (const record of [db, ...presets]) {
@@ -896,13 +899,29 @@ function clearRequestCredentials(db: Root): void {
         }
     }
 
+    // Keyed by the stored address: the root and every preset hold the same one.
+    const shortened = new Map<string, string>();
+    const shorten = (address: string, short = shortenAddress): string => {
+        const result = short(address);
+        if (result !== address) shortened.set(address, result);
+        return result;
+    };
+    const mcpServers = [
+        // A sign-in entry names its server by the module's address.
+        ...asList<Root>(db.authRefreshes),
+        ...asList<Root>(db.modules).map((module) => module.mcp),
+        ...asList<RisuPersona>(db.personas).map((persona) => persona.embeddedModule?.mcp),
+    ];
+    for (const server of mcpServers) {
+        if (isPlainObject(server) && typeof server.url === "string") {
+            server.url = shorten(server.url, shortenMcpAddress);
+        }
+    }
     const endpointSettings = [
         db,
         ...presets,
         ...customModels,
         ...asList<Root>(db.authRefreshes),
-        ...asList<Root>(db.modules).map((module) => module.mcp),
-        ...asList<RisuPersona>(db.personas).map((persona) => persona.embeddedModule?.mcp),
         ...asList<Root>(db.characters).flatMap((character) => [character.oaiTTSConfig, character.gptSoVitsConfig]),
         db.deeplXOptions,
         db.hypaCustomSettings,
@@ -914,14 +933,17 @@ function clearRequestCredentials(db: Root): void {
         }
         for (const [field, value] of Object.entries(record)) {
             if (field.toLowerCase().endsWith("url") && typeof value === "string") {
-                record[field] = redactUrlCredentials(value);
+                record[field] = shorten(value);
             }
         }
     }
     // LoRA links can carry a personal download key.
-    if (typeof db.falLora === "string") db.falLora = redactUrlCredentials(db.falLora);
+    if (typeof db.falLora === "string") db.falLora = shorten(db.falLora);
     for (const lora of asList<Root>((db.wavespeedImage as Root | undefined)?.loras)) {
-        if (typeof lora?.path === "string") lora.path = redactUrlCredentials(lora.path);
+        if (typeof lora?.path === "string") lora.path = shorten(lora.path);
+    }
+    if (shortened.size > 0) {
+        addEntry(report.converted, "addresses-shortened", [...shortened.values()].filter(isKey), shortened.size);
     }
 }
 

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { redactBodyText, redactHeaderText, redactUrlCredentials } from "../logRedaction.ts";
+import {
+    redactBodyText,
+    redactHeaderText,
+    redactUrlCredentials,
+    shortenAddress,
+    shortenMcpAddress,
+} from "../logRedaction.ts";
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -29,11 +35,47 @@ it("masks credentials in embedded URLs while preserving other query values and f
     );
 });
 
+it("masks a query value whose name only contains a word for a credential", () => {
+    for (const name of ["tavilyApiKey", "subscription-key", "client_secret", "sessionId", "X-Amz-Signature", "oauth"]) {
+        expect(redactUrlCredentials(`https://example.test/v1?mode=chat&${name}=fake-value&page=2`), name).toBe(
+            `https://example.test/v1?mode=chat&${name}=[redacted]&page=2`,
+        );
+    }
+});
+
 it("masks API key, sign-in and ticket query values in any letter case", () => {
     for (const name of ["api-key", "x-api-key", "x-goog-api-key", "risu-auth", "ticket", "X-Goog-Api-Key", "TICKET"]) {
         expect(redactUrlCredentials(`https://example.test/v1?alt=sse&${name}=fake-value&tickets=2#top`), name).toBe(
             `https://example.test/v1?alt=sse&${name}=[redacted]&tickets=2#top`,
         );
+    }
+});
+
+it("cuts every part of an address that can hold a key under any name, and leaves other text alone", () => {
+    for (const [stored, expected] of [
+        ["https://alice:it's a key@host.test:8443/v1?mode=chat#top", "https://host.test:8443/v1"],
+        ["https://alice:key@host.test:port/v1?mode=chat", "https://host.test:port/v1"],
+        ["wss://localhost/api/", "wss://localhost/api/"],
+        ["civitai:618692@691639", "civitai:618692@691639"],
+        ["owner/model-name", "owner/model-name"],
+        ["", ""],
+    ]) {
+        expect(shortenAddress(stored), stored).toBe(expected);
+    }
+});
+
+it("keeps only the server of an MCP address, in the form both apps read", () => {
+    for (const [stored, expected] of [
+        ["https://alice:key@mcp.test:8443/s/key/mcp?mode=chat", "https://mcp.test:8443"],
+        ["https://mcp.test/", "https://mcp.test/"],
+        ['stdio:{"url":"https://mcp.test/key","headers":{"X-Key":"key"}}', 'stdio:{"url":"https://mcp.test"}'],
+        ['stdio:{"command":"tool","args":["key"],"env":{"KEY":"key"}}', "stdio:{}"],
+        ["stdio:key", ""],
+        ["localhost:3000/key", ""],
+        ["internal:risuai", "internal:risuai"],
+        ["plugin:notes", "plugin:notes"],
+    ]) {
+        expect(shortenMcpAddress(stored), stored).toBe(expected);
     }
 });
 

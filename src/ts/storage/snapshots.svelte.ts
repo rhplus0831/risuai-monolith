@@ -1,6 +1,6 @@
 import { untrack } from "svelte";
 import type { character, Chat, Database, groupChat } from "../../../shared/database.ts";
-import { isAdditionalHeaderParam, redactUrlCredentials } from "../../../shared/logRedaction.ts";
+import { isAdditionalHeaderParam, shortenAddress } from "../../../shared/logRedaction.ts";
 import { plainClone } from "../../../shared/presets.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -230,7 +230,7 @@ export function buildSettingsReport(): Record<string, unknown> {
     const report = settingsSnapshot(keys);
     for (const key of keys) {
         if (key.toLowerCase().endsWith("url") && typeof report[key] === "string") {
-            report[key] = redactUrlCredentials(report[key]);
+            report[key] = shortenAddress(report[key]);
         }
     }
     if (Array.isArray(report.additionalParams)) {

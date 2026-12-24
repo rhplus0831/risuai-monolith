@@ -40,6 +40,8 @@ export const SECRET_QUERY_FIELDS: ReadonlySet<string> = new Set([
     "session_id",
     "session",
 ]);
+/** Masked in logs too. Not in `SECRET_QUERY_FIELDS`: a longer list there makes stored vectors be computed again. */
+const SECRET_QUERY_NAME = /key|token|secret|auth|session|password|sig/i;
 const URL_USERINFO = /((?:\b[a-z][a-z\d+.-]*:|^)\/\/)[^/?#\s"'\\<>]+@/gi;
 const QUERY_FIELD = /[?&]([^?&#=\s"'\\<>]+)=/g;
 const QUERY_VALUE = /[^&#\s"'\\<>]*/y;
@@ -55,7 +57,7 @@ export function redactUrlCredentials(value: string): string {
         }
         const name = match[1];
         const decodedName = name.includes("%") ? (new URLSearchParams(`name=${name}`).get("name") ?? name) : name;
-        if (SECRET_QUERY_FIELDS.has(decodedName.toLowerCase())) {
+        if (SECRET_QUERY_FIELDS.has(decodedName.toLowerCase()) || SECRET_QUERY_NAME.test(decodedName)) {
             const valueStart = match.index + match[0].length;
             QUERY_VALUE.lastIndex = valueStart;
             QUERY_VALUE.exec(text);
@@ -64,6 +66,43 @@ export function redactUrlCredentials(value: string): string {
         }
     }
     return output + text.slice(start);
+}
+
+/**
+ * An address for a file that leaves the app: without user name, password, query and fragment, because
+ * a key can have any name there. Text without these parts stays as it is.
+ */
+export function shortenAddress(address: string): string {
+    const bare = address.replace(/[?#].*$/s, "");
+    try {
+        const url = new URL(bare);
+        if (url.username === "" && url.password === "") return bare;
+        url.username = "";
+        url.password = "";
+        return url.href;
+    } catch {
+        return bare.replace(URL_USERINFO, "$1");
+    }
+}
+
+/**
+ * `shortenAddress` for a module's MCP identifier. Only the origin of a server stays, since its path
+ * often holds the key; `internal:` and `plugin:` name a tool of the app or a plugin.
+ */
+export function shortenMcpAddress(identifier: string): string {
+    if (identifier.startsWith("internal:") || identifier.startsWith("plugin:")) return identifier;
+    try {
+        if (identifier.startsWith("stdio:")) {
+            const { url } = JSON.parse(identifier.slice("stdio:".length));
+            return `stdio:${JSON.stringify(typeof url === "string" ? { url: shortenMcpAddress(url) } : {})}`;
+        }
+        const { origin, href } = new URL(identifier);
+        if (href === `${origin}/`) return identifier;
+        if (origin !== "null") return origin;
+    } catch {
+        // Not an address: no server is reached through it.
+    }
+    return "";
 }
 
 /** Header rows in settings can hold credentials under any header name. */

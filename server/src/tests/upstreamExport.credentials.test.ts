@@ -40,7 +40,7 @@ const PLACED_WITH_SECRETS = [
 const payloadText = (bytes: Uint8Array) => Buffer.from(gunzipSync(bytes.subarray(11))).toString("latin1");
 
 describe("buildUpstreamDatabase: credentials", () => {
-    it("masks credentials in a persona's embedded MCP endpoint in a keys-off export", async () => {
+    it("keeps only the server of a persona's embedded MCP endpoint in a keys-off export", async () => {
         const snapshot = await snapshotOf((w) => {
             w.put(COLLECTION_KIND.personas, "main", [
                 {
@@ -56,12 +56,12 @@ describe("buildUpstreamDatabase: credentials", () => {
         });
         expect(exportOf(snapshot).db.personas).toMatchObject([
             {
-                embeddedModule: { mcp: { url: "https://mcp.example/tool?token=[redacted]&mode=chat" } },
+                embeddedModule: { mcp: { url: "https://mcp.example" } },
             },
         ]);
     });
 
-    it("omits header overrides and masks endpoint credentials in a keys-off export", async () => {
+    it("omits header overrides and shortens the custom API address in a keys-off export", async () => {
         const url = "https://alice:password@proxy.example/v1?session_id=private&mode=chat";
         const additionalParams = [
             ["Header::X-Private", "private"],
@@ -76,16 +76,74 @@ describe("buildUpstreamDatabase: credentials", () => {
                 { id: "mpA", name: "Proxy", mainSlot: { profileId: "proxy" }, subSlot: { profileId: "proxy" } },
             ]);
         });
-        const masked = "https://proxy.example/v1?session_id=[redacted]&mode=chat";
-        const { db } = exportOf(snapshot);
+        const shortened = "https://proxy.example/v1";
+        const { db, report } = exportOf(snapshot);
         expect.soft(db.additionalParams).toEqual([["temperature", "0.5"]]);
-        expect.soft(db.forceReplaceUrl).toBe(masked);
-        expect.soft(db.botPresets).toMatchObject([{ forceReplaceUrl: masked }]);
+        expect.soft(db.forceReplaceUrl).toBe(shortened);
+        expect.soft(db.botPresets).toMatchObject([{ forceReplaceUrl: shortened }]);
+        // One address, though the root and each preset hold it.
+        expect.soft(converted(report, "addresses-shortened")).toEqual({
+            code: "addresses-shortened",
+            count: 1,
+            examples: [shortened],
+        });
 
         const withKeys = exportOf(snapshot, { includeSecrets: true }).db;
         expect(withKeys.additionalParams).toEqual(additionalParams);
         expect(withKeys.forceReplaceUrl).toBe(url);
         expect(withKeys.botPresets).toMatchObject([{ forceReplaceUrl: url }]);
+    });
+
+    it("shortens addresses that can hold a key under any name in a keys-off export and reports them", async () => {
+        const MARKER = "ADDRESS-KEY-MARKER";
+        const server = `https://mcp.example/s/${MARKER}/mcp?tavilyApiKey=${MARKER}`;
+        const identifiers = [
+            server,
+            `stdio:${JSON.stringify({ url: `https://wrapped.example/${MARKER}`, headers: { "X-Key": MARKER } })}`,
+            `stdio:${JSON.stringify({ command: "tool", args: ["--key", MARKER] })}`,
+            "internal:risuai",
+            "https://plain.example",
+        ];
+        const modules = identifiers.map((url, index) => ({
+            id: `m${index}`,
+            name: "Tool",
+            description: "",
+            mcp: { url },
+        }));
+        const customUrl = `https://custom.example/v1/chat?subscription-key=${MARKER}#${MARKER}`;
+        const refresh = { url: server, tokenUrl: `https://login.example/token?tenant=${MARKER}`, clientId: "client" };
+        const snapshot = await snapshotOf((w) => {
+            w.put(RESOURCE_KIND.modules, "main", modules);
+            w.put(COLLECTION_KIND.authRefreshes, "main", [refresh]);
+            w.put(COLLECTION_KIND.customModels, "main", [
+                { id: "xcustom:::m1", internalId: "m1", name: "Custom M1", url: customUrl, params: "" },
+            ]);
+        });
+        const { db, report } = exportOf(snapshot);
+        expect(JSON.stringify(db)).not.toContain(MARKER);
+        expect(JSON.stringify(report)).not.toContain(MARKER);
+        expect((db.modules as Root[]).map((module) => (module.mcp as Root).url)).toEqual([
+            "https://mcp.example",
+            'stdio:{"url":"https://wrapped.example"}',
+            "stdio:{}",
+            "internal:risuai",
+            "https://plain.example",
+        ]);
+        // The sign-in entry still belongs to its server, which it names by the same address.
+        expect(db.authRefreshes).toEqual([
+            { url: "https://mcp.example", tokenUrl: "https://login.example/token", clientId: "client" },
+        ]);
+        expect(db.customModels).toMatchObject([{ url: "https://custom.example/v1/chat" }]);
+        expect(converted(report, "addresses-shortened")).toMatchObject({
+            count: 5,
+            examples: expect.arrayContaining(["https://mcp.example", "https://custom.example/v1/chat"]),
+        });
+
+        const withKeys = exportOf(snapshot, { includeSecrets: true });
+        expect(withKeys.db.modules).toMatchObject(modules);
+        expect(withKeys.db.authRefreshes).toEqual([refresh]);
+        expect(withKeys.db.customModels).toMatchObject([{ url: customUrl }]);
+        expect(converted(withKeys.report, "addresses-shortened")).toBeUndefined();
     });
 
     it("omits download keys in fal and WaveSpeed LoRA links from a keys-off export", async () => {

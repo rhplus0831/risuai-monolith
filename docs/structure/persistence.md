@@ -328,8 +328,9 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 - Keep credentials out of presets, profiles and their exports. Profiles reference named keys by id. Server normalizers
   strip legacy keys and `downloadPreset` exports only listed fields. See [credentials](llm-credentials.md#credentials).
 - `exportAsDataset` does no redaction. `buildSettingsReport` omits approved CSS import hosts, request header overrides,
-  `NAIImgConfig`, `characterFavorites`, and `globalscript`, masking URL credentials in retained top-level endpoints.
-  Review `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts` for new free text, person or service identifiers.
+  `NAIImgConfig`, `characterFavorites`, and `globalscript`, and shortens retained top-level endpoints
+  (`shortenAddress`). Review `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts` for new free text, person or
+  service identifiers.
 - Preserve one-way migration of upstream `.bin` backups (`database.risudat`, cold records and assets) and old metatron
   backups holding `database.risudat`. `server/src/data/upstream/risuSave.ts` accepts legacy MessagePack and
   self-contained block saves. It refuses live block saves with external data.

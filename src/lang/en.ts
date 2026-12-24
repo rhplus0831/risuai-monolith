@@ -2026,6 +2026,8 @@ export const languageEnglish = {
             "shape-repaired": "Lists RisuAI could not load, repaired",
             "memory-projected": "Chats whose structured memory events became HypaV3 summaries",
             "plugin-typescript-compiled": "TypeScript plugins converted to JavaScript",
+            "addresses-shortened":
+                "Web addresses shortened, because they can hold keys (enter them again after loading)",
         },
         excluded: {
             "api-keys": "API keys (left out by your choice)",

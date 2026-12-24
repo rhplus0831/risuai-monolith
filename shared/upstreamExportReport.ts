@@ -6,7 +6,7 @@ import type { UpstreamAssetReference, UpstreamReportEntry } from "./upstreamBack
  * because upstream cannot hold it, and the referenced assets that are missing. Entries share the
  * import report's shape (`UpstreamReportEntry`, built with `addUpstreamReportEntry`): stable codes
  * the client maps to `language.*` text, and `examples` that are names (presets, fields,
- * characters), never values.
+ * characters), never values except the shortened addresses.
  */
 
 /** Data the exporter carried over in another shape. */
@@ -25,6 +25,8 @@ export const UPSTREAM_EXPORT_CONVERTED_CODES = [
     "memory-projected",
     /** Deferred TypeScript compiled to JavaScript; the examples are plugin names. */
     "plugin-typescript-compiled",
+    /** An address without the parts that can hold a key, in an export without keys; the examples are what is left. */
+    "addresses-shortened",
 ] as const;
 
 /** Data the exporter did not export. */

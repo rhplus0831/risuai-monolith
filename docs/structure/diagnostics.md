@@ -283,14 +283,17 @@ provider exchanges.
 - Content capture is sampled per request. Turning it off preserves earlier rows and still keeps bounded redacted errors
   in history. Support copies of those new rows carry summaries only. Plugin consent for the tab log grants access only
   to that log.
-- `shared/logRedaction.ts` names the masked headers (`SECRET_HEADERS`) and query parameters (`SECRET_QUERY_FIELDS`) and
-  removes URL userinfo. Server capture and support copies use these rules through `server/src/llm/redact.ts`. Tab
-  request logs and the settings report (`buildSettingsReport`) reuse the shared helpers.
+- `shared/logRedaction.ts` names the masked headers (`SECRET_HEADERS`) and query parameters (`SECRET_QUERY_FIELDS`, and
+  any name containing a word of `SECRET_QUERY_NAME`) and removes URL userinfo. Server capture and support copies use
+  these rules through `server/src/llm/redact.ts`. Tab request logs reuse the shared helpers.
+- A file that leaves the app does not mask addresses by name, since a key can have any name. The settings report
+  (`buildSettingsReport`) and the RisuAI-compatible export without keys cut them with `shortenAddress` and
+  `shortenMcpAddress` in the same module.
 - Add a new credential name to those lists and to `src/ts/diagnostics/consoleOutput.ts`. Console and browser log text
   gets the shared URL masking, but JSON fields in that text match only the module's own `SECRET_PATTERNS`. The names of
   object fields and string-keyed `Map` entries match only `isSecretKey` (`SECRET_HEADERS` plus its own names). A new
-  query name also changes the [custom embedding digest](embeddings.md#embedding-credentials) of a URL carrying it, so
-  its vectors are computed again.
+  name in `SECRET_QUERY_FIELDS` also changes the [custom embedding digest](embeddings.md#embedding-credentials) of a URL
+  carrying it, so its vectors are computed again. `SECRET_QUERY_NAME` has no such effect.
 - Preserve JWT, the shared limiter, `no-store`, and shutdown admission for history and diagnostics, which remain outside
   the resource epoch and maintenance gates. See `registerDiagnosticsRoutes` and `registerRequestHistoryRoutes` for the
   write rechecks.

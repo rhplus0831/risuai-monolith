@@ -2534,6 +2534,7 @@ export const languageKorean = {
             "shape-repaired": "원본 RisuAI에서 불러올 때 오류가 날 수 있는 목록 구조를 보정함",
             "memory-projected": "구조화 메모리 사건을 HypaV3 요약 형식으로 변환한 채팅",
             "plugin-typescript-compiled": "JavaScript로 변환한 TypeScript 플러그인",
+            "addresses-shortened": "키가 들어 있을 수 있어 일부를 뺀 웹 주소 (불러온 뒤 다시 입력 필요)",
         },
         excluded: {
             "api-keys": "API 키 (사용자 선택에 따라 제외됨)",

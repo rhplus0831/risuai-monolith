@@ -447,9 +447,22 @@ describe("buildSettingsReport", () => {
 
         expect(buildSettingsReport()).toMatchObject({
             additionalParams: [["temperature", "0.8"]],
-            voicevoxUrl: "https://voice.test/api?%74oken=[redacted]&speaker=1",
+            voicevoxUrl: "https://voice.test/api",
         });
         expect(rootSnapshot()).toMatchObject({ additionalParams, voicevoxUrl });
+    });
+
+    it("carries no part of a custom API address that can hold a key", () => {
+        const { modelProfiles } = fixture();
+        const forceReplaceUrl =
+            "https://user:ADDRESS-MARKER@host.test/v1?subscription-key=ADDRESS-MARKER#ADDRESS-MARKER";
+        installFlatDatabaseWithChats({
+            ...fixture(),
+            modelProfiles: modelProfiles.map((profile) => ({ ...profile, forceReplaceUrl })),
+        });
+
+        expect(rootSnapshot().forceReplaceUrl).toBe(forceReplaceUrl);
+        expect(JSON.stringify(buildSettingsReport())).not.toContain("ADDRESS-MARKER");
     });
 
     it("omits non-empty request interceptions from the settings report", () => {

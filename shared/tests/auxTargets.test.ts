@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+    customEmbeddingRoute,
     resolveCustomEmbeddingsTarget,
     resolveDeepLXTarget,
     resolveNovelAIImageTarget,
@@ -37,6 +38,16 @@ describe("stored auxiliary endpoint resolvers", () => {
         ]) {
             expect(resolveCustomEmbeddingsTarget(stored), stored).toBe(expected);
         }
+    });
+
+    it("keeps a query name that only logs mask in the vector cache route, so stored vectors stay valid", () => {
+        const url = new URL("https://embed.example/v1/embeddings?keyspace=a&token=b");
+        expect(JSON.parse(customEmbeddingRoute(url))).toEqual([
+            "https:",
+            "embed.example",
+            "/v1/embeddings",
+            [["keyspace", "a"]],
+        ]);
     });
 
     it("removes one DeepLX trailing slash before keeping or appending translate", () => {
