@@ -203,12 +203,13 @@ export function createCommandExecutor(host: CommandHost) {
                 return pipe;
             }
             case "del": {
-                // Keeps the history view's last `size` messages (as `slice(length - size)` does), removes its rest.
+                // Keeps the history view's last `size` messages, all of them in a shorter chat, and removes
+                // its rest. A negative or missing size removes nothing.
                 const size = parseInt(arg);
-                if (!isNaN(size)) {
+                if (size >= 0) {
                     services.writeChat((chat) => {
                         const view = host.historyMessages(chat);
-                        const kept = new Set(view.slice(view.length - size));
+                        const kept = new Set(view.slice(Math.max(0, view.length - size)));
                         const removed = view.filter((message) => !kept.has(message)).map((message) => message.chatId!);
                         return removed.length > 0 ? [{ op: "remove", ids: removed }] : null;
                     }, ctx);

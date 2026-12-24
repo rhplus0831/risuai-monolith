@@ -205,10 +205,11 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
             return pipe;
         }
         case "del": {
-            // Keeps the last `size` messages (as `slice(length - size)` does), removes the rest.
+            // Keeps the last `size` messages, all of them in a shorter chat, and removes the rest. A
+            // negative or missing size removes nothing.
             const size = parseInt(arg);
-            if (!isNaN(size)) {
-                const kept = new Set(currentChat.message.slice(currentChat.message.length - size));
+            if (size >= 0) {
+                const kept = new Set(currentChat.message.slice(Math.max(0, currentChat.message.length - size)));
                 removeMessagesUnasked(
                     ref,
                     currentChat.message.filter((message) => !kept.has(message)).map((message) => message.chatId),

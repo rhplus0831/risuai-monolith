@@ -38,7 +38,7 @@ export function englishSlashCommandHelp(source: "composer" | "trigger") {
 - \`/cut 1\` deletes the second message.
 # /del [N]
 - Keep only the last N messages and delete all earlier messages without confirmation.
-- Choose N between 0 and the number of messages in the chat.
+- When N is negative or larger than the number of messages, nothing is deleted.
 - \`/del 1\` keeps only the newest message. \`/del 0\` deletes all messages.
 # /len [array]
 - Return the length of a JSON array.

@@ -344,6 +344,13 @@ describe("/cut and /del", () => {
         commit();
         expect(server.texts("c", ref.chatId)).toEqual([]);
     });
+
+    it.each(["/del 4", "/del 6", "/del 100", "/del -1"])("%s deletes nothing from a chat of four", async (line) => {
+        const ref = freshChat();
+        expect(await processMultiCommand(line, ref)).toBe("");
+        expect(texts(ref)).toEqual(["A", "B", "C", "D"]);
+        expect(commit().work.groups).toEqual([]);
+    });
 });
 
 describe("messages and variables", () => {

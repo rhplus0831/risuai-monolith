@@ -268,6 +268,11 @@ describe("the command executor", () => {
         ["/cut 1-", ["char:greeting", "user:hi there", "char:third"]],
         ["/cut m2", ["char:greeting", "char:third"]],
         ["/del 2", ["user:hi there", "char:third"]],
+        ["/del 0", []],
+        // A size past the chat's length, or below zero, deletes nothing.
+        ["/del 4", ["char:greeting", "user:hi there", "char:third"]],
+        ["/del 100", ["char:greeting", "user:hi there", "char:third"]],
+        ["/del -1", ["char:greeting", "user:hi there", "char:third"]],
         ["/del nope", ["char:greeting", "user:hi there", "char:third"]],
     ])("%s leaves %j, as the client's index rules", async (line, expected) => {
         const s = setup();
