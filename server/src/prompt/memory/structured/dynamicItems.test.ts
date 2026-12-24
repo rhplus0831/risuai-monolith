@@ -135,7 +135,8 @@ function written(before: MemoryPage, change: (changes: PageChanges) => void): Me
     return changes.get(before.id)!.page;
 }
 
-type Turn = { id: string; role: "user" | "char"; text: string; disabled?: true };
+/** `shown`: what the prompt's scripts make of the stored `text`. */
+type Turn = { id: string; role: "user" | "char"; text: string; shown?: string; disabled?: true };
 const OPENING: Turn[] = [
     { id: "u1", role: "user", text: "The harbor bell rings." },
     { id: "a1", role: "char", text: "Ada bars the harbor gate." },
@@ -180,10 +181,12 @@ function conversation(options: {
             ...(disabled ? { disabled } : {}),
         }));
         const eligible = messages.filter(({ disabled }) => !disabled);
-        const chats: OpenAIChat[] = eligible.map(({ role, data }) => ({
-            role: role === "user" ? "user" : "assistant",
-            content: data,
-        }));
+        const chats: OpenAIChat[] = state.turns
+            .filter(({ disabled }) => !disabled)
+            .map(({ role, text, shown }) => ({
+                role: role === "user" ? "user" : "assistant",
+                content: shown ?? text,
+            }));
         const { settings } = createHypaV3Preset(
             "Dynamic items",
             {
@@ -684,21 +687,69 @@ describe("text that may not be sent again", () => {
         expectUnchanged(second, await chat.send());
     });
 
-    it("leaves out a quoted message whose text a person changed", async () => {
+    /** A chat that quotes its second message, `text`, which left the prompt under the event e1. */
+    const quoting = (text = "The lighthouse keeper hid a silver compass.") => {
         const said: Turn[] = [
             { id: "u1", role: "user", text: "Tell me about the lighthouse keeper." },
-            { id: "a1", role: "char", text: "The lighthouse keeper hid a silver compass." },
+            { id: "a1", role: "char", text },
             { id: "u2", role: "user", text: "The silver compass, where is the lighthouse keeper?" },
             { id: "a2", role: "char", text: "Nobody knows." },
         ];
-        const covering = eventOf("e1", said, "a1");
-        const chat = conversation({ records: { events: [covering] }, turns: said, targets: { evidence: 4000 } });
+        const events = [eventOf("e1", said, "a1")];
+        return { said, chat: conversation({ records: { events }, turns: said, targets: { evidence: 4000 } }) };
+    };
+
+    it("leaves out a quoted message whose text a person changed", async () => {
+        const { said, chat } = quoting();
         expect((await chat.send()).sent).toContain("silver compass");
         said[2] = { ...said[2], text: "Goodnight then." };
         said[1] = { ...said[1], text: "The keeper left." };
         const second = await chat.send();
         expect(second.update.rebuild).toBe("revoked");
         expect(second.sent).not.toContain("silver compass");
+    });
+
+    // The writer reads a message without its markup, but a quotation shows it.
+    it.each([
+        {
+            edited: "a comment",
+            before: "The lighthouse keeper hid <!-- under SecretOld --> a silver compass.",
+            after: "The lighthouse keeper hid  a silver compass.",
+        },
+        {
+            edited: "a comment at the end",
+            before: "The lighthouse keeper hid a silver compass. <!-- mood: SecretOld -->",
+            after: "The lighthouse keeper hid a silver compass.",
+        },
+        {
+            edited: "a tag",
+            before: 'The lighthouse keeper hid a <i title="SecretOld">silver</i> compass.',
+            after: "The lighthouse keeper hid a <i>silver</i> compass.",
+        },
+        {
+            edited: "angle brackets that are no HTML",
+            before: "The lighthouse keeper <whispers SecretOld> hid a silver compass.",
+            after: "The lighthouse keeper <whispers> hid a silver compass.",
+        },
+    ])("leaves out a quotation once a person took text out of $edited in its message", async ({ before, after }) => {
+        const { said, chat } = quoting(before);
+        expect((await chat.send()).sent).toContain("SecretOld");
+        said[1] = { ...said[1], text: after };
+        const second = await chat.send();
+        expect(second.sent).not.toContain("SecretOld");
+        expect(second.plan).toMatchObject({ action: "rebuild", reason: "revoked" });
+        expectUnchanged(second, await chat.send());
+    });
+
+    it("keeps a quotation of an unchanged message, its event taken back or a script cutting it since", async () => {
+        const { said, chat } = quoting();
+        const first = await chat.send();
+        expect(first.sent).toContain("hid a silver compass");
+        said[1] = { ...said[1], shown: "The lighthouse keeper hid a compass." };
+        const cut = await chat.send();
+        expect(addedPatch(first, cut)).toContain('character: "The lighthouse keeper hid a compass."');
+        chat.state.records.events = chat.state.records.events.map((e) => ({ ...e, status: "retracted" }));
+        expectUnchanged(cut, await chat.send());
     });
 
     it("covers the versions a patch replaced and the records it marked removed", async () => {

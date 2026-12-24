@@ -17,7 +17,6 @@ import {
     parseLegacyRelationshipLines,
     relationshipTargetKey,
 } from "../../../../../shared/structuredMemory.ts";
-import { messageSourceHash } from "../../../data/memoryStore.ts";
 import {
     appendDynamicPatch,
     composeDynamicSection,
@@ -570,11 +569,15 @@ export function memoryDynamicRecords({
     const stored = new Map(messages.map((message) => [message.chatId, message]));
     const greeting = entries.find((entry) => entry.greeting)?.greeting;
 
-    /** A message as it stands, by its text's hash; undefined once it is out of the prompt's reach. */
+    /**
+     * A message as it stands, by its stored text and role; undefined once it is out of the prompt's reach.
+     * The writer's source hash would not do: it leaves markup out, which a quotation shows.
+     */
     const messageSource = (id: string): string | undefined => {
         if (id === MEMORY_GREETING_EVIDENCE_ID) return greeting ? reference("message", id, greeting.hash) : undefined;
+        if (!sent.has(id)) return undefined;
         const message = stored.get(id);
-        return sent.has(id) ? reference("message", id, message ? messageSourceHash(message) : "") : undefined;
+        return reference("message", id, message ? lineHash(JSON.stringify([message.role, message.data])) : "");
     };
 
     const eventItem = ({ event, turn }: PlacedEvent, text: string): DynamicItem => ({

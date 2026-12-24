@@ -410,6 +410,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
   patch gives the new text and the old one stays in front of it until the next rebuild.
 - A renamed page keeps its old title in the dynamic section's item names until the next rebuild. Text that names the
   page is updated.
+- A quotation the dynamic section sent stays until the next rebuild while its message's stored text is unchanged, also
+  after its event was withdrawn or a new regex script cuts that text. Decision: owner, 2026-12-25.
 - A tab older than the `structuredMemory` kind reads such a report as none and shows an older one.
 - On a held chat the receipt line offers record now for a newest reply with no receipt. The press gets 409. After the
   choice, `awaitingAdoption` keeps its text without a button until a run replaces it. Coverage reads it `skipped`. The
