@@ -2136,6 +2136,8 @@ export const languageEnglish = {
         removeFailed: "Could not remove this recovery draft.",
         appliedNotRemoved:
             "Recovered changes were saved, but the draft could not be removed. Discard it instead of applying again.",
+        appliedNotFiled: (items: string) =>
+            `Some items could not be applied and now exist only in this draft. Export it before you discard it. The other changes were saved.\n${items}`,
     },
     resourceNoticeDismiss: "Dismiss",
     serverUpdateNotice: "The server was updated to {build}. Reload to use the new version.",

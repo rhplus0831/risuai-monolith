@@ -2648,6 +2648,8 @@ export const languageKorean = {
         removeFailed: "복구 초안을 삭제하지 못했습니다.",
         appliedNotRemoved:
             "복구된 변경 사항은 저장되었으나 초안을 지우지 못했습니다. 다시 적용하지 말고 '버리기'로 정리해 주세요.",
+        appliedNotFiled: (items: string) =>
+            `일부 항목은 적용하지 못해 이 초안에만 남아 있습니다. 버리기 전에 먼저 내보내 주세요. 나머지 변경 사항은 저장했습니다.\n${items}`,
     },
     resourceNoticeDismiss: "닫기",
     serverUpdateNotice: "서버가 {build} 빌드로 업데이트되었습니다. 새 버전을 사용하려면 페이지를 새로고침하세요.",

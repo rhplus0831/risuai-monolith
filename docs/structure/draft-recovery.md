@@ -224,9 +224,10 @@
   `applyRecoveryDraft` specify which skipped content is kept in an ops-only draft. The dialog uses `kept` to show
   `recoveryDrafts.skippedKept`. A whole-chat replacement with no by-id write against an existing chat writes nothing and
   keeps the draft; `applied: false` drops the dialog's applied line.
-- If filing skipped content or removing the source fails after a confirmed save, `appliedNotRemoved` tells the user to
-  discard the source. Apply is disabled for the page; after reload, a record Apply can repeat the write over later
-  edits.
+- If removing the source fails after a confirmed save, `appliedNotRemoved` tells the user to discard it. If filing
+  skipped content fails, `appliedNotFiled` names the items only the source still holds and asks to export it first.
+  Either way Apply is disabled for the page (`recoveryDrafts.markApplied` keeps the reason); after reload, a record
+  Apply can repeat the write over later edits.
 
 ## State
 

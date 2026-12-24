@@ -902,7 +902,7 @@ export function recoveryDraftDetails(entry: DraftEntry): {
     } catch {
         reason = language.recoveryDrafts.invalid;
     }
-    if (recoveryDrafts.isApplied(entry.id)) reason = language.recoveryDrafts.appliedNotRemoved;
+    reason = recoveryDrafts.appliedReason(entry.id) ?? reason;
     if (entry.epoch !== getResourceEpoch()) reason = language.recoveryDrafts.otherEpoch;
     return { name, canApply: reason === undefined, blocked: reason === language.chatGenerating, reason };
 }
@@ -1254,8 +1254,9 @@ export type RecoveryApplyAttempt = {
  * flushResources must confirm the scope without relevant discarded/refused keys before deletion.
  * Skipped content is filed as ops alone, under the applied chat's ref and with the source's epoch
  * and expiry, before removing the source. If filing or deletion fails after saving,
- * src/ts/storage/recoveryDrafts.svelte.ts marks Apply off for this page, reporting appliedNotRemoved;
- * after reload the durable draft is available again.
+ * src/ts/storage/recoveryDrafts.svelte.ts marks Apply off for this page: appliedNotFiled names the items
+ * only the source still holds, and appliedNotRemoved advises discarding it. After reload the durable
+ * draft is available again.
  */
 export async function applyRecoveryDraft(entry: DraftEntry): Promise<ApplyResult> {
     assertSaveAdmission();
@@ -1492,8 +1493,11 @@ async function writeRecoveryDraft(
                 return { skipped: [], superseded: true };
             }
             if (partial) ({ skipped, skippedOps } = partial);
+            let reason: string = language.recoveryDrafts.appliedNotRemoved;
             try {
                 if (skippedOps.length > 0 && appliedChatRef) {
+                    // Until they are filed, the source holds the only copy of these items.
+                    reason = language.recoveryDrafts.appliedNotFiled(skipped.join("\n"));
                     const id = await pageDraftJournal().putDraft({
                         scope: "chat",
                         epoch: entry.epoch,
@@ -1507,14 +1511,15 @@ async function writeRecoveryDraft(
                             },
                         },
                     });
-                    if (id === null) throw new Error(language.recoveryDrafts.appliedNotRemoved);
+                    if (id === null) throw new Error(reason);
+                    reason = language.recoveryDrafts.appliedNotRemoved;
                 }
                 await recoveryDrafts.remove(entry.id);
             } catch {
                 // The changes are saved; applying the kept draft again would repeat them.
-                recoveryDrafts.markApplied(entry.id);
+                recoveryDrafts.markApplied(entry.id, reason);
                 forgetRecoveryAttempt(entry.id);
-                throw new Error(language.recoveryDrafts.appliedNotRemoved);
+                throw new Error(reason);
             }
             if (skippedOps.length > 0) await recoveryDrafts.refresh();
             return { skipped, ...(memoryKept ? { memoryKept } : {}), ...(skippedOps.length > 0 ? { kept: true } : {}) };

@@ -919,7 +919,7 @@ describe("recovery drafts", () => {
                 expect(await applying).toEqual({ skipped: ["setText: b"], kept: true });
                 await remainder(entry, [guarded], "k", baseRevision);
             } else {
-                await expect(applying).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
+                await expect(applying).rejects.toThrow(language.recoveryDrafts.appliedNotFiled("setText: b"));
                 expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
                 expect(drafts.recoveryDrafts.entries).toMatchObject([{ id: entry.id, layers: entry.layers }]);
             }
@@ -1113,44 +1113,49 @@ describe("recovery drafts", () => {
         },
     );
 
-    it.each(["null", "throw"])("keeps the saved source and disables Apply when filing returns %s", async (outcome) => {
-        const entry = await put(
-            chatInput([
-                { op: "setText", id: "b", text: "Saved B" },
-                { op: "setText", id: "missing", text: "Unplaced" },
-            ]),
-        );
-        const filing = vi.spyOn(journal, "putDraft");
-        if (outcome === "null") filing.mockResolvedValueOnce(null);
-        else filing.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
-        h.fake.holdNextBatchResponse = true;
-        const applying = recovery.applyRecoveryDraft(entry);
-        const result = expect(applying).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
-        try {
-            await settle();
-            expect(h.fake.releaseBatchResponse).not.toBeNull();
-            expect(h.fake.texts("c", "k")).toEqual(["A", "Saved B", "C"]);
-            expect(filing).not.toHaveBeenCalled();
-            expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
-        } finally {
-            h.fake.releaseBatchResponse?.();
-            await result;
-        }
+    it.each(["null", "throw"])(
+        "names what only the saved source still holds when filing returns %s",
+        async (outcome) => {
+            const entry = await put(
+                chatInput([
+                    { op: "setText", id: "b", text: "Saved B" },
+                    { op: "setText", id: "missing", text: "Unplaced" },
+                ]),
+            );
+            const filing = vi.spyOn(journal, "putDraft");
+            if (outcome === "null") filing.mockResolvedValueOnce(null);
+            else filing.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+            h.fake.holdNextBatchResponse = true;
+            const reason = language.recoveryDrafts.appliedNotFiled("setText: missing");
+            const applying = recovery.applyRecoveryDraft(entry);
+            const result = expect(applying).rejects.toThrow(reason);
+            try {
+                await settle();
+                expect(h.fake.releaseBatchResponse).not.toBeNull();
+                expect(h.fake.texts("c", "k")).toEqual(["A", "Saved B", "C"]);
+                expect(filing).not.toHaveBeenCalled();
+                expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
+            } finally {
+                h.fake.releaseBatchResponse?.();
+                await result;
+            }
 
-        expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
-        expect(recovery.recoveryDraftDetails(entry)).toMatchObject({
-            canApply: false,
-            reason: language.recoveryDrafts.appliedNotRemoved,
-        });
-        await render();
-        expect([...row().querySelectorAll("button")].some((node) => node.textContent === language.apply)).toBe(false);
-        const batches = h.fake.batchCount();
-        await expect(recovery.applyRecoveryDraft(entry)).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
-        expect(h.fake.batchCount()).toBe(batches);
-        button(language.export, row()).click();
-        await settle();
-        expect(JSON.parse(io.download.mock.calls[0][1] as string).drafts).toEqual([entry]);
-    });
+            expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
+            expect(recovery.recoveryDraftDetails(entry)).toMatchObject({ canApply: false, reason });
+            await render();
+            expect(row().textContent).toContain(reason);
+            expect(row().textContent).not.toContain(language.recoveryDrafts.appliedNotRemoved);
+            expect([...row().querySelectorAll("button")].some((node) => node.textContent === language.apply)).toBe(
+                false,
+            );
+            const batches = h.fake.batchCount();
+            await expect(recovery.applyRecoveryDraft(entry)).rejects.toThrow(reason);
+            expect(h.fake.batchCount()).toBe(batches);
+            button(language.export, row()).click();
+            await settle();
+            expect(JSON.parse(io.download.mock.calls[0][1] as string).drafts).toEqual([entry]);
+        },
+    );
 
     it("keeps both the saved source and narrowed content when source deletion fails", async () => {
         const missing = { op: "setText", id: "missing", text: "Unplaced" } satisfies ChatOp;

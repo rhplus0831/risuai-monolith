@@ -166,7 +166,7 @@
                         >{new Date(entry.createdAt).toLocaleString()}</time
                     >
                     <p class="text-xs text-textcolor2">{expiry(entry)}</p>
-                    {#if details.reason}<p class="text-xs text-textcolor2">{details.reason}</p>{/if}
+                    {#if details.reason}<p class="text-xs text-textcolor2 whitespace-pre-line">{details.reason}</p>{/if}
                     <div class="flex flex-wrap gap-2">
                         {#if !entry.otherEpoch && (details.canApply || details.blocked)}
                             <button

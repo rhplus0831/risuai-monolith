@@ -22,8 +22,11 @@ let isOpen = $state(false);
 let refreshing = $state(false);
 /** Journal rows recovery could not settle yet; they are neither installed nor listed as drafts. */
 let waiting = $state(0);
-/** Drafts applied and saved whose delete failed; Apply stays off for them while the page lives. */
-let applied = $state.raw(new Set<string>());
+/**
+ * Drafts applied and saved whose source stays, because its delete or the filing of its skipped items
+ * failed, with that reason. Apply stays off for them while the page lives.
+ */
+let applied = $state.raw(new Map<string, string>());
 /** Save receipts belong to this page; export always reads the original journal entry. */
 export const recoveryApplyAttempts = new Map<string, RecoveryApplyAttempt>();
 export function forgetRecoveryAttempt(id: string) {
@@ -187,11 +190,11 @@ export const recoveryDrafts = {
     close() {
         isOpen = false;
     },
-    isApplied(id: string) {
-        return applied.has(id);
+    appliedReason(id: string) {
+        return applied.get(id);
     },
-    markApplied(id: string) {
-        applied = new Set(applied).add(id);
+    markApplied(id: string, reason: string) {
+        applied = new Map(applied).set(id, reason);
     },
     /**
      * Called after confirmation for Discard, or after Apply has saved successfully. A failed delete keeps
