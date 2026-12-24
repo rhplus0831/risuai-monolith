@@ -1290,6 +1290,60 @@ describe("recovery drafts", () => {
             expect(stored("localLore")).toEqual(entries("two", "added there", "one edited"));
         });
 
+        describe.each(["unsent", "on its way"] as const)("a change of entries without an id that was %s", (form) => {
+            const castle = (content: string, more = {}) => ({
+                ...lore(undefined, content),
+                comment: "Castle",
+                ...more,
+            });
+            const places = (comment = "Places") => ({ ...lore(undefined, ""), mode: "folder", key: "places", comment });
+            const tower = lore(undefined, "tower");
+            const inside = { folder: "places" };
+
+            /** Applies a draft that changed `before` to `draft` on the list another device left as `there`. */
+            async function merge(before: unknown[], draft: unknown[], there: unknown[]) {
+                await setOnServer({ localLore: there });
+                if (form === "unsent") await apply({ set: { localLore: draft } }, { localLore: before });
+                else {
+                    const input = chatInput([]);
+                    const { baseRevision, groupId } = input.layers.pending!;
+                    const ops = [h.chat.lorePatch("localLore", before, draft)!];
+                    input.layers = { resend: { ops, baseRevision, groupId, seq: 1, inDoubt: true } };
+                    await recovery.applyRecoveryDraft(await put(input));
+                }
+                expect(await journal.listDrafts()).toEqual([]);
+                return stored("localLore");
+            }
+
+            it.each([
+                { what: "an entry", before: castle("old"), draft: castle("edited"), there: castle("edited there") },
+                {
+                    what: "an entry, which each edit gave an id",
+                    before: castle("old"),
+                    draft: castle("edited", { id: "here" }),
+                    there: castle("edited there", { id: "there" }),
+                },
+                { what: "a folder", before: places(), draft: places("Renamed"), there: places("Renamed there") },
+            ])("keeps only the draft's version when both sides changed $what", async ({ before, draft, there }) => {
+                expect(await merge([before, tower], [draft, tower], [there, tower])).toEqual([draft, tower]);
+            });
+
+            it("keeps an entry the draft deleted when it was changed since", async () => {
+                const there = [castle("edited there"), tower];
+                expect(await merge([castle("old"), tower], [tower], there)).toEqual(there);
+            });
+
+            it("puts an entry at the top level when its folder is gone", async () => {
+                const entries = [places(), castle("old", inside)];
+                const edited = [places(), castle("edited", inside), tower];
+                const merged = await merge([...entries, tower], edited, [tower]);
+                expect(merged).toHaveLength(2);
+                expect(merged).toEqual(expect.arrayContaining([castle("edited"), tower]));
+                const added = { ...lore("added there"), ...inside };
+                expect(await merge(entries, [], [...entries, added])).toEqual([lore("added there")]);
+            });
+        });
+
         it("keeps the names of bookmarks added since", async () => {
             await setOnServer({ bookmarks: ["a", "b", "c"], bookmarkNames: { a: "A", b: "B", c: "added there" } });
             await apply(

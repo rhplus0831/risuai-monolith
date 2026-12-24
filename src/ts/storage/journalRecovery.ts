@@ -1260,8 +1260,44 @@ function applyChatOps(
     return { skipped, skippedOps, refusedHypaV3Data };
 }
 
-/** The entries of a whole list (`CHAT_LIST_FIELDS`), or of the names kept beside `bookmarks`, by id. */
-function chatListEntries(field: string, value: unknown): Map<string, unknown> | null {
+/**
+ * Pairs versions of a lore entry that share no id: a folder keeps its key, any other entry its name. Answers the
+ * next of `items` that is a version of an entry. One without a name has none.
+ */
+function lorePairs<T>(items: (readonly [T, unknown])[]): (entry: unknown) => T | undefined {
+    const title = (entry: unknown) => {
+        if (!isPlainObject(entry)) return "";
+        return entry.mode === "folder" ? `folder ${entry.key}` : entry.comment ? `entry ${entry.comment}` : "";
+    };
+    const waiting = new Map<string, T[]>();
+    for (const [item, entry] of items) {
+        const same = waiting.get(title(entry));
+        if (same) same.push(item);
+        else waiting.set(title(entry), [item]);
+    }
+    waiting.delete("");
+    return (entry) => waiting.get(title(entry))?.shift();
+}
+
+/** The lorebook lists an entry only inside its folder, so one whose folder is gone goes to the top level. */
+function withoutLostFolders(lore: unknown[]): unknown[] {
+    const folders = new Set(lore.map((entry) => isPlainObject(entry) && entry.mode === "folder" && entry.key));
+    return lore.map((entry) => {
+        if (!isPlainObject(entry) || !entry.folder || folders.has(entry.folder)) return entry;
+        const { folder: _lost, ...listed } = entry;
+        return listed;
+    });
+}
+
+/**
+ * The entries of a whole list (`CHAT_LIST_FIELDS`), or of the names kept beside `bookmarks`, by id. A lore entry
+ * without an id that changed since `base` keeps the key it has there, also when the change gave it an id.
+ */
+function chatListEntries(
+    field: string,
+    value: unknown,
+    base?: Map<string, unknown> | null,
+): Map<string, unknown> | null {
     const names = field === "bookmarkNames";
     if (!names && !Object.hasOwn(CHAT_LIST_FIELDS, field)) return null;
     if (value === undefined || value === null) return new Map();
@@ -1275,7 +1311,9 @@ function chatListEntries(field: string, value: unknown): Map<string, unknown> | 
         while (entries.has(key)) key += "\u0000";
         entries.set(key, entry);
     }
-    return entries;
+    if (!base) return entries;
+    const earlierKey = lorePairs([...base].filter(([key]) => key.startsWith("\u0000") && !entries.has(key)));
+    return new Map([...entries].map(([key, entry]) => [(!base.has(key) && earlierKey(entry)) || key, entry]));
 }
 
 /**
@@ -1291,9 +1329,9 @@ function mergeChatLists(chat: DeepReadonly<Chat>, op: Extract<ChatOp, { op: "met
     const held = chat as unknown as Record<string, unknown>;
     const prior = before && "value" in before && isPlainObject(before.value) ? before.value : undefined;
     for (const field of [...Object.keys(set), ...unset]) {
-        const draft = chatListEntries(field, set[field]);
-        const current = chatListEntries(field, held[field]);
         const base = chatListEntries(field, prior?.[field]);
+        const draft = chatListEntries(field, set[field], base);
+        const current = chatListEntries(field, held[field], base);
         // A list nobody else changed takes the draft's as it is.
         if (!draft || !current || !base || (prior && equal(prior[field], held[field]))) continue;
         if (!prior && unset.has(field)) {
@@ -1302,7 +1340,10 @@ function mergeChatLists(chat: DeepReadonly<Chat>, op: Extract<ChatOp, { op: "met
             continue;
         }
         const merged = new Map(current);
-        for (const id of base.keys()) if (!draft.has(id)) merged.delete(id);
+        for (const [id, entry] of base) {
+            // An entry paired by its name alone stays when it was changed since.
+            if (!draft.has(id) && (!id.startsWith("\u0000") || equal(current.get(id), entry))) merged.delete(id);
+        }
         for (const [id, entry] of draft) if (!base.has(id) || !equal(base.get(id), entry)) merged.set(id, entry);
         const reordered = !equal(
             [...draft.keys()].filter((id) => base.has(id)),
@@ -1312,6 +1353,7 @@ function mergeChatLists(chat: DeepReadonly<Chat>, op: Extract<ChatOp, { op: "met
         const entries = [...ids].filter((id) => merged.has(id)).map((id) => [id, merged.get(id)] as const);
         unset.delete(field);
         set[field] = field === "bookmarkNames" ? Object.fromEntries(entries) : entries.map(([, entry]) => entry);
+        if (field === "localLore") set[field] = withoutLostFolders(set[field] as unknown[]);
     }
     return { set, unset: [...unset], unclear };
 }
@@ -1319,6 +1361,19 @@ function mergeChatLists(chat: DeepReadonly<Chat>, op: Extract<ChatOp, { op: "met
 /** A lore list with a recovered change applied: an entry the change does not know stays behind its neighbor. */
 function patchedLore(op: Extract<ChatOp, { op: "patchLore" }>, entries: readonly unknown[]): unknown[] {
     const names = loreEntryNames(op.field, entries);
+    // An entry without an id that both sides changed has a new name on each. The change's version replaces the other.
+    const held = new Set(names);
+    const known = new Set([...op.order, ...(op.remove ?? [])]);
+    const otherVersion = lorePairs(
+        names.flatMap((name, index) => (known.has(name) ? [] : [[index, entries[index]] as const])),
+    );
+    let gone = (op.remove ?? []).filter((name) => !held.has(name)).length;
+    for (const [name, entry] of Object.entries(op.set ?? {})) {
+        const index = gone > 0 && !held.has(name) ? otherVersion(entry) : undefined;
+        if (index === undefined) continue;
+        names[index] = name;
+        gone -= 1;
+    }
     const values = new Map([
         ...names.map((name, index) => [name, entries[index]] as const),
         ...Object.entries(op.set ?? {}),
@@ -1330,7 +1385,8 @@ function patchedLore(op: Extract<ChatOp, { op: "patchLore" }>, entries: readonly
         if (index >= 0) at = index + 1;
         else if (!op.remove?.includes(name)) order.splice(at++, 0, name);
     }
-    return order.map((name) => values.get(name));
+    const list = order.map((name) => values.get(name));
+    return op.field === "localLore" ? withoutLostFolders(list) : list;
 }
 
 function namesHypaV3Data(op: Extract<ChatOp, { op: "meta" }>): boolean {

@@ -224,7 +224,9 @@
   draft.
 - A draft holds a chat's lore, lore overrides, bookmarks and modules as whole lists. `mergeChatLists` applies only what
   the edit changed, by entry id and compared with its `before`, so entries added since stay. Without a `before` nothing
-  counts as removed.
+  counts as removed. A lore change that was on its way holds single entries instead (`patchedLore`). Both pair two
+  versions of a lore entry without an id by its name, or by a folder's key, and put an entry whose folder is gone at the
+  top level.
 - A record draft goes into the current record by the units of a [live merge](resource-sync.md#record-merge)
   (`mergeRecordDraft`), compared with the held copy at its base revision or else the one its `before` leads back to. The
   draft wins a unit that changed since, `recoveryDraftReplacements` names it in the question, and a unit the question
