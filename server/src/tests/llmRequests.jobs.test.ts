@@ -10,6 +10,7 @@ import type {
 } from "../../../shared/llm/request.ts";
 import { type CallbackResult, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
 import { normalizeModelPresets, normalizeModelProfiles } from "../../../shared/presets.ts";
+import { normalizeChatMeta } from "../data/chats.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { failureOf } from "../jobs/generationJobs.ts";
 import type { JobChannel } from "../jobs/channel.ts";
@@ -540,6 +541,78 @@ describe("a job's MCP tools (runInJob)", () => {
         ]);
         expect(ok.ended).toEqual([]);
         await text.registry.dispose();
+    });
+
+    it.each([
+        {
+            title: "a picture over 1 MB beside a caption",
+            answer: [
+                { type: "text", text: "cat.png" },
+                { type: "image", data: "A".repeat(1_500_000), mimeType: "image/png" },
+            ],
+            kept: ["cat.png", "[image not kept: too large]"],
+        },
+        {
+            title: "a text over 1 MB",
+            answer: [{ type: "text", text: "x".repeat(1_100_000) }],
+            kept: ["[answer not kept: too large]"],
+        },
+        {
+            title: "a small answer to a call whose id is a number",
+            id: 7,
+            answer: [{ type: "text", text: "a cat" }],
+            kept: ["a cat"],
+        },
+        {
+            title: "arguments over 1 MB, which no shorter answer makes fit",
+            input: { text: "x".repeat(1_100_000) },
+            answer: [{ type: "text", text: "saved" }],
+            kept: null,
+        },
+    ] satisfies {
+        title: string;
+        id?: number;
+        input?: object;
+        answer: RPCToolCallContent[];
+        kept: string[] | null;
+    }[])("finishes a reply that remembers $title", async ({ id = "call-1", input = {}, answer, kept }) => {
+        const records = makeRecords({ preset: { customAPIFormat: LLMFormat.Anthropic } });
+        const { registry, calls } = harness(records, (_call, index) =>
+            json({
+                content:
+                    index === 0
+                        ? [{ type: "tool_use", id, name: "echo", input }]
+                        : [{ type: "text", text: "It is a cat." }],
+            }),
+        );
+        const job = spec(records, jobTools({ call: async () => answer }).tools);
+        job.spec.arg.rememberToolUsage = true;
+        let stored: unknown;
+        job.spec.toolCalls.write = (record) => {
+            // The store's own check of the chat with the record in it: it throws for a record it refuses.
+            stored = normalizeChatMeta({ id: "k", toolCalls: { [record.call.id]: record } }, "k").toolCalls;
+        };
+        try {
+            expect(await registry.runInJob(job.spec)).toMatchObject({
+                type: "success",
+                result: `${kept ? `<tool_call>${id}\uf100echo</tool_call>\n\n` : ""}It is a cat.`,
+            });
+            expect(job.ended).toEqual([]);
+            const response = kept?.map((text) => ({ type: "text", text }));
+            expect(stored).toEqual(
+                kept ? { [id]: { call: { id: String(id), name: "echo", arg: input }, response } } : undefined,
+            );
+            // The model still reads the whole answer in this reply.
+            expect(JSON.parse(calls[1].body).messages.at(-1).content[0].content).toEqual(
+                answer.map((block) =>
+                    block.type === "image"
+                        ? { type: "image", source: { type: "base64", media_type: "image/png", data: block.data } }
+                        : block,
+                ),
+            );
+        } finally {
+            await registry.dispose();
+        }
     });
 });
 

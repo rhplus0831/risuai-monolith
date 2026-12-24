@@ -10,6 +10,7 @@ import {
 import { mergeTokenUsages, type MessageGenerationCost, type MessageTokenUsage } from "../../../shared/llm/usage.ts";
 import { readToolContent } from "../../../shared/llm/validate.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
+import { toolCallRecordError } from "../../../shared/chatValidation.ts";
 import { type CallbackTargets, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
 import {
     LLM_CALLBACK_TIMEOUT_MS,
@@ -955,11 +956,14 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 // A remembered call is conversation data, stored with the job's chat as it is: one
                 // that carries a stored credential is refused (the chat goes to the tab).
                 encode: async (record) => {
-                    record.call.id = record.call.id || randomUUID();
+                    record.call.id = String(record.call.id || randomUUID());
                     if (redactor.carries(record)) {
                         throw fatal("A remembered tool call carries a stored credential; it is not stored");
                     }
-                    spec.toolCalls.write(record);
+                    // A record the chat refuses would end the job after the tool ran.
+                    const stored = storableToolCall(record);
+                    if (!stored) return "";
+                    spec.toolCalls.write(stored);
                     return `<tool_call>${record.call.id}\uf100${record.call.name}</tool_call>\n\n`;
                 },
                 decode: async (text) => decodeToolCall(text, spec.toolCalls.read()),
@@ -1981,6 +1985,23 @@ function decodeToolCall(text: string, calls: Record<string, ToolCallRecord> | un
         return undefined;
     }
     return structuredClone(calls[callId]);
+}
+
+/**
+ * `record` as a chat can store it (`toolCallRecordError`), or null. In a record that is too large, a note replaces each
+ * picture and recording, and if that is not enough the whole answer. `record` itself keeps what the model reads now.
+ */
+function storableToolCall(record: ToolCallRecord): ToolCallRecord | null {
+    const note = (part: string) => ({ type: "text" as const, text: `[${part} not kept: too large]` });
+    for (const response of [
+        record.response,
+        record.response.map((v) => (v.type === "image" || v.type === "audio" ? note(v.type) : v)),
+        [note("answer")],
+    ]) {
+        const stored = { ...record, response };
+        if (toolCallRecordError(record.call.id, stored) === null) return stored;
+    }
+    return null;
 }
 
 /** Resolve a discovered model from its id using the same catalogue as the tab. */
