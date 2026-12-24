@@ -4382,18 +4382,18 @@ function acceptRemote(item: RemoteItem, removeAbsentSingleton = false) {
  * Shows the reload notice; one already on screen is kept (it latches until dismissed). Only a notice
  * this call put on screen is a `notice` event.
  */
-function showReloadedNotice() {
+function showReloadedNotice(notice = language.resourceReloaded) {
     const shown = get(reloadNotice) === null;
-    alertReloadNotice(language.resourceReloaded);
+    alertReloadNotice(notice);
     if (shown) {
         recordClientEvent({ kind: "notice", notice: "resourceReloaded" });
     }
 }
 
-/** Shows the notices that name refused lore changes; false when there are none. */
+/** Shows the notices that name refused chat changes; false when there are none. */
 function showRefusedChanges(): boolean {
     const notices = takeRefusedChanges();
-    for (const notice of notices) alertReloadNotice(notice);
+    for (const notice of notices) showReloadedNotice(notice);
     return notices.length > 0;
 }
 

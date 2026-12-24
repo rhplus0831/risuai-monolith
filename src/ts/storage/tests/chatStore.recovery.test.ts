@@ -249,7 +249,11 @@ describe("conflict recovery", () => {
         chat.removeMessages(ref, ["b", "c"]);
         chat.setChatMeta(ref, { note: "local note, discarded with the chat" });
         const { reloaded } = recover(take());
-        expect(reloaded).toBe(true);
+        // The refused note has a notice of its own, so the general one is not owed.
+        expect(reloaded).toBe(false);
+        expect(chat.takeRefusedChanges()).toEqual([
+            expect.stringMatching(/“K”.*\n- Author's Note\n- Other changes\n[^]*local note, discarded with the chat$/),
+        ]);
         expect(texts(chat.findChat(ref))).toEqual(["remote", "B", "C"]);
         expect((chat.findChat(ref) as any).note).toBe("");
         expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);

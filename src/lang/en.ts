@@ -2115,6 +2115,9 @@ export const languageEnglish = {
         notice: (chat: string, changes: string) =>
             `These changes to “${chat}” were not saved because another tab or device changed the chat first:\n${changes}\n\nThe latest version was loaded.`,
         recovered: "To get your changes back, open Recovered changes.",
+        notKept: (text: string) =>
+            `Your text is only in this notice now. Copy it before you dismiss the notice:\n\n${text}`,
+        messageText: "Message text",
         localLore: "Chat lorebook",
         other: "Other changes",
     },

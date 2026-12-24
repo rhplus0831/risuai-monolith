@@ -120,6 +120,11 @@ async function checkpointThenChange() {
 const checkpointRequests = (operation: string) => server.requests.filter((r) => r.path.endsWith(`/${operation}`));
 const loadAnswer = () => server.answers.findLast((r) => r.path.endsWith("/load"))!.result;
 const texts = (client = tab) => client.chat.findChat(ref)!.message.map((message) => message.data);
+/** The notice of a refused message edit, which carries the text here: no recovered changes without Web Locks. */
+const refusedEditNotice = ({ language }: typeof tab, text: string) => {
+    const { notice, messageText, notKept } = language.chatChangesRefused;
+    return `${notice(initialChat.name, `- ${messageText}`)}\n\n${notKept(text)}`;
+};
 
 function holdLoadBody() {
     const fetch = mocks.authFetch.getMockImplementation()!;
@@ -763,7 +768,7 @@ describe("chat checkpoints over the server store", () => {
             baseRevision: oldRevision,
             ops: [{ op: "setText", id: "reply", text: "Queued in the other tab" }],
         });
-        expect(mocks.reloadNotice).toHaveBeenCalledWith(olderTab.language.resourceReloaded);
+        expect(mocks.reloadNotice).toHaveBeenCalledWith(refusedEditNotice(olderTab, "Queued in the other tab"));
         expect(texts(olderTab)).toEqual(["At the fork"]);
         expect(server.resources.texts(ref.chaId, ref.chatId)).toEqual(["At the fork"]);
         expect(olderTab.chat.heldChatRevision(ref)).toBe(loadAnswer().body.chatRevision);
@@ -792,7 +797,7 @@ describe("chat checkpoints over the server store", () => {
         expect(mocks.reloadNotice).not.toHaveBeenCalled();
         const flushed = await tab.sync.flushResources();
         expect(flushed.discarded).toContain(`chats/${ref.chaId}/${ref.chatId}`);
-        expect(mocks.reloadNotice).toHaveBeenCalledWith(tab.language.resourceReloaded);
+        expect(mocks.reloadNotice).toHaveBeenCalledWith(refusedEditNotice(tab, "Typed while the answer was delayed"));
         expect(texts()).toEqual(["At the fork"]);
         expect(tab.chat.heldChatRevision(ref)).toBe(loadAnswer().body.chatRevision);
         expect(checkpointRequests("load")).toHaveLength(1);

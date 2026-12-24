@@ -14,10 +14,25 @@ type ServerHolder = { current: HydrationServer | null };
 export function createHydrationLanguageMock() {
     type Language = typeof import("src/lang");
     return {
-        language: { resourceReloaded: "reloaded", resourceRestored: "restored", chatGenerating: "generating" },
+        language: {
+            resourceReloaded: "reloaded",
+            resourceRestored: "restored",
+            chatGenerating: "generating",
+            chatChangesRefused: {
+                notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
+                recovered: "See Recovered changes",
+                notKept: (text: string) => `Copy it now:\n${text}`,
+                messageText: "Message text",
+                localLore: "Chat lorebook",
+                other: "Other changes",
+            },
+        },
         changeLanguage: vi.fn(),
     } satisfies Pick<Language, "changeLanguage"> & {
-        language: Pick<Language["language"], "resourceReloaded" | "resourceRestored" | "chatGenerating">;
+        language: Pick<
+            Language["language"],
+            "resourceReloaded" | "resourceRestored" | "chatGenerating" | "chatChangesRefused"
+        >;
     };
 }
 

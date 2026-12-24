@@ -1,8 +1,10 @@
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { tick } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
 import { captureResumeListeners } from "../../network/tests/eventSocket";
+import { createFakeLockManager } from "./fakeLockManager";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { StoreBackedServer } from "./storeBackedServer";
@@ -49,6 +51,13 @@ vi.mock("src/lang", () => ({
         resourceRestored: "restored",
         chatGenerating: "generating",
         serverJob: { lost: "job lost", endedAway: "ended away" },
+        chatChangesRefused: {
+            notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
+            recovered: "See Recovered changes",
+            notKept: (text: string) => `Copy it now:\n${text}`,
+            messageText: "Message text",
+            other: "Other changes",
+        },
     },
     changeLanguage: vi.fn(),
 }));
@@ -576,5 +585,54 @@ describe("the reload notice", () => {
         expect(reads).toHaveLength(2);
         expect(mirrorChat()!.message.map((m) => m.data)).toEqual(["A", "remote", "C"]);
         expect(get(reloadNotice)).toBe("reloaded");
+    });
+
+    /** Another device saves chat `k`'s message `b`; this tab, which has not received it, saves `text` there. */
+    async function refuseEdit({ fake, sync, chat }: Awaited<ReturnType<typeof boot>>, text: string) {
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [{ op: "setText", id: "b", text: `Theirs, not ${text}` } as any],
+            },
+        ]);
+        chat.setMessageText(refK, "b", text);
+        expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
+        expect(fake.texts("c", "k")).toEqual(["A", `Theirs, not ${text}`, "C"]);
+    }
+
+    it("names the chat and the refused message edit, and points to the recovered change", async () => {
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        vi.spyOn(navigator, "locks", "get").mockReturnValue(createFakeLockManager());
+        const booted = await boot();
+        const journal = (await import("../draftJournal")).pageDraftJournal();
+        expect(await journal.start()).toBe(true);
+        try {
+            await refuseEdit(booted, "Mine");
+            expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Message text See Recovered changes"]]);
+            // A read waits for the write before it, so the draft's own write starts on the timer below.
+            await journal.listDrafts();
+            await vi.advanceTimersByTimeAsync(500);
+            const [draft] = await journal.listDrafts();
+            expect(draft).toMatchObject({
+                target: "c\0k",
+                layers: { resend: { value: { ops: [{ op: "setText", id: "b", text: "Mine" }] } } },
+            });
+        } finally {
+            booted.sync.stopResourceSync();
+            await journal.close();
+        }
+    });
+
+    it("carries the refused text, at most 2,000 characters, in a browser that keeps no recovered changes", async () => {
+        const booted = await boot();
+        await refuseEdit(booted, "Mine");
+        await refuseEdit(booted, "M".repeat(2001));
+        expect(alerts.normal.mock.calls).toEqual([
+            ["Not saved in K:\n- Message text\n\nCopy it now:\nMine"],
+            [`Not saved in K:\n- Message text\n\nCopy it now:\n${"M".repeat(2000)}…`],
+        ]);
     });
 });

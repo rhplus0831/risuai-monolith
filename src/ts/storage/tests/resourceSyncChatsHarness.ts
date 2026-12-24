@@ -28,17 +28,24 @@ export function createLanguageMock() {
             chatChangesRefused: {
                 notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
                 recovered: "See Recovered changes",
+                notKept: (text: string) => `Copy it now:\n${text}`,
+                messageText: "Message text",
                 localLore: "Chat lorebook",
                 other: "Other changes",
             },
+            authorNote: "Author's note",
+            chatMemos: { title: "Memos" },
+            openChat: { name: "Chat name" },
             chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed Lore", unnamedFolder: "Unnamed Folder" },
             characterVersions: { field: "Character version" },
             recentChats: { unnamed: "Unnamed chat" },
             ooc: { alreadyAnswered: "Answer already stored", oocExchangeGone: "Question removed" },
         } satisfies Pick<
             Language,
-            "resourceReloaded" | "resourceRestored" | "memoryEditRefused" | "chatChangesRefused"
+            "resourceReloaded" | "resourceRestored" | "memoryEditRefused" | "chatChangesRefused" | "authorNote"
         > & {
+            chatMemos: Pick<Language["chatMemos"], "title">;
+            openChat: Pick<Language["openChat"], "name">;
             chatLoreOverrides: Pick<Language["chatLoreOverrides"], "title" | "unnamedEntry" | "unnamedFolder">;
             characterVersions: Pick<Language["characterVersions"], "field">;
             recentChats: Pick<Language["recentChats"], "unnamed">;

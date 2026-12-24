@@ -382,10 +382,13 @@ test("overlapping edits to the same message keep the first edit and preserve the
     await expectQuiet(a);
     await b.guard(() => settle(b.page, CONVERGENCE_TIMEOUT));
     const notices = await b.observations();
-    const reloadMessage = await b.guard(() =>
-        b.page.evaluate(async () => (await import("/src/lang/index.ts")).language.resourceReloaded),
+    const refusedMessage = await b.guard(() =>
+        b.page.evaluate(async (chatName) => {
+            const { notice, messageText, recovered } = (await import("/src/lang/index.ts")).language.chatChangesRefused;
+            return `${notice(chatName, `- ${messageText}`)} ${recovered}`;
+        }, seed!.chats.s3.name),
     );
-    expect(notices.reloads.filter((entry) => entry.value).map((entry) => entry.value)).toEqual([reloadMessage]);
+    expect(notices.reloads.filter((entry) => entry.value).map((entry) => entry.value)).toEqual([refusedMessage]);
     expect(notices.discards).toEqual([`chats/${chaId}/s3`]);
     expect(notices.alerts.filter((entry) => entry.value.type === "error")).toEqual([]);
     expect(b.errors).toEqual([]);

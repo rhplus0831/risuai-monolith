@@ -7922,7 +7922,7 @@ export type RemoteChat = {
  * A group refused for a generating message (`generating`: `reason: "generating"`) is kept and retried
  * after `JOB_RETRY_MS`, not reloaded, except its edits of the locked messages the conflict names
  * (`lockedMessages`, see `dropLockedEdits`). Returns `{ reloaded, refresh, refreshOrders, blocked }`:
- * `reloaded` decides the reload notice (a refused lore change has its own, `takeRefusedChanges`),
+ * `reloaded` decides the reload notice (named refused changes have their own, `takeRefusedChanges`),
  * `refresh` names the lists to read, `refreshOrders` the lists to read while keeping a queued reorder,
  * and `blocked` signals retained work blocked by a generation.
  * A refused create's quarantine has its own alert.
@@ -8057,7 +8057,7 @@ export function recoverChatConflicts(
             reloaded = true;
             continue;
         }
-        if (!noteRefusedLore(ref, group)) reloaded = true;
+        if (!noteRefusedChanges(ref, group)) reloaded = true;
         acceptRemoteChat(server, group.seq, { group });
     }
     requeueRecovered(retry);
@@ -8075,8 +8075,10 @@ export function recoverChatConflicts(
 }
 
 const refusedChanges: string[] = [];
+/** How much refused text a notice carries when nothing else keeps it. */
+const MAX_REFUSED_TEXT = 2000;
 
-/** The notices of the lore changes refused since the last call. */
+/** The notices that name the changes refused since the last call. */
 export function takeRefusedChanges(): string[] {
     return refusedChanges.splice(0);
 }
@@ -8098,40 +8100,90 @@ function changedLoreLabels(chaId: string, op: Extract<ChatOp, { op: "patchLore" 
     });
 }
 
+/** What the notice calls refused work, by chat field (`data`: a message's text). Work without a title is another change. */
+const refusedTitles: Record<string, () => string> = {
+    localLore: () => language.chatChangesRefused.localLore,
+    loreOverrides: () => language.chatLoreOverrides.title,
+    data: () => language.chatChangesRefused.messageText,
+    note: () => language.authorNote,
+    name: () => language.openChat.name,
+    memos: () => language.chatMemos.title,
+    characterVersionId: () => language.characterVersions.field,
+};
+
+function refusedFields(op: ChatOp): string[] {
+    if (op.op === "patchMessage") return [op.set?.data === undefined ? op.op : "data"];
+    const fields = touchedFields(op);
+    return fields.length > 0 ? fields : [op.op];
+}
+
+/** The texts a person wrote in refused work, each as it was last. */
+function refusedText(ops: readonly ChatOp[]): string {
+    const texts = new Map<string, unknown>();
+    for (const sent of ops) {
+        // A compact edit names only the span it changed.
+        const op = sent.op === "patchText" ? journalForm(sent) : sent;
+        switch (op.op) {
+            case "setText":
+                texts.set(`message ${op.id}`, op.text);
+                break;
+            case "patchMessage":
+                if (op.set?.data !== undefined) texts.set(`message ${op.id}`, op.set.data);
+                break;
+            case "append":
+                for (const message of op.messages) texts.set(`message ${message.chatId}`, message.data);
+                break;
+            case "patchLore":
+                for (const [name, value] of Object.entries(op.set ?? {})) {
+                    const own =
+                        op.field === "loreOverrides" && isPlainRecord(value) ? !value.off && value.entry : value;
+                    if (isPlainRecord(own)) texts.set(`${op.field} ${name}`, own.content);
+                }
+                break;
+            case "meta":
+                for (const field of ["name", "note"]) {
+                    if (Object.hasOwn(op.set ?? {}, field)) texts.set(field, op.set![field]);
+                }
+                for (const [id, memo] of Object.entries(op.merge?.memos ?? {})) {
+                    if (isPlainRecord(memo)) texts.set(`memo ${id}`, memo.text);
+                }
+        }
+    }
+    const text = [...texts.values()].filter((value) => typeof value === "string" && value.trim()).join("\n\n");
+    return text.length > MAX_REFUSED_TEXT ? `${text.slice(0, MAX_REFUSED_TEXT)}…` : text;
+}
+
 /**
- * Keeps a notice that names what a chat's refused work changed when a lore change is part of it: a stored list
- * that moved on refuses the whole group. False without one, which the reload notice covers.
+ * Keeps a notice that names what a chat's refused work changed: a stored value that moved on refuses the
+ * whole group. False when nothing in it has a title, which the reload notice covers.
  */
-function noteRefusedLore(ref: ChatRef, group?: SentChatGroup): boolean {
+function noteRefusedChanges(ref: ChatRef, group?: SentChatGroup): boolean {
     const key = keyOf(ref.chaId, ref.chatId);
     const ops = [...retainedChatGroups(key, group).flatMap((sent) => sent.ops), ...(pending.get(key)?.ops ?? [])];
     const lore = ops.filter((op) => op.op === "patchLore");
-    if (lore.length === 0) return false;
+    const fields = new Set(ops.flatMap(refusedFields));
+    // The version picker sets the greeting along with the version.
+    if (fields.has("characterVersionId")) fields.delete("fmIndex");
+    const lines = Object.keys(refusedTitles)
+        .filter((field) => fields.delete(field))
+        .map((field) => {
+            const title = refusedTitles[field]();
+            const patches = lore.filter((op) => op.field === field);
+            // An entry typed into over several patches counts once, under its last label.
+            const labels = [...new Set(new Map(patches.flatMap((op) => changedLoreLabels(ref.chaId, op))).values())];
+            const more = labels.length > 5 ? ` (+${labels.length - 5})` : "";
+            return labels.length ? `${title}: ${labels.slice(0, 5).join(", ")}${more}` : title;
+        });
+    if (lines.length === 0) return false;
     const text = language.chatChangesRefused;
-    const lines: string[] = [];
-    for (const [field, title] of [
-        ["localLore", text.localLore],
-        ["loreOverrides", language.chatLoreOverrides.title],
-    ]) {
-        const patches = lore.filter((op) => op.field === field);
-        if (patches.length === 0) continue;
-        // An entry typed into over several patches counts once, under its last label.
-        const labels = [...new Set(new Map(patches.flatMap((op) => changedLoreLabels(ref.chaId, op))).values())];
-        const more = labels.length > 5 ? ` (+${labels.length - 5})` : "";
-        lines.push(labels.length ? `${title}: ${labels.slice(0, 5).join(", ")}${more}` : title);
-    }
-    const others = ops.filter((op) => op.op !== "patchLore");
-    const fields = new Set(others.flatMap((op) => (op.op === "meta" ? touchedFields(op) : [op.op])));
-    if (fields.delete("characterVersionId")) {
-        // The version picker sets the greeting along with the version.
-        fields.delete("fmIndex");
-        lines.push(language.characterVersions.field);
-    }
     if (fields.size > 0) lines.push(text.other);
     const name = chatEntry(ref)?.name || language.recentChats.unnamed;
     const notice = text.notice(name, lines.map((line) => `- ${line}`).join("\n"));
-    // Without the draft journal nothing keeps the refused work.
-    refusedChanges.push(conflictListener ? `${notice} ${text.recovered}` : notice);
+    // Without the draft journal nothing but the notice keeps the refused work.
+    const written = conflictListener ? "" : refusedText(ops);
+    refusedChanges.push(
+        conflictListener ? `${notice} ${text.recovered}` : written ? `${notice}\n\n${text.notKept(written)}` : notice,
+    );
     return true;
 }
 
@@ -10693,7 +10745,7 @@ export function finishDeferredReload(server: RemoteChat): string | null {
         dropChatRevision(key, isMember(ref));
         return server.characterId;
     }
-    noteRefusedLore(ref);
+    noteRefusedChanges(ref);
     acceptRemoteChat(server);
     return null;
 }

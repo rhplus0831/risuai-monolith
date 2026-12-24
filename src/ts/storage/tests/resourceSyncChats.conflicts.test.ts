@@ -827,7 +827,13 @@ describe("lorebook changes of a tab that is behind another device", () => {
         const result = await sync.flushResources();
         expect(stored(fake).localLore).toEqual(elsewhere);
         expect(result.discarded).toEqual(["chats/c/k"]);
-        expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Chat lorebook: Dragon\n- Other changes"]]);
+        // This browser keeps no recovered changes, so the notice carries what was written.
+        expect(alerts.normal.mock.calls).toEqual([
+            [
+                "Not saved in K:\n- Chat lorebook: Dragon\n- Author's note\n\n" +
+                    "Copy it now:\nRewritten on the device that is behind\n\nTyped in the same chat",
+            ],
+        ]);
         flushSync();
         expect(draft.value).toEqual(elsewhere);
     });
@@ -838,6 +844,7 @@ describe("lorebook changes of a tab that is behind another device", () => {
             fake.set("characters", "c", { chaId: "c", name: "C", globalLore: [entry("Gate", { id: "gate" })] });
             saveElsewhere(fake, { localLore: [entry("Tower")] });
         });
+        chat.chatJournal.setConflictListener(vi.fn());
         saveElsewhere(fake, { localLore: [entry("Tower"), entry("Castle", { id: "castle" })] });
         const added = [
             link("gate"),
@@ -849,7 +856,10 @@ describe("lorebook changes of a tab that is behind another device", () => {
         chat.setChatMeta(refK, { localLore: added });
         await sync.flushResources();
         expect(alerts.normal.mock.calls).toEqual([
-            ["Not saved in K:\n- Chat lorebook: Tower, Gate, Unnamed Folder, moon, Unnamed Lore (+1)"],
+            [
+                "Not saved in K:\n- Chat lorebook: Tower, Gate, Unnamed Folder, moon, Unnamed Lore (+1) " +
+                    "See Recovered changes",
+            ],
         ]);
     });
 });

@@ -368,7 +368,9 @@ describe("group idempotency ids", () => {
         }
         const result = await settleFlush(flushing);
         expect(result.discarded).toEqual(["chats/c/k"]);
-        expect(alerts.normal).toHaveBeenCalledWith("reloaded");
+        expect(alerts.normal).toHaveBeenCalledWith(
+            "Not saved in K:\n- Author's note\n- Other changes\n\nCopy it now:\nD\n\nold",
+        );
         const sent = groupsOf(fake);
         expect(sent).toHaveLength(2);
         expect(sent[1]).toEqual({ ...sent[0], retry: true });
