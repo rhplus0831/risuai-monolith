@@ -203,9 +203,12 @@ export const recoveryDrafts = {
     async remove(id: string) {
         if (!(await pageDraftJournal().removeDraft(id))) throw new Error(language.recoveryDrafts.removeFailed);
         forgetRecoveryAttempt(id);
+        const removed = drafts.find((entry) => entry.id === id);
         refreshVersion += 1;
         drafts = drafts.filter((entry) => entry.id !== id);
         expire();
+        if (removed?.scope === "composer")
+            (await import("../process/composerDrafts.svelte")).releaseRecoveredSend(removed);
     },
     async discard(entry: DraftEntry, name: string) {
         if (await alertConfirm(language.recoveryDrafts.discardConfirm(name))) await recoveryDrafts.remove(entry.id);

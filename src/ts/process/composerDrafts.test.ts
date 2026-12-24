@@ -1,5 +1,5 @@
 import { ASSET_LEASE_MS } from "../../../shared/assetLifecycle.ts";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     createDraftJournal,
@@ -20,7 +20,10 @@ import {
 } from "../storage/chatStore.svelte";
 import { composerSendText, createSendDrafts } from "./sendDraft";
 import { createComposer } from "./composerDrafts.svelte";
+import * as chatStore from "../storage/chatStore.svelte";
+import * as draftJournals from "../storage/draftJournal";
 import * as resourceSync from "../storage/resourceSync.svelte";
+import { recoveryDrafts } from "../storage/recoveryDrafts.svelte";
 
 // The chat screen's per-chat composer (`composerDrafts.svelte.ts`): the text, the translation
 // draft, and the queued attachments stay with the chat they were typed in across chat switches,
@@ -176,6 +179,7 @@ describe("durable composers", () => {
     let journal: DraftJournal;
     let now: number;
     const mounted: ReturnType<typeof createComposer>[] = [];
+    /** Beside an earlier composer this is a reload or another tab: a lost page never runs `destroy()`. */
     function composer(retryIdFor?: NonNullable<Parameters<typeof createComposer>[0]>["retryIdFor"]) {
         const value = createComposer({ journal, retryIdFor });
         mounted.push(value);
@@ -198,6 +202,9 @@ describe("durable composers", () => {
     });
     afterEach(async () => {
         for (const value of mounted.splice(0)) value.destroy();
+        // The page keeps closed screens' text and unwritten sends: drop both before the next test.
+        for (const id of ["c", "other"]) forgetCharacter(id, { discard: true });
+        await drive(journal.removeComposersOf("c"));
         await drive(journal.close());
         vi.useRealTimers();
         vi.unstubAllGlobals();
@@ -281,10 +288,9 @@ describe("durable composers", () => {
     });
 
     it.each([
-        ["failed", "destroy"],
+        ["failed", "clear"],
         ["skipped", "remove"],
         ["absent", "clear"],
-        ["absent", "destroy"],
         ["absent", "remove"],
     ] as const)("keeps unload held with a %s journal until %s", async (outcome, finish) => {
         const release = vi.fn();
@@ -299,8 +305,7 @@ describe("durable composers", () => {
         expect(release).not.toHaveBeenCalled();
         expect(await drive(journal.readComposer(a))).toBeNull();
         if (finish === "clear") current.input = "";
-        else if (finish === "remove") forgetCharacter("c", { discard: true });
-        else current.destroy();
+        else forgetCharacter("c", { discard: true });
         expect(release).toHaveBeenCalledOnce();
         current.destroy();
         expect(release).toHaveBeenCalledOnce();
@@ -321,7 +326,6 @@ describe("durable composers", () => {
             translate: "",
             files: [],
         });
-        first.destroy();
         const reloaded = composer();
         reloaded.switchTo(a);
         await drive(reloaded.restore(a, checks));
@@ -431,14 +435,14 @@ describe("durable composers", () => {
         expect(first.placeSend(a, { input: composerSendText(saved), userMessageId: "failed-message" })).toBe(true);
         await drive(first.flush());
         first.destroy();
-        // The first reopening follows the placed text, the second the restored one.
         for (let reopening = 1; reopening <= 2; reopening++) {
             const claims = await drive(journal.listComposerValues());
             expect(claims!.map(({ files }) => files)).toEqual([["attachment"]]);
             const reopened = composer();
             reopened.switchTo(a);
             await drive(reopened.restore(a, checks));
-            expect(snapshot(reopened)).toEqual(saved);
+            // As the closed screen showed it: placed into the main box with its attachment's marker.
+            expect(snapshot(reopened)).toEqual({ input: composerSendText(saved), translate: "", files: [] });
             await drive(reopened.flush());
             reopened.destroy();
         }
@@ -467,7 +471,6 @@ describe("durable composers", () => {
         // A live draft-only composer is occupied too.
         await drive(first.restore(a, checks));
         expect(first.draft).toBe("typed during send");
-        first.destroy();
         const reloaded = composer();
         reloaded.switchTo(a);
         expect(await drive(reloaded.restore(a, checks))).toBeUndefined();
@@ -587,7 +590,6 @@ describe("durable composers", () => {
             files: ["keep"],
         });
         expect(await drive(journal.readComposer(b))).toMatchObject({ input: "B draft", translate: "", files: [] });
-        first.destroy();
 
         const reloaded = composer();
         reloaded.switchTo(b);
@@ -710,7 +712,6 @@ describe("durable composers", () => {
         first.input = "follow-up";
         await drive(first.flush());
         first.settleSend(a, "original-id", false);
-        first.destroy();
 
         // The draft typed later comes back first; the hand-off waits for an empty composer.
         const reloaded = composer();
@@ -810,7 +811,6 @@ describe("durable composers", () => {
         first.settleSend(a, attempt.userMessageId, true);
         expect(await drive(journal.readComposerSend(a))).toBeNull();
         expect(await drive(journal.readComposer(a))).toMatchObject({ input: "continue", translate: "", files: [] });
-        first.destroy();
         const reloaded = composer();
         reloaded.switchTo(a);
         await drive(reloaded.restore(a, { ...checks, landed: async () => true }));
@@ -910,6 +910,366 @@ describe("durable composers", () => {
             expect(snapshot(first)).toEqual({ input: "", translate: "", files: [] });
         },
     );
+
+    describe("unsent text after the chat screen closes", () => {
+        const typed = { input: "main", draft: "draft", translate: "translation", files: ["attachment"] };
+        const boxes = (value: ReturnType<typeof createComposer>) => ({ ...snapshot(value), draft: value.draft });
+        /** The chat screen opens on a chat: `DefaultChatScreen.svelte` makes both calls for it. */
+        async function open(value: ReturnType<typeof createComposer>, key: string) {
+            value.switchTo(key);
+            return drive(value.restore(key, checks));
+        }
+        /** The closed screen's last writes and reads: IndexedDB needs turns of the real event loop. */
+        async function settle() {
+            for (let turn = 0; turn < 50; turn++) await vi.advanceTimersByTimeAsync(1);
+        }
+
+        it.each(["is off", "skips every write", "dropped the rows for their age"])(
+            "comes back in every chat when the journal %s",
+            async (reason) => {
+                if (reason === "is off") journal = createDraftJournal({ indexedDB: null, report: () => {} });
+                if (reason === "skips every write") await drive(fillJournal(factory));
+                const closed = composer();
+                closed.switchTo(a);
+                Object.assign(closed, typed);
+                closed.switchTo(b);
+                closed.input = "another chat";
+                await drive(closed.flush());
+                if (reason === "dropped the rows for their age") now = T0 + 48 * HOUR;
+                closed.destroy();
+                await settle();
+
+                const reopened = composer();
+                await open(reopened, b);
+                expect(boxes(reopened)).toEqual({ input: "another chat", draft: "", translate: "", files: [] });
+                await open(reopened, a);
+                expect(boxes(reopened)).toEqual(typed);
+                // Closed again at once, before anything of it could be written.
+                reopened.destroy();
+                const last = composer();
+                await open(last, a);
+                expect(boxes(last)).toEqual(typed);
+                // Read back, then cleared: nothing is left to come back.
+                Object.assign(last, { input: "", draft: "", translate: "", files: [] });
+                last.destroy();
+                await settle();
+                const cleared = composer();
+                await open(cleared, a);
+                expect(boxes(cleared)).toEqual({ input: "", draft: "", translate: "", files: [] });
+            },
+        );
+
+        /** The number of unload warnings held through this module from here on. */
+        function countHolds() {
+            let held = 0;
+            vi.spyOn(resourceSync, "holdUnloadWarning").mockImplementation(() => {
+                held++;
+                return () => void held--;
+            });
+            return () => held;
+        }
+
+        it.each([
+            ["is off", "cleared after its return"],
+            ["fails the write", "stored by the next screen"],
+            ["dropped the row for its age", "stored by the next screen"],
+            ["fails the write", "gone with its chat"],
+        ])("holds the unload warning when the journal %s, until the text is %s", async (reason, end) => {
+            if (reason === "is off") journal = createDraftJournal({ indexedDB: null, report: () => {} });
+            const put = vi.spyOn(journal, "putComposer");
+            if (reason === "fails the write") put.mockResolvedValue("failed");
+            const held = countHolds();
+            const closed = composer();
+            closed.switchTo(a);
+            closed.input = "only copy";
+            await drive(closed.flush());
+            if (reason === "dropped the row for its age") now = T0 + 48 * HOUR;
+            closed.destroy();
+            await settle();
+            expect(held()).toBe(1);
+
+            if (end === "gone with its chat") {
+                forgetCharacter("c", { discard: true });
+                expect(held()).toBe(0);
+            }
+            put.mockRestore();
+            const next = composer();
+            await open(next, a);
+            expect(next.input).toBe(end === "gone with its chat" ? "" : "only copy");
+            if (end === "stored by the next screen")
+                expect(await drive(journal.readComposer(a))).toMatchObject({ input: "only copy" });
+            if (end === "cleared after its return") {
+                expect(held()).toBe(1);
+                next.input = "";
+            }
+            await drive(next.flush());
+            expect(held()).toBe(0);
+        });
+
+        describe("beside another window", () => {
+            const first = "First sentence.";
+            const more = "First sentence. And a second one.";
+            /**
+             * A closed screen whose text is stored, and another window that shows the same text. That one opens
+             * before the screen closes: in this test both share the page's memory.
+             */
+            async function closeBesideAnother(closed = screen(), type = () => void (closed.value.input = first)) {
+                closed.value.switchTo(a);
+                type();
+                await drive(closed.value.flush());
+                const other = screen();
+                const recovery = await open(other.value, a);
+                if (recovery) other.sends.adopt(ref, { ...recovery, input: recovery.text });
+                expect(boxes(other.value)).toEqual(boxes(closed.value));
+                closed.value.destroy();
+                await settle();
+                return other;
+            }
+
+            it.each([
+                ["went on with it", more],
+                ["sent it", ""],
+                ["cleared it", ""],
+            ])("shows what is stored when the other window %s", async (action, left) => {
+                const { value: other } = await closeBesideAnother();
+                if (action === "sent it") other.beginSend(a, { snapshot: boxes(other), userMessageId: "sent-there" });
+                other.input = left;
+                await drive(other.flush());
+                if (action === "sent it") other.settleSend(a, "sent-there", true);
+                const { value: next } = screen();
+                await open(next, a);
+                expect(next.input).toBe(left);
+                next.input += " Written here.";
+                await drive(next.flush());
+                expect(await drive(journal.readComposer(a))).toMatchObject({ input: `${left} Written here.` });
+                expect(await drive(journal.listDrafts())).toEqual([]);
+            });
+
+            it.each(["went on with it", "cleared it"])(
+                "keeps what is typed before the stored text was read again when the other window %s",
+                async (action) => {
+                    const { value: other } = await closeBesideAnother();
+                    other.input = action === "cleared it" ? "" : more;
+                    await drive(other.flush());
+                    const { value: next } = screen();
+                    next.switchTo(a);
+                    const restoring = next.restore(a, checks);
+                    next.input += " Typed at once.";
+                    await drive(restoring);
+                    await drive(next.flush());
+                    expect(next.input).toBe(`${first} Typed at once.`);
+                    expect(await drive(journal.readComposer(a))).toMatchObject({ input: `${first} Typed at once.` });
+                },
+            );
+
+            it.each([
+                ["cleared it", "", undefined],
+                ["put a failed send of its own back", "Another text", "other-window"],
+            ])("replaces a failed send's ids when the other window %s", async (action, input, id) => {
+                const closed = screen();
+                const attempt = { input: "", userMessageId: "", requestId: undefined as string | undefined };
+                const other = await closeBesideAnother(closed, () => {
+                    Object.assign(attempt, send(closed, "answer lost"));
+                    closed.value.settleSend(a, attempt.userMessageId, false);
+                    closed.sends.adopt(ref, attempt);
+                    closed.value.placeSend(a, attempt);
+                });
+                other.value.input = "";
+                await drive(other.value.flush());
+                if (id) {
+                    other.sends.adopt(ref, { input, userMessageId: id });
+                    other.value.placeSend(a, { input, userMessageId: id });
+                    await drive(other.value.flush());
+                }
+                const next = screen();
+                await open(next.value, a);
+                expect(next.value.input).toBe(input);
+                const retry = (text: string) =>
+                    next.sends.retryIdFor(ref, { input: text, draft: "", translate: "", files: [] })?.userMessageId;
+                expect([retry("answer lost"), retry(input)]).toEqual([undefined, id]);
+            });
+
+            it.each(["expired and was purged", "cannot be read"])(
+                "keeps text whose stored copy %s while the screen was closed",
+                async (reason) => {
+                    await closeBesideAnother();
+                    if (reason === "cannot be read")
+                        vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(() => {
+                            throw new DOMException("no read", "UnknownError");
+                        });
+                    else {
+                        now = T0 + 48 * HOUR;
+                        await drive(journal.purgeExpired());
+                        expect(await drive(row(factory, a))).toBeUndefined();
+                    }
+                    const { value: next } = screen();
+                    await open(next, a);
+                    expect(next.input).toBe(first);
+                },
+            );
+        });
+
+        it("lets the page go once a closed screen's text is stored", async () => {
+            const held = countHolds();
+            const closed = composer();
+            closed.switchTo(a);
+            closed.input = "stored on the way out";
+            closed.destroy();
+            expect(held()).toBe(1);
+            expect(await drive(journal.readComposer(a))).toMatchObject({ input: "stored on the way out" });
+            await settle();
+            expect(held()).toBe(0);
+        });
+
+        /** The composer and its send ids, connected as in `DefaultChatScreen.svelte`. */
+        const ref = { chaId: "c", chatId: "a" };
+        function screen() {
+            const sends = createSendDrafts();
+            const value = createComposer({
+                journal,
+                epoch: () => "epoch",
+                adopt: (_, send) => sends.adopt(ref, send),
+                clearRetry: sends.clearRetry,
+                retryIdFor: (_, draft) => sends.retryIdFor(ref, draft),
+            });
+            mounted.push(value);
+            return { value, sends };
+        }
+        function send({ value, sends }: ReturnType<typeof screen>, input: string) {
+            value.switchTo(a);
+            value.input = input;
+            const attempt = { input, ...sends.idsFor(ref, input) };
+            value.beginSend(a, { snapshot: { input, draft: "", translate: "", files: [] }, ...attempt });
+            value.input = "";
+            return attempt;
+        }
+
+        it.each([false, true])(
+            "keeps a failed send's ids with its text and drops the text if the send has landed (%s)",
+            async (landed) => {
+                const closed = screen();
+                const { userMessageId, requestId, ...attempt } = send(closed, "answer lost");
+                const ids = { userMessageId, requestId };
+                const outcome = { landed: false, ok: false, selected: true, composerEmpty: true };
+                closed.sends.settle(ref, { ...attempt, ...ids }, { ...outcome, requestUncertain: true });
+                closed.value.settleSend(a, userMessageId, false, { requestId, retainedRequestId: requestId });
+                closed.value.placeSend(a, { ...attempt, ...ids });
+                closed.value.destroy();
+
+                const next = screen();
+                next.value.switchTo(a);
+                expect(next.value.input).toBe("answer lost");
+                // A press before the check has answered must still repeat the same send.
+                expect(next.sends.retryIdFor(ref, { ...snapshot(next.value), draft: "" })).toEqual(ids);
+                const check = vi.fn(async () => landed);
+                await drive(next.value.restore(a, { ...checks, landed: check }));
+                expect(check).toHaveBeenCalledExactlyOnceWith(userMessageId);
+                expect(next.value.input).toBe(landed ? "" : "answer lost");
+                const stored = await drive(journal.readComposer(a));
+                if (landed) expect(stored).toBeNull();
+                else expect(stored).toMatchObject({ input: "answer lost", ...ids });
+                // Typed anew after it landed, the same text is another message.
+                next.value.input = "answer lost";
+                expect(next.sends.retryIdFor(ref, { ...snapshot(next.value), draft: "" })).toEqual(
+                    landed ? undefined : ids,
+                );
+            },
+        );
+
+        it("brings back text typed again during its send, also when that send lands", async () => {
+            const closed = screen();
+            const { userMessageId } = send(closed, "continue");
+            closed.value.input = "continue";
+            closed.value.destroy();
+            const next = screen();
+            next.value.switchTo(a);
+            await drive(next.value.restore(a, { ...checks, landed: async () => true }));
+            closed.value.settleSend(a, userMessageId, true);
+            expect(next.value.input).toBe("continue");
+            expect(await drive(journal.readComposerSend(a))).toBeNull();
+            const stored = await drive(journal.readComposer(a));
+            expect(stored).toMatchObject({ input: "continue" });
+            expect(stored).not.toHaveProperty("userMessageId");
+        });
+
+        it.each(["fails", "lands"])(
+            "holds the unload warning for a running send that only the page has, until it %s",
+            async (end) => {
+                await drive(fillJournal(factory));
+                const held = countHolds();
+                const closed = screen();
+                const { userMessageId } = send(closed, "no answer yet");
+                closed.value.destroy();
+                await settle();
+                expect(held()).toBe(1);
+                closed.value.settleSend(a, userMessageId, end === "lands");
+                expect(held()).toBe(end === "lands" ? 0 : 1);
+                const next = screen();
+                await open(next.value, a);
+                expect(next.value.input).toBe(end === "lands" ? "" : "no answer yet");
+                // Back in the box it is unsent text like any other: held until stored or cleared.
+                expect(held()).toBe(end === "lands" ? 0 : 1);
+                next.value.input = "";
+                expect(held()).toBe(0);
+            },
+        );
+
+        it.each(["is discarded", "is stored beside the next send", "turns out to have arrived"])(
+            "ends the unload warning of a failed send that only the page has once the next send moved it and it %s",
+            async (end) => {
+                vi.setSystemTime(now);
+                vi.spyOn(draftJournals, "pageDraftJournal").mockReturnValue(journal);
+                const transaction = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(() => {
+                    throw new DOMException("no space", "QuotaExceededError");
+                });
+                const held = countHolds();
+                const current = screen();
+                const first = send(current, "First");
+                await settle();
+                expect(held()).toBe(1);
+                current.value.settleSend(a, first.userMessageId, false);
+                if (end !== "is discarded") transaction.mockRestore();
+                if (end === "turns out to have arrived")
+                    vi.spyOn(chatStore, "findChat").mockReturnValue({
+                        message: [{ role: "user", data: "First", chatId: first.userMessageId }],
+                    } as never);
+                const second = send(current, "Second");
+                await settle();
+                current.value.settleSend(a, second.userMessageId, true);
+                await drive(recoveryDrafts.refresh());
+                const texts = recoveryDrafts.entries.map((entry) => entry.scope === "composer" && entry.value.input);
+                expect(texts).toEqual(end === "turns out to have arrived" ? [] : ["First"]);
+                if (end === "is discarded") {
+                    expect(held()).toBe(1);
+                    transaction.mockRestore();
+                    await drive(recoveryDrafts.remove(recoveryDrafts.entries[0].id));
+                }
+                expect(held()).toBe(0);
+            },
+        );
+
+        it("keeps a failed send cleared whose return could not be stored before the screen closed", async () => {
+            const closed = screen();
+            const attempt = send(closed, "Not wanted any more");
+            await settle();
+            const put = vi.spyOn(journal, "putComposer").mockResolvedValue("failed");
+            closed.value.settleSend(a, attempt.userMessageId, false);
+            closed.sends.adopt(ref, attempt);
+            closed.value.placeSend(a, attempt);
+            closed.value.destroy();
+            await settle();
+            put.mockRestore();
+            const next = screen();
+            await open(next.value, a);
+            expect(next.value.input).toBe("Not wanted any more");
+            next.value.input = "";
+            await drive(next.value.flush());
+            await open(next.value, b);
+            await open(next.value, a);
+            expect(next.value.input).toBe("");
+            expect(await drive(journal.readComposerSend(a))).toBeNull();
+        });
+    });
 
     it("keeps a draft for 48 hours after its last edit and starts a fresh lifetime after expiry", async () => {
         const saved = { input: "first", translate: "", files: [] };
@@ -1137,6 +1497,29 @@ describe("composer and send inlay claims", () => {
         } finally {
             composer.destroy();
             sends.destroy();
+        }
+    });
+
+    it("a closed screen's text keeps its attachment until the next screen drops it", async () => {
+        const { createComposer } = await import("./composerDrafts.svelte");
+        const [closed, next] = [createComposer(), createComposer()];
+        try {
+            await write("attachment");
+            closed.switchTo(a);
+            closed.files = ["attachment"];
+            closed.destroy();
+            const before = reads("attachment");
+            await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+            expect(reads("attachment")).toBe(before + 4);
+            next.switchTo(a);
+            expect(next.files).toEqual(["attachment"]);
+            await halfLease();
+            expect(reads("attachment")).toBe(before + 5);
+            next.files = [];
+            await halfLease();
+            expect(reads("attachment")).toBe(before + 5);
+        } finally {
+            next.destroy();
         }
     });
 

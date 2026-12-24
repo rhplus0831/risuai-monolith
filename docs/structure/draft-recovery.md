@@ -248,8 +248,11 @@
 
 - `startResourceSync` connects the chat module (`chatJournal.setListener`, `setConflictListener`).
 - The adapter alone writes mutation rows; `journalRecovery.ts` moves and releases them.
-- `composerDrafts.svelte.ts` journals composer text. The [input translation](translation.md#input-translation) pairs
-  (`reverseDrafts`) and [message editor drafts](chat-store.md#message-editor-drafts) survive a remount in tab memory.
+- `composerDrafts.svelte.ts` journals composer text. That text (`kept`), the
+  [input translation](translation.md#input-translation) pairs (`reverseDrafts`) and
+  [message editor drafts](chat-store.md#message-editor-drafts) survive a remount in tab memory. Composer text that was
+  stored when the screen closed then follows its row (`recheckComposer`): another window may have changed, sent or
+  cleared it.
 - A remote send ([network jobs](network-jobs.md#remote-send)) ends with the local send's shapes, so a hand-off row's
   restore and its retained request id follow the same rules; the relay command id is that request id.
 - Characters hold no TTS key ([character creation](characters-modules.md#character-creation)), so they need no journal
@@ -283,7 +286,8 @@
   one message.
 - `src/ts/storage/tests/fakeLockManager.ts` models callback turns, `ifAvailable` and waiting-request signals.
   `src/ts/storage/tests/draftJournal.test.ts` and `draftJournal.durability.test.ts` use it with `fake-indexeddb`, an
-  injected clock and fake timers. Include `src/ts/process/composerDrafts.test.ts` for hand-offs and inlay claims.
+  injected clock and fake timers. Include `src/ts/process/composerDrafts.test.ts` for hand-offs and inlay claims, and
+  `src/lib/ChatScreens/DefaultChatScreen.unsentText.test.ts` for unsent text on the mounted chat screen.
 - `src/ts/storage/tests/resourceSyncJournal.test.ts` uses `src/ts/storage/tests/mutationStoresHarness.ts`,
   `fake-indexeddb`, the lock fake, fake timers, captured lifecycle listeners, and a transaction-completion barrier for
   adapter journal writes.

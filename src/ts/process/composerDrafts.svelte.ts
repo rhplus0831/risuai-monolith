@@ -8,6 +8,7 @@ import {
     type ComposerValue,
     type ComposerMatch,
     type DraftJournal,
+    type StoredComposer,
 } from "../storage/draftJournal";
 import type { ReverseDraft } from "./inputTranslation.svelte";
 import { composerSendText, sameComposerSnapshot, type ComposerRetry, type SendDraft } from "./sendDraft";
@@ -27,12 +28,23 @@ import {
  * results after main or draft text changes, but not translation or attachment changes.
  * Each instance/chat owns the inlays in its files and retained text. Journal sources independently
  * own every unexpired composer value across tabs; destruction flushes and polls that destination
- * before releasing this instance's owners. Late callbacks cannot reclaim a forgotten/destroyed draft.
+ * before releasing this instance's owners, except those of text it leaves on the page. Late callbacks
+ * cannot reclaim a forgotten/destroyed draft.
  *
  * Unsaved typing holds the tab's unload warning until written, cleared or handed off durably. Without
  * a journal everything stays in memory. With one (the screen passes `pageDraftJournal()`), edits
  * are journaled after `debounceMs` (500 ms) of quiet per chat, and every dirty chat flushes on page hide
- * and when the screen is destroyed. A chat has a draft row and a send's hand-off row:
+ * and when the screen is destroyed.
+ *
+ * Settings and the character grid destroy the chat screen, and the journal may be off or full, fail a
+ * write, or have dropped a row for its age. Destruction therefore leaves every chat's nonempty text in
+ * page memory (`kept`), with a failed send's ids. The next composer's `switchTo` shows it at once, ahead
+ * of the journal, and writes it if the journal lacks it. While the journal does, the text holds the unload
+ * warning without a screen, and so does a send whose hand-off was never stored. If the journal held the text
+ * when the screen closed, `restore` then reads that row again: what another window left there replaces the kept
+ * copy, also when it sent or cleared the text.
+ *
+ * A chat has a draft row and a send's hand-off row:
  * Editable writes carry an instance writer id and increasing per-chat version. Clear/send consumes
  * only the last observed version, including another tab's restored draft, never that tab's later edit.
  *
@@ -48,14 +60,15 @@ import {
  * - Active send ids are module-level (`sending`) and outlive the screen, so a remount never restores a
  *   send still running. The journal omits hand-offs still owned by other live tabs.
  * - `restore` applies a journal read only to the same still-empty, unchanged composer; a draft typed
- *   during a send wins over the hand-off. The caller's `RestoreChecks` decide the rest: a landed send is
+ *   during a send wins over the hand-off. Text a closed screen left is shown already: only its row and the
+ *   checks are left to do. The caller's `RestoreChecks` decide the rest: a landed send is
  *   dropped, an unknown load outcome keeps the draft and its message id, a missing inlay is dropped and a
  *   failed lookup keeps it, and dropping an attachment drops both ids and the sent-box marker. It returns
  *   the sent text and, for a draft send, the whole composer for recovery. It returns a request id only when
  *   the row's `requestEpoch` is the current epoch; another epoch keeps the text and message id.
- * - A module-level `onChatRemoved` subscription clears the chat's journal rows even without a mounted
- *   screen, invalidates pending restores and writes, and fences late `at(key)` callbacks until the key
- *   is shown again.
+ * - A module-level `onChatRemoved` subscription clears the chat's journal rows and page memory even
+ *   without a mounted screen, invalidates pending restores and writes, and fences late `at(key)` callbacks
+ *   until the key is shown again.
  */
 
 /** A chat composer's main text, draft text, translation text, and ordered attachment ids. */
@@ -112,6 +125,42 @@ const composers = new Set<{
 }>();
 // A send can outlive its screen; a remount must still leave its hand-off alone.
 const sending = new Map<string, Set<string>>();
+// Sends whose hand-off the journal has not stored: this page has the only copy, also once their screen closed.
+const undurableSends = new Map<string, Set<string>>();
+/** A chat's unsent composer left by a closed screen, with the row it was last seen in and its inlay claims. */
+type KeptDraft = {
+    value: ComposerValue;
+    match?: ComposerMatch;
+    untouched: boolean;
+    /** Whether the journal holds this text too; otherwise it is lost with the page. */
+    saved: boolean;
+    /** The row that held it when the screen closed. If there was one, the journal decides on return. */
+    stored?: StoredComposer | null;
+    release(): void;
+};
+// Every closed screen's text waits here for the next one: the journal may be off or full, or have dropped it.
+const kept = new Map<string, KeptDraft>();
+let releasePageHold: (() => void) | undefined;
+
+/** Holds the unload warning for what outlives a screen; each composer holds it for its own unwritten text. */
+function updatePageHold() {
+    if (undurableSends.size > 0 || [...kept.values()].some((draft) => !draft.saved))
+        releasePageHold ??= holdUnloadWarning();
+    else {
+        releasePageHold?.();
+        releasePageHold = undefined;
+    }
+}
+function finishSendHold(key: string, id: string) {
+    undurableSends.get(key)?.delete(id);
+    if (undurableSends.get(key)?.size === 0) undurableSends.delete(key);
+    updatePageHold();
+}
+function dropKept(key: string) {
+    kept.get(key)?.release();
+    kept.delete(key);
+    updatePageHold();
+}
 // Keep translation pairs on this page through Settings and catalog visits. The screen owns requests and sends.
 const reverseDrafts = new Map<string | null, ReverseDraft>();
 let watchingVisibility = false;
@@ -154,11 +203,16 @@ setInlayClaimSource(
 );
 
 onChatRemoved((removal) => {
-    for (const drafts of [sending, reverseDrafts]) {
+    for (const [key, draft] of kept) {
+        const [chaId, chatId] = key.split("\u0000");
+        if (chaId === removal.chaId && (removal.chatId === null || chatId === removal.chatId)) draft.release();
+    }
+    for (const drafts of [sending, undurableSends, reverseDrafts, kept]) {
         if (removal.chatId === null) {
             for (const key of drafts.keys()) if (key?.startsWith(removal.chaId + "\u0000")) drafts.delete(key);
         } else drafts.delete(removal.chaId + "\u0000" + removal.chatId);
     }
+    updatePageHold();
     const journals = new Set([pageDraftJournal()]);
     for (const composer of composers) {
         composer.forget(removal);
@@ -169,6 +223,11 @@ onChatRemoved((removal) => {
             .removeComposersOf(removal.chaId, removal.chatId ?? undefined)
             .then(() => watchJournalClaims(journal)());
 });
+
+/** Ends the unload warning of a displaced send that was discarded or found on the server. */
+export function releaseRecoveredSend({ chatKey, value }: ComposerRecovery) {
+    finishSendHold(chatKey, value.userMessageId);
+}
 
 /** Explicit recovery writes through the mounted composer, rechecking the destination at placement. */
 export async function restoreComposerDraft(entry: ComposerRecovery): Promise<boolean> {
@@ -201,8 +260,9 @@ export function createComposer({
     const writerVersions = new Map<string, number>();
     // Chats whose restored text the user has not edited: rewriting its row must not count as an edit.
     const untouched = new Set<string>();
+    // Text taken over from a closed screen, until `restore` has checked its row and send.
+    const reclaimed = new Map<string, KeptDraft>();
     let writerId = uuidv4();
-    const undurableSends = new Map<string, Set<string>>();
     let releaseUnload: (() => void) | undefined;
     const removedKeys = new Set<string>();
     const removedCharacters = new Set<string>();
@@ -224,19 +284,12 @@ export function createComposer({
     }
 
     function updateUnloadHold() {
-        const unsaved =
-            !destroyed &&
-            (undurableSends.size > 0 || [...dirty].some((key) => !removed(key) && !empty(snapshot(read(key)))));
+        const unsaved = !destroyed && [...dirty].some((key) => !removed(key) && !empty(snapshot(read(key))));
         if (unsaved) releaseUnload ??= holdUnloadWarning();
         else {
             releaseUnload?.();
             releaseUnload = undefined;
         }
-    }
-    function finishSendHold(key: string, id: string) {
-        undurableSends.get(key)?.delete(id);
-        if (undurableSends.get(key)?.size === 0) undurableSends.delete(key);
-        updateUnloadHold();
     }
     const contentText = ({ writerId, writerVersion, ...value }: ComposerValue) =>
         JSON.stringify({ ...value, draft: value.draft ?? "" });
@@ -272,6 +325,30 @@ export function createComposer({
         const requestEpoch = epoch?.();
         return requestId === undefined || requestEpoch === undefined ? undefined : { requestId, requestEpoch };
     };
+    /** The draft with the ids of the failed send whose text it still holds, if any. */
+    function withIds(key: string, draft: ComposerDraft): ComposerValue {
+        const retry = retryIdFor?.(key, draft);
+        return {
+            ...draft,
+            ...(retry === undefined
+                ? {}
+                : {
+                      userMessageId: retry.userMessageId,
+                      ...requestIdentity(retry.requestId),
+                      ...(retry.sent ? { sent: retry.sent } : {}),
+                  }),
+        };
+    }
+    /** Shown again, a failed send's text must keep its ids for the next press. */
+    function adoptSend(key: string, value: ComposerValue) {
+        if (value.userMessageId === undefined) return;
+        adopt?.(key, {
+            input: composerSendText(value, value.sent),
+            userMessageId: value.userMessageId,
+            ...(value.sent ? { composer: snapshot(value) } : {}),
+            ...(value.requestEpoch === epoch?.() ? { requestId: value.requestId } : {}),
+        });
+    }
     function cancelTimer(key: string) {
         clearTimeout(timers.get(key));
         timers.delete(key);
@@ -311,17 +388,7 @@ export function createComposer({
             await journal.removeComposer(key, { expected: observed.get(key) });
             return;
         }
-        const retry = retryIdFor?.(key, draft);
-        const value: ComposerValue = {
-            ...draft,
-            ...(retry === undefined
-                ? {}
-                : {
-                      userMessageId: retry.userMessageId,
-                      ...requestIdentity(retry.requestId),
-                      ...(retry.sent ? { sent: retry.sent } : {}),
-                  }),
-        };
+        const value = withIds(key, draft);
         const text = contentText(value);
         if (takeOver === undefined && lastWritten.get(key) === text) {
             dirty.delete(key);
@@ -353,7 +420,25 @@ export function createComposer({
         await Promise.all([...dirty].map((key) => write(key)));
     }
 
-    /** Stashes the previous chat's nonempty draft and loads the next chat's composer. */
+    /** Takes over what a closed screen left of this chat; the journal gets the text it does not hold. */
+    function reclaim(key: string, left: KeptDraft) {
+        if (left.match) observed.set(key, left.match);
+        if (left.untouched) untouched.add(key);
+        adoptSend(key, left.value);
+        reclaimed.set(key, left);
+        if (!left.saved) {
+            dirty.add(key);
+            updateUnloadHold();
+            // The write that put a failed send back may have failed: its hand-off goes with this one.
+            void write(key, left.value.userMessageId);
+        }
+        dropKept(key);
+    }
+
+    /**
+     * Stashes the previous chat's nonempty draft and loads the next chat's composer: its own stash, else
+     * the text a closed screen left. That one is shown at once, so nothing can be typed in its place.
+     */
     function switchTo(key: string | null): void {
         if (destroyed) return;
         if (key !== null) {
@@ -370,10 +455,12 @@ export function createComposer({
             else drafts.set(shown, snapshot(live));
         }
         const draft = key === null ? undefined : drafts.get(key);
+        const left = key === null || draft ? undefined : kept.get(key);
         shown = key;
         if (key !== null) drafts.delete(key);
-        Object.assign(live, snapshot(draft));
+        Object.assign(live, snapshot(draft ?? left?.value));
         ownDraft(key);
+        if (key !== null && left) reclaim(key, left);
     }
 
     function view(keyOf: () => string | null): ComposerView {
@@ -457,6 +544,7 @@ export function createComposer({
         const unsaved = undurableSends.get(key) ?? new Set<string>();
         unsaved.add(send.userMessageId);
         undurableSends.set(key, unsaved);
+        updatePageHold();
         updateUnloadHold();
         void journal
             ?.putComposerSend(
@@ -481,6 +569,7 @@ export function createComposer({
                             recoveryDrafts.refresh(),
                         );
                     },
+                    released: (id) => finishSendHold(key, id),
                 },
                 observed.get(key),
             )
@@ -525,6 +614,7 @@ export function createComposer({
         else at(key).input = send.input;
         dirty.add(key);
         // The editable draft now owns these bytes and its hold, even if the journal is unavailable.
+        updateUnloadHold();
         finishSendHold(key, send.userMessageId);
         if (journal) void write(key, send.userMessageId);
         return true;
@@ -539,19 +629,31 @@ export function createComposer({
     > {
         const edit = version(key);
         const switched = generation;
+        // Text a closed screen left is shown already: only its row, send and attachments are still unchecked.
+        const left = reclaimed.get(key);
+        reclaimed.delete(key);
         const current = () =>
             !destroyed &&
             !removed(key) &&
             shown === key &&
             generation === switched &&
             version(key) === edit &&
-            empty(live);
+            (left !== undefined || empty(live));
         if (!journal || !current()) return;
-        const draft = await journal.readComposer(key);
+        let taken = left?.value;
+        if (left?.stored) {
+            const row = await journal.recheckComposer(key, left.stored);
+            if (!current()) return;
+            if (row !== "same" && row !== undefined) {
+                taken = row === "gone" ? undefined : row;
+                replaceTaken(key, taken);
+            }
+        }
+        const draft = taken ? null : await journal.readComposer(key);
         if (!current()) return;
         // A draft typed during a send comes first; the send's hand-off waits for an empty composer.
-        const handoff = draft ? null : await journal.readComposerSend(key);
-        const value = draft ?? handoff;
+        const handoff = taken || draft ? null : await journal.readComposerSend(key);
+        const value = taken ?? draft ?? handoff;
         if (!current() || !value) return;
         if (value.state === "sending" && sending.get(key)?.has(value.userMessageId!)) return;
         let sharedId = false;
@@ -559,8 +661,15 @@ export function createComposer({
             const landed = await checks.landed(value.userMessageId);
             if (!current()) return;
             if (landed) {
-                if (handoff) await journal.settleComposerSend(key, handoff.userMessageId);
-                else {
+                if (taken) {
+                    const [chaId, chatId] = key.split("\u0000");
+                    clearRetry?.({ chaId, chatId });
+                    Object.assign(at(key), snapshot());
+                    await write(key);
+                } else if (handoff) {
+                    finishSendHold(key, handoff.userMessageId);
+                    await journal.settleComposerSend(key, handoff.userMessageId);
+                } else {
                     remember(key, value);
                     await journal.removeComposer(key, {
                         userMessageId: value.userMessageId,
@@ -570,20 +679,22 @@ export function createComposer({
                 return;
             }
             // Older pages could stamp a different original with the hand-off's id when only the sent text matched.
-            if (draft?.sent === "draft" && !draft.state) {
+            if (value.sent === "draft" && !value.state) {
                 const pending = await journal.readComposerSend(key);
                 if (!current()) return;
                 sharedId =
-                    !!pending && pending.userMessageId === draft.userMessageId && !sameComposerSnapshot(pending, draft);
+                    !!pending && pending.userMessageId === value.userMessageId && !sameComposerSnapshot(pending, value);
             }
         }
         const missing = await missingInlays(value.files, checks.inlayExists);
         if (!current()) return;
         const files = value.files.filter((id) => !missing.has(id));
         Object.assign(live, snapshot({ ...value, files }));
-        untouched.add(key);
         ownDraft(key);
-        textChanged(key);
+        if (!taken) {
+            untouched.add(key);
+            textChanged(key);
+        }
         if (draft) remember(key, draft);
         if (handoff) {
             // The restored draft replaces the hand-off at once, so neither an edit nor clearing the
@@ -591,9 +702,11 @@ export function createComposer({
             const { state, ...sent } = handoff;
             const restored: ComposerValue = files.length === value.files.length ? sent : snapshot(live);
             void persist(key, restored, edit, handoff.userMessageId);
+            // The draft holds the unload warning itself until it is written.
+            finishSendHold(key, handoff.userMessageId);
         }
         if (files.length === value.files.length) {
-            if (!handoff) lastWritten.set(key, contentText(value));
+            if (draft) lastWritten.set(key, contentText(value));
             if (value.userMessageId !== undefined)
                 return {
                     userMessageId: value.userMessageId,
@@ -610,6 +723,19 @@ export function createComposer({
         }
     }
 
+    /** Shows what another window left of a closed screen's text, with that row's ids: its later version, or nothing. */
+    function replaceTaken(key: string, value?: ComposerValue): void {
+        const [chaId, chatId] = key.split("\u0000");
+        clearRetry?.({ chaId, chatId });
+        Object.assign(live, snapshot(value));
+        ownDraft(key);
+        untouched.add(key);
+        textChanged(key);
+        if (!value) return;
+        remember(key, value);
+        adoptSend(key, value);
+    }
+
     function forget({ chaId, chatId }: ChatRemoval): void {
         const key = chatId === null ? null : `${chaId}\u0000${chatId}`;
         const matches = (candidate: string) =>
@@ -621,7 +747,6 @@ export function createComposer({
             ...claimedKeys,
             ...edits.keys(),
             ...textRevisions.keys(),
-            ...undurableSends.keys(),
             ...observed.keys(),
             ...reopened,
             ...(shown === null ? [] : [shown]),
@@ -636,7 +761,7 @@ export function createComposer({
             lastWritten.delete(candidate);
             observed.delete(candidate);
             untouched.delete(candidate);
-            undurableSends.delete(candidate);
+            reclaimed.delete(candidate);
             reopened.delete(candidate);
         }
         updateUnloadHold();
@@ -676,16 +801,10 @@ export function createComposer({
                 placed = value;
                 remember(key, value);
                 dirty.add(key);
-                finishSendHold(key, entry.value.userMessageId);
                 updateUnloadHold();
+                finishSendHold(key, entry.value.userMessageId);
                 lastWritten.delete(key);
-                if (value.userMessageId !== undefined)
-                    adopt?.(key, {
-                        input: composerSendText(value, value.sent),
-                        userMessageId: value.userMessageId,
-                        ...(value.sent ? { composer: snapshot(value) } : {}),
-                        ...(value.requestEpoch === epoch?.() ? { requestId: value.requestId } : {}),
-                    });
+                if (value.userMessageId !== undefined) adoptSend(key, value);
                 else clearRetry?.(ref);
                 return true;
             },
@@ -702,10 +821,35 @@ export function createComposer({
     function destroy(): void {
         if (destroyed) return;
         const flushed = flush();
+        const left = new Map<string, KeptDraft>();
+        for (const key of new Set([...reopened, ...drafts.keys()])) {
+            if (removed(key)) continue;
+            dropKept(key);
+            const draft = snapshot(read(key));
+            if (empty(draft)) continue;
+            const value = withIds(key, draft);
+            left.set(key, {
+                // Typed again while that send still runs, the text is a message of its own.
+                value: sending.get(key)?.has(value.userMessageId!) ? draft : value,
+                match: observed.get(key),
+                untouched: untouched.has(key),
+                saved: !dirty.has(key),
+                release: () => releaseDraft(key),
+            });
+        }
+        for (const [key, draft] of left) kept.set(key, draft);
+        updatePageHold();
         destroyed = true;
         void flushed.then(async () => {
+            // A written row can have expired, or been replaced by another window, while its box stayed open.
+            for (const [key, draft] of left) {
+                if (journal && draft.match && !dirty.has(key))
+                    draft.stored = await journal.storedComposer(key, draft.match);
+                draft.saved = !!draft.stored;
+            }
+            updatePageHold();
             const refreshed = await refreshJournalClaims?.();
-            for (const key of [...claimedKeys]) releaseDraft(key, refreshed === false);
+            for (const key of [...claimedKeys]) if (!left.has(key)) releaseDraft(key, refreshed === false);
         });
         updateUnloadHold();
         generation++;

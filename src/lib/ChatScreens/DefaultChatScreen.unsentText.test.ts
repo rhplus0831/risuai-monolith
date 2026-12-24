@@ -1,0 +1,110 @@
+// @vitest-environment happy-dom
+
+import { expect, it, vi } from "vitest";
+import type { DraftJournal } from "src/ts/storage/draftJournal";
+import {
+    a,
+    drive,
+    flushSync,
+    mountComposer,
+    selectChat,
+    setupComposerTests,
+    until,
+} from "./tests/defaultChatScreenHarness";
+
+const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
+    (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
+);
+
+vi.mock("src/ts/process/tts", () => tts);
+vi.mock("src/ts/alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertConfirm: io.confirm,
+        alertError: io.alertError,
+    }),
+);
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
+);
+vi.mock("src/ts/util", async (original) => ({
+    ...(await original<typeof import("src/ts/util")>()),
+    selectMultipleFileHandles: io.selectFiles,
+}));
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
+setupComposerTests(io, transcript);
+
+// Text typed into the message box and not sent yet, or whose send failed: it must survive the visits that close
+// the chat screen (Settings, the character grid), a reload, and what another window does with the same text.
+
+it("keeps unsent text through a Settings visit while the browser stores no drafts", async () => {
+    const ui = await mountComposer();
+    vi.spyOn(ui.journal, "putComposer").mockResolvedValue("failed");
+    ui.type("Only on this page");
+    // Settings and the character grid unmount the chat screen.
+    await ui.remount();
+    expect(ui.input().value).toBe("Only on this page");
+    selectChat("c", "b");
+    flushSync();
+    await until(() => ui.input().value === "B from a previous page");
+    await ui.remount();
+    selectChat("c", "a");
+    flushSync();
+    expect(ui.input().value).toBe("Only on this page");
+});
+
+/** Another window of this browser, at the level of the rows both windows share. */
+async function inAnotherWindow(act: (journal: DraftJournal) => Promise<unknown>) {
+    const { createDraftJournal } = await import("src/ts/storage/draftJournal");
+    const session = new Map<string, string>();
+    const journal = createDraftJournal({
+        storage: () =>
+            ({
+                getItem: (key: string) => session.get(key) ?? null,
+                setItem: (key: string, value: string) => void session.set(key, value),
+            }) as unknown as Storage,
+    });
+    expect(await drive(journal.start())).toBe(true);
+    await act(journal);
+    await drive(journal.close());
+}
+
+it.each([
+    ["went on with it", "First sentence. And a second one."],
+    ["sent it", ""],
+])("shows what is stored after a Settings visit when another window %s", async (action, left) => {
+    const ui = await mountComposer();
+    ui.type("First sentence.");
+    ui.hide();
+    const stored = (await drive(ui.journal.readComposer(a)))!;
+    expect(stored).toMatchObject({ input: "First sentence." });
+    selectChat("c", "b");
+    flushSync();
+    await until(() => ui.input().value === "B from a previous page");
+    // Settings and the character grid unmount the chat screen.
+    await ui.remount();
+    await until(() => ui.input().value === "B from a previous page");
+    const { writerId, writerVersion, ...value } = stored;
+    await inAnotherWindow(async (journal) => {
+        if (action === "went on with it") {
+            const longer = { ...value, input: left, writerId: "another-window", writerVersion: 1 };
+            await drive(journal.putComposer(a, longer));
+            return;
+        }
+        const send = { ...value, state: "sending" as const, userMessageId: "sent-there" };
+        const shown = { writerId: writerId!, writerVersion: writerVersion! };
+        await drive(journal.putComposerSend(a, send, undefined, shown));
+        await drive(journal.settleComposerSend(a, "sent-there"));
+    });
+    selectChat("c", "a");
+    flushSync();
+    // The page's own copy shows until the stored text was read again.
+    expect(ui.input().value).toBe("First sentence.");
+    await until(() => ui.input().value === left);
+    ui.type(`${left} Written here.`);
+    ui.hide();
+    expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: `${left} Written here.` });
+    expect(await drive(ui.journal.listDrafts())).toEqual([]);
+});

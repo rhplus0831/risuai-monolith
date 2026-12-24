@@ -242,6 +242,8 @@ export type ComposerValue = {
 
 /** The exact editable row observed or written by a composer; legacy rows compare their whole value. */
 export type ComposerMatch = { writerId: string; writerVersion: number } | { legacy: ComposerValue };
+/** An editable row that held exactly the draft `match` names, for a later look at what another window did to it. */
+export type StoredComposer = { match: ComposerMatch; createdAt: number };
 
 /** A composer draft of one chat, shared by the browser's tabs. */
 export type ComposerEntry = Omit<RowBase, "format"> & {
@@ -530,6 +532,8 @@ export type ComposerSend = ComposerValue & { state: "sending"; userMessageId: st
 type ComposerRecoveryChecks = {
     landed(userMessageId: string): boolean;
     notify(): void;
+    /** This send displaced an earlier one that only the page held, and that one is stored or has landed now. */
+    released?(userMessageId: string): void;
 };
 type ComposerPutOptions = {
     /** The draft holds no edit by the user since its row was written, so a live row keeps its `createdAt`. */
@@ -599,6 +603,14 @@ export interface DraftJournal {
     ): Promise<boolean>;
     /** Composer calls start the journal on first use. Reads omit expired and unreadable rows. */
     readComposer(chatKey: string): Promise<ComposerValue | null>;
+    /** The live editable row if it still holds exactly the draft `match` names, else null. */
+    storedComposer(chatKey: string, match: ComposerMatch): Promise<StoredComposer | null>;
+    /**
+     * What became of such a row: "same", another writer's value, or "gone" if it was removed before it expired.
+     * Live composer rows are never evicted, so a gone one was sent or cleared in another window. Undefined once
+     * it has expired, or when it cannot be read.
+     */
+    recheckComposer(chatKey: string, stored: StoredComposer): Promise<ComposerValue | "same" | "gone" | undefined>;
     /** All unexpired composer-related values, including memory fallbacks; null means the read failed. */
     listComposerValues(): Promise<ComposerValue[] | null>;
     /** Omits another live tab's in-flight send. The sending page also checks its own active sends. */
@@ -2174,6 +2186,40 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         return readComposerRow(composerKey(chatKey));
     }
 
+    function storedComposer(chatKey: string, match: ComposerMatch): Promise<StoredComposer | null> {
+        return afterStart(null, async () => {
+            try {
+                const row = await withDatabase("readonly", (store) =>
+                    composerRowIf(store, composerKey(chatKey), (value) => matchesComposer(value, match)),
+                );
+                return row && !isExpired(row.createdAt, now()) ? { match, createdAt: row.createdAt } : null;
+            } catch (error) {
+                reportFailure(error, "readFailed");
+                return null;
+            }
+        });
+    }
+
+    function recheckComposer(
+        chatKey: string,
+        stored: StoredComposer,
+    ): Promise<ComposerValue | "same" | "gone" | undefined> {
+        return afterStart<ComposerValue | "same" | "gone" | undefined>(undefined, async () => {
+            try {
+                const raw: unknown = await withDatabase("readonly", (store) =>
+                    requestValue(store.get(composerKey(chatKey))),
+                );
+                if (raw === undefined) return isExpired(stored.createdAt, now()) ? undefined : "gone";
+                const row = checkJournalRow(raw);
+                if (row?.type !== "composer" || isExpired(row.createdAt, now())) return undefined;
+                return matchesComposer(row.value, stored.match) ? "same" : row.value;
+            } catch (error) {
+                reportFailure(error, "readFailed");
+                return undefined;
+            }
+        });
+    }
+
     async function readComposerSend(chatKey: string): Promise<ComposerSend | null> {
         const value = await readComposerRow(composerSendKey(chatKey));
         const memory = unwrittenHandoff(chatKey);
@@ -2320,6 +2366,9 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             const entry = recoveryOf(fallback)!;
             if (outcome === "failed" || (!filedFallback && movedId !== entry.id)) memoryDrafts.set(entry.id, entry);
         }
+        const earlier = previous?.value.userMessageId;
+        if (earlier && earlier !== copy.userMessageId && !memoryDrafts.has(composerRecoveryId(chatKey, earlier)))
+            recovery?.released?.(earlier);
         if ((movedId && outcome !== "failed") || (fallback && !previous.durable)) recovery?.notify();
         return outcome;
     }
@@ -2657,6 +2706,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         removeDraft,
         restoreComposerDraft,
         readComposer,
+        storedComposer,
+        recheckComposer,
         listComposerValues,
         readComposerSend,
         putComposer,
