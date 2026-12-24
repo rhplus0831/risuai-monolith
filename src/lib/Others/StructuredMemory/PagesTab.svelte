@@ -12,6 +12,7 @@
         PlusIcon,
     } from "@lucide/svelte";
     import { getAbortSignal, onDestroy, tick, untrack } from "svelte";
+    import { v4 } from "uuid";
     import { useEditorDraft, useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
     import { chatOwnerToken } from "src/ts/storage/chatStore.svelte";
     import { language } from "src/lang";
@@ -2326,6 +2327,7 @@
                 );
         }
         const entry: loreBook = {
+            id: v4(),
             bookVersion: 2,
             key: [page.title, ...page.aliases].join(","),
             secondkey: "",

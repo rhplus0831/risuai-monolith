@@ -36,13 +36,15 @@ export function memoryEditorWriteFence(ref: ChatRef): string | null {
  *
  * While a send of this tab or a job this tab knows of runs in the chat, nothing is written. A job
  * can write the array from the chat as stored then (for example Lua `upsertLocalLoreBook` writes
- * the lorebook); writing the whole array from this copy afterwards would drop the job's entries.
+ * the lorebook), and the server refuses a change made from a copy that lacks the job's entries.
  * A refused change is undone in the copy with the notice, never kept to be written later. The
  * job's write replaces the copy when it reaches the chat.
  */
 export function createChatFieldDraft<T>(
     read: (chat: NonNullable<ReturnType<typeof findChat>>) => DeepReadonly<T[]> | undefined,
     write: (ref: ChatRef, value: T[]) => void,
+    /** Completes edited rows inside the copy before they are saved, so their open editors stay mounted. */
+    complete?: (stored: T[], value: T[]) => void,
 ) {
     const UNSET = Symbol();
     const draft = $state({ value: [] as T[], key: "" });
@@ -96,11 +98,13 @@ export function createChatFieldDraft<T>(
                         draft.value = JSON.parse(synced);
                         return;
                     }
-                    const value: T[] = JSON.parse(text);
+                    complete?.(JSON.parse(synced), draft.value);
+                    const saved = complete ? JSON.stringify(draft.value) : text;
+                    const value: T[] = JSON.parse(saved);
                     write(ref, value);
                     const chat = findChat(ref);
                     lastSource = chat && read(chat);
-                    synced = text;
+                    synced = saved;
                     // The store can drop duplicate override ids when it installs the array.
                     if (lastSource && lastSource.length !== value.length) {
                         synced = JSON.stringify(lastSource);

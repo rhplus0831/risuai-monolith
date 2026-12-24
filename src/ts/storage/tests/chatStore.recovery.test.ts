@@ -1,6 +1,7 @@
 import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
+import type { ChatLoreOverride } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
 import { settleFlush } from "./flushRetry";
@@ -712,6 +713,36 @@ describe("applyChatResult", () => {
             { op: "remove", ids: ["c"] },
             { op: "patchMessage", id: "a", set: { disabled: true } },
         ]);
+    });
+
+    it("does not drop a lore switch saved on another device with those a result drops", async () => {
+        const { server, chat, ref, take, recover, commit } = await boot();
+        const off = (id: string) =>
+            ({ entry: { id, comment: id, content: "" }, off: true }) as unknown as ChatLoreOverride;
+        const dropAll = () => {
+            const baseline = chat.captureChatBaseline(ref);
+            const { loreOverrides: _dropped, ...rest } = clone(baseline.chat);
+            chat.applyChatResult(baseline, rest);
+        };
+        chat.setChatMeta(ref, { loreOverrides: [off("phone")] });
+        commit();
+        const stored = [off("phone"), off("pc")];
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: server.chat("c", "k")!.revision,
+                ops: [{ op: "meta", set: { loreOverrides: stored } }],
+            },
+        ]);
+        dropAll();
+        recover(take());
+        expect(server.chat("c", "k")!.data.loreOverrides).toEqual(stored);
+        expect(chat.findChat(ref)!.loreOverrides).toEqual(stored);
+        // The refused change left the newer copy here, so the same result now goes through.
+        dropAll();
+        commit();
+        expect(server.chat("c", "k")!.data.loreOverrides ?? []).toEqual([]);
     });
 
     it("merges a changed map field entry by entry: a map the baseline lacked counts as empty, removed entries are unset, a dropped map removes only its baseline entries, and a transition from or to a non-map is a whole-field write", async () => {

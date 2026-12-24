@@ -1,6 +1,8 @@
 import type { ChatMemorySummary } from "./chatMemory.ts";
 import type { Chat, Message, MessageTranslation } from "./database.ts";
+import { textHash } from "./textHash.ts";
 import type { ChatTranslationFields } from "./translation/chatSettings.ts";
+import { isPlainObject } from "./valueKinds.ts";
 
 /**
  * The chat wire contract. A chat is stored as its metadata plus one row per message, addressed by
@@ -34,6 +36,42 @@ export const CHAT_META_MERGE_KEYS = [
 
 /** The largest remembered tool call (`toolCalls[id]`), as serialized JSON, in UTF-8 bytes. */
 export const MAX_TOOL_CALL_RECORD_BYTES = 1024 * 1024;
+
+/** The chat fields a `patchLore` op writes entry by entry. */
+export type LoreListField = "localLore" | "loreOverrides";
+
+/** The id of a lore list's entry: a chat entry's own, an override's `entry.id`. */
+export function loreEntryId(field: LoreListField, value: unknown): string | undefined {
+    const entry = field === "localLore" || !isPlainObject(value) ? value : value.entry;
+    return isPlainObject(entry) && typeof entry.id === "string" && entry.id.length > 0 ? entry.id : undefined;
+}
+
+/** An entry's name from its content, not among `taken`: for one without an id, or whose id another entry has. */
+export function loreContentName(value: unknown, taken: ReadonlySet<string>): string {
+    const hash = `#${textHash(JSON.stringify(value) ?? "")}`;
+    let name = hash;
+    for (let count = 2; taken.has(name); count += 1) name = `${hash}:${count}`;
+    return name;
+}
+
+/**
+ * The names a `patchLore` op uses for the entries of a stored list, in list order: the id, or the content
+ * name while an entry has no id or shares it. The tab and the server derive them from the same list, so an
+ * older entry can be kept, moved or removed as it is, and one that changed meanwhile no longer matches.
+ */
+export function loreEntryNames(field: LoreListField, entries: readonly unknown[]): string[] {
+    const ids = entries.map((value) => loreEntryId(field, value));
+    const uses = new Map<string, number>();
+    for (const id of ids) if (id !== undefined) uses.set(id, (uses.get(id) ?? 0) + 1);
+    const taken = new Set(uses.keys());
+    return entries.map((value, index) => {
+        const id = ids[index];
+        if (id !== undefined && uses.get(id) === 1) return id;
+        const name = loreContentName(value, taken);
+        taken.add(name);
+        return name;
+    });
+}
 
 /** A chat as stored, without its messages and the client-only streaming flags. */
 export type ChatMeta = Omit<Chat, "message" | "isStreaming" | "activeStreamingDisplayOptimizationMode">;
@@ -112,10 +150,14 @@ export type ChatOp =
           baseLength: number;
           baseHash: string;
       } & TextEditExpectation)
-    /** Ordered lore entries by local `id`, or override `entry.id`; unmentioned stored entries cannot disappear. */
+    /**
+     * The entries a lore change added, edited (`set`), or removed, and the resulting `order`, each by its name
+     * in the stored list (`loreEntryNames`). A missing list is an empty one. A stored entry the op does not
+     * name conflicts, so a sender whose copy is behind cannot drop it.
+     */
     | {
           op: "patchLore";
-          field: "localLore" | "loreOverrides";
+          field: LoreListField;
           /** This operation has no message target. */
           id?: never;
           order: string[];

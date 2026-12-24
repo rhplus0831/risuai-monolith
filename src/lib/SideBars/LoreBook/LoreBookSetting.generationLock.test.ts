@@ -322,8 +322,9 @@ it.each(["CHAT", "folder"])("the %s toggle switches ordinary chat entries and le
     for (const active of [false, true]) {
         click(control === "CHAT" ? button("CHAT") : rowActions(row("Box"))[0]);
         expect(localLore()).toEqual([
-            { ...folder, alwaysActive: active },
-            { ...inside, alwaysActive: active },
+            // The first edit gives an entry without an id one.
+            { ...folder, alwaysActive: active, id: expect.any(String) },
+            { ...inside, alwaysActive: active, id: expect.any(String) },
             link,
             inactive,
         ]);

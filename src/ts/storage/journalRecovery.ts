@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { chatMemoryAlgorithm, type ChatMemoryInput } from "../../../shared/chatMemory.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import type { ChatOp } from "../../../shared/chats.ts";
-import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS } from "../../../shared/chats.ts";
+import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS, loreEntryNames } from "../../../shared/chats.ts";
 import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isMessageTranslation, dropInvalidTranslation } from "../../../shared/translation/messageTranslation.ts";
@@ -45,6 +45,7 @@ import {
     isChatBehind,
     isChatGenerating,
     isChatKnownAbsent,
+    lorePatch,
     memberIds,
     mergeChatMeta,
     messagePositionOf,
@@ -349,6 +350,16 @@ function validRecoveryOp(value: unknown, chatId: string): value is ChatOp {
                 )
             );
         }
+        case "patchLore": {
+            const { field, order, set = {}, remove = [] } = value;
+            return (
+                (field === "localLore" || field === "loreOverrides") &&
+                strings(order) &&
+                isPlainObject(set) &&
+                Object.keys(set).every((name) => order.includes(name)) &&
+                strings(remove)
+            );
+        }
         default:
             return false;
     }
@@ -411,6 +422,7 @@ export function decideChatOpsRecovery(
             op.op === "selectCandidate" ||
             op.op === "setTranslation" ||
             op.op === "begin" ||
+            op.op === "patchLore" ||
             ("generation" in op && op.generation !== undefined)
         )
             return "draft";
@@ -631,11 +643,19 @@ export function decideChatRecovery(
     }
     return {
         action: "replay",
-        ops,
+        ops: pending!.ops.map(replayedOp),
         baseRevision: pending!.baseRevision,
         groupId: pending!.groupId,
         splitPending: false,
     };
+}
+
+/** An unsent lore list as the entries it changed: whole, it would drop an entry saved elsewhere since the boot read. */
+function replayedOp({ op, before }: JournalChatOp): ChatOp {
+    if (op.op !== "meta" || !op.set?.localLore || !before || !("value" in before)) return op;
+    // An older page can have journaled other fields in the same op, which then goes out as it is.
+    if (Object.keys(op.set).length > 1 || op.unset?.length || op.merge || op.mergeUnset) return op;
+    return lorePatch("localLore", (before.value as Partial<Chat>).localLore, op.set.localLore) ?? op;
 }
 
 /**
@@ -1004,6 +1024,9 @@ function applyChatOps(
                 removeMessagesUnasked(ref, ids, op.retract ? { retract: true } : {});
                 for (const id of ids) present.delete(id);
             }
+        } else if (op.op === "patchLore") {
+            if (!validRecoveryOp(op, ref.chatId)) throw new Error(language.recoveryDrafts.invalid);
+            setChatMeta(ref, { [op.field]: patchedLore(op, findChat(ref)![op.field] ?? []) }, [], "recovery");
         } else if (op.op === "meta") {
             if (op.memoPins !== undefined) {
                 if (!validRecoveryOp(op, ref.chatId)) throw new Error(language.recoveryDrafts.invalid);
@@ -1147,6 +1170,23 @@ function mergeChatLists(chat: DeepReadonly<Chat>, op: Extract<ChatOp, { op: "met
         set[field] = field === "bookmarkNames" ? Object.fromEntries(entries) : entries.map(([, entry]) => entry);
     }
     return { set, unset: [...unset], unclear };
+}
+
+/** A lore list with a recovered change applied: an entry the change does not know stays behind its neighbor. */
+function patchedLore(op: Extract<ChatOp, { op: "patchLore" }>, entries: readonly unknown[]): unknown[] {
+    const names = loreEntryNames(op.field, entries);
+    const values = new Map([
+        ...names.map((name, index) => [name, entries[index]] as const),
+        ...Object.entries(op.set ?? {}),
+    ]);
+    const order = op.order.filter((name) => values.has(name));
+    let at = 0;
+    for (const name of names) {
+        const index = order.indexOf(name);
+        if (index >= 0) at = index + 1;
+        else if (!op.remove?.includes(name)) order.splice(at++, 0, name);
+    }
+    return order.map((name) => values.get(name));
 }
 
 function namesHypaV3Data(op: Extract<ChatOp, { op: "meta" }>): boolean {

@@ -2105,6 +2105,13 @@ export const languageEnglish = {
         iris: "Conversation with Iris",
         googleSearch: "Google search key",
     },
+    chatChangesRefused: {
+        notice: (chat: string, changes: string) =>
+            `These changes to “${chat}” were not saved because another tab or device changed the chat first:\n${changes}\n\nThe latest version was loaded.`,
+        recovered: "To get your changes back, open Recovered changes.",
+        localLore: "Chat lorebook",
+        other: "Other changes",
+    },
     resourceRecoveryDrafts:
         "Unsaved changes from an earlier session could not be applied automatically. Review them as recovery drafts.",
     recoveredChanges: "Recovered changes",

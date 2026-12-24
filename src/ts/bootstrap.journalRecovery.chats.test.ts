@@ -827,6 +827,78 @@ describe("recovery of conditional OOC answers", () => {
     });
 });
 
+describe("boot recovery of chat lore changes", () => {
+    const entry = (comment: string, id?: string) => ({
+        key: comment.toLowerCase(),
+        secondkey: "",
+        insertorder: 100,
+        comment,
+        content: `${comment} text`,
+        mode: "normal" as const,
+        alwaysActive: false,
+        selective: false,
+        ...(id ? { id } : {}),
+    });
+    const edited = { ...entry("Dragon", "dragon"), content: "Rewritten before the page closed" };
+    const castle = entry("Castle", "castle");
+    const storedLore = () => server.chat("c", "chat")!.data.localLore;
+    const addElsewhere = () =>
+        remoteChat([{ op: "meta", set: { localLore: [entry("Dragon"), entry("Tower"), castle] } }]);
+
+    /** Opens the chat, whose entries have no id yet, on a page that is current. */
+    async function openLore() {
+        seedChats();
+        remoteChat([{ op: "meta", set: { localLore: [entry("Dragon"), entry("Tower")] } }]);
+        const page = await boot();
+        await flush();
+        await page.chat.ensureChatLoaded(ref());
+        return page;
+    }
+
+    it.each(["landed", "lost", "changed elsewhere"] as const)(
+        "sends a lore change again as it was when its answer was lost with the page: %s",
+        async (outcome) => {
+            const first = await openLore();
+            io.fetch = async (path, init) => {
+                if (!batchPath(path)) return transport.fetch(path, init);
+                if (outcome === "landed") await transport.fetch(path, init);
+                throw new TypeError("Lost answer");
+            };
+            first.chat.setChatMeta(ref(), { localLore: [edited, entry("Tower")] });
+            await vi.advanceTimersByTimeAsync(500);
+            await drain();
+            io.fetch = transport.fetch;
+            if (outcome === "changed elsewhere") addElsewhere();
+
+            const second = await reload();
+            await flush();
+            const drafts = await second.journal.listDrafts();
+            if (outcome !== "changed elsewhere") {
+                expect(storedLore()).toEqual([edited, entry("Tower")]);
+                expect(drafts).toEqual([]);
+                return;
+            }
+            expect(storedLore()).toEqual([entry("Dragon"), entry("Tower"), castle]);
+            expect(drafts).toHaveLength(1);
+            const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+            expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+            expect(storedLore()).toEqual([edited, entry("Tower"), castle]);
+            expect(await second.journal.listDrafts()).toEqual([]);
+        },
+    );
+
+    it("keeps an entry saved elsewhere between the boot and the replay of an unsent lore change", async () => {
+        const first = await openLore();
+        first.chat.setChatMeta(ref(), { localLore: [edited, entry("Tower")] });
+        await hideUnsent();
+        const second = await reload();
+        addElsewhere();
+        await flush();
+        expect(storedLore()).toEqual([entry("Dragon"), entry("Tower"), castle]);
+        expect(await second.journal.listDrafts()).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
+    });
+});
+
 describe("boot recovery of chat work", () => {
     it("drafts a candidate selection with a multi-message removal on an unchanged chat", async () => {
         seedChats();
@@ -1707,7 +1779,10 @@ describe("boot recovery of chat work", () => {
         await drain();
         remoteChat([setLore([...entries, lore("added there")])]);
 
+        // The new page sends the change again as it was. The server refuses it, and it becomes a draft.
         const second = await reload();
+        await flush();
+        expect(server.chat("c", "chat")!.data.localLore).toEqual([...entries, lore("added there")]);
         expect(second.recoveryDrafts.entries).toHaveLength(1);
         const { applyRecoveryDraft } = await import("./storage/journalRecovery");
         expect(await applyRecoveryDraft(second.recoveryDrafts.entries[0])).toEqual({ skipped: [] });

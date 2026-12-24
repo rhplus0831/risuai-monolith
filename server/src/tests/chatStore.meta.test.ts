@@ -2,7 +2,8 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import type { ChatOp } from "../../../shared/chats.ts";
+import { loreEntryNames, type ChatOp } from "../../../shared/chats.ts";
+import type { loreBook } from "../../../shared/database.ts";
 import { MAX_OOC_EXCHANGES, oocPrune, type OocExchange } from "../../../shared/ooc.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
@@ -646,6 +647,73 @@ describe("meta merge", () => {
         expect(snapshotState(store)).toBe(before);
         expect(store.writeCount()).toBe(writes);
         expect(text(store, "k", "a")).toBe("A");
+    });
+});
+
+describe("lore patches", () => {
+    const entry = (comment: string, extra: Partial<loreBook> = {}) =>
+        ({ comment, key: comment.toLowerCase(), content: `${comment} text`, mode: "normal", ...extra }) as loreBook;
+    const lore = (store: ResourceStore) => chat(store, "k")!.data.localLore;
+    const patch = (store: ResourceStore, base: string, op: Omit<Extract<ChatOp, { op: "patchLore" }>, "op">) =>
+        store.applyChanges({ chats: [group("k", base, [{ op: "patchLore", ...op }])] }).chats[0].revision!;
+
+    it("takes a chat without overrides as an empty list, and refuses a second first switch from the same revision", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const off = (id: string) => ({ entry: entry(id, { id }), off: true });
+        patch(store, base, { field: "loreOverrides", order: ["harbor"], set: { harbor: off("harbor") } });
+        expect(chat(store, "k")!.data.loreOverrides).toEqual([off("harbor")]);
+        expect(() =>
+            patch(store, base, { field: "loreOverrides", order: ["cloud"], set: { cloud: off("cloud") } }),
+        ).toThrow(ResourceBatchConflictError);
+        expect(chat(store, "k")!.data.loreOverrides).toEqual([off("harbor")]);
+    });
+
+    it("names stored entries without an id of their own by their content, and keeps them as stored", () => {
+        const store = memoryStore();
+        const plain = entry("Old");
+        const shared = [entry("Gate", { id: "gate" }), entry("", { id: "gate", mode: "child" })];
+        const stored = [plain, structuredClone(plain), ...shared];
+        const base = store.applyChanges({
+            chats: [group("k", seed(store).chat, [{ op: "meta", set: { localLore: stored } }])],
+        }).chats[0].revision!;
+        const names = loreEntryNames("localLore", stored);
+        expect(new Set(names).size).toBe(4);
+
+        const added = entry("Castle", { id: "castle" });
+        const edited = { ...plain, id: "old", content: "Edited" };
+        const { chats } = store.applyChanges({
+            chats: [
+                group("k", base, [
+                    { op: "patchLore", field: "localLore", order: ["castle", ...names], set: { castle: added } },
+                ]),
+            ],
+        });
+        expect(lore(store)).toEqual([added, ...stored]);
+        // The first edit names its entry with the id it gives it, and the old name is gone.
+        const next = ["castle", "old", ...names.slice(1)];
+        patch(store, chats[0].revision!, {
+            field: "localLore",
+            order: next,
+            set: { old: edited },
+            remove: [names[0]],
+        });
+        expect(lore(store)).toEqual([added, edited, stored[1], ...shared]);
+        // A device that still knows the unedited entry may not put it back, nor drop the edited one.
+        expect(() => patch(store, base, { field: "localLore", order: names.slice(0, 3), remove: [names[3]] })).toThrow(
+            ResourceBatchConflictError,
+        );
+        expect(lore(store)).toEqual([added, edited, stored[1], ...shared]);
+    });
+
+    it("refuses a set entry under the id of another one", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const wrong = { castle: entry("Gate", { id: "gate" }) };
+        rejects(
+            () => patch(store, base, { field: "localLore", order: ["castle"], set: wrong }),
+            "chats[0].ops[0]: patchLore set entries must carry their matching lore id",
+        );
     });
 });
 

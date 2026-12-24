@@ -936,7 +936,7 @@ describe("mirror and queue", () => {
         chat.setChatMeta(ref, { loreOverrides: [first, other, { entry: entry("later"), off: true }] });
         expect(chat.findChat(ref)?.loreOverrides).toEqual([first, other]);
         expect(commit().work.groups[0].ops).toEqual([
-            { op: "meta", set: { loreOverrides: [first, other] }, unset: [] },
+            { op: "patchLore", field: "loreOverrides", order: ["owner", "other"], set: { owner: first, other } },
         ]);
         // Repeating an id over the same list is no change.
         chat.setChatMeta(ref, { loreOverrides: [first, other, { entry: entry("again"), off: false }] });

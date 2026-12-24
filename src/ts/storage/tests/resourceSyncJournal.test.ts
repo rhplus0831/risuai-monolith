@@ -1771,10 +1771,11 @@ describe("chat save journal", () => {
 
     // Applying the edit later needs the earlier list to tell a removed entry from one added elsewhere.
     it.each([
-        { field: "localLore", inFlight: "refused" }, // sent as a patch, which no later page may replay
-        { field: "bookmarks", inFlight: "resend" },
+        // Sent as the entries it touched, which a later page can send again as it was.
+        { field: "localLore", sent: { op: "patchLore", field: "localLore", order: ["b", "c", "d"], remove: ["a"] } },
+        { field: "bookmarks", sent: { op: "meta", set: { bookmarks: ["b", "c", "d"] } } },
     ] as const)("keeps the list a $field edit replaced while it is sent, refused and drafted", async (kind) => {
-        const { field, inFlight } = kind;
+        const { field, sent } = kind;
         const { fake, chat, sync } = await boot();
         const lore = (id: string) => ({ id, key: "", comment: "", content: id.repeat(200), mode: "normal" });
         const entries = (...ids: string[]) => (field === "localLore" ? ids.map(lore) : ids);
@@ -1783,8 +1784,8 @@ describe("chat save journal", () => {
         fake.holdNextBatch = true;
         chat.setChatMeta(refK, { [field]: entries("b", "c", "d") });
         await vi.advanceTimersByTimeAsync(500);
-        expect((await chatLayers())[inFlight]).toMatchObject({
-            ops: [{ op: "meta", set: { [field]: entries("b", "c", "d") } }],
+        expect((await chatLayers()).resend).toMatchObject({
+            ops: [sent],
             befores: [{ value: { [field]: entries("a", "b", "c", "d") } }],
         });
         fake.releaseBatch!();

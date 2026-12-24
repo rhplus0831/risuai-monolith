@@ -2,7 +2,7 @@ import { selectedCharacter } from "../storage/characterStore.svelte";
 import { resolveEffectiveCharacterSoon } from "../storage/characterVersions.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { getChatVarOf } from "../parser/chatVar.svelte";
-import { type Message, type loreBook } from "../storage/database.svelte";
+import { type Chat, type Message, type loreBook } from "../storage/database.svelte";
 import { tokenize } from "../tokenizer";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import { loreWriteFenced } from "../storage/chatFieldDraft.svelte";
@@ -26,6 +26,7 @@ import {
 } from "../storage/chatStore.svelte";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { findCharacter, updateCharacter } from "../storage/characterStore.svelte";
+import { giveLoreIds } from "../storage/localLoreDraft.svelte";
 import { readLorebookFile, renewClashingLoreKeys } from "./lorebookImport";
 
 /**
@@ -34,9 +35,9 @@ import { readLorebookFile, renewClashingLoreKeys } from "./lorebookImport";
  * pinned to a character version), and supplies its ref to variables, CBS, and module lookup; token counts use its
  * display ids. The editor, import, and export helpers work on the selected character's own record. The
  * calculator in `src/ts/process/infunctions.ts` still reads the selected chat. Replacing the owner's chats invalidates
- * the run. Local lore writes replace the whole array, so they use the draft's `loreWriteFenced` guard to preserve
- * entries written by jobs, including those announced by the feed. Global lore edits are not fenced. Imports capture
- * their destination before the file dialog.
+ * the run. Local lore writes start from this tab's copy, which is behind once a job writes entries, so they use the
+ * draft's `loreWriteFenced` guard, also for jobs announced by the feed. Global lore edits are not fenced. Imports
+ * capture their destination before the file dialog.
  */
 
 /** Appends entries to the selected chat's local lore (through the chat module); refused during a job there. */
@@ -50,7 +51,15 @@ function appendLocalLore(entries: loreBook[]) {
         alertError(language.chatGenerating);
         return;
     }
-    setChatMeta(ref, { localLore: [...$state.snapshot(chat.localLore ?? []), ...entries] });
+    addToLocalLore(ref, chat, entries);
+}
+
+/** Saves `entries` at the end of the chat's local lore, each under an id no other entry of it has. */
+function addToLocalLore(ref: ChatRef, chat: DeepReadonly<Chat>, entries: loreBook[]) {
+    const stored = chat.localLore ?? [];
+    const localLore = [...stored, ...entries] as loreBook[];
+    giveLoreIds(stored, localLore);
+    setChatMeta(ref, { localLore });
 }
 
 /**
@@ -241,8 +250,7 @@ export async function importLoreBook(mode: "global" | "local") {
                     alertError(language.chatGenerating);
                     return;
                 }
-                const own = $state.snapshot(chat.localLore ?? []);
-                setChatMeta(chatTarget, { localLore: [...own, ...renewClashingLoreKeys(own, lore)] });
+                addToLocalLore(chatTarget, chat, renewClashingLoreKeys(chat.localLore ?? [], lore));
             }
         }
     } catch (error) {

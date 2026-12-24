@@ -121,7 +121,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
         expect(follow.send).toHaveBeenCalledWith({ type: "resync" });
     });
 
-    it("emits compact patchText and patchLore ops while falling back to whole meta.set for id-less lore", async () => {
+    it("emits compact patchText and patchLore ops, also for a list with an id-less lore entry", async () => {
         vi.resetModules();
         const { fake, chat } = await bootMutations((s) => {
             server.current = s;
@@ -179,7 +179,9 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
         const edited = [legacy, ...updatedLore.slice(1)];
         chat.setChatMeta(refK, { localLore: edited });
         await sync.flushResources();
-        expect(sentOps()).toEqual([{ op: "meta", set: { localLore: edited }, unset: [] }]);
+        const legacyOps = sentOps();
+        expect(legacyOps).toMatchObject([{ op: "patchLore", field: "localLore", set: { "lore-10": updatedLore[10] } }]);
+        expect(JSON.stringify(legacyOps).length).toBeLessThan(2000);
         expect(fake.chat("c", "k")!.data.localLore).toEqual(edited);
     });
 

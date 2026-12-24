@@ -652,9 +652,11 @@ describe("chat defaults on the client", () => {
         chat.setChatMeta(ref, { localLore: null, fmIndex: null } as any);
         expect(mirrorMeta("c", "k")).toMatchObject({ name: "", note: "", localLore: [], fmIndex: -1 });
         await settle();
-        // The two calls coalesce into one op: sets of the defaults, no unset.
+        // Sets of the defaults, no unset. The emptied list goes out as the entry it removes.
         expect(chatGroups(fake).flatMap((group: any) => group.ops)).toEqual([
-            { op: "meta", set: { name: "", note: "", localLore: [], fmIndex: -1 }, unset: [] },
+            { op: "meta", set: { name: "", note: "" }, unset: [] },
+            { op: "patchLore", field: "localLore", order: [], remove: [expect.any(String)] },
+            { op: "meta", set: { fmIndex: -1 }, unset: [] },
         ]);
         expect(serverMeta("c", "k")).toEqual(mirrorMeta("c", "k"));
 

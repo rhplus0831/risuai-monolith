@@ -191,6 +191,7 @@ import {
     noteIdleChatRead,
     settleUnloadWork,
     takeChatWork,
+    takeRefusedChanges,
     trackUnloadWork,
     unloadPendingChatWork,
     unsettledChatObligations,
@@ -4303,6 +4304,13 @@ function showReloadedNotice() {
     }
 }
 
+/** Shows the notices that name refused lore changes; false when there are none. */
+function showRefusedChanges(): boolean {
+    const notices = takeRefusedChanges();
+    for (const notice of notices) alertReloadNotice(notice);
+    return notices.length > 0;
+}
+
 /** A record's own fields in a null-prototype dictionary (no client-only character keys), or null when it is not an object. */
 function storedFields(data: unknown): Record<string, unknown> | null {
     if (typeof data !== "object" || data === null || Array.isArray(data)) {
@@ -4846,8 +4854,9 @@ async function recoverFromConflict(error: ResourceConflictError, batch: readonly
         await recoverConflictedWork(error, batch, work, notice);
     } finally {
         recoveringConflict = false;
-        if (notice.owed && !halted) {
-            showReloadedNotice();
+        if (!halted) {
+            showRefusedChanges();
+            if (notice.owed) showReloadedNotice();
         }
     }
 }
@@ -5233,7 +5242,7 @@ function refreshDeferredChat(ref: ChatRef): Promise<boolean> {
     }
     const request = readDeferredChat(ref)
         .then((discardedWork) => {
-            if (discardedWork && !halted) {
+            if (discardedWork && !halted && !showRefusedChanges()) {
                 showReloadedNotice();
             }
             return discardedWork;

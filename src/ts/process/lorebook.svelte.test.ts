@@ -355,7 +355,23 @@ describe("loadLoreBookV3Prompt (the client wrapper)", () => {
     });
 });
 
-// Adding a chat lorebook entry or folder sends the chat's whole `localLore`, so while a send of
+it("adds chat lorebook entries and folders under ids of their own and leaves the older ones without", async () => {
+    const { lorebook, chat, sync, fake, ref, chaId } = await boot();
+    const older = { ...lore("Older", "older", "o"), mode: "normal" as const };
+    chat.setChatMeta(ref, { localLore: [older] });
+    lorebook.addLorebook(1);
+    lorebook.addLorebookFolder(1);
+    lorebook.addLorebook(1);
+    await sync.flushResources();
+    const stored = fake.chat(chaId, "l1")!.data.localLore as { id?: string; comment: string }[];
+    expect(stored[0]).toEqual(older);
+    expect(stored.slice(1).map(({ comment }) => comment)).toEqual(["New Lore 2", "New Folder", "New Lore 4"]);
+    const ids = stored.slice(1).map(({ id }) => id);
+    expect(ids).toEqual(ids.map(() => expect.any(String)));
+    expect(new Set(ids).size).toBe(3);
+});
+
+// A chat lorebook entry or folder is added to this tab's copy of `localLore`, so while a send of
 // this tab (a `localSends` entry) or a job this tab follows (`followedJobs`) runs in that chat it is
 // refused with the `chatGenerating` notice and nothing is written, as the lore draft's fence does
 // (`localLoreDraft.fence.test.ts`).

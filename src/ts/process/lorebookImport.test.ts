@@ -67,6 +67,8 @@ const lore = (comment: string, content: string) => ({
 });
 /** An entry as the lorebook conversion leaves it (no old syntax in these entries to convert). */
 const upgraded = (entry: ReturnType<typeof lore>) => ({ ...entry, bookVersion: 2 });
+/** An entry a chat's lorebook got without an id: the import gives it one. */
+const imported = (entry: ReturnType<typeof lore>) => ({ ...upgraded(entry), id: expect.any(String) });
 const nativeFile = (entries: unknown[]) => ({
     name: "lore.json",
     data: new TextEncoder().encode(JSON.stringify({ type: "risu", ver: 1, data: entries })),
@@ -234,12 +236,26 @@ describe("the lorebook conversion of an imported file", () => {
         expect(alerts.error).not.toHaveBeenCalled();
         const expected = [
             own,
-            { ...upgraded(lore("Old", "@@probability 30\n{{char}} local\n@@depth 0")), activationPercent: null },
-            current,
+            { ...imported(lore("Old", "@@probability 30\n{{char}} local\n@@depth 0")), activationPercent: null },
+            imported(current),
         ];
         expect(plain(chat.findChat(ref)!.localLore)).toEqual(expected);
         await sync.flushResources();
         expect(fake.chat(alpha, ref.chatId)?.data.localLore).toEqual(expected);
+    });
+
+    it("gives an entry imported into a chat again a fresh id and keeps the id of a link", async () => {
+        const { alpha, lorebook, chat, character } = await boot();
+        const selected = character(alpha);
+        const ref = { chaId: alpha, chatId: selected.chats[selected.chatPage].id };
+        const entry = upgraded(lore("Gate", "g"));
+        const link = { ...upgraded(lore("", "")), id: "owner-entry", mode: "child" };
+        picker.answer = async () => nativeFile([{ ...entry, id: "gate" }, link]);
+        await lorebook.importLoreBook("local");
+        await lorebook.importLoreBook("local");
+        const ids = plain(chat.findChat(ref)!.localLore).map(({ id }: { id?: string }) => id);
+        expect(ids).toEqual(["gate", "owner-entry", expect.any(String), "owner-entry"]);
+        expect(ids[2]).not.toBe("gate");
     });
 
     it.each(["global", "local"] as const)("refuses malformed %s entries before appending any rows", async (mode) => {
@@ -350,7 +366,7 @@ describe("importLoreBook into a list that already has the file's folders and ids
     });
 });
 
-// The local import sends the chat's whole `localLore`, so while a send of this tab
+// The local import adds to this tab's copy of the chat's `localLore`, so while a send of this tab
 // (a `localSends` entry) or a job this tab follows (`followedJobs`) runs in the captured chat at the
 // write, it is refused with the `chatGenerating` notice and nothing is written, as the lore draft's
 // fence does (`localLoreDraft.fence.test.ts`). A job that starts while the dialog is open counts:
@@ -396,7 +412,7 @@ describe("importLoreBook(local) during a job in the chat", () => {
 
         await runLocal(nativeFile([lore("New", "n")]));
         expect(alerts.error).toHaveBeenCalledTimes(2);
-        expect(stored()).toEqual([upgraded(lore("New", "n"))]);
+        expect(stored()).toEqual([imported(lore("New", "n"))]);
     });
 
     it("refuses to write lore when a remote generation starts while the picker is open", async () => {
@@ -423,12 +439,12 @@ describe("importLoreBook(local) during a job in the chat", () => {
         const releaseOther = beginLocalSend({ chaId: ref.chaId, chatId: "other" })!;
         await runLocal(nativeFile([lore("Other", "o")]));
         expect(alerts.error).not.toHaveBeenCalled();
-        expect(stored()).toEqual([upgraded(lore("Other", "o"))]);
+        expect(stored()).toEqual([imported(lore("Other", "o"))]);
 
         const releaseOwn = beginLocalSend(ref)!;
         await runLocal(nativeFile([lore("Mine", "m")]));
         expect(alerts.error).toHaveBeenCalledWith("generating");
-        expect(stored()).toEqual([upgraded(lore("Other", "o"))]);
+        expect(stored()).toEqual([imported(lore("Other", "o"))]);
         releaseOwn();
         releaseOther();
     });

@@ -29,7 +29,15 @@ import type {
     ChatSummary,
     MessageAnchor,
 } from "../../../shared/chats.ts";
-import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
+import {
+    CHAT_META_FORBIDDEN_KEYS,
+    CHAT_META_MERGE_KEYS,
+    formatChatMessagePreview,
+    loreContentName,
+    loreEntryId,
+    loreEntryNames,
+    type LoreListField,
+} from "../../../shared/chats.ts";
 import { chatMetaError, loreOverridesError } from "../../../shared/chatValidation.ts";
 import type { ChatStreaming, ChatStreamingSnapshot } from "../../../shared/events.ts";
 import type { GenerationChatPatchEvent, GenerationChunkEvent, StreamingMessage } from "../../../shared/jobs.ts";
@@ -50,7 +58,7 @@ import {
     parseRevisionToken,
 } from "../../../shared/resources.ts";
 import { firstOverridePerId } from "../../../shared/lore/overrides.ts";
-import type { ChatLoreOverride } from "../../../shared/database.ts";
+import type { ChatLoreOverride, loreBook } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -1076,8 +1084,8 @@ function captureSentOrder(order: SentChatOrder | undefined) {
 /**
  * Detached, cached journal layers owned by the chat module. Subscription includes work queued
  * before the adapter starts. Projection never takes work, clears a refusal, or changes the mirror.
- * A chat projects resend (exact ops/base/groupId/sequence/doubt; compact writes retain complete
- * intent as recovery drafts), pending (real unsent ops and their
+ * A chat projects resend (exact ops/base/groupId/sequence/doubt; compact text writes retain
+ * complete intent as recovery drafts), pending (real unsent ops and their
  * befores, held base, batch id, optional create snapshot/delete), and refused intent; an empty pending
  * shell is not intent. Resend and refused keep only the befores of whole lists (`listBefores`).
  * Each pending batch mints its groupId before journaling, shared by normal
@@ -1115,7 +1123,8 @@ export const chatJournal = {
             const [chaId] = target.split("\u0000");
             const resend =
                 inflight.get(target) ?? pending.get(target)?.resend ?? parkedResends.get(chaId)?.get(target)?.resend;
-            const compactResend = resend?.ops.some((op) => op.op === "patchText" || op.op === "patchLore");
+            // A lore change names the entries it expects, so a later page can send it again as it was.
+            const compactResend = resend?.ops.some((op) => op.op === "patchText");
             projectedLayer(view, "resend", () =>
                 resend && !compactResend
                     ? clone({
@@ -1140,7 +1149,7 @@ export const chatJournal = {
                 if (resend && compactResend) {
                     // Older journal readers cannot replay these preconditions. Preserve complete
                     // intent for explicit recovery; replacing the wire op with an unconditional
-                    // resend could overwrite text or resurrect lore another writer removed.
+                    // resend could overwrite another writer's text.
                     return clone({
                         ops: resend.ops.map(journalForm),
                         ...listBefores(resend.ops),
@@ -5340,43 +5349,43 @@ const SUMMARY_FIELD_TYPES: Readonly<Record<string, "string" | "number" | "boolea
     ...CHAT_TRANSLATION_FIELD_TYPES,
 };
 
-function lorePatch(
-    field: "localLore" | "loreOverrides",
+/**
+ * A change of a lore list as the entries it touched, however short the whole list is: the server refuses it
+ * while the stored list holds an entry this copy has not seen, where a whole list would drop that entry. An
+ * unchanged entry keeps the name the stored list gives it. Null when either value is not a list.
+ */
+export function lorePatch(
+    field: LoreListField,
     before: unknown,
     after: unknown,
-    requested: unknown,
 ): Extract<ChatOp, { op: "patchLore" }> | null {
-    const indexed = (items: unknown): Map<string, unknown> | null => {
-        if (!Array.isArray(items)) return null;
-        const rows = new Map<string, unknown>();
-        for (const value of items) {
-            const id = isPlainRecord(value)
-                ? field === "localLore"
-                    ? value.id
-                    : isPlainRecord(value.entry)
-                      ? value.entry.id
-                      : undefined
-                : undefined;
-            if (typeof id !== "string" || !id.length || rows.has(id)) return null;
-            rows.set(id, value);
-        }
-        return rows;
-    };
-    const base = indexed(before);
-    const next = indexed(after);
-    if (!base || !next || (Array.isArray(requested) && !indexed(requested))) return null;
-    const set = Object.fromEntries(
-        [...next].filter(([id, value]) => !base.has(id) || JSON.stringify(base.get(id)) !== JSON.stringify(value)),
-    );
-    const remove = [...base.keys()].filter((id) => !next.has(id));
-    const op: Extract<ChatOp, { op: "patchLore" }> = {
+    const base = before ?? [];
+    if (!Array.isArray(base) || !Array.isArray(after)) return null;
+    const names = loreEntryNames(field, base);
+    const unchanged = new Map<string, string[]>();
+    base.forEach((value, index) => {
+        const text = JSON.stringify(value);
+        unchanged.set(text, [...(unchanged.get(text) ?? []), names[index]]);
+    });
+    const order = after.map((value) => unchanged.get(JSON.stringify(value))?.shift());
+    const used = new Set(order.filter((name) => name !== undefined));
+    const set: [string, unknown][] = [];
+    after.forEach((value, index) => {
+        if (order[index] !== undefined) return;
+        const id = loreEntryId(field, value);
+        const name = id !== undefined && !used.has(id) ? id : loreContentName(value, used);
+        order[index] = name;
+        used.add(name);
+        set.push([name, value]);
+    });
+    const remove = names.filter((name) => !used.has(name));
+    return {
         op: "patchLore",
         field,
-        order: [...next.keys()],
-        ...(Object.keys(set).length ? { set } : {}),
+        order: order as string[],
+        ...(set.length ? { set: Object.fromEntries(set) } : {}),
         ...(remove.length ? { remove } : {}),
     };
-    return JSON.stringify(op).length < JSON.stringify({ op: "meta", set: { [field]: after } }).length ? op : null;
 }
 
 /**
@@ -5480,7 +5489,7 @@ export function setChatMeta(
     const lore: { op: Extract<ChatOp, { op: "patchLore" }>; before: JournalBefore }[] = [];
     for (const field of ["localLore", "loreOverrides"] as const) {
         if (!Object.hasOwn(changes, field)) continue;
-        const op = lorePatch(field, chat[field], changes[field], requested[field]);
+        const op = lorePatch(field, chat[field], changes[field]);
         if (op) {
             lore.push({ op, before: fieldsBefore(chat, [field]) });
             journalForms.set(op, { op: "meta", set: { [field]: changes[field] } });
@@ -5902,6 +5911,9 @@ export function applyChatResult(
         }
         if (Object.hasOwn(nextFields, key) && after !== undefined) {
             set[key] = after;
+        } else if (key === "loreOverrides") {
+            // Removes the switches held here one by one: an unset would drop those saved elsewhere too.
+            set[key] = [];
         } else {
             unset.push(key);
         }
@@ -7813,8 +7825,9 @@ export type RemoteChat = {
  * A group refused for a generating message (`generating`: `reason: "generating"`) is kept and retried
  * after `JOB_RETRY_MS`, not reloaded, except its edits of the locked messages the conflict names
  * (`lockedMessages`, see `dropLockedEdits`). Returns `{ reloaded, refresh, refreshOrders, blocked }`:
- * `reloaded` decides the reload notice, `refresh` names the lists to read, `refreshOrders` the lists
- * to read while keeping a queued reorder, and `blocked` signals retained work blocked by a generation.
+ * `reloaded` decides the reload notice (a refused lore change has its own, `takeRefusedChanges`),
+ * `refresh` names the lists to read, `refreshOrders` the lists to read while keeping a queued reorder,
+ * and `blocked` signals retained work blocked by a generation.
  * A refused create's quarantine has its own alert.
  */
 export function recoverChatConflicts(
@@ -7947,8 +7960,8 @@ export function recoverChatConflicts(
             reloaded = true;
             continue;
         }
+        if (!noteRefusedLore(ref, group)) reloaded = true;
         acceptRemoteChat(server, group.seq, { group });
-        reloaded = true;
     }
     requeueRecovered(retry);
     const orders = work.orders.filter((order) => !conflictedOrders.has(order.characterId));
@@ -7962,6 +7975,67 @@ export function recoverChatConflicts(
         }
     }
     return { reloaded, refresh, refreshOrders, blocked };
+}
+
+const refusedChanges: string[] = [];
+
+/** The notices of the lore changes refused since the last call. */
+export function takeRefusedChanges(): string[] {
+    return refusedChanges.splice(0);
+}
+
+/** The entries a lore change adds, edits or removes: each one's name in the patch and its label in the lorebook. */
+function changedLoreLabels(chaId: string, op: Extract<ChatOp, { op: "patchLore" }>): [string, string][] {
+    const before = beforeValues.get(op);
+    const held: readonly unknown[] = (before && "value" in before && (before.value as Partial<Chat>)[op.field]) || [];
+    const names = loreEntryNames(op.field, held);
+    const removed = (op.remove ?? []).map((name): [string, unknown] => [name, held[names.indexOf(name)]]);
+    return [...removed, ...Object.entries(op.set ?? {})].flatMap(([name, value]): [string, string][] => {
+        const own = op.field === "loreOverrides" && isPlainRecord(value) ? value.entry : value;
+        if (!isPlainRecord(own)) return [];
+        // A link has no name of its own: the lorebook shows the entry it names.
+        const linked = own.mode === "child" && findCharacter(chaId)?.globalLore?.find((entry) => entry?.id === own.id);
+        const { mode, comment, key } = (linked || own) as Partial<loreBook>;
+        const { unnamedEntry, unnamedFolder } = language.chatLoreOverrides;
+        return [[name, comment || (mode === "folder" ? unnamedFolder : key || unnamedEntry)]];
+    });
+}
+
+/**
+ * Keeps a notice that names what a chat's refused work changed when a lore change is part of it: a stored list
+ * that moved on refuses the whole group. False without one, which the reload notice covers.
+ */
+function noteRefusedLore(ref: ChatRef, group?: SentChatGroup): boolean {
+    const key = keyOf(ref.chaId, ref.chatId);
+    const ops = [...retainedChatGroups(key, group).flatMap((sent) => sent.ops), ...(pending.get(key)?.ops ?? [])];
+    const lore = ops.filter((op) => op.op === "patchLore");
+    if (lore.length === 0) return false;
+    const text = language.chatChangesRefused;
+    const lines: string[] = [];
+    for (const [field, title] of [
+        ["localLore", text.localLore],
+        ["loreOverrides", language.chatLoreOverrides.title],
+    ]) {
+        const patches = lore.filter((op) => op.field === field);
+        if (patches.length === 0) continue;
+        // An entry typed into over several patches counts once, under its last label.
+        const labels = [...new Set(new Map(patches.flatMap((op) => changedLoreLabels(ref.chaId, op))).values())];
+        const more = labels.length > 5 ? ` (+${labels.length - 5})` : "";
+        lines.push(labels.length ? `${title}: ${labels.slice(0, 5).join(", ")}${more}` : title);
+    }
+    const others = ops.filter((op) => op.op !== "patchLore");
+    const fields = new Set(others.flatMap((op) => (op.op === "meta" ? touchedFields(op) : [op.op])));
+    if (fields.delete("characterVersionId")) {
+        // The version picker sets the greeting along with the version.
+        fields.delete("fmIndex");
+        lines.push(language.characterVersions.field);
+    }
+    if (fields.size > 0) lines.push(text.other);
+    const name = chatEntry(ref)?.name || language.recentChats.unnamed;
+    const notice = text.notice(name, lines.map((line) => `- ${line}`).join("\n"));
+    // Without the draft journal nothing keeps the refused work.
+    refusedChanges.push(conflictListener ? `${notice} ${text.recovered}` : notice);
+    return true;
 }
 
 /**
@@ -10516,6 +10590,7 @@ export function finishDeferredReload(server: RemoteChat): string | null {
         dropChatRevision(key, isMember(ref));
         return server.characterId;
     }
+    noteRefusedLore(ref);
     acceptRemoteChat(server);
     return null;
 }

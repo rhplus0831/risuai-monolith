@@ -245,7 +245,6 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
 - What a person took back on a merge's source stays on the trashed source, so the writer can propose it on the target.
 - A branch keeps a reshaped page's text from past the branch point, flagged `unsupported` where a section names a behind
   event, and a send shows that text.
-- The lorebook entry can be lost to a stale whole-array write of `localLore` from another tab, as any lore edit can.
 - Round-based export can produce a package that exceeds import's client Markdown cap or server JSON cap.
 - Hand edits have no round-trip guarantee: a mismatched body line count refuses the file. Decision: Structured Memory
   D5, archive.

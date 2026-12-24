@@ -2618,6 +2618,13 @@ export const languageKorean = {
         iris: "아이리스와의 대화",
         googleSearch: "Google 검색 키",
     },
+    chatChangesRefused: {
+        notice: (chat: string, changes: string) =>
+            `다른 탭이나 기기에서 “${chat}” 채팅을 먼저 변경하여 다음 변경 사항을 저장하지 못했습니다.\n${changes}\n\n최신 버전을 불러왔습니다.`,
+        recovered: "저장하지 못한 내용을 되살리려면 '복구된 변경 사항'을 열어 주세요.",
+        localLore: "채팅 로어북",
+        other: "그 밖의 변경 사항",
+    },
     resourceRecoveryDrafts: "이전 세션의 저장되지 않은 변경 사항이 복구 초안으로 보관되어 있습니다.",
     recoveredChanges: "복구된 변경 사항",
     recoveryDrafts: {

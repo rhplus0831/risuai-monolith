@@ -36,7 +36,8 @@
   on mount or while open. On a pinned chat, Manage Lorebook requests the Chat tab.
 - `useLocalLoreDraft` and `useLoreOverridesDraft` in `src/ts/storage/{localLoreDraft,loreOverridesDraft}.svelte.ts`
   synchronize the selected chat's lists through `createChatFieldDraft`. A [fenced](#lorebook-rows-and-writers) edit
-  reverts to the synchronized value. See [whole-chat writers](chat-store.md#whole-chat-writers).
+  reverts to the synchronized value. See [whole-chat writers](chat-store.md#whole-chat-writers). A chat entry gets an id
+  when it is added, imported or first edited (`giveLoreIds`), never by loading the chat.
 - Override and Off keep an editable copy. Folder Off suppresses current and future descendants by the owner's folder
   keys, leaving their own states intact. Turn Off All instead writes individual entries in owner order and leaves folder
   states intact. `release` and `resolveOrphan` write directly through `setChatMeta`.
@@ -157,10 +158,9 @@
   for copying and is pasted again after the reply. A job that replaces the lore list under an open popup closes it the
   same way. Popup text lives only in the popup, so a reload or a closed tab loses it, fenced or not. Decision: Lore
   Popup Through a Fence, Limitations, [archive](../archived-plan/README.md).
-- The chat lore drafts write the whole `localLore` or `loreOverrides` list, and the server takes it from a stale base: a
-  popup close or inline edit made after the fence falls but before the tab installed a job's lore change, or after a
-  feed retirement hid that job, drops the job's entries. Decision: Lore Popup Through a Fence, Limitations (no
-  conditional chat writes), [archive](../archived-plan/README.md).
+- A chat lore change made from a list that lacks a stored entry is [refused whole](chat-store.md#chat-writes), not
+  merged. This includes a popup close or inline edit made after the fence falls but before the tab installed a job's new
+  entry, or after a feed retirement hid that job. Decision: owner, 2026-12-25.
 
 ### Gotchas
 

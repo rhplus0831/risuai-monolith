@@ -25,8 +25,23 @@ export function createLanguageMock() {
             resourceReloaded: "reloaded",
             resourceRestored: "restored",
             memoryEditRefused: "Memory edit refused",
+            chatChangesRefused: {
+                notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
+                recovered: "See Recovered changes",
+                localLore: "Chat lorebook",
+                other: "Other changes",
+            },
+            chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed Lore", unnamedFolder: "Unnamed Folder" },
+            characterVersions: { field: "Character version" },
+            recentChats: { unnamed: "Unnamed chat" },
             ooc: { alreadyAnswered: "Answer already stored", oocExchangeGone: "Question removed" },
-        } satisfies Pick<Language, "resourceReloaded" | "resourceRestored" | "memoryEditRefused"> & {
+        } satisfies Pick<
+            Language,
+            "resourceReloaded" | "resourceRestored" | "memoryEditRefused" | "chatChangesRefused"
+        > & {
+            chatLoreOverrides: Pick<Language["chatLoreOverrides"], "title" | "unnamedEntry" | "unnamedFolder">;
+            characterVersions: Pick<Language["characterVersions"], "field">;
+            recentChats: Pick<Language["recentChats"], "unnamed">;
             ooc: Pick<Language["ooc"], "alreadyAnswered" | "oocExchangeGone">;
         },
         changeLanguage: vi.fn<LanguageModule["changeLanguage"]>(),

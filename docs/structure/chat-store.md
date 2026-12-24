@@ -43,11 +43,13 @@
 - Follow `takeChatWork` for create, exact resend and later op ordering in the [save loop](resource-sync.md#save-cycle).
   Preserve generation fences in `coalesce` and [journal before values](draft-recovery.md#chat-journal).
 - `setMessageText` can use `patchText` for a small edit to a long message. It requires the exact `baseLength` and
-  `baseHash`. `setChatMeta` can compact `localLore` or `loreOverrides` to `patchLore` by `id` (an override's
-  `entry.id`). An unaccounted stored entry conflicts. Consecutive edits to the same entries can fold if order and
-  required stored ids agree.
-- The journal keeps whole values (`journalForm`). It records unanswered compact resends as refused work for explicit
-  recovery, since unconditional replay could overwrite text or revive removed lore.
+  `baseHash`.
+- `setChatMeta` sends `localLore` and `loreOverrides` as `patchLore`: the changed entries and the order, by `id` (an
+  override's `entry.id`) or by content hash without one (`loreEntryNames`). An unaccounted stored entry conflicts. The
+  refused change becomes a recovery draft, and the reload notice names it (`takeRefusedChanges`). Consecutive edits to
+  the same entries can fold if order and required stored ids agree.
+- The journal keeps whole values (`journalForm`). It records an unanswered `patchText` resend as refused work for
+  explicit recovery, since unconditional replay could overwrite text. A `patchLore` resend stays exact.
 - `chatWorkBody` requests `omitUnchangedMessageIds` on creates and replacements. A message id repair returns all ids by
   position, even on replay, so `adoptMessageIds` can update the mirror and queued edits.
 - [Imports](characters-modules.md#import-results) call `validateChatInput` before writing. `prepareMessages` repairs

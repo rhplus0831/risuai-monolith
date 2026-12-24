@@ -22,7 +22,7 @@ import type {
     TranslationOutcome,
     TextEditExpectation,
 } from "../../../shared/chats.ts";
-import { CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
+import { CHAT_META_MERGE_KEYS, formatChatMessagePreview, loreEntryId, loreEntryNames } from "../../../shared/chats.ts";
 import { historyDigestPages } from "../../../shared/contextReport.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
 import type { Chat, ChatLoreOverride, Message, MessageTranslation } from "../../../shared/database.ts";
@@ -1258,12 +1258,13 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                     "patchLore must name a lore field, unique order, set entries and removals",
                 );
             }
-            for (const [id, value] of Object.entries(set)) {
+            for (const [name, value] of Object.entries(set)) {
+                const named = loreEntryId(field, value) === name;
+                // A chat entry that has no id of its own goes by its content (`loreContentName`).
                 if (
-                    !isPlainObject(value) ||
-                    (field === "localLore"
-                        ? value.id !== id
-                        : !isPlainObject(value.entry) || value.entry.id !== id || typeof value.off !== "boolean")
+                    field === "localLore"
+                        ? !named && !name.startsWith("#")
+                        : !named || !isPlainObject(value) || typeof value.off !== "boolean"
                 ) {
                     throw new ResourceValidationError("patchLore set entries must carry their matching lore id");
                 }
@@ -3348,20 +3349,13 @@ export function createChatTables(
                 }
                 case "patchLore": {
                     const current = JSON.parse(row!.meta) as Record<string, unknown>;
-                    const items = current[op.field];
+                    // A chat without the field has no entries yet: the first one is no different from the next.
+                    const items = current[op.field] ?? [];
                     if (!Array.isArray(items)) conflictHere(row);
-                    const stored = new Map<string, unknown>();
-                    for (const value of items as unknown[]) {
-                        const id = isPlainObject(value)
-                            ? op.field === "localLore"
-                                ? value.id
-                                : isPlainObject(value.entry)
-                                  ? value.entry.id
-                                  : undefined
-                            : undefined;
-                        if (typeof id !== "string" || !id.length || stored.has(id)) conflictHere(row);
-                        stored.set(id as string, value);
-                    }
+                    const entries = items as unknown[];
+                    const stored = new Map(
+                        loreEntryNames(op.field, entries).map((name, index) => [name, entries[index]]),
+                    );
                     const set = op.set ?? {};
                     const order = new Set(op.order);
                     const remove = new Set(op.remove ?? []);

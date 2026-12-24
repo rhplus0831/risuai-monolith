@@ -1,6 +1,7 @@
 import { expectNoChatWork } from "./expectNoChatWork";
-import { tick } from "svelte";
+import { flushSync, tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
+import type { Chat, ChatLoreOverride, loreBook } from "../../../../shared/database.ts";
 import { advanceUntil, settleFlush } from "./flushRetry";
 import { m, recoverOldDelete, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
 import { setupResourceSyncChatsTests, warnsOnUnload, type ChatModule, type Sync } from "./resourceSyncChatsHarness";
@@ -740,6 +741,116 @@ describe("one chat's trouble does not block the rest", () => {
         expect(alerts.normal).toHaveBeenCalledTimes(1);
         expect(mirrorIds()).toEqual(["k"]);
         expectNoChatWork(chat);
+    });
+});
+
+describe("lorebook changes of a tab that is behind another device", () => {
+    const entry = (comment: string, extra: Partial<loreBook> = {}): loreBook => ({
+        key: comment.toLowerCase(),
+        secondkey: "",
+        insertorder: 100,
+        comment,
+        content: `${comment} text`,
+        mode: "normal",
+        alwaysActive: false,
+        selective: false,
+        ...extra,
+    });
+    const off = (comment: string): ChatLoreOverride => ({
+        entry: entry(comment, { id: comment.toLowerCase() }),
+        off: true,
+    });
+    const stored = (fake: StoreBackedServer) => fake.chat("c", "k")!.data as unknown as Chat;
+    /** What another device saves in chat `k`; this tab has not received it. */
+    const saveElsewhere = (fake: StoreBackedServer, set: Partial<Chat>) =>
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [{ op: "meta", set }],
+            },
+        ]);
+
+    it("keeps the other device's switch when a version pick removes this chat's only one", async () => {
+        const { fake, sync, chat } = await boot((fake) => saveElsewhere(fake, { loreOverrides: [off("Harbor")] }));
+        const drafts = vi.fn();
+        chat.chatJournal.setConflictListener(drafts);
+        const both = [off("Harbor"), off("Cloud")];
+        saveElsewhere(fake, { loreOverrides: both });
+        // The version picker's write: the chosen card has no entry for the Harbor switch.
+        chat.setChatMeta(refK, { characterVersionId: "v1", fmIndex: 0, loreOverrides: [] });
+        const result = await sync.flushResources();
+        expect(stored(fake).loreOverrides).toEqual(both);
+        expect(stored(fake)).not.toHaveProperty("characterVersionId");
+        expect(result.discarded).toEqual(["chats/c/k"]);
+        expect(chat.findChat(refK)!.loreOverrides).toEqual(both);
+        // The refused change waits as a recovery draft, and one notice says what it was and where it is.
+        expect(drafts).toHaveBeenCalledOnce();
+        expect(drafts.mock.calls[0][0].layers.resend.ops).toEqual([
+            { op: "meta", set: { loreOverrides: [] } },
+            { op: "meta", set: { characterVersionId: "v1", fmIndex: 0 }, unset: [] },
+        ]);
+        expect(alerts.normal.mock.calls).toEqual([
+            ["Not saved in K:\n- Overrides: Harbor\n- Character version See Recovered changes"],
+        ]);
+
+        // The person can go on: the next change of this chat is saved.
+        chat.appendMessage(refK, m("next", "Next message"));
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(fake.texts("c", "k")).toEqual(["A", "B", "C", "Next message"]);
+    });
+
+    it("keeps the other device's first switch when this tab makes its own first switch", async () => {
+        const { fake, sync, chat } = await boot();
+        saveElsewhere(fake, { loreOverrides: [off("Cloud")] });
+        chat.setChatMeta(refK, { loreOverrides: [off("Harbor")] });
+        const result = await sync.flushResources();
+        expect(stored(fake).loreOverrides).toEqual([off("Cloud")]);
+        expect(result.discarded).toEqual(["chats/c/k"]);
+    });
+
+    it("keeps an entry added on the other device when this tab edits one that has no id yet", async () => {
+        const { fake, sync, chat, selection } = await boot((fake) =>
+            saveElsewhere(fake, { localLore: [entry("Dragon"), entry("Tower")] }),
+        );
+        const { useLocalLoreDraft } = await import("../localLoreDraft.svelte");
+        selection.selectCharacter("c");
+        chat.selectChat("c", "k");
+        const draft = useLocalLoreDraft();
+        flushSync();
+        const elsewhere = [entry("Dragon"), entry("Tower"), entry("Castle", { id: "castle" })];
+        saveElsewhere(fake, { localLore: elsewhere });
+        draft.value[0].content = "Rewritten on the device that is behind";
+        flushSync();
+        chat.setChatMeta(refK, { note: "Typed in the same chat" });
+        const result = await sync.flushResources();
+        expect(stored(fake).localLore).toEqual(elsewhere);
+        expect(result.discarded).toEqual(["chats/c/k"]);
+        expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Chat lorebook: Dragon\n- Other changes"]]);
+        flushSync();
+        expect(draft.value).toEqual(elsewhere);
+    });
+
+    it("names the entries of a refused change as the lorebook shows them, at most five", async () => {
+        const link = (id: string): loreBook => ({ ...entry("", { id }), key: "", mode: "child" });
+        const { fake, sync, chat } = await boot((fake) => {
+            fake.set("characters", "c", { chaId: "c", name: "C", globalLore: [entry("Gate", { id: "gate" })] });
+            saveElsewhere(fake, { localLore: [entry("Tower")] });
+        });
+        saveElsewhere(fake, { localLore: [entry("Tower"), entry("Castle", { id: "castle" })] });
+        const added = [
+            link("gate"),
+            entry("", { id: "folder", key: "\uf000folder:1", mode: "folder" }),
+            entry("", { id: "keyed", key: "moon" }),
+            entry("", { id: "blank" }),
+            entry("Sixth", { id: "sixth" }),
+        ];
+        chat.setChatMeta(refK, { localLore: added });
+        await sync.flushResources();
+        expect(alerts.normal.mock.calls).toEqual([
+            ["Not saved in K:\n- Chat lorebook: Tower, Gate, Unnamed Folder, moon, Unnamed Lore (+1)"],
+        ]);
     });
 });
 

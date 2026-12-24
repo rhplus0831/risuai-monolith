@@ -99,6 +99,33 @@ describe("localLoreDraft's write fence", () => {
         expect(mocks.alertError).not.toHaveBeenCalled();
     });
 
+    it("gives an entry an id in the open editing copy when it is first edited, and leaves the untouched ones as stored", () => {
+        const untouched = entry("untouched");
+        const link = { ...entry(""), mode: "child" as const, id: "owner-entry" };
+        setChatMeta(ref, { localLore: [entry("first"), untouched, link] });
+        const draft = useLocalLoreDraft();
+        flushSync();
+        const row = draft.value[0];
+        row.content = "first, e";
+        flushSync();
+        const id = findChat(ref)!.localLore[0].id;
+        expect(id).toEqual(expect.any(String));
+        // The same row object: its editor keeps the focus and the text while the person types on.
+        expect(draft.value[0]).toBe(row);
+        row.content = "first, edited";
+        draft.value[2].alwaysActive = true;
+        draft.value.push(entry("added"));
+        flushSync();
+        const saved = findChat(ref)!.localLore;
+        expect(saved.slice(0, 3)).toEqual([
+            { ...entry("first, edited"), id },
+            untouched,
+            { ...link, alwaysActive: true },
+        ]);
+        expect(saved[3]).toEqual({ ...entry("added"), id: expect.any(String) });
+        expect(draft.value).toEqual(saved);
+    });
+
     it("retains own __proto__ data when editing a different field of a local lore entry", () => {
         const extentions = JSON.parse('{"__proto__":{"x":1},"risu_case_sensitive":false}');
         setChatMeta(ref, { localLore: [{ ...entry("Imported lore"), extentions }] });

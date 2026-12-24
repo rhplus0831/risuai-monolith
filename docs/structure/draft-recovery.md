@@ -98,8 +98,9 @@
   (`replacesChatList`), in `befores` beside its exact ops. Sidecar retention and layer invalidation are documented on
   `beforeValues` and `chatJournal`.
 - Compact wire ops (`patchText`, `patchLore`) use whole values in `journalForms`. An in-flight, requeued or parked
-  resend containing one projects as `refused`. Boot drafts it because replaying the whole value would bypass the wire
-  preconditions.
+  resend containing `patchText` projects as `refused`. Boot drafts it because replaying the whole value would bypass the
+  wire preconditions. A `patchLore` resend keeps its op, and boot replays an unsent lore list as the entries it changed
+  (`replayedOp`), so an entry saved elsewhere refuses it.
 - Chat/order deltas share the adapter's journal queue and transaction. See `flushJournal` for layer bookkeeping.
 - A lost reorder answer returns the current vector to `latest`. The older attempts used by conflict readback stay in
   `lostOrderAttempts` in memory. See [By-id ops](chat-store.md#by-id-ops) for live reconciliation and
