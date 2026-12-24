@@ -30,7 +30,7 @@ import { waitFor } from "./testSupport.ts";
 // the last reply; a trigger that removes the reply ending the turn; a trigger's rewrite of the reply
 // under its generation with the stream's last chunk claimed by every later write; the inlay rewrites
 // (the emotion tag, image commands through `generateImage` callbacks one after the other, a failed
-// one removed); the `imggen` callback of the image view; the submodel emotion mode (the four-message
+// one removed, the open ones kept when the wait ends early); the `imggen` callback of the image view; the submodel emotion mode (the four-message
 // request, the biases from the history trimmed to four, exact/contained/no-match, a failed request
 // shown and the turn ended before the timing write); the embedding emotion mode (the recency penalty
 // on the trimmed history, the dot-product ranking); a cached empty `editoutput` result computed again
@@ -682,6 +682,63 @@ describe("inlays and the image view", () => {
             const generating = chatRecords(events).map((event) => storedText(event, chat.data.message[1].chatId));
             expect(generating).toContain(placeholder);
             expect(await clientSetText(chaId, chat.data.message[1].chatId, "edited by the tab")).toBe(200);
+        },
+        SLOW,
+    );
+
+    it.each([
+        {
+            name: "a streamed reply is stopped during the second one",
+            useStreaming: true,
+            stop: true,
+            terminal: { reason: "aborted" },
+        },
+        {
+            name: "a buffered reply is stopped during the second one",
+            useStreaming: false,
+            stop: true,
+            terminal: { reason: "aborted" },
+        },
+        {
+            name: "the second answer names a picture that is not stored",
+            useStreaming: false,
+            stop: false,
+            terminal: { message: "The client answered an image inlay that is not stored" },
+        },
+    ])(
+        "keeps the finished picture and the open image commands when $name",
+        async ({ useStreaming, stop, terminal: expected }) => {
+            const chaId = await seedCharacter({
+                name: "Ann",
+                extra: {
+                    inlayViewScreen: true,
+                    viewScreen: "imggen",
+                    newGenData: { prompt: "{{slot}}", negative: "", instructions: "", emotionInstructions: "" },
+                },
+            });
+            await withSettings({ useStreaming }, async () => {
+                providerState.answers = [{ chunks: ['A <ImgGen="cat">, <ImgGen="bird"> and {{ImgGen="dog"}} end.'] }];
+                const { terminal } = await job(
+                    "send",
+                    chaId,
+                    {},
+                    {
+                        answerCallback: (event) => {
+                            if (event.payload.prompt === "cat") {
+                                return { outcome: "answered", value: { id: "inlay-cat" } };
+                            }
+                            const jobs = harness.generationJobs;
+                            if (stop) jobs.abort(jobs.generationSnapshot()[0].jobId, "tab");
+                            return { outcome: "answered", value: { id: "not-stored" } };
+                        },
+                    },
+                );
+                expect(terminal).toMatchObject({ type: "error", ...expected });
+                expect(texts(await readChat(chaId))).toEqual([
+                    "user:q",
+                    'char:A {{inlay::inlay-cat}}, <ImgGen="bird"> and {{ImgGen="dog"}} end.',
+                ]);
+            });
         },
         SLOW,
     );

@@ -123,7 +123,8 @@ aux-model selector, and playground tools.
   `generateAIImage(..., "inlay")` under the job's signal, then calls `writeInlayImage` with the still-wanted check and
   returns the stored id. The server accepts the id only if both the image inlay record and its media file exist.
 - For an image command in the reply, the runner writes `[Generating...]` before asking the tab for images one at a time.
-  It writes the completed reply after the callbacks return.
+  It writes the completed reply after the callbacks return. When the wait is stopped or fails, `finalize` stores the
+  finished images and leaves the open commands in their original form.
 - The server turns that id into `{{inlay::id}}`: the inlay screen puts it in the reply text, `v2ImgGen` in its output
   variable, and Lua returns it to the script. On ordinary failure the screen drops the command, `v2ImgGen` writes
   `"null"`, and Lua returns an error string.

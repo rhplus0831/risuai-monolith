@@ -19,7 +19,8 @@ const imggenRegex = [/<ImgGen="(.+?)">/gi, /{{ImgGen="(.+?)"}}/gi] as const;
  *   `images(generate)` then asks for one image per command (the prompt is the character's
  *   `newGenData.prompt` with the command in `{{slot}}`), one regex form after the other, and gives
  *   the text with `{{inlay::id}}` in place of each command. A command whose image was not made
- *   (`generate` answered null) is removed.
+ *   (`generate` answered null) is removed. `partial()` is that text at any time before the end, for a
+ *   wait that is stopped: the commands not answered yet keep their original form.
  *
  * Images are requested one after the other; the job channel runs one callback at a time for a tab.
  */
@@ -29,17 +30,20 @@ export function runInlayScreen(
 ): {
     text: string;
     images?: (generate: (prompt: string, negative: string) => Promise<string | null>) => Promise<string>;
+    partial?: () => string;
 } {
     if (char.inlayViewScreen) {
         if (char.viewScreen === "emotion") {
             return { text: data.replace(/<Emotion="(.+?)">/gi, "{{emotion::$1}}") };
         }
         if (char.viewScreen === "imggen") {
+            let text = data;
             return {
                 text: data.replace(imggenRegex[0], "[Generating...]").replace(imggenRegex[1], "[Generating...]"),
+                partial: () => text,
                 images: async (generate) => {
-                    let text = data;
                     for (const regex of imggenRegex) {
+                        const commands = text;
                         const prompts: string[] = [];
                         const neg = char.newGenData?.negative ?? "";
                         text.replace(regex, (match, p1: string) => {
@@ -50,8 +54,9 @@ export function runInlayScreen(
                         for (const prompt of prompts) {
                             const inlay = await generate(prompt, neg);
                             results.push(inlay ? `{{inlay::${inlay}}}` : "");
+                            let index = 0;
+                            text = commands.replace(regex, (match) => results[index++] ?? match);
                         }
-                        text = text.replace(regex, () => results.shift() ?? "");
                     }
                     return text;
                 },

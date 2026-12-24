@@ -1078,6 +1078,8 @@ async function runSpeaker(arg: {
     let before: ScriptstateSnapshot | undefined;
     let failed = false;
     let noReply = false;
+    /** Set while the stored reply shows image placeholders: its text with the images made so far. */
+    let partialImages: (() => string) | undefined;
     let samples: string[] = [];
     const candidateId = () => randomUUID().replaceAll("-", "");
     const notice = (code: CandidateNoticeCode) => {
@@ -1343,7 +1345,7 @@ async function runSpeaker(arg: {
         }
         let message: Message = structuredClone({
             ...stored,
-            data: text ?? stored.data,
+            data: text ?? partialImages?.() ?? stored.data,
             ...(finalGenerationInfo ? { generationInfo: finalGenerationInfo } : {}),
         });
         if (continuingStream) message.time = Date.now();
@@ -2451,9 +2453,11 @@ async function runSpeaker(arg: {
             const inlay = runInlayScreen(currentChar, outputMessage.data);
             writeReplyText(inlay.text);
             if (inlay.images) {
+                partialImages = inlay.partial;
                 const withImages = await inlay.images(generateInlayImage);
                 setup.check();
                 writeReplyText(withImages);
+                partialImages = undefined;
             }
             await runChatOutputListeners(messageId);
             sayTTS(result);
@@ -2548,9 +2552,11 @@ async function runSpeaker(arg: {
             writeReplyText(result);
             // Image generation belongs only to the selected reply.
             if (inlayResult.images) {
+                partialImages = inlayResult.partial;
                 const withImages = await inlayResult.images(generateInlayImage);
                 setup.check();
                 writeReplyText(withImages);
+                partialImages = undefined;
             }
             sayTTS(result);
             replyId = outputMessageId;
