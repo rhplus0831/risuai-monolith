@@ -109,11 +109,12 @@
      * panel turned read-only.
      * Re-record marks before pressing through `memoryRerecordTarget`; an existing mark goes straight to
      * the press, so a failed press remains retryable.
-     * Edits and repairs refresh coverage and chapters, with fresh stories when Read is open.
-     * Text edits and mark releases also reread the open record. A draft keeps
-     * its base title and summary: a read that changes either closes it with `changed`, and selecting
-     * another event or closing the event preserves it. Text edits share the repair's send guard; greeting
-     * choices hold their own request guard and use the same revisioned repair route.
+     * Edits and repairs refresh coverage, chapters and the open record, with fresh stories when Read is open.
+     * Text edits and mark releases name that record's revision, because a paging or story reread can leave
+     * coverage newer than the text shown. A draft keeps its base title and summary: a read that changes
+     * either closes it with `changed`, and selecting another event or closing the event preserves it. Text
+     * edits share the repair's send guard; greeting choices hold their own request guard and use the same
+     * revisioned repair route.
      */
 
     let { chatRef, transcriptComplete, readOnly, refresh, focus, open, jump, rebuild }: MemoryPanelTabProps = $props();
@@ -129,7 +130,7 @@
     const panelText = language.structuredMemory.panel;
     const repairText = text.repairs;
 
-    /** The route's answer, whose `revision` the next edit or repair names. */
+    /** The route's answer, whose `revision` the next repair names. */
     let facts = $state.raw<StructuredMemoryCoverage | null>(null);
     let failure = $state<string | null>(null);
     let coverageNext = $state<number | null>(null);
@@ -187,6 +188,8 @@
     /** The expanded event, one at a time, and its record once read. */
     let openId = $state<string | null>(null);
     let openEvent = $state.raw<MemoryRunEventView | null>(null);
+    /** The revision that record was read at, which a text edit names: coverage can be newer than the text shown. */
+    let openRevision: string | undefined;
     let openCorrected = $state(false);
     let openRetracted = $state(false);
     let openFailure = $state<string | null>(null);
@@ -572,6 +575,7 @@
             const event = result.value.data;
             const view = memoryEventView(event);
             openEvent = view;
+            openRevision = result.value.revision;
             openCorrected = event.userCorrected === true;
             openRetracted = event.status === "retracted";
             openFailure = null;
@@ -675,21 +679,26 @@
             alertError(memoryReadFailureText(result));
         }
         if (sameChat(ref)) {
-            await read();
+            await readAfterRepair();
         }
         return result.outcome === "ok";
     }
 
+    /** Reads the facts and the open record again after a repair or removal, which has shown its own notice. */
+    async function readAfterRepair() {
+        await Promise.all([read(), openId !== null && readOpen(openId, true)]);
+    }
+
     /** Refreshes every text-bearing read after either outcome; only the currently open id is reread. */
     async function sendTextEdit(edit: Extract<StructuredMemoryEdit, { kind: "eventText" | "eventRelease" }>) {
-        if (!facts) {
+        if (openRevision === undefined) {
             return;
         }
         const ref = chatRef;
         const submitted = edit.kind === "eventText" ? eventDraft.submit() : undefined;
         // A record read already in flight may have been answered before this edit.
         eventController?.abort();
-        const result = await editStructuredMemory(ref, facts.revision, edit);
+        const result = await editStructuredMemory(ref, openRevision, edit);
         if (result.outcome === "failed" || (result.outcome === "refused" && result.reason !== "epoch")) {
             alertError(memoryReadFailureText(result));
         }
@@ -808,7 +817,7 @@
             if (openId !== null && ids.includes(openId)) {
                 toggle(openId);
             }
-            await read();
+            await readAfterRepair();
         }
     }
 
@@ -1071,7 +1080,7 @@
                             readOnly={controlsOff || !transcriptComplete}
                             {jump}
                             {rebuild}
-                            refreshed={read}
+                            refreshed={readAfterRepair}
                         />
                     {/if}
                 {/if}

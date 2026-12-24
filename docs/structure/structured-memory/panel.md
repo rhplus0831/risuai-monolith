@@ -279,8 +279,10 @@ changed still preserves it as a conflict with `text.changed`. After a confirmed 
 and rereads contents for the panel counts. It reloads fact bodies and scene participants if the revision moved or the
 edit was unconfirmed.
 
-Timeline uses the coverage revision for text changes and repairs. Covered requests have a 30 s bound after sign-in
-through the response body. A timed-out edit rereads before enabling controls because it may have committed.
+Timeline uses the coverage revision for repairs. Text changes and mark releases name the revision of the open record
+(`openRevision`), because a paging or story reread can leave coverage newer than the text shown. Repairs and removals
+reread that record with coverage. Covered requests have a 30 s bound after sign-in through the response body. A
+timed-out edit rereads before enabling controls because it may have committed.
 [Read route deadlines](records.md#the-read-routes)
 
 A question can outlast the chat selection, the tab or a fence, so a confirmed change rechecks its target:

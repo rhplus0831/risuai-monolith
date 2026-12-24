@@ -178,7 +178,7 @@ async function searchTimeline(value: string) {
     await settle();
 }
 
-it("sends an opened event's edited title and summary at the coverage revision and displays the new text", async () => {
+it("sends an opened event's edited title and summary at the revision it was read at and displays the new text", async () => {
     const state = serveAnchoredEvent();
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
@@ -1824,6 +1824,72 @@ it("preserves an event draft as conflicted when a remote replacement overtakes i
     expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: eventValue }]);
     expect(editorDrafts.records).toHaveLength(1);
     expect(sentEdits()).toEqual([]);
+});
+
+/** Refuses an edit named at another revision than the stored one, and lists the kinds it accepted. */
+function serveRevisionBoundEdits(state: Awaited<ReturnType<typeof openDirtyEvent>>) {
+    const accepted: string[] = [];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (!url.endsWith("/edits")) return fetch(url, init, options);
+        const { revision, edit } = JSON.parse(init!.body as string);
+        if (revision !== state.revision)
+            return Response.json({ reason: "changed", error: "Memory moved on" }, { status: 409 });
+        accepted.push(edit.kind);
+        if (edit.kind === "eventText")
+            state.event = { ...state.event, title: edit.title, summary: edit.summary, userCorrected: true };
+        state.revision = `after-edit-${accepted.length}`;
+        return Response.json({ revision: state.revision, kind: "events", data: state.event });
+    });
+    return accepted;
+}
+
+it.each(["a refused repair", "a story read"])(
+    "keeps an event text saved on another device when %s reads coverage past it",
+    async (cause) => {
+        const state = await openDirtyEvent();
+        const accepted = serveRevisionBoundEdits(state);
+        setMessageText(ref, "a0", "Edited reply");
+        // Read asks for the stories again after a refresh made in Manage.
+        click("[data-memory-panel-refresh]");
+        await settle();
+        const coverageReads = reads().length;
+        state.event = { ...state.event, summary: "Remote event summary" };
+        state.revision = "remote-revision";
+        if (cause === "a refused repair") {
+            press('[data-memory-repair="keep"]');
+            await settle();
+        } else {
+            await chooseTimelineView("read");
+            await chooseTimelineView("manage");
+        }
+        expect(reads()).toHaveLength(coverageReads + 1);
+        query("[data-memory-event-save]")?.closest("button")?.click();
+        await settle();
+
+        expect(accepted).toEqual([]);
+        expect(state.event.summary).toBe("Remote event summary");
+        expect(query("[data-memory-event-editor]")).toBeNull();
+        expect(query("[data-memory-event-summary]")?.textContent).toBe("Remote event summary");
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.panel.readRefused.changed);
+        expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: eventValue }]);
+    },
+);
+
+it("saves an event draft at the first press after a repair made while it was open", async () => {
+    const state = await openDirtyEvent();
+    const accepted = serveRevisionBoundEdits(state);
+    setMessageText(ref, "a0", "Edited reply");
+    await settle();
+    press('[data-memory-repair="keep"]');
+    await settle();
+    press("[data-memory-event-save]");
+    await settle();
+
+    expect(accepted).toEqual(["event", "eventText"]);
+    expect(state.event).toMatchObject({ title: eventValue.draftTitle, summary: eventValue.draftSummary });
+    expect(alertError).not.toHaveBeenCalled();
+    expect(editorDrafts.records).toEqual([]);
 });
 
 it("preserves the event title and summary once when the panel unmounts", async () => {
