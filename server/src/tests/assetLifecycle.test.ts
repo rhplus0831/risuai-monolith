@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import syncFs from "node:fs";
@@ -1528,6 +1529,108 @@ it("restarts grace for an asset and inlay found referenced by a real sweep", asy
     expect(f.ledger()).toEqual({
         assets: [{ key, since: NOW + 7 * DAY, bytes: 1 }],
         inlays: [{ id, since: NOW + 7 * DAY }],
+    });
+});
+
+it("keeps inlays that plugin storage or chat variables name only by their bare id", async () => {
+    const f = fixture();
+    const inlay = (id: string) => {
+        f.put("inlays", id, { asset: `assets/${id}`, type: "image", name: id, ext: "png" });
+        return id;
+    };
+    const named: Record<string, string> = {};
+    const name = (place: string, id: string = randomUUID()) => (named[place] = inlay(id));
+    f.put("pluginStorage", "main", {
+        // The app stores a plugin's key behind the plugin's name.
+        _ownedPluginStorage: {
+            "gallery\u0000portrait": name("plugin value"),
+            [`gallery\u0000${name("plugin key")}`]: { caption: "At the lake" },
+            "gallery\u0000list": JSON.stringify({ images: [name("plugin JSON text")] }),
+            "gallery\u0000custom": name("custom id", "cover image"),
+        },
+        _safeLocalPluginStorage: { cover: [name("shared plugin value")] },
+    });
+    f.put("globalChatVariables", "main", { portrait: name("global variable") });
+    f.chat(
+        // A Lua script's saved state is JSON text.
+        { scriptstate: { $portrait: name("chat variable"), $__scene: JSON.stringify(name("Lua state")) } },
+        [
+            {
+                role: "char",
+                data: "Hi",
+                chatId: "m",
+                scriptstateCheckpoint: { before: { $portrait: name("variable before the reply") } },
+                candidates: [
+                    { id: "a", data: "Hi" },
+                    { id: "b", data: "Hello", scriptstateAfter: { $portrait: name("variable of another reply") } },
+                ],
+            },
+        ],
+    );
+    f.store.applyChanges({
+        chats: [
+            {
+                characterId: "alice",
+                chatId: "saved",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { message: [], scriptstate: { $portrait: name("chat checkpoint") } } }],
+            },
+        ],
+    });
+    f.store.checkpoints.save("alice", "saved", "Saved", "manual");
+    f.db.exec("UPDATE chatMetadata SET meta = '{}' WHERE chatSeq = (SELECT seq FROM chats WHERE id = 'saved')");
+    const unnamed = inlay(randomUUID());
+
+    const nextScan = startAssetSchedule(f.lifecycle);
+    await nextScan();
+    f.setNow(NOW + 8 * DAY);
+    await nextScan();
+
+    expect(f.lifecycle.report().complete, f.lifecycle.report().reasons.join("\n")).toBe(true);
+    const kept = (id: string) => f.store.get(kinds.get("inlays")!, id) !== null;
+    expect(Object.keys(named).filter((place) => !kept(named[place]))).toEqual([]);
+    expect(kept(unnamed)).toBe(false);
+});
+
+it("keeps an inlay whose bare id only a snapshot's plugin storage holds, and indexes no other text", async () => {
+    const f = fixture();
+    const id = randomUUID();
+    f.put("inlays", id, { asset: `assets/${id}`, type: "image", name: id, ext: "png" });
+    f.put("pluginStorage", "main", { portrait: id, theme: "dark", session: randomUUID() });
+    await f.snapshots.snapshotNow();
+    f.put("pluginStorage", "main", {});
+    await mature(f);
+    expect(f.lifecycle.report().orphanInlays.records).toEqual([]);
+    expect(await f.lifecycle.sweep({ dryRun: false, keys: [], inlays: [id] })).toMatchObject({ removedInlays: [] });
+    const ledger = new DatabaseSync(path.join(f.dir, "data", "asset-lifecycle.sqlite"), { readOnly: true });
+    try {
+        expect(ledger.prepare("SELECT id FROM snapshotInlays").all()).toEqual([{ id }]);
+    } finally {
+        ledger.close();
+    }
+});
+
+it.each([
+    ["narrowed", 0],
+    ["full", 1000],
+])("finds a bare inlay id stored after the scan in the %s check before deletion", async (_, fullRemarkMaxRows) => {
+    const f = fixture({ fullRemarkMaxRows });
+    const ids = Array.from({ length: 4 }, () => randomUUID());
+    for (const id of ids) f.put("inlays", id, { asset: `assets/${id}`, type: "image", name: id, ext: "png" });
+    const seq = f.chat();
+    await mature(f);
+    f.put("pluginStorage", "main", { _ownedPluginStorage: { "gallery\u0000portrait": ids[0] } });
+    f.db
+        .prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?")
+        .run(JSON.stringify({ scriptstate: { $portrait: ids[1] } }), seq);
+    f.store.checkpoints.save("alice", "chat", "Saved", "manual");
+    f.db
+        .prepare("UPDATE chatMetadata SET meta = ? WHERE chatSeq = ?")
+        .run(JSON.stringify({ GLGlobalVariables: { portrait: ids[2] } }), seq);
+
+    expect(await f.lifecycle.sweep({ dryRun: false, keys: [], inlays: ids })).toMatchObject({
+        removedInlays: [ids[3]],
+        skippedInlays: ids.slice(0, 3).map((id) => ({ id, reason: "referenced" })),
     });
 });
 

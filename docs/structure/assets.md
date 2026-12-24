@@ -134,6 +134,8 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   Staging, indexing and link cleanup failures leave the scan incomplete with separate reasons. Both the mark and `sweep`
   consult `createExportHolds` from `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a
   mark incomplete or stall a batch until its wait budget expires.
+- An inlay is named by its marker. In plugin storage and chat variables (`VARIABLE_KINDS`, `VARIABLE_FIELDS`) its bare
+  id counts too, in the live store, its chat checkpoints and snapshots, but not in chat history.
 - `readRoots` selects all inlays and filters other `resources` rows by content, including `characterVersions`.
   `attribute` adds version card assets to the owning character's row under the head's name. A legacy orphan version
   still retains its files without a listed owner.

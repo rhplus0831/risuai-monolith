@@ -12,7 +12,7 @@ import type {
     AssetSweepResult,
 } from "../../../shared/assetLifecycle.ts";
 import { CHECKPOINT_MEMORY_FIELD } from "../../../shared/chatCheckpoints.ts";
-import type { BackupSnapshotInfo } from "../../../shared/resources.ts";
+import { MAX_RESOURCE_ID_LENGTH, RESOURCE_KIND, type BackupSnapshotInfo } from "../../../shared/resources.ts";
 import { MEMORY_RECORD_KINDS } from "../../../shared/structuredMemory.ts";
 import { UPSTREAM_EXPORT_STAGED_TTL_MS } from "../../../shared/upstreamExportReport.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -43,8 +43,12 @@ import { collectUpstreamAssetReferences, decodeNestedAssetJson } from "./upstrea
  * It keeps bounded UTF-8 tails after assets/, and after valid UTF-8 prefixes of either-case hex
  * /api/asset/ and /sw/img/ URLs.
  * A disk name is retained by any tail starting with that name. Inlay ids retain their decoded spelling.
+ * A plugin or script can remember an inlay by its bare id, so in plugin storage and chat variables
+ * (VARIABLE_KINDS, VARIABLE_FIELDS) the id alone names it. Elsewhere, the chat history included, only a
+ * marker does.
  * SQL content filters admit assets/, /api/asset/, /sw/img/, {{inlay, and (for JSON) any \\u or \\/
  * escape. This is a superset: an escaped spelling of a needle must contain one of those escapes.
+ * Records and fields that hold variables are read whatever their text is.
  * Only selected JSON is parsed; structural fields/manifests and memory chunk envelopes are unfiltered.
  * Every chat history page is read with that filter and no manifest classification: a selected page is
  * walked, and so is each string element of a top-level array that parses as JSON (a memory chunk's rows).
@@ -73,7 +77,14 @@ import { collectUpstreamAssetReferences, decodeNestedAssetJson } from "./upstrea
 const DAY_MS = 86_400_000;
 const NEEDLES = ["assets/", "/api/asset/", "/sw/img/", "{{inlay"];
 const JSON_NEEDLES = [...NEEDLES, "\\u", "\\/", '"dependencies"'];
-const SNAPSHOT_RECOGNIZER_VERSION = "1";
+/** Records that plugins and scripts fill as they like. */
+const VARIABLE_KINDS = new Set<string>([RESOURCE_KIND.pluginStorage, RESOURCE_KIND.globalChatVariables]);
+/** Where a chat, its newest message and that message's other replies keep variables. */
+const VARIABLE_FIELDS = new Set(["scriptstate", "scriptstateCheckpoint", "scriptstateAfter", "GLGlobalVariables"]);
+/** Every variable field's name starts with one of these. */
+const VARIABLE_NEEDLES = ['"scriptstate', '"GLGlobalVariables'];
+const UUID = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/g;
+const SNAPSHOT_RECOGNIZER_VERSION = "2";
 /** Required live roots; older snapshots may omit either table. Neither has a title column. */
 const ADDITIONAL_JSON_ROOTS = [
     ["memory_chapters", "data"],
@@ -100,8 +111,24 @@ const HISTORY_SOURCES: readonly (readonly [ChatHistoryReferenceSource, string])[
 ];
 type AssetReportContent = Omit<AssetLifecycleReport, "version">;
 
-/** Receives recognized asset-name tails and inlay IDs from decoded text or JSON. */
-export type AssetReferenceSink = { tail(value: string): void; inlay(id: string): void };
+/**
+ * Receives recognized asset-name tails and inlay IDs from decoded text or JSON. `text` receives every
+ * string and key of plugin storage and chat variables, for `addBareIds`.
+ */
+export type AssetReferenceSink = {
+    tail(value: string): void;
+    inlay(id: string): void;
+    text?(value: string): void;
+};
+
+/**
+ * Adds the inlay ids a string can stand for: itself, and the app's own ids inside it. A plugin's key is
+ * stored behind the plugin's name, a variable's behind `$`, and a saved list or JSON text is one string.
+ */
+function addBareIds(ids: Set<string>, value: string): void {
+    if (value.length <= MAX_RESOURCE_ID_LENGTH) ids.add(value);
+    for (const [id] of value.matchAll(UUID)) ids.add(id);
+}
 
 /** Cut before an invalid or incomplete UTF-8 code point, retaining the valid prefix. */
 function utf8Prefix(bytes: Uint8Array): string {
@@ -200,26 +227,31 @@ export function recognize(value: string, sink: AssetReferenceSink): void {
     }
 }
 
-/** Iterative JSON/key walk with at most two nested string decodes along each value's path. */
-export function walkJson(value: unknown, sink: AssetReferenceSink): void {
-    const pending = [{ value, jsonDepth: 0 }];
+/**
+ * Iterative JSON/key walk with at most two nested string decodes along each value's path. `variables`
+ * says that the whole value is plugin storage or a chat's variables.
+ */
+export function walkJson(value: unknown, sink: AssetReferenceSink, variables = false): void {
+    const pending = [{ value, jsonDepth: 0, variables }];
     while (pending.length) {
-        const { value: item, jsonDepth } = pending.pop()!;
+        const { value: item, jsonDepth, variables } = pending.pop()!;
         if (typeof item === "string") {
             recognize(item, sink);
+            if (variables) sink.text?.(item);
             // Without escapes the raw substring recognizer already sees every reference.
             if (item.includes("\\")) {
                 const decoded = decodeNestedAssetJson(item, jsonDepth);
-                if (decoded !== undefined) pending.push({ value: decoded, jsonDepth: jsonDepth + 1 });
+                if (decoded !== undefined) pending.push({ value: decoded, jsonDepth: jsonDepth + 1, variables });
             }
         } else if (Array.isArray(item)) {
             for (const child of item) {
-                pending.push({ value: child, jsonDepth });
+                pending.push({ value: child, jsonDepth, variables });
             }
         } else if (item !== null && typeof item === "object") {
             for (const [key, child] of Object.entries(item)) {
                 recognize(key, sink);
-                pending.push({ value: child, jsonDepth });
+                if (variables) sink.text?.(key);
+                pending.push({ value: child, jsonDepth, variables: variables || VARIABLE_FIELDS.has(key) });
             }
         }
     }
@@ -231,9 +263,9 @@ export function walkJson(value: unknown, sink: AssetReferenceSink): void {
  * braces or brackets; such an element was already recognized as plain text. An element without a needle
  * or escape cannot decode to a reference, so it is not parsed.
  */
-function walkStoredJson(text: string, sink: AssetReferenceSink): void {
+function walkStoredJson(text: string, sink: AssetReferenceSink, variables = false): void {
     const value: unknown = JSON.parse(text);
-    walkJson(value, sink);
+    walkJson(value, sink, variables);
     if (isPlainObject(value) && validHistoryDependencies(value.dependencies)) {
         for (const id of Object.keys(value.dependencies.inlays)) sink.inlay(id);
     }
@@ -253,7 +285,9 @@ function walkStoredJson(text: string, sink: AssetReferenceSink): void {
 }
 
 function contentFilter(column: string, json = true): string {
-    return (json ? JSON_NEEDLES : NEEDLES).map((needle) => `instr(${column}, '${needle}') > 0`).join(" OR ");
+    return (json ? [...JSON_NEEDLES, ...VARIABLE_NEEDLES] : NEEDLES)
+        .map((needle) => `instr(${column}, '${needle}') > 0`)
+        .join(" OR ");
 }
 function selectedJson(text: string): boolean {
     return JSON_NEEDLES.some((needle) => text.includes(needle));
@@ -636,7 +670,10 @@ export function createAssetLifecycle(
             }
             const fail = (table: string, row: unknown, error: unknown) =>
                 reasons.push(`${label}: ${table} row ${String(row)}: ${String(error)}`);
+            const bareIds = new Set<string>();
+            const storedInlays: string[] = [];
             const sink = (characterId?: string): AssetReferenceSink => ({
+                text: (value) => addBareIds(bareIds, value),
                 tail: (tail) => root.tails.add(tail),
                 inlay: (id) => {
                     root.ids.add(id);
@@ -719,10 +756,14 @@ export function createAssetLifecycle(
             await rows(
                 "resources",
                 snapshotId ? "kind, id, data" : "kind, id, data, revision",
-                `kind = 'inlays' OR ${contentFilter("data")}`,
+                `kind IN (${["inlays", ...VARIABLE_KINDS].map((kind) => `'${kind}'`).join()}) OR ${contentFilter("data")}`,
                 (row) => {
+                    const variables = VARIABLE_KINDS.has(String(row.kind));
+                    // These records always exist. Uncounted, they leave an almost empty store its full re-mark.
+                    if (variables && !selectedJson(String(row.data))) root.selectedRows--;
                     const value = parse("resources", row.scanRowid, row.data);
-                    walkJson(value, sink());
+                    walkJson(value, sink(), variables);
+                    if (row.kind === "inlays") storedInlays.push(String(row.id));
                     if (!snapshotId) {
                         attribute(root, String(row.kind), String(row.id), value, characterName);
                         if (row.kind === "inlays") {
@@ -770,6 +811,7 @@ export function createAssetLifecycle(
                 const named = new Set<string>();
                 const manifests = new Set<string>();
                 const chunks = new Set<string>();
+                const variablePages = new Set<string>();
                 await rows("checkpointPageRefs", "hash", "1", (row) => named.add(String(row.hash)));
                 await rows("chatCheckpoints", "fields", "1", (row) => {
                     const fields = parse("chatCheckpoints.fields", row.scanRowid, row.fields);
@@ -782,6 +824,9 @@ export function createAssetLifecycle(
                             throw new Error("Invalid memory manifest hash");
                         }
                         manifests.add(hash);
+                    }
+                    for (const field of VARIABLE_FIELDS) {
+                        if (typeof fields[field] === "string") variablePages.add(fields[field]);
                     }
                 });
                 await rows(
@@ -859,9 +904,10 @@ export function createAssetLifecycle(
                             if (!row) {
                                 throw new Error("Missing named page");
                             }
-                            if (row.selected) {
+                            const variables = variablePages.has(hash);
+                            if (row.selected || variables) {
                                 root.selectedRows++;
-                                walkJson(parse("checkpointPages", hash, row.text), sink());
+                                walkJson(parse("checkpointPages", hash, row.text), sink(), variables);
                             }
                         } catch (error) {
                             fail("checkpointPages", hash, error);
@@ -870,6 +916,8 @@ export function createAssetLifecycle(
                     await pause(signal);
                 }
             }
+            // Only stored inlays count, so a snapshot's index takes no other text of its plugin storage.
+            for (const id of storedInlays) if (bareIds.has(id)) root.ids.add(id);
             signal.throwIfAborted();
             return root;
         } finally {
@@ -1293,14 +1341,15 @@ export function createAssetLifecycle(
     ): { tails: string[]; ids: Set<string> } {
         const tails = new Set<string>();
         const named = new Set<string>();
-        const sink: AssetReferenceSink = { tail: (tail) => tails.add(tail), inlay: (id) => named.add(id) };
+        const historySink: AssetReferenceSink = { tail: (tail) => tails.add(tail), inlay: (id) => named.add(id) };
+        const liveSink: AssetReferenceSink = { ...historySink, text: (value) => addBareIds(named, value) };
         const prefix = (value: string) => value.split(/["\\\u0000-\u001f]/, 1)[0];
-        const needles = [...new Set([...keys.map(prefix), ...ids.map((id) => "::" + prefix(id))])];
+        const needles = [...new Set([...keys, ...ids].map(prefix))];
         const lowerNeedles = keys.flatMap((key) => {
             const hex = Buffer.from(key, "utf8").toString("hex");
             return ["/api/asset/" + hex, "/sw/img/" + hex];
         });
-        const visit = (text: string, json: boolean) => {
+        const visit = (text: string, json: boolean, sink: AssetReferenceSink, variables = false) => {
             // Candidate SQL and this parsing filter both retain JSON escape supersets. History
             // dependency manifests name inlays directly, so they always pass the parsing filter.
             if (
@@ -1312,12 +1361,16 @@ export function createAssetLifecycle(
                 if (!lowerNeedles.some((needle) => lowerText.includes(needle))) return;
             }
             if (!json) return recognize(text, sink);
-            walkStoredJson(text, sink);
+            walkStoredJson(text, sink, variables);
         };
         if (full || liveChanged)
             store.readAssetReferenceText(
-                { needles: full ? NEEDLES : needles, lowerNeedles: full ? [] : lowerNeedles },
-                visit,
+                {
+                    needles: full ? [...NEEDLES, ...VARIABLE_NEEDLES] : needles,
+                    lowerNeedles: full ? [] : lowerNeedles,
+                    allVariables: full,
+                },
+                (text, json, variables) => visit(text, json, liveSink, variables),
             );
         if (history && (full || historyChanged)) {
             for (const [kind, table] of HISTORY_SOURCES) {
@@ -1332,7 +1385,7 @@ export function createAssetLifecycle(
                     });
                     if (chunk.outcome !== "ok") throw new Error(historyRefusal(history, table, chunk));
                     if (chunk.last === null) break;
-                    for (const row of chunk.rows) visit(row.text, true);
+                    for (const row of chunk.rows) visit(row.text, true, historySink);
                     after = chunk.last;
                 }
             }

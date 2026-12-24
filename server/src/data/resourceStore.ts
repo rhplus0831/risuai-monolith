@@ -3039,11 +3039,12 @@ export function createResourceStore(options: {
          * asset URL are neither copied nor searched per needle; an escaped URL in JSON text is still
          * a candidate through the escape needles. The filter also applies to checkpoint pages,
          * including orphans. Missing tables or columns, invalid text, or a throwing visitor abort
-         * the batch. Deletes follow in the same synchronous turn.
+         * the batch. Deletes follow in the same synchronous turn. The visitor's `variables` marks a
+         * row that is plugin storage or a chat's variables as a whole; `allVariables` selects all of them.
          */
         readAssetReferenceText(
-            filter: { needles: readonly string[]; lowerNeedles: readonly string[] },
-            visit: (text: string, json: boolean) => void,
+            filter: { needles: readonly string[]; lowerNeedles: readonly string[]; allVariables?: boolean },
+            visit: (text: string, json: boolean, variables: boolean) => void,
         ): void {
             assertOpen();
             const columns: [string, string, boolean][] = [
@@ -3090,11 +3091,26 @@ export function createResourceStore(options: {
                             : folded,
                     );
                 }
+                // Plugin storage and chat variables are told apart here: their text alone does not show it.
+                const variables =
+                    table === "resources"
+                        ? `kind IN ('${RESOURCE_KIND.pluginStorage}', '${RESOURCE_KIND.globalChatVariables}')`
+                        : table === "checkpointPages"
+                          ? ["scriptstate", "GLGlobalVariables"]
+                                .map(
+                                    (field) =>
+                                        `hash IN (SELECT json_extract(fields, '$.${field}') FROM chatCheckpoints)`,
+                                )
+                                .join(" OR ")
+                          : "0";
+                if (filter.allVariables) predicates.push(variables);
                 const predicate = predicates.join(" OR ") || "0";
-                const query = db.prepare(`SELECT ${column} AS text FROM ${table} WHERE ${predicate}`);
+                const query = db.prepare(
+                    `SELECT ${column} AS text, (${variables}) AS variables FROM ${table} WHERE ${predicate}`,
+                );
                 for (const row of query.iterate(...needles, ...lower)) {
                     if (typeof row.text !== "string") throw new Error(`Invalid reference text in ${table}.${column}`);
-                    visit(row.text, json);
+                    visit(row.text, json, row.variables === 1);
                 }
             }
         },

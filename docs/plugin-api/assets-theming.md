@@ -49,6 +49,11 @@ The call returns the inlay ID. It returns `null` on denial of the periodic `inla
 from a [read-only transform continuation](hooks.md#read-only-transform-continuations). Invalid inputs and
 failed image decoding, encoding, or storage reject the promise.
 
+The server deletes an inlay that nothing names, by default after seven days. Keep its marker in text saved on the
+server, such as a message, or its ID in `pluginStorage`, `getLocalPluginStorage()`, or a chat variable. The ID alone
+does not protect the inlay elsewhere, such as in a message or a plugin argument. The server does not see
+`safeLocalStorage`.
+
 ```javascript
 async function createImageMarker(imageBytes) {
   const id = await Risuai.createInlay(imageBytes, { name: "generated.png" });
