@@ -61,8 +61,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   returns a result, assembly rereads history before `editprocess` runs on those messages. The send tail runs
   `editoutput` before `output`.
 - `createScriptProcessor` runs Lua edits (except for `editprocess`), the owner's plugin hook, then `runScriptTail`.
-  Assembly gives `editprocess` the source index including disabled rows and, where available, the message id. `@@inject`
-  uses the id captured before hooks await and skips a missing or generation-locked row.
+  Assembly gives `editprocess` the source index including disabled rows and, where available, the message id and stored
+  text. `@@inject` uses the id captured before hooks await and skips a missing or generation-locked row, and one whose
+  stored text is no longer what the script read or last wrote.
 - `runOnCopy` returns null when neither the character nor its modules have triggers. If none of the registered triggers
   match the stage (`triggerSelected`), it keeps the unchanged result so `start` still refreshes history. It skips the
   chat diff and copies the fallback chat only on read. A supplied system prompt still goes through token counting.

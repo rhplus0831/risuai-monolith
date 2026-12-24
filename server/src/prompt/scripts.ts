@@ -57,7 +57,11 @@ export type ScriptProcessor = {
         mode: ServerScriptMode,
         chatID?: number,
         cbsConditions?: CbsConditions,
-        target?: { messageId: string },
+        /**
+         * The message `data` was made from, and its stored text then, which `@@inject` compares. A job leaves the
+         * text out for its own reply, which no `@@inject` writes.
+         */
+        target?: { messageId: string; text?: string },
     ): Promise<{ data: string; emoChanged: boolean }>;
     /** `runLuaEditTrigger(char, "editRequest", formated)`: the messages every Lua trigger returned. */
     editRequest(char: character, formated: OpenAIChat[]): Promise<OpenAIChat[]>;
@@ -345,7 +349,8 @@ export async function runScriptTail(
  * `@@emo` becomes an `emotion` notice; `@@inject` writes the explicit target ID, or resolves a
  * numeric caller's `chatID` before hooks await. It is skipped while any generation owns that message,
  * this job's included (the client's
- * `setMessageText` without a capability is refused there). The job's processors share its regex
+ * `setMessageText` without a capability is refused there), and once the stored text is neither the
+ * one the run read (`target.text`) nor its own last write. The job's processors share its regex
  * results and dynamic-asset matches. Pure `editprocess` runs (including plain-text parses) also populate the server cache.
  *
  * Failures: as `runLuaEdit` and `runScriptTail`. A plugin hook that failed ends the send, as the
@@ -433,16 +438,15 @@ export function createScriptProcessor(deps: {
         mode: ServerScriptMode,
         chatID: number,
         cbsConditions: CbsConditions,
-        target?: { messageId: string },
+        target?: { messageId: string; text?: string },
     ): Promise<{ data: string; emoChanged: boolean }> {
         let data = input;
         let emoChanged = false;
-        // Capture the identity before hooks await; a missing explicit target never falls back to its old index.
-        const injectMessageId = target
-            ? target.messageId
-            : chatID === -1
-              ? undefined
-              : services.liveChat()?.message[chatID]?.chatId;
+        // Capture the identity and the text read before hooks await; a missing explicit target never falls back to
+        // its old index.
+        const indexed = target || chatID === -1 ? undefined : services.liveChat()?.message[chatID];
+        const injectMessageId = target ? target.messageId : indexed?.chatId;
+        let injectSource = target ? target.text : indexed?.data;
         const capturedTarget = target ? { messageId: injectMessageId! } : undefined;
         const luaMode = luaModeOf[mode];
         if (luaMode) {
@@ -466,11 +470,19 @@ export function createScriptProcessor(deps: {
                 console.warn("[Script] @@inject skipped a message being generated");
                 return;
             }
+            let edited = false;
             services.writeChat((chat) => {
                 const message = chat.message.find((entry) => entry.chatId === injectMessageId);
                 if (!message || message.data === effect.text) return null;
-                return [{ op: "setText", id: injectMessageId, text: effect.text }];
+                edited = message.data !== injectSource;
+                return edited ? null : [{ op: "setText", id: injectMessageId, text: effect.text }];
             }, nativeCtx);
+            if (edited) {
+                console.warn("[Script] @@inject skipped a message edited since the script read it");
+                return;
+            }
+            // A later script of this run builds on this write.
+            injectSource = effect.text;
         };
         data = await runScriptTail(deps, char, data, mode, chatID, cbsConditions, applyEffect, capturedTarget);
         return { data, emoChanged };

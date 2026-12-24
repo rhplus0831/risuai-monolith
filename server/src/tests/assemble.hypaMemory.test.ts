@@ -117,7 +117,7 @@ it.each([
     await run();
     const calls = process.mock.calls.filter(([, text]) => text === "raw");
     expect(calls).toHaveLength(1);
-    expect(calls[0].slice(2)).toEqual(["editprocess", index, { chatRole: "user" }, { messageId: id }]);
+    expect(calls[0].slice(2)).toEqual(["editprocess", index, { chatRole: "user" }, { messageId: id, text: "raw" }]);
     expect(chat.message.map((m) => m.data)).toEqual(messages.map((m) => m.data));
 });
 

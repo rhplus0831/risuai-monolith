@@ -302,6 +302,69 @@ describe("editprocess reuse across sends", () => {
         },
     );
 
+    it("keeps an edit saved while an earlier message is prepared, not the text the script read", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        onTestFinished(() => warn.mockRestore());
+        const chaId = await seedCharacter({
+            name: "Edited target",
+            extra: { firstMessage: "" },
+            messages: [
+                { role: "user", chatId: "A", data: "head" },
+                { role: "user", chatId: "B", data: "raw INJECT" },
+            ],
+            customscript: injectScripts.filter((script) => !script.out.startsWith("@@repeat_back")),
+        });
+        let saved: Awaited<ReturnType<typeof batch>> | undefined;
+        const result = await job(
+            "send",
+            chaId,
+            {},
+            {
+                hooks: { ...NO_GENERATION_HOOKS, scripts: ["editprocess"] },
+                answerCallback: async (event) => {
+                    if (event.payload.text === "head") {
+                        saved = await batch({
+                            chats: [
+                                {
+                                    characterId: chaId,
+                                    chatId: "k",
+                                    baseRevision: (await readChat(chaId)).revision,
+                                    ops: [{ op: "setText", id: "B", text: "corrected INJECT" }],
+                                },
+                            ],
+                        });
+                    }
+                    return { outcome: "answered", value: event.payload.text };
+                },
+            },
+        );
+        expect(saved?.status, JSON.stringify(saved?.body)).toBe(200);
+        expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+        const stored: Chat["message"] = (await readChat(chaId)).data.message;
+        expect(stored.find((m) => m.chatId === "B")?.data).toBe("corrected INJECT");
+        expect(warn).toHaveBeenCalledWith("[Script] @@inject skipped a message edited since the script read it");
+        // This request still carries the text it was started with.
+        expect(bodies.at(-1).messages).toEqual(expect.arrayContaining([{ role: "user", content: "edited" }]));
+    });
+
+    it("lets a second @@inject script build on what the first one wrote", async () => {
+        const chaId = await seedCharacter({
+            name: "Two injections",
+            extra: { firstMessage: "" },
+            messages: [{ role: "user", chatId: "A", data: "raw FIRST SECOND" }],
+            customscript: [
+                injectScripts[0],
+                { comment: "first", in: "FIRST ", out: "@@inject", type: "editprocess" },
+                { comment: "second", in: " SECOND", out: "@@inject", type: "editprocess" },
+            ],
+        });
+        const result = await job("send", chaId);
+        expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+        const stored: Chat["message"] = (await readChat(chaId)).data.message;
+        expect(stored.find((m) => m.chatId === "A")?.data).toBe("edited SECOND");
+        expect(bodies.at(-1).messages).toEqual(expect.arrayContaining([{ role: "user", content: "edited" }]));
+    });
+
     it("sends only new history text to the regex worker on the second send", async () => {
         const previousMode = providerState.mode;
         providerState.mode = { chunks: ["First reply."], delayMs: 0 };

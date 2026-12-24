@@ -2273,7 +2273,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 "editprocess",
                 msg.chatId ? (sourceIndexes.get(msg.chatId) ?? -1) : durableMessages.indexOf(msg),
                 { chatRole: msg.role },
-                msg.chatId ? { messageId: msg.chatId } : undefined,
+                msg.chatId ? { messageId: msg.chatId, text: msg.data } : undefined,
             )
         ).data;
         host.fence();
