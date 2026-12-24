@@ -25,8 +25,15 @@
     import { alertConfirm } from "src/ts/alert";
     import { type ChatRef, currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
     import { capturePluginContext } from "src/ts/plugins/apiV3/pluginContext";
+    import {
+        createEditorDraft,
+        discardEditorDraft,
+        preserveEditorDraft,
+        updateEditorDraft,
+    } from "src/ts/gui/editorDrafts.svelte";
     import type {
         SummaryItemState,
+        RerollPreview,
         ExpandedMessageState,
         SearchState,
         Category,
@@ -59,6 +66,8 @@
         summaryIndex: number;
         hypaV3Data: SerializableHypaV3Data;
         summaryItemStateMap: WeakMap<SerializableSummary, SummaryItemState>;
+        /** The modal's reroll previews. */
+        rerolls: Map<SerializableSummary, RerollPreview>;
         expandedMessageState: ExpandedMessageState;
         searchState: SearchState;
         filterSelected: boolean;
@@ -83,6 +92,7 @@
         summaryIndex,
         hypaV3Data,
         summaryItemStateMap,
+        rerolls,
         expandedMessageState = $bindable(),
         searchState = $bindable(),
         filterSelected,
@@ -105,18 +115,13 @@
         translationRef: null,
         rerolledTranslationRef: null,
         chatMemoRefs: null,
-        // A new copy discards all previews, including those waiting for a response.
-        hasPreview: () => !!(translation || isTranslating || reroll),
+        // A new copy discards the summary's translation, also one waiting for a response.
+        hasPreview: () => !!(translation || isTranslating),
     });
 
     let isTranslating = $state(false);
     let translation = $state<string | null>(null);
-    let reroll = $state<{
-        status: "pending" | "failed" | "ready";
-        text: string;
-        translating?: boolean;
-        translation?: string;
-    } | null>(null);
+    const reroll = $derived(rerolls.get(summary) ?? null);
 
     // The text being typed, shown in place of `summary.text` until it is committed.
     let draftText = $state<string | null>(null);
@@ -244,18 +249,19 @@
         return false;
     }
 
-    let rerollRequest: AbortController | undefined;
-    $effect(() => () => rerollRequest?.abort());
-
     async function toggleReroll(): Promise<void> {
         if (!transcriptComplete || reroll?.status === "pending") return;
         if (isOrphan()) return;
 
-        reroll = { status: "pending", text: "Loading..." };
+        // An edited text that the new one replaces stays in the list of unsaved editor drafts.
+        if (reroll?.draftId !== undefined) preserveEditorDraft(reroll.draftId);
+        const request = new AbortController();
+        const { signal } = request;
+        // The answer is written to this object, as the row can be hidden or rebuilt before it arrives.
+        const preview = $state<RerollPreview>({ status: "pending", text: "Loading...", request });
+        rerolls.set(summary, preview);
         // The open chat when the reroll began: the summary request is that chat's.
         const summarizeRef = currentChatRef();
-        rerollRequest = new AbortController();
-        const { signal } = rerollRequest;
         const summarizeContext = { chatRef: summarizeRef, pluginContext: capturePluginContext(summarizeRef), signal };
 
         try {
@@ -272,11 +278,9 @@
 
             if (signal.aborted) return;
             const summarizeResult = await summarize(toSummarize, false, summarizeContext);
-            if (!signal.aborted) reroll = { status: "ready", text: summarizeResult };
+            if (!signal.aborted) Object.assign(preview, { status: "ready", text: summarizeResult });
         } catch {
-            if (!signal.aborted) reroll = { status: "failed", text: "Reroll failed" };
-        } finally {
-            if (!signal.aborted) rerollRequest = undefined;
+            if (!signal.aborted) Object.assign(preview, { status: "failed", text: "Reroll failed" });
         }
     }
 
@@ -356,13 +360,21 @@
     }
 
     function cancelRerolled(): void {
-        rerollRequest?.abort();
-        rerollRequest = undefined;
-        reroll = null;
+        reroll?.request.abort();
+        if (reroll?.draftId !== undefined) discardEditorDraft(reroll.draftId);
+        rerolls.delete(summary);
     }
 
     function editRerolled(text: string): void {
-        if (!readOnly && reroll?.status === "ready") reroll.text = text;
+        if (readOnly || reroll?.status !== "ready") return;
+        const number = language.hypaV3Modal.summaryNumberLabel.replace("{0}", (summaryIndex + 1).toString());
+        reroll.draftId ??= createEditorDraft({
+            label: `${number}: ${language.hypaV3Modal.rerolledSummaryLabel}`,
+            base: reroll.text,
+            value: reroll.text,
+        });
+        reroll.text = text;
+        updateEditorDraft(reroll.draftId, text);
     }
 
     function applyRerolled(): void {

@@ -125,8 +125,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `restoreEditorDraft` returns a kept draft only for the same identity and saved base. A changed base marks it
   `conflicted`. `savedEditorDraft` clears a draft only when its submitted version is still current.
 - `src/lib/Others/UnsavedEditorDrafts.svelte`, which `App` mounts, lists preserved and conflicted drafts for copying or
-  discarding. Popup editor sessions, `MemoPanel`, the Structured Memory tabs, `TriggerV2List`, and `PluginSettings` use
-  the registry.
+  discarding. Popup editor sessions, `MemoPanel`, the Structured Memory tabs, HypaV3 reroll previews, `TriggerV2List`,
+  and `PluginSettings` use the registry.
 
 ### GUI primitives
 

@@ -17,6 +17,17 @@ export interface SummaryItemState {
     hasPreview: () => boolean;
 }
 
+/** A rerolled text until it is applied or cancelled. The modal holds it, as its row can be hidden or rebuilt. */
+export interface RerollPreview {
+    status: "pending" | "failed" | "ready";
+    text: string;
+    request: AbortController;
+    translating?: boolean;
+    translation?: string;
+    /** The editor draft of the text, once it was edited. */
+    draftId?: number;
+}
+
 export interface ExpandedMessageState {
     summaryIndex: number;
     selectedChatMemo: string | null;

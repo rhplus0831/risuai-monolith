@@ -63,9 +63,12 @@ See [embeddings](embeddings.md) for vector caches and local Transformers.js mode
   and `hypaV3Data.summaries` is empty.
 - The modal shows missing data and missing or malformed `summaries` and `chatMemos` lists as empty without saving on
   open. Search temporarily reveals a filtered match and expands connected messages for an ID match. Covered IDs use
-  [the message index](chat-store.md#by-id-ops). On an external update, `reuseRows` keeps matching rows without previews
-  mounted. The new copy still has fresh summary objects for delete confirmations and bulk actions. Reroll status text
-  stays read-only. Only a successful preview can be edited, translated or applied to the summary.
+  [the message index](chat-store.md#by-id-ops). On an external update, `reuseRows` keeps matching rows mounted unless
+  they show a translation. The new copy still has fresh summary objects for delete confirmations and bulk actions.
+- The modal holds reroll previews by summary (`rerolls`), so a filter or an external update keeps them. Reroll status
+  text stays read-only. Only a successful preview can be edited, translated or applied to the summary. A preview ends
+  with its summary, its chat or the modal, and when another writer changes the summary's text. Edited text then moves to
+  the [unsaved editor drafts](ui-theming.md#editor-drafts).
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status and `memoryTaskActionNotice`. The modal calls
   `startMemoryTask` and `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles
   their answers. `ContextMeter.svelte` and `StructuredMemoryPanel.svelte` also call `cancelMemoryTask` for live tasks.

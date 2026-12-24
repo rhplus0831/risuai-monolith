@@ -82,6 +82,7 @@ import {
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { translateHTML } from "src/ts/translator/translator";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import HypaV3Modal from "./HypaV3Modal.svelte";
 import SummaryItem from "./HypaV3Modal/modal-summary-item.svelte";
 import type { ExpandedMessageState } from "./HypaV3Modal/types";
@@ -437,6 +438,7 @@ it.each(["switching", "collapsing"] as const)(
                     summaryIndex: 0,
                     hypaV3Data: { summaries: [{ ...summaries()[0], chatMemos: ["m0", "m1"] }], categories: [] },
                     summaryItemStateMap: new WeakMap(),
+                    rerolls: new Map(),
                     get expandedMessageState() {
                         return expanded.current;
                     },
@@ -658,18 +660,6 @@ describe("HypaV3Modal's summary identity after deletion", () => {
         expect(storedSummaries(withData)).toEqual(["edited", "two", "three", "four"]);
     });
 
-    it("discards a row's reroll preview when another writer replaces the copy", async () => {
-        const { target } = open(withData);
-        const first = row(target, "one");
-        vi.mocked(summarize).mockResolvedValueOnce("rerolled");
-        buttonWithIcon(first, "refresh-cw").click();
-        for (let i = 0; i < 6; i++) await tick();
-        expect(first.querySelectorAll("textarea")).toHaveLength(2);
-        setChatMeta(withData, { hypaV3Data: { summaries: four(), categories: [] } });
-        flushSync();
-        expect(row(target, "one").querySelectorAll("textarea")).toHaveLength(1);
-    });
-
     it("keeps later selections on their summaries and drops a deleted selection after Delete this", async () => {
         const target = openFour();
         selectFirstAndThird(target);
@@ -786,6 +776,7 @@ afterEach(async () => {
     }
     // The work listener leaves edits queued, which would block hydration of the next fixture.
     forgetCharacter(withData.chaId);
+    for (const { id } of editorDrafts.records) discardEditorDraft(id);
     document.body.replaceChildren();
 });
 
@@ -828,7 +819,7 @@ it("keeps reroll status text out of saved summaries and accepts a successful ret
     expect(storedSummaries(withData)).toEqual(["edited summary", "two"]);
 });
 
-it("aborts a cancelled reroll and leaves a replacement pending until the row unmounts", async () => {
+it("aborts a cancelled reroll and leaves a replacement pending until the window closes", async () => {
     const modal = open(withData);
     const row = summaryRow(modal.textarea());
     const requests: ((text: string) => void)[] = [];
@@ -850,6 +841,138 @@ it("aborts a cancelled reroll and leaves a replacement pending until the row unm
     await unmount(mounted.pop()!);
     expect(next?.aborted).toBe(true);
     requests[1]("late answer");
+});
+
+describe("HypaV3Modal's reroll preview", () => {
+    const third = { text: "three", chatMemos: ["m2"], isImportant: false };
+    const settle = async () => {
+        for (let i = 0; i < 6; i++) await tick();
+        flushSync();
+    };
+    const preview = (target: HTMLElement) =>
+        target.querySelector<HTMLTextAreaElement>('textarea[tabindex="-1"]:not([readonly])');
+    const drafts = () => editorDrafts.records.map(({ state, label, value }) => ({ state, label, value }));
+    const { summaryNumberLabel, rerolledSummaryLabel } = language.hypaV3Modal;
+    const label = `${summaryNumberLabel.replace("{0}", "1")}: ${rerolledSummaryLabel}`;
+    const editedDraft = (state: "preserved" | "conflicted") => [{ state, label, value: "rerolled, edited" }];
+    function toggleImportantFilter(target: HTMLElement) {
+        buttonWithIcon(target, "star").click();
+        flushSync();
+    }
+    function edit(target: HTMLElement, text: string) {
+        preview(target)!.value = text;
+        preview(target)!.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+    }
+    async function openRerolled({ edited = true } = {}) {
+        const modal = open(withData);
+        vi.mocked(summarize).mockResolvedValueOnce("rerolled");
+        buttonWithIcon(summaryRow(modal.textarea()), "refresh-cw").click();
+        await settle();
+        expect(preview(modal.target)?.value).toBe("rerolled");
+        if (edited) edit(modal.target, "rerolled, edited");
+        return modal.target;
+    }
+
+    it("shows its edited text again after a filter hid the row", async () => {
+        const target = await openRerolled();
+        toggleImportantFilter(target);
+        expect(target.querySelector("textarea")).toBeNull();
+        toggleImportantFilter(target);
+        expect(preview(target)?.value).toBe("rerolled, edited");
+        buttonWithIcon(preview(target)!.closest("div.flex-col")!, "check").click();
+        flushSync();
+        expect(storedSummaries(withData)).toEqual(["rerolled, edited", "two"]);
+        expect(preview(target)).toBeNull();
+        expect(drafts()).toEqual([]);
+    });
+
+    it("shows an answer that arrives while a filter hides the row", async () => {
+        const { target, textarea } = open(withData);
+        let answer!: (text: string) => void;
+        vi.mocked(summarize).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        buttonWithIcon(summaryRow(textarea()), "refresh-cw").click();
+        await settle();
+        toggleImportantFilter(target);
+        answer("rerolled");
+        await settle();
+        toggleImportantFilter(target);
+        expect(preview(target)?.value).toBe("rerolled");
+    });
+
+    it.each([
+        { place: "after", rows: [...summaries(), third], stored: ["rerolled, edited", "two", "three"] },
+        { place: "before", rows: [third, ...summaries()], stored: ["three", "rerolled, edited", "two"] },
+    ])("stays with its summary when another writer adds one $place it", async ({ place, rows, stored }) => {
+        const target = await openRerolled();
+        const box = preview(target);
+        setChatMeta(withData, { hypaV3Data: { summaries: rows, categories: [] } });
+        flushSync();
+        // A summary made by a reply must not take the caret from the box.
+        if (place === "after") expect(preview(target)).toBe(box);
+        const row = preview(target)?.closest("div.flex-col");
+        expect(row?.querySelector("textarea")?.value).toBe("one");
+        expect(preview(target)?.value).toBe("rerolled, edited");
+        buttonWithIcon(row as HTMLElement, "check").click();
+        flushSync();
+        expect(storedSummaries(withData)).toEqual(stored);
+    });
+
+    it("stays when the deletion of another summary is refused and undone", async () => {
+        const target = await openRerolled();
+        let answer!: (value: boolean) => void;
+        mocks.alertConfirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        const second = [...target.querySelectorAll("textarea")].find((field) => field.value === "two")!;
+        buttonWithIcon(summaryRow(second), "trash-2").click();
+        const release = send(withData);
+        answer(true);
+        await settle();
+        expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(language.chatGenerating);
+        release();
+        flushSync();
+        expect(storedSummaries(withData)).toEqual(["one", "two"]);
+        expect(preview(target)?.value).toBe("rerolled, edited");
+    });
+
+    it.each([
+        { change: "corrects", rows: [{ ...summaries()[0], text: "one, corrected" }, summaries()[1]] },
+        { change: "removes", rows: [summaries()[1]] },
+    ])("leaves its edited text as a conflicted draft when another writer $change its summary", async ({ rows }) => {
+        const target = await openRerolled();
+        setChatMeta(withData, { hypaV3Data: { summaries: rows, categories: [] } });
+        flushSync();
+        expect(preview(target)).toBeNull();
+        expect(target.querySelector("textarea")!.value).toBe(rows[0].text);
+        expect(drafts()).toEqual(editedDraft("conflicted"));
+    });
+
+    it.each(["the window closes", "another chat is selected", "its summary is deleted", "Reroll is pressed again"])(
+        "leaves its edited text as an unsaved draft when %s",
+        async (event) => {
+            const target = await openRerolled();
+            if (event === "the window closes") await unmount(mounted.pop()!);
+            else if (event === "another chat is selected") selectChat(withoutData.chaId, withoutData.chatId);
+            else if (event === "its summary is deleted") buttonWithIcon(target, "trash-2").click();
+            else {
+                vi.mocked(summarize).mockResolvedValueOnce("rerolled again");
+                buttonWithIcon(summaryRow(target.querySelector("textarea")!), "refresh-cw").click();
+            }
+            await settle();
+            expect(preview(target)?.value).toBe(event === "Reroll is pressed again" ? "rerolled again" : undefined);
+            expect(drafts()).toEqual(editedDraft("preserved"));
+        },
+    );
+
+    it.each([
+        { end: "was not edited and the window closes", edited: false },
+        { end: "was cancelled", edited: true },
+    ])("leaves no draft when it $end", async ({ edited }) => {
+        const target = await openRerolled({ edited });
+        if (edited) buttonWithIcon(preview(target)!.closest("div.flex-col")!, "x").click();
+        await settle();
+        await unmount(mounted.pop()!);
+        expect(drafts()).toEqual([]);
+    });
 });
 
 describe("HypaV3Modal's ready summaries", () => {

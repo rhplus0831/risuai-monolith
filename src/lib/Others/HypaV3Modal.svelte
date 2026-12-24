@@ -1,12 +1,14 @@
 <script lang="ts">
     import * as chatStore from "src/ts/storage/chatStore.svelte";
     import { onDestroy, tick, untrack } from "svelte";
+    import { SvelteMap } from "svelte/reactivity";
     import { unloadEngine } from "src/ts/process/webllm";
     import { ChevronUpIcon, ChevronDownIcon } from "@lucide/svelte";
     import { type SerializableSummary, summarize } from "src/ts/process/memory/hypav3";
     import { alertError, alertNormal, alertNormalWait } from "src/ts/alert";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
+    import { preserveEditorDraft } from "src/ts/gui/editorDrafts.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import { memoryTranscriptGate } from "src/ts/process/structuredMemory.svelte";
     import { translateHTML } from "src/ts/translator/translator";
@@ -22,6 +24,7 @@
 
     import type {
         SummaryItemState,
+        RerollPreview,
         ExpandedMessageState,
         SearchState,
         SearchResult,
@@ -168,6 +171,42 @@
         });
     }
 
+    /**
+     * The reroll previews, by the copy's summary. They are kept here, so a row that a filter hides or a new
+     * copy rebuilds shows its preview again, also one still waiting for its answer. A preview ends with its
+     * summary, its chat or this window, and when another writer changes the summary's text, which Apply
+     * would undo.
+     */
+    const rerolls = new SvelteMap<SerializableSummary, RerollPreview>();
+
+    /** Ends a preview its row neither applied nor cancelled: edited text stays in the list of unsaved editor drafts. */
+    function endReroll(summary: SerializableSummary, conflict = false) {
+        const reroll = rerolls.get(summary);
+        if (!reroll) return;
+        reroll.request.abort();
+        if (reroll.draftId !== undefined) preserveEditorDraft(reroll.draftId, conflict);
+        rerolls.delete(summary);
+    }
+    function endRerolls() {
+        for (const summary of [...rerolls.keys()]) endReroll(summary);
+    }
+    onDestroy(endRerolls);
+
+    /** Moves the previews to a new copy's summaries, each to the one with its identity and text. */
+    function carryRerolls() {
+        const summaries = [...hypaV3Data.summaries];
+        for (const [before, reroll] of [...rerolls]) {
+            const key = summaryKey(before);
+            const index = summaries.findIndex((summary) => summary.text === before.text && summaryKey(summary) === key);
+            if (index === -1) {
+                endReroll(before, true);
+            } else {
+                rerolls.delete(before);
+                rerolls.set(summaries.splice(index, 1)[0], reroll);
+            }
+        }
+    }
+
     // Initial values; the effects below keep both in step afterwards.
     let hypaV3Data = $state<SerializableHypaV3Data>(
         untrack(() =>
@@ -207,9 +246,10 @@
         untrack(() => {
             if (source === lastSource && key === syncedChatKey) return;
             if (key !== syncedChatKey) {
-                // Typed text goes to the chat it was typed in, and that chat's bulk resummary ends.
+                // Typed text goes to the chat it was typed in, and that chat's bulk resummary and rerolls end.
                 flushSummaryTexts();
                 cancelBulkResummary();
+                endRerolls();
             }
             const text = JSON.stringify($state.snapshot(source));
             if (text !== syncedHypaV3Text || key !== syncedChatKey) {
@@ -217,6 +257,7 @@
                 syncedHypaV3Text = text;
                 hypaV3Data = text === undefined ? emptyHypaV3Data() : JSON.parse(text);
                 if (key === syncedChatKey) reuseRows(previous);
+                carryRerolls();
                 syncedChatKey = key;
                 bulkEditState.selectedSummaries = new Set();
                 closeTagManager();
@@ -252,6 +293,7 @@
             if (fence !== null) {
                 alertError(fence);
                 hypaV3Data = JSON.parse(chatText);
+                carryRerolls();
                 bulkEditState.selectedSummaries = new Set();
                 closeTagManager();
                 return;
@@ -527,7 +569,7 @@
         );
         if (tagManagerState.currentSummaryIndex >= start) closeTagManager();
         moveMetrics((index) => (index < start ? index : index >= start + count ? index - count : undefined));
-        hypaV3Data.summaries.splice(start, count);
+        for (const summary of hypaV3Data.summaries.splice(start, count)) endReroll(summary);
     }
 
     // Search functionality
@@ -702,6 +744,7 @@
             return;
         }
         const minIndex = targets[0].index;
+        for (const { summary } of targets) endReroll(summary);
         closeTagManager();
         // The merged summary is new: no target keeps the last selection's badges. The first target's
         // place stays (the merge goes there); the later targets leave.
@@ -1298,6 +1341,7 @@
                             summaryIndex={i}
                             {hypaV3Data}
                             {summaryItemStateMap}
+                            {rerolls}
                             bind:expandedMessageState
                             bind:searchState
                             {filterSelected}
