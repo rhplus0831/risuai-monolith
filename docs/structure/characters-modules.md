@@ -210,6 +210,8 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
 
 ### Catalog and picker actions
 
+- The + button of `ModuleSettings` stores the new module at once, so its edits save like those of any other module.
+  `dropUntouchedModule` takes it away again when the create view closes without content.
 - After the export dialog `ModuleSettings` resolves the captured id and exports a detached module. Deletion passes the
   row's `recordValueIdentity` to `removeModule`. `moveModule` rechecks both module and folder from `folderChoices`
   before `moveItemToFolder`. Duplicate ids move together.

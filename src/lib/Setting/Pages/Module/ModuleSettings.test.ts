@@ -7,6 +7,7 @@ import { alertConfirm, alertError, alertNormal, alertSelect } from "src/ts/alert
 import { language } from "src/lang";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import type { loreBook } from "src/ts/storage/database.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import * as interchangeability from "src/ts/interchangeability";
@@ -101,29 +102,40 @@ function typeName(name: string) {
 
 const finalButton = () => target.querySelector<HTMLButtonElement>("button.mt-6")!;
 
-it("adds exactly one module with the edited name only after confirmation", () => {
+it("stores a new module from its first edit and lists it once after the final button", () => {
     openCreateMode();
-    expect(settings.modules).toHaveLength(0);
-
     const name = "My new module";
     typeName(name);
-    expect(settings.modules).toHaveLength(0);
+    expect(settings.modules.map((module) => module.name)).toEqual([name]);
     expect(finalButton().textContent?.trim()).toBe(language.createModule);
 
     finalButton().click();
     flushSync();
 
-    expect(settings.modules).toHaveLength(1);
-    expect(settings.modules[0].name).toBe(name);
+    expect(settings.modules.map((module) => module.name)).toEqual([name]);
     expect(target.querySelector("h2")?.textContent).toBe(language.modules);
     expect([...target.querySelectorAll("span.text-lg")].map((row) => row.textContent)).toEqual([name]);
 });
 
-it("labels an untouched draft Cancel and returns to the list without adding it", () => {
+it("keeps an unfinished module when the page unmounts, and shows it again in the list", async () => {
+    openCreateMode();
+    typeName("Unfinished module");
+    settings.modules[0].lorebook = [{ key: "road", content: "A long road" } as loreBook];
+
+    await unmount(instance!);
+    expect(settings.modules).toMatchObject([
+        { name: "Unfinished module", lorebook: [{ key: "road", content: "A long road" }] },
+    ]);
+
+    instance = mount(ModuleSettings, { target });
+    flushSync();
+    expect([...target.querySelectorAll("span.text-lg")].map((row) => row.textContent)).toEqual(["Unfinished module"]);
+});
+
+it("labels an untouched new module Cancel and takes it away again", () => {
     openCreateMode();
 
     // Keep the real ModuleMenu: its checkbox binding writes hideIcon: false on mount.
-    expect(settings.modules).toHaveLength(0);
     expect(finalButton().textContent?.trim()).toBe(language.cancel);
     finalButton().click();
     flushSync();
@@ -133,13 +145,23 @@ it("labels an untouched draft Cancel and returns to the list without adding it",
     expect(target.textContent).toContain(language.noModules);
 });
 
-it("discards an edited draft when the page unmounts without confirmation", async () => {
+it("takes an untouched new module away when the page unmounts", async () => {
     openCreateMode();
-    typeName("Unconfirmed module");
 
     await unmount(instance!);
     instance = null;
 
+    expect(settings.modules).toHaveLength(0);
+});
+
+it("returns to the catalog when the new module is deleted meanwhile", async () => {
+    openCreateMode();
+    typeName("Deleted elsewhere");
+    await tick();
+    settings.modules = [];
+    flushSync();
+
+    expect(target.querySelector("h2")?.textContent).toBe(language.modules);
     expect(settings.modules).toHaveLength(0);
 });
 

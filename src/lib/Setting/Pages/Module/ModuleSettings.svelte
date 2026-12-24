@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onDestroy } from "svelte";
     // This page shows what the open chat runs with, so it reads the active family on purpose.
     import { settings, activePreset } from "src/ts/storage/settingsViews.svelte";
     import { language } from "src/lang";
@@ -48,11 +49,11 @@
     } from "./moduleCatalog";
 
     /**
-     * The module catalog, with its create (mode 1) and edit (mode 2) views of `ModuleMenu.svelte`. Edit mode retains
-     * only the module id and resolves its live record wrapper from the current list, so the editor's edits save
-     * immediately and follow a remote list replacement; a missing module returns to the catalog without a write.
-     * Create mode adds its plain-object draft to `settings.modules` once, by the final button, only when a non-`id`
-     * field has content; asset bytes uploaded meanwhile stay stored. The share button adds no error alert (both
+     * The module catalog, with its create (mode 1) and edit (mode 2) views of `ModuleMenu.svelte`. Both retain only
+     * the module id and resolve its live record wrapper from the current list, so the editor's edits save immediately
+     * and follow a remote list replacement; a missing module returns to the catalog without a write. The + button
+     * stores the new module at once, so leaving the page in any way keeps what was written. It is taken away again
+     * when the create view closes and no field but `id` has content. The share button adds no error alert (both
      * exporters alert their own failure); once the export settles, `clearStaleExportWait` clears only the exact status
      * the export last passed to `onInstall`, so a newer status and any error or success dialog stay.
      *
@@ -62,19 +63,6 @@
      * this device (`itemFolderFold.svelte.ts`).
      */
 
-    let tempModule: RisuModule = $state({
-        name: "",
-        description: "",
-        id: v4(),
-    });
-    const hasDraftContent = $derived(
-        Object.entries(tempModule).some(([key, value]) => {
-            if (key === "id") return false;
-            if (typeof value === "string" || Array.isArray(value)) return value.length > 0;
-            if (typeof value === "boolean") return value;
-            return value != null;
-        }),
-    );
     let mode = $state(0);
     let editModuleId = $state<string | null>(null);
     const editModule = $derived(
@@ -82,10 +70,34 @@
     );
 
     $effect.pre(() => {
-        if (mode === 2 && !editModule) {
+        if (mode !== 0 && !editModule) {
             mode = 0;
         }
     });
+
+    // `ModuleMenu` alone writes `hideIcon: false` and empty lists, so neither counts as content.
+    function hasContent(module: RisuModule) {
+        return Object.entries(module).some(([key, value]) => {
+            if (key === "id") return false;
+            if (typeof value === "string" || Array.isArray(value)) return value.length > 0;
+            if (typeof value === "boolean") return value;
+            return value != null;
+        });
+    }
+
+    function createModule() {
+        const id = v4();
+        settings.modules.push({ name: "", description: "", id });
+        editModuleId = id;
+        mode = 1;
+    }
+
+    function dropUntouchedModule() {
+        if (mode !== 1) return;
+        const module = settings.modules.find((entry) => entry.id === editModuleId);
+        if (module && !hasContent(module)) removeModule(module.id);
+    }
+    onDestroy(dropUntouchedModule);
 
     let moduleSearch = $state("");
     const moduleQuery = $derived(prepareQuery(moduleSearch));
@@ -355,17 +367,7 @@
     </div>
 
     <div class="flex mr-2 mt-4">
-        <button
-            class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer"
-            onclick={async () => {
-                tempModule = {
-                    name: "",
-                    description: "",
-                    id: v4(),
-                };
-                mode = 1;
-            }}
-        >
+        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" onclick={createModule}>
             <PlusIcon />
         </button>
         <button
@@ -402,17 +404,15 @@
             <HardDriveUpload />
         </button>
     </div>
-{:else if mode === 1}
+{:else if mode === 1 && editModule}
     <h2 class="mb-2 text-2xl font-bold mt-2">{language.createModule}</h2>
-    <ModuleMenu bind:currentModule={tempModule} />
+    <ModuleMenu currentModule={editModule} />
     <Button
         className="mt-6"
         onclick={() => {
-            if (hasDraftContent) {
-                settings.modules.push(tempModule);
-            }
+            dropUntouchedModule();
             mode = 0;
-        }}>{hasDraftContent ? language.createModule : language.cancel}</Button
+        }}>{hasContent(editModule) ? language.createModule : language.cancel}</Button
     >
 {:else if mode === 2 && editModule}
     <h2 class="mb-2 text-2xl font-bold mt-2">{language.editModule}</h2>
