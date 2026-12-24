@@ -1130,9 +1130,13 @@ export const languageKorean = {
     pngEncodingFailed: "이미지를 PNG로 변환할 수 없습니다. 더 작은 이미지로 다시 시도해 주세요.",
     exportReencodedImages: "이미지 {count}개를 압축해 내보냈습니다. 원본은 앱에 그대로 있습니다.",
     jsonExportTooLarge:
-        "에셋 전체 크기가 64 MiB를 초과하여 JSON 카드로 내보낼 수 없습니다. 대신 CharX 형식으로 내보내 주세요.",
+        "에셋 전체 크기가 64 MiB를 초과하여 JSON 카드로 내보낼 수 없습니다. 대신 CharX 형식으로, 50 MiB를 넘는 에셋이 있으면 PNG 형식으로 내보내 주세요.",
     jsonExportAssetTooLarge:
-        '에셋 "{name}"의 크기가 JSON 카드 가져오기 한도를 초과합니다. 대신 CharX 형식으로 내보내 주세요.',
+        '에셋 "{name}"의 크기가 JSON 카드 가져오기 한도를 초과합니다. 대신 CharX 형식으로, 에셋이 50 MiB를 넘으면 PNG 형식으로 내보내 주세요.',
+    charxExportAssetTooLarge:
+        '에셋 "{name}"의 크기가 CharX 가져오기 한도인 50 MiB를 초과합니다. 더 작은 파일로 바꿔 주세요.',
+    charxExportAssetUsePng:
+        '에셋 "{name}"의 크기가 CharX 가져오기 한도인 50 MiB를 초과합니다. 대신 캐릭터를 PNG 형식으로 내보내 주세요.',
     moduleLegacyExportIconUnsupported:
         "아이콘이 있는 모듈은 레거시 RisuM 형식으로 내보낼 수 없습니다. 대신 CharX 형식으로 내보내 주세요.",
     onnxSaving: "모델 파일을 저장하는 중...",

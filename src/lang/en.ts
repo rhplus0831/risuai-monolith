@@ -1126,8 +1126,14 @@ export const languageEnglish = {
     exportMissingAssets: "Export finished, but {count} assets were missing or empty and were written as empty assets.",
     pngEncodingFailed: "Could not convert the image to PNG. Try a smaller image.",
     exportReencodedImages: "Re-encoded {count} images for export. The originals remain in the app.",
-    jsonExportTooLarge: "The assets total more than 64 MiB, too large for a JSON card. Export it as CharX instead.",
-    jsonExportAssetTooLarge: 'Asset "{name}" is too large to import from a JSON card. Export it as CharX instead.',
+    jsonExportTooLarge:
+        "The assets total more than 64 MiB, too large for a JSON card. Export it as CharX, or as PNG if one asset is over 50 MiB.",
+    jsonExportAssetTooLarge:
+        'Asset "{name}" is too large to import from a JSON card. Export it as CharX, or as PNG if the asset is over 50 MiB.',
+    charxExportAssetTooLarge:
+        'Asset "{name}" is over 50 MiB, too large to import from a CharX file. Replace it with a smaller file.',
+    charxExportAssetUsePng:
+        'Asset "{name}" is over 50 MiB, too large to import from a CharX file. Export the character as PNG instead.',
     moduleLegacyExportIconUnsupported:
         "Modules with an icon cannot be exported as legacy RisuM. Export it as CharX instead.",
     onnxSaving: "Saving the model files...",

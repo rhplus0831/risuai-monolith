@@ -290,7 +290,9 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
 - V3 JSON limits total input bytes before compression (`JSON_EXPORT_ASSET_LIMIT`) and each asset's base64 length after
   compression (strictly below `CARD_DATA_URI_BASE64_LIMIT`, else `jsonExportAssetTooLarge` names the asset).
 - For `.risum`, both readers enforce `MAX_CHARX_ENTRIES` per list before parsing JSON. The legacy writer checks before
-  copying assets and caps the main record at 64 MiB. CharX export caps the embedded module at 50 MiB.
+  copying assets and caps the main record at 64 MiB. CharX export caps the embedded module and each asset after
+  compression at 50 MiB (`MAX_CHARX_ENTRY_BYTES`), as importers skip a larger entry. Its asset error names PNG only for
+  a character's asset that fits one upload (`MAX_BODY_BYTES`), which a PNG card can bring back.
 - A module icon requires CharX. `exportModuleLegacy` refuses before opening output. Iconless modules use the fallback
   portrait, cleared on CharX module import for `moduleNoneImage`.
 - Import maps valid `extensions.depth_prompt` to the native field. `createBaseV2` omits emotions and additional assets

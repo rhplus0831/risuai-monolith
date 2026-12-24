@@ -104,7 +104,8 @@ class StreamChunkWriter {
     }
     async write(key: string, val: string | Uint8Array) {
         const keyData = new TextEncoder().encode(key);
-        const value = Buffer.from(val);
+        // The `buffer` package's `Buffer.from` throws "Invalid array length" for the base64 text of an asset over 96 MiB.
+        const value = typeof val === "string" ? new TextEncoder().encode(val) : Buffer.from(val);
         const lenNum = value.byteLength + keyData.byteLength + 1;
         //idk, but uint32array is not working
         const length = new Uint8Array([

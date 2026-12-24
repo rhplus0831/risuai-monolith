@@ -349,6 +349,43 @@ describe("batched exports", () => {
         }
     });
 
+    it("stops a CharX export at an asset over the ZIP entry limit and names it", async () => {
+        vi.doMock("../../shared/charxImport.ts", async (importOriginal) => ({
+            ...(await importOriginal<typeof import("../../shared/charxImport.ts")>()),
+            MAX_CHARX_ENTRY_BYTES: 4096,
+        }));
+        try {
+            const h = await boot();
+            h.data.set("assets/fits.mp4", new Uint8Array(4096));
+            h.data.set("assets/long.mp4", new Uint8Array(4097));
+            const additionalAssets = [
+                ["Short clip", "assets/fits.mp4", "mp4"],
+                ["Long clip", "assets/long.mp4", "mp4"],
+            ];
+            const write = vi.spyOn(h.CharXWriter.prototype, "write");
+            await h.cards.exportCharacterCard(character({ additionalAssets }), "charx", { spec: "v3" });
+            expect(alerts.normal).not.toHaveBeenCalled();
+            const written = write.mock.calls.map(([name]) => name);
+            expect(written).toContain("assets/other/video/Short clip.mp4");
+            expect(written).not.toContain("assets/other/video/Long clip.mp4");
+            expect(h.abort).toHaveBeenCalledOnce();
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith(
+                new Error(language.charxExportAssetUsePng.replace("{name}", "Long clip")),
+            );
+
+            // A module cannot be exported as PNG, so its message does not send the person there.
+            await h.modules.exportModule(moduleFixture(["assets/fits.mp4", "assets/long.mp4"], "assets/portrait.png"));
+            expect(alerts.normal).not.toHaveBeenCalled();
+            expect(alerts.error).toHaveBeenLastCalledWith(
+                new Error(language.charxExportAssetTooLarge.replace("{name}", "asset-1")),
+            );
+            expect(language.charxExportAssetUsePng).toContain("PNG");
+            expect(language.charxExportAssetTooLarge).not.toContain("PNG");
+        } finally {
+            vi.doUnmock("../../shared/charxImport.ts");
+        }
+    });
+
     it("refuses icon-bearing legacy modules for UI and programmatic callers, but exports iconless modules", async () => {
         const h = await boot();
         const module = moduleFixture(["assets/a.png"], "assets/portrait.png");

@@ -81,6 +81,7 @@ import {
     REALM_COMMIT_RETRY_DELAY_MS,
 } from "./storage/realmImportClient";
 import { alertServerImportError, ServerImportRequestError, withServerImportWait } from "./storage/serverImportClient";
+import { MAX_ASSET_BATCH_NAME_BYTES, MAX_BODY_BYTES } from "../../shared/assetBatch.ts";
 import { type CharxImportResult, INVALID_CHARX_FILE, MAX_CHARX_ENTRY_BYTES } from "../../shared/charxImport.ts";
 import {
     REALM_DOWNLOAD_FAILED,
@@ -1795,7 +1796,7 @@ function createBaseV2(char: ClientCharacter) {
 
 /**
  * The most asset bytes a JSON card export embeds: past this, the base64 data URIs make a card
- * `JSON.stringify` cannot produce, so the export refuses and points to CharX instead.
+ * `JSON.stringify` cannot produce, so the export refuses and points to CharX, or to PNG for an asset no CharX can hold.
  * It is 64 MiB of read bytes of the V3 card's embedded assets, the `ccdefault:` portrait included, summed as each
  * arrives, before compression. One byte over refuses the export with `jsonExportTooLarge` before `JSON.stringify`,
  * cancelling the pending batch read, with no download and no success alert (a supplied writer gets the rethrow
@@ -1818,7 +1819,8 @@ const CARD_DATA_URI_BASE64_LIMIT = 50 * 1024 * 1024;
  * A `null` record means a missing or empty file: it is written as an empty asset, counted, and warned with its key,
  * and the end alert reports the count (`exportMissingAssets`); the result carries it (`missingAssets`). Images
  * changed by compression are counted in `reencodedImages` and reported beside completion. Transport,
- * framing, compression and output errors stay fatal. A missing or empty portrait exports as `/none.webp` with a
+ * framing, compression and output errors stay fatal, as is a CharX asset or embedded module over
+ * `MAX_CHARX_ENTRY_BYTES`, which importers would skip. A missing or empty portrait exports as `/none.webp` with a
  * console warning naming its key (none when no portrait is set), without counting as an empty asset; a portrait read
  * that throws fails the export.
  *
@@ -2117,14 +2119,23 @@ export async function exportCharacterCard(
                                     6,
                                 );
                             }
-                            const writtenPath = await writer.write(
-                                path,
-                                Buffer.from(
-                                    card.data.assets[i].type === "x-risu-vits"
-                                        ? rData
-                                        : await compressExportImage(rData),
-                                ),
+                            const entry = Buffer.from(
+                                card.data.assets[i].type === "x-risu-vits" ? rData : await compressExportImage(rData),
                             );
+                            // An oversized ZIP entry would be skipped on import, which then refuses the whole card.
+                            if (entry.byteLength > MAX_CHARX_ENTRY_BYTES) {
+                                // A module has no PNG export (it hands in the writer), and an asset that does not fit
+                                // one upload with its name could not be imported from a PNG card either.
+                                const usePng =
+                                    !arg.writer && entry.byteLength < MAX_BODY_BYTES - MAX_ASSET_BATCH_NAME_BYTES;
+                                throw new Error(
+                                    (usePng
+                                        ? language.charxExportAssetUsePng
+                                        : language.charxExportAssetTooLarge
+                                    ).replace("{name}", () => name),
+                                );
+                            }
+                            const writtenPath = await writer.write(path, entry);
                             card.data.assets[i].uri = "embeded://" + writtenPath;
                         }
                         if (card.data.assets[i].type === "x-risu-vits") {
