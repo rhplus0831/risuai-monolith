@@ -71,6 +71,7 @@ export const storageSettingsItems: SettingItem[] = [
             max: CHAT_TRASH_DAYS.max,
             // The server keeps whole days (`normalizeChatTrashDays`); the field shows what it keeps.
             clampOnCommit: { defaultValue: CHAT_TRASH_DAYS.default, wholeNumber: true },
+            writeOnCommit: true,
         },
         keywords: ["chat", "trash", "retention", "purge", "채팅", "휴지통", "보관 기간", "삭제"],
     },
@@ -119,6 +120,7 @@ export const storageSettingsItems: SettingItem[] = [
             min: CHAT_HISTORY_DAYS.min,
             max: CHAT_HISTORY_DAYS.max,
             clampOnCommit: { defaultValue: CHAT_HISTORY_DAYS.default, normalize: normalizeChatHistoryDays },
+            writeOnCommit: true,
         },
         keywords: [
             "chat",
@@ -145,6 +147,7 @@ export const storageSettingsItems: SettingItem[] = [
             min: 0,
             max: CHAT_HISTORY_MAX_MB.max,
             clampOnCommit: { defaultValue: CHAT_HISTORY_MAX_MB.default, normalize: normalizeChatHistoryMaxMb },
+            writeOnCommit: true,
         },
         keywords: [
             "chat",

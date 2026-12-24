@@ -12,16 +12,30 @@
     let { item, ctx }: Props = $props();
 
     function commit(value: number) {
-        if (!item.options?.clampOnCommit) return;
-        const { min, max, clampOnCommit } = item.options;
+        const { min, max, clampOnCommit, writeOnCommit } = item.options ?? {};
         if (!Number.isFinite(value)) {
-            updateSettingValue(item, clampOnCommit.defaultValue, ctx);
+            if (clampOnCommit && !writeOnCommit) updateSettingValue(item, clampOnCommit.defaultValue, ctx);
+        } else if (!clampOnCommit) {
+            if (writeOnCommit) updateSettingValue(item, value, ctx);
         } else if (clampOnCommit.normalize) {
             updateSettingValue(item, clampOnCommit.normalize(value), ctx);
         } else if (min !== undefined && max !== undefined) {
             const whole = clampOnCommit.wholeNumber ? Math.floor(value) : value;
             updateSettingValue(item, Math.min(max, Math.max(min, whole)), ctx);
         }
+    }
+
+    function onChange(input: HTMLInputElement) {
+        const value = input.valueAsNumber;
+        if (!item.options?.writeOnCommit || input === document.activeElement) {
+            commit(value);
+            return;
+        }
+        // Chrome also fires `change` while it removes an edited box, which would save a number the page closed over.
+        // By the next microtask that removal is complete and the box is out of the document.
+        queueMicrotask(() => {
+            if (input.isConnected) commit(value);
+        });
     }
 </script>
 
@@ -37,10 +51,11 @@
     bind:value={
         () => getSettingValue(item, ctx),
         (value) => {
+            if (item.options?.writeOnCommit) return;
             if (!item.options?.clampOnCommit || Number.isFinite(value)) {
                 updateSettingValue(item, value, ctx);
             }
         }
     }
-    onChange={(event) => commit(event.currentTarget.valueAsNumber)}
+    onChange={(event) => onChange(event.currentTarget)}
 />

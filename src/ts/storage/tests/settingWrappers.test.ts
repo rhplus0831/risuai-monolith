@@ -1,15 +1,16 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 
 // The seven declarative settings wrappers (`src/lib/Setting/Wrappers/`) over the production
 // forwarding layer. Each binds its input with a function binding, so a user edit is written
 // synchronously into the preset selected at that moment (`updateSettingValue`), `onChange` fires
 // once per edit and never on a switch re-render, and a switch shows the other preset's value.
-// `SettingNumber` also keeps a cleared input empty (the record holds `null`), and unavailable
-// choices leave the saved setting intact. The wrappers get the real context (the settings
+// `SettingNumber` also keeps a cleared input empty (the record holds `null`), except for a
+// `writeOnCommit` limit, which only `change` writes, and unavailable choices leave the saved
+// setting intact. The wrappers get the real context (the settings
 // record views), and `SettingSegmented` binds through the registry like the others;
 // `SettingRenderer` builds that context and shows an item by its condition over the views. The
 // fixture is installed into the records, and the presets are read back through `settings.presets`.
@@ -48,6 +49,7 @@ import SettingsSections from "src/lib/Setting/SettingsSections.svelte";
 import CustomTextThemeEditor from "src/lib/Setting/Pages/Display/CustomTextThemeEditor.svelte";
 import { activeMainProfile, activeModelPreset, activePreset, settings } from "../settingsViews.svelte";
 import { accessibilitySettingsItems } from "../../setting/accessibilitySettingsData";
+import { advancedSettingsItems } from "../../setting/advancedSettingsData";
 import { displaySettingsItems } from "../../setting/displaySettingsData.svelte";
 import { translationSettingsItems } from "../../setting/translationSettingsData";
 import { storageSettingsItems } from "../../setting/storageSettingsData";
@@ -277,6 +279,89 @@ describe("SettingNumber", () => {
 
         const stored = recordData<Pick<Database, "chatHistoryMaxMb">>("ui")?.chatHistoryMaxMb;
         expect({ shown: input.valueAsNumber, stored }).toEqual({ shown: expected, stored: expected });
+    });
+
+    describe("limits the server deletes data by", () => {
+        const limits = [
+            ["adv.requestHistoryLimit", "providers", 2000, "5000"],
+            ["storage.chatTrashDays", "ui", 90, "365"],
+            ["storage.chatHistoryDays", "ui", 90, "365"],
+            ["storage.chatHistoryMaxMb", "ui", 4096, "8192"],
+        ] as const;
+
+        function edit(id: string, section: "providers" | "ui", stored: number) {
+            const item = [...advancedSettingsItems, ...storageSettingsItems].find((entry) => entry.id === id)!;
+            const field = item.bindKey!;
+            applyRaw(section, { [field]: stored });
+            const { target, query } = render(SettingNumber, { item, ctx: ctx() });
+            const input = query<HTMLInputElement>("input");
+            input.focus();
+            const state = () => ({ shown: input.value, saved: recordData<Record<string, unknown>>(section)?.[field] });
+            return { target, input, state };
+        }
+
+        /** Takes the focus from an edited box as a browser does: `change` comes once the focus is gone, before `blur`. */
+        function loseFocus(input: HTMLInputElement) {
+            const change = () => input.dispatchEvent(new Event("change", { bubbles: true }));
+            input.addEventListener("blur", change, { capture: true, once: true });
+            input.blur();
+        }
+
+        it.each(limits)("saves %s only once the whole number is committed", (id, section, stored, typed) => {
+            const { input, state } = edit(id, section, stored);
+
+            for (let length = 1; length <= typed.length; length++) {
+                const part = typed.slice(0, length);
+                typeInto(input, part);
+                flushSync();
+                expect(state()).toEqual({ shown: part, saved: stored });
+            }
+            // Enter: the box keeps the focus.
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            flushSync();
+            expect(state()).toEqual({ shown: typed, saved: Number(typed) });
+        });
+
+        it.each(limits)("saves %s when the box is left", async (id, section, stored, typed) => {
+            const { input, state } = edit(id, section, stored);
+
+            typeInto(input, typed);
+            loseFocus(input);
+            await tick();
+            expect(state()).toEqual({ shown: typed, saved: Number(typed) });
+        });
+
+        it.each(limits)("keeps the saved %s when the box is emptied", async (id, section, stored) => {
+            const { input, state } = edit(id, section, stored);
+
+            typeInto(input, "");
+            loseFocus(input);
+            await tick();
+            expect(state()).toEqual({ shown: String(stored), saved: stored });
+        });
+
+        it.each(limits)(
+            "drops a number typed for %s when the page closes over it",
+            async (id, section, stored, typed) => {
+                const { target, input, state } = edit(id, section, stored);
+                const changes = vi.fn();
+                target.addEventListener("change", changes);
+
+                typeInto(input, typed.slice(0, 1));
+                // Chrome takes the focus from an edited box, `change` included, while it removes it; happy-dom does not.
+                const remove = Element.prototype.remove;
+                const removal = vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+                    if (this.contains(input)) loseFocus(input);
+                    remove.call(this);
+                });
+                onTestFinished(() => removal.mockRestore());
+                await unmount(mounted.pop()!);
+                await tick();
+
+                expect(changes).toHaveBeenCalledOnce();
+                expect(state().saved).toBe(stored);
+            },
+        );
     });
 
     it("keeps the plugin wait limit while the input is empty and commits the default on change", () => {

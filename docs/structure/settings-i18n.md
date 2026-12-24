@@ -308,7 +308,9 @@ Pages live in `src/lib/Setting/Pages/`.
   as false until a user edit.
 - `SettingNumber` with `clampOnCommit` ignores non-finite input while typing and restores the default on empty commit.
   `display.completionWaitMaxSeconds` and `storage.chatTrashDays` use `wholeNumber`. Chat history uses its shared
-  normalizers. See `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS` and `CHAT_HISTORY_*` in `shared/database.ts`.
+  normalizers. See `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS` and `CHAT_HISTORY_*` in `shared/database.ts`. The
+  limits the server deletes data by (request history size, chat trash days, chat history days and size) set
+  `writeOnCommit`: only `change` writes, and an emptied box or one the page closes over keeps the saved number.
 - `SettingSelect.svelte` and `SettingSegmented.svelte` preserve the saved value on mount and when available options
   change. A select shows an unavailable value as disabled. A segmented control with no matching value leaves every
   segment unpressed. Only explicit choices write through `updateSettingValue`.

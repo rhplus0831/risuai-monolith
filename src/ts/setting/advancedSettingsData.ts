@@ -110,7 +110,7 @@ export const advancedSettingsItems: SettingItem[] = [
         labelKey: "requestHistoryLimit",
         bindKey: "requestHistoryLimit",
         helpKey: "requestHistoryLimit",
-        options: { min: 10, max: 10000 },
+        options: { min: 10, max: 10000, writeOnCommit: true },
     },
 
     // Experimental Section (visible when useExperimental is true)

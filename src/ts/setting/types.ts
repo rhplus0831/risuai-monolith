@@ -82,6 +82,10 @@ export interface SettingOptions {
     // with the server's own normalizer, so the field shows what the server keeps (a value outside `min`..`max`
     // included, such as 0 for "no limit").
     clampOnCommit?: { defaultValue: number; wholeNumber?: boolean; normalize?: (value: number) => number };
+    // A number input that writes nothing while the number is typed, only on `change` (Enter, a step, leaving the
+    // box): for a limit the server deletes data by as soon as it is saved. An emptied box, or one the page closes
+    // over, keeps the saved number.
+    writeOnCommit?: boolean;
     step?: number;
     fixed?: number; // Decimal places for slider
     disableable?: boolean; // Allow -1000 to disable
