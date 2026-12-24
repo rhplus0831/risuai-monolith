@@ -7,11 +7,11 @@ import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 // `LoreBookList` mounted over the real records, selection, chat module, local-lore draft,
 // `LoreBookData`, and the real inputs: rows are keyed by entry and bind to the entry captured at
 // mount, so an edit that lands while the row is torn down (Chrome fires `change` on a focused,
-// edited control as it is removed; `TextAreaInput`'s `onchange` writes the value) goes nowhere once
-// the shown list no longer holds the entry, and a binding read after the row's list is gone never
-// reaches a removed record element. happy-dom removes nodes silently, so the removal-time `change`
-// is dispatched here from a patched `Element.prototype.remove`. SortableJS, the token count route
-// (`authFetch`), and the alert dialogs are doubled.
+// edited control as it is removed) goes nowhere once the shown list no longer holds the entry, and
+// a binding read after the row's list is gone never reaches a removed record element. happy-dom
+// removes nodes silently, so the removal-time `change` is dispatched here from a patched
+// `Element.prototype.remove`. SortableJS, the token count route (`authFetch`), and the alert dialogs
+// are doubled.
 
 type SortableOptions = Record<string, unknown> & {
     onEnd: (event: {

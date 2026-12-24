@@ -1363,7 +1363,7 @@ it("writes and clears the owner's instructions and keeps the textarea mounted wh
     const field = () => target.querySelector<HTMLTextAreaElement>("[data-memory-owner-instructions] textarea");
     const type = (value: string) => {
         field()!.value = value;
-        field()!.dispatchEvent(new Event("change", { bubbles: true }));
+        field()!.dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
     };
     const limit = STRUCTURED_MEMORY_LIMITS.ownerInstructionsChars;

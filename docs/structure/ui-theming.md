@@ -347,6 +347,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   focused, edited control. Binding `list[i]` in an unkeyed `#each` can then write to the new row at that index.
   `CharConfig` and `ModuleMenu` [release name focus](characters-modules.md#asset-list-rows) on owner or outside row
   replacement. `LoreBookList` [checks live-list membership](lorebook-editor.md#lorebook-rows-and-writers).
+- `TextAreaInput` stores on `input` only. For fields that store on `change`, `selectPreset` and `selectCharacter` blur
+  the focused box before the selection changes, so the edit reaches the record it was made for.
 - Runes and legacy stores are mixed: `$state`/`$derived`/`$props`/`$bindable`/snippets alongside `writable` stores,
   `.subscribe`, `createEventDispatcher`, and `on:save`. Match the local component.
 - Primitive prop convention: an `interface Props`, destructured with `$props()`, `$bindable()` for mutable values,

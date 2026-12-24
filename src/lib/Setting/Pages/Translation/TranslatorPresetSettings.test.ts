@@ -265,7 +265,7 @@ describe("the first step's editor", () => {
         expect(size(page).value).toBe("10");
 
         textarea(page).value = "edited prompt {{slot::content}}";
-        textarea(page).dispatchEvent(new Event("change", { bubbles: true }));
+        textarea(page).dispatchEvent(new Event("input", { bubbles: true }));
         size(page).value = "640";
         size(page).dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
@@ -277,7 +277,7 @@ describe("the first step's editor", () => {
         flushSync();
         expect(textarea(page).value).toBe("prompt b");
         textarea(page).value = "edited b";
-        textarea(page).dispatchEvent(new Event("change", { bubbles: true }));
+        textarea(page).dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
         expect(firstStep("b").prompt).toBe("edited b");
         expect(firstStep("a").prompt).toBe("edited prompt {{slot::content}}");
@@ -297,7 +297,7 @@ describe("the first step's editor", () => {
         expect(size(page).value).toBe("300");
 
         textarea(page).value = "edited after reload";
-        textarea(page).dispatchEvent(new Event("change", { bubbles: true }));
+        textarea(page).dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
         expect(settings.translatorPresets.items[0].steps.map((step) => step.prompt)).toEqual([
             "edited after reload",
@@ -421,7 +421,7 @@ describe("the step editor", () => {
         // The new step's editor is live: its prompt lands on it alone.
         const prompt = box(page, steps[1].id).querySelector("textarea")!;
         prompt.value = "second {{slot::prev}}";
-        prompt.dispatchEvent(new Event("change", { bubbles: true }));
+        prompt.dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
         expect(stepsOf().map((step) => step.prompt)).toEqual(["prompt a", "second {{slot::prev}}"]);
         for (let count = 3; count <= 5; count++) {

@@ -7,11 +7,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // choice (the start of a new tab). Storage that is missing, throws, or holds junk must never break
 // the app: the selection then starts empty and is resolved against the collections
 // (`reconcileSelection`). The stored shape holds the prompt preset, the model preset, the persona,
-// and the lorebook page. The last block checks the tab's selected character against the trash.
+// and the lorebook page. The last two blocks check the tab's selected character against the trash, and
+// that a switch first lets a focused text box store its edit.
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
+import { typeWithPendingChange } from "src/lib/UI/tests/pendingChange";
 import {
     canSelectCharacter,
     loadSelection,
@@ -347,5 +349,60 @@ describe("a character in the trash", () => {
         await characters.changeChar("binned");
         expect(selection.characterId).toBe("binned");
         expect(chats.chatList("binned").map((chat) => chat.name)).toEqual(["Chat 1"]);
+    });
+});
+
+describe("a focused text box with an edit it stores on change", () => {
+    let fixture: typeof import("./installFlatDatabase");
+    let records: typeof import("../records.svelte");
+    let views: typeof import("../settingsViews.svelte");
+
+    beforeAll(async () => {
+        fixture = await import("./installFlatDatabase");
+        records = await import("../records.svelte");
+        views = await import("../settingsViews.svelte");
+    }, 60_000);
+
+    beforeEach(() => {
+        fixture.installFlatDatabase({
+            botPresets: ["a", "b"].map((id) => ({ id, name: id })),
+            characters: ["a", "b"].map((chaId) => ({ chaId, type: "character", name: chaId })),
+        });
+        selectPreset("a");
+        selectCharacter("a");
+    });
+
+    afterEach(() => {
+        selectCharacter(null);
+        records.resetRecords();
+        document.body.replaceChildren();
+    });
+
+    /** Edits a box and records what was selected when it stored the edit. */
+    function editBox(selected: () => string | null) {
+        const box = document.body.appendChild(document.createElement("textarea"));
+        const storedFor: (string | null)[] = [];
+        box.addEventListener("change", () => storedFor.push(selected()));
+        typeWithPendingChange(box, "typed");
+        return { box, storedFor };
+    }
+
+    it.each([
+        ["preset", () => selection.presetId, selectPreset],
+        ["character", () => selection.characterId, selectCharacter],
+    ] as const)("stores it before the %s switches, and keeps the focus when it stays", (_, selected, select) => {
+        const { box, storedFor } = editBox(selected);
+        select("b");
+        expect(selected()).toBe("b");
+        expect(storedFor).toEqual(["a"]);
+        expect(document.activeElement).toBe(box);
+    });
+
+    it("does not store it for the first preset when the selected one is gone", () => {
+        const { storedFor } = editBox(() => views.editedPreset.id);
+        records.applyRaw("presets", [{ id: "b", name: "b" }]);
+        views.reconcileSelection();
+        expect(selection.presetId).toBe("b");
+        expect(storedFor).toEqual([]);
     });
 });

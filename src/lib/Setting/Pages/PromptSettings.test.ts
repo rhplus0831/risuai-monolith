@@ -3,13 +3,14 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
+import { typeWithPendingChange } from "src/lib/UI/tests/pendingChange";
 import { installBootRecords } from "src/ts/bootstrap";
 import { RISU_PROMPT_DRAG_TYPE } from "src/ts/dragTypes";
 import * as prompt from "src/ts/process/prompt";
 import * as templates from "src/ts/process/templates/templateCheck";
 import type { PromptItem } from "src/ts/process/prompt";
 import { initializeChats, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
-import { applyRaw } from "src/ts/storage/records.svelte";
+import { applyRaw, recordData } from "src/ts/storage/records.svelte";
 import {
     flushResources,
     noteRemoteChanges,
@@ -342,6 +343,69 @@ it("keeps the OOC toggle editor collapsed behind a count of the preset's forced 
     expect(headerText()).toBe("OOC session toggles");
     expect(header.getAttribute("aria-expanded")).toBe("true");
 });
+
+it.each(["another preset is selected", "another device deletes it"])(
+    "keeps the text typed in a prompt item out of the next preset when %s",
+    (way) => {
+        vi.useFakeTimers();
+        const preset = (id: string, text: string) => ({
+            id,
+            name: id,
+            promptTemplate: [{ type: "plain", type2: "normal", role: "system", text }] as PromptItem[],
+        });
+        installFlatDatabase({ botPresets: [preset("a", "a prompt"), preset("b", "b prompt")], characters: [] });
+        selectPreset("a");
+        const page = render();
+        [...page.querySelectorAll("button")]
+            .find((button) => button.textContent?.trim() === language.promptEditor.expandAll)!
+            .click();
+        flushSync();
+        const change = typeWithPendingChange(page.querySelector("textarea")!, "typed for a");
+        const deleted = way === "another device deletes it";
+        if (deleted) applyRaw("presets", [preset("b", "b prompt")]);
+        else selectPreset("b");
+        flushSync();
+        expect(change).toHaveBeenCalledOnce();
+        expect(editedPreset.id).toBe("b");
+        expect(recordData<botPreset[]>("presets")!.map((entry) => entry.promptTemplate![0])).toMatchObject([
+            ...(deleted ? [] : [{ text: "typed for a" }]),
+            { text: "b prompt" },
+        ]);
+    },
+);
+
+it.each(["text", "textarea"])(
+    "stores a forced OOC %s value in its own preset when another preset is selected",
+    (kind) => {
+        mocks.authFetch.mockImplementation(async () => Response.json({ counts: [] }));
+        installFlatDatabase({
+            botPresets: ["a", "b"].map((id) => ({
+                id,
+                name: id,
+                customPromptTemplateToggle: `mood=Mood=${kind}`,
+                oocToggles: { mood: `${id} mood` },
+            })),
+            characters: [],
+        });
+        selectPreset("a");
+        const section = render({ subMenu: 1 }).querySelector("[data-preset-ooc-toggles]")!;
+        section.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+        flushSync();
+        const change = typeWithPendingChange(
+            section.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+                '[data-ooc-toggle="mood"] :is(input, textarea)',
+            )!,
+            "typed for a",
+        );
+        selectPreset("b");
+        flushSync();
+        expect(change).toHaveBeenCalledOnce();
+        expect(recordData<botPreset[]>("presets")!.map((preset) => preset.oocToggles)).toEqual([
+            { mood: "typed for a" },
+            { mood: "b mood" },
+        ]);
+    },
+);
 
 it("reorders within a preset and discards a drag when its source preset is deleted", async () => {
     vi.useFakeTimers();

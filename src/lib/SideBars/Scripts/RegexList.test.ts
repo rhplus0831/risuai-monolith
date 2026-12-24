@@ -221,6 +221,7 @@ it.each([
 function changeOutput() {
     const output = target.querySelector("textarea")!;
     output.value = "replacement";
+    output.dispatchEvent(new Event("input", { bubbles: true }));
     output.dispatchEvent(new Event("change", { bubbles: true }));
     expect(activePreset.regex[0].out).toBe("replacement");
 }

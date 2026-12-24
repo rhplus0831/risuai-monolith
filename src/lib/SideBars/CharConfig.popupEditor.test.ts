@@ -24,10 +24,10 @@ vi.mock("src/ts/tokenizer", async (importOriginal) => ({
 }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/lib/SideBars/LoreBook/LoreBookSetting.svelte", () => ({ default: () => {} }));
-vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Scripts/TriggerList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Toggles.svelte", () => ({ default: () => {} }));
 
+import { typeWithPendingChange } from "src/lib/UI/tests/pendingChange";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { applyRaw, recordData, patchRawCharacter } from "src/ts/storage/records.svelte";
 import PromptPresetSettings from "src/lib/Setting/Pages/PromptPresetSettings.svelte";
@@ -197,3 +197,48 @@ it.each(["Description", "Main Prompt"] as const)(
         expect(editorDrafts.records[0]).toMatchObject({ base, value: "My unsaved text", state: "conflicted" });
     },
 );
+
+it.each([
+    ["OUT", "typed for c1", { out: "typed for c1" }],
+    ["order", "7", { flag: "g<order 7>" }],
+] as const)("keeps a regex script's %s edit in its own character when another one is selected", (field, text, edit) => {
+    const script = (chaId: string) => ({
+        comment: "rule",
+        in: "in",
+        out: `${chaId} out`,
+        type: "editinput",
+        flag: "g<order 1>",
+        ableFlag: true,
+    });
+    installFlatDatabaseWithChats({
+        characters: ["c1", "c2"].map((chaId) => ({
+            chaId,
+            type: "character",
+            name: chaId,
+            customscript: [script(chaId)],
+            chats: [{ id: `${chaId}-chat`, name: "K", note: "", localLore: [], message: [] }],
+        })),
+    });
+    selectCharacter("c1");
+    CharConfigSubMenu.set(4);
+    const target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(CharConfig, { target });
+    flushSync();
+    for (const label of ["rule", "FLAGS"]) {
+        [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === label)!.click();
+        flushSync();
+    }
+    const box =
+        field === "OUT"
+            ? [...target.querySelectorAll("textarea")].find((area) => area.value === "c1 out")!
+            : target.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const change = typeWithPendingChange(box, text);
+    selectCharacter("c2");
+    flushSync();
+    expect(change).toHaveBeenCalledOnce();
+    expect(characterList().map((entry) => (entry as { customscript: unknown }).customscript)).toEqual([
+        [{ ...script("c1"), ...edit }],
+        [script("c2")],
+    ]);
+});

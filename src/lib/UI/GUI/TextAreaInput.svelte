@@ -282,10 +282,9 @@
             }
         }}
         onchange={(e) => {
-            if (optimaizedInput) {
-                value = e.currentTarget.value;
-                onInput();
-            }
+            // No write here: `bind:value` stored the text at each input. Chrome also fires this while the field leaves
+            // the page, when the binding can already name the next preset's or character's text.
+            if (optimaizedInput) onInput();
             onchange(e);
         }}
         onkeydown={handlePopupEditorKeyDown}

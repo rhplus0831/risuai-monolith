@@ -2,7 +2,7 @@ import { untrack } from "svelte";
 import { writable } from "svelte/store";
 import { isValidCharacterTrashTime } from "../../../shared/characters.ts";
 import { isArchivedGroup } from "./archivedGroup";
-import { characterData, characterIndex, setCharacterMembershipHook } from "./records.svelte";
+import { characterData, characterIndex, recordData, setCharacterMembershipHook } from "./records.svelte";
 
 /**
  * Per-tab selection state and character selection notifications. Prompt preset, model preset,
@@ -114,9 +114,24 @@ export function loadSelection() {
     selection.loreBookPage = normalizeLoreBookPage(stored?.loreBookPage);
 }
 
+/**
+ * Leaves the focused text box, so a field that stores on `change` writes to the record it was edited for: Chrome fires
+ * a pending `change` when it removes the box, and the selection names another record by then. A box that stays, such as
+ * the chat composer under a preset shortcut, gets the focus back.
+ */
+function commitFocusedEdit() {
+    const box = document.activeElement;
+    if (!(box instanceof HTMLInputElement || box instanceof HTMLTextAreaElement)) return;
+    box.blur();
+    if (box.isConnected && document.activeElement === document.body) box.focus({ preventScroll: true });
+}
+
 /** Selects a prompt preset id without checking it exists and persists the selection when it changes. */
 export function selectPreset(id: string) {
     if (selection.presetId !== id) {
+        // Once the selected preset is gone, its fields already name the first one, which must not take the edit.
+        const presets = recordData<{ id?: unknown }[]>("presets");
+        if (presets?.some((preset) => preset?.id === selection.presetId)) commitFocusedEdit();
         selection.presetId = id;
         save();
     }
@@ -175,6 +190,7 @@ export function selectCharacter(chaId: string | null) {
     untrack(() => {
         const id = chaId !== null && canSelectCharacter(chaId) ? chaId : null;
         const changed = selection.characterId !== id;
+        if (changed) commitFocusedEdit();
         selection.characterId = id;
         if (changed) {
             selection.chatOpen = false;
