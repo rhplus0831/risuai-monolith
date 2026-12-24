@@ -155,6 +155,9 @@ Kinds (`shared/resources.ts`):
 starting the feed and loading plugins. Read the importer's header and entrypoint for legacy stores, verification before
 local deletion, permission revocations, and restore handling.
 
+- While the server holds no character (the Playground's own record does not count), everything but the permission grants
+  stays in the browser untouched. A RisuAI backup loaded after the first start replaces everything on the server, so the
+  data moves at the first boot after that load.
 - With the IndexedDB driver and a complete listing, skip absent databases. Otherwise probe all legacy stores through
   LocalForage. Opens overlap. Imports and verification run in order.
 - Plugin storage and settings bound each flush and verification read separately (`waitForResourceFlush` in

@@ -205,6 +205,7 @@ beforeEach(async () => {
     fake.set("modules", "main", []);
     fake.set("plugins", "main", []);
     fake.set("pluginStorage", "main", {});
+    fake.set("characters", "c", { chaId: "c", name: "C", type: "character" });
     server.current = fake;
     // Device-local state, such as the legacy permission import marker, must not leak between cases.
     localStorage.clear();
@@ -677,6 +678,47 @@ describe("Iris dialogue when the save fails (written through the settings views)
         await importer.importBrowserLocalData();
         expect(table(IRIS).size).toBe(0);
         expect(fake.data("ui", "main").irisDialogue).toEqual(dialogue);
+    });
+});
+
+describe("a server without a character", () => {
+    it("leaves inlays, plugin values, the Iris dialogue and the Google key here, and moves them once it has one", async () => {
+        fake.delete("characters", "c");
+        // Opening the Playground chat creates this record; the library is still empty.
+        fake.set("characters", "§playground", { chaId: "§playground", name: "assistant", type: "character" });
+        await boot();
+        const dialogue = [{ speaker: "You", text: "hi" }];
+        const credentials = { apiKey: "k", searchEngineId: "e" };
+        table(INLAY).set("pic", { name: "p.png", ext: "png", type: "image", data: new Blob(["pic"]) });
+        table(PLUGIN).set("safe_plugin_k", "v");
+        table(IRIS).set("current_dialogue", dialogue);
+        table(GOOGLE).set("google-search-creds", credentials);
+        table(PERMISSIONS).set("hash_db", true);
+
+        await importer.importBrowserLocalData();
+
+        expect([...table(INLAY).keys()]).toEqual(["pic"]);
+        expect([...table(PLUGIN)]).toEqual([["safe_plugin_k", "v"]]);
+        expect(table(IRIS).get("current_dialogue")).toEqual(dialogue);
+        expect(table(GOOGLE).get("google-search-creds")).toEqual(credentials);
+        expect(fake.get("inlays", "pic")).toBeNull();
+        expect(fake.data("pluginStorage", "main")).toEqual({});
+        expect(fake.data("ui", "main").irisDialogue).toBeUndefined();
+        expect(fake.data("secrets", "main").googleSearchCredentials).toBeUndefined();
+        // Permission grants are merged on any server.
+        expect(permissions.hasPermissionGrant("hash_db")).toBe(true);
+
+        // Loading a RisuAI backup replaces the data, gives a new epoch, and reloads the page.
+        fake.restore("imported-epoch");
+        fake.set("characters", "c", { chaId: "c", name: "C", type: "character" });
+        await boot();
+        await importer.importBrowserLocalData();
+
+        expect(fake.data<InlayResource>("inlays", "pic")!.name).toBe("p.png");
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage).toEqual({ k: "v" });
+        expect(fake.data("ui", "main").irisDialogue).toEqual(dialogue);
+        expect(fake.data("secrets", "main").googleSearchCredentials).toEqual(credentials);
+        for (const name of [INLAY, PLUGIN, IRIS, GOOGLE]) expect([name, table(name).size]).toEqual([name, 0]);
     });
 });
 
