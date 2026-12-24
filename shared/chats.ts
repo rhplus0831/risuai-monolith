@@ -173,6 +173,8 @@ export type ChatOp =
           expect?: HeldExpectation;
           merge?: Record<string, Record<string, unknown>>;
           mergeUnset?: Record<string, string[]>;
+          /** The memos `merge` and `mergeUnset` replace, by id. Removing one that is already gone never conflicts. */
+          expectMemos?: HeldExpectation;
           listAdd?: Record<string, string[]>;
           listRemove?: Record<string, string[]>;
           /** Apply this single OOC answer merge only to an existing, unanswered exchange. */

@@ -1009,6 +1009,44 @@ describe("changes that name the value they replace", () => {
         expect(chat(store, "k")!.data.name).toBe("Renamed");
     });
 
+    it("refuses a memo another writer changed or removed first, and takes changes of other memos", () => {
+        const memo = (text: string) => ({ text, createdAt: 1, updatedAt: 1 });
+        const save = (id: string, from: unknown, text: string): ChatOp => ({
+            op: "meta",
+            merge: { memos: { [id]: memo(text) } },
+            expectMemos: { [id]: heldHash(from) },
+        });
+        const remove = (id: string, from: unknown): ChatOp => ({
+            op: "meta",
+            mergeUnset: { memos: [id] },
+            expectMemos: { [id]: heldHash(from) },
+        });
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const apply = (...ops: ChatOp[]) => store.applyChanges({ chats: [group("k", base, ops)] });
+        const memos = () => chat(store, "k")!.data.memos;
+        apply(save("plot", undefined, "Plot"), save("cast", undefined, "Cast"), save("place", undefined, "Place"));
+        apply({ op: "meta", memoPins: { plot: true } }, remove("place", memo("Place")));
+        const kept = { plot: { ...memo("Plot"), pinned: true }, cast: memo("Cast") };
+
+        // Changed (a pin counts, since a save writes the whole memo), added under the same id, and gone.
+        for (const op of [
+            save("plot", memo("Plot"), "Mine"),
+            remove("plot", memo("Plot")),
+            save("cast", undefined, "Mine"),
+            save("place", memo("Place"), "Mine"),
+        ]) {
+            expect(() => apply(op)).toThrow(ResourceBatchConflictError);
+            expect(memos()).toEqual(kept);
+        }
+        // Removing one that is already gone, another memo, and one written twice in a group.
+        apply(remove("place", memo("Place")), save("cast", memo("Cast"), "One"), save("cast", memo("One"), "Two"));
+        expect(memos()).toEqual({ ...kept, cast: memo("Two") });
+        // A page from before the check names nothing.
+        apply({ op: "meta", merge: { memos: { cast: memo("Older page") } } });
+        expect(memos()).toEqual({ ...kept, cast: memo("Older page") });
+    });
+
     it("refuses an expectation that is no map of hashes", () => {
         const store = memoryStore();
         const base = seed(store).chat;

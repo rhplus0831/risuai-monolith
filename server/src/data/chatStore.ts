@@ -518,6 +518,7 @@ type PreparedOp =
           expect?: HeldExpectation;
           merge: Record<string, Record<string, unknown>>;
           mergeUnset: Record<string, string[]>;
+          expectMemos?: HeldExpectation;
           listAdd?: Record<string, string[]>;
           listRemove?: Record<string, string[]>;
           ifOocUnanswered?: string;
@@ -739,6 +740,11 @@ type TokenFunctions = {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether a change would replace a stored value its writer has not seen (`HeldExpectation`). */
+function isUnseen(expected: HeldExpectation | undefined, name: string, stored: unknown): boolean {
+    return expected !== undefined && Object.hasOwn(expected, name) && expected[name] !== heldHash(stored);
 }
 
 /** Whether two stored JSON values are equal as JSON values, whatever their key order. */
@@ -1201,6 +1207,9 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                 ...(raw.expect !== undefined ? { expect: prepareHeldExpectation(raw.expect, "meta.expect") } : {}),
                 merge: merge as Record<string, Record<string, unknown>>,
                 mergeUnset: mergeUnset as Record<string, string[]>,
+                ...(raw.expectMemos !== undefined
+                    ? { expectMemos: prepareHeldExpectation(raw.expectMemos, "meta.expectMemos") }
+                    : {}),
                 ...(raw.listAdd !== undefined ? { listAdd: raw.listAdd as Record<string, string[]> } : {}),
                 ...(raw.listRemove !== undefined ? { listRemove: raw.listRemove as Record<string, string[]> } : {}),
             };
@@ -3516,10 +3525,17 @@ export function createChatTables(
                         ? Object.assign(Object.create(null), targetedAfter)
                         : JSON.parse(row!.meta);
                     if (op.expectFolderId !== undefined && current.folderId !== op.expectFolderId) break;
-                    for (const key of op.expect ? [...Object.keys(op.set), ...op.unset] : []) {
-                        const expected = Object.hasOwn(op.expect!, key) ? op.expect![key] : undefined;
-                        if (expected !== undefined && expected !== heldHash(current[key])) conflictHere(row);
-                    }
+                    const memos = mapOf(current.memos);
+                    if (
+                        [...Object.keys(op.set), ...op.unset].some((key) => isUnseen(op.expect, key, current[key])) ||
+                        Object.keys(op.merge.memos ?? {}).some((id) =>
+                            isUnseen(op.expectMemos, id, entryOf(memos, id)),
+                        ) ||
+                        op.mergeUnset.memos?.some(
+                            (id) => Object.hasOwn(memos, id) && isUnseen(op.expectMemos, id, memos[id]),
+                        )
+                    )
+                        conflictHere(row);
                     if (op.memoPins && isPlainObject(current.memos)) {
                         // Pin edits must not mutate the original values used by the feed.
                         const memos = { ...current.memos };

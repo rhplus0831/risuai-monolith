@@ -1205,7 +1205,7 @@ describe("boot recovery of chat work", () => {
         );
     });
 
-    it.each(["note", "chat name"] as const)(
+    it.each(["note", "chat name", "memo"] as const)(
         "keeps the recovered %s of a chat changed elsewhere, and files an edit made on the older one",
         async (name) => {
             const { stored, left, type } = changes[name];

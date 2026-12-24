@@ -39,6 +39,8 @@ export function createLanguageMock() {
             chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed Lore", unnamedFolder: "Unnamed Folder" },
             characterVersions: { field: "Character version" },
             recentChats: { unnamed: "Unnamed chat" },
+            recoveryDrafts: { appliedNotRemoved: "Applied, but still listed" },
+            refusedData: { recordKinds: {} },
             ooc: { alreadyAnswered: "Answer already stored", oocExchangeGone: "Question removed" },
         } satisfies Pick<
             Language,
@@ -49,6 +51,8 @@ export function createLanguageMock() {
             chatLoreOverrides: Pick<Language["chatLoreOverrides"], "title" | "unnamedEntry" | "unnamedFolder">;
             characterVersions: Pick<Language["characterVersions"], "field">;
             recentChats: Pick<Language["recentChats"], "unnamed">;
+            recoveryDrafts: Pick<Language["recoveryDrafts"], "appliedNotRemoved">;
+            refusedData: { recordKinds: Partial<Language["refusedData"]["recordKinds"]> };
             ooc: Pick<Language["ooc"], "alreadyAnswered" | "oocExchangeGone">;
         },
         changeLanguage: vi.fn<LanguageModule["changeLanguage"]>(),

@@ -3,6 +3,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { flushSync, tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import type { Chat, ChatLoreOverride, loreBook } from "../../../../shared/database.ts";
+import type { DraftEntry } from "../draftJournal";
 import { createFakeLockManager } from "./fakeLockManager";
 import { advanceUntil, settleFlush } from "./flushRetry";
 import { m, recoverOldDelete, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
@@ -753,17 +754,36 @@ const saveElsewhere = (fake: StoreBackedServer, set: Partial<Chat>) =>
         { characterId: "c", chatId: "k", baseRevision: fake.chat("c", "k")!.revision, ops: [{ op: "meta", set }] },
     ]);
 
+/** Runs a test in a browser that files refused changes, which `drafts` lists. */
+async function withRecoveredChanges(
+    run: (tab: Awaited<ReturnType<typeof boot>> & { drafts: () => Promise<DraftEntry[]> }) => Promise<void>,
+    prepare?: (fake: StoreBackedServer) => void,
+) {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.spyOn(navigator, "locks", "get").mockReturnValue(createFakeLockManager());
+    const tab = await boot(prepare);
+    const journal = (await import("../draftJournal")).pageDraftJournal();
+    expect(await journal.start()).toBe(true);
+    const drafts = async () => {
+        // A read waits for the write before it, so the draft's own write starts on the timer below.
+        await journal.listDrafts();
+        await vi.advanceTimersByTimeAsync(500);
+        return journal.listDrafts();
+    };
+    try {
+        await run({ ...tab, drafts });
+    } finally {
+        tab.sync.stopResourceSync();
+        await journal.close();
+    }
+}
+
 describe("chat text of a tab that is behind another device", () => {
     it.each(["note", "name"] as const)(
         "keeps the %s the other device saved and puts the one typed here under Recovered changes",
-        async (field) => {
-            vi.stubGlobal("indexedDB", new IDBFactory());
-            vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-            vi.spyOn(navigator, "locks", "get").mockReturnValue(createFakeLockManager());
-            const { fake, sync, chat } = await boot();
-            const journal = (await import("../draftJournal")).pageDraftJournal();
-            expect(await journal.start()).toBe(true);
-            try {
+        (field) =>
+            withRecoveredChanges(async ({ fake, sync, chat, drafts }) => {
                 saveElsewhere(fake, { [field]: "Theirs" });
                 for (const text of ["M", "Mi", "Mine"]) chat.setChatMeta(refK, { [field]: text });
                 chat.setMessageText(refK, "b", "Sent along");
@@ -771,36 +791,43 @@ describe("chat text of a tab that is behind another device", () => {
                 expect(stored(fake)[field]).toBe("Theirs");
                 expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
                 expect(chat.findChat(refK)![field]).toBe("Theirs");
-                // A read waits for the write before it, so the draft's own write starts on the timer below.
-                await journal.listDrafts();
-                await vi.advanceTimersByTimeAsync(500);
-                const drafts = await journal.listDrafts();
-                expect(drafts).toMatchObject([
-                    {
-                        target: "c\0k",
-                        layers: {
-                            resend: {
-                                value: {
-                                    ops: [
-                                        { op: "meta", set: { [field]: "Mine" } },
-                                        { op: "setText", id: "b", text: "Sent along" },
-                                    ],
-                                },
-                            },
-                        },
-                    },
-                ]);
+                const ops = [
+                    { op: "meta", set: { [field]: "Mine" } },
+                    { op: "setText", id: "b", text: "Sent along" },
+                ];
+                expect(await drafts()).toMatchObject([{ target: "c\0k", layers: { resend: { value: { ops } } } }]);
 
                 // The next edit starts from the text this tab shows now.
                 chat.setChatMeta(refK, { [field]: "Theirs and mine" });
                 expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
                 expect(stored(fake)[field]).toBe("Theirs and mine");
-            } finally {
-                sync.stopResourceSync();
-                await journal.close();
-            }
-        },
+            }),
     );
+
+    it("keeps a memo the other device rewrote, and Apply then changes that memo alone", () => {
+        const memo = (text: string) => ({ text, createdAt: 1, updatedAt: 1 });
+        return withRecoveredChanges(
+            async ({ fake, sync, chat, drafts }) => {
+                const { saveChatMemo } = await import("../../chatMemos");
+                saveElsewhere(fake, { memos: { plot: memo("Theirs"), cast: memo("Cast, theirs") } });
+                expect(saveChatMemo(refK, "plot", "Mine", undefined, 2)).toEqual({ ok: true, id: "plot" });
+                const result = await sync.flushResources();
+                expect(stored(fake).memos).toEqual({ plot: memo("Theirs"), cast: memo("Cast, theirs") });
+                expect(result.discarded).toEqual(["chats/c/k"]);
+                expect(chat.findChat(refK)!.memos).toEqual(stored(fake).memos);
+                expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Memos See Recovered changes"]]);
+
+                const [draft, ...more] = await drafts();
+                expect(more).toEqual([]);
+                const { applyRecoveryDraft } = await import("../journalRecovery");
+                expect(await applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+                const applied = { ...memo("Mine"), updatedAt: 2 };
+                expect(stored(fake).memos).toEqual({ plot: applied, cast: memo("Cast, theirs") });
+                expect(await drafts()).toEqual([]);
+            },
+            (fake) => saveElsewhere(fake, { memos: { plot: memo("Plot"), cast: memo("Cast") } }),
+        );
+    });
 
     it.each(["is held", "is lost", "never arrives"])(
         "saves every edit of a note when the first save %s while the person types on",

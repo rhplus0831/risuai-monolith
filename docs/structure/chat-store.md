@@ -79,9 +79,9 @@
   `textExpectation`. A stored row that differs conflicts the group, so the edit reaches
   [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting another writer or a switched
   candidate. `coalesce` folds two `setText` ops only when the second accepts the first's output.
-- A change of a chat's `name` or `note` carries `expect` (`HeldExpectation`): the `heldHash` of the value it replaced,
-  which `expectationOf` takes from the [journal before value](draft-recovery.md#chat-journal) when the op leaves the
-  queue. Another stored value conflicts the group in the same way.
+- A change of a chat's `name` or `note`, or of a memo, carries the `heldHash` of the value it replaced (`expect`,
+  `expectMemos`), which `expectationOf` takes from the [journal before value](draft-recovery.md#chat-journal) when the
+  op leaves the queue. Another stored value conflicts the group in the same way.
 - A stale acknowledgement keeps the old save base. `ackChatWork` records the newer result in `ackedRevisions`, so an
   idle read cannot replace the mirror with a copy that lacks that edit. A message edit answered as `missing` becomes a
   recovery draft via the conflict listener. See [conflict recovery](resource-sync.md#chat-and-order-conflicts) for
@@ -113,7 +113,8 @@
   (`oocAnswerRefusals`), and the losing tab rereads with a notice.
 - `MemoPanel.svelte` merges cards by id via `src/ts/chatMemos.ts`. The tab checks each entry and the server checks the
   [combined map](server-resources.md#chat-writes-and-checkpoints). Omitted memos disable writes (`missing` in
-  `ChatMemoWriteResult`) even with old cards visible. See `saveChatMemo` for recreation.
+  `ChatMemoWriteResult`) even with old cards visible. See `saveChatMemo` for recreation. A card another device changed
+  or removed first [refuses](#by-id-ops) a save.
 - The panel uses `chatMemoSourceLine` for the preview and speaker role. A missing source leaves the card intact.
 - Keep conditional `meta` ops separate. `setChatMemoPinned` sends `memoPins` for flags on surviving cards only.
   `SideChatList.svelte` passes `expectFolderId` to `setChatMeta` to clear only the folder seen before deletion.

@@ -1,5 +1,5 @@
 import { expectNoChatWork } from "./expectNoChatWork";
-import { expectedMetaEdit } from "./expectedMetaEdit";
+import { expectedHeld, expectedMetaEdit } from "./expectedMetaEdit";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_OOC_EXCHANGE_BYTES } from "../../../../shared/ooc.ts";
@@ -819,7 +819,12 @@ describe("mirror and queue", () => {
         chat.mergeChatMeta(ref, "memos", { local }, ["old"]);
         const { work } = commit();
         expect(work.groups[0].ops).toEqual([
-            { op: "meta", merge: { memos: { local } }, mergeUnset: { memos: ["old"] } },
+            {
+                op: "meta",
+                merge: { memos: { local } },
+                mergeUnset: { memos: ["old"] },
+                expectMemos: expectedHeld({ local: undefined, old }),
+            },
         ]);
         expect(server.chat("c", "k")!.data.memos).toEqual({ remote, local });
     });
