@@ -242,7 +242,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   Deleting them asks first and resolves the same rows again after the answer. An effect's question gives the number of
   effects inside its block, which stay in the trigger.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
-  `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed.
+  `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed. Saving an If without its
+  Else asks first when that Else holds effects.
 - `isRunTriggerTarget` requires nonblank names for `v2RunTrigger` Save and dispatch and for `/trigger` after pipe and
   CBS expansion. Names match exactly. Save requires nonblank indexes and accepts zero, variable names and CBS
   expressions.

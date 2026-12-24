@@ -2849,6 +2849,8 @@ export const languageEnglish = {
             ? `${inside === 1 ? "The 1 effect" : `The ${inside} effects`} inside it will stay and run without it.\n\n`
             : "") +
         "This cannot be undone.",
+    triggerElseRemoveConfirm: (count: number) =>
+        `Save without Else?\n\n${count === 1 ? "The 1 effect" : `The ${count} effects`} in it will be deleted.\n\nThis cannot be undone.`,
     triggerLegacyUnsupported:
         "This trigger list uses a legacy format that is no longer supported, and its legacy effects are ignored. Switching to V2 or Lua replaces this list.",
     codeMode: "Code",

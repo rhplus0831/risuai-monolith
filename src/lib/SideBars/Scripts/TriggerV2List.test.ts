@@ -94,15 +94,14 @@ function openMenu(row: HTMLElement) {
     flushSync();
 }
 
-function editFirstEffect() {
-    const row = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
-    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    flushSync();
+function openForm(row: HTMLElement) {
+    openMenu(row);
     const edit = [...document.querySelectorAll("button")]
         .filter((node) => node.textContent?.trim() === language.edit)
         .at(-1)!;
     click(edit);
 }
+const editFirstEffect = () => openForm(effectRows()[0]);
 
 async function uploadTriggers(rows: unknown[]) {
     let picker: HTMLInputElement;
@@ -760,6 +759,80 @@ it.each<[string, triggerscript["effect"], triggerscript["effect"]]>([
     expect(props.value[1].effect).toEqual(remaining);
 });
 
+describe("saving an If without its Else", () => {
+    const branch = (...body: triggerscript["effect"]): triggerscript["effect"] => [
+        ifRow,
+        note("then", 1),
+        closeRow(1),
+        elseRow(0),
+        ...body,
+        closeRow(1),
+        note("after"),
+    ];
+    const addElse = () =>
+        document.querySelector<HTMLInputElement>(`input[alt="${language.triggerInputLabels.addElse}"]`)!;
+    function untickAddElse() {
+        addElse().click();
+        flushSync();
+        expect(addElse().checked).toBe(false);
+    }
+    const save = () => click(button("Save")!);
+
+    it("asks before the effects in the Else go, and ticks Add Else again on no", async () => {
+        const effects = branch({ type: "v2Loop", indent: 1 }, note("else", 2), closeRow(2));
+        const props = openTriggerEditor(noteTrigger("Branch", ...effects));
+        editFirstEffect();
+        untickAddElse();
+        vi.mocked(alertConfirm).mockClear();
+        await settled(save);
+        expect.soft(props.value[1].effect).toEqual(effects);
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.triggerElseRemoveConfirm(2));
+        expect(addElse().checked).toBe(true);
+
+        untickAddElse();
+        await confirmed(save);
+        expect(props.value[1].effect).toEqual([ifRow, note("then", 1), closeRow(1), note("after")]);
+        expect(button("Branch")).toBeDefined();
+    });
+
+    it("keeps the Else and the edited form when another device changes the If before the answer", async () => {
+        const effects = branch(note("else", 1));
+        const props = openTriggerEditor(noteTrigger("Branch", ...effects));
+        editFirstEffect();
+        untickAddElse();
+        await confirmed(() => {
+            save();
+            props.value = structuredClone([noteTrigger("Header"), noteTrigger("Branch", ...effects)]);
+        });
+        expect(props.value[1].effect).toEqual(effects);
+        expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: { addElse: false } }]);
+    });
+
+    it("saves nothing when the form of another If was opened before the answer", async () => {
+        const effects = [...branch(note("first", 1)), ...branch(note("second", 1))];
+        const props = openTriggerEditor(noteTrigger("Branch", ...effects));
+        editFirstEffect();
+        untickAddElse();
+        await confirmed(() => {
+            save();
+            click(document.querySelector<HTMLButtonElement>("button:has(.lucide-arrow-left)")!);
+            openForm(effectRows()[7]);
+            untickAddElse();
+        });
+        expect(props.value[1].effect).toEqual(effects);
+    });
+
+    it("drops an empty Else without a question", () => {
+        const props = openTriggerEditor(noteTrigger("Branch", ...branch()));
+        editFirstEffect();
+        untickAddElse();
+        vi.mocked(alertConfirm).mockClear();
+        save();
+        expect(alertConfirm).not.toHaveBeenCalled();
+        expect(props.value[1].effect).toEqual([ifRow, note("then", 1), closeRow(1), note("after")]);
+    });
+});
+
 const namesOf = (triggers: triggerscript[]) => triggers.slice(1).map((trigger) => trigger?.comment);
 const valuesOf = (trigger: triggerscript) => trigger.effect.map((effect) => (effect as { value: string }).value);
 /** The list as another device's change delivers it: the same rows as new objects. */
@@ -888,15 +961,6 @@ describe("the question before deleting", () => {
     };
     const pressDelete = () => press(document.body, "Delete");
     const clickFormDelete = () => click(button("Delete")!);
-    function openForm(row: HTMLElement) {
-        openMenu(row);
-        click(
-            [...document.querySelectorAll("button")]
-                .filter((node) => node.textContent?.trim() === language.edit)
-                .at(-1)!,
-        );
-    }
-
     const branch: triggerscript["effect"] = [
         ifRow,
         note("then", 1),

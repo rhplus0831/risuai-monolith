@@ -347,7 +347,7 @@
         return effects[index]?.type === "v2Else" ? index + 1 : index;
     }
 
-    function saveEffectEdit() {
+    async function saveEffectEdit(elseConfirmed = false) {
         if (missingRunTarget || missingIndex) return;
         const resolved = resolveEffectTarget();
         if (!resolved) {
@@ -371,8 +371,18 @@
                 const close = replacement.findIndex(
                     (entry, at) => at > 0 && entry?.type === "v2EndIndent" && entry.indent === edited.indent + 1,
                 );
-                if (!addElse) replacement = replacement.slice(0, close + 1);
-                else if (close === replacement.length - 1)
+                if (!addElse) {
+                    const lost = countEffects(replacement.slice(close + 1));
+                    if (lost > 0 && !elseConfirmed) {
+                        const confirmed = await alertConfirm(language.triggerElseRemoveConfirm(lost));
+                        if (effectEditTarget !== target) return;
+                        // The list can have changed meanwhile, so a yes goes through every check again.
+                        if (confirmed) return saveEffectEdit(true);
+                        addElse = true;
+                        return;
+                    }
+                    replacement = replacement.slice(0, close + 1);
+                } else if (close === replacement.length - 1)
                     replacement.push(
                         { type: "v2Else", indent: edited.indent },
                         { type: "v2EndIndent", indent: edited.indent + 1 },
@@ -4280,8 +4290,10 @@
                             <span>{language.noConfig}</span>
                         {/if}
 
-                        <Button className="mt-4" disabled={missingRunTarget || missingIndex} onclick={saveEffectEdit}
-                            >Save</Button
+                        <Button
+                            className="mt-4"
+                            disabled={missingRunTarget || missingIndex}
+                            onclick={() => saveEffectEdit()}>Save</Button
                         >
 
                         {#if menuMode === 3}
