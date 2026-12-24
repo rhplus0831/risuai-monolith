@@ -21,6 +21,7 @@ function pinnedMemory() {
             firstMessage: "Greeting v2",
             structuredMemoryLanguage: "Korean",
             structuredMemoryInstructions: "Track the brass key.",
+            versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
         },
     });
     const kind = t.kinds.get("characterVersions")!;
@@ -36,10 +37,6 @@ function pinnedMemory() {
         },
         null,
     );
-    t.updateOwner((owner) => ({
-        ...owner,
-        versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
-    }));
     t.write("k1", [{ op: "meta", set: { characterVersionId: "v1" } }]);
     return { ...t, versionKind: kind };
 }

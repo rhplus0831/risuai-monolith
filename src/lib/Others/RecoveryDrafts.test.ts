@@ -1,5 +1,10 @@
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+    CharacterVersionMergeAnswer,
+    CharacterVersionMergeRequest,
+    CharacterVersionMeta,
+} from "../../../shared/characterVersions.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { textHash } from "../../../shared/textHash.ts";
@@ -230,6 +235,44 @@ async function trashCharacterOnServer() {
     return h.sync.captureCharacterTrash("c");
 }
 
+/** Another device merges a card into "c" and keeps the existing chats on the card it had. */
+function mergeCardElsewhere(chaId: string): CharacterVersionMeta {
+    const store = h.fake.store as typeof h.fake.store & {
+        mergeCharacterVersion(
+            request: CharacterVersionMergeRequest,
+            epoch: string,
+            held: (characterId: string) => boolean,
+        ): CharacterVersionMergeAnswer;
+    };
+    h.fake.set("characters", chaId, { chaId, name: `Card ${chaId}` });
+    const { version } = store.mergeCharacterVersion(
+        {
+            targetChaId: "c",
+            sourceChaId: chaId,
+            targetRevision: h.fake.record("characters", "c")!.revision,
+            sourceRevision: h.fake.record("characters", chaId)!.revision,
+            snapshotLabel: `Before ${chaId}`,
+            existingChatsMode: "pinPrevious",
+        },
+        epoch(),
+        () => false,
+    );
+    expect(version).toBeDefined();
+    return version;
+}
+
+/** This tab hears of another device's write and takes the record over. */
+async function receive(kind: string, id = "main") {
+    h.sync.noteRemoteChanges({
+        resources: [{ kind, id, revision: h.fake.record(kind, id)!.revision }],
+        chats: [],
+        chatOrders: [],
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(h.sync.heldRecordSnapshot(kind, id)!.revision).toBe(h.fake.record(kind, id)!.revision);
+}
+
 beforeAll(() =>
     warmMutationGraph(async () => {
         await import("src/ts/storage/journalRecovery");
@@ -356,6 +399,38 @@ describe("recovery drafts", () => {
             expect(drafts.recoveryDrafts.entries).toEqual([]);
         },
     );
+
+    it("keeps a version made elsewhere when an older draft of the whole character is applied", async () => {
+        const first = mergeCardElsewhere("d");
+        await receive("characters", "c");
+        const edited = h.fake.record("characters", "c")!;
+        // As an older build stored it: the whole card, with the version list of its time.
+        const entry = await put({
+            epoch: epoch(),
+            scope: "record",
+            target: "characters\0c",
+            layers: {
+                latest: {
+                    op: "update",
+                    baseRevision: edited.revision,
+                    text: JSON.stringify({ ...edited.data, desc: "durable edit" }),
+                },
+            },
+        });
+        const second = mergeCardElsewhere("e");
+        await receive("characters", "c");
+
+        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [] });
+        expect(h.fake.record("characters", "c")!.data).toMatchObject({
+            desc: "durable edit",
+            versions: [first, second],
+        });
+        expect(plain(h.characterStore.findCharacter("c"))).toMatchObject({
+            desc: "durable edit",
+            versions: [first, second],
+        });
+        expect(await journal.listDrafts()).toEqual([]);
+    });
 
     it("refuses Apply for a group chat draft and keeps it available to export or discard", async () => {
         const entry = await put(chatInput([{ op: "setText", id: "a", text: "Archived edit" }]));

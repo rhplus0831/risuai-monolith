@@ -54,6 +54,7 @@ import {
     trig,
     v,
 } from "./promptRunnerHarness.ts";
+import { setCharacterVersions } from "./testSupport.ts";
 
 // The Claude cache warmer behind whole requests: what a person takes back is not sent again on its own, neither with the
 // registered request nor with one that was under way, while ordinary use of the chat keeps the renewals going.
@@ -443,8 +444,9 @@ describe("the registered request in ordinary use of the chat", () => {
 
     it("is sent again after the current card changed while the chat stays with an earlier version", async () => {
         const world = await setUp();
-        const { revision, data } = await readRecord("characters", world.chaId);
+        const { data } = await readRecord("characters", world.chaId);
         const version = { id: `${world.chaId}-v1`, label: "v1", createdAt: 1 };
+        setCharacterVersions(server.savePath, world.chaId, [{ ...version, characterVersion: "1" }]);
         const saved = await batch({
             ops: [
                 {
@@ -452,12 +454,6 @@ describe("the registered request in ordinary use of the chat", () => {
                     id: version.id,
                     baseRevision: null,
                     data: { ...version, characterId: world.chaId, card: extractCardSnapshot(data) },
-                },
-                {
-                    kind: "characters",
-                    id: world.chaId,
-                    baseRevision: revision,
-                    data: { ...data, versions: [{ ...version, characterVersion: "1" }] },
                 },
             ],
         });

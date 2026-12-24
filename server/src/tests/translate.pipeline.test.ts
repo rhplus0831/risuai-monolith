@@ -64,6 +64,7 @@ describe("createTranslationRunner over a fake request layer", () => {
                 versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
             },
             head.revision,
+            { versionChange: true },
         );
         chatBatch([{ op: "meta", set: { characterVersionId: "v1" } }]);
         expect(await runner.translate(req("m0"))).toMatchObject({ ok: true, outcome: "applied" });

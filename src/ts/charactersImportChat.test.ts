@@ -121,9 +121,10 @@ function memoImportFile(format: (typeof memoImportFormats)[number], chat: unknow
 
 /**
  * Boots the harness with Alpha (one chat `a1`, a folder `f1`) selected and Beta (chats `b1`, `b2`, the
- * second one selected), and loads `characters.ts` on that graph.
+ * second one selected), and loads `characters.ts` on that graph. `alphaFields` goes into Alpha's
+ * creation: its version list, say, which an ordinary edit does not change.
  */
-async function boot() {
+async function boot(alphaFields: Record<string, unknown> = {}) {
     vi.resetModules();
     const booted = await bootMutations((fake) => {
         server.current = fake;
@@ -135,6 +136,7 @@ async function boot() {
         name: "Alpha",
         chatFolders: [folder("f1", "Alpha folder")],
         chats: [{ id: "a1", name: "A1", message: [], note: "", localLore: [] }],
+        ...alphaFields,
     });
     const beta = characterStore.addCharacter({
         type: "character",
@@ -1541,11 +1543,7 @@ it("explains in Korean that an HTML export omits Structured Memory records", asy
 
 describe("version-pinned chat files", () => {
     it("keeps only version pins listed by the import target, in both the tab and saved chat", async () => {
-        const b = await boot();
-        b.characterStore.updateCharacter(b.alpha, {
-            versions: [{ id: "listed", label: "v1", characterVersion: "1", createdAt: 1 }],
-        });
-        await b.sync.flushResources();
+        const b = await boot({ versions: [{ id: "listed", label: "v1", characterVersion: "1", createdAt: 1 }] });
         const result = b.characters.importChatEnvelope(b.alpha, {
             type: "risuAllChats",
             ver: 2,
@@ -1578,13 +1576,9 @@ describe("version-pinned chat files", () => {
     ])(
         "exports %s with the snapshot's greeting and speaker name, and refuses a gone snapshot",
         async (_format, mode) => {
-            const b = await boot();
+            const b = await boot({ versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }] });
             const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
-            b.characterStore.updateCharacter(b.alpha, {
-                name: "Head name",
-                firstMessage: "Head greeting",
-                versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
-            });
+            b.characterStore.updateCharacter(b.alpha, { name: "Head name", firstMessage: "Head greeting" });
             b.fake.set("characterVersions", "v1", {
                 id: "v1",
                 characterId: b.alpha,

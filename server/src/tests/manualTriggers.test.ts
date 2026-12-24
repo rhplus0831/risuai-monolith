@@ -9,7 +9,7 @@ import type { Chat } from "../../../shared/database.ts";
 import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import * as localModels from "../prompt/transformers.ts";
 import { followCommandSocket, type CommandResponders } from "./commandSocket.ts";
-import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
+import { allowListenerOrigin, createSigner, createTestServer, json, setCharacterVersions } from "./testSupport.ts";
 import { observeTriggerWait } from "./triggerWait.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 
@@ -376,8 +376,11 @@ describe("a manual trigger job", () => {
                           ef("v2SetAuthorNote", v("Allowed note")),
                       ];
             const chaId = await seedCharacter({ triggers: [trig("guarded", effect)] });
-            const head = await readCharacter(chaId);
             const versionId = `${chaId}-v1`;
+            setCharacterVersions(server.savePath, chaId, [
+                { id: versionId, label: "v1", characterVersion: "1", createdAt: 1 },
+            ]);
+            const head = await readCharacter(chaId);
             const saved = await api("/api/resources/batch", {
                 method: "POST",
                 body: JSON.stringify({
@@ -403,7 +406,6 @@ describe("a manual trigger job", () => {
                                 name: "Head name",
                                 desc: "Head description",
                                 firstMessage: "Head greeting",
-                                versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }],
                             },
                         },
                     ],

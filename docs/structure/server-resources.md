@@ -251,6 +251,8 @@ rechecks epoch, revision, mark, cutoff and `chatHeld`. Skips retry next run.
   changed chat one revision and publishing its summary.
 - `deleteCharacterVersion` refuses an unlisted id (`characterVersionGone`) or a pin (`versionInUse`, `chatCount`
   includes trash). Jobs do not block it. It unlists the snapshot and deletes only an owned record.
+- Only these two change the `versions` of a stored character (`versionChange` on `put`). Every other write of it keeps
+  the stored list, an older copy's included (`ownCharacterVersions`, `preparePatch`). A create keeps its own.
 - Live `characterVersions` PUTs, batch replacements and field patches require a stored owner, including one trashed or
   created in the batch. `server/src/data/normalize/characterVersions.ts` checks card keys without filling defaults. See
   [effective character](server-generation.md#effective-character) and [tab sync](resource-sync.md#character-versions).

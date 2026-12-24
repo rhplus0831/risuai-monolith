@@ -8,7 +8,12 @@ import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { GenerationRunner } from "../jobs/generationJobs.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
 import { readAll, sse as providerSse } from "./llmRequestsHarness.ts";
-import { createResourceTestClient, type ResourceTestClient, type TestServerOptions } from "./testSupport.ts";
+import {
+    createResourceTestClient,
+    type ResourceTestClient,
+    setCharacterVersions,
+    type TestServerOptions,
+} from "./testSupport.ts";
 
 vi.mock("../prompt/tokenizers/workerHost.ts", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../prompt/tokenizers/workerHost.ts")>()),
@@ -154,6 +159,7 @@ it("answers OOC with the pinned greeting and refuses a missing snapshot", async 
     });
     onTestFinished(() => upstream.mockRestore());
     const { client, post } = await setup(log(), undefined, { useStreaming: false });
+    setCharacterVersions(client.savePath, "owner", [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }]);
     const head = (await (await client.get("characters", "owner")).json()) as { data: character; revision: string };
     const readChat = async () =>
         (
@@ -176,7 +182,6 @@ it("answers OOC with the pinned greeting and refuses a missing snapshot", async 
                     ...head.data,
                     name: "Name v2",
                     firstMessage: "Greeting v2",
-                    versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
                 },
             })
         ).status,

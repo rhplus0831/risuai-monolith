@@ -225,8 +225,9 @@ deferred hydrations replay on release.
 - On success `adoptCharacterTrashRecord` takes the server mark, merges later edits or captures conflict drafts and
   [repairs order](persistence.md#character-order-repair). A 409 shows `characterGenerating` for `generating` or the
   changed notice otherwise. Failure triggers `refreshCharacterTrash`, retried through `characterTrashReadbacks`.
-- `canonicalCharacter` restores the held mark on ordinary writes. Creates with valid `trashTime` need readback for
-  server stamps. Batch deletion of a trashed character gets `reason: "useCharacterTrash"` and readback with notice.
+- `canonicalCharacter` restores the held mark and `versions` on ordinary writes. Creates with valid `trashTime` need
+  readback for server stamps. Batch deletion of a trashed character gets `reason: "useCharacterTrash"` and readback with
+  notice.
 
 ### Character versions
 

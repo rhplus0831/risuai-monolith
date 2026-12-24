@@ -6,8 +6,10 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createServerContext, type RouteLimits } from "../app.ts";
+import type { CharacterVersionMeta } from "../../../shared/characterVersions.ts";
 import type { ChatTrashAnswer } from "../../../shared/chats.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "../data/kinds.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
 import { inProcessRestoreRunner, type RestoreRunner } from "../data/restore/validateRunner.ts";
 import type { UpstreamImportRunner } from "../data/upstream/importRunner.ts";
 import type { MemoryTaskService } from "../../../shared/jobs.ts";
@@ -236,6 +238,23 @@ export async function createResourceTestClient(
     };
     await client.readEpoch();
     return client;
+}
+
+/**
+ * Sets the version list of a stored character through a store of its own on the server's file, since no
+ * resource route edits it. Returns the character's new revision.
+ */
+export function setCharacterVersions(savePath: string, characterId: string, versions: CharacterVersionMeta[]): string {
+    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const store = createResourceStore({ file: path.join(savePath, "data", "resources.sqlite"), kinds });
+    try {
+        const kind = kinds.get("characters")!;
+        const { data, revision } = store.get(kind, characterId)!;
+        return store.put(kind, characterId, { ...(data as object), versions }, revision, { versionChange: true })
+            .revision;
+    } finally {
+        store.close();
+    }
 }
 
 /** Builds a local backup archive (`u32le nameLength, name, u32le dataLength, bytes` records). */

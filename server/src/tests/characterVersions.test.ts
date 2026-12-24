@@ -518,6 +518,41 @@ describe("character version lifecycle routes", () => {
         expect(chat(after, "pinned").data!.loreOverrides).toEqual(overrides);
     });
 
+    it.each(["put", "batch put", "batch patch"] as const)(
+        "keeps the stored version list through a %s of an older copy that still saves its other fields",
+        async (mode) => {
+            const f = await setup();
+            const older = data(await readAll(f.client), "a").versions;
+            const { version } = await body<CharacterVersionMergeAnswer>(
+                await f.client.json("/api/character-versions/merge", f.merge),
+            );
+            const lists = [older, [], undefined, [oldEntry, version, { ...oldEntry, id: "never-listed" }]];
+            for (const id of ["a", "b"]) {
+                for (const [index, versions] of lists.entries()) {
+                    const read = await readAll(f.client);
+                    const before = data(read, id);
+                    const edit = { notes: `Edit ${index}`, versions };
+                    const patch = {
+                        set: { notes: edit.notes, ...(versions ? { versions } : {}) },
+                        ...(versions ? {} : { remove: ["versions"] }),
+                    };
+                    const op = {
+                        baseRevision: record(read, id).revision,
+                        ...(mode === "batch patch" ? { patch } : { data: { ...before, ...edit } }),
+                    };
+                    await body(
+                        mode === "put"
+                            ? await f.client.put("characters", id, op)
+                            : await f.client.batch([{ kind: "characters", id, ...op }]),
+                    );
+                    const saved = data(await readAll(f.client), id);
+                    expect(saved).toEqual({ ...before, notes: edit.notes });
+                    expect(saved.versions).toEqual(id === "a" ? [oldEntry, version] : undefined);
+                }
+            }
+        },
+    );
+
     it("records the edited version in the snapshot list without changing the snapshot's card", async () => {
         const f = await setup({ additionalData: { character_version: "Edited" } });
         const answer = await body<CharacterVersionMergeAnswer>(

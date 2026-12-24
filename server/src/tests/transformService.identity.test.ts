@@ -108,6 +108,7 @@ describe("display result identities", () => {
                 versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
             },
             owner.revision,
+            { versionChange: true },
         );
         const request: TransformRequest = {
             clientId: "tab",

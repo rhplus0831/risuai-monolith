@@ -315,7 +315,10 @@ describe("metadata job scope", () => {
         const h = setup();
         const ids = { ...h.context, selectedPersonaId: h.context.personaId, selectedCharacterId: "c", speakerId: "c" };
         const version = { id: "v", label: "First", createdAt: 1 };
-        h.patchCharacter("c", { versions: [{ ...version, characterVersion: "1" }] });
+        const characters = h.kinds.get("characters")!;
+        const owner = h.store.get(characters, "c")!;
+        const versions = [{ ...version, characterVersion: "1" }];
+        h.store.put(characters, "c", { ...(owner.data as object), versions }, owner.revision, { versionChange: true });
         h.write([{ op: "meta", set: { characterVersionId: "v" } }]);
         const load = () => loadRequestDb(h.store, h.kinds, ids, { chat: { chaId: "c", chatId: "k" } });
         expect(load).toThrow(RequestTargetGoneError);

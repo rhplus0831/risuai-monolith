@@ -2565,10 +2565,10 @@ function canonicalChanges(own: Record<string, unknown>): (readonly [string, unkn
         .map((field) => [field, canonical[field]] as const);
 }
 
-/** The trash mark from the acknowledged text, including whole-record projections without spans. */
-function projectedTrashTime(text: string, parts?: RecordParts | null): unknown {
-    if (parts?.type !== "fields") return JSON.parse(text).trashTime;
-    const span = parts.fields.find(([field]) => field === "trashTime");
+/** A field of the acknowledged text, including whole-record projections without spans. */
+function projectedField(name: "trashTime" | "versions", text: string, parts?: RecordParts | null): unknown {
+    if (parts?.type !== "fields") return JSON.parse(text)[name];
+    const span = parts.fields.find(([field]) => field === name);
     return span ? JSON.parse(parts.source.slice(span[1], span[2])) : undefined;
 }
 
@@ -2581,7 +2581,8 @@ function projectedTrashTime(text: string, parts?: RecordParts | null): unknown {
  * is (the server refuses it, and the record is quarantined as any refused write). The helper runs on
  * `canonicalShape` of the field parts; on the parse of the whole text when there are none, or when it
  * changed a field `canonicalShape` left unread (a by-value read missing from `CHARACTER_SHAPE_FIELDS`;
- * one that only picks another field's default is not caught here).
+ * one that only picks another field's default is not caught here). The trash mark and the version list
+ * of the held text come back too: the server keeps its own, whatever an ordinary write says.
  */
 function canonicalCharacter(id: string, projection: Projection): Projection {
     let changes: (readonly [string, unknown])[];
@@ -2600,10 +2601,14 @@ function canonicalCharacter(id: string, projection: Projection): Projection {
     }
     const held = persisted.get(characterKey(id));
     if (held) {
-        const mark = projectedTrashTime(held.text, baseParts(RESOURCE_KIND.characters, held));
-        const local = findMirrorCharacter(id)?.trashTime;
+        const parts = baseParts(RESOURCE_KIND.characters, held);
+        const mark = projectedField("trashTime", held.text, parts);
+        const local = findMirrorCharacter(id) as character | undefined;
         const canonical = mark === 0 || isValidCharacterTrashTime(mark) ? mark : undefined;
-        if (local !== canonical) changes.push(["trashTime", canonical ?? REMOVE_FIELD]);
+        if (local?.trashTime !== canonical) changes.push(["trashTime", canonical ?? REMOVE_FIELD]);
+        const versions = projectedField("versions", held.text, parts);
+        if (!isEqual(local?.versions, versions))
+            changes.push(["versions", versions === undefined ? REMOVE_FIELD : versions]);
     } else {
         const mark = findMirrorCharacter(id)?.trashTime;
         if (mark !== undefined && mark !== 0 && !isValidCharacterTrashTime(mark))
@@ -3721,7 +3726,7 @@ async function cycle(onHide: boolean) {
                         op.kind === RESOURCE_KIND.characters &&
                         op.baseRevision === null &&
                         op.text !== null &&
-                        isValidCharacterTrashTime(projectedTrashTime(op.text, op.parts))
+                        isValidCharacterTrashTime(projectedField("trashTime", op.text, op.parts))
                     ) {
                         characterTrashReadbacks.add(op.id);
                     }
@@ -4769,7 +4774,7 @@ function isRestampedTrashCreate(op: PendingOp, data: unknown): boolean {
     ) {
         return false;
     }
-    const mark = projectedTrashTime(op.text, op.parts);
+    const mark = projectedField("trashTime", op.text, op.parts);
     if (!isValidCharacterTrashTime(mark) || mark === data.trashTime) {
         return false;
     }

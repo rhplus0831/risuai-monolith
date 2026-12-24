@@ -13,7 +13,7 @@ import type { triggerscript } from "../../../shared/triggers.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { loadJobScope, scopeHistoryChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
-import { waitFor } from "./testSupport.ts";
+import { setCharacterVersions, waitFor } from "./testSupport.ts";
 import {
     REPO_ROOT,
     SLOW,
@@ -77,8 +77,9 @@ it("assembles the pinned v1 prompt, lore, triggers and greeting after a v2 head 
         triggerscript: [trig("start", [ef("v2Impersonate", { role: "user", ...v(`Trigger ${version}`) })])],
     });
     const chaId = await seedCharacter({ name: "Initial", extra: card("v1") });
-    const head = (await api(`/api/resources/characters/${chaId}`)).body;
     const versionId = `${chaId}-v1`;
+    setCharacterVersions(server.savePath, chaId, [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }]);
+    const head = (await api(`/api/resources/characters/${chaId}`)).body;
     const saved = await batch({
         ops: [
             {
@@ -100,7 +101,6 @@ it("assembles the pinned v1 prompt, lore, triggers and greeting after a v2 head 
                 data: {
                     ...head.data,
                     ...card("v2"),
-                    versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }],
                 },
             },
         ],

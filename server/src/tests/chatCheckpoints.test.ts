@@ -1183,7 +1183,9 @@ it("restores a captured version pin by owner-list membership, including a listed
     const versionKind = kinds.get("characterVersions")!;
     const version = { id: "v1", label: "Original", characterVersion: "1", createdAt: 1 };
     const owner = store.get(characters, "c")!;
-    store.put(characters, "c", { ...(owner.data as Record<string, unknown>), versions: [version] }, owner.revision);
+    store.put(characters, "c", { ...(owner.data as Record<string, unknown>), versions: [version] }, owner.revision, {
+        versionChange: true,
+    });
     store.put(versionKind, "v1", { id: "v1", characterId: "c", label: "Original", createdAt: 1, card: {} }, null);
     const unpinned = save(store, "Following head");
     edit(store, [{ op: "meta", set: { characterVersionId: "v1" } }]);
@@ -1200,7 +1202,9 @@ it("restores a captured version pin by owner-list membership, including a listed
     // A snapshot record still exists, but the owner no longer lists it: the pin must be cleared.
     store.put(versionKind, "v1", { id: "v1", characterId: "c", label: "Original", createdAt: 1, card: {} }, null);
     const current = store.get(characters, "c")!;
-    store.put(characters, "c", { ...(current.data as Record<string, unknown>), versions: [] }, current.revision);
+    store.put(characters, "c", { ...(current.data as Record<string, unknown>), versions: [] }, current.revision, {
+        versionChange: true,
+    });
     edit(store, [{ op: "meta", set: { characterVersionId: "another-version" } }]);
     expect(loadCheckpoint(store, pinned.id).status).toBe(200);
     expect(read()).not.toHaveProperty("characterVersionId");
@@ -1210,7 +1214,9 @@ it("checks saved overrides against the current card after the captured pin leave
     const { store, db } = fileStore();
     seed(store);
     const version = { id: "v1", label: "Original", characterVersion: "1", createdAt: 1 };
-    store.put(characters, "c", { chaId: "c", versions: [version] }, store.revisionOf(characters, "c"));
+    store.put(characters, "c", { chaId: "c", versions: [version] }, store.revisionOf(characters, "c"), {
+        versionChange: true,
+    });
     store.put(
         kinds.get("characterVersions")!,
         "v1",
@@ -1224,7 +1230,9 @@ it("checks saved overrides against the current card after the captured pin leave
     edit(store, [{ op: "meta", set: { characterVersionId: "v1", loreOverrides: captured.loreOverrides } }]);
     const saved = save(store);
     edit(store, [{ op: "meta", unset: ["characterVersionId", "loreOverrides"] }]);
-    store.put(characters, "c", { chaId: "c", versions: [] }, store.revisionOf(characters, "c"));
+    store.put(characters, "c", { chaId: "c", versions: [] }, store.revisionOf(characters, "c"), {
+        versionChange: true,
+    });
     expect(loadCheckpoint(store, saved.id)).toMatchObject({
         status: 409,
         body: { error: "chatLoreOverrideOrphaned", entries: [{ id: "owner-gate", name: "Owner gate" }] },

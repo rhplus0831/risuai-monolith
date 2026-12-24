@@ -256,10 +256,11 @@ head. `characterVersions.svelte.ts` combines the two as on the [server](server-g
   snapshots; `ClientCharacter`/`ClientGroup` in `characterStore.svelte.ts` omit them, so records hold no chats. A group
   has `type: 'group'` and member ids in `characters`, and stays an
   [archived record](characters-modules.md#archived-groups).
-- The server owns `character.trashTime`. `ownCharacterTrashTime` in `server/src/data/resourceStore.ts` keeps the stored
-  mark on every ordinary write, and `canonicalCharacter` in `src/ts/storage/resourceSync.svelte.ts` resets a local
-  change to the held mark. Trash, restore, permanent delete and the purge are their own
-  [requests](resource-sync.md#character-trash) and [server routes](server-resources.md#character-trash-store-side).
+- The server owns `character.trashTime` and the `versions` of a stored character. `ownCharacterTrashTime` and
+  `ownCharacterVersions` in `server/src/data/resourceStore.ts` keep the stored mark and list on every ordinary write,
+  and `canonicalCharacter` in `src/ts/storage/resourceSync.svelte.ts` resets a local change to the held ones. Trash,
+  restore, permanent delete and the purge are their own [requests](resource-sync.md#character-trash) and
+  [server routes](server-resources.md#character-trash-store-side). [Version changes](#character-versions) are too.
 
 ### Device caches
 

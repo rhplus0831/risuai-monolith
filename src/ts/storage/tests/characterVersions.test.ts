@@ -57,6 +57,21 @@ const snapshot = (id = "v1", name = "Archive") => ({
     },
 });
 
+/** Lists versions of `c` as a version change does on the server, and lets the tab take the record over. */
+async function listVersions({ fake, sync }: Awaited<ReturnType<typeof bootMutations>>, ids: string[]) {
+    const { data, revision } = fake.record("characters", "c")!;
+    const listed = fake.store.put(fake.kind("characters"), "c", { ...data, versions: ids.map(meta) }, revision, {
+        versionChange: true,
+    });
+    sync.noteRemoteChanges({
+        resources: [{ kind: "characters", id: "c", revision: listed.revision }],
+        chats: [],
+        chatOrders: [],
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sync.heldRecordRevision("characters", "c")).toBe(listed.revision);
+}
+
 async function boot() {
     vi.resetModules();
     const b = await bootMutations((fake) => {
@@ -76,7 +91,6 @@ async function boot() {
         globalLore: [],
         translatorNote: "Only on head",
         defaultVariables: "mood=angry",
-        versions: [meta("v1"), meta("v2")],
         ttsMode: "webspeech",
         ttsSpeech: "head-voice",
         vits: { id: "head-model", name: "Head model" },
@@ -87,6 +101,7 @@ async function boot() {
         chatFolders: [{ id: "folder", name: "Private", color: "", folded: false }],
     });
     await b.sync.flushResources();
+    await listVersions(b, ["v1", "v2"]);
     b.fake.requests.length = 0;
     b.sync.setRemoteResourceOwner("characterVersions", {
         apply: versions.noteRemoteCharacterVersion,
@@ -304,7 +319,7 @@ describe("the chat's effective character", () => {
         const b = await boot();
         const ids = ["v1", "v2", "v3", "v4", "v5"];
         for (const id of ids.slice(2)) b.fake.set("characterVersions", id, snapshot(id, `Archive ${id}`));
-        b.characterStore.updateCharacter("c", { versions: ids.map(meta) });
+        await listVersions(b, ids);
         b.pin("v1");
         let held = holdNextRead(b);
         const pending = b.versions.resolveEffectiveCharacter(refK);

@@ -31,6 +31,7 @@ import {
     seedCharacter,
     single,
 } from "../promptRunnerHarness.ts";
+import { setCharacterVersions } from "../testSupport.ts";
 import {
     abandonJobs,
     asOoc,
@@ -430,15 +431,10 @@ class Run {
                     baseRevision: null,
                     data: { id, characterId: this.characterId, label: "B", createdAt: 1, card },
                 },
-                {
-                    kind: "characters",
-                    id: this.characterId,
-                    baseRevision: stored.revision,
-                    data: { ...stored.data, versions: [meta] },
-                },
             ],
         });
         if (res.status !== 200) throw fail("the second character version", res);
+        setCharacterVersions(harness.server.savePath, this.characterId, [meta]);
         this.version = { at: "A", id };
     }
 

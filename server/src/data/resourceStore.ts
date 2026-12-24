@@ -495,7 +495,7 @@ type PatchedParts = { base: PatchBase; entryFields: Set<string> };
 
 /** A batch op after the checks that need no stored row; a `patch` op is applied inside the transaction. */
 type PreparedOperation =
-    | { operation: ResourceBatchOperation; mode: "write"; text: string; trashTime?: unknown }
+    | { operation: ResourceBatchOperation; mode: "write"; text: string; trashTime?: unknown; versions?: unknown }
     | { operation: ResourceBatchOperation; mode: "delete" }
     | { operation: ResourceBatchOperation; mode: "patch"; patch: PreparedPatch; index: number };
 
@@ -1219,6 +1219,11 @@ export function createResourceStore(options: {
     const selectCharacterMark = db.prepare(
         `SELECT CASE WHEN ${possibleTrashTime} AND json_type(data, '$.trashTime') IN ('integer', 'real')
             THEN CAST(json_extract(data, '$.trashTime') AS REAL) END AS mark
+            FROM resources WHERE kind = ? AND id = ?`,
+    );
+    // The stored version list, null when the record has none. Records are large: look for the key first.
+    const selectCharacterVersionList = db.prepare(
+        String.raw`SELECT CASE WHEN instr(data, '"versions"') OR instr(data, '\u00') THEN data -> '$.versions' END AS versions
             FROM resources WHERE kind = ? AND id = ?`,
     );
     // A character's name and eligibility fields for message search, without parsing the record in JavaScript.
@@ -1952,10 +1957,23 @@ export function createResourceStore(options: {
         return mark === 0 ? 0 : undefined; // Legacy active sentinel, never a retention mark.
     }
 
-    function withCharacterMark(input: Record<string, unknown>, mark: number | undefined) {
+    /**
+     * Called inside the write transaction: only a version change edits the stored list. A tab, a recovered
+     * draft or a plugin can hand back a copy from before one, and its chats would lose their version.
+     */
+    function ownCharacterVersions(id: string, incoming: unknown): unknown {
+        const row = selectCharacterVersionList.get(RESOURCE_KIND.characters, id) as
+            { versions: string | null } | undefined;
+        if (!row) return incoming;
+        return row.versions === null ? undefined : JSON.parse(row.versions);
+    }
+
+    function withServerFields(input: Record<string, unknown>, fields: { trashTime: unknown; versions: unknown }) {
         const data = { ...input };
-        if (mark === undefined) delete data.trashTime;
-        else data.trashTime = mark;
+        for (const [field, value] of Object.entries(fields)) {
+            if (value === undefined) delete data[field];
+            else data[field] = value;
+        }
         return data;
     }
 
@@ -2427,9 +2445,9 @@ export function createResourceStore(options: {
                     return { operation, mode: "delete" };
                 }
                 const { text, stored } = serialize(normalizeWriteInput(kind, operation.data, id));
-                // Keep just the mark alongside the validated text, even when absent.
+                // Keep just the server's own fields alongside the validated text, even when absent.
                 return isCharacterKind(kind) && isPlainObject(stored)
-                    ? { operation, mode: "write", text, trashTime: stored.trashTime }
+                    ? { operation, mode: "write", text, trashTime: stored.trashTime, versions: stored.versions }
                     : { operation, mode: "write", text };
             } catch (error) {
                 if (error instanceof ResourceValidationError) {
@@ -2634,9 +2652,13 @@ export function createResourceStore(options: {
                           }
                           let text = entry.text;
                           if ("trashTime" in entry) {
-                              const mark = ownCharacterTrashTime(id, entry.trashTime);
-                              if (mark !== entry.trashTime)
-                                  text = serialize(withCharacterMark(JSON.parse(text), mark)).text;
+                              const trashTime = ownCharacterTrashTime(id, entry.trashTime);
+                              const versions = ownCharacterVersions(id, entry.versions);
+                              if (
+                                  trashTime !== entry.trashTime ||
+                                  JSON.stringify(versions) !== JSON.stringify(entry.versions)
+                              )
+                                  text = serialize(withServerFields(JSON.parse(text), { trashTime, versions })).text;
                           }
                           if (base === null) {
                               const result = insert.run(kind.name, id, kind.schemaVersion, text);
@@ -2983,6 +3005,7 @@ export function createResourceStore(options: {
                 versions: [...listedVersions(head), version],
             },
             head.revision,
+            { versionChange: true },
         );
         for (const summary of chatTables.writeCardChats(characterId, writes)) {
             recordChat({
@@ -3971,9 +3994,16 @@ export function createResourceStore(options: {
          * Normalizes `input` with the kind's normalizer and stores it. `baseRevision` null creates the
          * record and conflicts if it exists; a token updates it and conflicts unless it is current.
          * Returns the new token and the data as stored. Creating a character also creates its empty
-         * chat order, in the same transaction.
+         * chat order, in the same transaction. A stored character keeps its trash mark and its version
+         * list, unless the caller changes its versions (`versionChange`).
          */
-        put<T>(kind: ResourceKind<T>, id: string, input: unknown, baseRevision: string | null) {
+        put<T>(
+            kind: ResourceKind<T>,
+            id: string,
+            input: unknown,
+            baseRevision: string | null,
+            { versionChange = false } = {},
+        ) {
             assertWritable();
             assertKind(kind);
             assertId(kind, id);
@@ -3985,7 +4015,12 @@ export function createResourceStore(options: {
                         prepared ??
                         serialize(
                             isPlainObject(normalized)
-                                ? withCharacterMark(normalized, ownCharacterTrashTime(id, normalized.trashTime))
+                                ? withServerFields(normalized, {
+                                      trashTime: ownCharacterTrashTime(id, normalized.trashTime),
+                                      versions: versionChange
+                                          ? normalized.versions
+                                          : ownCharacterVersions(id, normalized.versions),
+                                  })
                                 : normalized,
                         );
                     if (kind.name === RESOURCE_KIND.characterVersions) {
@@ -4439,6 +4474,7 @@ export function createResourceStore(options: {
                     characterId,
                     { ...head.data, versions: versions.filter((entry) => entry.id !== versionId) },
                     head.revision,
+                    { versionChange: true },
                 );
                 const row = selectOne.get(versionsKind.name, versionId) as
                     { seq: number; revision: number; data: string } | undefined;
@@ -5092,11 +5128,12 @@ function preparePatch(kind: ResourceKind, patch: unknown): PreparedPatch {
     try {
         const checked = checkRecordWritePatch(patch, kind);
         if (kind.name === RESOURCE_KIND.characters && checked.type === "fields") {
+            const editable = (field: string) => field !== "trashTime" && field !== "versions";
             return {
                 ...checked,
-                set: checked.set.filter(([field]) => field !== "trashTime"),
-                remove: checked.remove.filter((field) => field !== "trashTime"),
-                nested: checked.nested.filter(([field]) => field !== "trashTime"),
+                set: checked.set.filter(([field]) => editable(field)),
+                remove: checked.remove.filter(editable),
+                nested: checked.nested.filter(([field]) => editable(field)),
             };
         }
         return checked;

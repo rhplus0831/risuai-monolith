@@ -32,7 +32,13 @@ import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { historyFact, takeCapture, type ChatHistoryEnvelope } from "./chatHistoryFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { pacedBody } from "./fileImportHarness.ts";
-import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
+import {
+    TEST_INDEX_HTML,
+    createResourceTestClient,
+    json,
+    type ResourceTestClient,
+    setCharacterVersions,
+} from "./testSupport.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { MEMORY_RECORD_TABLES, messageSourceHash } from "../data/memoryStore.ts";
 import {
@@ -142,16 +148,9 @@ it.each(["valid", "unlisted", "missing record"])(
             card: { name: "Old guide", firstMessage: "Old greeting" },
         };
         const versionRevision = await client.create("characterVersions", versionId, snapshot);
-        const head = (await (await client.get("characters", active.characterId)).json()) as {
-            revision: string;
-            data: object;
-        };
-        await answer(
-            await client.put("characters", active.characterId, {
-                baseRevision: head.revision,
-                data: { ...head.data, versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }] },
-            }),
-        );
+        setCharacterVersions(client.savePath, active.characterId, [
+            { id: versionId, label: "v1", characterVersion: "1", createdAt: 1 },
+        ]);
         await answer(
             await client.json("/api/resources/batch", {
                 chats: [
@@ -166,16 +165,7 @@ it.each(["valid", "unlisted", "missing record"])(
         await answer(await run(client));
         const [capture] = (await captures(client)).captures;
         if (state === "unlisted") {
-            const current = (await (await client.get("characters", active.characterId)).json()) as {
-                revision: string;
-                data: object;
-            };
-            await answer(
-                await client.put("characters", active.characterId, {
-                    baseRevision: current.revision,
-                    data: { ...current.data, versions: [] },
-                }),
-            );
+            setCharacterVersions(client.savePath, active.characterId, []);
         } else if (state === "missing record") {
             await answer(await client.remove("characterVersions", versionId, `?baseRevision=${versionRevision}`));
         }

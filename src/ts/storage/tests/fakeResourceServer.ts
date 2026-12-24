@@ -123,6 +123,8 @@ export class FakeResourceServer {
             if (isValidCharacterTrashTime(mark)) next.trashTime = current ? mark : this.now();
             else if (mark === 0) next.trashTime = 0;
             else delete next.trashTime;
+            if (current?.versions !== undefined) next.versions = current.versions;
+            else if (current) delete next.versions;
             return next;
         }
         if (!isWriteOnlyKind(kind)) {

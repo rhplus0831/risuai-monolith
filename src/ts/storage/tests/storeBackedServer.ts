@@ -88,7 +88,13 @@ export type ServerStore = {
     epoch(): string;
     close(): void;
     get(kind: unknown, id: string): { revision: string; data: any } | null;
-    put(kind: unknown, id: string, data: unknown, baseRevision: string | null): { revision: string; data: unknown };
+    put(
+        kind: unknown,
+        id: string,
+        data: unknown,
+        baseRevision: string | null,
+        options?: { versionChange?: boolean },
+    ): { revision: string; data: unknown };
     delete(kind: unknown, id: string, baseRevision: string): void;
     readKinds(
         kinds: readonly unknown[],

@@ -38,6 +38,7 @@ function pinned() {
             versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }],
         },
         head.revision,
+        { versionChange: true },
     );
     s.store.applyChanges({ chats: [group(s.revision(), [{ op: "meta", set: { characterVersionId: versionId } }])] });
     return { ...s, ended: ended.promise, versionId, versionKind, lore };
@@ -91,7 +92,9 @@ it.each(["unlisted", "missing record", "another owner"])(
         const s = pinned();
         if (reason === "unlisted") {
             const head = s.store.get(characters, "c")!;
-            s.store.put(characters, "c", { ...(head.data as object), versions: [] }, head.revision);
+            s.store.put(characters, "c", { ...(head.data as object), versions: [] }, head.revision, {
+                versionChange: true,
+            });
         } else if (reason === "missing record") {
             s.store.delete(s.versionKind, s.versionId, s.store.revisionOf(s.versionKind, s.versionId)!);
         } else {
