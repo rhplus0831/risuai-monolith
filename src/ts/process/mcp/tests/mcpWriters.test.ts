@@ -193,7 +193,7 @@ describe("importMCPModule", () => {
         expect(added.id).not.toBe("");
         expect(added).toMatchObject({
             name: "Remote Server",
-            description: "MCP from https://mcp.example/sse",
+            description: "MCP from https://mcp.example",
             mcp: { url: "https://mcp.example/sse" },
         });
         await sync.flushResources();
@@ -201,7 +201,7 @@ describe("importMCPModule", () => {
             {
                 id: added.id,
                 name: "Remote Server",
-                description: "MCP from https://mcp.example/sse",
+                description: "MCP from https://mcp.example",
                 mcp: { url: "https://mcp.example/sse" },
                 lorebook: [
                     {
@@ -218,6 +218,15 @@ describe("importMCPModule", () => {
                 ],
             },
         ]);
+    });
+
+    it("keeps a key in the address out of the description", async () => {
+        const { settings } = await boot();
+        const mcp = await import("../mcp");
+        const url = "https://mcp.example/s/ADDRESS-MARKER/mcp?api_key=ADDRESS-MARKER";
+        alerts.inputs.push(url);
+        await mcp.importMCPModule();
+        expect(settings.modules).toMatchObject([{ description: "MCP from https://mcp.example", mcp: { url } }]);
     });
 
     it("adds nothing for an invalid url", async () => {

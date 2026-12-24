@@ -878,6 +878,16 @@ function clearPluginSettings(plugins: readonly Root[], report: UpstreamExportRep
     }
 }
 
+/** An MCP module's description with its server's `address` shortened, which the module's import writes into it. */
+function shortenMcpDescription(description: string, address: string): string {
+    const own = address === "" ? description : description.replaceAll(address, () => shortenMcpAddress(address));
+    // After loading an older backup without keys, only the description still holds the full address.
+    return own.replace(
+        /^(MCP from )(https?:\/\/\S+|stdio:.*)/s,
+        (_text, prefix: string, written: string) => prefix + shortenMcpAddress(written),
+    );
+}
+
 /**
  * Removes header overrides from the request settings carried by the backup and shortens their
  * addresses (`shortenAddress`, `shortenMcpAddress`), reporting the shortened ones.
@@ -906,16 +916,19 @@ function clearRequestCredentials(db: Root, report: UpstreamExportReport): void {
         if (result !== address) shortened.set(address, result);
         return result;
     };
-    const mcpServers = [
-        // A sign-in entry names its server by the module's address.
-        ...asList<Root>(db.authRefreshes),
-        ...asList<Root>(db.modules).map((module) => module.mcp),
-        ...asList<RisuPersona>(db.personas).map((persona) => persona.embeddedModule?.mcp),
-    ];
-    for (const server of mcpServers) {
-        if (isPlainObject(server) && typeof server.url === "string") {
-            server.url = shorten(server.url, shortenMcpAddress);
+    const embeddedModules = asList<RisuPersona>(db.personas).map((persona) => persona.embeddedModule);
+    for (const module of [...asList<unknown>(db.modules), ...embeddedModules].filter(isPlainObject)) {
+        const server = module.mcp;
+        if (!isPlainObject(server) || typeof server.url !== "string") continue;
+        const address = server.url;
+        server.url = shorten(address, shortenMcpAddress);
+        if (typeof module.description === "string") {
+            module.description = shortenMcpDescription(module.description, address);
         }
+    }
+    // A sign-in entry names its server by the module's address.
+    for (const entry of asList<Root>(db.authRefreshes)) {
+        if (typeof entry.url === "string") entry.url = shorten(entry.url, shortenMcpAddress);
     }
     const endpointSettings = [
         db,

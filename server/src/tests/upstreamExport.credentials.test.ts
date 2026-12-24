@@ -146,6 +146,37 @@ describe("buildUpstreamDatabase: credentials", () => {
         expect(converted(withKeys.report, "addresses-shortened")).toBeUndefined();
     });
 
+    it("shortens the address in the description of an MCP module in a keys-off export", async () => {
+        const MARKER = "DESCRIPTION-KEY-MARKER";
+        const url = `https://mcp.example/mcp?api_key=${MARKER}`;
+        const described = (id: string, description: string) => ({ id, name: "Tool", description, mcp: { url } });
+        const modules = [
+            described("imported", `MCP from ${url}`),
+            described("edited", `My tools, reached at ${url} from home`),
+            // Loaded from an older backup, which masked the address only in its own field.
+            { ...described("restored", `MCP from ${url}`), mcp: { url: "https://mcp.example/mcp?api_key=[redacted]" } },
+            { id: "plain", name: "Plain", description: "See https://docs.example/page?tab=2" },
+        ];
+        const snapshot = await snapshotOf((w) => {
+            w.put(RESOURCE_KIND.modules, "main", modules);
+            w.put(COLLECTION_KIND.personas, "main", [
+                { id: "u1", name: "Uma", embeddedModule: described("embedded", `MCP from ${url}`) },
+            ]);
+        });
+        const { db } = exportOf(snapshot);
+        expect(JSON.stringify(db)).not.toContain(MARKER);
+        expect((db.modules as Root[]).map((module) => module.description)).toEqual([
+            "MCP from https://mcp.example",
+            "My tools, reached at https://mcp.example from home",
+            "MCP from https://mcp.example",
+            "See https://docs.example/page?tab=2",
+        ]);
+        expect(db.personas).toMatchObject([{ embeddedModule: { description: "MCP from https://mcp.example" } }]);
+
+        const withKeys = exportOf(snapshot, { includeSecrets: true }).db;
+        expect(withKeys.modules).toMatchObject(modules);
+    });
+
     it("omits download keys in fal and WaveSpeed LoRA links from a keys-off export", async () => {
         const MARKER = "LORA-KEY-MARKER";
         const link = `https://alice:${MARKER}@files.example/lora.safetensors?token=${MARKER}`;

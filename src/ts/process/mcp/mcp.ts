@@ -9,6 +9,7 @@ import { registeredCustomPluginMCPs } from "./pluginmcp";
 import { waitWithSignal } from "./waitWithSignal";
 import { type ChatRef, findChat, mergeChatMeta } from "src/ts/storage/chatStore.svelte";
 import { TAB_MCP_IDENTIFIERS } from "../../../../shared/jobs.ts";
+import { shortenMcpAddress } from "../../../../shared/logRedaction.ts";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
 
 /**
@@ -463,7 +464,8 @@ export async function importMCPModule() {
         }
         addModule({
             name: meta.serverInfo.name,
-            description: "MCP from " + x,
+            // The description shows in the module list and cannot be edited there; the address can hold a key.
+            description: "MCP from " + shortenMcpAddress(x),
             mcp: {
                 url: x,
             },
