@@ -234,7 +234,8 @@ it.each([true, false])("uses settings saved at the final yield with new captures
     const before = captures(history, "a");
     expect(before).toHaveLength(3);
 
-    vi.setSystemTime(NOW + 4 * DAY);
+    // The second capture replaced the first 3.5 days ago, the newest replaced the second 2.5 days ago.
+    vi.setSystemTime(NOW + 5.5 * DAY);
     setUi({ chatHistoryEnabled: enabled, chatHistoryDays: 1, chatHistoryMaxMb: 64 });
     const cleanup = vi.spyOn(history, "cleanup");
     barrier.arm();

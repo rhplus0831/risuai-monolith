@@ -91,12 +91,14 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  * Retention (`cleanup`) first reads which chats exist; a failed read deletes nothing. Protected captures
  * are never deleted by it: every pinned capture (at most `MAX_PINNED_CHAT_HISTORY_CAPTURES`), and the
  * newest capture of every lineage whose chat exists, trashed or not, so a chat left untouched longer
- * than the retention still has its last state when it is next edited. In bounded write batches, the age
- * rule deletes an unprotected capture older than the retention days; the newest capture of a lineage
- * whose chat is gone ages from the lineage's `orphanedAt` instead, and stays while that is unset. The
- * size rule computes each batch's exact eviction prefix from shared-page references while the bytes exceed
- * the cap; when only protected captures are left over it, nothing more goes and the over-cap flag,
- * kept in `historyMeta` for `status`, is set. Last, lineages with no capture left and an `orphanedAt`
+ * than the retention still has its last state when it is next edited. Any other capture ages from the time
+ * the next one of its lineage replaced it, so that state outlives the edit by the whole retention: the pass
+ * that captures the edit also cleans up. In bounded write batches, the age rule deletes an unprotected
+ * capture replaced longer ago than the retention days; the newest capture of a lineage whose chat is gone
+ * ages from the lineage's `orphanedAt` instead, and stays while that is unset. The size rule takes what
+ * began to age first and computes each batch's exact eviction prefix from shared-page references while the
+ * bytes exceed the cap; when only protected captures are left over it, nothing more goes and the over-cap
+ * flag, kept in `historyMeta` for `status`, is set. Last, lineages with no capture left and an `orphanedAt`
  * are removed. Only a lineage whose newest capture went has its key cleared, so a lineage that lost
  * older captures only is not read again. The file opens with incremental auto-vacuum, and
  * `incrementalVacuum` returns its free pages to the file system in bounded synchronous steps with a
@@ -400,9 +402,10 @@ export type ChatHistoryStore = {
      * Applies retention in bounded write transactions, after reading which chats exist (a failed read
      * deletes nothing). Protected captures, never deleted here: every pinned capture, and the newest
      * capture of each lineage whose chat exists, trashed or not. The age rule deletes an unprotected
-     * capture created more than `days` days ago; the newest capture of a lineage whose chat is gone ages
-     * from the lineage's `orphanedAt` instead, and is kept while that is unset. The size rule walks
-     * ordinary captures before `beforeLoss` captures, oldest first within each group by `(createdAt, seq)`.
+     * capture that the next one of its lineage replaced more than `days` days ago; the newest capture of a
+     * lineage whose chat is gone ages from the lineage's `orphanedAt` instead, and is kept while that is
+     * unset. The size rule takes ordinary captures before `beforeLoss` captures, within each group the one
+     * that began to age first. A capture never begins to age before its own `createdAt`.
      * Each batch deletes only as many unprotected captures as needed to reach `maxMb` MiB, using shared-page
      * reference counts to compute the bytes freed (0 disables the cap). Last, lineages with no capture left
      * and an `orphanedAt` are removed. The over-cap answer is kept for `status`.
@@ -482,6 +485,17 @@ type CaptureRow = {
     fields: string;
 };
 
+/** A capture the size rule may delete. `replacedAt`: when the next one was made, null for the newest. */
+type EvictableRow = {
+    seq: number;
+    lineageSeq: number;
+    createdAt: number;
+    replacedAt: number | null;
+    characterId: string;
+    chatId: string;
+    orphanedAt: number | null;
+};
+
 type NewestCaptureRow = Pick<CaptureRow, "fields" | "messageCount" | "userTurns" | "preview"> & {
     pages: string;
     memory: string;
@@ -531,6 +545,14 @@ function sameKey(lineage: LineageRow, key: ChatHistoryKey): boolean {
         lineage.keyRevision === key.revision &&
         lineage.keyMemoryRevision === key.memoryRevision
     );
+}
+
+/**
+ * When a capture began to age: the next one replaced it, or a pass found its chat gone. `Infinity` before
+ * either, and never earlier than its own time, whatever a clock set back wrote into the next one.
+ */
+function agingFrom(row: EvictableRow): number {
+    return Math.max(row.createdAt, row.replacedAt ?? row.orphanedAt ?? Infinity);
 }
 
 function reasonOf(value: string): ChatHistoryReason {
@@ -730,6 +752,13 @@ function prepareHistory(db: DatabaseSync) {
     const inLineages = `lineageSeq IN (${selected})`;
     const stageHashes = "INSERT OR IGNORE INTO temp.historyRemovalHashes";
     const freedPages = "hash IN (SELECT hash FROM temp.historyRemovalHashes)";
+    // `EvictableRow.replacedAt` of the capture `c`.
+    const nextCreatedAt =
+        "(SELECT n.createdAt FROM historyCaptures n WHERE n.lineageSeq = c.lineageSeq AND n.seq > c.seq " +
+        "ORDER BY n.seq LIMIT 1)";
+    const unpinnedCaptures =
+        `SELECT c.seq, c.lineageSeq, c.createdAt, ${nextCreatedAt} AS replacedAt, l.characterId, l.chatId, ` +
+        "l.orphanedAt FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq WHERE c.pinned = 0";
     const referenceWindows = new Map<string, StatementSync>();
     const referenceReads = new Map<string, StatementSync>();
     return {
@@ -857,23 +886,21 @@ function prepareHistory(db: DatabaseSync) {
                 "FROM historyChats l LEFT JOIN historyCaptures c ON c.seq = " +
                 "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = l.seq)",
         ),
-        unpinnedBefore: db.prepare("SELECT seq FROM historyCaptures WHERE createdAt < ? AND pinned = 0"),
+        // The age rule's threshold twice: both the capture and the one that replaced it are older.
+        unpinnedReplacedBefore: db.prepare(
+            `SELECT c.seq FROM historyCaptures c WHERE c.createdAt < ? AND c.pinned = 0 AND ${nextCreatedAt} < ?`,
+        ),
         // Walk ordinary captures before beforeLoss captures, each by indexed (createdAt, seq)
         // keyset ranges. The reason predicates match the partial indexes; no expression sort.
         oldestUnpinnedOrdinary: db.prepare(
-            "SELECT c.seq, c.lineageSeq, c.createdAt, l.characterId, l.chatId, " +
-                "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = c.lineageSeq) AS newestSeq " +
-                "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq " +
-                "WHERE c.pinned = 0 AND c.reason != 'beforeLoss' AND (c.createdAt, c.seq) > (?, ?) " +
+            `${unpinnedCaptures} AND c.reason != 'beforeLoss' AND (c.createdAt, c.seq) > (?, ?) ` +
                 "ORDER BY c.createdAt, c.seq LIMIT ?",
         ),
         oldestUnpinnedBeforeLoss: db.prepare(
-            "SELECT c.seq, c.lineageSeq, c.createdAt, l.characterId, l.chatId, " +
-                "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = c.lineageSeq) AS newestSeq " +
-                "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq " +
-                "WHERE c.pinned = 0 AND c.reason = 'beforeLoss' AND (c.createdAt, c.seq) > (?, ?) " +
+            `${unpinnedCaptures} AND c.reason = 'beforeLoss' AND (c.createdAt, c.seq) > (?, ?) ` +
                 "ORDER BY c.createdAt, c.seq LIMIT ?",
         ),
+        unpinnedBySeqs: db.prepare(`${unpinnedCaptures} AND c.seq IN (${selected})`),
         emptyOrphans: db.prepare(
             "SELECT l.seq FROM historyChats l WHERE l.orphanedAt IS NOT NULL AND " +
                 "NOT EXISTS (SELECT 1 FROM historyCaptures c WHERE c.lineageSeq = l.seq)",
@@ -1883,12 +1910,12 @@ export function createChatHistoryStore(options: {
                             agedNewest.push(row.newestSeq);
                         }
                     }
-                    const newestSeqs = new Set(newestOf.values());
 
-                    // The age rule. A lineage's newest capture ages by its own rule above, never by `createdAt`.
-                    const agedSeqs = (s.unpinnedBefore.all(threshold) as { seq: number }[])
-                        .map((row) => row.seq)
-                        .filter((seq) => !newestSeqs.has(seq));
+                    // The age rule. A lineage's newest capture ages by its own rule above, an earlier one from the
+                    // time it was replaced: this very pass may have captured the chat's first change in months.
+                    const agedSeqs = (s.unpinnedReplacedBefore.all(threshold, threshold) as { seq: number }[]).map(
+                        (row) => row.seq,
+                    );
                     agedSeqs.push(...agedNewest);
                     const aged = agedSeqs.length > 0 ? removeCaptures(agedSeqs) : 0;
 
@@ -1901,41 +1928,46 @@ export function createChatHistoryStore(options: {
                         const groups = [s.oldestUnpinnedOrdinary, s.oldestUnpinnedBeforeLoss];
                         let group = 0;
                         let after: [number, number] = [Number.MIN_SAFE_INTEGER, 0];
+                        // Captures are read in the order they were made but leave in the order they began to
+                        // age: one replaced later than the reading has come waits here, usually one per lineage.
+                        let waiting: EvictableRow[] = [];
+                        const evictable = (row: EvictableRow) =>
+                            !protectedSeqs.has(row.seq) &&
+                            !(row.replacedAt === null && present.has(JSON.stringify([row.characterId, row.chatId])));
                         while (remaining > cap) {
                             // Pin/capture writes from other connections cannot move selection or
                             // shared-page refcounts between this bounded read and its deletion.
                             const removed = write(() => {
                                 remaining = countedBytes(s);
                                 if (remaining <= cap) return null;
-                                const batch = groups[group].all(...after, TRIM_BATCH) as {
-                                    seq: number;
-                                    lineageSeq: number;
-                                    createdAt: number;
-                                    characterId: string;
-                                    chatId: string;
-                                    newestSeq: number;
-                                }[];
-                                if (!batch.length) {
+                                const batch = groups[group].all(...after, TRIM_BATCH) as EvictableRow[];
+                                const last = batch.at(-1);
+                                if (!last && !waiting.length) {
                                     group += 1;
                                     after = [Number.MIN_SAFE_INTEGER, 0];
                                     overCap = group === groups.length;
                                     return null;
                                 }
-                                const last = batch[batch.length - 1];
-                                after = [last.createdAt, last.seq];
-                                const eligible = batch.filter(
-                                    (row) =>
-                                        !protectedSeqs.has(row.seq) &&
-                                        !(
-                                            row.seq === row.newestSeq &&
-                                            present.has(JSON.stringify([row.characterId, row.chatId]))
-                                        ),
+                                if (last) after = [last.createdAt, last.seq];
+                                const reached = last && batch.length === TRIM_BATCH ? last.createdAt : Infinity;
+                                waiting = [...waiting, ...batch.filter(evictable)].sort(
+                                    (a, b) => agingFrom(a) - agingFrom(b),
                                 );
-                                if (!eligible.length) return null;
+                                const oldest = waiting.filter((row) => agingFrom(row) <= reached).slice(0, TRIM_BATCH);
+                                waiting = waiting.slice(oldest.length);
+                                // One that waited may have been pinned, or become the newest, since it was read.
+                                const current = new Set(
+                                    (
+                                        s.unpinnedBySeqs.all(
+                                            JSON.stringify(oldest.map((row) => row.seq)),
+                                        ) as EvictableRow[]
+                                    )
+                                        .filter(evictable)
+                                        .map((row) => row.seq),
+                                );
+                                const due = oldest.filter((row) => current.has(row.seq));
                                 const freedAt = new Map<number, number>();
-                                for (const row of s.batchFreedBytes.all(
-                                    JSON.stringify(eligible.map((row) => row.seq)),
-                                ) as {
+                                for (const row of s.batchFreedBytes.all(JSON.stringify(due.map((row) => row.seq))) as {
                                     ordinal: number;
                                     bytes: number;
                                 }[]) {
@@ -1943,13 +1975,14 @@ export function createChatHistoryStore(options: {
                                 }
                                 let take = 0;
                                 let freed = 0;
-                                do {
+                                while (take < due.length && remaining - freed > cap) {
                                     freed += freedAt.get(take) ?? 0;
                                     take++;
-                                } while (take < eligible.length && remaining - freed > cap);
-                                const selected = eligible.slice(0, take);
+                                }
+                                if (!take) return null;
+                                const selected = due.slice(0, take);
                                 const touched = selected
-                                    .filter((row) => row.seq === row.newestSeq)
+                                    .filter((row) => row.replacedAt === null)
                                     .map((row) => row.lineageSeq);
                                 const removed = remove(
                                     s,

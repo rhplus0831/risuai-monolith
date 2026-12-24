@@ -104,10 +104,11 @@
 - Even with captures off, the run rereads settings and applies retention. `markOrphans()` sets `orphanedAt` once when a
   chat disappears and clears it on return. `cleanup({ days, maxMb, liveChats })` uses the live set from that mark or
   rereads it after a failed mark. An unavailable store stops the pass.
-- After the age rule, size eviction visits `timed` and `first` together before `beforeLoss`, oldest first in each group.
-  Both rules use batches up to `TRIM_BATCH` (256). The size queries use keyset ranges over
-  `HISTORY_RETENTION_INDEXES_SQL` and stop when enough shared pages are freed. See `ChatHistoryStore` for protection,
-  orphan aging and `overCap`.
+- Both rules age a capture from the time the next one of its lineage replaced it, a gone chat's newest from
+  `orphanedAt`. After the age rule, size eviction visits `timed` and `first` together before `beforeLoss`, in each group
+  what began to age first. Both use batches up to `TRIM_BATCH` (256). The size queries use keyset ranges over
+  `HISTORY_RETENTION_INDEXES_SQL` and stop when enough shared pages are freed. See `ChatHistoryStore` for protection and
+  `overCap`.
 - `incrementalVacuum` stops on interruption or after `maxSteps` (default 16). An uninterrupted run then checkpoints the
   history WAL.
 - The loss hook calls `requestCleanup()` to coalesce retention into a later turn after the resource write. It skips work
@@ -267,7 +268,8 @@
   abort on `chatHistoryShutdown` and await worker exit before `cleanupStaging`. Failed removals can be retried by
   `makeStaging` and storage maintenance (`server/src/http/spool.ts`, `retryStagingCleanup`).
 - The cleanup never deletes a pinned capture or the newest capture of a lineage whose chat exists, whatever its age or
-  the cap: without the second rule a chat untouched past the retention would have no earlier state left when edited.
+  the cap: without the second rule a chat untouched past the retention would have no earlier state left when edited. An
+  earlier capture ages from its replacement, not its own time, because the pass that captures the edit also cleans up.
 - The pass never writes the resource store and nothing it does throws out of its timer: a `failed` or `unavailable`
   outcome is the pass's `error` (an unavailable store stops it), an unexpected error is caught at the run's boundary,
   and each kind is logged once.

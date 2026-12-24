@@ -272,7 +272,7 @@ export const languageEnglish = {
             "Automatically backs up changed chats separately from full backups. Turning this off stops new backups, but existing backups are still cleaned up based on age and size limits.",
         chatHistoryMinutes: "How often (in minutes) to check for changed chats, save new backups, and run cleanup.",
         chatHistoryDays:
-            "Deletes backups older than this many days on cleanup. Each existing chat's newest backup and pinned backups are always kept.",
+            "Deletes a backup this many days after a newer one replaced it. Each existing chat's newest backup and pinned backups are always kept.",
         chatHistoryMaxMb:
             "Maximum storage for chat backups in MB (0 = unlimited, minimum 64). Oldest unpinned backups are deleted first when over the limit.",
         charNote: "A note embedded in the current character that strongly affects model behavior (also known as UJB).",

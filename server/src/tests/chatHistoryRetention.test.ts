@@ -61,13 +61,13 @@ function seed(store: ResourceStore, data = chat(), ...otherChats: Chat[]) {
     });
 }
 
-function edit(store: ResourceStore, note: string) {
+function edit(store: ResourceStore, note: string, chatId = "k") {
     store.applyChanges({
         chats: [
             {
                 characterId: "c",
-                chatId: "k",
-                baseRevision: store.chatRevision("c", "k"),
+                chatId,
+                baseRevision: store.chatRevision("c", chatId),
                 ops: [{ op: "meta", set: { note } }],
             },
         ],
@@ -78,11 +78,38 @@ function capture(history: ChatHistoryStore, chatId = "k", reason: "timed" | "bef
     return takeCapture(history, "c", chatId, reason).id;
 }
 
-function captureIds(history: ChatHistoryStore) {
-    const result = history.listCaptures("c", "k");
+function captureIds(history: ChatHistoryStore, chatId = "k") {
+    const result = history.listCaptures("c", chatId);
     if (result.outcome !== "ok") throw new Error(`Expected captures, got ${result.outcome}`);
     return result.captures.map(({ id }) => id);
 }
+
+/** Repeats a stored capture, sharing its pages, without examining a chat for each copy. */
+function repeatCapture(file: string, id: string, copies: number) {
+    const db = new DatabaseSync(file);
+    try {
+        const columns = (
+            db.prepare("SELECT name FROM pragma_table_info('historyCaptures')").all() as { name: string }[]
+        )
+            .map(({ name }) => name)
+            .filter((name) => name !== "seq");
+        db.prepare(
+            `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+            INSERT INTO historyCaptures (${columns.join(", ")})
+            SELECT ${columns.map((name) => (name === "id" ? "'copy-' || n.i" : `c.${name}`)).join(", ")}
+            FROM n, historyCaptures c WHERE c.id = ?`,
+        ).run(copies, id);
+        db.prepare(
+            `INSERT INTO historyPageRefs (captureSeq, hash)
+            SELECT c.seq, r.hash FROM historyCaptures c, historyPageRefs r
+            WHERE c.id LIKE 'copy-%' AND r.captureSeq = (SELECT seq FROM historyCaptures WHERE id = ?)`,
+        ).run(id);
+    } finally {
+        db.close();
+    }
+}
+
+const noteBytes = (note: string) => Buffer.byteLength(JSON.stringify(note));
 
 function countedBytes(history: ChatHistoryStore) {
     const result = history.status();
@@ -185,6 +212,47 @@ describe("chat history retention", () => {
         expect(captureIds(history)).toEqual([newest]);
     });
 
+    it("keeps an old chat's state from before a change until the retention has passed since the change", async () => {
+        const { store, history, clock } = fixture();
+        seed(store);
+        const before = capture(history);
+        clock.now += 40 * day;
+        store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: store.chatRevision("c", "k"),
+                    ops: [{ op: "remove", ids: ["question"] }],
+                },
+            ],
+        });
+        const after = capture(history);
+
+        expect(history.cleanup({ days: 30, maxMb: 0 })).toMatchObject({ outcome: "ok", aged: 0 });
+        expect(captureIds(history)).toEqual([after, before]);
+        expect((await readCapture(history, before)).data.message).toEqual(chat().message);
+
+        clock.now += 30 * day;
+        expect(history.cleanup({ days: 30, maxMb: 0 })).toMatchObject({ outcome: "ok", aged: 0 });
+        clock.now += 1;
+        expect(history.cleanup({ days: 30, maxMb: 0 })).toMatchObject({ outcome: "ok", aged: 1 });
+        expect(captureIds(history)).toEqual([after]);
+    });
+
+    it("ages a capture from its own time when a wrong clock dated the next one earlier", () => {
+        const { store, history, clock } = fixture();
+        seed(store);
+        const first = capture(history);
+        clock.now -= 400 * day;
+        edit(store, "Second note");
+        const second = capture(history);
+        clock.now += 400 * day;
+
+        expect(history.cleanup({ days: 30, maxMb: 0 })).toMatchObject({ outcome: "ok", aged: 0 });
+        expect(captureIds(history)).toEqual([second, first]);
+    });
+
     it("keeps pinned captures past the age limit, including the newest of an orphaned lineage", () => {
         const { store, history, clock } = fixture();
         seed(store, chat(), chat("Spare note", "spare"));
@@ -245,7 +313,8 @@ describe("chat history retention", () => {
         // The oldest and newest share every page. Removing the oldest frees no counted bytes.
         expect(history.cleanup({ days: 2, maxMb: 0 })).toMatchObject({ outcome: "ok", aged: 0, trimmed: 0 });
         expect(captureIds(history)).toEqual([newest, fourth, third, second, oldest, expired]);
-        clock.now += day;
+        // Two days after the second capture was made: only the expired one was replaced longer ago.
+        clock.now += 2 * day - 3;
         const bytesFreed = [expiredNote, notes[1], notes[2]].reduce(
             (sum, note) => sum + Buffer.byteLength(JSON.stringify(note)),
             0,
@@ -262,6 +331,116 @@ describe("chat history retention", () => {
         });
         expect(captureIds(history)).toEqual([newest, fourth]);
         expect(countedBytes(history)).toBe(capBytes);
+    });
+
+    it("trims what was replaced longest ago before an old chat's last state and a deleted chat's only one", async () => {
+        const { store, history, clock } = fixture();
+        const notes = ["A", "B", "C"].map((letter) => letter.repeat(4 * 1024));
+        seed(store, chat("Old note"), chat(notes[0], "active"), chat("Deleted note", "gone"));
+        const old = capture(history);
+        const gone = capture(history, "gone");
+        clock.now += 40 * day;
+        capture(history, "active");
+        for (const note of notes.slice(1)) {
+            clock.now += day;
+            edit(store, note, "active");
+            capture(history, "active");
+        }
+        clock.now += day;
+        edit(store, "New note");
+        const newest = capture(history);
+        deleteChatThroughTrash(store, "c", "gone");
+        expect(history.markOrphans()).toMatchObject({ outcome: "ok", orphaned: 1 });
+
+        const bytesFreed = noteBytes(notes[0]) + noteBytes(notes[1]);
+        const capBytes = countedBytes(history) - bytesFreed;
+        expect(history.cleanup({ days: 365, maxMb: capBytes / mib })).toMatchObject({
+            outcome: "ok",
+            aged: 0,
+            trimmed: 2,
+            bytesFreed,
+            overCap: false,
+        });
+        expect(captureIds(history)).toEqual([newest, old]);
+        expect(await readCapture(history, gone)).toMatchObject({ data: { note: "Deleted note" } });
+        expect(captureIds(history, "active")).toHaveLength(1);
+    });
+
+    describe("with an old chat's last state behind more than one batch of captures", () => {
+        const shared = "S".repeat(4 * 1024);
+
+        function longHistory() {
+            const { store, history, clock, file } = fixture();
+            seed(store, chat("Old note"), chat(shared, "active"));
+            const old = capture(history);
+            clock.now += day;
+            repeatCapture(file, capture(history, "active"), 256);
+            clock.now += day;
+            edit(store, "Active note", "active");
+            const active = capture(history, "active");
+            clock.now += day;
+            edit(store, "New note");
+            return { history, file, old, active, newest: capture(history) };
+        }
+
+        it("trims every capture replaced earlier and stops before it", () => {
+            const { history, old, active, newest } = longHistory();
+            const capBytes = countedBytes(history) - noteBytes(shared);
+
+            expect(history.cleanup({ days: 365, maxMb: capBytes / mib })).toMatchObject({
+                outcome: "ok",
+                aged: 0,
+                trimmed: 257,
+                overCap: false,
+            });
+            expect(captureIds(history)).toEqual([newest, old]);
+            expect(captureIds(history, "active")).toEqual([active]);
+        });
+
+        it("trims it last before reporting protected overflow", () => {
+            const { history, active, newest } = longHistory();
+
+            expect(history.cleanup({ days: 365, maxMb: 1 / mib })).toMatchObject({
+                outcome: "ok",
+                aged: 0,
+                trimmed: 258,
+                overCap: true,
+            });
+            expect(captureIds(history)).toEqual([newest]);
+            expect(captureIds(history, "active")).toEqual([active]);
+        });
+
+        it.each([
+            ["pins it", "UPDATE historyCaptures SET pinned = 1 WHERE id = ?", "old"],
+            ["deletes the one that replaced it", "DELETE FROM historyCaptures WHERE id = ?", "newest"],
+        ] as const)("keeps it when another connection %s between two batches", (_, sql, target) => {
+            const captures = longHistory();
+            const { history, file, old, newest } = captures;
+            const exec = DatabaseSync.prototype.exec;
+            let batches = 0;
+            let changes = 0;
+            const spy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
+                this: DatabaseSync,
+                text,
+            ) {
+                exec.call(this, text);
+                // Only a batch opens this way; the read of the existing chats before it does not.
+                if (text === "BEGIN IMMEDIATE") batches += 1;
+                if (text !== "COMMIT" || batches !== 1) return;
+                const other = new DatabaseSync(file);
+                changes = Number(other.prepare(sql).run(captures[target]).changes);
+                other.close();
+            });
+            onTestFinished(() => spy.mockRestore());
+
+            expect(history.cleanup({ days: 365, maxMb: 1 / mib })).toMatchObject({
+                outcome: "ok",
+                trimmed: 257,
+                overCap: true,
+            });
+            expect(changes).toBe(1);
+            expect(captureIds(history)).toEqual(target === "old" ? [newest, old] : [old]);
+        });
     });
 
     it("reports an over-cap history while keeping pins and the newest active and trashed captures", async () => {

@@ -737,8 +737,8 @@ export interface Database {
     /** The minutes between the server's chat history passes (`CHAT_HISTORY_MINUTES`). */
     chatHistoryMinutes: number;
     /**
-     * The days a chat history capture is kept (`CHAT_HISTORY_DAYS`); each existing chat's newest capture
-     * and pinned captures stay past it.
+     * The days a chat history capture is kept after the next one replaced it (`CHAT_HISTORY_DAYS`); each
+     * existing chat's newest capture and pinned captures stay past it.
      */
     chatHistoryDays: number;
     /** The chat history's size cap in MiB, 0 for none (`CHAT_HISTORY_MAX_MB`). */
