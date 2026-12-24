@@ -486,26 +486,32 @@ export async function job(
     let socket: WebSocket | undefined;
     let fallback: ReturnType<typeof setTimeout> | undefined;
     try {
-        const created = await api("/api/generations", {
-            method: "POST",
-            body: JSON.stringify({
-                kind,
-                clientId: "tab",
-                ...(options.command ? { command: options.command } : {}),
-                ...(options.hooks ? { hooks: options.hooks } : {}),
-                context: {
-                    characterId: chaId,
-                    chatId: "k",
-                    presetId: options.presetId ?? presetId,
-                    modelPresetId,
-                    personaId,
-                    selectedPersonaId: personaId,
-                    input: "",
-                    chatRevision,
-                    ...extra,
-                },
-            }),
-        });
+        const create = (chatRevision: string) =>
+            api("/api/generations", {
+                method: "POST",
+                body: JSON.stringify({
+                    kind,
+                    clientId: "tab",
+                    ...(options.command ? { command: options.command } : {}),
+                    ...(options.hooks ? { hooks: options.hooks } : {}),
+                    context: {
+                        characterId: chaId,
+                        chatId: "k",
+                        presetId: options.presetId ?? presetId,
+                        modelPresetId,
+                        personaId,
+                        selectedPersonaId: personaId,
+                        input: "",
+                        chatRevision,
+                        ...extra,
+                    },
+                }),
+            });
+        let created = await create(chatRevision);
+        // Structured Memory can write the chat after the last reply, between the read and the create.
+        if (created.body?.error === "stale" && options.chatRevision === undefined && !("chatRevision" in extra)) {
+            created = await create((await readChat(chaId)).revision);
+        }
         if (created.status !== 200) {
             return { ...created, events: [], terminal: undefined };
         }
