@@ -53,7 +53,8 @@
      *
      * Thread edits use the contents revision and update the local copy first. One edit runs at a time.
      * A refusal restores the copy and rereads. An accepted edit shares the updated contents with the panel
-     * while this tab is mounted. State and reminder edits also acknowledge the reminder.
+     * while this tab is mounted. State and reminder edits also acknowledge the reminder. A read that finds
+     * another title for the thread being renamed closes the form and keeps the typed title as a draft.
      *
      * Adding a thread names the contents revision too. It anchors the reminder at the last eligible
      * message, since a thread a person adds has no opening event to count quiet turns from. The new
@@ -268,6 +269,14 @@
         }
     }
 
+    /** Closes a rename whose thread no longer has the title it opened on: Save would replace the newer one. */
+    function closeOverrunRename() {
+        const opened = renaming;
+        if (!opened || contents?.threads.find(({ id }) => id === opened.id)?.title === opened.title) return;
+        renameDraft.preserve(true);
+        renaming = null;
+    }
+
     /** Reads the contents. An answer for another chat, or one a newer read replaced, changes nothing. */
     async function readContents() {
         const ref = chatRef;
@@ -282,6 +291,7 @@
         }
         if (result.outcome === "ok") {
             contents = result.value;
+            closeOverrunRename();
             for (const id of proposals.keys()) {
                 if (!unresolved.has(id)) proposals.delete(id);
             }

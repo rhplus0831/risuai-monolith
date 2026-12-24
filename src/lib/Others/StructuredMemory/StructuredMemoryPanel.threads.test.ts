@@ -737,6 +737,21 @@ it.each([
     }
 });
 
+it("closes a rename as a conflicted draft when a read finds a title given on another device", async () => {
+    const memory = await openThreadRename();
+    typePageField(renameField, "Find the missing key");
+    memory.thread.title = "The sealed letter";
+    memory.revision = "renamed-elsewhere";
+    click("[data-memory-panel-refresh]");
+    await settle();
+    query(renameSave)?.closest("button")?.click();
+    await settle();
+
+    expect(sentEdits()).toEqual([]);
+    expect(query(threadHeader)?.textContent).toContain("The sealed letter");
+    expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: "Find the missing key" }]);
+});
+
 it("blocks adding and changing thread state until the full transcript supplies the now anchor", async () => {
     install([message("u0", "user"), message("a0", "char")]);
     const window = fromStore(

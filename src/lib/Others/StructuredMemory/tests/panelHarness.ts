@@ -226,7 +226,7 @@ export function serveMemory(
                     { id: "scene", title: "Current scene", type: "scene" },
                 ],
                 events: eventIndex,
-                threads: [{ id: "t", title: "A promise", state: state.thread.state }],
+                threads: [{ id: "t", title: state.thread.title, state: state.thread.state }],
                 facts: [],
                 runs: state.runs,
                 health: {

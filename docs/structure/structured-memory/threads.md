@@ -92,8 +92,9 @@ title carries no anchor.
 
 Rename on an expanded thread sends `title` alone through the same `edit`. Its input is an editor draft keyed by thread
 id (`renameDraft`). A duplicate title keeps the form open, shows a localized error and restores the starting title if
-the submitted draft is still current. Other refusals preserve the typed title. A title-only edit leaves proposals and
-reminders intact.
+the submitted draft is still current. Other refusals preserve the typed title. A contents read with another title for
+the thread closes the form and keeps the typed one as a conflicted draft (`closeOverrunRename`). A title-only edit
+leaves proposals and reminders intact.
 
 The tab's `addThread` sends `threadAdd` with the same `reminder.from`, because a thread a person adds has no opening
 event to count quiet turns from. Its form offers the chat's character pages as `who`. `addedThread` in
