@@ -1641,6 +1641,38 @@ describe("HypaV3Modal's bulk resummary", () => {
         expect(vi.mocked(summarize)).toHaveBeenCalledTimes(1);
     });
 
+    it.each(["in its own box", "on another device"])(
+        "keeps a selected summary corrected %s since the request and merges the correction after Retry",
+        async (place) => {
+            const run = await resummarizeFirstAndLast();
+            const texts = () => [...run.modal.target.querySelectorAll("textarea")].map((field) => field.value);
+            if (place === "in its own box") {
+                run.modal.textarea().value = "one, corrected";
+                run.modal.textarea().dispatchEvent(new Event("input", { bubbles: true }));
+            } else {
+                const [first, ...rest] = three();
+                setChatMeta(withData, {
+                    hypaV3Data: { summaries: [{ ...first, text: "one, corrected" }, ...rest], categories: [] },
+                });
+            }
+            flushSync();
+            await run.finish("merged");
+            run.apply();
+            expect(storedSummaries(withData)).toEqual(["one, corrected", "two", "three"]);
+            expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(language.hypaV3Modal.bulkResummaryTargetsGone);
+            expect(texts()).toContain("merged");
+
+            run.retry();
+            expect(vi.mocked(summarize).mock.calls[1][0].map((m: any) => m.content)).toEqual([
+                "one, corrected",
+                "three",
+            ]);
+            await run.finish("merged with the correction");
+            run.apply();
+            expect(storedSummaries(withData)).toEqual(["merged with the correction", "two"]);
+        },
+    );
+
     it("merges summaries that share an identity with another while the copy is not replaced", async () => {
         const run = await resummarizeFirstAndLast(sharedKey());
         await run.finish("merged");

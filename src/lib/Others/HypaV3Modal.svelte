@@ -598,7 +598,8 @@
      * a summary is gone or ambiguous: the copy can be replaced during the summarization await (a job's
      * memory write, a change from another tab), and the indices captured before it would name other
      * summaries. Apply and Retry refuse a null with `hypaV3Modal.bulkResummaryTargetsGone` and change
-     * nothing; the result stays shown until Cancel or until another chat is selected.
+     * nothing; the result stays shown until Cancel or until another chat is selected. Apply also refuses
+     * when a summary's text is no longer the one the request sent. Retry sends the text as it is then.
      */
     function resolveBulkTargets(state: BulkResummaryState): BulkResummaryTarget[] | null {
         const ref = currentChatRef();
@@ -637,6 +638,7 @@
         const targets: BulkResummaryTarget[] = sortedIndices.map((index) => ({
             index,
             summary: hypaV3Data.summaries[index],
+            text: hypaV3Data.summaries[index].text,
             key: keys[index],
             unique: keys.filter((key) => key === keys[index]).length === 1,
         }));
@@ -694,7 +696,8 @@
         if (!bulkResummaryState || !bulkResummaryState.result) return;
 
         const targets = resolveBulkTargets(bulkResummaryState);
-        if (!targets) {
+        // The result was made from the texts sent: it would undo a correction made since.
+        if (!targets || targets.some(({ summary, text }) => summary.text !== text)) {
             alertError(language.hypaV3Modal.bulkResummaryTargetsGone);
             return;
         }
@@ -740,7 +743,7 @@
                 ...bulkResummaryState,
                 isProcessing: true,
                 result: null,
-                targets,
+                targets: targets.map((target) => ({ ...target, text: target.summary.text })),
                 isTranslating: false,
                 translation: null,
             };

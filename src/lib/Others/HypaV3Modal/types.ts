@@ -54,6 +54,8 @@ export interface BulkResummaryTarget {
     index: number;
     /** The copy's object (gone from it once the copy is replaced). */
     summary: SerializableSummary;
+    /** Its text as the last request sent it. */
+    text: string;
     /** Its identity (`summaryKey`), and whether no other summary had it at the selection. */
     key: string;
     unique: boolean;
