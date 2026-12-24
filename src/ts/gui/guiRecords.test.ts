@@ -174,6 +174,42 @@ describe("updateTextThemeAndCSS", () => {
         expect(css("--FontColorStandard")).toBe("#bbbbbb");
         expect(get(CustomCSSStore)).toBe(".b {}");
     });
+
+    it("writes the custom CSS as text into the app's own style element, whatever else carries its id", () => {
+        const styles = () => [...document.querySelectorAll("style#customcss")].map((style) => style.textContent);
+        updateTextThemeAndCSS();
+        expect(styles()).toEqual([".a { color: red; }"]);
+
+        // A plugin panel or a card's background can hold an element with this id, ahead of the app's.
+        const box = document.createElement("div");
+        box.id = "customcss";
+        document.body.prepend(box);
+        try {
+            const markup = '.b::after { content: "</style>"; } <img src="marker.png">';
+            settings.ui.customCSS = markup;
+            updateTextThemeAndCSS();
+            expect(box.childNodes).toHaveLength(0);
+            expect(document.querySelector('img[src="marker.png"]')).toBeNull();
+            expect(styles()).toEqual([markup]);
+
+            settings.ui.customCSS = "";
+            updateTextThemeAndCSS();
+            expect(styles()).toEqual([""]);
+        } finally {
+            box.remove();
+        }
+    });
+
+    it("puts the style element back when something took it out of the page", () => {
+        updateTextThemeAndCSS();
+        document.querySelector("style#customcss")!.remove();
+
+        settings.ui.customCSS = ".b { color: blue; }";
+        updateTextThemeAndCSS();
+        expect([...document.querySelectorAll("style#customcss")].map((style) => style.textContent)).toEqual([
+            ".b { color: blue; }",
+        ]);
+    });
 });
 
 describe("the color-scheme writers", () => {

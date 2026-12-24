@@ -264,16 +264,13 @@ export function legacyProgressShown(
     return !chat || (ref !== null && sameChat(chat, ref));
 }
 
+// Never looked up by its id, which cards and plugin panels can use too, and never written as markup.
+const customCSSElement = document.createElement("style");
+customCSSElement.id = "customcss";
 CustomCSSStore.subscribe((css) => {
-    const q = document.querySelector("#customcss");
-    if (q) {
-        q.innerHTML = css;
-    } else {
-        const s = document.createElement("style");
-        s.id = "customcss";
-        s.innerHTML = css;
-        document.body.appendChild(s);
-    }
+    customCSSElement.textContent = css;
+    // The first write, or something took the element out of the page.
+    if (!customCSSElement.isConnected) document.body.appendChild(customCSSElement);
 });
 
 export function createSimpleCharacter(char: AnyClientCharacter | null | undefined) {
