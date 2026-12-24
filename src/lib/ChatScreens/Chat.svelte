@@ -1250,8 +1250,13 @@
     async function requestRetranslation() {
         if (retranslationDisabled) return;
         if (!storedPath) {
+            if (retranslate) return;
+            const key = llmTranslationCacheKey(msgDisplay);
+            if (!(await alertConfirm(language.retranslateConfirm))) return;
+            // The row can show another text by now, whose translation the question was not about.
+            if (popupEditorsDestroyed || storedPath || key !== llmTranslationCacheKey(msgDisplay)) return;
             explicitTranslation = true;
-            retranslateKey = llmTranslationCacheKey(msgDisplay);
+            retranslateKey = key;
             return;
         }
         // The message and its chat's owner as the click found them. During the dialog the row can move to

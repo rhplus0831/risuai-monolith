@@ -1284,6 +1284,33 @@ async function translatedGreeting(cached: Record<string, string>) {
     };
 }
 
+it("asks before it retranslates a greeting and keeps the translation on a no", async () => {
+    const row = await translatedGreeting({ "First greeting": "고친 번역" });
+    vi.mocked(alertConfirm).mockClear().mockResolvedValueOnce(false);
+    await row.press(language.retranslate);
+    expect(row.sent).toEqual([]);
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.retranslateConfirm);
+    expect(await row.cached("First greeting")).toBe("고친 번역");
+    expect(row.text()).toBe("고친 번역");
+});
+
+it("retranslates nothing when another greeting is shown while the question is open", async () => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역", "Second greeting": "고친 둘째 번역" });
+    const question = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(question.promise);
+    await row.press(language.retranslate);
+    instance.updateRow({ message: "Second greeting" });
+    await row.settle();
+    question.resolve(true);
+    await row.settle();
+    expect(row.sent).toEqual([]);
+    expect(row.text()).toBe("고친 둘째 번역");
+    // The yes does not wait for the way back either.
+    instance.updateRow({ message: "First greeting" });
+    await row.settle();
+    expect(row.sent).toEqual([]);
+});
+
 it("ends a running retranslation of a greeting when its translation is corrected by hand", async () => {
     const row = await translatedGreeting({ "First greeting": "첫 번역" });
     expect(row.text()).toBe("첫 번역");
@@ -1344,7 +1371,10 @@ it("ends a running retranslation when the translation is turned off", async () =
 
 it("retranslates a greeting once and shows the new translation", async () => {
     const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    vi.mocked(alertConfirm).mockClear();
     await row.press(language.retranslate);
+    await row.press(language.retranslate);
+    expect(alertConfirm).toHaveBeenCalledTimes(1);
     row.sent[0].answer("새 번역");
     await row.settle();
 
