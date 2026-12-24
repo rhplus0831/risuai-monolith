@@ -1155,6 +1155,26 @@ describe("changes that name the value they replace", () => {
         expect(memory()).toEqual(list("Older page"));
     });
 
+    it("refuses one toggle of a chat whose own toggles another writer turned off, and takes one beside theirs", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const apply = (op: Omit<Extract<ChatOp, { op: "meta" }>, "op">) =>
+            store.applyChanges({ chats: [group("k", base, [{ op: "meta", ...op }])] });
+        const toggles = () => chat(store, "k")!.data.oocToggles;
+        const seen = { oocToggles: heldHash({}) };
+        apply({ set: { oocToggles: { mood: "0" } } });
+        apply({ merge: { oocToggles: { notes: "Theirs" } } });
+        apply({ merge: { oocToggles: { mood: "1" } }, expect: seen });
+        expect(toggles()).toEqual({ mood: "1", notes: "Theirs" });
+
+        apply({ unset: ["oocToggles"] });
+        expect(() => apply({ merge: { oocToggles: { mood: "0" } }, expect: seen })).toThrow(ResourceBatchConflictError);
+        expect(toggles()).toBeUndefined();
+        // Releasing a toggle makes no new map.
+        apply({ mergeUnset: { oocToggles: ["mood"] } });
+        expect(toggles()).toBeUndefined();
+    });
+
     it("refuses an expectation that is no map of hashes", () => {
         const store = memoryStore();
         const base = seed(store).chat;

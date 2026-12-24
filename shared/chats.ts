@@ -176,7 +176,7 @@ export type ChatOp =
           op: "meta";
           set?: Record<string, unknown>;
           unset?: string[];
-          /** What `set` and `unset` replace, by field. */
+          /** What `set` and `unset` replace, by field. For a field in `merge` only that it is a map: the hash of `{}`. */
           expect?: HeldExpectation;
           merge?: Record<string, Record<string, unknown>>;
           mergeUnset?: Record<string, string[]>;

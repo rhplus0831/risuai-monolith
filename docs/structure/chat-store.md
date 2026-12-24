@@ -108,7 +108,8 @@
 
 - Use `mergeChatMeta` for entries in `CHAT_META_MERGE_KEYS`. `applyChatResult` also emits merges, as do `setChatVar` and
   `setChatVarOf` for `scriptstate`. The server validates `toolCalls` and `oocLog` without evicting entries. A result
-  that starts or drops `oocToggles` writes it whole, since a chat without the map uses the preset's.
+  that starts or drops `oocToggles` writes it whole, since a chat without the map uses the preset's. A single toggle
+  [conflicts](#by-id-ops) when another device has dropped the map.
 - Use `patchChatList` for single ids of a list in `CHAT_META_LIST_KEYS`. The server applies `listAdd` and `listRemove`
   to the stored list (`patchIdList`), so a tab that is behind keeps ids changed elsewhere. `applyChatResult` sends ids
   too, unless the result reordered the list.

@@ -37,6 +37,7 @@ export function createLanguageMock() {
             },
             authorNote: "Author's note",
             chatMemos: { title: "Memos" },
+            oocToggles: { title: "OOC toggles" },
             openChat: { name: "Chat name" },
             chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed Lore", unnamedFolder: "Unnamed Folder" },
             characterVersions: { field: "Character version" },
@@ -52,6 +53,7 @@ export function createLanguageMock() {
             "resourceReloaded" | "resourceRestored" | "memoryEditRefused" | "chatChangesRefused" | "authorNote"
         > & {
             chatMemos: Pick<Language["chatMemos"], "title">;
+            oocToggles: Pick<Language["oocToggles"], "title">;
             openChat: Pick<Language["openChat"], "name">;
             chatLoreOverrides: Pick<Language["chatLoreOverrides"], "title" | "unnamedEntry" | "unnamedFolder">;
             characterVersions: Pick<Language["characterVersions"], "field">;

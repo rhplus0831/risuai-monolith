@@ -60,10 +60,13 @@ export function expectationOf(op: ChatOp, before: JournalBefore | undefined): Ex
         // Without a summary list this names none: a projection of Structured Memory is left out of `before`.
         (field) => GUARDED_FIELDS.includes(field) && (field !== "hypaV3Data" || Object.hasOwn(held, field)),
     );
+    const values = Object.fromEntries(fields.map((field) => [field, heldField(field, held[field])]));
+    // One toggle merged into a chat without OOC toggles of its own would switch them on again, without the others.
+    if (op.merge?.oocToggles && isPlainObject(held.oocToggles)) values.oocToggles = {};
     // A memo is saved whole, so another device's text, sources and pin are all in its hash.
     const memos = [...Object.keys(op.merge?.memos ?? {}), ...(op.mergeUnset?.memos ?? [])];
     return {
-        expect: hashesOf(fields, Object.fromEntries(fields.map((field) => [field, heldField(field, held[field])]))),
+        expect: hashesOf(Object.keys(values), values),
         expectMemos: hashesOf(memos, isPlainObject(held.memos) ? held.memos : {}),
     };
 }

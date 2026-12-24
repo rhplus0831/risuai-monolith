@@ -8130,6 +8130,7 @@ const refusedTitles: Record<string, () => string> = {
     name: () => language.openChat.name,
     memos: () => language.chatMemos.title,
     hypaV3Data: () => language.chatChangesRefused.hypaV3Data,
+    oocToggles: () => language.oocToggles.title,
     characterVersionId: () => language.characterVersions.field,
 };
 

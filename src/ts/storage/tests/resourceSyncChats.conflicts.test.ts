@@ -876,6 +876,45 @@ describe("chat text of a tab that is behind another device", () => {
     );
 });
 
+describe("a chat's own OOC toggles on a tab that is behind another device", () => {
+    const own = { oocToggles: { mood: "0", style: "1" } };
+
+    it("leaves them off when the other device turned them off and one is changed here", async () => {
+        const { fake, sync, chat } = await boot((fake) => saveElsewhere(fake, own));
+        chat.chatJournal.setConflictListener(vi.fn());
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: fake.chat("c", "k")!.revision,
+                ops: [{ op: "meta", unset: ["oocToggles"] }],
+            },
+        ]);
+        chat.mergeChatMeta(refK, "oocToggles", { mood: "1" });
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: [] });
+        expect(stored(fake)).not.toHaveProperty("oocToggles");
+        expect(chat.findChat(refK)).not.toHaveProperty("oocToggles");
+        expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- OOC toggles See Recovered changes"]]);
+    });
+
+    it("saves one that is changed here beside the other device's, and one changed right after they were turned on", async () => {
+        const { fake, sync, chat } = await boot((fake) => saveElsewhere(fake, own));
+        saveElsewhere(fake, { oocToggles: { mood: "0", style: "Theirs" } });
+        chat.mergeChatMeta(refK, "oocToggles", { mood: "1" });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(stored(fake).oocToggles).toEqual({ mood: "1", style: "Theirs" });
+
+        chat.setChatMeta(refK, {}, ["oocToggles"]);
+        await sync.flushResources();
+        chat.setChatMeta(refK, { oocToggles: {} });
+        const saving = sync.flushResources();
+        chat.mergeChatMeta(refK, "oocToggles", { mood: "2" });
+        await saving;
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(stored(fake).oocToggles).toEqual({ mood: "2" });
+    });
+});
+
 describe("HypaV3 memory of a tab that is behind another device", () => {
     const summary = (text: string, extra = {}) => ({ text, chatMemos: ["a"], isImportant: false, ...extra });
     const second = summary("Two", { chatMemos: ["b"] });

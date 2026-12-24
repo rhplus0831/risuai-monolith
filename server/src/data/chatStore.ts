@@ -3560,6 +3560,9 @@ export function createChatTables(
                         [...Object.keys(op.set), ...op.unset].some((key) =>
                             isUnseen(op.expect, key, heldField(key, current[key])),
                         ) ||
+                        Object.keys(op.merge).some((key) =>
+                            isUnseen(op.expect, key, isPlainObject(current[key]) ? {} : undefined),
+                        ) ||
                         Object.keys(op.merge.memos ?? {}).some((id) =>
                             isUnseen(op.expectMemos, id, entryOf(memos, id)),
                         ) ||
