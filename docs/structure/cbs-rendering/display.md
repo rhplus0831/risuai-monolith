@@ -175,7 +175,8 @@ edits.
 - `applyMarkdownToNode` builds its span in the text node's own document, so Markdown inside a parsed (inert) document
   never becomes markup of the live page before it is sanitized.
 - `trimPurifyConfig` admits the script attributes and DOMPurify keeps form controls while stripping event handlers and
-  `javascript:` values. `Chat.svelte`'s `handleFormTriggerWithin` prevents navigation on every row form submit.
+  `javascript:` values. `src/App.svelte` cancels every form submit in the document except `method="dialog"`, so no form
+  sends its fields or leaves the app. A row's form still reaches `Chat.svelte`'s `handleFormTriggerWithin`.
 - Both trim functions use `restoreStyles` for encoded and ordinary styles in the sanitized tree. `decodeStyleRule` must
   keep nested rules scoped and preserve the scope on a second trim of translated HTML. CSS import targets are decoded
   before classification: `data:`, other non-HTTPS schemes, relative URLs, credentials, malformed targets and path

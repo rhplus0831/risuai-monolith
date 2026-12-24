@@ -131,6 +131,16 @@
     const markAppInternalDrag = (e: DragEvent) => {
         e.dataTransfer?.setData(RISU_APP_INTERNAL_DRAG_TYPE, "true");
     };
+
+    /**
+     * A form in a card, a plugin panel or an answer would send what is typed into it to its author's address and put
+     * that page in the app's place. The app's own forms and a message's `risu-form` need only the event.
+     * `method="dialog"` sends nothing: it closes the dialog around the form.
+     */
+    const keepFormInApp = (e: SubmitEvent) => {
+        const method = e.submitter?.getAttribute("formmethod") ?? (e.target as Element).getAttribute("method");
+        if (method?.toLowerCase() !== "dialog") e.preventDefault();
+    };
     // Keep drafts and searches mounted across a close once the panel has first been opened.
     let openedOoc = $state(false);
     let openedMessageSearch = $state(false);
@@ -140,6 +150,8 @@
         if (messageSearchPanel.open) openedMessageSearch = true;
     });
 </script>
+
+<svelte:document onsubmitcapture={keepFormInApp} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

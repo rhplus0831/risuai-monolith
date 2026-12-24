@@ -349,7 +349,7 @@
       "match": "shared/tests/{chatTranslationSettings,messageTranslation,translateRoute,translatorHistorySlots,translatorPipeline,translatorPresets}.test.ts",
       "guide": "translation"
     },
-    { "match": "src/boot.test.ts", "guide": "app-shell" },
+    { "match": "src/{App,boot}.test.ts", "guide": "app-shell" },
     { "match": "src/lib/ChatScreens/DefaultChatScreen.{drafts,generation}.test.ts", "guide": "chat-pipeline" },
     { "match": "src/lib/ChatScreens/tests/defaultChatScreenHarness.ts", "guide": "chat-pipeline" },
     {
