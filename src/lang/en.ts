@@ -53,6 +53,7 @@ export const languageEnglish = {
         stay: "Stay",
         keepAndLeave: "Keep draft and leave",
         discard: "Discard",
+        discardConfirm: (label: string) => `Discard the unsaved text of “${label}”?\n\nThis cannot be undone.`,
         copy: "Copy",
         copied: "Copied",
         conflict: "Saved text has changed",

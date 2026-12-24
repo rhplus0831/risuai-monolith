@@ -1,6 +1,6 @@
 <script lang="ts">
     import { language } from "src/lang";
-    import { alertError } from "src/ts/alert";
+    import { alertConfirm, alertError } from "src/ts/alert";
     import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
     import { dialogLayerZ } from "src/ts/gui/dialogLayers";
 
@@ -14,6 +14,11 @@
         } catch (error) {
             alertError(String(error));
         }
+    }
+    async function discard(id: number, label: string, value: unknown) {
+        if (copyText(value) && !(await alertConfirm(language.unsavedEditorDrafts.discardConfirm(label)))) return;
+        // An editor that took the draft back while the question was open keeps it.
+        if (drafts.some((record) => record.id === id)) discardEditorDraft(id);
     }
 </script>
 
@@ -49,7 +54,7 @@
                         <button
                             type="button"
                             class="rounded border border-darkborderc px-3 py-1 hover:bg-selected"
-                            onclick={() => discardEditorDraft(record.id)}
+                            onclick={() => discard(record.id, record.label, record.value)}
                         >
                             {language.unsavedEditorDrafts.discard}
                         </button>

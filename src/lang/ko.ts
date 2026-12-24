@@ -27,6 +27,10 @@ export const languageKorean = {
         showAll: "모두 보기",
         showFewer: "접기",
     },
+    unsavedEditorDrafts: {
+        discardConfirm: (label: string) =>
+            `“${label}”의 저장하지 않은 내용을 버릴까요?\n\n이 작업은 되돌릴 수 없습니다.`,
+    },
     cssImportTrust: {
         title: "CSS 가져오기를 허용한 도메인",
         blockedTitle: "외부 스타일시트를 차단했습니다",

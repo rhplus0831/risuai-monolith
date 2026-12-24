@@ -5,7 +5,7 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 
 import { language } from "src/lang";
-import { alertSelect } from "src/ts/alert";
+import { alertConfirm, alertSelect } from "src/ts/alert";
 import UnsavedEditorDrafts from "src/lib/Others/UnsavedEditorDrafts.svelte";
 import {
     chooseDraftLeave,
@@ -31,6 +31,7 @@ afterEach(async () => {
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
     document.body.replaceChildren();
     vi.restoreAllMocks();
+    vi.mocked(alertConfirm).mockReset();
     vi.mocked(alertSelect).mockReset();
 });
 
@@ -160,7 +161,7 @@ describe("shared leave decision", () => {
     });
 });
 
-it("renders only recoverable drafts with selectable readonly text, Copy, and explicit Discard", async () => {
+it("renders only recoverable drafts with selectable readonly text, Copy, and a confirmed Discard", async () => {
     const target = document.createElement("div");
     document.body.append(target);
     mounted.push(mount(UnsavedEditorDrafts, { target }));
@@ -192,8 +193,32 @@ it("renders only recoverable drafts with selectable readonly text, Copy, and exp
     expect(clipboard).toHaveBeenCalledExactlyOnceWith("recover me");
     expect(editorDrafts.records).toHaveLength(3);
     expect(buttons[1].textContent?.trim()).toBe(language.unsavedEditorDrafts.discard);
-    buttons[1].click();
-    flushSync();
-    expect(editorDrafts.records.map((record) => record.id)).toEqual([editing, conflicted]);
+    for (const confirmed of [false, true]) {
+        vi.mocked(alertConfirm).mockResolvedValue(confirmed);
+        buttons[1].click();
+        await tick();
+        flushSync();
+        expect(editorDrafts.records.map((record) => record.id)).toEqual(
+            confirmed ? [editing, conflicted] : [editing, preserved, conflicted],
+        );
+        expect(alertConfirm).toHaveBeenLastCalledWith(expect.stringContaining("Note"));
+    }
     expect(target.querySelectorAll("textarea")).toHaveLength(1);
+});
+
+it("keeps a draft that its editor took back while Discard was asking", async () => {
+    const draft = { identity: identity(), label: "Note", base: "base", value: "recover me" };
+    const id = createEditorDraft(draft);
+    preserveEditorDraft(id);
+    const target = document.createElement("div");
+    document.body.append(target);
+    mounted.push(mount(UnsavedEditorDrafts, { target }));
+    flushSync();
+    let answer!: (confirmed: boolean) => void;
+    vi.mocked(alertConfirm).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    target.querySelectorAll("button")[1].click();
+    expect(createEditorDraft(draft)).toBe(id);
+    answer(true);
+    await tick();
+    expect(editorDrafts.records).toMatchObject([{ id, value: "recover me", state: "editing" }]);
 });
