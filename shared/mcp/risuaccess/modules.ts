@@ -637,7 +637,7 @@ export class ModuleHandler extends MCPToolHandler {
 
                 if (index === -1) {
                     const newEntry = {
-                        key: alwaysActive ? "" : keys?.join(",") || "",
+                        key: keys?.join(",") || "",
                         bookVersion: 2,
                         content: content || "",
                         comment: newName || name,
@@ -660,16 +660,13 @@ export class ModuleHandler extends MCPToolHandler {
                     entry.content = content;
                 }
                 if (keys !== undefined) {
-                    entry.key = alwaysActive ? "" : keys.join(",");
+                    entry.key = keys.join(",");
                 }
                 if (newName !== undefined) {
                     entry.comment = newName;
                 }
                 if (alwaysActive !== undefined) {
                     entry.alwaysActive = alwaysActive;
-                    if (alwaysActive) {
-                        entry.key = "";
-                    }
                 }
 
                 return this.patchModule(

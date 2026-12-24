@@ -128,7 +128,7 @@ describe("write tools on a character that is not selected", () => {
         );
         await sync.flushResources();
         expect(saved().globalLore).toEqual([
-            { ...lore("City", "A city", ""), alwaysActive: true, bookVersion: 2 },
+            { ...lore("City", "A city", "town,city"), alwaysActive: true, bookVersion: 2 },
             { ...lore("Second", "s"), bookVersion: 2 },
         ]);
         expect(await call("risu-delete-character-lorebook", { id: "c", name: "City" })).toBe(
@@ -136,6 +136,22 @@ describe("write tools on a character that is not selected", () => {
         );
         await sync.flushResources();
         expect(saved().globalLore).toEqual([{ ...lore("Second", "s"), bookVersion: 2 }]);
+    });
+
+    it("keeps the keys of a lore entry it makes always active, and stores the keys it is given", async () => {
+        const { call, sync, saved, characterStore } = await boot();
+        characterStore.updateCharacter("c", { globalLore: [lore("Town", "t", "town,city")] });
+        await sync.flushResources();
+        await call("risu-set-character-lorebook", { id: "c", name: "Town", alwaysActive: true });
+        await sync.flushResources();
+        expect(saved().globalLore).toEqual([{ ...lore("Town", "t", "town,city"), alwaysActive: true }]);
+        await call("risu-set-character-lorebook", { id: "c", name: "Town", keys: ["village"], alwaysActive: true });
+        await call("risu-set-character-lorebook", { id: "c", name: "New", keys: ["k1", "k2"], alwaysActive: true });
+        await sync.flushResources();
+        expect(saved().globalLore).toEqual([
+            { ...lore("Town", "t", "village"), alwaysActive: true },
+            { ...lore("New", "", "k1,k2"), alwaysActive: true, bookVersion: 2 },
+        ]);
     });
 
     it("the regex, asset, and Lua tools patch their one list and keep the rest of the record", async () => {

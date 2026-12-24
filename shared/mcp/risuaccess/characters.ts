@@ -702,7 +702,7 @@ export class CharacterHandler extends MCPToolHandler {
                 if (entryIndex === -1) {
                     const newEntry: loreBook = {
                         bookVersion: 2,
-                        key: alwaysActive ? "" : keys?.join(",") || "",
+                        key: keys?.join(",") || "",
                         content: content || "",
                         comment: newName || name,
                         alwaysActive: alwaysActive || false,
@@ -724,16 +724,13 @@ export class CharacterHandler extends MCPToolHandler {
                     entry.content = content;
                 }
                 if (keys !== undefined) {
-                    entry.key = alwaysActive ? "" : keys.join(",");
+                    entry.key = keys.join(",");
                 }
                 if (newName !== undefined) {
                     entry.comment = newName;
                 }
                 if (alwaysActive !== undefined) {
                     entry.alwaysActive = alwaysActive;
-                    if (alwaysActive) {
-                        entry.key = "";
-                    }
                 }
 
                 return this.patchCharacter(

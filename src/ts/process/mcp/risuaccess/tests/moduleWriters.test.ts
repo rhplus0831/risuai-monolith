@@ -94,6 +94,20 @@ describe("write tools", () => {
         );
     });
 
+    it("keeps the keys of a lore entry it makes always active, and stores the keys it is given", async () => {
+        const { call, sync, savedModule } = await boot();
+        await call("risu-set-module-lorebook", { id: "m", name: "Town", alwaysActive: true });
+        await sync.flushResources();
+        expect(savedModule().lorebook).toEqual([{ ...lore("Town", "t", "town"), alwaysActive: true }]);
+        await call("risu-set-module-lorebook", { id: "m", name: "Town", keys: ["village"], alwaysActive: true });
+        await call("risu-set-module-lorebook", { id: "m", name: "New", keys: ["k1", "k2"], alwaysActive: true });
+        await sync.flushResources();
+        expect(savedModule().lorebook).toEqual([
+            { ...lore("Town", "t", "village"), alwaysActive: true },
+            { ...lore("New", "", "k1,k2"), alwaysActive: true, bookVersion: 2 },
+        ]);
+    });
+
     it("the lorebook, regex, and Lua tools patch their one list and keep the rest of the module", async () => {
         const { call, sync, savedModule } = await boot();
         expect(
@@ -123,7 +137,7 @@ describe("write tools", () => {
         await sync.flushResources();
         const saved = savedModule();
         expect(saved.lorebook).toEqual([
-            { ...lore("City", "city", ""), alwaysActive: true },
+            { ...lore("City", "city", "town"), alwaysActive: true },
             { ...lore("New", "n", "k1,k2"), bookVersion: 2 },
         ]);
         expect(saved.regex).toEqual([
