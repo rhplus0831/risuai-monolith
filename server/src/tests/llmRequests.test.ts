@@ -254,22 +254,35 @@ describe("a buffered request", () => {
         await registry.dispose();
     });
 
-    it("names the tab's selected character for the prompt and the replying character for Ollama's unstringlize, from the ids sent", async () => {
+    it.each([
+        {
+            answer: "an answer that opens with the replying character's name",
+            message: { content: "Speaker: Hello" },
+            result: "Speaker: Hello",
+        },
+        {
+            answer: "an answer that names the replying character again",
+            message: { content: "Hello\nSpeaker: a second turn" },
+            result: "Hello\nSpeaker: a second turn",
+        },
+        {
+            answer: "thinking that quotes a prompt marker",
+            message: { thinking: "The system: prompt wants a greeting.", content: "Hello" },
+            result: "<Thoughts>\nThe system: prompt wants a greeting.\n</Thoughts>\n\nHello",
+        },
+    ])("returns $answer whole from Ollama without streaming", async ({ message, result }) => {
         // The Ollama fields are profile fields.
         const records = makeRecords({
             preset: { aiModel: "ollama-hosted", ollamaURL: "http://ollama.test", ollamaModel: "llama" },
         });
-        const { registry, calls } = harness(records, () =>
-            json({ message: { content: "trimmed answer\nSpeaker: a second turn" }, done: true }),
-        );
+        const { registry, calls } = harness(records, () => json({ message, done: true }));
         const { events } = await run(registry, {
             ...body(),
             context: { ...body().context, speakerId: "s" },
         });
-        // `unstringlizeChat` cuts the answer where the replying character speaks again, as the client did with `arg.currentChar`.
         expect(terminal(events)[0]).toEqual({
             type: "result",
-            response: { type: "success", result: "trimmed answer", model: "ollama-hosted" },
+            response: { type: "success", result, model: "ollama-hosted" },
         });
         expect(calls.map((call) => new URL(call.url).pathname)).toEqual(["/api/chat"]);
         await registry.dispose();

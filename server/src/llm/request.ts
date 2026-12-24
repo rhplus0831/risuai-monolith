@@ -1687,10 +1687,9 @@ async function requestOllama(
         requestBody.stream = false;
         const response: any = await ollama.chat(requestBody);
 
-        const result = formatThinkingOutput(response.message?.thinking ?? "", response.message?.content ?? "");
         return {
             type: "success",
-            result: unstringlizeChat(result, formated, arg.ctx, arg.ctx.speakerName ?? ""),
+            result: formatThinkingOutput(response.message?.thinking ?? "", response.message?.content ?? ""),
             model: arg.aiModel,
         };
     }
