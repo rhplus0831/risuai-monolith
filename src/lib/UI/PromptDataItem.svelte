@@ -1,3 +1,8 @@
+<script module lang="ts">
+    /** Inner formats whose box was unticked, for the next tick. By row identity: a moved row gets another component. */
+    const untickedFormats = new Map<symbol, string>();
+</script>
+
 <script lang="ts">
     import type { Snippet } from "svelte";
     import { alertConfirm } from "src/ts/alert";
@@ -502,7 +507,7 @@
                             promptItem.type === "authornote" ||
                             promptItem.type === "memory"
                         ) {
-                            promptItem.innerFormat = "{{slot}}";
+                            promptItem.innerFormat = untickedFormats.get(recordValueIdentity(promptItem)) ?? "{{slot}}";
                         }
                     }}
                 />
@@ -524,6 +529,7 @@
                             promptItem.type === "authornote" ||
                             promptItem.type === "memory"
                         ) {
+                            untickedFormats.set(recordValueIdentity(promptItem), promptItem.innerFormat);
                             promptItem.innerFormat = null;
                         }
                     }}

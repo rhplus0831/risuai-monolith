@@ -197,6 +197,30 @@ describe("the X of a block", () => {
     });
 });
 
+it("puts an unticked inner format back into its own block after the block moved", () => {
+    const persona = (innerFormat: string | null): PromptItem => ({ type: "persona", innerFormat });
+    installFlatDatabase({ characters: [], promptTemplate: [persona("<user>{{slot}}</user>"), persona(null)] });
+    const page = render();
+    promptHandles(page)[0].click();
+    flushSync();
+    const openBox = () => page.querySelector<HTMLInputElement>(`input[alt="${language.customInnerFormat}"]`)!;
+    openBox().click();
+    flushSync();
+    expect(editedPreset.promptTemplate).toEqual([persona(null), persona(null)]);
+    // The open block moves down: the first row now shows the other block.
+    promptHandles(page)[0].querySelectorAll("button")[1].click();
+    flushSync();
+    openBox().click();
+    flushSync();
+    expect(editedPreset.promptTemplate).toEqual([persona(null), persona("<user>{{slot}}</user>")]);
+    promptHandles(page)[1].click();
+    promptHandles(page)[0].click();
+    flushSync();
+    openBox().click();
+    flushSync();
+    expect(editedPreset.promptTemplate).toEqual([persona("{{slot}}"), persona("<user>{{slot}}</user>")]);
+});
+
 it("adds a prompt of the selected type with defaults and opens its editor", () => {
     vi.useFakeTimers();
     installFlatDatabase({ characters: [], promptTemplate: [] });

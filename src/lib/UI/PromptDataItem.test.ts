@@ -133,6 +133,26 @@ describe("PromptDataItem", () => {
         });
     });
 
+    it("puts an inner format back when its box is unticked and ticked again", () => {
+        activePreset.promptTemplate = [
+            { type: "persona", innerFormat: "<user>\n{{slot}}\n</user>" },
+            { type: "persona", innerFormat: null },
+        ];
+        const [first, second] = activePreset.promptTemplate.map((promptItem) => render({ promptItem }));
+        const formats = () =>
+            activePreset.promptTemplate!.map((item) => ("innerFormat" in item ? item.innerFormat : ""));
+        const clickBox = (target: HTMLElement) => {
+            target.querySelector<HTMLInputElement>(`input[alt="${language.customInnerFormat}"]`)!.click();
+            flushSync();
+        };
+        clickBox(first);
+        expect(formats()).toEqual([null, null]);
+        clickBox(second);
+        expect(formats()).toEqual([null, "{{slot}}"]);
+        clickBox(first);
+        expect(formats()).toEqual(["<user>\n{{slot}}\n</user>", "{{slot}}"]);
+    });
+
     it("normalizes roles and defaults missing fields when transitioning from chatML, cache, chat, and block types", async () => {
         const unmountAll = async () => {
             for (const component of mounted.splice(0)) await unmount(component);
