@@ -470,6 +470,26 @@ describe("OOC questions", () => {
         expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error: { kind: "stopped" } });
     });
 
+    it.each([
+        { cause: "a failed chat read", kind: "previewFailed" },
+        { cause: "Stop during the chat read", kind: "stopped" },
+    ] as const)("names no exchange after $cause, since the question was not stored", async ({ kind }) => {
+        const read = deferred<undefined>();
+        const load = vi.spyOn(m.chat, "ensureChatLoaded");
+        if (kind === "previewFailed") load.mockRejectedValueOnce(new Error("offline"));
+        else load.mockReturnValueOnce(read.promise);
+        const run = m.ooc.askOoc(ref, "Question");
+        if (kind === "stopped") {
+            m.ooc.stopOoc(ref);
+            read.resolve(undefined);
+        }
+        const result = await run;
+        expect(result).toMatchObject({ status: "failed", error: { kind } });
+        expect(result).not.toHaveProperty("error.exchangeId");
+        expect(log()).toEqual({});
+        expect(io.job).not.toHaveBeenCalled();
+    });
+
     it.each(["trash and restore", "permanent removal"] as const)(
         "aborts an OOC reply on %s after leaving its chat open in the background",
         async (action) => {

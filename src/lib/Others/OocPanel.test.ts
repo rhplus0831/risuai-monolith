@@ -310,6 +310,34 @@ it.each([
     expect(element<HTMLTextAreaElement>("textarea").value).toBe(expected);
 });
 
+it.each([
+    {
+        label: "keeps the question when the chat could not be read before it was stored",
+        error: { kind: "previewFailed", message: "The chat could not be read." },
+        expected: "Which road did she take?",
+    },
+    {
+        label: "keeps the question when Stop came before it was stored",
+        error: { kind: "stopped", message: "Stopped." },
+        expected: "Which road did she take?",
+    },
+    {
+        label: "clears the question when its answer failed after it was stored",
+        error: { kind: "requestFailed", exchangeId: "current-unanswered", message: "The model connection closed." },
+        expected: "",
+    },
+] as const)("$label", async ({ error, expected }) => {
+    mocks.askOoc.mockResolvedValueOnce({ status: "failed", error });
+    render();
+    typeQuestion("Which road did she take?");
+    element<HTMLButtonElement>("[data-ooc-send]").click();
+    expect(mocks.askOoc).toHaveBeenCalledExactlyOnceWith(ref, "Which road did she take?");
+    await mocks.askOoc.mock.results[0].value;
+    await tick();
+    flushSync();
+    expect(element<HTMLTextAreaElement>("textarea").value).toBe(expected);
+});
+
 it("opens the current segment and expands earlier exchanges in their supplied order", () => {
     render();
     expect(

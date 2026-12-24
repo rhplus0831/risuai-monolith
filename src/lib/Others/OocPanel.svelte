@@ -167,8 +167,10 @@
         if (!target || !chat || character?.type === "group" || !text || session?.busy || chatBusy) return;
         const submitted = draft;
         const result = await askOoc(target, text);
+        // An error names an exchange only once the question is stored; until then the box holds the only copy.
+        const stored = result.status === "done" || result.error.exchangeId !== undefined;
         // A late answer must not erase text edited while the question was in flight.
-        if (draft === submitted && (result.status !== "refused" || result.error.kind === "alreadyAnswered")) draft = "";
+        if (stored && draft === submitted) draft = "";
     }
 
     function composerKeydown(event: KeyboardEvent) {

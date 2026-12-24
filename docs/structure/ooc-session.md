@@ -100,8 +100,8 @@ This guide covers per-chat OOC questions, answer paths, partial answers, pruning
 
 ### Panel actions
 
-- `OocPanel.send` captures the chat and draft. Unchanged text clears on a non-refusal or `alreadyAnswered`. The panel
-  uses the chat's effective character for scripts and assets.
+- `OocPanel.send` captures the chat and draft. Unchanged text clears once the question is stored: on `done`, or on an
+  error with an `exchangeId`. The panel uses the chat's effective character for scripts and assets.
 - The open panel, Delete and Clear earlier load an omitted `oocLog` via `ensureChatMetaLoaded`. Refresh starts a new
   segment on the latest message via `ensureChatTailLoaded` and refuses during a flight. These actions keep
   [windowed chats](chat-store.md#selection) bounded.
