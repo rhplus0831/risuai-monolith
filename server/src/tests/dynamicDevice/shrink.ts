@@ -89,44 +89,6 @@ function undoneVariable({ actions }: Sequence, at: number, item: string | undefi
 
 /** Each has its own fixed case among the acceptance cases, which fails when the defect is gone. */
 export const KNOWN_DEFECTS: readonly KnownDefect[] = [
-    {
-        name: "a warm request after the lore in it was withdrawn",
-        signature: { check: "scope", rule: "Q-18", kind: "warm" },
-        item: /^L\d/,
-    },
-    {
-        name: "a warm request after a memory in it was deleted",
-        signature: { check: "scope", rule: "Q-18", kind: "warm" },
-        item: /^P\d/,
-        causes: ["recordDelete"],
-    },
-    {
-        name: "a warm request after a page in it was set to never",
-        signature: { check: "scope", rule: "Q-18", kind: "warm" },
-        item: /^P\d/,
-        causes: ["pageMode"],
-    },
-    ...(
-        [
-            ["the chat", "chatTrash"],
-            ["the character", "characterTrash"],
-        ] as const
-    ).map(([what, cause]) => ({
-        name: `a warm request after ${what} was moved to the trash`,
-        signature: { check: "scope", rule: "Q-18", kind: "warm" } as const,
-        causes: [cause],
-    })),
-    ...(
-        [
-            ["automatic cache refresh was switched off", "warming"],
-            ["the connection changed", "connection"],
-            ["the credential was replaced or deleted", "credential"],
-        ] as const
-    ).map(([change, cause]) => ({
-        name: `a warm request after ${change}`,
-        signature: { check: "scope", rule: "Q-20", kind: "warm" } as const,
-        causes: [cause],
-    })),
     ...(["ooc", "oocPreview"] as const).map((kind) => ({
         name: `lore first activated after the anchor (${kind})`,
         signature: { check: "scope", rule: "Q-04", kind } as const,

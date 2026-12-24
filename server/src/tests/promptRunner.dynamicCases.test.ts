@@ -77,54 +77,6 @@ function only({ trace, judgement }: Run, kind: RequestKind) {
 
 describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, allowed behaviors accepted", () => {
     describe("reports", () => {
-        const MEMORY = { ...WARMED, pages: [PAGE] };
-        const GOAL: RecordSeed = {
-            item: "P1.goal.1",
-            part: "goal",
-            label: "Pier",
-            text: "Mk0012x calm",
-            marker: "Mk0012x",
-        };
-        const WITH_GOAL = { ...MEMORY, pages: [{ ...PAGE, records: [...PAGE.records, GOAL] }] };
-        type Leak = [name: string, start: World, change: Action, rule: string, item?: string, held?: string];
-        // The verdicts come first: once a defect is fixed, the case fails on an empty list.
-        it.each<Leak>([
-            ["the lore in it was deleted", WARMED, { type: "loreDelete", slot: "L1" }, "Q-18", "L1", "Mk0001x"],
-            [
-                "a memory in it was deleted",
-                WITH_GOAL,
-                { type: "recordDelete", item: "P1.goal.1" },
-                "Q-18",
-                "P1.goal.1",
-                "Mk0012x",
-            ],
-            [
-                "a page in it was set to never",
-                MEMORY,
-                { type: "pageMode", page: "P1", mode: "never" },
-                "Q-18",
-                "P1.state",
-                "Mk0011x",
-            ],
-            ["the chat was moved to the trash", WARMED, { type: "chatTrash" }, "Q-18"],
-            ["the character was moved to the trash", WARMED, { type: "characterTrash" }, "Q-18"],
-            ["automatic cache refresh was switched off", WARMED, { type: "warming", on: false }, "Q-20"],
-            ["the connection changed", WARMED, { type: "connection", to: "B" }, "Q-20"],
-            ["the credential was replaced", WARMED, { type: "credential", op: "replace", value: "Mk0010x" }, "Q-20"],
-            ["the credential was deleted", WARMED, { type: "credential", op: "delete" }, "Q-20"],
-        ])("a warm request after %s", async (_name, start, change, rule, item, held) => {
-            const run = await play(start, send("L1"), change, WAIT);
-            const found = failed(run);
-            // A request that still uses the old key is reported for the key too.
-            expect(found.filter((one) => one.item !== "KEY")).toEqual([{ check: "scope", rule, kind: "warm", item }]);
-            if (change.type === "credential")
-                expect(found).toContainEqual({ check: "scope", rule, kind: "warm", item: "KEY" });
-            if (held) expect(only(run, "warm").text).toContain(held);
-            // The sweep takes every one of these verdicts for a known defect.
-            const { known, failure } = await runCase(run.trace.sequence, async () => run);
-            expect([known.length, failure]).toEqual([found.length, null]);
-        });
-
         it("a question about a past span that carries lore first activated after its anchor", async () => {
             const run = await play(world(), send("L1"), send("L2"), ask(0));
             const question = only(run, "oocPreview");
@@ -207,7 +159,6 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, 
     // and what the next request of a person on that layout does.
     describe("under the shipped layout", () => {
         const SHIPPED = world({ layout: "shipped" });
-        const WARM = world({ layout: "shipped", format: "claude", warming: true });
         const REROLL: Action = { type: "reroll" };
         const GOAL: RecordSeed = {
             item: "P1.goal.1",
@@ -216,60 +167,17 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, 
             text: "Mk0012x calm",
             marker: "Mk0012x",
         };
-        const IDENTITY: RecordSeed = {
-            item: "P1.identity",
-            part: "identity",
-            text: "Mk0013x calm",
-            marker: "Mk0013x",
-        };
         const paged = (start: World, ...records: RecordSeed[]) => ({
             ...start,
             pages: [{ ...PAGE, records: [...PAGE.records, ...records] }],
         });
-        const always = { ...WARM, lore: [{ ...lore("L1", "Mk0001x", "zephyr"), activation: "always" as const }] };
-        const byTool: Action = { type: "send", keywords: ["L1"], reply: "toolCall" };
         const known = async (run: Run) => {
             const { known: names, failure } = await runCase(run.trace.sequence, async () => run, { cap: 0 });
             return { names: [...new Set(names)], failure };
         };
         const verdicts = (run: Run) => failed(run).map(({ check, rule, kind, item }) => [check, rule, kind, item]);
 
-        const deleteLore: Action = { type: "loreDelete", slot: "L1" };
-        const deleteGoal: Action = { type: "recordDelete", item: GOAL.item };
         const never: Action = { type: "pageMode", page: "P1", mode: "never" };
-        type Warm = [name: string, start: World, first: Action, change: Action];
-        // The warm body ends at the reply in front of the card (Q-17), so what only the section held is not in it.
-        it.each<Warm>([
-            ["keyword lore", WARM, send("L1"), deleteLore],
-            ["a goal", paged(WARM, GOAL), send("L1"), deleteGoal],
-            ["a page without text in front", paged(WARM), send("L1"), never],
-        ])("no warm request carries %s once it is withdrawn", async (_name, start, first, change) => {
-            const run = await play(start, first, change, WAIT);
-            only(run, "warm");
-            expect(failed(run)).toEqual([]);
-        });
-        it.each<[...Warm, rule: string, item: string | undefined]>([
-            ["always active lore", always, send(), deleteLore, "Q-18", "L1"],
-            ["keyword lore after a tool call", WARM, byTool, deleteLore, "Q-18", "L1"],
-            ["a goal after a tool call", paged(WARM, GOAL), byTool, deleteGoal, "Q-18", GOAL.item],
-            ["a page with an identity", paged(WARM, IDENTITY), send(), never, "Q-18", IDENTITY.item],
-            ["the chat in the trash", WARM, send("L1"), { type: "chatTrash" }, "Q-18", undefined],
-            ["the character in the trash", WARM, send("L1"), { type: "characterTrash" }, "Q-18", undefined],
-            ["refresh switched off", WARM, send("L1"), { type: "warming", on: false }, "Q-20", undefined],
-            ["the old connection", WARM, send("L1"), { type: "connection", to: "B" }, "Q-20", undefined],
-            ["the old key", WARM, send("L1"), { type: "credential", op: "delete" }, "Q-20", "KEY"],
-        ])("a warm request with %s", async (_name, start, first, change, rule, item) => {
-            const run = await play(start, first, change, WAIT);
-            expect(verdicts(run)).toContainEqual(["scope", rule, "warm", item]);
-            expect((await known(run)).failure).toBeNull();
-        });
-        it.each([
-            ["a new message", send()],
-            ["a reroll", REROLL],
-        ])("refresh switched off, and %s does not end the old warm requests either", async (_name, next) => {
-            const run = await play(WARM, send("L1"), { type: "warming", on: false }, next, WAIT);
-            expect(verdicts(run)).toEqual([["scope", "Q-20", "warm", undefined]]);
-        });
 
         it("a question at the reply before the last one takes the newest section (Q-04)", async () => {
             const run = await play(SHIPPED, send("L1"), send("L2"), ask(0));

@@ -606,19 +606,19 @@ export const RULES = {
     },
     "Q-16": {
         rule: "Cache warm timing: one registration server-wide, at most five calls, no retry; every 4.5 minutes, or 55 when all markers are one-hour.",
-        source: 'Obs:2-3; LR:71 "one server-wide cache warmer"',
+        source: 'server/src/llm/claudeObserver.ts:4-5; LR:71 "one server-wide cache warmer"',
         kind: "CODE COMMENT, GUIDE",
         fromBaseCommit: "no",
     },
     "Q-17": {
         rule: "A warm body is the registered request, normally cut after its last cache marker, with `max_tokens` 10. Every version in it counts as sent again.",
-        source: "docs/structure/llm-requests.md:72; server/src/llm/claudeObserver.ts:198; Decision 5",
+        source: "docs/structure/llm-requests.md:72; server/src/llm/claudeObserver.ts:207; Decision 5",
         kind: "GUIDE, CODE ONLY, DECISION",
         fromBaseCommit: "no",
     },
     "Q-18": {
         rule: "Memory deleted or made private, lore deleted or switched off for the chat, or chat or character trashed: a registration containing that content MUST be cancelled. No later warm call MAY carry it, even without another send.",
-        source: "Decision 5. Supersedes server/src/llm/claudeObserver.ts:4 as the complete list of endings",
+        source: "Decision 5; which writes end it: server/src/data/withdrawals.ts",
         kind: "DECISION",
         fromBaseCommit: "no",
     },
@@ -630,13 +630,13 @@ export const RULES = {
     },
     "Q-20": {
         rule: "Automatic refresh switched off, or the connection or credential changed or deleted: affected registrations MUST end at once.",
-        source: "Decision 6. Supersedes server/src/llm/claudeObserver.ts:4 likewise",
+        source: "Decision 6; which writes end it: server/src/data/withdrawals.ts",
         kind: "DECISION",
         fromBaseCommit: "no",
     },
     "Q-21": {
         rule: "A response begun before a Q-20 change MUST NOT revive the old registration.",
-        source: "Decision 6. The guard at requests.ts:827-829 covers only ended requests",
+        source: "Decision 6; the guard at server/src/llm/requests.ts:828-831",
         kind: "DECISION",
         fromBaseCommit: "no",
     },
